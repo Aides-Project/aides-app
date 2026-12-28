@@ -480,7 +480,9 @@ struct ChatView: View {
                 }.desktopUIFont(.caption)
             }
             if workspace.nameDrafts.contains(chat.id), workspace.turnSelections[chat.id]?.preferredName == nil {
-                NameDraftWarning(workspace: workspace, draft: chat.id, available: turnTarget != nil) { reviewContext() }
+                NameDraftWarning(workspace: workspace, draft: chat.id, available: turnTarget != nil,
+                    needsLocalModel: changedRoute || route?.kind.supportsPreferredName != true,
+                    chooseModel: showModelPicker) { reviewContext() }
             }
             if workspace.turnSelections[chat.id] != nil || sources.mention != nil ||
                 documentRequest.wrappedValue?.chatID == chat.id {
@@ -585,13 +587,15 @@ struct ChatView: View {
         }
     }
 
+    private func showModelPicker() {
+        editor.save()
+        modelDialog = ChatSession(workspace)
+    }
+
     private var modelPicker: some View {
         let model = modelPrompt == .ready ? selectedModel : nil
         let title = model?.localPickerName ?? L10n.text("Choose model")
-        return ChatToolbarSelector(title: title) {
-            editor.save()
-            modelDialog = ChatSession(workspace)
-        }
+        return ChatToolbarSelector(title: title) { showModelPicker() }
         .help(model.map { "\($0.localPickerName)\n\(workspace.state.billingLabel(for: $0))" } ?? L10n.text("Choose a model before sending"))
         .accessibilityLabel(L10n.text("Chat model"))
         .accessibilityValue(model.map { L10n.text("\($0.localPickerName), \(workspace.state.billingLabel(for: $0))") } ?? L10n.text("Not selected"))
@@ -734,6 +738,7 @@ struct ChatView: View {
                 Image(systemName: "paperplane.fill").desktopUIFont(.title3, weight: .semibold)
             }
             .buttonStyle(ChatSendButtonStyle())
+            .accessibilityIdentifier("chat-send-draft")
             .accessibilityLabel(title)
             .help(title)
             .keyboardShortcut(.return, modifiers: .command)

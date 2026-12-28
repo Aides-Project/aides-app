@@ -137,7 +137,7 @@ struct ChatContextPicker: View {
             return
         }
         if workspace.nameDrafts.contains(chat.id), next?.preferredName == nil, next != nil {
-            error = NameDraftText.reselect
+            error = NameDraftIssue.reselect.text
             return
         }
         if let next { workspace.turnSelections[chat.id] = next }

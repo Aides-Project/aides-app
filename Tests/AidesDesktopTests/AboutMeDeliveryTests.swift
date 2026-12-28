@@ -70,7 +70,12 @@ extension FollowUpInteractionTests {
                     try await view.settle()
                     try await button("chat-context-use-once", enabled: false, press: false)
                     #expect(workspace.turnSelections.isEmpty && peer.initialPaths.isEmpty)
-                    try capture("waiting")
+                    if let root = ProcessInfo.processInfo.environment["AIDES_ABOUT_SCREENSHOTS"] {
+                        let pixels = try #require(panel.bitmapImageRepForCachingDisplay(in: panel.bounds))
+                        panel.cacheDisplay(in: panel.bounds, to: pixels)
+                        let file = URL(fileURLWithPath: root).appending(path: "waiting.png")
+                        try #require(pixels.representation(using: .png, properties: [:])).write(to: file)
+                    }
                     return
                 }
                 try await button("chat-context-use-once", enabled: true, press: true)
@@ -104,12 +109,20 @@ extension FollowUpInteractionTests {
                     try pressReturn(editor)
                     try await view.settle { !workspace.isWorking && !peer.initialPaths.isEmpty }
                     failed = [path]
-                    #expect(workspace.error == NameDraftText.reselect)
+                    let denial: NameDraftIssue = scenario == "legacy" ? .legacy : .changed
+                    #expect(workspace.error == denial.text && workspace.nameDraftIssues[chat.id] == denial)
                     workspace.error = nil
                     peer.preferredNameResponse = 200
                 }
                 try await view.waitForElement { $0.accessibilityIdentifier?() == "name-draft-reselect" }
                 #expect(workspace.nameDrafts.contains(chat.id) && workspace.turnSelections[chat.id] == nil)
+                try await view.waitForElement {
+                    $0.accessibilityIdentifier?() == "chat-send-draft" && $0.isAccessibilityEnabled?() == false
+                }
+                if scenario == "switch" {
+                    try capture("switched")
+                    try await view.waitForElement { $0.accessibilityIdentifier?() == "name-choose-local" }
+                }
                 try pressReturn(editor)
                 try await view.settle()
                 #expect(editor.string == text && peer.initialPaths == failed)

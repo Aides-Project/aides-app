@@ -14,10 +14,27 @@ enum NameReview: Equatable {
     }
 }
 
-enum NameDraftText {
-    static var reselect: String {
-        ccText("Your draft is still here. Select your preferred name again or remove it before sending.",
-               "草稿已保留。发送前请重新选择称呼，或将其从本条消息移除。")
+enum NameDraftIssue {
+    case reselect, offline, legacy, changed, cloud
+
+    var text: String {
+        switch self {
+        case .cloud:
+            ccText("Draft kept. Switch to a local model, then select your preferred name again.",
+                   "草稿已保留。请先切回本地模型，再重新选择称呼。")
+        case .legacy:
+            ccText("Draft kept. Update the workspace host before selecting your preferred name again.",
+                   "草稿已保留。请先更新工作区主机，再重新选择称呼。")
+        case .offline:
+            ccText("Draft kept. Reconnect to the workspace host before selecting your preferred name again.",
+                   "草稿已保留。请重新连接工作区主机，再选择称呼。")
+        case .changed:
+            ccText("Draft kept. That selection is no longer valid. Check the current name before sending.",
+                   "草稿已保留。之前的选择已失效，发送前请重新核对当前称呼。")
+        case .reselect:
+            ccText("Your draft is still here. Select your preferred name again or remove it before sending.",
+                   "草稿已保留。发送前请重新选择称呼，或将其从本条消息移除。")
+        }
     }
 }
 
@@ -25,17 +42,31 @@ struct NameDraftWarning: View {
     let workspace: Workspace
     let draft: UUID
     let available: Bool
+    let needsLocalModel: Bool
+    let chooseModel: () -> Void
     let review: () -> Void
+    private var issue: NameDraftIssue {
+        guard ChatSession(workspace) != nil else { return .offline }
+        if needsLocalModel { return .cloud }
+        return workspace.nameDraftIssues[draft] ?? .reselect
+    }
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(NameDraftText.reselect).fixedSize(horizontal: false, vertical: true)
+            Text(issue.text).fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("name-draft-reselect")
             SettingsActions(alignment: .leading) {
-                Button(ccText("Select again", "重新选择"), action: review).disabled(!available)
+                if issue == .cloud {
+                    Button(ccText("Choose a local model", "选择本地模型"), action: chooseModel)
+                        .accessibilityIdentifier("name-choose-local")
+                } else if issue != .offline {
+                    Button(issue == .legacy ? ccText("Check again after updating", "更新后重新核对")
+                           : ccText("Select again", "重新选择"), action: review).disabled(!available)
+                }
                 Button(ccText("Remove from this message", "从本条消息移除")) { workspace.clearSources(in: draft) }
             }.disabled(workspace.isWorking)
         }
         .desktopUIFont(.callout)
-        .accessibilityIdentifier("name-draft-reselect")
+
     }
 }
 
@@ -79,7 +110,8 @@ struct PreferredNameSource: View {
                     Text(ccText("Not set. Add a preferred name in Settings → About me.",
                                 "尚未设置。可在「设置 → 关于我」添加称呼。"))
                 } else if loading {
-                    ProgressView().controlSize(.small)
+                    ProgressView(ccText("Checking your preferred name for this message…", "正在核对本次称呼…"))
+                        .controlSize(.small).accessibilityIdentifier("name-preview-waiting")
                 } else {
                     if failed {
                         Text(ccText("Couldn’t check your name. Try again or choose another source.",
