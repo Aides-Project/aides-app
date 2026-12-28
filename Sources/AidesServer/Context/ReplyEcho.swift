@@ -37,33 +37,35 @@ extension ServerState {
         return result
     }
 
-    // A short name is too weak to scan for throughout the conversation.
-    // Only consider a complete answer to a direct repeat or a question
-    // about the same field, and only in the last pair actually supplied.
-    private static func repeatsLabel(_ answer: String, question: String, user: String, reply: String) -> Bool {
-        guard answer.utf8.count <= 64, question.utf8.count <= 256, !isAcknowledgement(answer) else { return false }
+    // A bare repeat has no independently supplied subject. Bind the
+    // reply to the actual last pair, including paraphrases. Other short
+    // answers need both a field match and a whole value in that pair.
+    private static func repeatsLabel(_ answer: String, question: String, user: String) -> Bool {
+        guard question.utf8.count <= 256, !isAcknowledgement(answer),
+              RecallPolicy.direct(question) == question else { return false }
         let edges = CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters)
-        let value = answer.trimmingCharacters(in: edges)
+        let ask = question.trimmingCharacters(in: edges).lowercased()
+        if ask.wholeMatch(of: /(?:请)?(?:再)?(?:复述|重复)(?:一下|一遍)?|(?:please )?repeat(?: it| that)?/) != nil {
+            return true
+        }
+        guard answer.utf8.count <= 128, user.utf8.count <= 512, !TaskContext.startsScope(question),
+              question.contains(where: { "?？".contains($0) }), !user.contains(where: { "?？".contains($0) }),
+              RecallPolicy.direct(user) == user else { return false }
+        let statement = answer.trimmingCharacters(in: edges)
+        let field = statement.matches(of: /[是叫为:：]|(?i:\bis\s+)/).last
+        let value = statement[(field?.range.upperBound ?? statement.startIndex)...].trimmingCharacters(in: edges)
         let words = value.split(separator: " ")
         guard (2...16).contains(value.count), (1...2).contains(words.count), words.allSatisfy({ $0.allSatisfy(\.isLetter) }),
-              !question.lowercased().contains(value.lowercased()), RecallPolicy.direct(question) == question else { return false }
-        func endsWithLabel(_ text: String) -> Bool {
-            let tail = text.suffix(64).trimmingCharacters(in: edges)
-            guard tail.hasSuffix(value) else { return false }
-            let prefix = tail.dropLast(value.count)
-            return value.unicodeScalars.allSatisfy(\.properties.isIdeographic) ||
-                prefix.last.map { !$0.isLetter || $0.unicodeScalars.first?.properties.isIdeographic == true } != false
-        }
-        let ask = question.trimmingCharacters(in: edges).lowercased()
-        if ask.wholeMatch(of: /(?:请)?(?:复述|重复)(?:一下|一遍)?|(?:please )?repeat(?: it| that)?/) != nil {
-            return endsWithLabel(user) || endsWithLabel(reply)
-        }
-        guard question.last == "?" || question.last == "？", user.utf8.count <= 512,
-              endsWithLabel(user), !user.contains(where: { "?？".contains($0) }),
-              RecallPolicy.direct(user) == user, !TaskContext.startsScope(question) else { return false }
+              !ask.contains(value.lowercased()), user.contains(value) else { return false }
         var shared = [String]()
         _ = HistoryQuery(ask).score(user, matches: &shared)
-        return shared.count >= 2
+        guard shared.count >= 2 else { return false }
+        return user.split(whereSeparator: { $0.isNewline || ".,!?;，。！？；".contains($0) }).contains { part in
+            let clause = part.trimmingCharacters(in: edges)
+            guard clause.hasSuffix(value) else { return false }
+            return value.unicodeScalars.allSatisfy(\.properties.isIdeographic) ||
+                clause.dropLast(value.count).last.map { !$0.isLetter || $0.unicodeScalars.first?.properties.isIdeographic == true } != false
+        }
     }
 
     // Only actual final input counts. A user who supplies the value afresh
@@ -80,14 +82,11 @@ extension ServerState {
             let user = history[i-1], reply = history[i]
             guard user.role == .user, let id = reply.sourceMessageID, let parent = context.requests[id],
                   parent.origin == user.sourceMessageID, parent.scope.chatID == pin.scope.chatID else { continue }
-            if pending.isEmpty {
-                if Self.repeatsLabel(answer, question: question, user: user.text, reply: reply.text) { origins.append(id) }
-                break
-            }
             let count = pending.count
             pending.subtract(Self.copiedValues(user.text, matching: pending))
             if !pending.isEmpty { pending.subtract(Self.copiedValues(reply.text, matching: pending)) }
-            if pending.count < count {
+            if pending.count < count || (i == history.count - 1 &&
+                Self.repeatsLabel(answer, question: question, user: user.text)) {
                 origins.append(id)
                 if origins.count > 8 { break }
             }
