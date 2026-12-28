@@ -155,3 +155,92 @@ struct SubscriptionProfileSwitchTests {
         for marker in ["WR92", "NZ41", "CF16"] { #expect(body.contains(marker) == same) }
     }
 }
+
+extension SubscriptionProfileSwitchTests {
+    @Test(arguments: [8192, 65536])
+    func projectPlanningKeepsItsOwnCeiling(_ window: Int) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        try await f.registerResourceHost()
+        let file = f.folder.appending(path: "notes.md")
+        let original = Data("Local NK32. Monday".utf8)
+        try original.write(to: file)
+        let service = try await SubscriptionBudgetTests.subscriptionHost(f.service.host) { #","context_window":\#(window)"# }
+        let model = try await SubscriptionBudgetTests.authorize(service, device: f.owner)
+        let id = try #require(model.connectionID)
+        let app = try await service.enableCloudConnection(id, deviceID: f.owner)
+        let route = try #require(ChatModelRoute(model, in: app))
+        let revision = try await service.store.update { state in
+            try state.setProjectEditAccess(project: f.project.id, device: f.peer, target: f.owner, previous: nil,
+                root: .choose(f.folder, directory: true), access: .init(mode: .direct, recursive: false),
+                workspace: service.host.directory)
+            state.revise()
+            return state.contextRevision ?? 0
+        }
+        var selection = TurnSelection(revision: revision)
+        selection.modelID = model.id
+        selection.connectionID = id
+        selection.credentialRevision = route.credentialRevision
+        selection.lookup = true
+        let text = "Edit notes.md to replace Monday with " + String(repeating: "蓝", count: 3000) + "."
+        try await ChatProjection.$projectEditEnabled.withValue(true) {
+            try await send(text, service, f, route, selection: selection)
+        }
+        let claim = try #require(try await service.store.claimQueuedReply())
+        let state = await service.store.snapshot()
+        let pin = try #require(state.context.requests[claim.run.id])
+        try #require(pin.editIntent != nil && pin.followUpModes(in: state) == [])
+        let run = try #require(state.chatState(for: f.peer).tasks.first { $0.id == claim.run.id })
+        let update = ChatFollowUpRequest(workspaceID: pin.scope.workspaceID, chatID: f.chat.id, taskID: run.id,
+            originMessageID: claim.origin, attemptID: run.followUpAttemptID, requestID: UUID(), mode: .steer,
+            text: "Keep the heading BC73.", expectedRoute: route, approveCloud: true,
+            cloudPreferenceRevision: state.app.settings.preferenceRevision)
+        await #expect(throws: (any Error).self) { try await service.followUp(in: f.chat.id, input: update, deviceID: f.peer) }
+        if window == 65536 {
+            // Cloud edits cannot accept steering, and the directive parser
+            // caps source text at 16 KiB. Exercise the two size checks directly
+            // on the real offer. Never dispatch a substituted input.
+            let operations = OperationGateway(registry: .init(workspace: service.host.directory))
+            let offer = try await operations.projectToolOffer(claim: claim, model: model, store: service.store)
+            func propose(_ value: String) throws -> ContextPlan {
+                try offer.planning(.init(role: .user, text: value, sourceMessageID: claim.origin),
+                                   pin: pin, model: model, state: state)
+            }
+            let regular = try propose(text)
+            try #require(regular.purpose == .lookup && regular.dependencies.projectTool != nil)
+            let cost = ContextPurpose.estimatedCost(try regular.input.reviewableText())
+            try #require(cost < 30200)
+            let near = text + String(repeating: "蓝", count: (30200 - cost) / 2)
+            let fitting = try propose(near)
+            let over = near + "红黄绿蓝紫白"
+            #expect(throws: ModelExecutionError.inputLimit) { try propose(over) }
+            let addition = ChatFollowUp(id: UUID(), chatID: f.chat.id, taskID: claim.run.id, originMessageID: claim.origin,
+                attemptID: claim.owner.attemptID, mode: .steer, text: "Keep the heading BC73.", sequence: 1,
+                status: .received, queuedTaskID: nil)
+            let amendments = SteeringSnapshot([.init(deviceID: f.peer, requestID: UUID(), digest: "fixture", display: addition,
+                cloudModel: pin.basis?.target, cloudPreferenceRevision: pin.preferenceRevision)])
+            #expect(try regular.incorporating(amendments, model: model).input.userUpdates == [addition.text])
+            #expect(throws: StorageError.self) { try fitting.incorporating(amendments, model: model) }
+            let extended = try fitting.input.addingUserUpdates([addition.text], local: false)
+            #expect(ContextBudget(model: model, purpose: .reply).accommodates(extended))
+        }
+
+        // Only the original, accepted text ever enters AgentRuntime. The
+        // fake provider returns prose instead of an edit and no file changes.
+        let wire = Wire()
+        let result = await wire.execute(service, claim)
+        let after = await service.store.snapshot()
+        let calls = after.context.calls.values.filter { $0.taskID == claim.run.id && $0.dispatchedAt != nil }
+        if window == 8192 {
+            #expect(result == .failed && calls.isEmpty && wire.sent.isEmpty)
+        } else {
+            try #require(calls.count == 1 && calls.first?.purpose == .lookup && wire.sent.count == 1)
+            let body = try #require(wire.sent.first)
+            let payload = try #require(try JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any])
+            #expect((payload["instructions"] as? String)?.hasPrefix("AIDES-PROJECT-EDITS/1") == true)
+            #expect(body.contains(text))
+            #expect(!body.contains("NK32") && !body.contains("BC73"))
+        }
+        #expect(try Data(contentsOf: file) == original)
+    }
+}
