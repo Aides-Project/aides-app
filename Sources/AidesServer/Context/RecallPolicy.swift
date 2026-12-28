@@ -286,6 +286,8 @@ enum RecallPolicy: String, Codable, Sendable {
             with:" ",options:[.regularExpression,.caseInsensitive])
     }
 
+    fileprivate static let materialLabel = #"(?:附件|所附|随附|上传的|\b(?:attached|uploaded|attachments?|files?|documents?|pdfs?|(?:provided|supplied) (?:materials?|sources?))\b)"#
+
     /// A limit on *when* a supplied file can be read is not a request to
     /// discard it. Mask only that time adjunct for the other scope checks.
     /// The original text still goes to the model. Callers must disable all
@@ -293,11 +295,10 @@ enum RecallPolicy: String, Codable, Sendable {
     static func limitedMaterial(_ text: String) -> String? {
         let direct = Self.direct(text)
         let options: String.CompareOptions = [.caseInsensitive, .regularExpression]
-        guard direct.range(of:#"附件|(?:所附|随附|上传的)(?:文件|文档)|\b(?:attachments?|files?|documents?|pdfs?)\b"#,
-                           options:options) != nil else { return nil }
+        guard direct.range(of:materialLabel, options:options) != nil else { return nil }
         let turn = #"(?:this|the current) turn"#
         let period = #"\b(?:(?:only |just )?for (?:\#(turn)|this message)(?: only| alone)?|\#(turn) (?:alone|only)|(?:only|just) (?:(?:in|during) )?\#(turn)|(?:this |(?<=attachment )|(?<=file ))once)\b"# +
-            #"|[只仅](?:限|在|允许)?(?:本|这|当前)(?:一?[次轮]|条消息)(?=可|才|使用|读取?|查)|[本这][轮次]才可|只限本次|只读一次"#
+            #"|[只仅](?:在|允许|供)?(?:本|这|当前)(?:一?[次轮]|条消息)(?=可|才|使用|读取?|查)|[本这][轮次]才可|[只仅]限[本这][轮次]|只读一次"#
         let future = #"(?:下(?:一)?[次轮]|以后|之后)(?:请)?(?:不要|别|勿)(?:再)?(?:使用|读取?|打开|用|查)"# +
             #"|\b(?:do not|don['’]t|never) (?:read|use|consult|open) it next time\b"#
         let scoped = direct.replacingOccurrences(of:period + "|" + future, with:" ", options:options)
@@ -421,7 +422,7 @@ enum LookupScope: String, Codable, Sendable {
             // must still conflict with sending the supplied file.
             if timeLimitedMaterial {
                 let denied = #"(?:忽略|\b(?:ignore|disregard)\b|\#(veto)(?:\#(lookup)|\#(use))?)\s*"#
-                if has(RecallPolicy.vetoText(clause), denied + #"(?:[^\n.]{0,20}\#(assets)|(?:it|them|它)[. ]*$)"#) {
+                if has(RecallPolicy.vetoText(clause), denied + #"(?:[^\n.]{0,20}(?:\#(assets)|\#(RecallPolicy.materialLabel))|(?:it|them|它)[. ]*$)"#) {
                     self = .messageOnly
                     return
                 }
