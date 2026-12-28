@@ -180,10 +180,12 @@ struct HomeOutcomeEvidenceTests {
         let status = try ask("Check the status of “Marlin”.", f, state, thread: thread)
         try #require(status.tasks.map(\.taskID) == [task])
         try status.save(status.answer(interpretation: nil).text, in: &state, now: .now)
-        for request in ["Write a short update on the results for the client.", "给客户写一份简短的结果说明。"] {
+        for request in ["Write a short update on the results for the client.", "给客户写一份简短的结果说明。",
+                        "Compose a short report for my colleagues."] {
             let message = try ask(request, f, state, thread: thread)
             #expect(message.supportsGeneration && message.answer(interpretation: "Pending review.").isDraft, "\(request)")
             #expect(!message.page.receiptOnly && !message.page.needsExternalReceipt, "\(request)")
+            #expect(message.modelHistory.isEmpty && message.tasks.isEmpty && message.items.isEmpty, "\(request)")
         }
         for prompt in ["Did the assistant reply?", "Draft a short update on “Marlin”."] {
             var copy = state
@@ -201,6 +203,29 @@ struct HomeOutcomeEvidenceTests {
             }
             let meaning = try ask("What does the word “outcome” mean?", f, copy, thread: thread)
             #expect(meaning.supportsGeneration && meaning.tasks.isEmpty, "\(prompt)")
+        }
+    }
+
+    @Test func anIndependentDraftCannotBecomeAnEditAnActionOrAnImplicitListSummary() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let task = try await replyWithoutReceipt(f)
+        let seed = await f.service.store.snapshot()
+        for query in ["Check the status of “Marlin”.", "List all tasks"] {
+            var state = seed
+            let thread = UUID()
+            let first = try ask(query, f, state, thread: thread)
+            try #require(first.tasks.map(\.taskID) == [task])
+            try first.save(first.answer(interpretation: nil).text, in: &state, now: .now)
+            for followUp in ["Make the previous draft shorter.", "Write an update and send it.",
+                             "Cancel the task “Marlin”.", "What is the status of “Marlin”?"] {
+                let plan = try ask(followUp, f, state, thread: thread)
+                #expect(!plan.supportsGeneration && !plan.answer(interpretation: "Sent.").isDraft, "\(query) / \(followUp)")
+            }
+            if !first.requested.query.exact {
+                let list = try ask("Write a short update on the results for the client.", f, state, thread: thread)
+                #expect(!list.supportsGeneration && list.page.issue == .narrow)
+            }
         }
     }
 
