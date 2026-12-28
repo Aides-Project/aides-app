@@ -98,14 +98,9 @@ struct RecordRestriction: Equatable, Sendable {
             return
         }
         guard hasTitle else {
-            // An explicit but unsupported comparison isn't a request for a
-            // whole page. Only consider field predicates in list addresses.
-            if direct.contains(/\bwhere\s+[\p{L}_][\p{L}\p{N}_-]*\s*(?:[<>=!]|\bis\b|\bequals?\b)|\btitle\s+(?:is|equals?)\s+\S|叫(?:作|做)?\s*\S+\s*的/.ignoresCase()),
-               operations.contains(where: { direct.localizedCaseInsensitiveContains($0.component) }) {
-                value = ""
-                return
-            }
-            return nil
+            guard Self.unboundPredicate(direct, in: operations) else { return nil }
+            value = ""
+            return
         }
         let markers = raw.matches(of: header)
         guard markers.count == 1, let marker = markers.first else { value = ""; return }
@@ -197,6 +192,34 @@ struct RecordRestriction: Equatable, Sendable {
                 command.wholeMatch(of: /(?:please )?(?:find|read|check|show|look up)(?: only)?(?: the)?(?: (?:entry|record|item))?/.ignoresCase()) != nil)
     }
 
+    // A selector can be clear enough to rule out an arbitrary page even
+    // when its source, operator or value could not be resolved. This path
+    // can only decline a read. It never invents a filter from a phrase.
+    private static func unboundPredicate(_ text: String, in operations: [ComponentContextRead]) -> Bool {
+        let title = text.contains(/\btitle\b|标题/.ignoresCase())
+        let comparison = text.contains(/\bwhere\s+[\p{L}_][\p{L}\p{N}_-]*\s*(?:[<>=]|!=|\bis\b|\bequals?\b)|叫(?:作|做)?\s*\S+\s*的/.ignoresCase())
+        let fields = text.matches(of: /\b([a-z_][a-z0-9_-]*)\s*(?:[<>=]|!=|\bis\b|\bequals?\b)/.ignoresCase())
+        guard title || comparison || !fields.isEmpty else { return false }
+        let named = operations.filter {
+            ReadConditions.pagedList($0) && text.localizedCaseInsensitiveContains($0.component)
+        }
+        guard !named.isEmpty else { return false }
+        if comparison { return true }
+        if !fields.isEmpty {
+            let available = Set(named.flatMap(\.listStringFields).map { $0.lowercased() })
+            if fields.contains(where: { available.contains($0.1.lowercased()) }) { return true }
+        }
+        guard title, text.contains(where: \.isNumber) else { return false }
+        // Exclude digits belonging to a source label. Numbered menus and
+        // an ordinary request for title/ID columns are still page reads.
+        return text.matches(of: /[a-zA-Z][a-zA-Z0-9_-]*/).contains { token in
+            token.output.contains(where: \.isNumber) && !named.contains {
+                $0.title.localizedCaseInsensitiveContains(String(token.output)) ||
+                    $0.localAreaName?.localizedCaseInsensitiveContains(String(token.output)) == true
+            }
+        }
+    }
+
     // Resolve the entire address against one live list. Neither dropping a
     // workspace suffix nor discarding a possessive prefix is sound.
     private static func names(_ op: ComponentContextRead, _ text: String) -> Bool {
@@ -260,7 +283,11 @@ struct RecordRestriction: Equatable, Sendable {
         // Extra predicates can manufacture an empty result even when
         // the requested item exists. Compare the complete selection.
         let selection = args.filter { !["limit", "offset", "fields", "revision"].contains($0.key) }
-        if singleID { return selection == ["ids": .array([.string(value)])] }
+        if singleID {
+            // DatasetQuery applies offset after filtering; skipping past
+            // the only eligible row must not manufacture an empty answer.
+            return (args["offset"] ?? .int(0)) == .int(0) && selection == ["ids": .array([.string(value)])]
+        }
         if ordered {
             return selection.keys.allSatisfy { $0 == "sort" || $0 == "descending" } &&
                 selection["sort"] == .string("id") &&
