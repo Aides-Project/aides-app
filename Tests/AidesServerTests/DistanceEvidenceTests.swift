@@ -17,7 +17,7 @@ struct DistanceEvidenceTests {
             ]
             case .orchestra: [
                 ("Sunday orchestra rehearsal needs a place to store the spare bows.", "Any preference?"),
-                ("Put the bows in the narrow drawer under the counter.", "Noted."),
+                ("The bows belong in the narrow drawer under the counter.", "Noted."),
                 ("Correction, use the wide one instead, same place.", "Understood.")
             ]
             case .curtains: [
@@ -61,8 +61,14 @@ struct DistanceEvidenceTests {
         var small = f.model
         small.contextLength = 4096
         let budget = ContextBudget(model: small, purpose: .reply)
-        for fit in [false, true] {
-            while fit && !budget.accommodates(plan.input) { try #require(try plan.trimOptional()) }
+        let pin = try #require(state.context.requests[claim.run.id])
+        let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
+        var session = try await TurnSession(pin, latest: fixedState(state), work: claim.run, model: f.model,
+                                            registry: chat.registry, base: base)
+        let direct = try session.plan(.reply, model: small)
+        let ordinary = plan
+        while !budget.accommodates(plan.input) { try #require(try plan.trimOptional()) }
+        for plan in [ordinary, direct, plan] {
             let kept = plan.input.history.filter { $0.sourceMessageID.map(ids.contains) == true }
             #expect(kept.compactMap(\.sourceMessageID) == ids)
             #expect(kept.map(\.text) == story.turns.flatMap { [$0.0, $0.1] })
