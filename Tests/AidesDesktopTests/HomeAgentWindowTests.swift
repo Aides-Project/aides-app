@@ -326,6 +326,9 @@ extension HomeAgentDesktopTests {
         default: break
         }
         workspace.home.preview(snapshot)
+        if sample == .queuedMessage {
+            try await verifyQueuePresentation(waiting, workspace: workspace, defaults: defaults)
+        }
         if sample == .offline { workspace.connectionError = "Offline" }
         let size = sample.compact ? CGSize(width: 820, height: 522) : CGSize(width: 1230, height: 800)
         let scene = WorkspaceView(canvasWorkspace: workspace, updates: DesktopUpdates(), location: .home,
@@ -409,6 +412,45 @@ extension HomeAgentDesktopTests {
             #expect(clip.bounds.minY > 0 && abs(document.bounds.maxY - clip.bounds.maxY) < 2)
             try save(sample.rawValue + "Lower")
         }
+    }
+
+    /// The queued input is deliberately absent from the timeline. Verify
+    /// the separate receipt view actually opens, without pressing Withdraw.
+    @MainActor private func verifyQueuePresentation(_ item: HomeAgentItem, workspace: Workspace,
+                                                     defaults: UserDefaults) async throws {
+        let chat = try #require(item.chatID)
+        let message = try #require(item.queuedMessageID)
+        let review = HomeAgentReview()
+        review.requestQueue(item)
+        let root = ChatFollowUpReceipts(workspace: workspace, chatID: chat)
+            .environment(\.homeReview, review).frame(width: 640, height: 250)
+            .desktopWindowStyle().defaultAppStorage(defaults)
+        let host = NSHostingView(rootView: root)
+        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 640, height: 250),
+                              styleMask: .titled, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = host
+        func showsReceipt() -> Bool {
+            var pending = [host as AnyObject]
+            var seen = Set<ObjectIdentifier>()
+            while let element = pending.popLast(), seen.count < 300 {
+                guard seen.insert(ObjectIdentifier(element)).inserted else { continue }
+                if element.accessibilityIdentifier?() == "chat-follow-up-withdraw-" + message.uuidString {
+                    return true
+                }
+                pending += (element.accessibilityChildren?() ?? []).map { $0 as AnyObject }
+            }
+            return false
+        }
+        for _ in 0..<24 {
+            try await Task.sleep(for: .milliseconds(40))
+            host.layoutSubtreeIfNeeded()
+            if showsReceipt() { break }
+        }
+        #expect(showsReceipt())
+        #expect(review.queueTarget(in: workspace, chat: chat) == nil)
+        #expect(workspace.state.chatFollowUps.first?.status == .queued)
     }
 
     /// Move through the actual AppKit key loop, with no global events, system
