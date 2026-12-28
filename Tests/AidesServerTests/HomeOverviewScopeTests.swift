@@ -123,6 +123,29 @@ struct HomeOverviewScopeTests {
         #expect(!no.supportsGeneration)
     }
 
+    @Test func progressRefinementsRemainBoundToTheOriginalDeviceThroughPagination() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        _ = try await queue(10, in: f)
+        let id = UUID()
+        var state = await f.service.store.snapshot()
+        let first = try plan("List tasks from this device", in: state, by: f.owner, id: id)
+        try first.save(first.answer(interpretation: nil).text, in: &state, now: .now)
+        let running = try plan("哪些还在执行？", in: state, by: f.owner, id: id)
+        #expect(running.page.totalMatches == 0 && running.page.status == .running)
+        #expect(!running.supportsGeneration && running.page.deviceRole == .origin)
+        let narrowed = try plan("Which of those are queued?", in: state, by: f.owner, id: id)
+        #expect(narrowed.page.totalMatches == 10 && narrowed.page.status == .queued)
+        try narrowed.save(narrowed.answer(interpretation: nil).text, in: &state, now: .now)
+        let more = try plan("Show the next page", in: state, by: f.owner, id: id)
+        #expect(more.page.continuation && more.page.deviceRole == .origin && more.page.status == .queued)
+        #expect(more.tasks.count == 2 && !more.supportsGeneration)
+        let missing = try plan("哪些还在执行？", in: state, by: f.peer, id: UUID())
+        #expect(missing.tasks.isEmpty && !missing.supportsGeneration)
+        let unrelated = try plan("换个话题，怎么做苹果派？", in: state, by: f.owner, id: id)
+        #expect(unrelated.supportsGeneration && unrelated.modelHistory.isEmpty)
+    }
+
     @Test func hiddenMatchChangesInvalidateTheCountAndEarlierOrdinals() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }

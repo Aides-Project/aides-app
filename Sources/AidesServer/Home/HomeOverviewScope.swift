@@ -224,6 +224,7 @@ struct HomeOverviewCursor: Codable, Equatable, Sendable {
     var shown: Int
     var exceptions: Bool
     var originFilter: Int?
+    var statusFilter: Int?
 }
 
 extension HomeAgentLedger.Conversation {
@@ -245,10 +246,10 @@ extension HomeAgentLedger.Conversation {
             let original = page.refreshedSearch ?? index
             overviewScope = page.scope
             overviewCursor = page.scope.map { _ in
-                HomeOverviewCursor(search: original, page: index, shown: page.rows.count, exceptions: page.replyCount != nil, originFilter: page.originFilter)
+                HomeOverviewCursor(search: original, page: index, shown: page.rows.count, exceptions: page.replyCount != nil, originFilter: page.originFilter, statusFilter: page.statusFilter)
             }
         } else if page.replyCount != nil, page.issue == nil, let saved = overviewCursor {
-            overviewCursor = HomeOverviewCursor(search: saved.search, page: index, shown: page.rows.count, exceptions: true, originFilter: saved.originFilter)
+            overviewCursor = HomeOverviewCursor(search: saved.search, page: index, shown: page.rows.count, exceptions: true, originFilter: saved.originFilter, statusFilter: saved.statusFilter)
         }
     }
 }

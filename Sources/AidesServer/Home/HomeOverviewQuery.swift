@@ -56,7 +56,7 @@ struct HomeOverviewQuery {
         let draftFollowUp = has("about it", "about them", "for this one", "针对这", "关于这") ||
             (writing && has("these", "those", "them", "the list", "above", "这些", "这几", "它们", "上述", "以上", "这份列表"))
         let workspaceDraft = writing && has("task", "job", "workspace", "approval", "pending decision", "工作区", "任务", "待办", "审批")
-        countOnly = has("how many", "total number", "count ", "多少", "几个", "几项", "总数", "数量")
+        countOnly = language.words.contains("count") || has("how many", "total number", "count ", "多少", "几个", "几项", "总数", "数量")
         wantsPriority = has("which first", "comes first", "do first", "go first", "handle first", "first priority", "priority", "urgent", "earliest", "prioriti", "先做", "先看", "先处理", "优先", "最急", "紧急", "最早")
         implicitDraft = writing && has("summary", "response", "reply", "report", "update", "回复", "报告", "汇总", "摘要", "总结")
         let draftSelection = writing && (exact || intent.singleReference || has("第", " item", " one", "这一项", "那项"))
@@ -368,6 +368,7 @@ struct HomeOverviewPage: Sendable {
     var continuation = false
     var refreshedSearch: Int?
     var originFilter: Int?
+    var statusFilter: Int?
     var origins: [String: Int]?
     var hasUnverifiedTerms = false
     var replyCount: Int?
@@ -422,10 +423,12 @@ extension ServerState {
         let intent = HomeListIntent(question)
         var baseSearch: Int?
         var addedFilter: Int?
+        var statusFilter: Int?
+        let saved = homeAgent?.conversations.first { $0.owner == device && $0.value.id == conversation.id }?.overviewCursor
         let explicitRole = query.deviceRole == .execution || query.deviceRole == .target
         let useOrigin = !explicitRole && (intent.amendsOrigin || referringToHomeOrigin(intent, query: query))
         if useOrigin && query.focus != .more && query.focus != .change && !query.retryAdvice && query.positions.isEmpty && query.absolutePosition == nil {
-            guard let cursor = homeAgent?.conversations.first(where: { $0.owner == device && $0.value.id == conversation.id })?.overviewCursor,
+            guard let cursor = saved,
                   let source = originalHomeSearch(cursor, in: conversation, device: device),
                   let amended = narrowingHomeSearch(source, by: question, device: device) else {
                 return .init(.choose)
@@ -433,6 +436,24 @@ extension ServerState {
             query = amended
             baseSearch = cursor.search
             addedFilter = conversation.turns.count
+            statusFilter = cursor.statusFilter
+        } else if !explicitRole && query.deviceRole == nil && query.positions.isEmpty && query.absolutePosition == nil,
+                  !query.replyCheck && !query.retryAdvice && !query.currentPage && !query.compare,
+                  query.focus == .general || query.focus == .detail || query.focus == .progress,
+                  let cursor = saved, let status = intent.statusFollowUp {
+            guard let source = originalHomeSearch(cursor, in: conversation, device: device),
+                  let filtered = source.filtering(by: [status]) else {
+                return .init(.choose)
+            }
+            let count = query.countOnly
+            query = filtered
+            query.countOnly = count
+            baseSearch = cursor.search
+            addedFilter = cursor.originFilter
+            statusFilter = conversation.turns.count
+        } else if query.focus == .general && (intent.statusFollowUp != nil ||
+            (intent.unresolvedProgress && (saved != nil || intent.language.refersToList))) {
+            return .init(.choose)
         }
         // Never ignore an unresolved device constraint by replacing it
         // with the wider saved cursor during a count or a continuation.
@@ -494,6 +515,7 @@ extension ServerState {
                 if !predicate.isEmpty && predicate != search.statuses { return .init(.choose) }
             }
             addedFilter = cursor.originFilter
+            statusFilter = cursor.statusFilter
             previous = scope
             query = search
             if refresh { refreshedSearch = cursor.search }
@@ -507,6 +529,7 @@ extension ServerState {
         page.continuation = continuation
         page.refreshedSearch = refreshedSearch
         page.originFilter = addedFilter
+        page.statusFilter = statusFilter
         if distribution {
             guard query.focus == .progress else { return .init(.choose) }
             page.origins = [:]

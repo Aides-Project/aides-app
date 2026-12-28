@@ -152,7 +152,7 @@ extension ServerState {
                 let syntax = HomeWorkspaceLanguage.scopeTokens.union(HomeOverviewQuery.grammar).union([
                     "mean", "meant", "m", "asking", "two", "within", "among", "them", "entry", "launch", "initiate",
                     "raised", "requested", "originated", "start", "whose", "specifically", "subset", "filter",
-                    "narrow", "create", "we"])
+                    "narrow", "create", "we", "entries", "originally", "belong", "submissions", "mac", "put"])
                 guard words.allSatisfy({ syntax.contains(String($0)) }) else { return nil }
                 return name
             }
@@ -162,6 +162,13 @@ extension ServerState {
         guard let id = source.resolveDevice(in: self, caller: device),
               prior.deviceRole == nil || prior.resolveDevice(in: self, caller: device) == id else { return nil }
         var result = prior
+        // A device refinement can carry an independent state constraint.
+        // Never report the full device count for the narrowed question.
+        if !intent.allStates && !intent.language.states.isEmpty {
+            guard let filtered = result.filtering(by: intent.language.states) else { return nil }
+            result = filtered
+        }
+        result.recent = result.recent || source.recent
         result.deviceRole = .origin
         result.participant = source.participant
         result.countOnly = source.countOnly
@@ -170,10 +177,68 @@ extension ServerState {
 
     func originalHomeSearch(_ cursor: HomeOverviewCursor, in conversation: HomeAgentConversation, device: UUID) -> HomeOverviewQuery? {
         guard conversation.turns.indices.contains(cursor.search) else { return nil }
-        let base = HomeOverviewQuery(conversation.turns[cursor.search].question, initial: cursor.search == 0)
+        var base = HomeOverviewQuery(conversation.turns[cursor.search].question, initial: cursor.search == 0)
         guard base.focus == .review || base.focus == .progress else { return nil }
-        guard let index = cursor.originFilter else { return base }
-        guard conversation.turns.indices.contains(index) else { return nil }
-        return narrowingHomeSearch(base, by: conversation.turns[index].question, device: device)
+        if let index = cursor.originFilter {
+            guard conversation.turns.indices.contains(index),
+                  let amended = narrowingHomeSearch(base, by: conversation.turns[index].question, device: device) else { return nil }
+            base = amended
+        }
+        if let index = cursor.statusFilter {
+            guard conversation.turns.indices.contains(index),
+                  let state = HomeListIntent(conversation.turns[index].question).statusFollowUp,
+                  let selected = base.filtering(by: [state]) else { return nil }
+            base = selected
+        }
+        return base
+    }
+}
+
+extension HomeListIntent {
+    /// Only a closed, subject-free predicate can modify the saved list.
+    /// A title, a different subject or a change of topic takes its own path.
+    var statusFollowUp: WorkStatus? {
+        guard !quoted, !language.checksReplies, !language.asksAboutRetry,
+              !HomeReplyHistory.freshTopic(language.text), HomeWriting(question: language.text) == .none,
+              !language.unsupportedFilter, !independentScenario, !language.continuation else { return nil }
+        let words = language.words
+        let requested = language.states
+        if language.refersToList && requested.count == 1 &&
+            !language.inclusiveScope && !language.refersToObject {
+            return requested.first
+        }
+        if !words.isDisjoint(with: ["ones", "those", "them"]) && requested.count == 1 &&
+            !language.workspace && !language.wantsComparison {
+            return requested.first
+        }
+        // Omitted Chinese subjects commonly use an aspect marker and
+        // verb. Do not interpret “not finished” as “running”: queued and
+        // interrupted tasks also lack a finished reply.
+        guard !language.workspace, !language.refersToObject,
+              language.text.contains(where: { !$0.isASCII }),
+              let action = language.text.range(of: #"(?:正在|还在|仍在|在)(?:执行|运行|处理|进行|干活|做|跑)|运行中?|进行中|在跑"#,
+                                                options: .regularExpression) else { return nil }
+        let residual = language.text.replacingCharacters(in: action, with: "")
+            .replacingOccurrences(of: #"(?:其中|现在|目前|当前|哪些|哪个|几个|几项|几条|多少|谁|什么|一[下个项]|是|有|着|那|还|仍|的|请|列|看|呢|吗|[，, ])"#,
+                                  with: "", options: .regularExpression)
+        return residual.isEmpty ? .running : nil
+    }
+
+    var unresolvedProgress: Bool {
+        guard !quoted, !independentScenario, !HomeReplyHistory.freshTopic(language.text),
+              HomeWriting(question: language.text) == .none else { return false }
+        return has("还在", "仍在", "正在", "还没", "刚才那", "执行过", "已经执行", "送达", "delivered", "actually run", "executed") ||
+            (!language.words.isDisjoint(with: ["count", "many", "which"]) && !language.words.isDisjoint(with: ["of", "ones", "list", "entries"]))
+    }
+}
+
+extension HomeOverviewQuery {
+    func filtering(by requested: Set<WorkStatus>) -> HomeOverviewQuery? {
+        guard focus == .progress else { return nil }
+        let common = statuses.isEmpty ? requested : statuses.intersection(requested)
+        guard !common.isEmpty else { return nil }
+        var selection = self
+        selection.statuses = common
+        return selection
     }
 }
