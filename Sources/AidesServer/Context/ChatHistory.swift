@@ -372,18 +372,28 @@ struct ChatHistory {
         let persistentCopies = omittedTurns.isEmpty || state.contextVisibility?.isEmpty != false ? [] : state.excludedLegacyCopies(in: chat)
         var copies = Set<UUID>()
         var withheldReplies = Set<UUID>()
+        var withheldPositions = Set<Int>()
+        var ordinal = 0
         // Validate copies from their parents even when fitting kept only a suffix.
         let offset = omission == nil ? Self.validationStart(validatingRecent, in: messages, state: state) : 0
         for i in messages.indices.dropFirst(offset) where messages[i].role == .user {
             let user = messages[i]
-            if !omittedTurns.isEmpty, let id = byUser[user.id]?.id {
+            if !omittedTurns.isEmpty {
+                ordinal += 1
                 if omittedTurns.contains(user.id) {
-                    withheldReplies.insert(id)
-                } else if (excludedCopies.contains(id) && !persistentCopies.contains(id)) ||
-                    state.context.requests[id]?.echoOrigins.map({ !withheldReplies.isDisjoint(with: $0) }) == true ||
-                    state.context.traces[id]?.localHistory.map({ !withheldReplies.isDisjoint(with: $0.keys) }) == true {
-                    copies.insert(user.id)
-                    withheldReplies.insert(id)
+                    withheldPositions.insert(ordinal)
+                    if let id = byUser[user.id]?.id { withheldReplies.insert(id) }
+                } else if let id = byUser[user.id]?.id {
+                    let pin = state.context.requests[id]
+                    let transformed = !withheldPositions.isEmpty && pin?.basis?.recall?.excludesHistory != true &&
+                        TurnOmission.transformationSource(user.text).map(withheldPositions.contains) == true
+                    if transformed || (excludedCopies.contains(id) && !persistentCopies.contains(id)) ||
+                        pin?.echoOrigins.map({ !withheldReplies.isDisjoint(with: $0) }) == true ||
+                        state.context.traces[id]?.localHistory.map({ !withheldReplies.isDisjoint(with: $0.keys) }) == true {
+                        copies.insert(user.id)
+                        withheldPositions.insert(ordinal)
+                        withheldReplies.insert(id)
+                    }
                 }
             }
             // Do not backfill the cloud tail with an older exchange.
