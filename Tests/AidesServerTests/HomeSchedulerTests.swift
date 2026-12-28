@@ -176,4 +176,18 @@ struct HomeSchedulerTests {
         fresh.reconcileHome(now: .now, force: true)
         #expect(HomeObservation.next(in: fresh, model: work.model, now: .now, excluding: []) != nil)
     }
+
+    @Test func changingAnUnusedPartOfTheModelWindowDoesNotReloadIt() {
+        var model = ModelProfile(name: "Local", kind: .mlx, endpoint: "", model: "fixture",
+                                 downloadAvailable: true, contextLength: 2_048)
+        let ordinary = HomeObservation.Capacity(model, comparison: false)
+        let comparison = HomeObservation.Capacity(model, comparison: true)
+        model.contextLength = 4_096
+        #expect(ordinary.matches(model))
+        #expect(!comparison.matches(model))
+        model.contextLength = 8_192
+        let largest = HomeObservation.Capacity(model, comparison: true)
+        model.contextLength = nil
+        #expect(largest.matches(model))
+    }
 }
