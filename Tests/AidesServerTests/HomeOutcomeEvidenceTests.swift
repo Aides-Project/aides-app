@@ -67,6 +67,62 @@ struct HomeOutcomeEvidenceTests {
         }
     }
 
+    @Test func aBareSourceQuestionDependsOnWhichFactWasJustChecked() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let task = try await replyWithoutReceipt(f)
+        let thread = UUID()
+        var answered = await f.service.store.snapshot()
+        let reply = try ask("Is there a reply to “Marlin”?", f, answered, thread: thread)
+        try #require(!reply.supportsGeneration && reply.tasks.map(\.taskID) == [task])
+        try reply.save(reply.answer(interpretation: nil).text, in: &answered, now: .now)
+
+        // Ask the very same question with and without an intervening lookup
+        // for delivery. Neither the original reply nor its wording is a receipt.
+        var unverified = answered
+        let external = try ask("Show me the delivery receipt.", f, unverified, thread: thread)
+        try #require(!external.supportsGeneration && external.page.receiptOnly)
+        try external.save(external.answer(interpretation: nil).text, in: &unverified, now: .now)
+        for question in ["依据在哪里？", "What's your source?"] {
+            let status = try ask(question, f, answered, thread: thread)
+            #expect(!status.supportsGeneration && status.tasks == reply.tasks && !status.page.receiptOnly,
+                    "assistant reply / \(question)")
+            let delivery = try ask(question, f, unverified, thread: thread)
+            needsProof(delivery)
+            #expect(delivery.page.receiptOnly || delivery.missingReceipt || delivery.page.needsExternalReceipt,
+                    "external receipt / \(question)")
+        }
+        for question in ["有回复吗？", "Did the assistant reply?"] {
+            let back = try ask(question, f, unverified, thread: thread)
+            #expect(!back.supportsGeneration && back.tasks == reply.tasks && !back.page.receiptOnly, "\(question)")
+        }
+    }
+
+    @Test func repeatingARecipientQuestionDoesNotTurnItIntoWriting() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let task = try await replyWithoutReceipt(f)
+        let seed = await f.service.store.snapshot()
+        for (first, again, draft) in [
+            ("送到没有？", "我是问收件人那边拿到了没？", "另写一条短信，问对方收到没有。"),
+            ("Did it get there?", "I mean, did the recipient get it?", "Write a note asking whether they got it.")
+        ] {
+            var state = seed
+            let thread = UUID()
+            let reply = try ask("Is there a reply to “Marlin”?", f, state, thread: thread)
+            try #require(reply.tasks.map(\.taskID) == [task])
+            try reply.save(reply.answer(interpretation: nil).text, in: &state, now: .now)
+            for question in [first, again] {
+                let plan = try ask(question, f, state, thread: thread)
+                needsProof(plan)
+                #expect(plan.page.receiptOnly || plan.missingReceipt || plan.page.needsExternalReceipt, "\(question)")
+                try plan.save(plan.answer(interpretation: nil).text, in: &state, now: .now)
+            }
+            let note = try ask(draft, f, state, thread: thread)
+            #expect(note.supportsGeneration && note.answer(interpretation: "Received?").isDraft, "\(draft)")
+        }
+    }
+
     @Test func askingForWordingOrAnExplanationDoesNotAttestToAnOutcome() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
