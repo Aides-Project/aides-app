@@ -650,6 +650,13 @@ extension ServerState {
         }
 
         if turn.operation == .explanation { return .init(.general) }
+        if let retained = turn.preservedRole {
+            guard let prior = record?.overviewCursor?.restrictions, prior.role == .origin,
+                  prior.device != nil, prior.assignedTarget != nil,
+                  let changed = turn.releasedRole ?? intent.changedDevice, changed != retained,
+                  turn.operation == .progress, record?.pendingOrigin == nil, record?.pendingLookup == nil
+            else { return .unverifiedDevice() }
+        }
         let edit = turn.filterEdit(in: question, previous: record?.overviewCursor?.restrictions?.exclusion)
         if conversation.turns.isEmpty, bound == nil, turn.releasedRole == nil,
            case let .predicate(subject, predicate, false) = edit,
@@ -781,6 +788,16 @@ extension ServerState {
             query.focus = .progress
         }
         let awaitingDevice = record?.pendingLookup != nil || record?.pendingOrigin != nil
+        // A replacement must not fall through to an independent inventory
+        // if its name or another clause could not be bound.
+        if let field = intent.changedDevice, !awaitingDevice {
+            guard saved != nil, !general, bound == nil, turn.operation == .progress else { return .unverifiedDevice() }
+            if field == .origin {
+                guard turn.update == .replaceOrigin, intent.originClause.name != nil,
+                      intent.assignedTarget == nil, intent.sourceArgument != nil,
+                      HomeListIntent.containsOnlyPredicates(intent.language.text) else { return .unverifiedDevice() }
+            } else if !changeTarget { return .unverifiedDevice() }
+        }
         let fixedOrigin = turn.writing == .none && turn.operation == .progress ? intent.sameOriginStatus : nil
         let roleAnswer = record?.pendingOrigin?.awaitingRole == nil ? nil : intent.suppliedRole
         if fixedOrigin != nil || roleAnswer != nil { query.focus = .progress }
@@ -826,6 +843,12 @@ extension ServerState {
         // execution target. Preserve the cursor, but expose no rows until
         // a following message supplies the role and the search is rechecked.
         let dual = saved?.restrictions?.role == .origin && saved?.restrictions?.assignedTarget != nil
+        // The unqualified correction retained an anchor only to bind a
+        // concrete follow-up. A count or page cannot resolve that edit.
+        if dual, !awaitingDevice, intent.changedDevice == nil, query.deviceRole == nil,
+           query.countOnly || query.focus == .more || query.focus == .detail,
+           let last = conversation.turns.last, last.tasks?.isEmpty != false,
+           HomeListIntent(last.question).unspecifiedDeviceChange { return .unverifiedDevice() }
         if !newTopic, !awaitingDevice, query.focus == .general,
            intent.topicClarification != nil || (dual && intent.bareDeviceAnswer(directDevice)) {
             guard let cursor = saved, let scope = record?.overviewScope,
@@ -984,7 +1007,7 @@ extension ServerState {
         let useOrigin = !independentSearch && baseSearch == nil && coverage == nil && !explicitRole && !intent.devicePopulation &&
             (!intent.quoted || awaitingDevice && directAnswer) && !intent.wholeWorkspace && (directAnswer || correction != nil || namedRefinement || intent.amendsOrigin ||
                 referringToHomeOrigin(intent, query: query) ||
-                (update == .replaceOrigin && saved != nil && !intent.language.workspace &&
+                (update == .replaceOrigin && saved != nil && (!intent.language.workspace || intent.changedDevice == .origin) &&
                  (intent.originCorrection != nil || intent.sourceArgument != nil)))
         if useOrigin && query.focus != .more && query.focus != .change && !query.retryAdvice && query.positions.isEmpty && query.absolutePosition == nil {
             let anchor = correction ?? (query.replyCheck ? record?.previousList : nil)

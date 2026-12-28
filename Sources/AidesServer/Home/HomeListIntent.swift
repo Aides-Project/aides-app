@@ -13,7 +13,7 @@ struct HomeListIntent {
     let originClause: HomeOriginClause
     // Preserve the edited field before assignment consumes its operand.
     // An assignment in a standalone search carries no such operation.
-    let changedDevice: (role: HomeOverviewQuery.DeviceRole, operand: String)?
+    let changedDevice: HomeOverviewQuery.DeviceRole?
 
     let assignedTarget: UUID?
     let invalidAssignment: Bool
@@ -28,10 +28,19 @@ struct HomeListIntent {
         var raw = parsed.body.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
         if !parsed.ambiguous, parsed.label == nil, let request = Self.returnedRequest(raw) { raw = request }
         if !parsed.ambiguous { raw = Self.scopedBody(raw) }
+        // The object of "from" can be a prior result set. Bind that
+        // reference before trying to resolve either device name.
+        if !parsed.ambiguous, parsed.label == nil, !devices.isEmpty, raw.contains(HomeOriginClause.targetPrefix) {
+            raw = raw.replacing(/^(?:from|in|within) (?:the )?(?:previous|earlier) (?:results|list)\b/, with: "of those")
+                .replacing(/^(?:从|在)(?:刚才|上次|之前)(?:列出)?的?(?:结果|清单|列表)[里中](?:筛[选出])?/, with: "这批")
+        }
         let change = /(?:please )?(?:set|change|switch) (?:the )?(?:target|origin)(?: device)?(?: filter)? to\s+|请?(?:把|将)?(?:目标|发起)(?:设备|端)?(?:改为|改成|换成)\s*/
         if !parsed.ambiguous, parsed.label == nil, let prefix = raw.prefixMatch(of: change) {
             let origin = prefix.output.contains("origin") || prefix.output.contains("发起")
-            changedDevice = (origin ? .origin : .target, String(raw[prefix.range.upperBound...]))
+            changedDevice = origin ? .origin : .target
+            // Reuse normal role binding. Only the operator is canonicalized,
+            // so both the full device name and every qualifier must parse.
+            raw.replaceSubrange(prefix.range, with: origin ? "from " : "assigned to ")
         } else { changedDevice = nil }
         let assignment = devices.isEmpty ? nil : HomeOriginClause.assignment(raw, devices: devices)
         switch assignment {
@@ -201,9 +210,7 @@ struct HomeListIntent {
     var originCorrection: String? {
         guard !quoted, !language.workspace, language.states.isEmpty, !language.replyPredicate,
               !language.unsupportedFilter, !language.continuation else { return nil }
-        if let changedDevice, changedDevice.role == .origin {
-            return HomeOverviewQuery.key(changedDevice.operand)
-        }
+        if changedDevice == .origin, let name = originClause.name { return name }
         // A device can be supplied as a nominal correction or as the
         // subject of a source assertion. Keep its complete argument. An
         // exact unique authorized alias is still required by the host.

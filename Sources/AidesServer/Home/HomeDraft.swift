@@ -178,6 +178,10 @@ extension HomeReplyPlan {
         let intent = requested.request
         let query = requested.query
         let language = intent.language
+        if requested.update == .clarifyDevice {
+            return chinese ? "要改发起端还是目标设备？请同时写明设备名称。" :
+                "Which filter should change, origin or target? Include the device name."
+        }
         if query.conflictingDeviceRoles {
             return chinese ? "无法同时核实这两个设备条件。请注明任务名、发起设备和目标设备的完整名称。" :
                 "I can’t verify both filters. Include the task title and the full names of the originating device and the assigned device."

@@ -451,6 +451,58 @@ struct HomeRoleIntersectionTests {
         try members(steps, 5, [target ? 1 : 2], name + role)
     }
 
+    @Test(arguments: [false, true])
+    func preservedFieldsAreNotSecondDeviceOperands(_ zh: Bool) async throws {
+        let first = "List failed tasks from Studio assigned to MacBook"
+        let edits: [(String, [Int])] = [
+            (zh ? "发起设备不变，目标端换成 Studio。" :
+                "Keep the origin, switch the target to Studio.", [0]),
+            (zh ? "把发起设备改成 MacBook，目标端不变。" :
+                "Set the origin to MacBook, keep the target unchanged.", [3]),
+            (zh ? "不再限定目标设备，保留发起设备。" :
+                "Remove the target filter, keep the origin device.", [0, 1]),
+            (zh ? "目标端不变，不再限制发起设备。" :
+                "Keep the target unchanged, clear the origin filter.", [1, 3]),
+            (zh ? "在上次列出的结果中筛选目标为 Studio 的任务。" :
+                "From the previous results, show tasks assigned to Studio.", []),
+            (zh ? "在上次列出的结果中筛选目标为 MacBook 的任务。" :
+                "From the previous results, show tasks assigned to MacBook.", [1])
+        ]
+        for (edit, ids) in edits {
+            let steps = try await grid([first, edit, "", "How many in total?", "重新列出刚才的清单。"], peer: zh)
+            try members(steps, 0, [1], first)
+            for i in [1, 3, 4] { try members(steps, i, ids, edit) }
+        }
+        let except = zh ? "排除从 Studio 发起的这一部分。" : "Exclude the subset from Studio."
+        let steps = try await grid(["List failed tasks assigned to MacBook", except, "", "How many in total?"], peer: zh)
+        for i in [1, 3] { try members(steps, i, [3], except) }
+    }
+
+    @Test(arguments: [false, true])
+    func aRoleConflictCannotRemoveEitherFilter(_ zh: Bool) async throws {
+        let first = "List failed tasks from Studio assigned to MacBook"
+        let edit = zh ? "保留目标设备，解除目标设备限制。" : "Keep the target, remove the target filter."
+        let steps = try await grid([first, edit], peer: zh)
+        let plan = try #require(steps[5].plan)
+        #expect(plan.totalMatches == nil && plan.clarification != nil && plan.shown == 0 && !plan.permitsGeneration)
+    }
+
+    @Test(arguments: [false, true])
+    func anUnnamedDeviceEditAsksForTheMissingRoleBeforeSearching(_ zh: Bool) async throws {
+        let first = "List failed tasks from Studio assigned to MacBook"
+        let unsure = zh ? "我需要换一个设备条件。" : "I need to change one of the device filters."
+        let change = zh ? "把目标设备改为 Studio。" : "Change the target filter to Studio."
+        let steps = try await grid([first, unsure, "", change], peer: zh)
+        let plan = try #require(steps[5].plan)
+        #expect(plan.totalMatches == nil && plan.clarification != nil && plan.shown == 0 && !plan.permitsGeneration)
+        let message = try #require(steps[5].snapshot?.conversations.first?.turns.last?.answer.lowercased())
+        #expect(message.contains(zh ? "发起" : "origin") && message.contains(zh ? "目标" : "target"))
+        try members(steps, 3, [0], change)
+        let pending = try await grid([first, unsure, "", "How many in total?"], peer: zh)
+        let count = try #require(pending[7].plan)
+        #expect(count.totalMatches == nil && count.shown == 0 && !count.permitsGeneration)
+    }
+
     @Test func choosingARoleCannotReauthorizeTheSuppliedDevice() async throws {
         let input = """
         {"id":"loss","fixture":"tasks","tasks":[

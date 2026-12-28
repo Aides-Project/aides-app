@@ -4,6 +4,16 @@ import Foundation
 extension HomeListIntent {
     static var subsetCue: Regex<Substring> { /其中|之中|里面|\b(?:within|among|of those|of them)\b/ }
 
+    // No replacement name, no role. A correction to a two-ended
+    // query can ask for the missing input but cannot select either end.
+    var unspecifiedDeviceChange: Bool {
+        guard !quoted, !subject.ambiguous, !language.workspace, language.states.isEmpty,
+              !originVerb, !containsTargetRestriction, !language.unsupportedFilter,
+              !language.text.contains(/\b(?:origin|source|not|never|don['’]t)\b|来源|不|别/) else { return false }
+        return language.text.contains(/\bdevice filters?\b|设备(?:条件|限制|筛选)/) &&
+            language.text.contains(/\b(?:change|switch)\b|改|换/)
+    }
+
     var subsetRequest: Bool {
         language.refersToList || earlierPopulation || restrictsList || language.text.contains(Self.subsetCue)
     }
@@ -13,7 +23,7 @@ extension HomeListIntent {
 /// Only a subset or a page can reuse the previous membership proof.
 /// Changing the source starts a fresh authorized scan of that search.
 enum HomeScopeUpdate {
-    case keep, subset, replaceOrigin, replaceTarget, removeOrigin, removeTarget, independent
+    case keep, subset, replaceOrigin, replaceTarget, removeOrigin, removeTarget, clarifyDevice, independent
 
     init(_ intent: HomeListIntent, query: HomeOverviewQuery) {
         let workspace = intent.language.words.contains("workspace") || intent.language.text.contains("工作区")
@@ -23,7 +33,7 @@ enum HomeScopeUpdate {
             self = .independent
         } else if intent.subsetRequest {
             self = .subset
-        } else if intent.changedDevice?.role == .target {
+        } else if intent.changedDevice == .target {
             self = .replaceTarget
         } else if intent.sourceArgument != nil || intent.originCorrection != nil || intent.localDevice ||
                     query.deviceRole == .origin && intent.language.text.contains(/换|改为|改成|\binstead\b/) {
@@ -52,14 +62,18 @@ struct HomeTurnIntent {
     private(set) var operation: Operation
     let writing: HomeWriting
     let releasedRole: HomeOverviewQuery.DeviceRole?
+    let preservedRole: HomeOverviewQuery.DeviceRole?
     // Only a previously named, revalidated reference may bridge a
     // clarification. A row count is never a source identity.
     private(set) var replySelection: Int?
 
     init(_ text: String, initial: Bool, devices: [(id: UUID, name: String)] = []) {
-        let edit = Self.releaseClause(text)
+        let preserved = Self.preservedClause(text)
+        preservedRole = preserved?.role
+        let change = preserved?.rest ?? text
+        let edit = Self.releaseClause(change)
         releasedRole = edit?.role
-        let body = edit?.rest ?? text
+        let body = edit?.rest ?? change
         let intent = HomeListIntent(body, devices: devices)
         request = intent
         var selection = HomeOverviewQuery(body, initial: initial, parsed: intent)
@@ -141,6 +155,13 @@ struct HomeTurnIntent {
         let language = request.language
         let ordinary = (prior?.generalTail ?? 0) > 0 || prior?.generalIndices?.isEmpty == false
         let cursor = ordinary ? nil : prior?.overviewCursor
+        if operation == .progress, cursor?.restrictions?.role == .origin,
+           cursor?.restrictions?.assignedTarget != nil, request.unspecifiedDeviceChange {
+            turn.update = .clarifyDevice
+            turn.target = .unresolved
+            turn.query.focus = .choose
+            return turn
+        }
         let previous = conversation.turns.dropLast().last
         let hasContext = selected || count > 0 || cursor != nil ||
             (!ordinary && (previous?.tasks?.isEmpty == false || previous?.itemVersions?.isEmpty == false))
@@ -691,7 +712,8 @@ extension ServerState {
         let language = HomeWorkspaceLanguage(source.predicate)
         guard !source.blocked, !language.negatesStatus, !language.inclusiveScope,
               !language.text.contains(/\b(?:not|never|or|and|yesterday|today|tomorrow|since|recent|last|page)\b|不是|不在|没有|或者|昨天|今天|最近|上周|本周|前天|页面/),
-              HomeListIntent.containsOnlyPredicates(language.withoutListReferences) else { return nil }
+              HomeListIntent.containsOnlyPredicates(language.withoutListReferences
+                .replacing(/^(?:the )?subset\b|[这那]一?部分$/, with: " ")) else { return nil }
         if let target { return language.states.isEmpty ? .target(target) : nil }
         if let name = source.name {
             let matches = app.devices.filter { homeOverviewDeviceName($0.id).map(HomeOverviewQuery.key) == name }
