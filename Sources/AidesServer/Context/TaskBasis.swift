@@ -172,7 +172,8 @@ extension ContextRequest {
         let instruction = temporary ?? message.text
         var intent = LookupIntent(instruction)
         let approved = Set(selection?.approved ?? [])
-        let selectedMethodRead = local && !work.approvedCloud && intent.methodLeadsRead && selection?.documentMethodOnly == true
+        let selectedMethodRead = local && !work.approvedCloud && selection?.documentMethodOnly == true &&
+            (intent.conflictingNames || !intent.filenames.isEmpty)
         let fileLookup = (selection == nil || selectedMethodRead || ((local || selection?.lookup == true) && selection?.documents.isEmpty == true &&
             selection?.selectedOnly != true && selection?.skill == nil && selection?.workspaceSources?.isEmpty != false)) &&
             projectWork == nil && editIntent == nil && work.handoffID == nil && sensitiveReply == nil &&
@@ -198,20 +199,22 @@ extension ContextRequest {
         var namedIDs = Set<UUID>()
         var location: WorkspaceReadBasis?
         var namedFile: TaskBasis.NamedFile?
-        let requestedMethod = lookup.permitsMethod ? intent.namedMethod : nil
-        if literal, intent.methodLeadsRead {
-            // Removing a method prefix to identify the following titles
-            // is valid only for one available method. A manual one must
-            // already have been explicitly selected by binding ID.
+        var requestedMethod = lookup.permitsMethod ? intent.namedMethod : nil
+        if literal, intent.methodLeadsRead || selectedMethodRead {
+            // A selected method need not be named again. If it is, the
+            // name and ID must identify the same valid binding.
             let methods = (state.bindings ?? []).filter { binding in
-                binding.kind == .skill && binding.area == scope.areaID && binding.entry.lowercased() == requestedMethod &&
+                binding.kind == .skill && binding.area == scope.areaID &&
+                    (binding.entry.lowercased() == requestedMethod || (selectedMethodRead && requestedMethod == nil)) &&
                     (!selectedMethodRead || binding.id == selection?.skill) &&
                     (binding.projects.isEmpty || binding.projects.contains(where: { $0 == scope.projectID }))
             }
-            if !local || work.approvedCloud || methods.count != 1 ||
+            if !lookup.permitsMethod || !local || work.approvedCloud || methods.count != 1 ||
                 !methods.allSatisfy({ $0.enabled && (selectedMethodRead || !$0.manual) &&
                     state.componentsAllowed($0) && state.bindingInTime($0.id) }) {
                 lookup = .messageOnly
+            } else {
+                requestedMethod = methods.first?.entry.lowercased()
             }
         }
         if lookup.canDiscover, literal {
