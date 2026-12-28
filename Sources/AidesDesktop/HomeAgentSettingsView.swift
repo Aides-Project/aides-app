@@ -19,9 +19,24 @@ enum HomeAgentCopy {
         if workspace.isLocalMode { return L10n.text("This Mac") }
         guard let id = workspace.files.board.host, workspace.state.devices.contains(where: { $0.id == id })
         else { return L10n.text("Unknown") }
+        if id == workspace.deviceID { return L10n.text("This Mac") }
         let label = workspace.deviceLabel(id, includeHost: false)
         guard ModelContent.classify(label) == .ordinary, !label.contains("://") else { return L10n.text("Unknown") }
-        return label
+        return L10n.text("\(label) (another Mac)")
+    }
+
+    static func reviewStatus(_ snapshot: HomeAgentSnapshot) -> String? {
+        guard snapshot.settings.suggestions else { return nil }
+        if !snapshot.settings.enabled { return L10n.text("Preference saved. Home Agent is off.") }
+        if !snapshot.modelAvailable { return L10n.text("Preference saved. Model review needs a model on the host.") }
+        if (snapshot.settings.pausedUntil ?? .distantPast) > .now {
+            return L10n.text("Preference saved. Model review is paused.")
+        }
+        return nil
+    }
+
+    static var clearScope: String {
+        L10n.text("This clears private Home conversations started on this Mac. On all devices it also clears event links, conversations that rely on them and item history, including follows and snoozes. Other devices keep unrelated private conversations. Original tasks and chats stay in place. Active items may reappear.")
     }
 
     static func time(_ date: Date) -> String {
@@ -120,9 +135,12 @@ struct HomeAgentSettingsView: View {
                 }
             } footer: {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(L10n.text("Pausing automatic memory for the workspace, an Area, a project or a chat hides related Home records. Home stops using those tasks for suggestions and answers, then rechecks sources when you resume."))
-                    Text(L10n.text("Home skips tasks limited to one message or selected material. Page approvals and automations use their own permissions."))
+                    Text(L10n.text("Pausing automatic memory for the workspace, an Area, a project or a chat excludes those tasks from Home suggestions and answers."))
                     Text(L10n.text("If you revoke access or archive, permanently delete or forget a source, its related Home records can’t be restored."))
+                    DisclosureGroup(L10n.text("How Home checks sources")) {
+                        Text(L10n.text("Home hides affected records during a pause and rechecks access when you resume. Tasks limited to one message or selected material stay excluded. Page approvals and automations use their own permissions."))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 .fixedSize(horizontal: false, vertical: true)
             }
@@ -148,6 +166,13 @@ struct HomeAgentSettingsView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Toggle(L10n.text("Use the Home model to assess related changes"), isOn: binding(snapshot, \.suggestions))
                         .accessibilityIdentifier("home-agent-suggestions")
+                    if let status = HomeAgentCopy.reviewStatus(snapshot) {
+                        Text(verbatim: status)
+                            .desktopUIFont(.callout)
+                            .foregroundStyle(DesktopSecondary())
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("home-agent-review-status")
+                    }
                     if settings.enabled {
                         SettingsActions {
                             if let paused {
@@ -182,6 +207,7 @@ struct HomeAgentSettingsView: View {
                 Text(L10n.text("Choose “Why now?” to check a link or deadline. Hiding a category stops its suggestions, follow-ups and notifications on all devices. Permissions stay the same."))
                     .fixedSize(horizontal: false, vertical: true)
             }
+            workspaceHistory(snapshot)
             Section {
                 Toggle(L10n.text("Home notifications"), isOn: binding(snapshot, \.notifications))
                     .accessibilityIdentifier("home-agent-notifications")
@@ -198,24 +224,6 @@ struct HomeAgentSettingsView: View {
                 Text(L10n.text("This Mac may notify you when an event moves up to within an hour and its linked approval is still pending. Turning this off leaves the inbox and other devices unchanged."))
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Section {
-                Button(L10n.text("Clear Home data…"), role: .destructive) { clearing = true }
-                    .accessibilityIdentifier("home-agent-clear")
-                    .confirmationDialog(L10n.text("Clear Home data?"), isPresented: $clearing, titleVisibility: .visible) {
-                        Button(L10n.text("Clear Home data"), role: .destructive) {
-                            perform(.init(workspaceID: snapshot.workspaceID, action: .clear))
-                        }
-                        Button(L10n.text("Cancel"), role: .cancel) {}
-                    } message: {
-                        Text(L10n.text("This clears Home conversations for this Mac and resets event links, follows, snoozes and item history across the workspace. Other devices keep their private conversations unless a source becomes unavailable. Original tasks, chats and settings stay in place. Active items may reappear."))
-                    }
-                if cleared { Text(L10n.text("Home data cleared.")) }
-            } header: {
-                DesktopSectionHeader(L10n.text("Home history"))
-            } footer: {
-                Text(L10n.text("Home conversations are visible only on the device that started them. Clearing data also removes shared event links and item history on all devices."))
-                    .fixedSize(horizontal: false, vertical: true)
-            }
         }
         .formStyle(.desktopSettings)
         .onChange(of: settings.version) {
@@ -228,6 +236,30 @@ struct HomeAgentSettingsView: View {
             if let failure {
                 Text(verbatim: failure).foregroundStyle(DesktopWarning()).padding(.vertical, 8)
             }
+        }
+    }
+
+    private func workspaceHistory(_ snapshot: HomeAgentSnapshot) -> some View {
+        Section {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(verbatim: HomeAgentCopy.clearScope)
+                    .desktopUIFont(.callout)
+                    .foregroundStyle(DesktopSecondary())
+                    .fixedSize(horizontal: false, vertical: true)
+                Button(L10n.text("Clear Home data…"), role: .destructive) { clearing = true }
+                    .accessibilityIdentifier("home-agent-clear")
+                    .confirmationDialog(L10n.text("Clear Home data?"), isPresented: $clearing, titleVisibility: .visible) {
+                        Button(L10n.text("Clear Home data"), role: .destructive) {
+                            perform(.init(workspaceID: snapshot.workspaceID, action: .clear))
+                        }
+                        Button(L10n.text("Cancel"), role: .cancel) {}
+                    } message: {
+                        Text(verbatim: HomeAgentCopy.clearScope)
+                    }
+                if cleared { Text(L10n.text("Home data cleared.")) }
+            }
+        } header: {
+            DesktopSectionHeader(L10n.text("Workspace Home data"))
         }
     }
 
