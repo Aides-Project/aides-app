@@ -7,6 +7,14 @@ extension ServerState {
     func homeFacts(for device: UUID, now: Date, shared: [HomeCandidate]? = nil) -> [HomeCandidate] {
         guard workspaceID != nil, (try? requirePairedDevice(device)) != nil else { return [] }
         var result = shared ?? homeSharedFacts(now: now)
+        if handoffs?.records.isEmpty == false {
+            for index in homeWaitingIndices where runs.indices.contains(index) {
+                let run = runs[index]
+                if run.handoffID != nil, let review = homeTask(run, for: device, now: now) {
+                    result.append(review)
+                }
+            }
+        }
         let pages = context.homePageReviews ?? Set(components.receipts.keys)
         for id in pages {
             if let review = homePage(id, for: device, now: now) { result.append(review) }
@@ -17,13 +25,17 @@ extension ServerState {
         return result.sorted { $0.id < $1.id }
     }
 
+    private var homeWaitingIndices: Set<Int> {
+        context.homeWaiting ?? Set(runs.indices.filter { runs[$0].status == .waiting })
+    }
+
     /// Only workspace-visible task status and managed automations are common.
     /// Check the original requester once. Per-device calendars, page proofs,
     /// restricted handoffs and the final read remain outside this shared pass.
     func homeSharedFacts(now: Date) -> [HomeCandidate] {
-        let waiting = context.homeWaiting ?? Set(runs.indices.filter { runs[$0].status == .waiting })
-        var result = waiting.compactMap { index -> HomeCandidate? in
-            guard runs.indices.contains(index), let request = context.requests[runs[index].id],
+        var result = homeWaitingIndices.compactMap { index -> HomeCandidate? in
+            guard runs.indices.contains(index), runs[index].handoffID == nil,
+                  let request = context.requests[runs[index].id],
                   var item = homeTask(runs[index], for: request.deviceID, now: now) else { return nil }
             item.blockedCount = homeBlockedQueueCount(runs[index], for: request.deviceID)
             if item.blockedCount > 0 { item.version += "/queue/\(item.blockedCount)" }
@@ -33,21 +45,51 @@ extension ServerState {
         return result
     }
 
-    func homeTask(_ run: Run, for device: UUID, now: Date) -> HomeCandidate? {
-        guard run.status == .waiting, (try? requirePairedDevice(device)) != nil,
-              let request = context.requests[run.id],
-              let attempt = request.attemptID, request.scope.workspaceID == workspaceID,
+    /// An accepted turn can be valid in its own chat yet unavailable to Home.
+    /// Apply this same ceiling to both sides of handoffs and to queued work.
+    /// The handoff's host-approved connector is distinct from a one-turn source.
+    func homeFactScope(_ run: Run, in chat: Chat) -> ResolvedScope? {
+        guard chat.archivedAt == nil, let request = context.requests[run.id],
+              request.scope.workspaceID == workspaceID, request.needsNewApproval != true,
               request.sensitiveReply == nil, request.selection?.messageOnly != true,
-              request.selection?.selectedOnly != true, request.needsNewApproval != true,
+              request.selection?.selectedOnly != true, request.selection?.workspaceSources?.isEmpty != false,
+              request.selection?.reference == nil, request.basis?.isolated != true,
+              request.basis?.recall?.excludesHistory != true, request.basis?.attachmentDigest == nil,
               context.mail[run.id] == nil, pendingChatAttachments?[run.id] == nil,
               context.forgotten[run.inputMessageID] == nil,
               includesOriginal(run.inputMessageID, through: request.cutoff),
               (try? requirePairedDevice(request.deviceID)) != nil,
-              let chat = app.chats.first(where: { $0.id == run.chatID && $0.archivedAt == nil }),
               let scope = try? resolve(chat), request.accepts(scope),
+              scope.path.allSatisfy({ disabledMemory?.contains($0) != true }),
               let input = try? run.acceptedInput(in: chat, request: request).message,
-              input.privateReplyExpiry == nil, CloudBoundary.classify(input.text) == .ordinary,
+              input.privateReplyExpiry == nil, input.attachments?.isEmpty != false,
+              input.notificationKind == nil, CloudBoundary.classify(input.text) == .ordinary,
               (try? request.steering.validateDevices(in: self)) != nil else { return nil }
+        if let area = scope.areaID, components.pausedAreas?.contains(area) == true { return nil }
+        if let turn = request.deviceTurn {
+            for id in [turn.host, turn.target].compactMap({ $0 }) {
+                guard (try? requirePairedDevice(id)) != nil else { return nil }
+            }
+        }
+        return scope
+    }
+
+    func homeTask(_ run: Run, for device: UUID, now: Date) -> HomeCandidate? {
+        guard run.status == .waiting, (try? requirePairedDevice(device)) != nil,
+              let request = context.requests[run.id], let attempt = request.attemptID,
+              let chat = app.chats.first(where: { $0.id == run.chatID }),
+              let scope = homeFactScope(run, in: chat) else { return nil }
+
+        // Review checks the operation grant. Proactive visibility also requires
+        // the original turn and its device restriction, even on the target chat.
+        if let id = run.handoffID {
+            guard let record = handoffs?.records[id], record.id == id, record.status == .awaitingApproval,
+                  record.targetTaskID == run.id, record.deviceID == request.deviceID,
+                  !record.proposal.source.localOnly || record.deviceID == device,
+                  let origin = homeRunOffset(record.sourceTaskID),
+                  let source = app.chats.first(where: { $0.id == record.sourceChatID }),
+                  homeFactScope(runs[origin], in: source) != nil else { return nil }
+        }
 
         // A waiting run alone is not proof of a live approval. In particular,
         // never downgrade an expired or revoked component review to a generic

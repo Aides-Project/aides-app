@@ -65,10 +65,10 @@ extension ServerState {
         guard let chat = app.chats.first(where: { $0.id == record.sourceChatID && $0.archivedAt == nil }),
               chat.messages.last?.id == record.sourceTaskID, chat.messages.last?.role == .assistant,
               let origin = homeDependencyRun(record.sourceTaskID), origin.status == .completed,
-              homeDependencyVisible(origin, in: chat),
+              homeFactScope(origin, in: chat) != nil,
               let destination = app.chats.first(where: { $0.id == record.targetChatID && $0.archivedAt == nil }),
               let task = homeDependencyRun(record.targetTaskID),
-              context.requests[task.id]?.deviceID == record.deviceID, homeDependencyVisible(task, in: destination),
+              context.requests[task.id]?.deviceID == record.deviceID, homeFactScope(task, in: destination) != nil,
               verifiedPauseHandoff(record, run: task), let digest = task.handoffDigest else { return nil }
 
         var end = record.homeFollowUpEnd
@@ -102,20 +102,6 @@ extension ServerState {
         return runs.last { $0.id == id }
     }
 
-    /// Handoff transcripts are restricted. The only evidence used here is
-    /// operation metadata, never the request text, reply, or private output.
-    private func homeDependencyVisible(_ run: Run, in chat: Chat) -> Bool {
-        guard let pin = context.requests[run.id], pin.scope.workspaceID == workspaceID,
-              pin.sensitiveReply == nil, pin.selection?.messageOnly != true, pin.selection?.selectedOnly != true,
-              pin.needsNewApproval != true, context.mail[run.id] == nil, pendingChatAttachments?[run.id] == nil,
-              context.forgotten[run.inputMessageID] == nil, includesOriginal(run.inputMessageID, through: pin.cutoff),
-              (try? requirePairedDevice(pin.deviceID)) != nil, (try? pin.steering.validateDevices(in: self)) != nil,
-              let scope = try? resolve(chat), pin.accepts(scope),
-              let input = try? run.acceptedInput(in: chat, request: pin).message,
-              input.privateReplyExpiry == nil, CloudBoundary.classify(input.text) == .ordinary else { return false }
-        return true
-    }
-
     /// Match both ends of each queue receipt. Never count other sends in the
     /// same chat, or project the queued text onto the parent's approval card.
     func homeBlockedQueueCount(_ run: Run, for device: UUID) -> Int {
@@ -123,7 +109,7 @@ extension ServerState {
               (try? requirePairedDevice(device)) != nil,
               let head = homeDependencyRun(run.id), head.status == .waiting, head.chatID == run.chatID,
               let chat = app.chats.first(where: { $0.id == head.chatID && $0.archivedAt == nil }),
-              homeDependencyVisible(head, in: chat) else { return 0 }
+              head.handoffID == nil, homeFactScope(head, in: chat) != nil else { return 0 }
         var linked = Set<UUID>()
         for addition in additions {
             let receipt = addition.display
@@ -133,7 +119,7 @@ extension ServerState {
                   pin.queuedAfter == head.id, pin.queueHistoryRevision == nil, pin.deviceID == addition.deviceID,
                   let child = homeDependencyRun(id), child.status == .queued, child.inputMessageID == receipt.id,
                   child.submissionID == addition.requestID, child.submissionDigest == addition.digest,
-                  homeDependencyVisible(child, in: chat) else { continue }
+                  child.handoffID == nil, homeFactScope(child, in: chat) != nil else { continue }
             linked.insert(id)
         }
         return linked.count
