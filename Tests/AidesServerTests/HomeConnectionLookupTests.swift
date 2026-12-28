@@ -77,6 +77,15 @@ struct HomeConnectionLookupTests {
         let saved = try AppJSON.encoder().encode(state.homeAgent)
         #expect(!String(decoding: encoded, as: UTF8.self).contains("Archive 51"))
         #expect(!String(decoding: saved, as: UTF8.self).contains("Archive"))
+        // Search labels are derived again from permitted source records
+        // after reloading, and never cached as part of the Home ledger.
+        var loaded = try AppJSON.decoder().decode(ServerState.self, from: state.workspaceSnapshot())
+        try loaded.restoreRows(state.workspaceRows())
+        loaded.reconcileHome(now: now, force: true)
+        let restored = try loaded.homeSnapshot(for: device, now: now)
+        let matches = loaded.homeConnectionMatches(restored.items, for: device, now: now) { $0 == "Archive 51" }
+        let version = try #require(restored.items.first { $0.connectionID == connection }?.version)
+        #expect(matches[version]?.name == "Archive 51" && matches[version]?.count == 1)
         let facts = state.homeAutomationFacts(now: now)
         #expect(!facts.flatMap(\.evidence).joined().contains("Archive"))
     }

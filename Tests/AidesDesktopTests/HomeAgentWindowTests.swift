@@ -179,11 +179,11 @@ extension HomeAgentDesktopTests {
         case settingsEnglish, compactInterrupted, compactWithdrawn, compactUpdatedTask
         case offline, withdrawn, cited, dependency, queue, editing, history, historyChinese, many, interrupted
         case compactKeyboard, queuedMessage, compactQueuedMessage
-        case updatedTask
+        case updatedTask, compactTrimmed, trimmed
         var settingsPane: Bool { self == .settings || self == .settingsEnglish }
         var english: Bool { compact && self != .compact || [.englishDark, .noModel, .off, .later, .editing, .history, .dependency, .settingsEnglish].contains(self) }
         var dark: Bool { [.englishDark, .compactEnglish, .quiet, .details, .later, .withdrawn, .history, .queue, .settingsEnglish, .compactWithdrawn, .compactKeyboard].contains(self) }
-        var compact: Bool { [.compact, .compactEnglish, .compactInterrupted, .compactWithdrawn, .compactUpdatedTask, .compactKeyboard, .compactQueuedMessage].contains(self) }
+        var compact: Bool { [.compact, .compactEnglish, .compactInterrupted, .compactWithdrawn, .compactUpdatedTask, .compactKeyboard, .compactQueuedMessage, .compactTrimmed].contains(self) }
         var sourceWithdrawn: Bool { self == .withdrawn || self == .compactWithdrawn }
         var theme: DesktopTheme {
             switch self {
@@ -322,6 +322,14 @@ extension HomeAgentDesktopTests {
             snapshot.conversations = [thread]
             reading.select(thread)
             if sample != .cited { reading.draft = sample.english ? "What changed?" : "现在进度如何？" }
+        case .compactTrimmed, .trimmed:
+            var thread = HomeAgentConversation()
+            var turn = HomeAgentConversation.Turn(question: sample.english ? "What is 14 plus 26?" : "14 加 26 是多少？",
+                                                  answer: "40")
+            turn.omittedHistory = true
+            thread.turns = [turn]
+            snapshot.conversations = [thread]
+            reading.select(thread)
         case .conversation:
             var thread = HomeAgentConversation()
             thread.itemID = linked.id
