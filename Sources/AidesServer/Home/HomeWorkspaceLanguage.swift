@@ -28,13 +28,16 @@ struct HomeWorkspaceLanguage {
                  "这批", "这些", "那些", "前面那些", "这份清单", "这个列表", "上述", "上面的", "刚列出", "刚才列")
     }
 
+    var wantsComparison: Bool {
+        mentions("these two", "those two", "both of", "those items", "相比较", "相比", "两项", "这两个", "那两个")
+    }
+
     var continuation: Bool {
         // Navigation can contain politeness and a list noun but no new
         // subject filter. Never apply a fresh filter to yesterday's cursor.
-        let rest = Self.stripped(text, removing: Self.pageWords)
-        guard rest.isEmpty else { return false }
-        return mentions("下一页", "下页", "下批", "下一批", "再列", "往下", "继续", "接着", "其余", "剩下", "剩余", "余下",
-                        "还有", "其他", "别的", "更多", "next", "more", "else", "others", "rest", "continue", "remaining")
+        guard mentions("下一页", "下页", "下批", "下一批", "再列", "往下", "继续", "接着", "其余", "剩下", "剩余", "余下",
+                        "还有", "其他", "别的", "更多", "next", "more", "else", "others", "rest", "continue", "remaining", "keep going", "after those", "一批") else { return false }
+        return Self.stripped(text, removing: Self.pageWords).isEmpty
     }
 
     var allDevices: Bool {
@@ -50,6 +53,12 @@ struct HomeWorkspaceLanguage {
     /// “Completed and failed” has two. A queue waiting to run does not
     /// imply it is waiting for the user.
     func predicates() -> Set<WorkStatus> {
+        if workspace && mentions("也算", "也要列", "也要包括", "也要包含", "也包括", "也包含", "也列") {
+            let clauses = text.split(whereSeparator: { ",，。;；".contains($0) })
+            if let first = clauses.first, clauses.count > 1, HomeWorkspaceLanguage(String(first)).states.isEmpty {
+                return []
+            }
+        }
         let inclusive = ["including", "include ", "even the", "even if", "as well as", "包括", "包含", "哪怕", "即使"]
             .compactMap { text.range(of: $0)?.lowerBound }.min()
         if workspace, let inclusive {
@@ -74,7 +83,7 @@ struct HomeWorkspaceLanguage {
         if mentions("finished", "completed", "done", "wrapped up", "完成", "结束", "做完") { values.insert(.completed) }
         if mentions("scheduled", "已安排", "已计划") { values.insert(.scheduled) }
         if mentions("failed", "failure", "失败", "出错") { values.insert(.failed) }
-        if mentions("canceled", "cancelled", "取消了", "已取消") { values.insert(.cancelled) }
+        if mentions("canceled", "cancelled", "取消了", "已取消", "取消的") { values.insert(.cancelled) }
         if !values.isEmpty && mentions("waiting for me", "waiting for my", "pending approval", "待办", "审批", "等我", "等待我") {
             values.insert(.waiting)
         }
@@ -91,29 +100,31 @@ struct HomeWorkspaceLanguage {
         "包括在内", "也要包括", "也要包含", "包括", "包含", "也算", "在内", "一并", "也要", "每个", "所有", "全部", "全量",
         "不论状态", "各种状态", "按状态", "进行中的", "仍然", "仍在", "仍", "至今", "到现在", "到目前为止", "已经",
         "队列中", "队列里", "等待运行", "等待执行", "等待开始", "待执行", "尚未开始", "发出的", "创建", "提交", "下发",
+        "一项项", "逐项", "逐个", "依次", "核对", "从头到尾", "过一遍", "全部状态", "所有状态",
+        "只列", "只看", "只要", "指定", "我想", "算上", "取消的", "再给", "列", "每一项", "所有任务", "只", "给", "个", "想",
         "正在排队", "已排入", "我", "把", "将", "并", "及", "与", "或", "也", "中", "里", "下", "全", "吧", "能", "吗"
     ]
     static let scopeTokens = Set("""
-        could would may you kindly thanks thank give get fetch find provide return see display list out across
-        entire whole every everything each both all jobs job workspace their full complete overview report
+        d like want please could would may you kindly thanks thank give get fetch find provide return see display list out across
+        name altogether ended came even only entire whole every everything each both all jobs job workspace their full complete overview report
         including include includes even ones regardless whether well as that have had current far until since
         also in too yet queue backlog started waiting run for still status all states pending state created
-        originating origin originate originated issued assigned submitted named sent launched summarize summary
+        submit send sent originating origin originate originated issued assigned submitted named sent launched summarize summary
         """.split(whereSeparator: \.isWhitespace).map(String.init))
 
-    private static let pageWords = [
-        "下一页", "下页", "下一批", "下批", "剩下", "剩余", "余下", "其余", "其他", "别的", "继续", "接着", "往下", "还有",
+    private static let pageWords = ([
+        "后面", "往后", "接下来", "最后", "一批", "再看", "请给", "看看", "后续", "下面", "没", "翻", "下一页", "下页", "下一批", "下批", "剩下", "剩余", "余下", "其余", "其他", "别的", "继续", "接着", "往下", "还有",
         "更多", "哪些", "什么", "任务", "结果", "事项", "一页", "再", "列", "请", "的", "吗", "呢", "看", "有", "项"
-    ] + scopeWords
+    ] + scopeWords).sorted { $0.count > $1.count }
     private static let pageTokens = Set("""
-        next more else page batch another any others rest continue remaining left results items tasks what which
+        from there did i those after that this list of next more else page batch another any others rest continue remaining left results items tasks what which
         keep going show please the and are there me a of in can do we us is it on
         """.split(whereSeparator: \.isWhitespace).map(String.init))
 
     private static func stripped(_ line: String, removing phrases: [String]) -> [String] {
         var remainder = line
         if line.contains(where: { !$0.isASCII }) {
-            for phrase in phrases.sorted(by: { $0.count > $1.count }) {
+            for phrase in phrases {
                 remainder = remainder.replacingOccurrences(of: phrase, with: " ")
             }
         }

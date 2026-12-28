@@ -18,6 +18,7 @@ extension ServerState {
                 if query.compare { return .init(.choose) }
             }
             guard count > 0, count <= HomeOverviewPage.limit else { break }
+            if query.compare && query.positions.isEmpty && count < 2 { return .init(.choose) }
             var positions = query.positions
             if positions.isEmpty {
                 guard count == 1 || query.compare else { break }

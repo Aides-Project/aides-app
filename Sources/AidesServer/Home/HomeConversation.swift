@@ -61,7 +61,8 @@ struct HomeReplyPlan: Sendable {
            last.updatedTaskIDs?.isEmpty != false {
             // Do not carry a draft over to a different task or a changed fact.
             if action.itemID == nil && (last.itemVersions != nil || last.tasks != nil) {
-                source = state.homeOverviewPage(question: "Compare them", snapshot: snapshot,
+                let selection = max(last.itemVersions?.count ?? 0, last.tasks?.count ?? 0) > 1 ? "Compare them" : "That one"
+                source = state.homeOverviewPage(question: selection, snapshot: snapshot,
                                                 conversation: conversation, device: device, now: now)
             }
             let pins = source.rows.compactMap { $0.task?.reference }

@@ -16,6 +16,7 @@ struct HomeOverviewQuery {
     var terms: [String] = []
     var positions: [Int] = []
     var compare = false
+    var requiresList = false
     var absolutePosition: Int?
     var countOnly = false
     var wantsPriority = false
@@ -45,7 +46,7 @@ struct HomeOverviewQuery {
         let writing = HomeWriting(question: text) == .compose
         let draftFollowUp = has("about it", "about them", "for this one", "针对这", "关于这") ||
             (writing && has("these", "those", "them", "the list", "above", "这些", "这几", "它们", "上述", "以上", "这份列表"))
-        let workspaceDraft = writing && (language.workspace || has("task", "approval", "pending decision", "任务", "待办", "审批"))
+        let workspaceDraft = writing && has("task", "job", "workspace", "approval", "pending decision", "工作区", "任务", "待办", "审批")
         countOnly = has("how many", "total number", "count ", "多少", "几个", "几项", "总数", "数量")
         wantsPriority = has("which first", "comes first", "do first", "go first", "handle first", "first priority", "priority", "urgent", "earliest", "prioriti", "先做", "先看", "先处理", "优先", "最急", "紧急", "最早")
         implicitDraft = writing && has("summary", "response", "reply", "report", "update", "回复", "报告", "汇总", "摘要", "总结")
@@ -108,7 +109,7 @@ struct HomeOverviewQuery {
                          "来自", "发起", "创建", "提交", "发出")
         if language.allDevices { deviceRole = nil }
         else if origin { deviceRole = .origin }
-        else if has("目标设备", "指定设备", "target device", "targeting", "targeted at") { deviceRole = .target }
+        else if has("目标设备", "指定设备", "target device", "targeting", "targeted at", "send to ", "sent to ", "assigned to run on") || (has("指定") && has("执行", "运行")) { deviceRole = .target }
         else if host || has("executed by", "running on ", "run on ", "executed on ", "assigned to ", "上执行", "上运行", "负责执行") {
             deviceRole = .execution
         } else if here { deviceRole = .origin }
@@ -117,10 +118,21 @@ struct HomeOverviewQuery {
             if here { participant = .caller }
             else if host { participant = .host }
         }
-        compare = has("compare", "these two", "both of", "between them", "difference", "which of them",
+        compare = language.wantsComparison || has("compare", "these two", "both of", "between them", "difference", "which of them",
                       "比较", "两项", "这两个", "它们", "区别", "这几项", "这些", "哪项更")
-        guard let ranks = Self.ordinals(in: text, comparing: compare),
+        requiresList = compare || language.refersToList || draftFollowUp || countOnly
+        guard let (selection, pageNumber) = Self.pageSelection(text),
+              let ranks = Self.ordinals(in: selection, comparing: compare),
               ranks.isEmpty || !exact else { focus = .choose; return }
+        if let pageNumber {
+            guard !compare, ranks.count == 1, let rank = ranks.first, rank <= HomeOverviewPage.limit else {
+                focus = .choose
+                return
+            }
+            absolutePosition = (pageNumber - 1) * HomeOverviewPage.limit + rank - 1
+            focus = .detail
+            return
+        }
         if ranks.contains(where: { $0 > HomeOverviewPage.limit }) {
             guard ranks.count == 1, let rank = ranks.first, !compare else { focus = .choose; return }
             absolutePosition = rank - 1
@@ -128,7 +140,7 @@ struct HomeOverviewQuery {
             return
         }
         positions = ranks.map { $0 - 1 }
-        if !positions.isEmpty || ((draftFollowUp || language.refersToList) && !exact) {
+        if !positions.isEmpty || ((draftFollowUp || language.refersToList || language.wantsComparison) && !exact) {
             focus = .detail
             return
         }
@@ -329,10 +341,11 @@ extension ServerState {
         let absolute = query.absolutePosition
         let continuation = query.focus == .more
         let requestedCount = query.countOnly
+        let comparing = query.compare
         let whole = query.focus == .detail && query.positions.isEmpty && absolute == nil && fromList
         if query.focus == .detail && absolute == nil && !whole {
             guard !conversation.turns.isEmpty else {
-                if query.positions.isEmpty, items.count == 1 { return .init(.detail, rows: [row(items[0])]) }
+                if !query.requiresList, !query.countOnly, query.positions.isEmpty, items.count == 1 { return .init(.detail, rows: [row(items[0])]) }
                 return .init(.choose)
             }
             var detail = homeOverviewDetail(query, conversation: conversation, items: items, device: device, now: now)
@@ -424,6 +437,7 @@ extension ServerState {
                 include(candidate)
             }
             scan.finish(&page, previous: previous, rechecking: rechecking, exact: query.exact)
+            if whole && comparing && page.rows.count < 2 && page.issue == nil { return .init(.choose) }
             return page
         }
 
@@ -452,6 +466,7 @@ extension ServerState {
             include(item.map { row($0, resolved: task) } ?? .init(item: nil, task: task))
         }
         scan.finish(&page, previous: previous, rechecking: rechecking, exact: query.exact)
+        if whole && comparing && page.rows.count < 2 && page.issue == nil { return .init(.choose) }
         return page
     }
 }

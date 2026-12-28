@@ -9,6 +9,31 @@ struct HomeOverviewScope: Codable, Equatable, Sendable {
 }
 
 extension HomeOverviewQuery {
+    /// When the question names a page, both the page and position must be
+    /// verified before an offset can be calculated. No guessing from a
+    /// dangling ordinal or interpreting the page number as the item number.
+    static func pageSelection(_ text: String) -> (String, Int?)? {
+        let chinesePage = text.contains("页") && text.components(separatedBy: "第").dropFirst().contains {
+            $0.trimmingCharacters(in: .whitespaces).drop(while: \.isNumber).drop(while: \.isWhitespace).first == "页"
+        }
+        guard chinesePage || text.split(whereSeparator: { !$0.isLetter }).contains("page") else { return (text, nil) }
+        let pattern = #"(?:第\s*[^第页\s]+\s*页|\b[\p{L}\p{N}]+\s+page\b(?!\s+\d)|\bpage\s+\d+\b)"#
+        guard let range = text.range(of: pattern, options: .regularExpression) else { return nil }
+        var remainder = text
+        remainder.removeSubrange(range)
+        guard !remainder.contains("页"), !remainder.contains("page") else { return nil }
+        let number = text[range].replacingOccurrences(of: "page", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let page: Int
+        if let value = Int(number) { page = value }
+        else {
+            guard let ranks = ordinals(in: number, comparing: true), ranks.count == 1 else { return nil }
+            page = ranks[0]
+        }
+        guard page > 0 && page <= Int.max / HomeOverviewPage.limit else { return nil }
+        return (remainder, page)
+    }
+
     /// Within a displayed page ordinals remain local. A larger explicit
     /// ordinal is resolved only against a freshly verified whole list.
     static func ordinals(in text: String, comparing: Bool) -> [Int]? {
@@ -59,7 +84,7 @@ extension HomeOverviewQuery {
             let preceding = words[..<index].suffix(2)
             if preceding.contains(where: { $0.hasSuffix("ty") || $0 == "hundred" || $0 == "thousand" }) { return nil }
             if rank >= HomeOverviewPage.limit || comparing || words.count == 1 ||
-                (index + 1 < words.count && ["one", "item", "task"].contains(words[index + 1])) ||
+                (index + 1 < words.count && ["one", "item", "task", "entry", "result", "job", "row"].contains(words[index + 1])) ||
                 (index == 1 && words.count == 2 && words.first == "the") {
                 result.append(rank + 1)
             }

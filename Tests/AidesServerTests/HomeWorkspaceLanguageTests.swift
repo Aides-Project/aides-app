@@ -26,6 +26,17 @@ struct HomeWorkspaceLanguageTests {
         }
     }
 
+    @Test func explicitPageAndEntryAreIndependent() {
+        for text in ["the third entry on the first page", "第二页的第四项", "page 2, the second result"] {
+            let query = HomeOverviewQuery(text)
+            #expect(query.focus == .detail && query.positions.isEmpty)
+            let expected = text.hasPrefix("the") ? 2 : (text.hasPrefix("第") ? 11 : 9)
+            #expect(query.absolutePosition == expected)
+        }
+        #expect(HomeOverviewQuery("What is on page 3?").focus == .choose)
+        #expect(HomeOverviewQuery("the ninth task on the first page").focus == .choose)
+    }
+
     @Test func roleAndQuotedTitleSurviveScaffolding() {
         for (text, device) in [("请列出这台电脑上发起的所有任务。", HomeOverviewQuery.DeviceRole.origin),
                                 ("Which jobs were submitted from this Mac?", .origin),

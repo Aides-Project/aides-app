@@ -112,10 +112,10 @@ extension HomeOverviewPage {
         if !forModel, let total = totalMatches, countOnly || hasMore || continuation || issue != nil {
             if hasMore || continuation {
                 lines.append(zh ? "当前可核实的匹配项共 \(total) 项，本页显示 \(rows.count) 项。" :
-                    "I can verify \(total) matches. This page shows \(rows.count).")
+                    "There are \(total) verified matches. This page shows \(rows.count).")
             } else {
                 lines.append(zh ? "当前可核实的匹配项共 \(total) 项。" :
-                    (total == 1 ? "I can verify one match in the current scope." : "I can verify \(total) matches in the current scope."))
+                    (total == 1 ? "There is 1 verified match in the current scope." : "There are \(total) verified matches in the current scope."))
             }
         }
         if focus == .change {
