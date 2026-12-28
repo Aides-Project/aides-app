@@ -115,7 +115,11 @@ extension AgentScaleTests {
                                      now: .now, deadline: turn.deadline)
             let receipts = (await latest()).agentReceipts(claim.run.id).count
             print("TWO_PAGES receipts=\(receipts) sources=\(turn.verifiedCount) missing=\(turn.missingCount) finished=\(loop.finished) hostStop=\(decision == .answer)")
-            #expect((decision == .answer) == !gap)
+            // The guide and two pages spend all three lookup calls. Running
+            // out of budget must not mark an incomplete page as verified.
+            #expect(decision == .answer)
+            #expect(!LookupLimits.permitsCall(after: turn.calls))
+            #expect(loop.finished == !gap)
             #expect(turn.missingCount == (gap ? 1 : 0) && turn.verifiedCount == 1 && receipts == 2)
             if available != nil {
                 var recovered = try await TurnSession(pin, latest: latest, work: claim.run, model: f.model,
@@ -128,6 +132,9 @@ extension AgentScaleTests {
         #expect((await latest()).agentReceipts(claim.run.id).count == expected)
         let reply = try turn.plan(.reply, model: f.model)
         #expect(!reply.input.applicationInstructions.contains(hint))
+        if available != nil {
+            #expect(reply.input.applicationInstructions.contains("Only 2 of the requested first 3 rows") == gap)
+        }
         let references = reply.input.blocks.filter { $0.text.contains("Always compare") }
         #expect(references.contains { $0.text.contains("R17") })
         #expect(references.count == expected)
