@@ -15,7 +15,7 @@ struct SubscriptionBudgetTests {
 
     // No socket, credential service or remote catalog. The same model label
     // appears on the two independent billing routes.
-    static func subscriptionHost(_ host: Host, fields: @escaping @Sendable () -> String) async throws -> AidesService {
+    static func subscriptionHost(_ host: AidesServer.Host, fields: @escaping @Sendable () -> String) async throws -> AidesService {
         let provider = ChatGPTConnection.Provider(
             exchange: { _, _, _, _ in
                 try JSONDecoder().decode(ChatGPTPlan.Tokens.self, from: Data(
