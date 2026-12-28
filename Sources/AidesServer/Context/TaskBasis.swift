@@ -231,7 +231,7 @@ extension ContextRequest {
         // stand apart from a quotation. Recheck the whole source policy
         // and keep all unrelated discovery closed.
         var listOnly = false
-        var listNames = [String: Int]()
+        var listNames = [String: [UUID]]()
         if lookup == .messageOnly || lookup == .noDiscovery, fileLookup, !literal, local, !work.approvedCloud,
            selection?.lookup == true, selection?.limitedToMessage != true, selection?.selectedOnly != true,
            requestedRecall == .standard, !intent.supplied, !intent.documents, !intent.methods,
@@ -249,8 +249,8 @@ extension ContextRequest {
             if bounds.restatedPage || bounds.excludedLabel != nil, !bounds.forbidden, !bounds.prior, !bounds.method,
                bounds.scope == approved, LookupScope(directives, explicitListRead:true) == .standard {
                 if let other = bounds.excludedLabel {
-                    listNames[action.component.lowercased()] = 0
-                    listNames[other] = 0
+                    listNames[action.component.lowercased()] = []
+                    listNames[other] = []
                 }
                 listOnly = true
                 lookup = .noMethods
@@ -415,12 +415,17 @@ extension ContextRequest {
             // A contrast can only narrow one explicit grant. Check exact
             // titles in this same eligible set without opening the other
             // list or including its package or operation in the basis.
-            if !listNames.isEmpty, binding.kind == .connector,
-               approved.contains(binding.id) || (!binding.manual && !LocalDatasetUse.applies(binding, in: state)),
+            if !listNames.isEmpty, binding.kind == .connector, !binding.manual || approved.contains(binding.id),
                let settings = state.components.settings[binding.id], settings["connection"] == nil,
-               settings["operations"]?.strings.isEmpty == false, settings["dataset"]?.uuid != nil,
-               let name = settings["name"]?.stringValue?.lowercased(), listNames[name] != nil {
-                listNames[name, default: 0] += 1
+               settings["operations"]?.strings.isEmpty == false,
+               let name = (settings["name"]?.stringValue ?? state.installed?[binding.component]?.manifest.name)?.lowercased(),
+               let matches = listNames[name], matches.count < 2,
+               approved.contains(binding.id) || !LocalDatasetUse.applies(binding, in: state) {
+                // An ambiguous or shared dataset cannot establish separation.
+                let datasets = ServerState.datasetIDs(settings)
+                if datasets.count == 1, let id = datasets.first, state.components.datasets[id]?.area == binding.area {
+                    listNames[name]?.append(id)
+                }
             }
             if listOnly && !approved.contains(binding.id) { continue }
             // A method may need a connector installed. Its presence grants
@@ -469,7 +474,8 @@ extension ContextRequest {
                 grants[binding.id.uuidString] = try state.agentGrant(binding, settings)
             }
         }
-        if listNames.values.contains(where: { $0 != 1 }) {
+        if !listNames.isEmpty, listNames.values.contains(where: { $0.count != 1 }) ||
+            Set(listNames.values.joined()).count != 2 {
             lookup = .messageOnly
             bindings.removeAll()
             packages.removeAll()
