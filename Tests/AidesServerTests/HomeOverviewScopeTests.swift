@@ -207,6 +207,8 @@ struct HomeOverviewScopeTests {
             let query = try plan(text, in: state, by: f.owner, id: id)
             try query.save(query.answer(interpretation: nil).text, in: &state, now: .now)
         }
+        let fresh = try plan("Have all tasks in the whole workspace received replies?", in: state, by: f.owner, id: id)
+        #expect(fresh.page.totalMatches == 11 && fresh.page.replyCount == 0)
         let current = try plan("Has that one started?", in: state, by: f.owner, id: id)
         #expect(current.tasks.count == 1)
         let group = try plan("Does the entire batch have an assistant message?", in: state, by: f.owner, id: id)
@@ -255,6 +257,54 @@ struct HomeOverviewScopeTests {
         }
         let inverted = try plan("Are tasks without an answer still running?", in: state, by: f.owner, id: id)
         #expect(inverted.page.totalMatches == nil && !inverted.supportsGeneration)
+    }
+
+    @Test func unresolvedRestrictionsCannotTurnIntoAnEarlierGroup() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        _ = try await queue(10, in: f)
+        var state = await f.service.store.snapshot()
+        let id = UUID()
+        let question = "List all tasks"
+        let initial = try plan(question, in: state, by: f.owner, id: id)
+        try initial.save(initial.answer(interpretation: nil).text, in: &state, now: .now)
+        for thread in [id, UUID()] {
+            for text in ["Do all tasks that are not queued have replies?", "未排队的任务都收到回复了吗？",
+                         "Have all the Snowdrop tasks had an answer?", "Do all jobs in project Atrium have replies?"] {
+                let answer = try plan(text, in: state, by: f.owner, id: thread)
+                #expect(answer.page.totalMatches == nil && answer.tasks.isEmpty && !answer.supportsGeneration, "\(text)")
+            }
+        }
+        let proof = try plan("Did those tasks in the list actually get delivered?", in: state, by: f.owner, id: id)
+        #expect(proof.page.receiptOnly && proof.tasks.isEmpty && proof.items.isEmpty && !proof.supportsGeneration)
+    }
+
+    @Test func repeatedOriginKeepsItsStateAndRequiresAnExactDevice() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        _ = try await queue(10, in: f)
+        var state = await f.service.store.snapshot()
+        var board = state.devices ?? DeviceBoard()
+        board.aliases = [DeviceAlias(f.owner, value: "南楼"), DeviceAlias(f.peer, value: "Desk")]
+        state.devices = board
+        let id = UUID()
+        for question in ["List all tasks", "Of those, which queued tasks came from 南楼?", "From 南楼"] {
+            let result = try plan(question, in: state, by: f.owner, id: id)
+            #expect(result.page.totalMatches == 10 && result.tasks.count == 8, "\(question)")
+            try result.save(result.answer(interpretation: nil).text, in: &state, now: .now)
+        }
+        for question in ["From 南楼西侧", "只看来自南楼平板的", "Only from 南楼 二号机"] {
+            let missing = try plan(question, in: state, by: f.owner, id: id)
+            #expect(missing.tasks.isEmpty && missing.page.totalMatches == nil, "\(question)")
+        }
+        let next = try plan("Next page", in: state, by: f.owner, id: id)
+        #expect(next.page.status == .queued && next.tasks.count == 2 && next.page.totalMatches == 10)
+        let refresh = try plan("Refresh the list", in: state, by: f.owner, id: id)
+        #expect(refresh.page.status == .queued && refresh.page.totalMatches == 10)
+        board.aliases = [DeviceAlias(f.peer, value: "南楼"), DeviceAlias(f.owner, value: "Desk")]
+        state.devices = board
+        let changed = try plan("Refresh the list", in: state, by: f.owner, id: id)
+        #expect(changed.tasks.isEmpty && changed.page.totalMatches == nil)
     }
 
     @Test func hiddenMatchChangesInvalidateTheCountAndEarlierOrdinals() async throws {
