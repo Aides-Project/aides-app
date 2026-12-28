@@ -548,10 +548,14 @@ extension HomeAgentDesktopTests {
     /// Keep the shipping picker's nonactivating child invisible and unable
     /// to intercept pointer events. The parent is never brought on screen.
     private final class ScopeKeyPanel: NSPanel {
+        weak var optionsPanel: NSWindow?
+
         override func addChildWindow(_ child: NSWindow, ordered place: NSWindow.OrderingMode) {
+            // AppKit orders a parent in with a presented child, even when
+            // both have zero alpha. Keep the real picker panel detached.
             child.alphaValue = 0
             child.ignoresMouseEvents = true
-            super.addChildWindow(child, ordered: place)
+            optionsPanel = child
         }
     }
 
@@ -587,7 +591,11 @@ extension HomeAgentDesktopTests {
         panel.alphaValue = 0
         panel.ignoresMouseEvents = true
         panel.contentView = host
-        defer { panel.makeFirstResponder(nil); panel.close() }
+        defer {
+            panel.optionsPanel?.orderOut(nil)
+            panel.makeFirstResponder(nil)
+            panel.close()
+        }
         func settle() async throws {
             host.layoutSubtreeIfNeeded()
             try await Task.sleep(for: .milliseconds(110))
@@ -604,12 +612,18 @@ extension HomeAgentDesktopTests {
         let origin = try #require(picker("home-agent-scope-origin", in: host))
         let target = try #require(picker("home-agent-scope-target", in: host))
         let editor = try #require(composer(in: host))
-        func key(_ code: UInt16, _ text: String) throws {
-            try #require(!panel.isVisible && panel.firstResponder !== editor)
+        func key(_ code: UInt16, _ text: String, at site: Testing.SourceLocation = #_sourceLocation) throws {
+            try #require(!panel.isVisible && panel.alphaValue == 0 && panel.ignoresMouseEvents, sourceLocation: site)
+            try #require(panel.firstResponder !== editor, sourceLocation: site)
             let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber, context: nil,
                 characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: code))
             panel.sendEvent(event)
+            if let options = panel.optionsPanel {
+                options.orderOut(nil)
+                try #require(!options.isVisible && options.alphaValue == 0 && options.ignoresMouseEvents, sourceLocation: site)
+            }
+            try #require(!panel.isVisible, sourceLocation: site)
         }
         panel.recalculateKeyViewLoop()
         try #require(panel.makeFirstResponder(origin))
