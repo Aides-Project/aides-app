@@ -147,6 +147,16 @@ extension AgentScaleTests {
             state.revise()
             return ids
         }
+        if singleGrant {
+            try await chat.reply("Coral log used code WG89.", answer: "Noted.")
+            let note = ContextNote(scope: .chat(f.chat.id), topic: "Coral log", value: "Coral log belongs to CS19.")
+            try await store.update { state in
+                try state.editMemory(.init(state.contextRevision ?? 0, .save(note)), device: f.owner)
+                state.app.settings.preference = "Always include FZ76."
+                state.app.settings.preferenceRevision += 1
+                state.revise()
+            }
+        }
         var choice = TurnSelection(revision: await store.snapshot().contextRevision ?? 0)
         choice.modelID = f.model.id
         choice.lookup = true
@@ -158,7 +168,12 @@ extension AgentScaleTests {
         let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
         if singleGrant {
             let basis = try #require(pin.basis)
+            #expect(basis.isolated)
+            #expect(base.preference == nil && base.history.isEmpty)
             #expect(basis.recall == .excluded && basis.workspaceRead == nil)
+            let saved = try AppJSON.encoder().encode(basis)
+            let restored = try AppJSON.decoder().decode(TaskBasis.self, from: saved)
+            #expect(restored.isolated && restored.operationGrants == basis.operationGrants)
             #expect(basis.documents.isEmpty && basis.notes.isEmpty)
             #expect(basis.operationGrants?.count == 1 && basis.operationGrants?[ids[0].uuidString] != nil)
         }
@@ -194,6 +209,13 @@ extension AgentScaleTests {
         #expect(receipts.count == (permitted ? 1 : 0))
         let reply = try turn.plan(.reply, model: f.model)
         let wire = try reply.input.reviewableText()
+        if singleGrant {
+            for marker in ["WG89", "CS19", "FZ76"] {
+                #expect(!menu.contains(marker) && !wire.contains(marker))
+            }
+            let dispatch = DispatchPolicy(claim: claim, model: f.model, plan: reply, registry: chat.registry)
+            try dispatch.validate(await live())
+        }
         #expect(!wire.contains("group-1-"))
         #expect(wire.contains("group-0-2") == permitted)
         if permitted { #expect(receipts.first?.1["binding"]?.uuid == ids[0]) }
