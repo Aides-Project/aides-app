@@ -102,9 +102,10 @@ extension AgentScaleTests {
             // Simulate the same final dispatch decision as the ordinary agent.
             let decision = loop.next(eligible: turn.needsLookup, consumed: turn.calls, reads: turn.reads,
                                      now: .now, deadline: turn.deadline)
-            print("TWO_PAGES hits=\(turn.verifiedCount) missing=\(turn.missingCount) finished=\(loop.finished) hostStop=\(decision == .answer)")
+            let receipts = (await latest()).agentReceipts(claim.run.id).count
+            print("TWO_PAGES receipts=\(receipts) sources=\(turn.verifiedCount) missing=\(turn.missingCount) finished=\(loop.finished) hostStop=\(decision == .answer)")
             #expect(decision == .answer)
-            #expect(turn.missingCount == 0 && turn.verifiedCount == 2)
+            #expect(turn.missingCount == 0 && turn.verifiedCount == 1 && receipts == 2)
         }
         #expect((await latest()).agentReceipts(claim.run.id).count == expected)
         let reply = try turn.plan(.reply, model: f.model)
