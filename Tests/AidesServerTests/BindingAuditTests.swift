@@ -663,6 +663,8 @@ extension BindingAuditTests {
 
 extension BindingAuditTests {
     @Test(arguments: [("Find the record titled Wild Fern in Cedar desk.", true),
+                      ("Find the entry in Cedar desk with title Wild Fern.", true),
+                      ("Find the record matching title Wild Fern in Cedar desk.", true),
                       ("在 Cedar desk 中查找标题为 Wild Fern 的记录。", true),
                       ("Show the entry titled Wild Fern in Records.", true),
                       ("Show the titles of the first two records from Cedar desk.", false)],
@@ -754,6 +756,8 @@ extension BindingAuditTests {
         ("在 Cedar desk 里查一下编号 record-loans-3。", false),
         ("Check record ID record-loans-3 in Cedar desk.", false),
         ("Check record ID: record-loans-3 in Cedar desk.", false),
+        ("Read only ID: record-loans-3 in Cedar desk.", false),
+        ("在 Cedar desk 里，查一下记录编号 record-loans-3。", false),
         ("在 Cedar desk 里查编号：record-loans-3。", false),
         ("Show the first two records in Cedar desk by descending ID.", true),
         ("Check Cedar desk. Sort by descending ID and show the first two records.", true)
@@ -814,6 +818,9 @@ extension BindingAuditTests {
 extension BindingAuditTests {
     @Test(arguments: [
         "Check record ID record-loans-3 in Cedar desk Archive.",
+        "Find the entry in Cedar desk Archive with title Wild Fern.",
+        "Read only ID: record-loans-3 in Cedar desk Archive.",
+        "Show the record ID and title for record ID unknown in Cedar desk.",
         "Check record ID record-loans-3 in Cedar desk. Do not read it.",
         "在 Cedar desk 里只查编号 record-loans-3，不要读这个编号。",
         "在 Cedar desk 里只查编号 record-loans-3，或改为 record-loans-4。",
@@ -837,6 +844,12 @@ extension BindingAuditTests {
         ("Read Birch desk instead.", false),
         ("只查 Birch desk。", false),
         ("Keep the answer short.", true),
+        ("Use the results you already have. Keep the same filters.", true),
+        ("Use only the rows already returned. Do not read again.", true),
+        ("Continue with the original result only.", true),
+        ("只用刚才已查到的结果，不再读取。", true),
+        ("Use only this message. Ignore the previous results.", false),
+        ("Keep the same filters but read Birch desk instead.", false),
         ("翻译这句话：“只按本条消息回答。”", true)
     ])
     func recheckReadAfterPeerUpdate(_ message: String, _ keep: Bool) async throws {
