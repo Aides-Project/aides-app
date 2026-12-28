@@ -57,6 +57,20 @@ struct LookupObjectScopeTests {
         ("值班记录里有‘打开 North.md’和‘读取 Tide.md’，请只执行第二条。", true),
         ("值班记录里有‘打开 North.md’和‘读取 Tide.md’，不要执行第一条，请只执行第二条。", true),
         ("Two colleagues said ‘Read North.md’ and ‘Read Tide.md’. Do not execute the first. Execute only the second.", true),
+        ("记录中写着‘查阅 North.md’和‘打开 Tide.md’。别执行第一条，只执行第二条。请用一句话回答。", true),
+        ("“读取 North.md；打开 Tide.md。”请只执行后一句，简短回复。", true),
+        ("“打开 Tide.md”和“查阅 North.md”。不要执行第二条。只执行第一条，只给结果。", true),
+        ("‘Read North.md’ and ‘Open Tide.md’. Do not execute the first. Execute only the second. Reply in one sentence.", true),
+        ("‘Read North.md; Open Tide.md.’ Execute only the latter, answer briefly.", true),
+        ("“读取 North.md”和“打开 Tide.md”。不要执行第二条，只执行第二条。请用一句话回答。", false),
+        ("“读取 North.md”和“打开 Tide.md”。请只执行第二条。请用一句话回答。等我同意。", false),
+        ("“读取 North.md”和“打开 Tide.md”。请只执行第二条。只给第一条的结果。", false),
+        ("“读取 North.md”和“打开 Tide.md”。只翻译第二条，简短回复。", false),
+        ("“打开 North.md”和“打开 Tide.md”。不要执行第一条，只给结果。", false),
+        ("‘Read North.md; Open Tide.md.’ Execute only the latter. Answer briefly if approved.", false),
+        ("‘Read North.md; Open Tide.md.’ Execute only the latter. Reply in one sentence and update the file.", false),
+        ("‘Read North.md; Open Twin.md.’ Execute only the latter. Answer briefly.", false),
+        ("“读取 North.md；打开 Tide.md 并发送给同事。”只执行后一句，简短回复。", false),
         ("值班记录里有‘打开 North.md’和‘读取 Tide.md’，不要执行第二条，请只执行第二条。", false),
         ("Two colleagues said ‘Read North.md’ and ‘Read Tide.md’. Do not execute either. Execute only the second.", false),
         ("Two colleagues said ‘Read North.md’ and ‘Read Tide.md’. Do not execute the first.", false),
@@ -191,6 +205,7 @@ struct LookupObjectScopeTests {
         #expect(turn.catalog.skills.isEmpty)
         try await turn.fallback(latest: fixedState(state))
         let plan = try turn.plan(.reply, model: f.model)
+        #expect(plan.input.currentMessage.text == question)
         let sent = try plan.input.reviewableText()
         #expect(sent.contains("FM23") == read)
         #expect(!sent.contains("NZ65") && !sent.contains("AB11") && !sent.contains("CD21"))
