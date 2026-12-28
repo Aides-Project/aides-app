@@ -1156,9 +1156,12 @@ struct TurnSession: Sendable {
 
     var lookupFormat: String {
         let responses = Set(offers.map(\.op))
-        var lines = ["Next step only. Output one JSON object. Choose exactly ONE form. Never combine them."]
+        let raw = "One raw JSON object. No Markdown, extra fields or reply text."
+        var lines = [local ? raw + " Choose ONE form." :
+            "Next step only. Output one JSON object. Choose exactly ONE form. Never combine them."]
         switch readBarrier {
         case .denied, .missing:
+            if local { return #"No requests. Output only raw JSON {"action":"answer"}"# }
             return #"Next step only. No request permitted. Return {"action":"answer"}."#
         case .load:
             if offers.isEmpty {
@@ -1171,9 +1174,10 @@ struct TurnSession: Sendable {
         case .ready:
             if singleList {
                 return """
-                Output one JSON object. If the requested count is clear from the user or the applicable method branch, use
+                \(raw)
+                If the user or method branch gives a clear count, use
                 {"requests":[{"op":"read_operation","handle":"<copy>","input":{"limit":N}}]}
-                Copy the listed handle and replace N with a positive integer. Respect the latest user choice and limit.
+                Copy the handle. Set N to a positive integer. Respect the latest user choice and limit.
                 If done, blocked or uncertain return {"action":"answer"}.
                 """
             }
@@ -1185,7 +1189,7 @@ struct TurnSession: Sendable {
                 last?.outcome == .hit && gaps.isEmpty
             if received, let page = pageReceipt, page.fingerprint == last?.fingerprint,
                offers.count == 1, responses.contains("read_operation") {
-                return #"Return {"action":"answer"} if the page suffices or you are blocked or uncertain. Only for a distinct unmet requirement return {"requests":[{"op":"read_operation","handle":"<copy>","input":{}}]}. Use listed fields within user limits. Never repeat a read."#
+                return #"\#(raw) Done, blocked or unsure? Use {"action":"answer"}. For unmet needs use {"requests":[{"op":"read_operation","handle":"<copy>","input":{}}]}. Listed fields only. Obey user limits. No repeats."#
             }
             if received {
                 lines.append("The previous read returned evidence. Do not repeat it. Stop unless a different request is still needed.")

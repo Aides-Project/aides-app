@@ -12,6 +12,9 @@ struct LookupTests {
         for invalid in [#"{"requests":[]}"#, #"{"requests":[{"op":"execute"}]}"#,
                         #"{"requests":[{"op":"load_skill","handle":"s1","url":"file:///bad"}]}"#,
                         #"{"requests":[{"op":"load_skill","handle":null}]}"#,
+                        #"{"action":"answer","text":"Done."}"#,
+                        #"{"action":"answer"} The request is complete."#,
+                        " ```json\n{\"requests\":[{\"op\":\"read_operation\",\"handle\":\"o1\",\"input\":{}}]}\n```",
                         " ```json\n{\"action\":\"answer\"}\n```"] {
             #expect(throws: (any Error).self) { try Lookup.parse(invalid) }
         }
