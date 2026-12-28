@@ -47,8 +47,10 @@ enum HomeReplyHistory {
         "remember", "previous", "earlier", "before", "about", "original", "exact", "wording", "again",
         "its", "now", "current", "latest", "final", "use", "can", "only", "answer", "return", "should",
         "remind", "exactly", "just", "wrote", "write", "told", "called", "provided",
+        "correction", "corrected", "change", "changed", "actually", "instead", "replace", "new", "last",
         "之前", "先前", "刚才", "前面", "上面", "原话", "说过", "提到", "记得", "当时", "现在", "目前",
-        "最新", "最后", "原来", "最初", "那个", "这个", "给出", "告诉", "回答", "只需", "只说"
+        "最新", "最后", "原来", "最初", "那个", "这个", "给出", "告诉", "回答", "只需", "只说",
+        "更正", "改为", "改成", "换成", "作废", "撤回"
     ]
     private static let fields: Set<String> = [
         "code", "number", "identifier", "id", "label", "tag", "reference", "name", "color", "colour",
@@ -113,7 +115,8 @@ enum HomeReplyHistory {
                 required.insert(candidates[0])
             } else {
                 if incomplete && requiresPriorEvenIfEmpty(text) { return nil }
-                return earlier ? Set(users.indices) : []
+                guard earlier else { return [] }
+                required = Set(users.indices)
             }
         }
         // Adjacency belongs to the authorized transcript, not the packed

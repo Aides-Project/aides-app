@@ -10,6 +10,8 @@ struct HomeReplyHistoryTests {
         let records = ["My helmet label was AS-17.", "Actually, use PT-8 instead."]
         #expect(HomeReplyHistory.required(question, users: records, positions: [0, 1]) == [0, 1])
         #expect(HomeReplyHistory.required(question, users: records, positions: [0, 2]) == nil)
+        #expect(HomeReplyHistory.required("What about it?", users: records, positions: [0, 2]) == nil)
+        #expect(HomeReplyHistory.required("What about it?", users: records, positions: [0, 1]) == [0, 1])
         let explicit = [records[0], "Correction: the helmet label is PT-8."]
         #expect(HomeReplyHistory.required(question, users: explicit, positions: [0, 2]) == [0, 1])
         let linked = [records[0], "Replace AS-17 with PT-8."]
