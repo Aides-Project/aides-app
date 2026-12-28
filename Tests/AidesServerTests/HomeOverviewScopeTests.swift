@@ -109,8 +109,8 @@ struct HomeOverviewScopeTests {
             let selected = try plan(question, in: state, by: f.owner, id: id)
             #expect(selected.tasks.map(\.chatID) == [chats[1]])
         }
-        let hiddenIndex = try #require(pending.app.chats.firstIndex { $0.id == chats[0] })
-        pending.app.chats[hiddenIndex].title = "Replacement"
+        let hiddenIndex = try #require(pending.runs.firstIndex { $0.chatID == chats[0] })
+        pending.runs[hiddenIndex].updatedAt.addTimeInterval(-2)
         #expect(throws: (any Error).self) { try first.save(text, in: &pending, now: .now) }
         let edit = MemoryEdit(state.contextRevision ?? 0, .automatic(.chat(chats[0]), false))
         try state.editMemory(edit, device: f.peer)
