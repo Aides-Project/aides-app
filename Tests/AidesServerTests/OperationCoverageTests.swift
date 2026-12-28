@@ -90,6 +90,24 @@ extension AgentScaleTests {
             var changed = live
             let binding = try #require(changed.bindings?.firstIndex { $0.id == target.location.id })
             let gateway = OperationGateway(registry: chat.registry)
+            var published = live
+            published.context.traces[claim.run.id] = plan.trace
+            let run = try #require(published.runs.firstIndex { $0.id == claim.run.id })
+            published.runs[run].status = .completed
+            // Resolve both links through the same reader used when opening
+            // an actual citation. Matching digests cannot identify an account.
+            var destinations = [String: String]()
+            for index in 0..<2 {
+                let package = try #require(live.installed?.values.first { $0.manifest.id == "synthetic\(index)" })
+                let account = try #require(live.bindings?.first { $0.component == package.storageKey })
+                let source = try #require(originals.first { $0.location.id == account.id })
+                #expect(source.location.position.hasPrefix("operation/read000\(index)/"))
+                let opened = try gateway.citation(claim.run.id, key: source.id, device: pin.deviceID, in: published)
+                #expect(opened.hasPrefix("Catalog \(index) ·"))
+                #expect(opened.hasSuffix("SHA-256 " + LocalImport.digest(Data(results[0].utf8))))
+                destinations[source.id] = opened
+            }
+            #expect(Set(destinations.values).count == 2)
             for enabled in [false, true] {
                 changed.bindings?[binding].enabled = enabled
                 changed.bindings?[binding].generation = UUID()
@@ -113,7 +131,7 @@ extension AgentScaleTests {
                     _ = try gateway.citation(claim.run.id, key: target.id, device: pin.deviceID, in: finished)
                 }
                 let text = try gateway.citation(claim.run.id, key: other.id, device: pin.deviceID, in: finished)
-                #expect(text.contains("SHA-256 "))
+                #expect(text == destinations[other.id])
             }
             #expect((await latest()).agentReceipts(claim.run.id).count == expected)
         }
