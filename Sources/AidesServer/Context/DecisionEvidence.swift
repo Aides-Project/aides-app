@@ -109,7 +109,7 @@ extension TaskContext {
         }
     }
 
-    private mutating func retain(_ group: [(Message, DecisionRelation?)], in history: ChatHistory, recent: Set<UUID>) {
+    mutating func retain(_ group: [(Message, DecisionRelation?)], in history: ChatHistory, recent: Set<UUID>) {
         var next: Int?
         let ids = Set(group.map { $0.0.id })
         var updated = quotes.filter { !ids.contains($0.original.id) }

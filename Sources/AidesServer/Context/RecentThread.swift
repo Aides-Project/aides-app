@@ -10,10 +10,42 @@ extension TaskContext {
         guard (1...2).contains(selected.count), recent.count > 8, question.utf8.count <= 512,
               !historical(question), !continues(question), !startsScope(question), !hasChoice(question) else { return }
         let subject = HistoryQuery(String(question.prefix { !"?？".contains($0) }))
+        guard subject.identifiers.count <= 1, subject.searchTerms.count >= 2 else { return }
+        if let thread = linkedThread(subject, in: history, recent: recent, selected: selected, earlier: false) {
+            selected = Set(thread.map { $0[0].id })
+        }
+    }
+
+    /// After these turns leave the recent transcript, only a user original
+    /// that already ranked highly can locate its two immediate neighbours.
+    /// Keep the user's words. A proposal must travel with its original role.
+    mutating func retainEarlierThread(_ subject: HistoryQuery, in history: ChatHistory,
+                                      recent: Set<UUID>, ranked: [UUID]) {
+        let turns = history.taskTurns
+        guard turns.count > Self.nearbyTurns, quotes.isEmpty, suppressed.isEmpty, retained.isEmpty else { return }
+        for id in ranked.prefix(3) {
+            guard let anchor = history.localPairs[id], anchor.reply != id,
+                  anchor.slot < turns.endIndex - Self.nearbyTurns,
+                  let thread = Self.linkedThread(subject, in: history, recent: recent, selected: [id], earlier: true),
+                  thread.count == 3, thread.contains(where: { !ranked.contains($0[0].id) }) else { continue }
+            var group = [(Message, DecisionRelation?)]()
+            for index in thread.indices {
+                let user = thread[index][0]
+                if index > thread.startIndex, DecisionResponse(user.text) != nil || Self.hasChoice(user.text) {
+                    group.append((thread[index-1][1], nil))
+                }
+                group.append((user, nil))
+            }
+            retain(group, in: history, recent: recent)
+            return
+        }
+    }
+
+    private static func linkedThread(_ subject: HistoryQuery, in history: ChatHistory,
+                                     recent: Set<UUID>, selected: Set<UUID>, earlier: Bool) -> ArraySlice<[Message]>? {
         let keys = subject.identifiers
-        guard keys.count <= 1, subject.searchTerms.count >= 2 else { return }
         let slots = selected.compactMap { history.localPairs[$0]?.slot }
-        guard slots.count == selected.count, let first = slots.min() else { return }
+        guard slots.count == selected.count, let first = slots.min() else { return nil }
         let turns = history.taskTurns
         func terms(_ text: String) -> Set<String> {
             var hits = [String]()
@@ -21,19 +53,22 @@ extension TaskContext {
             return Set(hits)
         }
         func eligible(_ pair: [Message]) -> Bool {
-            guard recent.contains(pair[0].id), recent.contains(pair[1].id),
+            guard recent.contains(pair[0].id) != earlier, recent.contains(pair[1].id) != earlier,
                   let grant = history.localPairs[pair[0].id], grant.reply == pair[1].id,
                   !grant.derived, !history.restrictedIDs.contains(grant.reply),
                   pair[0].text.utf8.count <= 512, pair[1].text.utf8.count <= 768 else { return false }
+            if earlier, history.original(forSelectedReply: pair[1].id)?.id != pair[0].id { return false }
             return !startsScope(pair[0].text) && RecallPolicy.direct(pair[0].text) == pair[0].text
         }
         // A selected acknowledgement can end a short thread. Check at
         // most two preceding turns for the user's original question.
-        for root in (first - 2)...first where turns.indices.contains(root) {
+        // Earlier results must start at the ranked user, never a neighbour.
+        for root in (earlier ? first : first - 2)...first where turns.indices.contains(root) {
             let anchor = turns[root]
             guard eligible(anchor) else { continue }
             let theme = terms(anchor[0].text)
             guard theme.count >= 2, keys.isSubset(of: theme) else { continue }
+            if earlier, theme.intersection(subject.searchTerms).count < 3 { continue }
             let original = HistoryQuery(anchor[0].text)
             let subjectTerms = Set(original.searchTerms)
             var group: Set<UUID> = [anchor[0].id]
@@ -82,9 +117,9 @@ extension TaskContext {
             }
             if needsBoth && group.count != 3 { continue }
             if group.count > selected.count, selected.isSubset(of: group) {
-                selected = group
-                return
+                return turns[root..<(root + group.count)]
             }
         }
+        return nil
     }
 }

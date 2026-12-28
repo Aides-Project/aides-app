@@ -408,6 +408,10 @@ extension TaskContext {
               !Self.continues(question), !Self.startsScope(question) else { return }
         let subject = HistoryQuery(String(question.prefix { !"?？".contains($0) }))
         guard subject.searchTerms.count >= 2, !subject.hasIdentifier else { return }
+        if !ranked.isEmpty, !Self.historical(question), !Self.hasChoice(question),
+           question.contains(where: { "?？".contains($0) }) {
+            retainEarlierThread(subject, in: history, recent: recent, ranked: ranked)
+        }
         let occupied = Set(quotes.map(\.original.id)).union(suppressed).union(retained)
         let turns = history.taskTurns
         let chinese = question.unicodeScalars.contains { $0.properties.isIdeographic }
