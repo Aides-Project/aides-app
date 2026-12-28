@@ -20,6 +20,7 @@ struct HomeReplyPlan: Sendable {
     let writing: HomeWriting
     let draft: HomeAgentConversation.Turn?
     let generalIndices: [Int]
+    let inspection: HomeReplyHistory.Inspection?
 
     init(_ action: HomeAgentAction, in state: ServerState, device: UUID, now: Date) throws {
         let ledger = try state.homeLedger(action, device: device)
@@ -98,6 +99,10 @@ struct HomeReplyPlan: Sendable {
         sourceEpochs = state.homeSourceEpochs(used).merging(source.scopeEpochs) { _, latest in latest }
         page = source
         draft = material
+        if page.focus == .general, writing == .none, turn.operation != .explanation,
+           !HomeReplyHistory.freshTopic(question) {
+            inspection = .init(question: question, conversation: conversation, indices: generalIndices)
+        } else { inspection = nil }
     }
 
     var items: [String] { page.rows.map { $0.item?.version ?? "" } }
@@ -138,7 +143,7 @@ struct HomeReplyPlan: Sendable {
                 group.addTask {
                     let response = try await inference.reply(model: model, question: question,
                         evidence: page.lines(chinese: chinese, forModel: true), history: modelHistory,
-                        historyIndices: writing == .none ? modelHistoryIndices : nil,
+                        historyIndices: writing == .none ? modelHistoryIndices : nil, inspection: inspection,
                         language: action.language ?? "en", drafting: writing != .none) {
                         try await check(store.snapshot(), now: .now)
                     }

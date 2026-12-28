@@ -1,6 +1,7 @@
 import AidesCore
 import AidesExecution
 import Foundation
+import Synchronization
 
 #if DEBUG
 extension HomeReplyHistory {
@@ -146,5 +147,41 @@ enum HomeReplyHistory {
             throw ModelExecutionError.inputLimit
         }
         return reduced
+    }
+}
+
+
+extension HomeReplyHistory {
+    /// Owned by one immutable reply plan. Constructing a new plan for
+    /// authorization checks does not search its history. An unrelated
+    /// request can never consult this result.
+    final class Inspection: Sendable {
+        typealias Result = (required: Set<Int>?, missing: HomeHistoryEvidence.Source?, position: Int?)
+        let positions: [Int]
+        let question: String
+        let users: [String]
+        private let incomplete: Bool
+        private let decision = Mutex<Result?>(nil)
+
+        init(question: String, conversation: HomeAgentConversation, indices: [Int]) {
+            self.question = question
+            // A pin interrupts general history even on an old ledger.
+            let cut = indices.lastIndex { index in
+                let turn = conversation.turns[index]
+                return turn.tasks != nil || turn.itemVersions != nil
+            }
+            positions = cut.map { Array(indices.dropFirst($0 + 1)) } ?? indices
+            users = positions.map { conversation.turns[$0].question }
+            incomplete = positions.count < conversation.turns.count
+        }
+
+        var result: Result {
+            decision.withLock { saved in
+                if let saved { return saved }
+                let value = HomeReplyHistory.assess(question, users: users, positions: positions, incomplete: incomplete)
+                saved = value
+                return value
+            }
+        }
     }
 }

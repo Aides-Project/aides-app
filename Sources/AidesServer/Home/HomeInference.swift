@@ -287,7 +287,7 @@ struct HomeInference: Sendable {
 
     func reply(model: ModelProfile, question: String, evidence: [String],
                history: [(question: String, answer: String)] = [], historyIndices: [Int]? = nil,
-               language: String, drafting: Bool = false,
+               inspection: HomeReplyHistory.Inspection? = nil, language: String, drafting: Bool = false,
                validate: @escaping Validation) async throws -> Answer {
         guard !question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               question.utf8.count <= fieldLimit(16_384) else {
@@ -305,6 +305,11 @@ struct HomeInference: Sendable {
         let required: Set<Int>
         if preserveAll || (selected.isEmpty && !blocks.isEmpty) {
             required = Set(ids.indices)
+        } else if let inspection {
+            guard inspection.question == question, inspection.positions == positions,
+                  inspection.users == selected.map(\.question), selected.count == history.count,
+                  let needed = inspection.result.required else { throw HomeInferenceError.insufficientEvidence }
+            required = needed
         } else {
             guard historyIndices == nil || historyIndices?.count == history.count,
                   let needed = HomeReplyHistory.required(question, users: selected.map(\.question), positions: positions) else {

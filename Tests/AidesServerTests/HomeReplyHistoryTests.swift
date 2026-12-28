@@ -465,3 +465,89 @@ extension HomeReplyHistoryTests {
         #expect(counts == 22)
     }
 }
+
+
+extension HomeReplyHistoryTests {
+    /// A direct timing comparison of the pre-b3f5210c0 host projection
+    /// with the current plan on the same authorized inputs. No optimizer,
+    /// tokenizer, model, network, durable write, rendering or system alerts.
+    @Test func measurePrivateSelectionByHistoryDepth() async throws {
+        guard ProcessInfo.processInfo.environment["AIDES_HOME_TIME_TREND"] == "1" else { return }
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let original = await f.service.store.snapshot()
+        let workspace = try await f.service.homeSnapshot(f.owner).workspaceID
+        let owner = f.owner
+        func timed<T>(_ f: () throws -> T) rethrows -> (T, Double) {
+            let start = DispatchTime.now().uptimeNanoseconds
+            let result = try f()
+            return (result, Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6)
+        }
+        func previousIndices(_ turn: HomeReplyPlan) -> [Int] {
+            guard turn.page.focus == .general, !turn.standaloneExplanation, turn.writing == .none,
+                  !HomeReplyHistory.freshTopic(turn.question) else { return [] }
+            var result: [Int] = []
+            for index in turn.generalIndices.reversed() {
+                let item = turn.conversation.turns[index]
+                guard item.tasks == nil, item.itemVersions == nil,
+                      HomeWriting(question: HomeListIntent(item.question).subject.body) == .none,
+                      HomeOverviewQuery(item.question).focus == .general else { break }
+                result.insert(index, at: 0)
+            }
+            return result
+        }
+        for (kind, body) in [("short", "blue"), ("plain", String(repeating: "paper ", count: 320)),
+                             ("symbols", String(repeating: "#%+~", count: 480)),
+                             ("mixed", String(repeating: "雪a", count: 480))] {
+            var state = original
+            let id = UUID()
+            func plan(_ text: String) throws -> HomeReplyPlan {
+                var action = HomeAgentAction(workspaceID: workspace, action: .ask)
+                action.conversationID = id
+                action.question = text
+                action.language = "en"
+                return try HomeReplyPlan(action, in: state, device: owner, now: .now)
+            }
+            for depth in 0...6 {
+                if depth > 0 {
+                    let seed = try plan("Section \(depth) of the inventory. " + body)
+                    let answer = HomeInference.Answer(output: ModelOutput(text: "Noted", inputTokens: 1, outputTokens: 1),
+                                                      retained: depth - 1, omitted: 0)
+                    try seed.save("Noted", in: &state, now: .now, generated: answer)
+                }
+                guard [0, 1, 3, 6].contains(depth) else { continue }
+                var samples: [[Double]] = []
+                for iteration in 0...3 {
+                    let (request, build) = try timed { try plan("Which section was the first?") }
+                    let (prior, oldIndex) = timed { previousIndices(request) }
+                    let (selection, newIndex) = timed { request.modelHistoryIndices }
+                    #expect(prior == selection && prior.count == depth)
+                    let (_, oldRead) = timed {
+                        HomeReplyHistory.assess(request.question, users: prior.map { request.conversation.turns[$0].question },
+                                                positions: prior, incomplete: false)
+                    }
+                    let (_, cold) = timed { request.supportsGeneration }
+                    let (_, hot) = timed { request.supportsGeneration }
+                    let (_, gather) = timed { (request.modelHistory, request.modelHistoryIndices) }
+                    let (_, check) = try timed { try request.check(state, now: .now) }
+                    let (result, render) = timed { request.answer(interpretation: "Noted") }
+                    var transient = state
+                    let (_, commit) = try timed {
+                        try request.save(result.text, in: &transient, now: .now,
+                                         generated: .init(output: ModelOutput(text: result.text, inputTokens: 1, outputTokens: 1),
+                                                          retained: depth, omitted: 0))
+                    }
+                    let (_, overhead) = timed { () }
+                    // Timings here sum measured host stages only. Never
+                    // extrapolate the cost of the old repeated lookups.
+                    let total = build + cold + gather + hot + check + render + commit
+                    if iteration > 0 { samples.append([oldIndex, newIndex, oldRead, cold, hot, build, gather, check, render, commit, total, overhead]) }
+                }
+                let columns = samples[0].indices.map { index in
+                    String(format: "%.5f", samples.map { $0[index] }.sorted()[1])
+                }.joined(separator: ",")
+                print("HomePlanTrend kind=\(kind) bodyBytes=\(body.utf8.count) turns=\(depth) warmup=1 n=3 medianMS=\(columns)")
+            }
+        }
+    }
+}

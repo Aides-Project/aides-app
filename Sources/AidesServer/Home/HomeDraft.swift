@@ -50,15 +50,7 @@ extension HomeReplyPlan {
     // general answer. Reclassifying the user's prose would lose the
     // original role (e.g. a definition with a quoted word). A source pin
     // always ends the eligible suffix, including on older ledgers.
-    var modelHistoryIndices: [Int] {
-        guard page.focus == .general, !standaloneExplanation, writing == .none,
-              !generalIndices.isEmpty, !HomeReplyHistory.freshTopic(question) else { return [] }
-        let lastSource = generalIndices.lastIndex { index in
-            let turn = conversation.turns[index]
-            return turn.tasks != nil || turn.itemVersions != nil
-        }
-        return lastSource.map { Array(generalIndices.dropFirst($0 + 1)) } ?? generalIndices
-    }
+    var modelHistoryIndices: [Int] { inspection?.positions ?? [] }
 
     var modelHistory: [(question: String, answer: String)] {
         if let draft { return [(draft.question, draft.answer)] }
@@ -75,9 +67,7 @@ extension HomeReplyPlan {
         if writing != .none {
             return HomeReplyHistory.requiresPriorEvenIfEmpty(question) && modelHistory.isEmpty ? (.missingContext, nil) : nil
         }
-        let indices = modelHistoryIndices
-        let result = HomeReplyHistory.assess(question, users: indices.map { conversation.turns[$0].question },
-                                              positions: indices, incomplete: indices.count < conversation.turns.count)
+        guard let result = inspection?.result else { return nil }
         return result.required == nil ? (result.missing ?? .missingContext, result.position) : nil
     }
 
