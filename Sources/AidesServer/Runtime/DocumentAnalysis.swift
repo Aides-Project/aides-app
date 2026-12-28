@@ -214,7 +214,8 @@ extension TurnPreparation {
                 throw error
             }
             guard result.id == progress[i].id else { throw ObsoleteAttempt() }
-            let calls = await latest().context.calls
+            var calls = [UUID: ModelCallRecord]()
+            if let id = result.call { calls[id] = await latest().context.calls[id] }
             let outcome = try review.collect(result.id, call: result.call, note: result.note,
                                              calls: calls, items: turn.items)
             let stage = result.stage == .completed && outcome == .invalid ? .failed : result.stage
