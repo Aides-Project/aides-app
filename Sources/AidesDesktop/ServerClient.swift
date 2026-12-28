@@ -137,6 +137,7 @@ struct ServerClient: Sendable {
 
     private static let defaultSession = makeSession(waitingForApple: false)
     private static let appleSession = makeSession(waitingForApple: true)
+    private static let homeQuestionSession = makeSession(waitingForApple: false, homeQuestion: true)
 
     static func session(waitingForApple: Bool = false) -> URLSession {
         #if DEBUG
@@ -154,12 +155,17 @@ struct ServerClient: Sendable {
         return Self.session()
     }
 
-    private static func makeSession(waitingForApple: Bool) -> URLSession {
+    private static func makeSession(waitingForApple: Bool, homeQuestion: Bool = false) -> URLSession {
         let configuration = URLSessionConfiguration.ephemeral
         // The server may send no bytes until the target Mac finishes. Allow
         // time for gateway validation and transit outside the broker's lease.
         configuration.timeoutIntervalForRequest = waitingForApple ? AppleInvocation.executionTimeout + 15 : 35
         configuration.timeoutIntervalForResource = waitingForApple ? AppleInvocation.executionTimeout + 30 : 45
+        if homeQuestion {
+            // A first local answer may also have to load the selected weights.
+            configuration.timeoutIntervalForRequest = 180
+            configuration.timeoutIntervalForResource = 195
+        }
         configuration.httpShouldSetCookies = false
         configuration.urlCache = nil
         configuration.urlCredentialStorage = nil
@@ -183,6 +189,17 @@ struct ServerClient: Sendable {
         encoder.dateEncodingStrategy = .iso8601
         return try await request("POST", route: route, query: query, body: encoder.encode(body),
                                  session: Self.session(waitingForApple: waitingForApple))
+    }
+
+    @MainActor func homeAction(_ action: HomeAgentAction) async throws -> HomeAgentSnapshot {
+        guard action.action == .ask else { return try await post(["home", "action"], body: action) }
+        #if DEBUG
+        let session = Self.testSession ?? Self.homeQuestionSession
+        #else
+        let session = Self.homeQuestionSession
+        #endif
+        return try await request("POST", route: ["home", "action"], body: AppJSON.encoder().encode(action),
+                                 session: session)
     }
 
     @MainActor func delete<Response: Decodable & Sendable>(_ route: [String], query: [URLQueryItem] = []) async throws -> Response {

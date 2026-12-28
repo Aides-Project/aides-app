@@ -1,0 +1,556 @@
+import AidesCore
+import Foundation
+
+/// Queries operate on typed facts. No question, prior answer or matched
+/// string can make a source eligible or change a task.
+struct HomeOverviewQuery {
+    enum Focus: Equatable, Sendable {
+        case general, review, progress, detail, choose, change, more
+    }
+    enum Relation: Equatable, Sendable { case any, crossArea, advancedEvent }
+    enum DeviceRole: Equatable, Sendable { case origin, target, execution }
+    enum Participant: Sendable { case caller, host, named(String) }
+
+    let focus: Focus
+    var statuses = Set<WorkStatus>()
+    var terms: [String] = []
+    var positions: [Int] = []
+    var compare = false
+    var requiresList = false
+    var replyCheck = false
+    var retryAdvice = false
+    var absolutePosition: Int?
+    var positionPage: Int?
+    var refresh = false
+    var countOnly = false
+    var wantsPriority = false
+    var implicitDraft = false
+    var recent = false
+    fileprivate var exact = false
+    var relation: Relation?
+    var deviceRole: DeviceRole?
+    var participant: Participant?
+
+    init(_ question: String) {
+        let subject = HomeWorkspaceLanguage.subject(question)
+        if let name = subject.label {
+            terms = [name]
+            exact = true
+        }
+        let text = subject.body.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+        func has(_ phrases: String...) -> Bool { phrases.contains { text.contains($0) } }
+        let language = HomeWorkspaceLanguage(text)
+        let writing = HomeWriting(question: text) == .compose
+        let draftFollowUp = has("about it", "about them", "for this one", "针对这", "关于这") ||
+            (writing && has("these", "those", "them", "the list", "above", "这些", "这几", "它们", "上述", "以上", "这份列表"))
+        let workspaceDraft = writing && has("task", "job", "workspace", "approval", "pending decision", "工作区", "任务", "待办", "审批")
+        countOnly = has("how many", "total number", "count ", "多少", "几个", "几项", "总数", "数量")
+        wantsPriority = has("which first", "comes first", "do first", "go first", "handle first", "first priority", "priority", "urgent", "earliest", "prioriti", "先做", "先看", "先处理", "优先", "最急", "紧急", "最早")
+        implicitDraft = writing && has("summary", "response", "reply", "report", "update", "回复", "报告", "汇总", "摘要", "总结")
+        if !draftFollowUp && !workspaceDraft && !language.refersToList && ["write ", "translate ", "draft ", "rewrite ", "compose ", "写一", "翻译", "帮我写", "起草", "改写"]
+            .contains(where: { text.hasPrefix($0) }) {
+            focus = .general
+            return
+        }
+        retryAdvice = language.asksAboutRetry
+        replyCheck = language.checksReplies && !writing && !exact
+        if !retryAdvice && (["ok", "okay", "yes", "sure", "go ahead", "do it", "approve", "approve it",
+            "好", "可以", "好的", "同意", "确认", "通过", "执行", "批准", "就这样", "继续吧"].contains(text)
+            || has("帮我批准", "替我批准", "替我执行", "替我重试", "帮我执行", "全部批准", "approve all", "send it", "cancel the task")
+            || ["approve ", "please approve ", "cancel ", "retry ", "pause ", "批准", "确认执行", "暂停", "重试"]
+                .contains(where: { text.hasPrefix($0) })) {
+            focus = .change
+            return
+        }
+        if subject.ambiguous {
+            // A single exact-name filter cannot prove a multi-name request.
+            focus = .choose
+            return
+        }
+        if language.unsupportedFilter && language.workspace && !replyCheck {
+            focus = .choose
+            return
+        }
+        if !exact && language.refresh && !language.workspace {
+            refresh = true
+            focus = .more
+            return
+        }
+        if !exact && language.asksForTotal {
+            countOnly = true
+            requiresList = true
+            focus = .detail
+            return
+        }
+        if !exact && language.continuation {
+            focus = .more
+            return
+        }
+        if ["how many", "how many are there", "how many in total", "how many of them",
+            "多少", "多少项", "有几项", "一共多少", "一共有多少", "总共几项", "总共多少项"].contains(text) {
+            focus = .detail
+            return
+        }
+        // An ordinal on a conversation turn is not an index into a task
+        // list. Likewise a standalone quantity question needs no workspace
+        // evidence unless the subject identifies a workspace source.
+        if !exact && has("first question", "first message", "first answer", "first reply", "first section",
+                         "第一个问题", "第一条消息", "第一条回答", "第一条回复", "第一段", "第一轮") &&
+            !has("task", "approval", "pending decision", "任务", "待办", "审批") {
+            focus = .general
+            return
+        }
+        let crossArea = has("跨领域", "跨区域", "不同领域", "多个领域", "跨域", "cross-area", "cross area",
+                            "across areas", "multiple areas", "different areas")
+        if has("提前了多久", "提前多久", "提前了多少", "提前多少", "how much earlier", "how far forward",
+               "how much sooner", "how much did the event move") {
+            relation = .advancedEvent
+        } else if has("依赖", "关联", "联动", "相互影响", "dependencies", "dependency", "depend on",
+                      "linked tasks", "are linked", "are related", "connections between", "relationships") {
+            relation = crossArea ? .crossArea : .any
+        }
+        if relation != nil {
+            focus = .review
+            return
+        }
+        let here = has("这台设备", "本机", "这台电脑", "当前设备", "this device", "this computer", "this mac")
+        let host = has("主机", "workspace host", "the host")
+        let origin = has("from ", "initiated", "started by", "submitted", "created by", "originated", "launched", "sent by",
+                         "来自", "发起", "创建", "提交", "发出")
+        if language.allDevices { deviceRole = nil }
+        else if origin { deviceRole = .origin }
+        else if has("目标设备", "指定设备", "target device", "targeting", "targeted at", "send to ", "sent to ", "assigned to run on") || (has("指定") && has("执行", "运行")) { deviceRole = .target }
+        else if host || has("executed by", "running on ", "run on ", "executed on ", "assigned to ", "上执行", "上运行", "负责执行") {
+            deviceRole = .execution
+        } else if here { deviceRole = .origin }
+        if here && host { focus = .choose; return }
+        if deviceRole != nil {
+            if here { participant = .caller }
+            else if host { participant = .host }
+        }
+        compare = language.wantsComparison || has("compare", "these two", "both of", "between them", "difference", "which of them",
+                      "比较", "两项", "这两个", "它们", "区别", "这几项", "这些", "哪项更")
+        requiresList = compare || language.refersToList || draftFollowUp || countOnly || replyCheck || retryAdvice || language.refersToObject
+        guard let (selection, pageNumber) = Self.pageSelection(text),
+              let ranks = Self.ordinals(in: selection, comparing: compare),
+              ranks.isEmpty || !exact else { focus = .choose; return }
+        if let pageNumber {
+            if ranks.count > 1, ranks.allSatisfy({ $0 <= HomeOverviewPage.limit }) {
+                positions = ranks.map { $0 - 1 }
+                positionPage = pageNumber
+                focus = .detail
+                return
+            }
+            guard !compare, ranks.count == 1, let rank = ranks.first, rank <= HomeOverviewPage.limit else {
+                focus = .choose
+                return
+            }
+            absolutePosition = (pageNumber - 1) * HomeOverviewPage.limit + rank - 1
+            focus = .detail
+            return
+        }
+        if ranks.contains(where: { $0 > HomeOverviewPage.limit }) {
+            guard ranks.count == 1, let rank = ranks.first, !compare else { focus = .choose; return }
+            absolutePosition = rank - 1
+            focus = .detail
+            return
+        }
+        positions = ranks.map { $0 - 1 }
+        if !exact && (retryAdvice || language.refersToObject || (replyCheck && !language.workspace)) {
+            focus = .detail
+            return
+        }
+        if !positions.isEmpty || ((draftFollowUp || language.refersToList || language.wantsComparison) && !exact) {
+            focus = .detail
+            return
+        }
+        let inclusive = language.inclusiveScope
+        statuses = inclusive ? [] : language.states
+        let attention = has("automation", "connection", "自动化", "连接", "attention", "waiting", "pending", "approval", "blocked",
+                            "intervene", "needs me", "need me", "my input", "priority", "prioriti",
+                            "do next", "待办", "待处理", "等我", "等待我", "要我", "待我", "需要处理", "需处理", "等待中", "需要我", "介入", "审批", "阻塞", "我来处理", "我处理", "需要我来",
+                            "卡住", "先做", "先看", "先处理", "优先", "该做什么")
+        recent = has("just ", "recent", "last 24 hours", "刚", "最近", "过去24小时", "过去 24 小时")
+        let progress = language.workspace || (exact && deviceRole != nil) || !statuses.isEmpty || has("task", "status", "progress", "device", "work from", "what changed",
+            "working on", "how is", "how's", "how’s", "what about", "任务", "进度", "进展", "状态", "设备", "怎么样", "现状", "变化")
+        if (progress || attention) && text.split(whereSeparator: { !$0.isLetter }).contains("first") {
+            wantsPriority = true
+        }
+        if inclusive || !statuses.isEmpty { focus = .progress }
+        else if compare && !exact && !language.workspace { focus = .detail; return }
+        else if attention || wantsPriority { focus = .review }
+        else if progress || (countOnly && exact) { focus = .progress }
+        else if HomeReplyHistory.freshTopic(question) { focus = .general; return }
+        else if has("why", "next step", "that one", "what now", "tell me more", "为什么", "原因", "怎么办", "这项", "那个", "接下来", "下一步") {
+            focus = .detail
+            return
+        } else {
+            focus = .general
+            return
+        }
+        if exact && deviceRole == nil { return }
+        var rest = text
+        if writing {
+            for phrase in ["帮我写", "写一份", "一份", "起草", "简报", "摘要", "汇总", "报告", "草稿", "关于", "所有", "全部"] {
+                rest = rest.replacingOccurrences(of: phrase, with: " ")
+            }
+        }
+        if text.hasPrefix("check ") { rest.removeFirst(6) }
+        if here { rest = rest.replacingOccurrences(of: "this mac", with: " ") }
+        if host { rest = rest.replacingOccurrences(of: "host", with: " ") }
+        if rest.contains(where: { !$0.isASCII }) {
+            for phrase in Self.chineseGrammar { rest = rest.replacingOccurrences(of: phrase, with: " ") }
+        }
+        let wordsLeft = rest.split { !$0.isLetter && !$0.isNumber }.map(String.init).filter {
+            !Self.grammar.contains($0) && !HomeWorkspaceLanguage.scopeTokens.contains($0) && !(writing && ["draft", "write", "compose", "summary", "report", "update", "on", "help"].contains($0))
+        }
+        if deviceRole != nil && participant == nil {
+            participant = .named(wordsLeft.joined(separator: " "))
+        } else if !exact {
+            terms = wordsLeft
+        }
+    }
+
+    private static let grammar = Set("""
+        a about active all already am an and any anything are attention been being blocked by canceled cancelled can changes changed
+        comes completed currently device devices did do does doing done else failed failures failure finished first for
+        from has have how hours i in initiated input intervene is it item items just last latest list me my need needs
+        next now of on one ones or pending please prioritize priority progress progressing queue queued recent recently
+        replies reply review requires require running s scheduled should show so started status still task tasks tell the their there
+        these they this to underway up was waiting were what which why work working workspace wrapped you approval
+        approvals 24 called computer executed submitted target targeting targeted at explain impact recommend step
+        many count total number earliest deadline most urgent prioritize automation automations connection connections
+        compare summarize summary match matches
+        """.split(whereSeparator: \.isWhitespace).map(String.init))
+
+    private static let chineseGrammar = (HomeWorkspaceLanguage.scopeWords + [
+        "自动化", "连接", "一共", "共有", "总共", "多少项", "多少", "几项", "几个", "数量", "总数", "最紧急", "紧急", "最急", "最早", "所有", "全部",
+        "要我", "等待", "需要处理", "需处理", "哪些事", "处理过", "任何", "过去 24 小时", "过去24小时", "有哪些", "有哪", "有没有", "哪些", "哪个",
+        "解释一下", "解释", "说明", "原因", "影响", "建议", "哪一个", "什么", "怎么", "为什么", "怎么样", "下一步", "等我", "等待我", "等待中", "需要我", "该做什么",
+        "先处理", "先做", "先看", "优先", "介入", "处理", "待办", "待我", "待", "审批", "确认", "阻塞", "卡住",
+        "进度", "进展", "状态", "现状", "情况", "如何", "怎样", "现在", "当前", "正在执行", "运行中", "进行中", "排队", "队列",
+        "已经完成", "已完成", "已经做完", "已做完", "已经结束", "已结束", "已经失败", "已失败",
+        "已经取消", "已经排队", "已排队", "已安排", "已计划", "运行", "在跑", "完成", "做完", "结束", "失败", "出错", "已取消", "刚刚", "最近", "变化",
+        "任务", "设备", "发起", "来自", "请问", "帮我", "看看", "这个", "还有", "目前", "正在", "刚", "在", "上", "有",
+        "主机", "本机", "这台电脑", "目标设备", "指定设备", "执行",
+        "的", "了", "呢", "吗", "和", "还", "都", "从", "请", "着", "由", "是", "哪项", "事情", "事项", "这台"
+    ]).sorted { $0.count > $1.count }
+
+    func matches(_ names: [String], origin: String?) -> Bool {
+        func matches(_ label: String, _ term: String) -> Bool {
+            exact ? label.localizedCaseInsensitiveCompare(term) == .orderedSame : label.localizedCaseInsensitiveContains(term)
+        }
+        if deviceRole == .origin, case .named(let name) = participant {
+            guard let origin, Self.key(origin) == name else { return false }
+        }
+        return terms.allSatisfy { term in names.contains { matches($0, term) } }
+    }
+
+    private static func key(_ label: String) -> String {
+        label.lowercased().split { !$0.isLetter && !$0.isNumber }.joined(separator: " ")
+    }
+
+    /// Names are hints only. Resolve them to exactly one authorized device,
+    /// then compare IDs even when a second device has the same display label.
+    func resolveDevice(in state: ServerState, caller: UUID) -> UUID? {
+        switch participant {
+        case .caller: return caller
+        case .host: return state.devices?.host
+        case .named(let key):
+            guard !key.isEmpty else { return nil }
+            let matches = state.app.devices.filter { device in
+                state.homeOverviewDeviceName(device.id).map(Self.key) == key
+            }
+            return matches.count == 1 ? matches[0].id : nil
+        case nil: return nil
+        }
+    }
+
+    func accepts(_ request: ContextRequest?, selected: UUID?) -> Bool {
+        guard let deviceRole else { return true }
+        guard let selected, let request else { return false }
+        switch deviceRole {
+        case .origin: return request.deviceID == selected
+        case .target: return request.deviceTurn?.target == selected
+        case .execution:
+            guard let turn = request.deviceTurn, !turn.clarify, !turn.cloud else { return false }
+            return (turn.target ?? turn.host) == selected
+        }
+    }
+}
+
+struct HomeOverviewRow: Sendable {
+    let item: HomeAgentItem?
+    let task: HomeOverviewTask?
+    var eventZone: TimeZone?
+    var calendarArea: UUID?
+    var connectionMatch: HomeConnectionMatch?
+}
+
+struct HomeOverviewPage: Sendable {
+    typealias Focus = HomeOverviewQuery.Focus
+    static let limit = 8
+    let focus: Focus
+    var rows: [HomeOverviewRow] = []
+    var hasMore = false
+    var totalMatches: Int?
+    var scope: HomeOverviewScope?
+    var scopeEpochs: [ContextScope: UUID] = [:]
+    var issue: ScopeIssue?
+    var countOnly = false
+    var firstDeadline = false
+    var wantsPriority = false
+    var recent = false
+    var continuation = false
+    var refreshedSearch: Int?
+    var hasUnverifiedTerms = false
+    var replyCount: Int?
+    var retryAdvice = false
+    var status: WorkStatus?
+    var relation: HomeOverviewQuery.Relation?
+    var deviceRole: HomeOverviewQuery.DeviceRole?
+    var unresolvedDevice = false
+    var priorPositions: [Int] = []
+
+    init(_ focus: Focus, rows: [HomeOverviewRow] = []) {
+        self.focus = focus
+        self.rows = rows
+    }
+}
+
+extension ServerState {
+    /// Resolve ranking from this snapshot each time. A follow-up can reuse
+    /// source identities and query scope, never prose from an earlier reply.
+    func homeOverviewPage(question: String, snapshot: HomeAgentSnapshot, conversation: HomeAgentConversation,
+                          device: UUID, now: Date) -> HomeOverviewPage {
+        guard snapshot.workspaceID == workspaceID, (try? requirePairedDevice(device)) != nil else { return .init(.choose) }
+        var query = HomeOverviewQuery(question)
+        let items = snapshot.items
+        func row(_ item: HomeAgentItem, resolved: HomeOverviewTask? = nil) -> HomeOverviewRow {
+            let task = resolved ?? item.taskID.flatMap { homeRunOffset($0) }.flatMap {
+                homeOverviewTask(at: $0, device: device, now: now)
+            }
+            var row = HomeOverviewRow(item: item, task: task)
+            if item.kind == .meeting, let id = item.taskID,
+               let link = homeEventLinks?[id], link.receipt == item.receiptID, link.visible(to: device),
+               let checked = try? link.checked(task: id, in: self, now: now),
+               checked.originalDate == item.previousEventDate, checked.date == item.eventDate,
+               let dataset = components.datasets[checked.dataset],
+               let events = dataset.records["events"], events.indices.contains(checked.offset),
+               let zone = events[checked.offset]["timeZone"]?.stringValue {
+                // Use only the zone of the verified event, never its title or body.
+                row.eventZone = TimeZone(identifier: zone)
+                row.calendarArea = dataset.area
+            }
+            return row
+        }
+        let bound = conversation.itemVersion
+        if let bound {
+            guard let source = items.first(where: { $0.version == bound }) else { return .init(.choose) }
+            if query.relation == nil && query.deviceRole == nil {
+                var detail = HomeOverviewPage(query.focus == .change ? .change : .detail, rows: [row(source)])
+                detail.retryAdvice = query.retryAdvice
+                return detail
+            }
+        }
+        let priorFocus = conversation.turns.last.map { HomeOverviewQuery($0.question).focus }
+        let fromList = priorFocus == .progress || priorFocus == .review || priorFocus == .more
+        if query.focus == .general, fromList, query.implicitDraft {
+            var result = HomeOverviewPage(.choose)
+            result.issue = .narrow
+            return result
+        }
+        if query.focus == .general || query.focus == .choose { return .init(query.focus) }
+        if query.focus == .change {
+            return items.count == 1 ? .init(.change, rows: [row(items[0])]) : .init(.choose)
+        }
+
+        let absolute = query.absolutePosition
+        let refresh = query.refresh
+        let continuation = query.focus == .more && !refresh
+        let requestedCount = query.countOnly
+        let comparing = query.compare
+        let retry = query.retryAdvice
+        var exceptions = query.replyCheck
+        let whole = query.focus == .detail && query.positions.isEmpty && absolute == nil && (fromList || exceptions || query.countOnly)
+        if query.focus == .detail && absolute == nil && !whole {
+            guard !conversation.turns.isEmpty else {
+                if !query.requiresList, !query.countOnly, query.positions.isEmpty, items.count == 1 { return .init(.detail, rows: [row(items[0])]) }
+                return .init(.choose)
+            }
+            var detail = homeOverviewDetail(query, conversation: conversation, items: items, device: device, now: now)
+            detail.retryAdvice = retry
+            for index in detail.rows.indices {
+                if let item = detail.rows[index].item, item.kind == .meeting { detail.rows[index] = row(item) }
+            }
+            return detail
+        }
+
+        let rechecking = continuation || whole || absolute != nil
+        var previous: HomeOverviewScope?
+        var offset = 0
+        var refreshedSearch: Int?
+        if rechecking || refresh {
+            guard let prior = homeAgent?.conversations.first(where: { $0.owner == device && $0.value.id == conversation.id }),
+                  let cursor = prior.overviewCursor, let scope = prior.overviewScope,
+                  conversation.turns.indices.contains(cursor.search), cursor.shown >= 0 else { return .init(.choose) }
+            let search = HomeOverviewQuery(conversation.turns[cursor.search].question)
+            guard search.focus == .review || search.focus == .progress else { return .init(.choose) }
+            previous = scope
+            query = search
+            if refresh { refreshedSearch = cursor.search }
+            if continuation {
+                exceptions = cursor.exceptions
+                offset = cursor.shown
+            }
+        }
+
+        var page = HomeOverviewPage(absolute != nil || whole ? .detail : query.focus)
+        page.continuation = continuation
+        page.refreshedSearch = refreshedSearch
+        page.retryAdvice = retry
+        if exceptions {
+            guard query.focus == .progress else { return .init(.choose) }
+            page.replyCount = 0
+        }
+        // An empty authorized inbox proves the zero independently of
+        // any unrecognized filler. A requested device still needs a match.
+        page.hasUnverifiedTerms = !query.exact && !query.terms.isEmpty && !(query.focus == .review && items.isEmpty)
+        page.wantsPriority = query.wantsPriority && absolute == nil && !whole
+        page.countOnly = absolute == nil && (whole ? requestedCount : query.countOnly)
+        var scan = HomeOverviewScan(absolute: absolute, start: offset)
+        page.relation = query.relation
+        page.deviceRole = query.deviceRole
+        let selected = query.resolveDevice(in: self, caller: device)
+        if query.deviceRole != nil && selected == nil {
+            page.unresolvedDevice = true
+            return page
+        }
+        if query.statuses.count == 1 { page.status = query.statuses.first }
+        page.recent = query.recent
+        func include(_ candidate: HomeOverviewRow) {
+            if let bound, candidate.item?.version != bound { return }
+            if selected != nil {
+                guard let task = candidate.task,
+                      query.accepts(context.requests[task.reference.taskID], selected: selected) else { return }
+            }
+            let task = candidate.task
+            let topic = [task?.title, task?.project, task?.area].compactMap { $0 }
+            if let match = candidate.connectionMatch {
+                guard query.terms.isEmpty || match.count > 0 else { return }
+            } else {
+                let names = (query.exact || selected != nil ? topic : task?.names ?? []) + (candidate.item?.sourceNames ?? [])
+                guard query.matches(names, origin: task?.origin) else { return }
+            }
+            scan.add(candidate, to: &page, in: self)
+        }
+        if query.focus == .review || bound != nil {
+            var matches: [String: HomeConnectionMatch] = [:]
+            if (query.relation == .crossArea || !query.terms.isEmpty) && items.contains(where: { $0.kind == .connection }) {
+                matches = homeConnectionMatches(items, for: device, now: now) {
+                    !query.terms.isEmpty && query.matches([$0], origin: nil)
+                }
+            }
+            let prior = conversation.turns.last?.itemVersions
+            let ordered = query.wantsPriority ? items.sorted {
+                ($0.homeDecisionDeadline ?? .distantFuture) < ($1.homeDecisionDeadline ?? .distantFuture)
+            } : items
+            for item in ordered {
+                if let bound, item.version != bound { continue }
+                var candidate = row(item)
+                if item.kind == .connection {
+                    candidate.connectionMatch = matches[item.version]
+                    if !query.terms.isEmpty && candidate.connectionMatch == nil { continue }
+                }
+                if let relation = query.relation {
+                    if relation == .advancedEvent, bound == nil, !continuation,
+                       let prior, !prior.contains(item.version) { continue }
+                    guard candidate.proves(relation) else { continue }
+                }
+                include(candidate)
+            }
+            scan.finish(&page, previous: previous, rechecking: rechecking, exact: query.exact)
+            if ((whole && comparing && page.rows.count < 2) || (retry && page.rows.count != 1)) && page.issue == nil { return .init(.choose) }
+            return page
+        }
+
+        // Filter inexpensive status and time fields before resolving a
+        // message. A run waiting for input must also have a visible Home
+        // source, never resurrect muted, dismissed, or snoozed reviews.
+        let earliest = now.addingTimeInterval(-86_400)
+        let index = HomeOverviewNames(in: self)
+        let visible = Set(items.compactMap(\.taskID))
+        let offsets = runs.indices.filter { offset in
+            let run = runs[offset]
+            return (query.statuses.isEmpty || query.statuses.contains(run.status))
+                && (!query.recent || (earliest...now).contains(run.updatedAt))
+                && query.accepts(context.requests[run.id], selected: selected)
+                && (run.status != .waiting || visible.contains(run.id))
+                && (query.terms.isEmpty || index.mayMatch(query, run: run, in: self))
+        }.sorted { a, b in
+            runs[a].updatedAt == runs[b].updatedAt ? a > b : runs[a].updatedAt > runs[b].updatedAt
+        }
+        for offset in offsets {
+            let run = runs[offset]
+            let item = run.status == .waiting ? items.first(where: { $0.taskID == run.id }) : nil
+            guard (run.status != .waiting || item != nil),
+                  let chat = index.chats[run.chatID],
+                  let task = homeOverviewTask(at: offset, device: device, now: now, chatIndex: chat) else { continue }
+            include(item.map { row($0, resolved: task) } ?? .init(item: nil, task: task))
+        }
+        scan.finish(&page, previous: previous, rechecking: rechecking, exact: query.exact)
+        if ((whole && comparing && page.rows.count < 2) || (retry && page.rows.count != 1)) && page.issue == nil { return .init(.choose) }
+        return page
+    }
+}
+
+private extension HomeOverviewRow {
+    func proves(_ relation: HomeOverviewQuery.Relation) -> Bool {
+        guard let item else { return false }
+        if relation == .advancedEvent { return item.kind == .meeting && calendarArea != nil }
+        switch item.kind {
+        case .dependency:
+            // The signed handoff excludes same-Area delivery. A request
+            // originating outside every Area still isn't cross-Area.
+            return relation == .any || item.areaID != nil
+        case .meeting:
+            guard let calendarArea else { return false }
+            return relation == .any || (item.areaID != nil && item.areaID != calendarArea)
+        case .connection:
+            guard item.count > 1, item.connectionID != nil else { return false }
+            return relation == .any || connectionMatch?.crossArea == true
+        case .approval, .waiting: return relation == .any && item.blockedCount > 0
+        case .automation: return false
+        }
+    }
+}
+
+/// Use cheap names only to rule out unrelated runs before checking input
+/// digests. Every remaining result must pass the full task and label checks.
+private struct HomeOverviewNames {
+    private(set) var chats: [UUID: Int] = [:]
+    private var devices: [UUID: String] = [:]
+
+    init(in state: ServerState) {
+        // Index identities only. Defer all title reads until the initiating
+        // device, chat scope and source metadata have passed their checks.
+        for index in state.app.chats.indices {
+            let chat = state.app.chats[index]
+            if chat.archivedAt == nil { chats[chat.id] = index }
+        }
+        for device in state.app.devices { devices[device.id] = state.homeOverviewDeviceName(device.id) }
+    }
+
+    func mayMatch(_ query: HomeOverviewQuery, run: Run, in state: ServerState) -> Bool {
+        guard let request = state.context.requests[run.id], request.handoffDigest == nil,
+              state.context.traces[run.id]?.restricted != true, let index = chats[run.chatID],
+              let scope = state.homeFactGrant(run, in: state.app.chats[index]), !state.homeMemoryPaused(scope)
+        else { return false }
+        let project = state.app.projects.first { $0.id == scope.projectID }
+        let area = state.app.areas.first { $0.id == scope.areaID }
+        let origin = devices[request.deviceID]
+        var names = [state.app.chats[index].title, project?.name, area?.name, origin].compactMap { $0 }
+        if let id = request.deviceTurn?.target, let target = devices[id] { names.append(target) }
+        return query.matches(names, origin: origin)
+    }
+}

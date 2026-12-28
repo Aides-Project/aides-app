@@ -9,6 +9,7 @@ struct SettingsHierarchyTests {
             (.general, "Language", "语言"),
             (.appearance, "Theme", "主题"),
             (.models, "Global reply preference", "全局回复偏好"),
+            (.homeAgent, "Home notifications", "主页通知"),
             (.usage, "Input tokens", "输入 Token"),
             (.memory, "Standing instructions", "常驻指令"),
             (.permissions, "Operation reviewer", "操作审查模型"),

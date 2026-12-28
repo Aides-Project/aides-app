@@ -82,6 +82,7 @@ public struct ModelRequest: Sendable {
     // The host can settle a failed call even when its draft is not replaceable.
     // Direct inference callers retain their ordinary model/cancellation errors.
     package var recordsLocalFailureUsage = false
+    package var homePurpose: HomeInferencePurpose?
 
     public init(
         provider: ModelProvider, endpoint: URL, model: String, apiKey: String? = nil, context: ModelContext,
@@ -119,6 +120,19 @@ public struct ModelRequest: Sendable {
             throw ModelExecutionError.invalidConfiguration
         }
 
+        if let homePurpose {
+            guard provider == .mlx, cloudMethod == nil, requiresCompleteOutput,
+                  localDraft == nil, localCanvasHeader == nil, context.localOnly,
+                  context.currentMessage.localOnly == true, context.attachments.isEmpty,
+                  context.excerpts.isEmpty, context.userUpdates.isEmpty, context.preference == nil,
+                  context.history.allSatisfy({ $0.localOnly == true }),
+                  context.blocks.count <= homePurpose.evidenceLimit,
+                  context.blocks.allSatisfy({ $0.kind == .reference && $0.offers == nil }),
+                  homePurpose != .observation || (greedyLocalDecoding && context.history.isEmpty && context.blocks.count >= 2),
+                  maxOutputTokens <= homePurpose.outputLimit else {
+                throw ModelExecutionError.invalidConfiguration
+            }
+        }
         guard context.history.count < Self.maximumMessages else { throw ModelExecutionError.inputLimit }
         if !provider.isLocal {
             guard context.attachments.isEmpty, !context.localOnly, context.currentMessage.localOnly != true,

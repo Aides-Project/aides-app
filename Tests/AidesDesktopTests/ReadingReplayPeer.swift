@@ -83,6 +83,7 @@ final class ReadingReplayPeer {
         let route = String(url.path.dropFirst("/api/v1/".count))
         switch (call.request.httpMethod, route) {
         case ("GET", "sync/changes"): return // parked until the test session is cancelled
+        case ("GET", "home") where query.isEmpty: try project("home")
         case ("GET", "reply-preview"), ("POST", "apple-bridge"), ("POST", "context/options"):
             return try call.respond(status: 404)
         case ("GET", "tasks/\(id)/progress") where has("after", "0"):

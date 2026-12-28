@@ -75,8 +75,8 @@ private final class LeaseTransport: URLProtocol, @unchecked Sendable {
 @MainActor
 private final class LeaseServer {
     let device = UUID()
-    let workspace = UUID()
-    let generation = UUID()
+    let workspace: UUID
+    let generation: UUID
     private let ticket = UUID()
     private let lease = UUID()
     private let expiry = Date.now.addingTimeInterval(45)
@@ -88,14 +88,35 @@ private final class LeaseServer {
     var changes: LeaseTransport?
     var previewCount = 0
     var artworkIndex: ComponentJSON?
+    var home: HomeAgentSnapshot?
+    var homeReads = 0
+    var bootstrapReads = 0
     private var pending: SyncBootstrap?
+
+    init(workspace: UUID = UUID(), generation: UUID = UUID()) {
+        self.workspace = workspace
+        self.generation = generation
+    }
+
+    func advance(to revision: Int, invalidate: Bool = false) throws {
+        let poll = try #require(changes)
+        let url = try #require(poll.request.url)
+        let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+        #expect(query?.first { $0.name == "after" }?.value == baseline(revision - 1).cursor.token)
+        let next = baseline(revision)
+        let commit = SyncCommit(position: next.cursor.position, previousRevision: revision - 1, revision: revision,
+                                events: [], patches: [], invalidate: invalidate)
+        if invalidate { pending = next }
+        changes = nil
+        try poll.respond(SyncPage(cursor: next.cursor, revision: revision, hasMore: false, reset: false, commits: [commit]))
+    }
 
     func baseline(_ revision: Int, generation: UUID? = nil, workspace: UUID? = nil) -> SyncBootstrap {
         var state = AppState()
         state.revision = revision
         let cursor = SyncCursor(workspaceID: workspace ?? self.workspace, generation: generation ?? self.generation,
                                 position: Int64(revision))
-        return SyncBootstrap(state: state, cursor: cursor, progress: [])
+        return SyncBootstrap(state: state, cursor: cursor, progress: [], homeAgentVersion: home == nil ? nil : 1)
     }
 
     func reset(to next: SyncBootstrap) throws {
@@ -112,8 +133,29 @@ private final class LeaseServer {
             #expect(changes == nil, "Only one changes poll should be live")
             changes = connection
         case "/api/v1/sync/bootstrap":
+            #expect(connection.request.httpMethod == "GET")
+            bootstrapReads += 1
             try connection.respond(try #require(pending))
             pending = nil
+        case "/api/v1/home":
+            #expect(connection.request.httpMethod == "GET")
+            homeReads += 1
+            try connection.respond(try #require(home))
+        case "/api/v1/home/action":
+            #expect(connection.request.httpMethod == "POST")
+            let action = try AppJSON.decoder().decode(HomeAgentAction.self, from: connection.body())
+            let current = try #require(home)
+            try #require(action.workspaceID == workspace && action.action == .ask)
+            try #require(action.itemID == current.items.first?.id && action.version == current.items.first?.version)
+            var response = HomeAgentSnapshot(workspaceID: workspace, revision: current.revision + 1)
+            response.items = current.items
+            var conversation = HomeAgentConversation(id: try #require(action.conversationID))
+            conversation.itemID = action.itemID
+            conversation.itemVersion = action.version
+            conversation.turns = [.init(question: try #require(action.question), answer: "Synthetic local answer")]
+            response.conversations = [conversation]
+            home = response
+            try connection.respond(response)
         case "/api/v1/components/manage":
             let payload = try JSONDecoder().decode(ComponentJSON.self, from: connection.body())
             try #require(payload.text("action") == "center" && payload.text("kind") == "index")
@@ -204,6 +246,117 @@ struct WorkspaceDeviceLeaseTests {
         await media.bind(client: client, catalog: catalog, locale: "en", preloadDiscovery: false)
         await media.refresh()
         return try #require(media.listingIcons(scale: 1).first)
+    }
+
+    @Test func homeAgentUsesThePairedLeaseBeforeAnyViewOpensAndDropsRevokedSources() async throws {
+        let peer = LeaseServer()
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [LeaseTransport.self]
+        let transport = URLSession(configuration: config)
+        LeaseTransport.peers[peer.device] = peer
+        let workspace = Workspace()
+        workspace.testingAppleRegistry = peer.registry
+        defer {
+            workspace.stopTestPeer()
+            peer.delayed?.resume()
+            LeaseTransport.peers[peer.device] = nil
+            transport.invalidateAndCancel()
+        }
+        let item = HomeAgentItem(id: "source", version: "v1", kind: .waiting)
+        peer.home = HomeAgentSnapshot(workspaceID: peer.workspace, revision: 5)
+        peer.home?.items = [item]
+        try await ServerClient.$testSession.withValue(transport) {
+            try workspace.activateTestPeer(peer.baseline(5), device: peer.device)
+            try await waitFor { workspace.home.snapshot?.items == [item] && peer.changes != nil && peer.delayed != nil }
+            #expect(peer.homeReads == 1 && workspace.home.supported)
+            var ask = HomeAgentAction(workspaceID: peer.workspace, action: .ask, item: item)
+            ask.conversationID = UUID()
+            ask.question = "Why now?"
+            ask.language = "en"
+            let result = try await workspace.home.perform(ask)
+            #expect(result.conversations.first?.turns.first?.answer == "Synthetic local answer")
+            #expect(workspace.state.chats.isEmpty && workspace.state.tasks.isEmpty)
+            #expect(workspace.state.revision == 5)
+            // An unrelated active window receives the next baseline while
+            // Home itself remains closed. No old conversation should survive.
+            peer.home = HomeAgentSnapshot(workspaceID: peer.workspace, revision: 7)
+            try peer.reset(to: peer.baseline(7))
+            try await waitFor { workspace.home.snapshot?.revision == 7 && peer.changes != nil }
+            #expect(workspace.home.snapshot?.items.isEmpty == true)
+            #expect(workspace.home.snapshot?.conversations.isEmpty == true)
+            #expect(peer.homeReads == 2)
+            let poll = try #require(peer.changes)
+            try poll.respond(["reason": "revoked"], status: 401)
+            try await waitFor { !workspace.isConnected }
+            #expect(workspace.home.snapshot == nil && !workspace.home.supported)
+        }
+    }
+
+    @Test func homeChangesReachBothLiveSubscriptionsWithoutWorkspaceBootstrapGETs() async throws {
+        let id = UUID(), generation = UUID()
+        let peers = (0..<2).map { _ in LeaseServer(workspace: id, generation: generation) }
+        let clients = peers.map { _ in Workspace() }
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [LeaseTransport.self]
+        let session = URLSession(configuration: config)
+        defer {
+            for (workspace, peer) in zip(clients, peers) {
+                workspace.stopTestPeer()
+                peer.delayed?.resume()
+                LeaseTransport.peers[peer.device] = nil
+            }
+            session.invalidateAndCancel()
+        }
+        func ready(_ revision: Int) -> Bool {
+            zip(clients, peers).allSatisfy { workspace, peer in
+                workspace.state.revision == revision && workspace.home.snapshot?.revision == revision &&
+                    peer.changes != nil && peer.delayed != nil
+            }
+        }
+        try await ServerClient.$testSession.withValue(session) {
+            var item = HomeAgentItem(id: "source", version: "v1", kind: .waiting)
+            for (workspace, peer) in zip(clients, peers) {
+                peer.home = HomeAgentSnapshot(workspaceID: id, revision: 5)
+                peer.home?.items = [item]
+                LeaseTransport.peers[peer.device] = peer
+                workspace.testingAppleRegistry = peer.registry
+                try workspace.activateTestPeer(peer.baseline(5), device: peer.device)
+            }
+            try await waitFor { ready(5) }
+            var ask = HomeAgentAction(workspaceID: id, action: .ask, item: item)
+            ask.conversationID = UUID()
+            ask.question = "Why now?"
+            _ = try await clients[0].home.perform(ask)
+            peers[1].home = HomeAgentSnapshot(workspaceID: id, revision: 6)
+            peers[1].home?.items = [item]
+            for peer in peers { try peer.advance(to: 6) }
+            try await waitFor { ready(6) }
+            #expect(peers.map(\.homeReads) == [1, 2])
+            #expect(clients[0].home.snapshot?.conversations.count == 1)
+            #expect(clients[1].home.snapshot?.conversations.isEmpty == true)
+
+            item.isRead = true
+            for peer in peers {
+                let previous = try #require(peer.home)
+                peer.home = HomeAgentSnapshot(workspaceID: id, revision: 7)
+                peer.home?.conversations = previous.conversations
+                peer.home?.items = [item]
+                try peer.advance(to: 7)
+            }
+            try await waitFor { ready(7) }
+            #expect(peers.map(\.homeReads) == [2, 3])
+            #expect(peers.map(\.bootstrapReads) == [0, 0])
+            #expect(clients.allSatisfy { $0.home.snapshot?.items.first?.isRead == true })
+
+            // A real business invalidation must still reconnect both clients.
+            for peer in peers {
+                peer.home = HomeAgentSnapshot(workspaceID: id, revision: 8)
+                try peer.advance(to: 8, invalidate: true)
+            }
+            try await waitFor { ready(8) }
+            #expect(peers.map(\.bootstrapReads) == [1, 1])
+            #expect(clients.allSatisfy { $0.home.snapshot?.items.isEmpty == true })
+        }
     }
 
     enum Change: CaseIterable { case rollback, rebuilt, differentWorkspace }

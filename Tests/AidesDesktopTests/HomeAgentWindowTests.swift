@@ -1,0 +1,535 @@
+#if DEBUG
+import AidesCore
+import AppKit
+import SwiftUI
+import Testing
+@testable import AidesDesktop
+
+/// Run only in a dedicated test process. No installed app, screen capture,
+/// pairing, notification center, workspace directory or saved credentials.
+extension HomeAgentDesktopTests {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_HOME_EVIDENCE"] != nil))
+    @MainActor func isolatedHomeWindows() async throws {
+        let path = try #require(ProcessInfo.processInfo.environment["AIDES_HOME_EVIDENCE"])
+        try #require(path.hasPrefix("/") && !CloudPreviewData.isPreview)
+        let directory = URL(fileURLWithPath: path, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        // SwiftUI may not have created an accessibility tree when this
+        // isolated process has not previously presented a timeline.
+        let app = AXUIElementCreateApplication(getpid())
+        var windows: CFTypeRef?
+        if AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &windows) != .success {
+            NSApplication.shared.finishLaunching()
+        }
+        checkOrdinarySelection()
+        let suite = "home-preview-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let localization = DesktopLocalization(preferences: defaults)
+        // Lazy SwiftUI children may resolve strings outside the current Task.
+        // Set only the volatile argument domain of this isolated test process.
+        let args = UserDefaults.standard
+        let old = args.volatileDomain(forName: UserDefaults.argumentDomain)
+        defer { args.setVolatileDomain(old, forName: UserDefaults.argumentDomain) }
+        try await DesktopLocalization.$shared.withValue(localization) {
+            for sample in Sample.allCases {
+                let language: AppLanguage = sample.english ? .english : .simplifiedChinese
+                var domain = old
+                domain["aides.language"] = language.rawValue
+                args.setVolatileDomain(domain, forName: UserDefaults.argumentDomain)
+                localization.language = language
+                defaults.set(sample.theme.rawValue, forKey: DesktopTheme.preferenceKey)
+                defaults.set(sample.dark ? "dark" : "light", forKey: "aides.appearance")
+                defaults.set(sample.compact ? 20 : 13, forKey: DesktopTypography.uiKey)
+                defaults.set(sample.compact ? 28 : 16, forKey: DesktopTypography.contentKey)
+                try await capture(sample, in: directory, defaults: defaults)
+            }
+            try await checkChatRoundTrip(defaults)
+        }
+    }
+
+    @MainActor @Observable fileprivate final class Route {
+        var overview = false
+        var draft = ""
+        let reading = HomeAgentReading()
+    }
+
+    private struct RoundTrip: View {
+        @Bindable var route: Route
+        let workspace: Workspace
+        let chat: Chat
+
+        var body: some View {
+            if route.overview {
+                HomeAgentPage(workspace: workspace, reading: route.reading, covered: false,
+                              settings: {}, open: { _, _ in })
+            } else {
+                ChatView(workspace: workspace, chat: chat, draft: $route.draft,
+                         draftAttachments: .constant([]), composition: nil)
+                    .id(chat.id)
+                    .environment(\.homeChatPosition, route.reading.ordinaryPosition(for: chat.id))
+            }
+        }
+    }
+
+    /// Exercise both real SwiftUI lifecycles. The editors and clip view are
+    /// found inside this hidden host only, never on another process's screen.
+    @MainActor private func checkChatRoundTrip(_ defaults: UserDefaults) async throws {
+        let workspace = Workspace(preview: true)
+        workspace.state = AppState()
+        var chat = Chat(title: "Reading position", role: .task)
+        let reply = (1...40).map { "Line \($0)" }.joined(separator: "\n\n")
+        chat.messages = [Message("Read", role: .user), Message(reply, role: .assistant)]
+        workspace.state.chats = [chat]
+        workspace.home.preview(.init(workspaceID: UUID(), revision: 1))
+        let route = Route()
+        let page = RoundTrip(route: route, workspace: workspace, chat: chat)
+            .frame(width: 860, height: 730).desktopWindowStyle().defaultAppStorage(defaults)
+        let host = NSHostingView(rootView: page)
+        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 860, height: 730),
+                              styleMask: .titled, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = host
+        func timeline(_ node: NSView) -> NSScrollView? {
+            if let view = node as? NSScrollView, (view.documentView?.bounds.height ?? 0) > 1_000 { return view }
+            for child in node.subviews {
+                if let found = timeline(child) { return found }
+            }
+            return nil
+        }
+        func settle(_ ready: () -> Bool, at site: Testing.SourceLocation = #_sourceLocation) async throws {
+            for _ in 0..<45 {
+                try await Task.sleep(for: .milliseconds(50))
+                host.layoutSubtreeIfNeeded()
+                if ready() { return }
+            }
+            let scroll = timeline(host)
+            let clip = scroll?.contentView.bounds ?? .zero
+            let height = scroll?.documentView?.bounds.height ?? 0
+            try #require(ready(), "Hidden chat viewport \(clip), document height \(height), draft length \(route.draft.count)",
+                         sourceLocation: site)
+        }
+        try await settle { composer(in: host) != nil && (timeline(host)?.contentView.bounds.minY ?? 0) > 500 }
+        let range = NSRange(location: 2, length: 6)
+        let draft = "My ordinary chat draft"
+        do {
+            let field = try #require(composer(in: host))
+            try #require(window.makeFirstResponder(field))
+            field.insertText(draft, replacementRange: .init(location: 0, length: 0))
+            try await settle { route.draft == draft && composer(in: host)?.string == draft }
+            // Inserting text can resize the composer. Until both heights
+            // settle, the timeline follows the moving bottom of the reply
+            // and can replace a programmatic scroll in the same layout pass.
+            var previous: (document: CGFloat, clip: CGFloat)?
+            var samples = 0
+            try await settle {
+                guard let scroll = timeline(host), let document = scroll.documentView else { return false }
+                let clip = scroll.contentView.bounds
+                let atEnd = clip.minY > 500 && abs(document.bounds.maxY - clip.maxY) < 2
+                let stable = previous?.document == document.bounds.height && previous?.clip == clip.height
+                previous = (document.bounds.height, clip.height)
+                samples = atEnd && stable ? samples + 1 : 0
+                return samples >= 2
+            }
+            let editor = try #require(composer(in: host))
+            editor.setSelectedRange(range)
+            let scroll = try #require(timeline(host))
+            scroll.contentView.scroll(to: .init(x: 0, y: 240))
+            scroll.reflectScrolledClipView(scroll.contentView)
+            try await settle { abs(scroll.contentView.bounds.minY - 240) < 2 }
+            #expect(route.draft == draft && editor.selectedRange() == range)
+        }
+        route.reading.draft = "Only for Home"
+        route.overview = true
+        try await settle { composer(in: host)?.string == "Only for Home" && timeline(host) == nil }
+        route.overview = false
+        try await settle { composer(in: host)?.string == draft && timeline(host) != nil }
+        try await Task.sleep(for: .milliseconds(200))
+        let restored = try #require(timeline(host))
+        #expect(abs(restored.contentView.bounds.minY - 240) < 2)
+        #expect(composer(in: host)?.selectedRange() == range)
+        #expect(route.reading.draft == "Only for Home")
+        #expect(!window.isVisible && workspace.state.metrics.requests == 0)
+    }
+
+    @MainActor private func checkOrdinarySelection() {
+        let place = HomeChatPosition()
+        let editor = ChatComposerFocus()
+        let original = ComposerTextView(usingTextLayoutManager: false)
+        editor.field = original
+        original.string = "Original draft"
+        let range = NSRange(location: 3, length: 5)
+        original.setSelectedRange(range)
+        place.saveSelection(editor)
+        let restored = ComposerTextView(usingTextLayoutManager: false)
+        editor.field = restored
+        restored.string = original.string
+        place.restoreSelection(editor)
+        #expect(restored.selectedRange() == range)
+        place.saveSelection(editor)
+        restored.string = "new"
+        restored.setSelectedRange(.init(location: 0, length: 0))
+        place.restoreSelection(editor)
+        #expect(restored.selectedRange() == NSRange(location: 0, length: 0))
+    }
+
+    private enum Sample: String, CaseIterable {
+        case overview, englishDark, compact, compactEnglish, quiet, noModel, paused, off, details, later, conversation, settings
+        case settingsEnglish, compactInterrupted, compactWithdrawn, compactUpdatedTask
+        case offline, withdrawn, cited, dependency, queue, editing, history, historyChinese, many, interrupted
+        case compactKeyboard, queuedMessage, compactQueuedMessage
+        case updatedTask, compactTrimmed, trimmed
+        var settingsPane: Bool { self == .settings || self == .settingsEnglish }
+        var english: Bool { compact && self != .compact || [.englishDark, .noModel, .off, .later, .editing, .history, .dependency, .settingsEnglish].contains(self) }
+        var dark: Bool { [.englishDark, .compactEnglish, .quiet, .details, .later, .withdrawn, .history, .queue, .settingsEnglish, .compactWithdrawn, .compactKeyboard].contains(self) }
+        var compact: Bool { [.compact, .compactEnglish, .compactInterrupted, .compactWithdrawn, .compactUpdatedTask, .compactKeyboard, .compactQueuedMessage, .compactTrimmed].contains(self) }
+        var sourceWithdrawn: Bool { self == .withdrawn || self == .compactWithdrawn }
+        var theme: DesktopTheme {
+            switch self {
+            case .compact, .compactEnglish, .compactKeyboard, .later: .study
+            case .englishDark, .paused, .noModel, .conversation: .blueprint
+            default: .sunlitIsle
+            }
+        }
+    }
+
+    @MainActor private func capture(_ sample: Sample, in directory: URL, defaults: UserDefaults) async throws {
+        let workspace = Workspace(preview: true)
+        try #require(workspace.isPreview)
+        workspace.state = AppState()
+        let model = ModelProfile(name: "Workspace MLX", kind: .mlx, endpoint: "", model: "test", downloadAvailable: true)
+        let reading = HomeAgentReading()
+        var snapshot = HomeAgentSnapshot(workspaceID: UUID(), revision: 8)
+        if sample.settingsPane {
+            let studio = PairedDevice(name: "Studio")
+            let laptop = PairedDevice(name: "MacBook")
+            workspace.previewConnection(.init(mode: .remote("https://home.example.invalid")))
+            workspace.state.devices = [studio, laptop]
+            workspace.deviceID = laptop.id
+            workspace.files.board.host = studio.id
+            #expect(HomeAgentCopy.hostName(in: workspace) == (sample.english ? "Studio (another Mac)" : "Studio（另一台 Mac）"))
+        }
+        let area = Area(name: sample.english ? "Studio" : "工作", icon: .paintbrush, sortOrder: 0)
+        let chat = Chat(title: sample.english ? "Review slides for the design presentation" : "答辩演示稿导出", role: .task, areaID: area.id)
+        let home = Chat(title: sample.english ? "Plan the week" : "规划这一周", role: .task)
+        if sample != .quiet {
+            workspace.state.areas = [area]
+            workspace.state.chats = [home, chat]
+        }
+        if sample != .noModel && sample != .settingsEnglish {
+            workspace.state.models = [model]
+            snapshot.settings.modelID = model.id
+            snapshot.modelAvailable = true
+        }
+        let start = try #require(Calendar.current.nextDate(after: .now, matching: .init(hour: 15, minute: 0), matchingPolicy: .nextTime))
+        var linked = HomeAgentItem(id: "linked", version: "revision-a", kind: .meeting)
+        linked.areaID = area.id
+        linked.chatID = chat.id
+        linked.eventDate = start
+        linked.previousEventDate = start.addingTimeInterval(7200)
+        linked.expiresAt = .now.addingTimeInterval(290)
+        var grouped = HomeAgentItem(id: "shared", version: "revision-b", kind: .connection)
+        grouped.count = 3
+        grouped.sourceNames = sample.english ? ["Import invoices", "Update forecast", "Weekly summary"] : ["发票归档", "更新预算", "每周汇总"]
+        var waiting = HomeAgentItem(id: "waiting", version: "revision-c", kind: .waiting)
+        waiting.chatID = home.id
+        waiting.isRead = true
+        snapshot.items = [linked, grouped, waiting]
+        switch sample {
+        case .quiet: snapshot.items = []
+        case .paused, .settingsEnglish:
+            snapshot.items = []
+            snapshot.settings.pausedUntil = Date.now.addingTimeInterval(3600)
+            if sample == .settingsEnglish { snapshot.settings.muted = [.connection] }
+        case .off:
+            snapshot.items = []
+            snapshot.settings.enabled = false
+        case .details:
+            linked.isRead = true
+            snapshot.items = [linked, grouped, waiting]
+            reading.expanded = .init(linked)
+        case .later:
+            linked.snoozedUntil = Date.now.addingTimeInterval(120)
+            grouped.followUntil = Date.now.addingTimeInterval(86400)
+            snapshot.items = [grouped, waiting]
+            snapshot.snoozed = [linked]
+            reading.managing = true
+        case .offline:
+            reading.draft = "等主机恢复后，我想再核对一下。"
+        case .withdrawn, .compactWithdrawn:
+            reading.reply(to: linked, in: snapshot)
+        case .editing:
+            snapshot.items = []
+        case .interrupted, .compactInterrupted:
+            waiting.interrupted = true
+            snapshot.items = [waiting]
+            reading.expanded = .init(waiting)
+        case .queuedMessage, .compactQueuedMessage:
+            let first = Message("Prepare a weekly summary", role: .user)
+            let pending = Message("Use the latest confirmed figures", role: .user)
+            workspace.state.chats[0].messages = [first, pending]
+            var head = RunSummary(title: home.title, chatID: home.id, inputMessageID: first.id)
+            head.status = .waiting
+            let queued = RunSummary(title: home.title, chatID: home.id, inputMessageID: pending.id)
+            workspace.state.tasks = [head, queued]
+            workspace.state.supportsChatFollowUps = true
+            workspace.state.chatFollowUps = [.init(id: pending.id, chatID: home.id, taskID: head.id,
+                originMessageID: first.id, attemptID: UUID(), mode: .queue, text: pending.text,
+                sequence: 1, status: .queued, queuedTaskID: queued.id)]
+            waiting.taskID = head.id
+            waiting.queuedMessageID = pending.id
+            waiting.blockedCount = 1
+            #expect(waiting.queuedSource(in: workspace.state) == pending.id)
+            snapshot.items = [waiting]
+            reading.expanded = .init(waiting)
+        case .queue:
+            waiting.blockedCount = 2
+            snapshot.items = [waiting]
+        case .dependency:
+            var change = HomeAgentItem(id: "transfer", version: "paused", kind: .dependency)
+            change.chatID = home.id
+            change.sourceNames = ["Weekly summary"]
+            snapshot.items = [change]
+            reading.expanded = .init(change)
+        case .many:
+            var approval = HomeAgentItem(id: "approval", version: "pending", kind: .approval)
+            approval.areaID = area.id
+            var automation = HomeAgentItem(id: "automation", version: "failed", kind: .automation)
+            automation.areaID = area.id
+            snapshot.items += [approval, automation]
+        case .history, .historyChinese:
+            reading.reply(to: linked, in: snapshot)
+            reading.draft = sample.english ? "Is there time to update the presentation?" : "还来得及更新演示稿吗？"
+            reading.overview()
+            reading.history = true
+            var prior = HomeAgentConversation()
+            prior.turns = [.init(question: sample.english ? "What’s still waiting for me?" : "还有什么需要我处理？",
+                                 answer: sample.english ? "One approval." : "还有一项审批。")]
+            snapshot.conversations = [prior]
+            snapshot.items = []
+        case .cited, .updatedTask, .compactUpdatedTask:
+            let message = Message(sample.english ? "Prepare slides" : "准备演示材料", role: .user)
+            workspace.state.chats[1].messages = [message]
+            let task = RunSummary(title: message.text, chatID: chat.id, inputMessageID: message.id)
+            workspace.state.tasks = [task]
+            var thread = HomeAgentConversation()
+            var turn = HomeAgentConversation.Turn(question: sample.english ? "What’s pending?" : "还有哪些任务？",
+                                                  answer: sample.english ? "The slides need your approval." : "演示稿导出还在等你确认。")
+            turn.tasks = [.init(chatID: chat.id, taskID: task.id, messageID: message.id, version: "queued")]
+            if sample != .cited { turn.updatedTaskIDs = [task.id] }
+            thread.turns = [turn]
+            snapshot.conversations = [thread]
+            reading.select(thread)
+            if sample != .cited { reading.draft = sample.english ? "What changed?" : "现在进度如何？" }
+        case .compactTrimmed, .trimmed:
+            var thread = HomeAgentConversation()
+            var turn = HomeAgentConversation.Turn(question: sample.english ? "What is 14 plus 26?" : "14 加 26 是多少？",
+                                                  answer: "40")
+            turn.omittedHistory = true
+            thread.turns = [turn]
+            snapshot.conversations = [thread]
+            reading.select(thread)
+        case .conversation:
+            var thread = HomeAgentConversation()
+            thread.itemID = linked.id
+            thread.itemVersion = linked.version
+            thread.turns = [.init(question: "为什么现在提醒我？", answer: linked.explanation)]
+            snapshot.conversations = [thread]
+            reading.select(thread)
+        default: break
+        }
+        workspace.home.preview(snapshot)
+        if sample == .queuedMessage {
+            try await verifyQueuePresentation(waiting, workspace: workspace, defaults: defaults)
+        }
+        if sample == .offline { workspace.connectionError = "Offline" }
+        let size = sample.compact ? CGSize(width: 820, height: 522) : CGSize(width: 1230, height: 800)
+        let scene = WorkspaceView(canvasWorkspace: workspace, updates: DesktopUpdates(), location: .home,
+                                  page: .homeAgent, settings: sample.settingsPane ? .homeAgent : nil,
+                                  search: false, home: reading)
+        let root = scene.frame(width: size.width, height: size.height)
+            .desktopWindowStyle().defaultAppStorage(defaults)
+        let host = NSHostingView(rootView: root)
+        let window = NSWindow(contentRect: .init(origin: .zero, size: size), styleMask: .titled, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = host
+        for _ in 0..<4 {
+            host.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(45))
+        }
+        if [.overview, .englishDark, .compact, .compactEnglish].contains(sample) {
+            let editor = try #require(composer(in: host))
+            #expect(editor.placeholder == (sample.english ? "Ask about this workspace…" : "询问工作区…"))
+        }
+        if sample == .editing || sample.sourceWithdrawn {
+            let editor = try #require(composer(in: host))
+            try #require(window.makeFirstResponder(editor))
+            let draft = sample == .editing ? "What changed while I was away?" :
+                sample.english ? "Can this wait?" : "这个事项还能等一会儿吗？"
+            editor.insertText(draft, replacementRange: .init(location: 0, length: 0))
+            let selection = NSRange(location: 2, length: 3)
+            editor.setSelectedRange(selection)
+            try await Task.sleep(for: .milliseconds(80))
+            let before = editor.convert(NSPoint.zero, to: nil)
+            snapshot.items = sample == .editing ? [linked, grouped] : []
+            workspace.home.preview(snapshot)
+            host.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(100))
+            let after = editor.convert(NSPoint.zero, to: nil)
+            #expect(abs(before.y - after.y) < 2)
+            #expect(composer(in: host) === editor)
+            #expect(window.firstResponder === editor)
+            #expect(editor.selectedRange() == selection)
+            #expect(editor.string == draft)
+            #expect(reading.draft == draft)
+            if sample.sourceWithdrawn {
+                #expect(reading.question(in: snapshot) == nil)
+                if sample == .compactWithdrawn {
+                    editor.insertText("Could", replacementRange: .init(location: 0, length: 3))
+                    #expect(reading.draft == "Could this wait?")
+                    #expect(reading.question(in: snapshot) == nil)
+                    #expect(reading.savedDrafts == [reading.target])
+                    host.layoutSubtreeIfNeeded()
+                    try await Task.sleep(for: .milliseconds(80))
+                }
+            }
+        }
+        if sample == .compactKeyboard { try await tabToNextItem(in: host, window: window) }
+        func save(_ name: String) throws {
+            try #require(!window.isVisible && host.bounds.size == size)
+            let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: rep)
+            let data = try #require(rep.representation(using: .png, properties: [:]))
+            try data.write(to: directory.appending(path: name + ".png"), options: .atomic)
+        }
+        try save(sample.rawValue)
+        if sample == .queuedMessage || sample == .compactQueuedMessage {
+            #expect(hasControl("home-agent-queued", in: host))
+            reading.expanded = nil
+            try await Task.sleep(for: .milliseconds(125))
+            host.layoutSubtreeIfNeeded()
+            #expect(hasControl("home-agent-queued", in: host))
+            #expect(hasControl("home-agent-open", in: host))
+            try save(sample.rawValue + "Collapsed")
+        } else if sample == .queue {
+            #expect(!hasControl("home-agent-queued", in: host))
+        }
+        if sample.settingsPane {
+            // The settings sidebar and the underlying Home inbox must stay put.
+            // Only the form has this combination of width and overflowing content.
+            func form(in view: NSView) -> NSScrollView? {
+                if let scroll = view as? NSScrollView, scroll.contentView.bounds.width > 420,
+                   (scroll.documentView?.bounds.height ?? 0) > scroll.contentView.bounds.height + 20 { return scroll }
+                for child in view.subviews {
+                    if let found = form(in: child) { return found }
+                }
+                return nil
+            }
+            let scroll = try #require(form(in: host))
+            let document = try #require(scroll.documentView)
+            let clip = scroll.contentView
+            clip.scroll(to: .init(x: 0, y: document.bounds.maxY - clip.bounds.height))
+            scroll.reflectScrolledClipView(clip)
+            try await Task.sleep(for: .milliseconds(120))
+            host.layoutSubtreeIfNeeded()
+            #expect(clip.bounds.minY > 0 && abs(document.bounds.maxY - clip.bounds.maxY) < 2)
+            try save(sample.rawValue + "Lower")
+        }
+    }
+
+    /// The queued input is deliberately absent from the timeline. Verify
+    /// the separate receipt view actually opens, without pressing Withdraw.
+    @MainActor private func verifyQueuePresentation(_ item: HomeAgentItem, workspace: Workspace,
+                                                     defaults: UserDefaults) async throws {
+        let chat = try #require(item.chatID)
+        let message = try #require(item.queuedMessageID)
+        let review = HomeAgentReview()
+        review.requestQueue(item)
+        let root = ChatFollowUpReceipts(workspace: workspace, chatID: chat)
+            .environment(\.homeReview, review).frame(width: 640, height: 250)
+            .desktopWindowStyle().defaultAppStorage(defaults)
+        let host = NSHostingView(rootView: root)
+        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 640, height: 250),
+                              styleMask: .titled, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = host
+        func showsReceipt() -> Bool {
+            hasControl("chat-follow-up-withdraw-" + message.uuidString, in: host)
+        }
+        for _ in 0..<24 {
+            try await Task.sleep(for: .milliseconds(40))
+            host.layoutSubtreeIfNeeded()
+            if showsReceipt() { break }
+        }
+        #expect(showsReceipt())
+        #expect(review.queueTarget(in: workspace, chat: chat) == nil)
+        #expect(workspace.state.chatFollowUps.first?.status == .queued)
+    }
+
+    @MainActor private func hasControl(_ identifier: String, in host: NSView) -> Bool {
+        if let window = host.window {
+            var windows: CFTypeRef?
+            _ = AXUIElementCopyAttributeValue(AXUIElementCreateApplication(getpid()), kAXWindowsAttribute as CFString, &windows)
+            _ = host.accessibilityHitTest(window.convertPoint(toScreen: .init(x: 20, y: 20)))
+        }
+        var pending = [host as AnyObject]
+        var seen = Set<ObjectIdentifier>()
+        while let element = pending.popLast(), seen.count < 1_000 {
+            guard seen.insert(ObjectIdentifier(element)).inserted else { continue }
+            if element.accessibilityIdentifier?() == identifier {
+                return true
+            }
+            pending += (element.accessibilityChildren?() ?? []).map { $0 as AnyObject }
+        }
+        return false
+    }
+
+    /// Move through the actual AppKit key loop, with no global events, system
+    /// preferences, window ordering or simulated screen-reader privileges.
+    @MainActor private func tabToNextItem(in host: NSView, window: NSWindow) async throws {
+        var anchors: [DesktopActionMenuAnchor] = []
+        func find(_ view: NSView) {
+            if let anchor = view as? DesktopActionMenuAnchor,
+               (anchor.enclosingScrollView?.bounds.width ?? 0) > 420 { anchors.append(anchor) }
+            for child in view.subviews { find(child) }
+        }
+        find(host)
+        try #require(anchors.count == 6)
+        let scroll = try #require(anchors.first?.enclosingScrollView)
+        let clip = scroll.contentView
+        anchors.sort {
+            let a = $0.convert($0.bounds, to: nil), b = $1.convert($1.bounds, to: nil)
+            return abs(a.midY - b.midY) > 4 ? a.midY > b.midY : a.midX < b.midX
+        }
+        let start = clip.bounds.minY
+        window.recalculateKeyViewLoop()
+        try #require(window.makeFirstResponder(anchors[1]))
+        for _ in 0..<14 {
+            window.selectNextKeyView(nil)
+            try await Task.sleep(for: .milliseconds(45))
+            host.layoutSubtreeIfNeeded()
+            if window.firstResponder === anchors[2] { break }
+        }
+        #expect(window.firstResponder === anchors[2])
+        try await Task.sleep(for: .milliseconds(300))
+        host.layoutSubtreeIfNeeded()
+        #expect(clip.bounds.minY > start)
+        for button in anchors[2...3] {
+            let frame = button.convert(button.bounds, to: clip)
+            #expect(frame.minY >= clip.bounds.minY && frame.maxY <= clip.bounds.maxY - 23,
+                    "Focused actions \(frame) should stay above the compact reading edge \(clip.bounds)")
+        }
+    }
+
+    @MainActor private func composer(in view: NSView) -> ComposerTextView? {
+        if let field = view as? ComposerTextView { return field }
+        for child in view.subviews {
+            if let found = composer(in: child) { return found }
+        }
+        return nil
+    }
+}
+#endif

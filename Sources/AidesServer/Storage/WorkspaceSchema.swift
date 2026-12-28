@@ -96,16 +96,54 @@ struct TaskStorageFence: Sendable {
 }
 
 extension ServerState: WorkspaceMigration {
-    // Only the on-disk version changes. Preserve component and edit checks.
+    // Distinct disk formats keep older hosts from silently dropping either
+    // ledger. Grant validation always uses the original permission format.
+    static let homeSchema = 10
+    static let homeEditSchema = 11
     static let taskSchema = 12
     static let taskEditSchema = 13
+    static let homeTaskSchema = 14
+    static let homeTaskEditSchema = 15
 
     static func permissionFormat(_ version: Int) -> Int {
         switch version {
-        case taskSchema: componentSchema
-        case taskEditSchema: componentEditSchema
+        case homeSchema, taskSchema, homeTaskSchema: componentSchema
+        case homeEditSchema, taskEditSchema, homeTaskEditSchema: componentEditSchema
         default: version
         }
+    }
+
+    private func validateHomeStorage() throws {
+        guard let workspaceID, homeAgent?.workspace == workspaceID,
+              homeEventLinks?.values.allSatisfy({ $0.workspace == workspaceID }) != false else {
+            throw StorageError("Home preferences could not be verified. The workspace was preserved.")
+        }
+    }
+
+    mutating func protectWorkspaceStorage() throws {
+        let home = homeAgent != nil || homeEventLinks != nil
+        if home { try validateHomeStorage() }
+        guard schemaVersion == Self.componentSchema || schemaVersion == Self.componentEditSchema else { return }
+        let edit = schemaVersion == Self.componentEditSchema
+        switch (home, context.taskStorage.required) {
+        case (true, true): schemaVersion = edit ? Self.homeTaskEditSchema : Self.homeTaskSchema
+        case (true, false): schemaVersion = edit ? Self.homeEditSchema : Self.homeSchema
+        case (false, true): schemaVersion = edit ? Self.taskEditSchema : Self.taskSchema
+        case (false, false): break
+        }
+    }
+
+    /// Check the Home ledger here. Task rows are loaded and checked later.
+    mutating func restoreWorkspaceStorage() throws -> Bool {
+        let disk = schemaVersion
+        switch disk {
+        case Self.homeSchema, Self.homeEditSchema, Self.homeTaskSchema, Self.homeTaskEditSchema:
+            try validateHomeStorage()
+        default: break
+        }
+        schemaVersion = Self.permissionFormat(disk)
+        return disk == Self.taskSchema || disk == Self.taskEditSchema ||
+            disk == Self.homeTaskSchema || disk == Self.homeTaskEditSchema
     }
 
     private struct Header: Decodable {

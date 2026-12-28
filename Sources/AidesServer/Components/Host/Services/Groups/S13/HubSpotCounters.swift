@@ -38,6 +38,11 @@ struct HubSpotCounters: Sendable {
     private var entries: [Key: Entry] = [:]
     var isEmpty: Bool { entries.isEmpty }
 
+    /// Check pruning without exposing account keys or private results to sync.
+    func hasSameLeases(as previous: Self) -> Bool {
+        entries.count == previous.entries.count && entries.allSatisfy { previous.entries[$0.key]?.id == $0.value.id }
+    }
+
     mutating func prune(in state: ServerState, now: Date = .now) {
         entries = entries.filter { $0.value.deadline > now && $0.key.valid(in: state) }
     }

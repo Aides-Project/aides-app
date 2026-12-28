@@ -1,0 +1,208 @@
+import AidesCore
+import Foundation
+import Testing
+@testable import AidesServer
+
+struct HomeOverviewScopeTests {
+    private func queue(_ count: Int, in f: OperationFixture) async throws -> [UUID] {
+        var ids = [UUID]()
+        for index in 0..<count {
+            let id = UUID()
+            _ = try await f.service.createChat(.init(title: "Parcel \(index)", role: .task, projectID: nil,
+                                                      areaID: nil, id: id), deviceID: f.owner)
+            let input = NewMessage(text: "Private body F507", modelID: f.model.id, approveCloud: false,
+                                   cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
+                                   toolkitResourceID: nil, toolkitMailAccountID: nil)
+            _ = try await f.service.message(in: id, input: input, deviceID: f.owner)
+            ids.append(id)
+        }
+        return ids
+    }
+
+    private func plan(_ text: String, in state: ServerState, by device: UUID, id: UUID,
+                      zh: Bool = false) throws -> HomeReplyPlan {
+        var action = HomeAgentAction(workspaceID: try #require(state.workspaceID), action: .ask)
+        action.language = zh ? "zh" : "en"
+        action.question = text
+        action.conversationID = id
+        return try HomeReplyPlan(action, in: state, device: device, now: .now)
+    }
+
+    @Test func firstMiddleAndLastPagesAreDisplayOnlyEvenWhenAskedToDraft() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chats = try await queue(17, in: f)
+        let initial = await f.service.store.snapshot()
+        let local = ModelProfile(name: "Test", kind: .mlx, endpoint: "", model: "fixture",
+                                 downloadAvailable: true, contextLength: 512)
+        for available in [false, true] {
+            var state = initial
+            let id = UUID()
+            if available {
+                state.app.models.append(local)
+                state.homeAgent = .init(workspace: try #require(state.workspaceID))
+                state.homeAgent?.settings.modelID = local.id
+            }
+            var displayed = Set<UUID>()
+            for (index, query) in ["Explain which tasks are queued", "还有哪些？", "What else?"].enumerated() {
+                let current = try plan(query, in: state, by: f.owner, id: id, zh: index == 1)
+                #expect((current.model != nil) == available)
+                #expect(current.page.totalMatches == 17)
+                #expect(current.page.hasMore == (index < 2))
+                #expect(current.page.continuation == (index != 0))
+                #expect(current.tasks.count == (index == 2 ? 1 : 8))
+                #expect(!current.supportsGeneration && current.page.lines(chinese: false, forModel: true).isEmpty)
+                let result = current.answer(interpretation: "Unsound ranking")
+                #expect(!result.isDraft && !result.text.contains("Unsound ranking") && !result.text.contains("F507"))
+                #expect(result.text.contains("17") && result.text.contains(index == 1 ? "本页" : "page"))
+                displayed.formUnion(current.tasks.map(\.chatID))
+                try current.save(result.text, in: &state, now: .now)
+                for text in ["Compare them", "根据这些任务帮我写一份汇总", "Draft a summary of them all"] {
+                    let related = try plan(text, in: state, by: f.owner, id: id)
+                    #expect(!related.supportsGeneration && related.modelHistory.isEmpty)
+                    let denied = related.answer(interpretation: "Draft based on one page")
+                    #expect(!denied.isDraft && !denied.text.contains("Draft based on one page"))
+                }
+            }
+            #expect(displayed == Set(chats))
+            let total = try plan("How many are there?", in: state, by: f.owner, id: id)
+            #expect(total.page.totalMatches == 17 && !total.supportsGeneration)
+            let ambiguous = try plan("Draft a summary", in: state, by: f.owner, id: id)
+            #expect(!ambiguous.supportsGeneration)
+            let several = try plan("Compare the tasks “Parcel 0” and “Parcel 1”", in: state, by: f.owner, id: id)
+            #expect(!several.supportsGeneration && several.tasks.isEmpty)
+            let one = try plan("第九项呢？", in: state, by: f.owner, id: id)
+            try one.save(one.answer(interpretation: nil).text, in: &state, now: .now)
+            let noImplicitList = try plan("Compare them", in: state, by: f.owner, id: id)
+            #expect(!noImplicitList.supportsGeneration)
+            let named = try plan("Explain the status of “Parcel 0”", in: state, by: f.owner, id: id)
+            #expect(named.tasks.map(\.chatID) == [chats[0]] && named.page.totalMatches == 1)
+            #expect(named.supportsGeneration)
+            let small = named.answer(interpretation: nil, capacityExceeded: true)
+            #expect(small.text.contains("narrow") && !small.isDraft)
+            let broad = try plan("Draft an update on all queued tasks", in: state, by: f.owner, id: UUID())
+            #expect(!broad.supportsGeneration && broad.page.totalMatches == 17)
+            let missing = try plan("Draft an update on the task “No such parcel”", in: state, by: f.owner, id: UUID())
+            #expect(!missing.supportsGeneration && !missing.answer(interpretation: "fiction").isDraft)
+        }
+    }
+
+    @Test func hiddenMatchChangesInvalidateTheCountAndEarlierOrdinals() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chats = try await queue(10, in: f)
+        var state = await f.service.store.snapshot()
+        let id = UUID()
+        let first = try plan("一共有多少排队任务？", in: state, by: f.owner, id: id, zh: true)
+        try #require(first.page.totalMatches == 10 && first.tasks.count == 8)
+        let text = first.answer(interpretation: nil).text
+        #expect(text.contains("10") && !text.contains("Parcel 0"))
+        var pending = state
+        var narrowed = state
+        try narrowed.editMemory(.init(narrowed.contextRevision ?? 0, .automatic(.chat(chats[0]), false)), device: f.peer)
+        narrowed.reconcileHome(now: .now, force: true)
+        let current = try plan("一共有多少排队任务？", in: narrowed, by: f.owner, id: id, zh: true)
+        #expect(current.tasks == first.tasks && current.page.hasMore && current.page.totalMatches == 9)
+        #expect(throws: (any Error).self) { try first.save(text, in: &narrowed, now: .now) }
+        try first.save(text, in: &state, now: .now)
+        for question in ["第九项呢？", "What about the ninth one?", "第9项呢？"] {
+            let selected = try plan(question, in: state, by: f.owner, id: id)
+            #expect(selected.tasks.map(\.chatID) == [chats[1]])
+        }
+        let hiddenIndex = try #require(pending.runs.firstIndex { $0.chatID == chats[0] })
+        pending.runs[hiddenIndex].updatedAt.addTimeInterval(-2)
+        #expect(throws: (any Error).self) { try first.save(text, in: &pending, now: .now) }
+        let edit = MemoryEdit(state.contextRevision ?? 0, .automatic(.chat(chats[0]), false))
+        try state.editMemory(edit, device: f.peer)
+        state.reconcileHome(now: .now, force: true)
+        #expect(throws: (any Error).self) { try first.check(state, now: .now) }
+        let changed = try plan("还有哪些？", in: state, by: f.owner, id: id, zh: true)
+        #expect(!changed.supportsGeneration && changed.answer(interpretation: nil).text.contains("变化"))
+        let stale = try plan("第九项呢？", in: state, by: f.owner, id: id, zh: true)
+        #expect(!stale.supportsGeneration && stale.tasks.isEmpty)
+        let emptyID = UUID()
+        let unmatched = try plan("Which queued tasks match “Missing title”?", in: state, by: f.owner, id: emptyID)
+        #expect(unmatched.tasks.isEmpty && !unmatched.supportsGeneration)
+        try unmatched.save(unmatched.answer(interpretation: nil).text, in: &state, now: .now)
+        let more = try plan("Show more", in: state, by: f.owner, id: emptyID)
+        #expect(!more.supportsGeneration && more.answer(interpretation: nil).text.contains("different filter"))
+        let fresh = try plan("How many tasks are queued?", in: state, by: f.owner, id: UUID())
+        #expect(fresh.page.totalMatches == 9 && fresh.tasks.count == 8)
+        #expect(!fresh.answer(interpretation: nil).text.contains("Parcel 0"))
+    }
+}
+
+extension HomeOverviewScopeTests {
+    #if DEBUG
+    @Test func connectionLookupVerifiesLabelsBeyondTheSixVisibleExamplesInBothLanguages() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (state, device, connection, now, host) = try await HomeConnectionLookupTests.fixture(root: root)
+        defer { withExtendedLifetime(host) {} }
+        let snapshot = try state.homeSnapshot(for: device, now: now)
+        let source = try #require(snapshot.items.first { $0.connectionID == connection })
+        for (question, expected, zh) in [
+            ("Which automation needs attention for “Archive 07”?", "Archive 07", false),
+            ("自动化“Archive 51”需要我介入吗？", "Archive 51", true)
+        ] {
+            let request = try plan(question, in: state, by: device, id: UUID(), zh: zh)
+            #expect(!source.sourceNames.contains(expected))
+            #expect(request.items == [source.version] && request.page.rows.first?.connectionMatch?.count == 1)
+            #expect(request.answer(interpretation: nil).text.contains(expected))
+            #expect(!request.page.lines(chinese: zh, forModel: true).joined().contains("Archive"))
+            #expect(!request.supportsGeneration)
+        }
+        let many = try plan("Which automations need attention for Archive?", in: state, by: device, id: UUID())
+        #expect(many.page.rows.first?.connectionMatch?.count == 51)
+        #expect(!many.supportsGeneration && many.answer(interpretation: nil).text.contains("51"))
+        let missing = try plan("自动化“Archive 99”呢？", in: state, by: device, id: UUID(), zh: true)
+        #expect(missing.items.isEmpty && !missing.supportsGeneration)
+    }
+    #endif
+
+    @Test func onlyAUniqueDeadlineCanMoveAnApprovalAheadOfTheDisplayLimit() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let state = await f.service.store.snapshot()
+        var snapshot = try await f.service.homeSnapshot(f.owner)
+        let now = Date.now
+        snapshot.items = (0..<9).map { index in
+            var item = HomeAgentItem(id: String(index), version: String(index), kind: .approval)
+            item.expiresAt = now.addingTimeInterval(index == 8 ? 120 : 240)
+            return item
+        }
+        func page(_ value: HomeAgentSnapshot) -> HomeOverviewPage {
+            state.homeOverviewPage(question: "Which approval is most urgent?", snapshot: value,
+                                   conversation: .init(), device: f.owner, now: now)
+        }
+        let unique = page(snapshot)
+        #expect(unique.totalMatches == 9 && unique.rows.first?.item?.id == "8")
+        #expect(unique.firstDeadline && unique.answer(chinese: false).contains("earliest verified deadline"))
+        #expect(unique.lines(chinese: false, forModel: true).isEmpty)
+        snapshot.items[0].expiresAt = now.addingTimeInterval(120)
+        let tie = page(snapshot)
+        #expect(!tie.firstDeadline && tie.answer(chinese: true).contains("充分依据"))
+    }
+}
+
+extension HomeOverviewScopeTests {
+    @Test func positionsRequireACompleteUnambiguousNumberAndNeverAliasTheFirstRow() {
+        for question in ["第一百零一项是哪一项？", "第１０１项", "第101条", "What about the 101st one?"] {
+            let query = HomeOverviewQuery(question)
+            #expect(query.focus == .detail && query.absolutePosition == 100 && query.positions.isEmpty)
+        }
+        for question in ["twenty-first one", "Which is the twenty‑second task?", "one hundred and first item",
+                         "第十一项和第一项", "第3项和第１０项呢？", "第１２.５项", "第十百项", "the 11st one",
+                         "What about the first one and the ninth one?", "What about the 99th and 2nd items?"] {
+            let query = HomeOverviewQuery(question)
+            #expect(query.focus == .choose && query.positions.isEmpty && query.absolutePosition == nil)
+        }
+        #expect(HomeOverviewQuery("第十七项").absolutePosition == 16)
+        #expect(HomeOverviewQuery("比较第２项与第一项").positions == [1, 0])
+        #expect(HomeOverviewQuery("Which tasks have been completed?").terms.isEmpty)
+        #expect(HomeOverviewQuery("Which tasks have already been completed?").terms.isEmpty)
+        #expect(HomeOverviewQuery("Which tasks have been completed for “Fern”?").terms == ["Fern"])
+        #expect(HomeOverviewQuery("How many leaves are in a clover?").focus == .general)
+        #expect(HomeOverviewQuery("我的第一条消息是什么？").focus == .general)
+    }
+}

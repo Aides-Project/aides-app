@@ -1,0 +1,59 @@
+import AidesCore
+import AidesExecution
+import Foundation
+import Testing
+@testable import AidesServer
+
+struct HomeReplyHistoryTests {
+    @Test func onlyTheTailActuallyGeneratedAndRetainedByTheModelSurvivesRestart() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let store = f.service.store
+        let snapshot = try await f.service.homeSnapshot(f.owner)
+        let thread = UUID()
+        let device = f.owner
+        let workspace = snapshot.workspaceID
+        @Sendable func plan(_ question: String, _ state: ServerState) throws -> HomeReplyPlan {
+            var action = HomeAgentAction(workspaceID: workspace, action: .ask)
+            action.conversationID = thread
+            action.question = question
+            action.language = "en"
+            return try HomeReplyPlan(action, in: state, device: device, now: .now)
+        }
+        // Seed genuine host turns with a controlled local generation result.
+        // The host must persist no unbounded copies of prompts or responses.
+        for index in 0..<6 {
+            try await store.update { state in
+                let request = try plan("Section \(index) of the inventory. " + String(repeating: "abc ", count: 930), state)
+                #expect(request.modelHistory.count == index)
+                let answer = "Noted section \(index)."
+                let reply = HomeInference.Answer(output: ModelOutput(text: answer, inputTokens: 128, outputTokens: 6),
+                                                 retained: index, omitted: 0)
+                try request.save(answer, in: &state, now: .now, generated: reply)
+            }
+        }
+        let loaded = try #require(try StateStore<ServerState>.readExisting(directory: f.service.host.directory))
+        let all = try plan("Which section was the first?", loaded)
+        #expect(all.modelHistory.count == 6 && !all.missingPrior)
+        let changeTopic = try plan("New topic: What is 17 plus 25?", loaded)
+        #expect(changeTopic.supportsGeneration && changeTopic.modelHistory.isEmpty)
+        let current = try plan("What is 17 plus 25?", loaded)
+        let reduced = HomeInference.Answer(output: ModelOutput(text: "42", inputTokens: 700, outputTokens: 2),
+                                           retained: 1, omitted: 5)
+        try await store.commitHomeReply(current, text: "42", isDraft: false, generated: reduced, now: .now)
+        let after = try #require(try StateStore<ServerState>.readExisting(directory: f.service.host.directory))
+        let next = try plan("Add ten to your previous answer.", after)
+        #expect(next.modelHistory.map(\.answer) == ["Noted section 5.", "42"])
+        #expect(next.conversation.turns.count == 7 && next.conversation.turns.last?.omittedHistory == true)
+        let earliest = try plan("What was my first question?", after)
+        #expect(earliest.missingPrior && !earliest.supportsGeneration)
+        #expect(earliest.answer(interpretation: nil).text.contains("earlier context"))
+        try await store.commitHomeReply(next, text: "Local model unavailable.", isDraft: false, generated: nil, now: .now)
+        let restored = try #require(try StateStore<ServerState>.readExisting(directory: f.service.host.directory))
+        let missing = try plan("Repeat your previous answer.", restored)
+        #expect(missing.missingPrior && !missing.supportsGeneration && missing.modelHistory.isEmpty)
+        let independent = try plan("New question: What is eight times seven?", restored)
+        #expect(!independent.missingPrior && independent.modelHistory.isEmpty && independent.supportsGeneration)
+        #expect(restored.runs.isEmpty && restored.context.calls.isEmpty)
+    }
+}

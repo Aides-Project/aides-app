@@ -325,6 +325,12 @@ struct SettingsOverlay: View {
     private var selectedContent: some View {
         switch pane {
         case .general: GeneralSettingsView()
+        case .homeAgent:
+            HomeAgentSettingsView(
+                workspace: workspace,
+                manageMemory: isAvailable(.memory) ? { leave(.pane(.memory)) } : nil,
+                manageModels: { leave(.pane(.models)) }
+            )
         case .usage:
             UsageSettingsView(
                 workspace: workspace,
@@ -405,7 +411,7 @@ enum SettingsGroup: CaseIterable {
     var panes: [SettingsPane] {
         switch self {
         case .app: [.general, .appearance]
-        case .ai: [.models, .usage, .memory, .permissions]
+        case .ai: [.models, .homeAgent, .usage, .memory, .permissions]
         case .workspace: [.aboutMe, .server, .devices, .accounts, .archivedChats]
         case .about: [.application]
         }
@@ -413,7 +419,7 @@ enum SettingsGroup: CaseIterable {
 }
 
 enum SettingsPane: String, CaseIterable {
-    case general, appearance, models, usage, memory, permissions, aboutMe, server, devices, accounts, archivedChats, application
+    case general, appearance, models, homeAgent, usage, memory, permissions, aboutMe, server, devices, accounts, archivedChats, application
 
     var title: String { self == .aboutMe ? ccText("About me", "关于我") : L10n.lookup(titleKey) }
 
@@ -439,6 +445,9 @@ enum SettingsPane: String, CaseIterable {
         case .models:
             return ["Download model", "Connect provider", "API Key", "Default local chat model", "Global reply preference"]
                 .contains(where: matchesKey)
+        case .homeAgent:
+            return ["Home notifications", "Proactive suggestions", "Home model", "Home sources",
+                    "Show items in Home", "Clear Home data…"].contains(where: matchesKey)
         case .usage:
             return ["Requests", "Input tokens", "Output tokens", "Current connections and billing methods"]
                 .contains(where: matchesKey)
@@ -484,6 +493,7 @@ enum SettingsPane: String, CaseIterable {
         case .general: "General"
         case .appearance: "Appearance"
         case .models: "Models"
+        case .homeAgent: "Home Agent"
         case .usage: "Usage & Billing"
         case .memory: "Memory & Instructions"
         case .permissions: "Permissions"
@@ -501,6 +511,7 @@ enum SettingsPane: String, CaseIterable {
         case .general: "gearshape"
         case .usage: "chart.bar"
         case .models: "cpu"
+        case .homeAgent: "house"
         case .permissions: "hand.raised"
         case .memory: "brain"
         case .aboutMe: "person.text.rectangle"
@@ -514,10 +525,10 @@ enum SettingsPane: String, CaseIterable {
     }
 
     var supportsPreview: Bool { self != .aboutMe && self != .server && self != .devices && self != .accounts && self != .permissions && self != .memory }
-    var requiresConnection: Bool { self == .models || self == .permissions || self == .archivedChats || self == .memory || self == .accounts }
+    var requiresConnection: Bool { self == .homeAgent || self == .models || self == .permissions || self == .archivedChats || self == .memory || self == .accounts }
 
     func isAvailable(connected: Bool, preview: Bool, previewHost: Bool) -> Bool {
-        if previewHost && (self == .server || self == .devices || self == .models || self == .permissions) { return false }
+        if previewHost && (self == .homeAgent || self == .server || self == .devices || self == .models || self == .permissions) { return false }
         if preview && !supportsPreview { return false }
         return !requiresConnection || connected
     }

@@ -1,0 +1,266 @@
+#if DEBUG
+import AidesCore
+import Foundation
+import Testing
+@testable import AidesServer
+
+extension HomeReplayTests {
+    @Test func planningCountersAreOptInAndNeverRevealAnotherDevicesScope() async throws {
+        let story = """
+        {"id":"plan","fixture":"tasks","tasks":[{"id":"one","title":"Cedar"}],"events":[
+          {"op":"ask","conversation":"q","text":"Which tasks are queued?","inspectPlan":true},
+          {"op":"ask","conversation":"q","device":"peer","text":"What about the first one?","inspectPlan":true},
+          {"op":"ask","conversation":"q","text":"What about the first one?"},
+          {"op":"ask","conversation":"r","text":"How many minutes are in an hour?","inspectPlan":true}
+        ]}
+        """
+        let steps = try await HomeReplay.run(Data(story.utf8)).steps
+        let plan = try #require(steps[0].plan)
+        #expect(plan.totalMatches == 1 && plan.shown == 1 && !plan.permitsGeneration && plan.evidenceCount == 0)
+        #expect(steps[1].status == 409 && steps[1].plan == nil && steps[1].snapshot == nil)
+        #expect(steps[2].status == 200 && steps[2].plan == nil)
+        #expect(steps[3].plan?.permitsGeneration == true && steps[3].calls == 0)
+    }
+
+    @Test func pairedSourcePauseCanResumeOnlyUntilTheOriginalChatIsArchived() async throws {
+        let story = #"""
+        {"id":"pause","fixture":"tasks","tasks":[{"id":"finished","title":"Outline","status":"completed"}],"events":[
+          {"op":"ask","conversation":"mine","text":"Which tasks completed?"},
+          {"op":"pauseTaskSource","task":"finished","device":"peer"},
+          {"op":"restart"},{"op":"ask","conversation":"mine","text":"What about the first one?"},
+          {"op":"pauseTaskSource","task":"finished","value":false},{"op":"snapshot"},
+          {"op":"pauseTaskSource","task":"finished"},{"op":"archiveTaskChat","task":"finished","device":"peer"},
+          {"op":"pauseTaskSource","task":"finished","value":false},{"op":"snapshot"}
+        ]}
+        """#
+        let steps = try await HomeReplay.run(Data(story.utf8)).steps
+        let first = try #require(steps[0].snapshot?.conversations.first)
+        #expect(first.turns.first?.tasks?.count == 1)
+        #expect(steps[1].taskStatus == nil && steps[3].status == 409)
+        #expect(steps[4].taskStatus == .completed)
+        #expect(steps[5].snapshot?.conversations == [first])
+        #expect(steps[7].status == 200 && steps[8].status == 200)
+        #expect(steps[9].snapshot?.conversations.isEmpty == true)
+    }
+
+    @Test func handlesStayInOneStoryAndDoNotGrantAccessToAnotherDevice() async throws {
+        let story = #"""
+        {"id":"bound","fixture":"approval","events":[
+          {"op":"propose"},{"op":"snapshot","save":"source"},
+          {"op":"ask","conversation":"thread","use":"source","text":"Why now?"},
+          {"op":"restart"},{"op":"ask","conversation":"thread","language":"zh","text":"有什么变化？"},
+          {"op":"ask","conversation":"thread","device":"peer","text":"Private question"},
+          {"op":"deny","device":"peer"},{"op":"ask","conversation":"thread","text":"Why now?"},
+          {"op":"snapshot"}
+        ]}
+        """#
+        let steps = try await HomeReplay.run(Data(story.utf8)).steps
+        let original = try #require(steps[2].snapshot?.conversations.first)
+        let next = try #require(steps[4].snapshot?.conversations.first)
+        #expect(original.id == next.id && next.turns.count == 2)
+        #expect(next.itemVersion == steps[1].snapshot?.items.first?.version)
+        #expect(steps[5].status == 409 && steps[5].snapshot == nil)
+        #expect(steps[7].status == 409 && steps[7].snapshot == nil)
+        #expect(steps[8].snapshot?.conversations.isEmpty == true)
+
+        let other = #"""
+        {"id":"legacy","fixture":"empty","events":[
+          {"op":"ask","conversation":"thread","text":"One"},{"op":"ask","text":"Two"},{"op":"ask","text":"Three"}
+        ]}
+        """#
+        let another = try await HomeReplay.run(Data(other.utf8)).steps
+        let threads = try #require(another.last?.snapshot?.conversations)
+        #expect(threads.count == 3 && threads.allSatisfy { $0.id != original.id && $0.turns.count == 1 })
+    }
+
+    @Test func replayRefreshesAnOrderedAnswerAndPurgesItWhenTheSourceIsExcluded() async throws {
+        let story = #"""
+        {"id":"updated","fixture":"tasks","tasks":[
+          {"id":"active","title":"Outline","status":"running","device":"peer"},
+          {"id":"other","title":"Shipping"}
+        ],"events":[
+          {"op":"ask","conversation":"thread","text":"Which tasks are queued or running?"},
+          {"op":"completeTask","task":"active","device":"peer"},{"op":"restart"},
+          {"op":"snapshot","task":"active"},
+          {"op":"ask","conversation":"thread","text":"第二个现在呢？","language":"zh"},
+          {"op":"excludeTask","task":"active","device":"peer"},{"op":"snapshot","task":"active"},
+          {"op":"excludeTask","task":"active","value":false},{"op":"restart"},{"op":"snapshot"},
+          {"op":"ask","conversation":"thread","text":"Which tasks are queued or running?"}
+        ]}
+        """#
+        let result = try await HomeReplay.run(Data(story.utf8))
+        let steps = result.steps
+        #expect(steps.allSatisfy { $0.status == 200 && $0.chats == 2 && $0.runs == 2 })
+        let thread = try #require(steps[0].snapshot?.conversations.first)
+        let original = try #require(thread.turns.first)
+        let pins = try #require(original.tasks)
+        try #require(pins.count == 2)
+        #expect(steps[1].taskStatus == .completed && steps[1].calls == 1)
+        let updated = try #require(steps[3].snapshot?.conversations.first?.turns.first)
+        #expect(updated.updatedTaskIDs == [pins[1].taskID] && updated.answer == original.answer)
+        let current = try #require(updated.tasks?.last)
+        #expect(current.version == steps[3].taskVersion && current != pins[1])
+        let next = try #require(steps[4].snapshot?.conversations.first)
+        #expect(next.id == thread.id && next.turns.last?.tasks == [current])
+        #expect(steps[5].taskStatus == nil && steps[6].taskVersion == nil)
+        #expect(steps[6].snapshot?.conversations.isEmpty == true)
+        #expect(steps[9].snapshot?.conversations.isEmpty == true)
+        let fresh = try #require(steps[10].snapshot?.conversations.first)
+        #expect(fresh.turns.count == 1 && fresh.turns.first?.tasks == [pins[0]])
+        let encoded = String(decoding: try AppJSON.encoder().encode(result), as: UTF8.self)
+        #expect(!encoded.contains("Private replay") && !encoded.contains("thread"))
+    }
+
+    @Test func chineseCompletedQueriesKeepShortTitlesAndExcludedTasksSeparate() async throws {
+        let story = #"""
+        {"id":"finished","fixture":"tasks","tasks":[
+          {"id":"done","title":"桥","device":"peer","status":"completed"},
+          {"id":"mine","title":"已","status":"completed"},
+          {"id":"hidden","title":"旧稿","status":"queued"}
+        ],"events":[
+          {"op":"ask","conversation":"order","text":"哪些任务在排队？","language":"zh"},
+          {"op":"excludeTask","task":"hidden"},
+          {"op":"ask","conversation":"order","text":"有哪些已完成的任务？","language":"zh"},
+          {"op":"ask","text":"什么任务已经完成了？","language":"zh"},
+          {"op":"ask","text":"已完成的桥任务","language":"zh"},
+          {"op":"ask","text":"已完成的“已”任务","language":"zh"},
+          {"op":"ask","text":"已完成的楼任务","language":"zh"}
+        ]}
+        """#
+        let steps = try await HomeReplay.run(Data(story.utf8)).steps
+        func turn(_ index: Int) throws -> HomeAgentConversation.Turn {
+            try #require(steps[index].snapshot?.conversations.first?.turns.last)
+        }
+        let excluded = try #require(try turn(0).tasks?.first)
+        for position in [2, 3] {
+            let result = try turn(position)
+            #expect(result.tasks?.count == 2 && result.tasks?.contains(excluded) == false)
+            #expect(!result.answer.contains("旧稿"))
+        }
+        let bridge = try turn(4)
+        let single = try turn(5)
+        #expect(bridge.tasks?.count == 1 && single.tasks?.count == 1 && bridge.tasks != single.tasks)
+        #expect(try turn(6).tasks == nil)
+    }
+
+    @Test func tasksHonorQueueOrderDeviceFiltersAndRevocation() async throws {
+        let story = #"""
+        {"id":"devices","fixture":"tasks","tasks":[
+          {"id":"remote","title":"演示稿","device":"peer"},{"id":"mine","title":"演示稿","target":"peer"},
+          {"id":"untouched","title":"Summary"}
+        ],"events":[
+          {"op":"ask","conversation":"filtered","language":"zh","text":"来自 MacBook 的“演示稿”任务进度"},
+          {"op":"ask","device":"peer","language":"zh","text":"目标设备是 MacBook 的任务有哪些？"},
+          {"op":"startTask","task":"mine"},{"op":"startTask","task":"remote"},
+          {"op":"waitTask","task":"remote"},{"op":"resumeTask","task":"remote","device":"peer"},
+          {"op":"cancelTask","task":"remote","device":"peer"},{"op":"startTask","task":"mine"},
+          {"op":"failTask","task":"mine"},{"op":"revoke"},{"op":"snapshot","task":"remote"},
+          {"op":"cancelTask","device":"peer","task":"untouched"},{"op":"snapshot","task":"untouched"}
+        ]}
+        """#
+        let steps = try await HomeReplay.run(Data(story.utf8)).steps
+        let from = try #require(steps[0].snapshot?.conversations.first?.turns.first?.tasks)
+        let to = try #require(steps[1].snapshot?.conversations.first?.turns.first?.tasks)
+        #expect(from.count == 1 && to.count == 1 && from.first?.taskID != to.first?.taskID)
+        #expect(steps[2].status == 409 && steps[2].taskStatus == nil)
+        #expect(steps[3...8].map(\.taskStatus) == [.running, .waiting, .queued, .cancelled, .running, .failed])
+        #expect(steps[10].snapshot?.conversations.isEmpty == true && steps[10].taskStatus == nil)
+        #expect(steps[11].status == 401 && steps[11].taskVersion == nil)
+        #expect(steps[12].taskStatus == .queued)
+    }
+
+    @Test(arguments: [
+        #"{"id":"x","fixture":"empty","events":[{"op":"ask","conversation":" ","text":"Q"}]}"#,
+        #"{"id":"x","fixture":"tasks","tasks":[{"id":"x","title":"A"},{"id":"x","title":"B"}],"events":[{"op":"snapshot"}]}"#,
+        #"{"id":"x","fixture":"tasks","tasks":[{"id":"x","title":"A"}],"events":[{"op":"cancelTask","task":"unknown"}]}"#
+    ])
+    func malformedHandlesFailTheStory(_ story: String) async {
+        await #expect(throws: HomeReplay.Invalid.self) { try await HomeReplay.run(Data(story.utf8)) }
+    }
+}
+#endif
+
+#if DEBUG
+extension HomeReplayTests {
+    @Test func followUpsRecheckTheWholeListOrOneSelectedTaskWithoutGuessingOrRetrying() async throws {
+        let queue = (1...10).map { #"{"id":"q\#($0)","title":"Scene \#($0)"}"# }.joined(separator: ",")
+        let story = #"""
+        {"id":"referents","fixture":"tasks","tasks":[
+          {"id":"peer","device":"peer","title":"插图","status":"failed"},
+          {"id":"local","title":"插图","status":"completed"},
+          {"id":"other","title":"Posters","status":"completed"},\#(queue)
+        ],"events":[
+          {"op":"ask","conversation":"group","text":"请列出整个工作区的任务","language":"zh","inspectPlan":true},
+          {"op":"ask","conversation":"group","text":"继续列完刚才的清单。","language":"zh","inspectPlan":true},
+          {"op":"ask","conversation":"group","text":"还有吗？","language":"zh","inspectPlan":true},
+          {"op":"restart"},
+          {"op":"ask","conversation":"group","text":"这一组是不是都已经有回复了？指出例外。","language":"zh","inspectPlan":true},
+          {"op":"ask","conversation":"group","text":"What else?","inspectPlan":true},
+          {"op":"ask","conversation":"group","text":"What is four times nine?","inspectPlan":true},
+          {"op":"ask","conversation":"group","text":"New topic: tell me about leaves.","inspectPlan":true},
+          {"op":"ask","conversation":"one","text":"来自 MacBook 的“插图”目前怎样？","language":"zh","inspectPlan":true},
+          {"op":"ask","conversation":"one","text":"它适合重试吗？先不要执行。","language":"zh","inspectPlan":true},
+          {"op":"ask","conversation":"one","text":"Is it safe to retry this one? Do not run anything.","inspectPlan":true},
+          {"op":"ask","conversation":"one","text":"换个问题，十二除以三是多少？","language":"zh","inspectPlan":true}
+        ]}
+        """#
+        let steps = try await HomeReplay.run(Data(story.utf8)).steps
+        #expect(steps.allSatisfy { $0.status == 200 && $0.runs == 13 && $0.calls == 2 })
+        #expect(steps[0].plan?.shown == 8 && steps[1].plan?.shown == 5 && steps[2].plan?.shown == 0)
+        let summary = try #require(steps[4].snapshot?.conversations.first?.turns.last)
+        #expect(summary.answer.contains("13") && summary.answer.contains("11") && !summary.answer.contains("Posters"))
+        let second = try #require(steps[5].snapshot?.conversations.first?.turns.last)
+        #expect(Set(((summary.tasks ?? []) + (second.tasks ?? [])).map(\.taskID)).count == 11)
+        #expect(steps[4].plan?.totalMatches == 13 && steps[4].plan?.shown == 8 && steps[5].plan?.shown == 3)
+        for index in [0, 1, 2, 4, 5, 8, 9, 10] {
+            #expect(steps[index].plan?.permitsGeneration == false, "Unsafe answer at step \(index)")
+        }
+        let source = try #require(steps[8].snapshot?.conversations.first?.turns.last?.tasks)
+        #expect(source.count == 1)
+        for index in [9, 10] {
+            #expect(steps[index].snapshot?.conversations.first?.turns.last?.tasks == source)
+        }
+        for index in [6, 7, 11] {
+            #expect(steps[index].plan?.permitsGeneration == true)
+            #expect(steps[index].plan?.evidenceCount == 0 && steps[index].plan?.historyCount == 0)
+        }
+    }
+}
+#endif
+
+#if DEBUG
+extension HomeReplayTests {
+    @Test func resumingAfterAnAsideNeverRepeatsAPageAndRefreshDoesNotReuseAnOldOrdinal() async throws {
+        let queue = (1...18).map { #"{"id":"q\#($0)","title":"Job \#($0)"}"# }.joined(separator: ",")
+        let story = #"""
+        {"id":"resume","fixture":"tasks","tasks":[\#(queue)],"events":[
+          {"op":"ask","conversation":"c","text":"Which tasks are queued?","inspectPlan":true},
+          {"op":"ask","conversation":"c","text":"What is 3 plus 9?","inspectPlan":true},
+          {"op":"restart"},
+          {"op":"ask","conversation":"c","text":"接着上次的清单往后列。","inspectPlan":true},
+          {"op":"ask","conversation":"c","text":"比较第二页的第一项和第三项。","inspectPlan":true},
+          {"op":"ask","conversation":"c","text":"Can you give me the total?","inspectPlan":true},
+          {"op":"ask","conversation":"c","text":"Continue the list","inspectPlan":true},
+          {"op":"ask","conversation":"c","text":"后面还有吗？","inspectPlan":true},
+          {"op":"ask","conversation":"c","text":"Show more","inspectPlan":true},
+          {"op":"startTask","task":"q1"},{"op":"completeTask","task":"q1"},
+          {"op":"ask","conversation":"c","text":"What about the 17th one?","inspectPlan":true},
+          {"op":"ask","conversation":"c","text":"请重新列出刚才的清单。","inspectPlan":true},
+          {"op":"ask","conversation":"c","text":"Next page","inspectPlan":true}
+        ]}
+        """#
+        let steps = try await HomeReplay.run(Data(story.utf8)).steps
+        func refs(_ i: Int) -> [HomeAgentTaskReference] { steps[i].snapshot?.conversations.first?.turns.last?.tasks ?? [] }
+        #expect(steps.allSatisfy { $0.status == 200 })
+        #expect(steps[1].plan?.permitsGeneration == true && steps[1].plan?.evidenceCount == 0)
+        try #require(refs(3).count == 8)
+        #expect(refs(4) == [refs(3)[0], refs(3)[2]])
+        #expect(steps[5].plan?.totalMatches == 18 && steps[5].plan?.permitsGeneration == false)
+        #expect(Set((refs(0) + refs(3) + refs(6)).map(\.taskID)).count == 18)
+        #expect(refs(7).isEmpty && refs(8).isEmpty && refs(11).isEmpty)
+        for i in [7, 8, 11] { #expect(steps[i].plan?.permitsGeneration == false) }
+        #expect(steps[12].plan?.totalMatches == 17 && refs(12).count == 8)
+        #expect(steps[13].plan?.continuation == true && refs(13).count == 8)
+    }
+}
+#endif

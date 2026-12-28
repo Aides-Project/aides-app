@@ -2,22 +2,26 @@ import AidesCore
 import SwiftUI
 
 struct ProjectOperationRow: View {
+    @Environment(\.homeReview) private var homeReview
     let workspace: Workspace
     let task: RunSummary
     let origin: UUID
     let event: TaskProgress?
     let archived: Bool
     var turn: ChatTurnIdentity? = nil
-    @ViewState private var opened: Key?
+    @ViewState private var opened: Opening?
     @ViewState private var loaded: Load?
     @ViewState private var refresh = 0
     @ViewState private var sending = false
     @ViewState private var map: ChatMapCard?
 
-    private struct Key: Equatable {
+    struct Key: Equatable {
         let run: UUID
         let origin: UUID
-        let revision: Int
+        let workspace: UUID?
+        let chat: UUID
+        let archived: Bool
+        var revision: Int
         let session: ChatSession
         let status: WorkStatus
         let updated: Date
@@ -26,6 +30,57 @@ struct ProjectOperationRow: View {
         let binding: UUID?
         let approval: UUID?
         let refresh: Int
+    }
+
+    /// Only the disclosure can survive an unrelated revision. Fetches and
+    /// actions still require the entire current key, including its revision.
+    struct Opening {
+        struct Identity: Equatable {
+            let id: UUID
+            let fingerprint: String
+            let sequence: Int
+            let expires: Date
+
+            init?(_ details: OperationDetails, at date: Date) {
+                guard details.control(at: date) == .review, let sequence = details.sequence else { return nil }
+                self.sequence = sequence
+                if let row = details.componentReview,
+                   let id = row["operationID"]?.stringValue.flatMap(UUID.init(uuidString:)),
+                   let digest = row["digest"]?.stringValue, let deadline = details.componentDeadline {
+                    self.id = id
+                    fingerprint = digest
+                    expires = deadline
+                } else if let entry = details.entries.last, let deadline = entry.expires {
+                    id = entry.id
+                    fingerprint = entry.fingerprint
+                    expires = deadline
+                } else { return nil }
+            }
+        }
+
+        var key: Key
+        var receipt: UUID?
+        var review: Identity?
+
+        func expanded(for live: Key?, at date: Date) -> Bool {
+            guard var live else { return false }
+            if live == key { return true }
+            guard key.status == .waiting, !key.archived, live.revision > key.revision,
+                  (review?.expires ?? .distantFuture) > date,
+                  review != nil || receipt != nil || (key.attemptID != nil && key.sequence != nil)
+            else { return false }
+            live.revision = key.revision
+            return live == key
+        }
+
+        func accepting(_ details: OperationDetails, for live: Key, at date: Date) -> Self? {
+            guard expanded(for: live, at: date) else { return nil }
+            let fresh = Identity(details, at: date)
+            if let receipt, details.componentReview == nil || receipt != fresh?.id { return nil }
+            if let review, review != fresh { return nil }
+            if live != key && fresh == nil { return nil }
+            return Self(key: live, receipt: receipt, review: fresh)
+        }
     }
 
     private struct Load {
@@ -45,7 +100,8 @@ struct ProjectOperationRow: View {
                   turn.taskID == task.id, turn.originMessageID == origin, event?.isResult(for: turn) == true,
                   chat.messages.contains(where: { $0.id == task.id && $0.turnIdentity == turn }) else { return nil }
         }
-        return Key(run: task.id, origin: origin, revision: workspace.state.revision,
+        return Key(run: task.id, origin: origin, workspace: workspace.currentWorkspaceID,
+                   chat: chat.id, archived: archived, revision: workspace.state.revision,
                    session: session, status: task.status,
                    updated: task.updatedAt, sequence: event?.sequence, attemptID: event?.attemptID,
                    binding: workspace.project(for: chat)?.checkBinding?.id,
@@ -55,6 +111,7 @@ struct ProjectOperationRow: View {
     private struct Fetch: Equatable {
         let key: Key
         let expanded: Bool
+        let receipt: UUID?
     }
 
     private func detailTitle(expanded: Bool) -> String {
@@ -63,12 +120,14 @@ struct ProjectOperationRow: View {
     }
 
     var body: some View {
-        let expanded = opened != nil && opened == key
+        let expanded = opened?.expanded(for: key, at: .now) == true
         // Task details and command output have independent disclosures.
         // Neither opening a plan nor reviewing an approval requests the logs.
         let fetchPlan = workspace.replyOrigins?[task.id] == origin || task.status == .waiting ||
             task.status == .failed || event?.operation == .validate
-        let request = expanded || fetchPlan ? key.map { Fetch(key: $0, expanded: expanded) } : nil
+        let request = expanded || fetchPlan ? key.map {
+            Fetch(key: $0, expanded: expanded, receipt: expanded ? opened?.receipt : nil)
+        } : nil
         let plan = loaded?.key == request?.key && loaded?.expanded == expanded ? loaded?.details?.plan : nil
         VStack(alignment: .leading, spacing: 8) {
             if let plan {
@@ -90,7 +149,7 @@ struct ProjectOperationRow: View {
                 ChatTerminalProgress(workspace: workspace, task: task, event: event)
             }
             Button {
-                opened = expanded ? nil : key
+                opened = expanded ? nil : key.map { Opening(key: $0) }
             } label: {
                 Label(detailTitle(expanded: expanded),
                       systemImage: expanded ? "chevron.down" : "chevron.right")
@@ -116,7 +175,7 @@ struct ProjectOperationRow: View {
                         Text(failure)
                         Button(L10n.text("Reload details")) {
                             refresh += 1
-                            if expanded { opened = key }
+                            if expanded, let key { opened?.key = key }
                         }
                     }
                 } else {
@@ -125,7 +184,7 @@ struct ProjectOperationRow: View {
                 if expanded, task.status == .waiting, !archived {
                     Button(L10n.text("Cancel run")) {
                         Task {
-                            guard request.key == key, opened == key else { return }
+                            guard request.key == key, opened?.key == key else { return }
                             await workspace.cancel(task.id)
                         }
                     }
@@ -141,7 +200,18 @@ struct ProjectOperationRow: View {
         .onChange(of:workspace.state.revision) {
             if map != nil { map = nil; opened = nil }
         }
+        .onChange(of: key) { _, current in
+            if opened?.expanded(for: current, at: .now) == false { opened = nil }
+        }
         .onDisappear { map = nil }
+        .onChange(of: homeReview?.target(in: workspace), initial: true) { _, item in
+            guard let item, let receipt = item.receiptID, item.taskID == task.id, item.chatID == task.chatID, task.status == .waiting,
+                  !archived, let key else { return }
+            homeReview?.clear()
+            guard opened?.receipt != receipt || !expanded else { return }
+            loaded = nil
+            opened = Opening(key: key, receipt: receipt)
+        }
         .task(id: request) {
             map = nil
             loaded = nil
@@ -172,6 +242,13 @@ struct ProjectOperationRow: View {
                     map = ChatMapCard(card,task:task.id)
                 }
                 details.mapCard = nil
+                if request.expanded {
+                    guard let verified = opened?.accepting(details, for: request.key, at: .now) else {
+                        opened = nil
+                        return
+                    }
+                    opened = verified
+                }
                 loaded = Load(key: request.key, details: details, expanded: request.expanded)
                 if let duration = map?.ttl {
                     try await Task.sleep(for:.seconds(duration))
@@ -279,11 +356,11 @@ struct ProjectOperationRow: View {
             if let session = ChatSession(workspace) {
                 Button(L10n.text("Check recorded outcome")) {
                     Task {
-                        guard let expected = key, opened == expected, expected.session == session else { return }
+                        guard let expected = key, opened?.key == expected, expected.session == session else { return }
                         await workspace.refreshHandoff(session: session)
-                        guard expected == key, opened == expected else { return }
+                        guard expected == key, opened?.key == expected else { return }
                         refresh += 1
-                        opened = key
+                        if let key { opened?.key = key }
                     }
                 }
                 .disabled(workspace.isWorking || workspace.isConnectionBusy)
@@ -304,13 +381,17 @@ struct ProjectOperationRow: View {
         let control = details.control(at: date)
         switch control {
         case .review:
+            if let target = details.reviewedHomeEvent(workspace: workspace.currentWorkspaceID, task: task.id, at: date) {
+                HomeEventLinkPicker(workspace: workspace, target: target)
+                    .id(target.receipt)
+            }
             SettingsActions {
                 if let pause {
                     Button(pause.button) {
                         Task {
                             do { try await pause.perform() }
                             catch {
-                                guard opened == key, loaded?.key == key else { return }
+                                guard opened?.key == key, loaded?.key == key else { return }
                                 loaded?.details = nil
                                 loaded?.failure = L10n.error(error.localizedDescription)
                             }
@@ -336,16 +417,16 @@ struct ProjectOperationRow: View {
     }
 
     private func respond(_ details: OperationDetails, approve: Bool?) {
-        guard !sending, let expected = key, loaded?.key == expected, opened == expected,
+        guard !sending, let expected = key, loaded?.key == expected, opened?.key == expected,
               !details.unconfirmedComponentResult, event?.unresolvedDelivery != true else { return }
         sending = true
         Task {
             defer { sending = false }
-            guard key == expected, opened == expected, loaded?.expanded == true else { return }
+            guard key == expected, opened?.key == expected, loaded?.expanded == true else { return }
             await workspace.respondToOperation(task.id, details: details, approve: approve)
-            guard key == expected, opened == expected else { return }
+            guard key == expected, opened?.key == expected else { return }
             refresh += 1
-            opened = key
+            if let key { opened?.key = key }
         }
     }
 }

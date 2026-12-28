@@ -64,6 +64,14 @@ struct ContextRows: Sendable {
     // Rebuilt from the private request rows. Ordinary sends can reject a
     // reused follow-up key without rescanning every conversation.
     var followUpOwners = [FollowUpKey: UUID]()
+    // Ephemeral indexes, rebuilt once at startup. Runs are append-only.
+    var homeWaiting: Set<Int>?
+    var homeRevision: Int?
+    // Candidate for an empty sync commit, set only by a dedicated Home write.
+    var homeWriteRevision: Int?
+    var homeRunOffsets: [UUID: Int] = [:]
+    var homeDependencyIDs: Set<UUID>?
+    var homePageReviews: Set<UUID>?
     var transitions: (revision: Int, indices: Set<Int>)?
     var titleChange: (revision: Int, chatID: UUID, origin: UUID)?
     var requests: ContextTable<ContextRequest> = [:]
@@ -92,13 +100,7 @@ extension ServerState: WorkspaceRowDelta {
     }
     func workspaceSnapshot() throws -> Data {
         var snapshot = self
-        if context.taskStorage.required {
-            switch schemaVersion {
-            case Self.componentSchema: snapshot.schemaVersion = Self.taskSchema
-            case Self.componentEditSchema: snapshot.schemaVersion = Self.taskEditSchema
-            default: break
-            }
-        }
+        try snapshot.protectWorkspaceStorage()
         for (id,row) in components.receipts where row["mail"] == .bool(true) {
             snapshot.components.receipts[id] = MailTurn.durableReceipt(row.objectValue ?? [:])
         }
@@ -148,8 +150,7 @@ extension ServerState: WorkspaceRowDelta {
     }
 
     mutating func restoreRows(_ rows: [String: Data]) throws {
-        let storedVersion = schemaVersion
-        schemaVersion = Self.permissionFormat(storedVersion)
+        let requiresTaskHistory = try restoreWorkspaceStorage()
         try validateComponentStorage(after: nil)
         let decoder = AppJSON.decoder()
         for (key, data) in rows {
@@ -232,7 +233,7 @@ extension ServerState: WorkspaceRowDelta {
         try validateAccounts()
         try validateReviewCalls()
         context.taskStorage = try validateRuns()
-        guard storedVersion == schemaVersion || context.taskStorage.required else {
+        guard !requiresTaskHistory || context.taskStorage.required else {
             throw StorageError("The protected task history is missing. The workspace was preserved.")
         }
         var consumed: [UUID: Int] = [:]

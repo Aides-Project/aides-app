@@ -158,6 +158,9 @@ extension ServerState {
         record.receipt = receipt ?? record.receipt
         record.updatedAt = .now
         handoffs?.records[id] = record
+        if status == .completed, record.proposal.action == .pauseRule {
+            context.homeDependencyIDs?.insert(id)
+        }
         context.replyRevision = nil
     }
 }

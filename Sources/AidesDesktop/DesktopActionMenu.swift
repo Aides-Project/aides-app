@@ -1,6 +1,11 @@
 import AppKit
 import SwiftUI
 
+extension EnvironmentValues {
+    /// Opt in when a scroll view has a reading inset beyond its visible controls.
+    @Entry var actionMenuFocusInset: CGFloat? = nil
+}
+
 /// Use for commands, not for selecting a persistent value. Menu content keeps
 /// its SwiftUI identities (especially ForEach IDs) and the original actions.
 /// Leave the Button styling inside the menu to this control.
@@ -11,6 +16,7 @@ struct DesktopActionMenu<Content: View, Label: View>: View {
     private let showTrigger: Bool
     private let focusedKey: (@MainActor (NSEvent) -> Bool)?
     @ViewState private var owner = DesktopActionMenuOwner()
+    @Environment(\.actionMenuFocusInset) private var focusInset
 
     init(iconOnly: Bool = false, showTrigger: Bool = true,
          focusedKey: (@MainActor (NSEvent) -> Bool)? = nil,
@@ -53,6 +59,11 @@ struct DesktopActionMenu<Content: View, Label: View>: View {
         .allowsHitTesting(visible)
         .focusable(false)
         .focusEffectDisabled()
+        .onChange(of: owner.focused) { _, focused in
+            guard focused, let focusInset, let anchor = owner.anchor,
+                  anchor.window?.firstResponder === anchor else { return }
+            anchor.scrollToVisible(anchor.bounds.insetBy(dx: 0, dy: -focusInset))
+        }
         .accessibilityValue(L10n.text(owner.expanded ? "Expanded" : "Collapsed"))
         .accessibilityAction {
             if owner.expanded { owner.anchor?.dismiss() }

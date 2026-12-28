@@ -101,6 +101,7 @@ struct ChatFollowUpButtons: View {
 }
 
 struct ChatFollowUpReceipts: View {
+    @Environment(\.homeReview) private var homeReview
     let workspace: Workspace
     let chatID: UUID
     @ViewState private var expanded = false
@@ -140,6 +141,11 @@ struct ChatFollowUpReceipts: View {
                 .buttonStyle(.plain)
                 .help(L10n.text("Review queued messages"))
                 .accessibilityIdentifier("chat-follow-up-queue")
+                .onChange(of: homeReview?.queueTarget(in: workspace, chat: chatID), initial: true) { _, message in
+                    guard let message, items.contains(where: { $0.id == message }) else { return }
+                    homeReview?.clear()
+                    expanded = true
+                }
                 if expanded {
                     let rows = VStack(alignment:.leading,spacing:8) {
                         ForEach(Array(items.enumerated()), id: \.element.id) { index, item in

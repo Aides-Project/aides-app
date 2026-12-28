@@ -1,0 +1,215 @@
+import AidesCore
+import Foundation
+
+/// A single host-only commitment to ordered, authorized matches. It neither
+/// identifies undisplayed rows nor lets the next turn skip a permission check.
+struct HomeOverviewScope: Codable, Equatable, Sendable {
+    let digest: String
+    let partial: Bool
+}
+
+extension HomeOverviewQuery {
+    /// When the question names a page, both the page and position must be
+    /// verified before an offset can be calculated. No guessing from a
+    /// dangling ordinal or interpreting the page number as the item number.
+    static func pageSelection(_ text: String) -> (String, Int?)? {
+        let chinesePage = text.contains("页") && text.components(separatedBy: "第").dropFirst().contains {
+            $0.trimmingCharacters(in: .whitespaces).drop(while: \.isNumber).drop(while: \.isWhitespace).first == "页"
+        }
+        guard chinesePage || text.split(whereSeparator: { !$0.isLetter }).contains("page") else { return (text, nil) }
+        let pattern = #"(?:第\s*[^第页\s]+\s*页|\b[\p{L}\p{N}]+\s+page\b(?!\s+\d)|\bpage\s+\d+\b)"#
+        guard let range = text.range(of: pattern, options: .regularExpression) else { return nil }
+        var remainder = text
+        remainder.removeSubrange(range)
+        guard !remainder.contains("页"), !remainder.contains("page") else { return nil }
+        let number = text[range].replacingOccurrences(of: "page", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let page: Int
+        if let value = Int(number) { page = value }
+        else {
+            guard let ranks = ordinals(in: number, comparing: true), ranks.count == 1 else { return nil }
+            page = ranks[0]
+        }
+        guard page > 0 && page <= Int.max / HomeOverviewPage.limit else { return nil }
+        return (remainder, page)
+    }
+
+    /// Within a displayed page ordinals remain local. A larger explicit
+    /// ordinal is resolved only against a freshly verified whole list.
+    static func ordinals(in text: String, comparing: Bool) -> [Int]? {
+        let line = text.folding(options: .widthInsensitive, locale: nil)
+        var result: [Int] = []
+        for suffix in line.components(separatedBy: "第").dropFirst() {
+            let token = suffix.drop(while: \.isWhitespace)
+            let digits = token.prefix(while: \.isNumber)
+            guard !digits.isEmpty, digits.count <= 12,
+                  token.dropFirst(digits.count).first.map({ !".、,/-~至到".contains($0) }) != false else { return nil }
+            if let value = Int(digits), value > 0 {
+                result.append(value)
+            } else {
+                // Foundation can accept a partial or malformed number. Only
+                // accept a positive integer whose complete spelling round-trips.
+                let number = NumberFormatter()
+                number.locale = Locale(identifier: "zh_CN")
+                number.numberStyle = .spellOut
+                guard let value = number.number(from: String(digits)), value.intValue > 0,
+                      let spelled = number.string(from: value),
+                      spelled.replacingOccurrences(of: "〇", with: "零") ==
+                      digits.replacingOccurrences(of: "〇", with: "零") else { return nil }
+                result.append(value.intValue)
+            }
+        }
+        let names = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth",
+                     "ninth", "tenth", "eleventh", "twelfth", "thirteenth", "fourteenth",
+                     "fifteenth", "sixteenth", "seventeenth", "eighteenth", "nineteenth", "twentieth"]
+        let words = line.split { !$0.isLetter && !$0.isNumber }
+        for (index, word) in words.enumerated() {
+            let digits = word.prefix(while: \.isNumber)
+            if !digits.isEmpty, ["st", "nd", "rd", "th"].contains(word.dropFirst(digits.count)) {
+                guard let value = Int(digits), value > 0, digits.count <= 12 else { return nil }
+                let number = NumberFormatter()
+                number.locale = Locale(identifier: "en_US")
+                number.numberStyle = .ordinal
+                number.usesGroupingSeparator = false
+                guard number.string(from: NSNumber(value: value)) == String(word) else { return nil }
+                result.append(value)
+                continue
+            }
+            guard let rank = names.firstIndex(of: String(word)) else {
+                if word.hasSuffix("tieth") || word == "hundredth" || word == "thousandth" { return nil }
+                continue
+            }
+            // A compound ordinal must not become its final component. Ask
+            // for digits rather than guessing the value of a longer phrase.
+            let preceding = words[..<index].suffix(2)
+            if preceding.contains(where: { $0.hasSuffix("ty") || $0 == "hundred" || $0 == "thousand" }) { return nil }
+            if rank >= HomeOverviewPage.limit || comparing || words.count == 1 ||
+                (index + 1 < words.count && ["one", "item", "task", "entry", "result", "job", "row"].contains(words[index + 1])) ||
+                (index == 1 && words.count == 2 && words.first == "the") {
+                result.append(rank + 1)
+            }
+        }
+        return result
+    }
+}
+
+extension HomeOverviewPage {
+    enum ScopeIssue: Sendable, Equatable { case changed, ambiguous, narrow, unavailable, uncertainFilter }
+
+    var completeForModel: Bool {
+        guard issue == nil, replyCount == nil, !retryAdvice, !hasMore, !continuation, !unresolvedDevice,
+              !countOnly, !wantsPriority, relation == nil,
+              !rows.contains(where: { $0.connectionMatch != nil }) else { return false }
+        return focus == .general || ((focus == .detail || focus == .review || focus == .progress) && !rows.isEmpty)
+    }
+}
+
+/// Keep one display page plus opaque version keys, never a second list of
+/// source bodies or labels. A continuation counts earlier matches as well.
+struct HomeOverviewScan {
+    let absolute: Int?
+    private let start: Int
+    private var matches = 0
+    private var keys: [String] = []
+    private var firstDue: Date?
+    private var tied = false
+
+    init(absolute: Int?, start: Int) {
+        self.absolute = absolute
+        self.start = start
+    }
+
+    mutating func add(_ row: HomeOverviewRow, to page: inout HomeOverviewPage, in state: ServerState) {
+        let item = row.item
+        let reference = row.task?.reference
+        let key = [item?.version ?? "", reference?.version ?? "", row.task?.authorization ?? ""]
+        if state.automaticEpochs?.isEmpty == false, let task = reference?.taskID ?? item?.taskID {
+            let related = item.flatMap { state.homeAgent?.entries[$0.version]?.hold?.related } ?? []
+            page.scopeEpochs.merge(state.homeSourceEpochs([task] + related)) { _, latest in latest }
+        }
+        if let deadline = item?.homeDecisionDeadline {
+            if deadline == firstDue { tied = true }
+            if deadline < (firstDue ?? .distantFuture) { firstDue = deadline; tied = false }
+        }
+        if page.replyCount != nil && row.task?.status == .completed {
+            // Count only the approved reply records that passed
+            // homeOverviewTask. The original scope still includes each one.
+            page.replyCount? += 1
+        } else if let absolute {
+            if keys.count == absolute { page.rows = [row] }
+        } else {
+            if matches >= start {
+                if page.rows.count < HomeOverviewPage.limit { page.rows.append(row) }
+                else { page.hasMore = true }
+            }
+            matches += 1
+        }
+        keys.append(key.joined(separator: "/"))
+    }
+
+    func finish(_ page: inout HomeOverviewPage, previous: HomeOverviewScope?, rechecking: Bool,
+                exact: Bool) {
+        let scope = HomeOverviewScope(digest: Host.digest(keys.joined(separator: "|")),
+                                      partial: keys.count > HomeOverviewPage.limit)
+        page.scope = scope
+        page.totalMatches = keys.count
+        if keys.isEmpty && page.hasUnverifiedTerms && !rechecking {
+            page.scope = nil
+            page.totalMatches = nil
+            page.issue = .uncertainFilter
+        } else if rechecking && scope != previous {
+            page.issue = .changed
+            page.rows = []
+            page.hasMore = false
+        } else if let absolute {
+            if page.rows.isEmpty { page.issue = .unavailable }
+            else { page.priorPositions = [absolute] }
+        } else if rechecking && !page.continuation && !page.countOnly && page.replyCount == nil && scope.partial {
+            page.issue = .narrow
+            page.rows = []
+            page.hasMore = false
+        } else if exact && keys.count > 1 || page.rows.contains(where: { ($0.connectionMatch?.count ?? 0) > 1 }) {
+            page.issue = .ambiguous
+        }
+        if let firstDue, !tied, !page.continuation {
+            page.firstDeadline = page.rows.first?.item?.homeDecisionDeadline == firstDue
+        }
+    }
+}
+
+extension HomeAgentItem {
+    var homeDecisionDeadline: Date? {
+        guard kind == .meeting || kind == .approval else { return nil }
+        return [eventDate, expiresAt].compactMap { $0 }.min()
+    }
+}
+
+/// Indexes into the device's own committed turns. This cannot authorize a
+/// read. The host reconstructs the exact search and verifies the complete
+/// ordered scope before treating an offset as a continuation.
+struct HomeOverviewCursor: Codable, Equatable, Sendable {
+    let search: Int
+    var page: Int
+    var shown: Int
+    var exceptions: Bool
+}
+
+extension HomeAgentLedger.Conversation {
+    mutating func remember(_ page: HomeOverviewPage) {
+        let index = value.turns.count
+        if page.continuation {
+            guard page.issue == nil, !page.rows.isEmpty, var cursor = overviewCursor else { return }
+            cursor.page = index
+            cursor.shown += page.rows.count
+            overviewCursor = cursor
+        } else if page.focus == .review || page.focus == .progress {
+            let original = page.refreshedSearch ?? index
+            overviewScope = page.scope
+            overviewCursor = page.scope.map { _ in
+                HomeOverviewCursor(search: original, page: index, shown: page.rows.count, exceptions: page.replyCount != nil)
+            }
+        } else if page.replyCount != nil, page.issue == nil, let saved = overviewCursor {
+            overviewCursor = HomeOverviewCursor(search: saved.search, page: index, shown: page.rows.count, exceptions: true)
+        }
+    }
+}

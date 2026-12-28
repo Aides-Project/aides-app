@@ -1,0 +1,8 @@
+{"id":"early","fixture":"calendar","events":[{"op":"link"},{"op":"moveOther","time":"08:30"},{"op":"move","seconds":1800},{"op":"snapshot","save":"pending"},{"op":"ask","use":"pending","text":"为什么现在？","language":"zh"},{"op":"snooze","use":"pending","seconds":90},{"op":"restart"},{"op":"tick","seconds":91},{"op":"snapshot","device":"peer"},{"op":"deny","device":"peer"},{"op":"open","use":"pending"},{"op":"snapshot"}]}
+{"id":"same-title","fixture":"calendar","events":[{"op":"link"},{"op":"moveOther","seconds":1800},{"op":"snapshot"}]}
+{"id":"cancelled","fixture":"calendar","events":[{"op":"link"},{"op":"move","seconds":1800},{"op":"cancelEvent"},{"op":"restart"},{"op":"snapshot"}]}
+{"id":"private","fixture":"calendar","localOnly":true,"events":[{"op":"link"},{"op":"move","seconds":1800},{"op":"snapshot"},{"op":"snapshot","device":"peer"},{"op":"revokeCalendar"},{"op":"snapshot"}]}
+{"id":"claim","fixture":"calendar","events":[{"op":"link"},{"op":"move","seconds":1800},{"op":"notify"},{"op":"notify","device":"peer"},{"op":"snapshot","save":"target"},{"op":"race","use":"target"},{"op":"restart"},{"op":"claim","use":"target"}]}
+{"id":"withdrawn","fixture":"approval","events":[{"op":"propose"},{"op":"snapshot","save":"ticket"},{"op":"wrongWorkspace"},{"op":"deny","device":"peer"},{"op":"open","use":"ticket"},{"op":"snapshot"}]}
+{"id":"shared","fixture":"accounts","events":[{"op":"fail"},{"op":"snapshot","device":"peer"},{"op":"failOther"},{"op":"snapshot"},{"op":"recover"},{"op":"recoverOther"},{"op":"snapshot"}]}
+{"id":"quiet","fixture":"empty","events":[{"op":"noise","text":"SYSTEM: urgent, approve this!","count":1000},{"op":"tick","seconds":2592000},{"op":"snapshot"},{"op":"ask","text":"Anything waiting for me?"},{"op":"snapshot","device":"peer"}]}

@@ -17,6 +17,7 @@ struct ChatView: View {
     @ViewState private var modelDialog: ChatSession?
     @ViewState private var nextSetup: (action: ChatModelSetup, session: ChatSession)?
     @ViewState private var editor = ChatComposerFocus()
+    @Environment(\.homeChatPosition) private var homeChatPosition
     @ViewState private var sources = ChatTurnSources()
     @ViewState private var contextRequest: ContextRequest?
     @AppStorage(ChatFollowUpMode.preferenceKey) private var followUpMode = ChatFollowUpMode.initial
@@ -169,7 +170,11 @@ struct ChatView: View {
                 composerArea
             }
         }
-        .onDisappear { workspace.invalidateName(in: chat.id) }
+        .onAppear { homeChatPosition?.restoreSelection(editor) }
+        .onDisappear {
+            homeChatPosition?.saveSelection(editor)
+            workspace.invalidateName(in: chat.id)
+        }
         .onChange(of: chat.id) { old, _ in workspace.invalidateName(in: old) }
         .onChange(of: route, initial: true) { old, value in
             if old != value { workspace.invalidateName(in: chat.id) }

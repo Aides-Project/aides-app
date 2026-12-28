@@ -1,0 +1,152 @@
+import AidesCore
+import Foundation
+import Testing
+@testable import AidesServer
+
+struct HomeDeliveryTests {
+    /// The calendar is host-owned. Move the selected row through the ordinary
+    /// dataset transaction, retaining its identity and signed link.
+    private func moveEvent(_ fixture: HomeLinksTests.Fixture, on service: AidesService,
+                           to date: Date, zone: String) async throws {
+        let dataset = fixture.dataset
+        try await service.store.update { state in
+            var data = try #require(state.components.datasets[dataset])
+            let installation = try #require(data.manager)
+            var row = try #require(data.records["events"]?.first { $0["id"] == .string("pinned") }?.objectValue)
+            let format = DateFormatter()
+            format.locale = Locale(identifier: "en_US_POSIX")
+            let timeZone = try #require(TimeZone(identifier: zone))
+            format.timeZone = timeZone
+            format.dateFormat = "yyyy-MM-dd"
+            row["date"] = .string(format.string(from: date))
+            format.dateFormat = "HH:mm"
+            row["time"] = .string(format.string(from: date))
+            row["timeZone"] = .string(zone)
+            let update = CJ.object(["action": .string("commit"), "collection": .string("events")])
+            let input = CJ.object(["revision": .int(data.revision), "records": .array([.object(row)])])
+            _ = try data.perform(update, input: input, effects: ["update"], installation: installation)
+            state.components.datasets[dataset] = data
+            state.revise()
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func sharedQuotaSurvivesRestartRaceAndLateWake(_ daily: Bool) async throws {
+        let f = try await HomeLinksTests.Fixture()
+        defer { f.approval.base.cleanup() }
+        let link = HomeEventChange(target: f.target, change: .link(f.selected.source))
+        _ = try await f.service.linkHomeEvent(link, device: f.owner)
+        for device in [f.owner, f.peer] {
+            var consent = HomeAgentAction(workspaceID: f.target.workspace, action: .settings)
+            consent.settings = try await f.service.homeSnapshot(device).settings
+            consent.settings?.notifications = true
+            _ = try await f.service.homeAction(consent, device: device)
+        }
+
+        // A real approval expires in five minutes. Only older, already retired
+        // deliveries are seeded. The upcoming deadline and new claim are live.
+        let minute = Date(timeIntervalSince1970: floor(Date.now.timeIntervalSince1970 / 60) * 60)
+        let edge = minute.addingTimeInterval(180.75)
+        let event = minute.addingTimeInterval(1800)
+        try await moveEvent(f, on: f.service, to: event, zone: "Pacific/Kiritimati")
+        // In the daily case, the half-hour restriction expires 30 seconds
+        // earlier. That cannot release a slot or justify a separate wake.
+        let ages: [TimeInterval] = daily ? [86_400, 5_400, 1_830] : [1_800]
+        let history = ages.map { edge.addingTimeInterval(-$0) }
+        try await f.service.store.update { state in
+            state.homeAgent?.claims = history
+            state.revise()
+        }
+        let committed = await f.service.store.snapshot()
+        #expect(committed.homeAgent?.nextCheck == edge)
+        let service = try await AidesService(host: f.service.host)
+        let restored = await service.store.snapshot()
+        #expect(restored.homeAgent?.claims == history)
+        #expect(restored.homeAgent?.nextCheck == edge)
+
+        let before = edge.addingTimeInterval(-0.001)
+        let snapshot = try await service.homeSnapshot(f.owner, now: before)
+        let item = try #require(snapshot.items.first)
+        try #require(item.kind == .meeting && item.eventDate == event)
+        #expect(!item.eligible)
+        let claim = HomeAgentAction(workspaceID: snapshot.workspaceID, action: .claim, item: item)
+        try await service.homeTick(now: before)
+        #expect(try await !service.homeClaim(claim, device: f.peer, now: before).granted)
+        #expect(await service.store.snapshot().app.revision == restored.app.revision)
+
+        try await service.homeTick(now: edge)
+        let awake = await service.store.snapshot()
+        #expect(awake.app.revision == restored.app.revision + 1)
+        #expect(try awake.homeSnapshot(for: f.peer, now: edge).items.first?.eligible == true)
+        #expect(try awake.homeSnapshot(for: f.owner, now: edge).items.first?.eligible == true)
+        async let first = service.homeClaim(claim, device: f.owner, now: edge)
+        async let second = service.homeClaim(claim, device: f.peer, now: edge)
+        let winners = try await (first, second)
+        try #require(winners.0.granted != winners.1.granted)
+        let winner = winners.0.granted ? f.owner : f.peer
+        let other = winners.0.granted ? f.peer : f.owner
+        let claimed = await service.store.snapshot()
+        let receipt = try #require(claimed.homeAgent?.entries[item.version])
+        #expect(receipt.delivery == .claimed && receipt.deliveredTo == winner)
+        let expected = Array(history.dropFirst(daily ? 1 : 0)) + [edge]
+        #expect(claimed.homeAgent?.claims == expected)
+
+        // Another actionable version with another civil time zone still shares
+        // the same budget. The previous version's delivery marker cannot help.
+        let advanced = minute.addingTimeInterval(1200)
+        try await moveEvent(f, on: service, to: advanced, zone: "Pacific/Honolulu")
+        let next = try await service.homeSnapshot(other, now: edge.addingTimeInterval(1))
+        let changed = try #require(next.items.first)
+        try #require(changed.kind == .meeting && changed.eventDate == advanced && changed.version != item.version)
+        #expect(!changed.eligible)
+        let retry = HomeAgentAction(workspaceID: next.workspaceID, action: .claim, item: changed)
+        #expect(try await !service.homeClaim(retry, device: other, now: edge.addingTimeInterval(1)).granted)
+
+        // Simulate a sleeping host missing both the quota and source deadlines.
+        // Waking up must not dispatch a stale approval or keep a timer alive.
+        let wake = edge.addingTimeInterval(86_401)
+        try await service.homeTick(now: wake)
+        let late = await service.store.snapshot()
+        #expect(late.homeAgent?.claims.isEmpty == true && late.homeAgent?.nextCheck == nil)
+        #expect(try late.homeSnapshot(for: winner, now: wake).items.isEmpty)
+        await #expect(throws: (any Error).self) {
+            _ = try await service.homeClaim(retry, device: other, now: wake)
+        }
+        #expect(await service.store.snapshot().app.revision == late.app.revision)
+    }
+
+    @Test func daylightSavingChangesNeverResetOrExtendRollingLimits() throws {
+        let format = ISO8601DateFormatter()
+        let owner = UUID(), peer = UUID()
+        var ledger = HomeAgentLedger(workspace: UUID())
+        ledger.devices = [owner, peer]
+        for (source, halfHour, day) in [
+            ("2030-03-10T01:45:00-08:00", "2030-03-10T03:15:00-07:00", "2030-03-11T02:45:00-07:00"),
+            ("2030-11-03T01:45:00-07:00", "2030-11-03T01:15:00-08:00", "2030-11-04T00:45:00-08:00")
+        ] {
+            let start = try #require(format.date(from: source))
+            for end in [halfHour, day] {
+                let edge = try #require(format.date(from: end))
+                ledger.claims = end == day
+                    ? [start, start.addingTimeInterval(1800), start.addingTimeInterval(3600)] : [start]
+                let event = HomeCandidate(id: "event", version: "new", kind: .meeting,
+                    eventDate: edge.addingTimeInterval(60), previousEventDate: edge.addingTimeInterval(600))
+                ledger.entries[event.version] = .init()
+                #expect(!ledger.eligible(event, for: peer, now: edge.addingTimeInterval(-0.001)))
+                #expect(ledger.eligible(event, for: owner, now: edge))
+                #expect(!ledger.eligible(event, for: peer, now: edge.addingTimeInterval(60)))
+            }
+        }
+    }
+
+    @Test func earlierWorkspaceClaimDatesStillCount() throws {
+        let original = HomeAgentLedger(workspace: UUID())
+        let data = try AppJSON.encoder().encode(original)
+        var fields = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        fields["claims"] = ["2030-03-10T09:45:00Z"]
+        let saved = try JSONSerialization.data(withJSONObject: fields)
+        let restored = try AppJSON.decoder().decode(HomeAgentLedger.self, from: saved)
+        let time = try #require(ISO8601DateFormatter().date(from: "2030-03-10T09:45:00Z"))
+        #expect(restored.claims == [time])
+    }
+}

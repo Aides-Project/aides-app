@@ -38,6 +38,8 @@ extension ServerState: WorkspaceCommit {
         reconcileAccounts()
         pinAccountPrincipal()
         pruneUnownedArtifacts()
+        pruneHomeEventLinks()
+        reconcileHome(now: .now)
     }
 
     /// Every registration path (including pre-Accounts clients) is reconciled

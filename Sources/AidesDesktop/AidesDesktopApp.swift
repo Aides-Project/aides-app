@@ -38,6 +38,13 @@ struct AidesDesktopApp: App {
     @ViewState private var workspace = Workspace(preview: CloudPreviewData.isPreview)
     @ViewState private var updates = DesktopUpdates()
 
+    init() {
+        // Install the shared delegate before a cold-launch notification tap.
+        if !CloudPreviewData.isPreview && !ComponentPreview.requested {
+            _ = RecordNotifications.shared.center
+        }
+    }
+
     var body: some Scene {
         WindowGroup(CloudPreviewData.isPreview || ComponentPreview.requested ? "Aides Preview" : "Aides", id: "aides-workspace") {
             if ComponentPreview.requested {

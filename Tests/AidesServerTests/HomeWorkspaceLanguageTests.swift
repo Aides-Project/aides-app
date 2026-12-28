@@ -1,0 +1,114 @@
+import AidesCore
+import Foundation
+import Testing
+@testable import AidesServer
+
+struct HomeWorkspaceLanguageTests {
+    @Test func scopesAreSeparateFromNamesAndTense() {
+        let samples: [(String, Set<WorkStatus>)] = [
+            ("麻烦帮我把整个工作区里的所有任务列出来，谢谢。", []),
+            ("请给我一份任务汇总，失败的也包括在内。", []),
+            ("Could you list all workspace tasks, including failed ones, please?", []),
+            ("Show me every job in this workspace, even the ones that failed.", []),
+            ("Which jobs have been completed so far?", [.completed]),
+            ("请问，目前都有哪些任务还在队列中等待运行？", [.queued]),
+            ("Which tasks are still in the queue?", [.queued]),
+            ("列出已完成的任务和失败的任务。", [.completed, .failed]),
+            ("Show completed tasks, including failed ones.", [.completed, .failed])
+        ]
+        for (question, expected) in samples {
+            let query = HomeOverviewQuery(question)
+            #expect(query.focus == .progress && query.terms.isEmpty, "\(question) \(query.terms)")
+            #expect(query.statuses == expected, "\(question)")
+        }
+        for phrase in ["接着往下列。", "请显示下一页", "剩下的呢？", "Could you show me the next page?", "Continue the list", "Show the rest, please"] {
+            #expect(HomeOverviewQuery(phrase).focus == .more, "\(phrase)")
+        }
+    }
+
+    @Test func explicitPageAndEntryAreIndependent() {
+        for text in ["the third entry on the first page", "第二页的第四项", "page 2, the second result"] {
+            let query = HomeOverviewQuery(text)
+            #expect(query.focus == .detail && query.positions.isEmpty)
+            let expected = text.hasPrefix("the") ? 2 : (text.hasPrefix("第") ? 11 : 9)
+            #expect(query.absolutePosition == expected)
+        }
+        #expect(HomeOverviewQuery("What is on page 3?").focus == .choose)
+        #expect(HomeOverviewQuery("the ninth task on the first page").focus == .choose)
+    }
+
+    @Test func roleAndQuotedTitleSurviveScaffolding() {
+        for (text, device) in [("请列出这台电脑上发起的所有任务。", HomeOverviewQuery.DeviceRole.origin),
+                                ("Which jobs were submitted from this Mac?", .origin),
+                                ("Which tasks have been executed on the workspace host?", .execution),
+                                ("请列出由主机执行的任务。", .execution)] {
+            let query = HomeOverviewQuery(text)
+            #expect(query.deviceRole == device && query.terms.isEmpty)
+        }
+        for (question, title) in [("麻烦查一下「云」这个任务的进度", "云"), ("List the tasks called ‘In’", "In"),
+                                  ("Show tasks named 'A'", "A"), ("请列出“运行”任务。", "运行")] {
+            let query = HomeOverviewQuery(question)
+            #expect(query.focus == .progress && query.terms == [title] && query.statuses.isEmpty)
+            #expect(!query.matches([title + "x"], origin: nil))
+        }
+    }
+
+    @Test func apostrophesAndIncompleteTitlesCannotTurnASpecificSearchIntoABroadList() {
+        let short = HomeOverviewQuery("What's the status of task 'A'?")
+        #expect(short.focus == .progress && short.matches(["A"], origin: nil))
+        #expect(!short.matches(["AA"], origin: nil))
+        let embedded = HomeOverviewQuery("Which tasks are named 'O'Neill'?")
+        #expect(embedded.terms == ["O'Neill"] && embedded.focus == .progress)
+        for question in ["Compare tasks 'A' and 'B'", "列出名为“鹿的任务", "Which tasks are called ''?"] {
+            #expect(HomeOverviewQuery(question).focus == .choose)
+        }
+        #expect(HomeOverviewQuery("请替我列出已完成的任务").focus == .progress)
+        #expect(HomeOverviewQuery("请替我批准这个任务").focus == .change)
+        #expect(HomeOverviewQuery("List every task, including items waiting for approval").focus == .progress)
+    }
+
+    @Test func noUnanchoredPageOrUnknownScopeMayGenerateOrClaimTheListIsExhausted() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let state = await f.service.store.snapshot()
+        for text in ["继续列出剩余任务", "How many of those?", "Please draft an update for all those tasks",
+                     "What about the remaining ones?", "请总结前面那些任务", "Which tasks except the urgent ones?",
+                     "Show the workspace report for the east region", "请汇总不含失败的所有任务。"] {
+            var action = HomeAgentAction(workspaceID: try #require(state.workspaceID), action: .ask)
+            action.question = text
+            action.conversationID = UUID()
+            let plan = try HomeReplyPlan(action, in: state, device: f.owner, now: .now)
+            #expect(!plan.supportsGeneration && plan.tasks.isEmpty, "\(text)")
+            let answer = plan.answer(interpretation: nil).text
+            #expect(!answer.contains("no more") && !answer.contains("0 match"), "\(text)")
+        }
+    }
+}
+
+extension HomeWorkspaceLanguageTests {
+    @Test func emptyReviewIsZeroWhileMissingHistoryCannotBecomeAnIndependentModelPrompt() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let state = await f.service.store.snapshot()
+        func plan(_ text: String) throws -> HomeReplyPlan {
+            var action = HomeAgentAction(workspaceID: try #require(state.workspaceID), action: .ask)
+            action.question = text
+            action.language = "zh"
+            action.conversationID = UUID()
+            return try HomeReplyPlan(action, in: state, device: f.owner, now: .now)
+        }
+        for text in ["今天有没有什么待我处理的事？", "现在有哪些待办事项需要我处理？", "What needs my attention today?"] {
+            let result = try plan(text)
+            #expect(result.page.totalMatches == 0 && result.answer(interpretation: nil).text.contains("0 项"))
+            #expect(!result.supportsGeneration && result.tasks.isEmpty)
+        }
+        for text in ["刚才那条还有后续吗？", "还有没列完的吗？", "刚才那件事安全吗？", "What did you say before?",
+                     "What about the earlier answer?", "都列完了吗？", "Did you show all of them?"] {
+            let result = try plan(text)
+            #expect(!result.supportsGeneration && result.modelHistory.isEmpty, "\(text)")
+        }
+        for text in ["换个话题，冰为什么会漂浮？", "换个话题，九乘八是多少？", "What is 11 + 12?"] {
+            #expect(try plan(text).supportsGeneration, "\(text)")
+        }
+    }
+}

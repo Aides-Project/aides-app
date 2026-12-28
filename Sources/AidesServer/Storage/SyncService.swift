@@ -30,7 +30,7 @@ extension AidesService {
             snapshot.metrics.processMemoryBytes = metrics.memory
             snapshot.metrics.storageBytes = metrics.storage
             return SyncBootstrap(state: snapshot, cursor: cursor, progress: active,
-                                 archivedProgress: archived.isEmpty ? nil : archived)
+                                 archivedProgress: archived.isEmpty ? nil : archived, homeAgentVersion: 1)
         }
     }
 

@@ -50,6 +50,7 @@ final class ComponentReceiptInbox {
     private var recent = [ComponentJSON]()
     private var automations = [ComponentJSON]()
     var isCurrent: Bool { client.epoch == epoch }
+    var area: UUID? { client.area }
     var project: UUID? { client.project }
 
     func projectName(in workspace: Workspace) -> String? {
@@ -477,6 +478,7 @@ enum ActivitySection: CaseIterable {
 }
 
 struct ComponentReceipts: View {
+    @Environment(\.homeReview) private var homeReview
     @ViewState private var presenter = WorkspacePresentation()
     let workspace: Workspace
     let inbox: ComponentReceiptInbox?
@@ -540,6 +542,14 @@ struct ComponentReceipts: View {
         .desktopUIFont(.body)
         .buttonStyle(.desktopFlat)
         .background { WorkspaceWindowAnchor(owner: presenter).allowsHitTesting(false).accessibilityHidden(true) }
+        .onChange(of: homeReviewable(homeReview), initial: true) { _, item in
+            guard let item, let inbox else { return }
+            Task {
+                guard homeReviewable(homeReview) == item else { return }
+                homeReview?.clear()
+                await inbox.inspect(item)
+            }
+        }
         .sheet(item: Binding(get: { inbox?.reviewing }, set: { if $0 == nil { inbox?.dismiss() } })) { review in
             ComponentApprovalSheet(source: review.item.source, summary: review.summary, detail: review.detail,
                 devices: review.item.devices.labels(in: workspace, reviewing: true), presenter: presenter,

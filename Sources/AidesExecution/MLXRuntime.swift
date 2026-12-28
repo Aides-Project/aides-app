@@ -1,3 +1,4 @@
+import enum AidesCore.HomeInferencePurpose
 import Foundation
 
 #if canImport(MLX)
@@ -79,6 +80,7 @@ public actor MLXRuntime {
     private struct Waiter {
         let id: UUID
         let modelID: String
+        let question: Bool
         let continuation: CheckedContinuation<Void, any Error>
     }
 
@@ -87,6 +89,7 @@ public actor MLXRuntime {
     private var loaded: [String: Loaded] = [:]
     private var idleTasks: [String: Task<Void, Never>] = [:]
     private var activeModel: String?
+    private var homeWork: (purpose: HomeInferencePurpose, task: Task<ModelOutput, Error>)?
     private var queue: [Waiter] = []
     private var residency = Residency.fromRequest
     private var discardAfterUse = Set<String>()
@@ -132,12 +135,7 @@ public actor MLXRuntime {
         residency = .configured(modelID)
         if let modelID {
             discardAfterUse.remove(modelID)
-            if memoryPressure == nil {
-                let monitor = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .global())
-                monitor.setEventHandler { [weak self] in Task { await self?.relieveMemoryPressure() } }
-                memoryPressure = monitor
-                monitor.resume()
-            }
+            monitorPressure()
         }
         for id in Array(loaded.keys) {
             if loaded[id]?.keepLoaded == true && id != modelID { releaseResident(id) }
@@ -199,10 +197,88 @@ public actor MLXRuntime {
         guard local.supportsImages || request.context.images.isEmpty else {
             throw ModelExecutionError.invalidConfiguration
         }
-        try await acquire(local.modelID)
-        defer { finish(local.modelID) }
+        #if DEBUG
+        MLXCompetitionEvent.report?(.queued(local.contextLength))
+        #endif
+        return try await withInferenceSlot(local.modelID, purpose: request.homePurpose) {
+            try await self.generateAcquired(request, local: local, beforeInference: beforeInference, onText: onText)
+        }
+        #else
+        throw MLXRuntimeError.unavailable
+        #endif
+    }
+
+    #if canImport(MLX)
+    #if DEBUG
+    var pendingInferenceCount: Int { queue.count }
+    #endif
+
+    /// Home questions can wait for ordinary work, but never hold up a new
+    /// review for the duration of a long answer. Drain the cancelled worker
+    /// before releasing its slot so two models cannot race on the GPU.
+    func withInferenceSlot(_ id: String, purpose: HomeInferencePurpose?,
+                           perform: @escaping @Sendable () async throws -> ModelOutput) async throws -> ModelOutput {
+        try await acquire(id, purpose: purpose)
+        defer { finish(id) }
         try Task.checkCancellation()
-        let model = try await container(for: local)
+        #if DEBUG
+        MLXCompetitionEvent.report?(.acquired)
+        #endif
+        guard let purpose else { return try await perform() }
+        // A review can enqueue between a continuation being resumed and
+        // this actor regaining control, before a worker exists to cancel.
+        guard !queue.contains(where: { !$0.question }) else { throw MLXRuntimeError.modelInUse }
+        monitorPressure()
+        let worker = Task(priority: purpose == .observation ? .background : .userInitiated) {
+            try Task.checkCancellation()
+            let result = try await perform()
+            try Task.checkCancellation()
+            return result
+        }
+        homeWork = (purpose, worker)
+        defer { homeWork = nil }
+        return try await withTaskCancellationHandler {
+            let outcome = await worker.result
+            try Task.checkCancellation()
+            if purpose == .conversation && worker.isCancelled { throw MLXRuntimeError.modelInUse }
+            return try outcome.get()
+        } onCancel: {
+            worker.cancel()
+        }
+    }
+
+    nonisolated static func loadWhileIdle<Value: Sendable>(
+        _ load: @escaping @Sendable () async throws -> Value
+    ) async throws -> Value {
+        let stopped = Mutex(false)
+        return try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            return try await InterruptibleWeightLoading.$check.withValue({
+                if stopped.withLock({ $0 }) { throw CancellationError() }
+            }) {
+                try await load()
+            }
+        } onCancel: {
+            stopped.withLock { $0 = true }
+        }
+    }
+
+    private func generateAcquired(
+        _ request: ModelRequest, local: MLXModelLocation,
+        beforeInference: @escaping @Sendable () async throws -> Void,
+        onText: @escaping @Sendable (String) async -> Void
+    ) async throws -> ModelOutput {
+        try Task.checkCancellation()
+        let model: ModelContainer
+        if request.homePurpose != nil {
+            // A Home question can wait for an idle slot. It must not evict
+            // the resident reviewer or the user's ordinary model to fit.
+            model = try await Self.loadWhileIdle {
+                try await self.container(for: local, mayEvict: false)
+            }
+        } else {
+            model = try await container(for: local)
+        }
         return try await model.perform { context in
             try Task.checkCancellation()
             let messages = try Self.chatMessages(for: request.context)
@@ -260,21 +336,23 @@ public actor MLXRuntime {
                 }
             }
             try await beforeInference()
+            #if DEBUG
+            MLXCompetitionEvent.report?(.prefill(promptTokens))
+            #endif
             let iterator = try TokenIterator(input: input, model: context.model, parameters: parameters,
                                              components: components)
             let (events, worker) = generateTask(
                 promptTokenCount: promptTokens, modelConfiguration: configuration,
                 tokenizer: context.tokenizer, iterator: iterator, reasoningPrimedInside: promptPrimesReasoning
             )
+            #if DEBUG
+            MLXCompetitionEvent.report?(.generated(promptTokens))
+            #endif
             return try await Self.consume(events, worker: worker, request: request,
                                           promptTokens: promptTokens, onText: onText)
         }
-        #else
-        throw MLXRuntimeError.unavailable
-        #endif
     }
 
-    #if canImport(MLX)
     /// Reserve space inside the existing limit, only when the model itself
     /// declares a safe immediate exit. The library validates the tokenized
     /// delimiter and any partial UTF-8 scalar against the spare 12 tokens.
@@ -314,11 +392,23 @@ public actor MLXRuntime {
                         responseError = .outputLimit
                         continue
                     }
-                    if !hasContent && chunk.contains(where: { !$0.isWhitespace }) { hasContent = true }
+                    if !hasContent && chunk.contains(where: { !$0.isWhitespace }) {
+                        hasContent = true
+                        #if DEBUG
+                        MLXCompetitionEvent.report?(.visible)
+                        #endif
+                    }
                     text += chunk
                     if !superseded { await onText(chunk) }
                 case .info(let info):
                     completion = info
+                    #if DEBUG
+                    if let report = MLXCompetitionEvent.report {
+                        let stopped: Bool
+                        if case .cancelled = info.stopReason { stopped = true } else { stopped = false }
+                        report(.completion(promptTokens, info.generationTokenCount, cancelled: stopped))
+                    }
+                    #endif
                     break read
                 case .reasoning, .steering, .toolCall, .rejectedToolCall:
                     // Aides owns tool dispatch and only consumes model text here.
@@ -453,17 +543,30 @@ public actor MLXRuntime {
         }
     }
 
-    private func acquire(_ modelID: String) async throws {
+    private func acquire(_ modelID: String, purpose: HomeInferencePurpose? = nil) async throws {
         try Task.checkCancellation()
         if activeModel == nil {
             activeModel = modelID
             return
         }
+        guard purpose != .observation else { throw MLXRuntimeError.modelInUse }
         guard queue.count < 64 else { throw MLXRuntimeError.queueFull }
+        let question = purpose == .conversation
+        if let homeWork, !question || homeWork.purpose == .observation {
+            #if DEBUG
+            if !homeWork.task.isCancelled { MLXCompetitionEvent.report?(.preempt) }
+            #endif
+            homeWork.task.cancel()
+        }
         let id = UUID()
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                queue.append(Waiter(id: id, modelID: modelID, continuation: continuation))
+                let waiter = Waiter(id: id, modelID: modelID, question: question, continuation: continuation)
+                if !question, let index = queue.firstIndex(where: { $0.question }) {
+                    queue.insert(waiter, at: index)
+                } else {
+                    queue.append(waiter)
+                }
             }
         } onCancel: {
             Task { await self.cancelWaiter(id) }
@@ -483,7 +586,16 @@ public actor MLXRuntime {
         }
     }
 
+    private func monitorPressure() {
+        guard memoryPressure == nil else { return }
+        let monitor = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .global())
+        monitor.setEventHandler { [weak self] in Task { await self?.relieveMemoryPressure() } }
+        memoryPressure = monitor
+        monitor.resume()
+    }
+
     private func relieveMemoryPressure() {
+        homeWork?.task.cancel()
         if let activeModel { discardAfterUse.insert(activeModel) }
         for id in Array(loaded.keys) where id != activeModel { discard(id) }
         Memory.clearCache()
@@ -545,15 +657,17 @@ public actor MLXRuntime {
         return budget - weights - allowance - scratch
     }
 
-    private func container(for location: MLXModelLocation) async throws -> ModelContainer {
+    private func container(for location: MLXModelLocation, mayEvict: Bool = true) async throws -> ModelContainer {
         let spaceForOthers = try availableForOtherModels(whileUsing: location)
         idleTasks.removeValue(forKey: location.modelID)?.cancel()
         if let entry = loaded[location.modelID], entry.directory != location.directory {
+            guard mayEvict else { throw MLXRuntimeError.modelInUse }
             discard(location.modelID)
         }
         var otherWeights = loaded.reduce(Int64(0)) {
             $0 + ($1.key != location.modelID ? $1.value.weightBytes : 0)
         }
+        guard mayEvict || otherWeights <= spaceForOthers else { throw MLXRuntimeError.insufficientMemory }
         for candidate in loaded.sorted(by: { $0.value.lastUse < $1.value.lastUse })
             where otherWeights > spaceForOthers && candidate.key != location.modelID && !candidate.value.keepLoaded {
             discard(candidate.key)
@@ -574,17 +688,26 @@ public actor MLXRuntime {
 
         let model: ModelContainer
         let tokenizer = LocalTokenizerLoader()
+        var progress = LoadProgressHandlers()
+        #if DEBUG
+        if let report = MLXCompetitionEvent.report {
+            progress = .weights { update in report(.weights(update.completedUnitCount, update.totalUnitCount)) }
+        }
+        #endif
         do {
             model = if location.supportsImages {
-                try await VLMModelFactory.shared.loadContainer(from: location.directory, using: tokenizer)
+                try await VLMModelFactory.shared.loadContainer(from: location.directory, using: tokenizer, progress: progress)
             } else {
-                try await LLMModelFactory.shared.loadContainer(from: location.directory, using: tokenizer)
+                try await LLMModelFactory.shared.loadContainer(from: location.directory, using: tokenizer, progress: progress)
             }
         } catch is CancellationError {
             throw CancellationError()
         } catch {
             throw MLXRuntimeError.missingModel
         }
+        #if DEBUG
+        MLXCompetitionEvent.report?(.loaded)
+        #endif
         loaded[location.modelID] = Loaded(
             directory: location.directory, container: model, weightBytes: location.weightBytes,
             lastUse: .now, keepLoaded: shouldKeep(location)

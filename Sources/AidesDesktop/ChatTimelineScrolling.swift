@@ -41,6 +41,7 @@ struct ChatTimelineScrolling: ViewModifier {
     let headerHeight: CGFloat
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.homeChatPosition) private var homeChatPosition
     @AppStorage("aides.chatTimeline.bookmarks") private var storedBookmarks = ""
     @ViewState private var followsLatestReply = true
     @ViewState private var isScrollingManually = false
@@ -82,6 +83,12 @@ struct ChatTimelineScrolling: ViewModifier {
                 stopFollowing()
                 scroll.scrollTo(location, anchor: .center)
             })
+            .onAppear {
+                guard let y = homeChatPosition?.takeOffset(), jump?.link.chat != chat else { return }
+                stopFollowing()
+                scrollPosition.scrollTo(y: y)
+            }
+            .onDisappear { homeChatPosition?.leave() }
             .task(id: jump?.id) {
                 guard let pending = jump, pending.link.chat == chat else { return }
                 followsLatestReply = false
@@ -95,6 +102,7 @@ struct ChatTimelineScrolling: ViewModifier {
                     + geometry.contentInsets.top + geometry.contentInsets.bottom), nearEnd: Self.isNearEnd(geometry),
                          offset: geometry.contentOffset.y + geometry.contentInsets.top)
             } action: { previous, current in
+                homeChatPosition?.observe(offset: current.offset, nearEnd: current.nearEnd)
                 if previous.height == current.height, previous.nearEnd != current.nearEnd, scrubHeight == nil {
                     // Keyboard, AX and direct clip-view scrolling can change
                     // the offset without delivering a gesture phase.

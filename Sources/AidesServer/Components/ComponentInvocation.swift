@@ -711,6 +711,7 @@ struct ComponentInvocation: Sendable {
                     } else {
                         state.recordOutcome(try receipt(approval ? "dispatching" : "denied",grant:grant), id:id)
                     }
+                    if case .page = source { state.revise() }
                     return approval ? nil : .object(["status":.string("denied")])
                 }
                 guard approval == nil else { throw Abort(.conflict) }
@@ -832,6 +833,12 @@ struct ComponentInvocation: Sendable {
                     try state.retainAppleReview(&pending, id: id, serviceView: serviceView)
                 }
                 state.components.receipts[id] = .object(pending)
+                if case .page = source {
+                    // Page decisions do not transition a Run. Publish the
+                    // review in the same commit as its private receipt.
+                    state.context.homePageReviews?.insert(id)
+                    state.revise()
+                }
                 return .object(response)
             }
             if let decision {
