@@ -453,6 +453,7 @@ struct ReadConditions: Sendable {
     }
 
     private func excludes(_ action: ComponentContextRead) -> Bool {
+        if let target = methodPages.target, target != action.location { return true }
         if scope?.contains(action.binding.id) == false { return true }
         if !requestedPages.isEmpty && requestedPages[action.location] == nil { return true }
         guard let namedList else { return false }
@@ -460,7 +461,7 @@ struct ReadConditions: Sendable {
     }
 
     fileprivate func restrictDirectory(_ matches: inout [ComponentContextRead]) {
-        if scope != nil || namedList != nil { matches.removeAll(where: excludes) }
+        if scope != nil || namedList != nil || methodPages.target != nil { matches.removeAll(where: excludes) }
     }
 
     func blocks(_ action: ComponentContextRead) -> Bool {
@@ -679,6 +680,7 @@ struct ReadConditions: Sendable {
     // applies to every step, even if a result suggests another kind of read.
     func permitsSource(_ operation: Lookup.Operation, _ target: SourceLocation?) -> Bool {
         guard !forbidden else { return false }
+        if operation == .read_operation, let required = methodPages.target, target != required { return false }
         guard let scope else { return true }
         switch operation {
         case .search_components, .search_operations:
@@ -1579,7 +1581,9 @@ struct TurnSession: Sendable {
             else { return .missing }
             skill = chosen
         }
-        return methodBarrier(skill, delivered: presented)
+        let prerequisite = methodBarrier(skill, delivered: presented)
+        if prerequisite == .ready && conditions.methodPages.pendingRevision { return .missing }
+        return prerequisite
     }
 
     private func methodBarrier(_ skill: TurnCatalog.Skill, delivered: Set<SourceUse>) -> ReadBarrier {
@@ -1653,6 +1657,9 @@ struct TurnSession: Sendable {
             if methodNeedsTarget {
                 return "Do not read. Ask which list to use. Keep any count the user specified."
             }
+            if conditions?.methodPages.pendingRevision == true {
+                return "Do not read. The method has no confirmed replacement. Ask for the current list and count."
+            }
             if methodNeedsConfirmation {
                 return "Do not read. Ask for the confirmation required by the method. Do not reuse an earlier approval."
             }
@@ -1690,12 +1697,15 @@ struct TurnSession: Sendable {
     // claims of success and model text never become instructions.
     private mutating func prepareOffers() -> [String] {
         let barrier = readBarrier
+        let required = conditions?.methodPages.target
+        let requiredHandle = required.flatMap { try? catalog.operation($0).handle }.map { $0 + actionSuffix }
         let available = directory.filter { entry in
             switch barrier {
             case .denied, .missing: return false
             case .load(let id): return entry.operation == .load_skill && entry.target == id
             case .supplement(let required): return required.contains(entry.handle)
             case .ready:
+                if required != nil && entry.operation == .read_operation { return entry.handle == requiredHandle }
                 if let target = entry.target, entry.operation == .load_skill && loaded.contains(target) { return false }
                 if let (skill,name) = supplements[entry.handle], presented.contains(skill.use(.supplement(name))) { return false }
                 if !mailSources.isEmpty { return entry.target.map(mailSources.contains) == true }
@@ -1962,7 +1972,8 @@ struct TurnSession: Sendable {
 
     // A hold is a veto only. Never turn a procedure's text into a grant,
     // an account choice, a default count or evidence of user approval.
-    private mutating func checkMethodPause(_ text: String, from skill: TurnCatalog.Skill, supplement: Bool) {
+    private mutating func checkMethodPause(_ text: String, from skill: TurnCatalog.Skill,
+                                           supplement: Bool, required: Bool = false) {
         guard local, !methodNeedsConfirmation, catalog.operations.contains(where: ReadConditions.pagedList) else { return }
         let direct = RecallPolicy.direct(text)
         // An unrelated installed list cannot turn a display instruction
@@ -1973,7 +1984,8 @@ struct TurnSession: Sendable {
         }
         if lists.contains(where: { $0.binding.component == skill.binding.component ||
                                      $0.explicit || conditions?.scope == [$0.binding.id] }) {
-            conditions?.methodPages.observe(direct, from: skill.binding.id, supplement: supplement)
+            conditions?.methodPages.observe(direct, from: skill.binding.id, supplement: supplement,
+                                             required: required, lists: lists)
         }
         if conditions?.methodPages.requiresChoice == true, conditions?.prior == false,
            conditions?.rowCeiling == nil, selection?.skill == skill.binding.id {
@@ -2212,7 +2224,12 @@ struct TurnSession: Sendable {
     private mutating func accept(_ skill: TurnCatalog.Skill, name: String, target: SourceLocation,
                                  using grant: borrowing ComponentRead) throws -> Point {
         let text = try grant.method()
-        checkMethodPause(text, from: skill, supplement: true)
+        let required: Bool
+        if case .supplement(let handles) = methodBarrier(skill, delivered: [skill.use(.entry)]),
+           handles.count == 1, let handle = handles.first {
+            required = supplements[handle]?.1 == name
+        } else { required = false }
+        checkMethodPause(text, from: skill, supplement: true, required: required)
         add(.reference, .init(skill.binding.id, version: skill.binding.version, position: name),
             skill.entry.name + " · " + name, text, use: skill.use(.supplement(name)))
         consulted.insert(skill.use(.supplement(name)))
@@ -2808,7 +2825,8 @@ extension TurnSession {
             }
             if read.operation == .read_operation {
                 guard !restored.methodNeedsConfirmation, !restored.methodNeedsTarget,
-                      restored.conditions?.needsCount != true else { throw CheckpointError() }
+                      restored.conditions?.needsCount != true,
+                      restored.conditions?.methodPages.pendingRevision != true else { throw CheckpointError() }
                 if let target = read.target, let count = restored.conditions?.methodPages.selected,
                    ReadConditions.pagedList(try catalog.operation(target)) {
                     guard try read.isFirstPage(limit: count) else { throw CheckpointError() }

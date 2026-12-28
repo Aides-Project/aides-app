@@ -1,3 +1,4 @@
+import AidesCore
 import Foundation
 
 /// A method can make a proposed list read inconsistent, never grant it.
@@ -11,11 +12,15 @@ struct MethodPages: Sendable {
     private var decision: (UUID, String)?
     private var replacement: Int?
     private var account: String?
+    private(set) var pendingRevision = false
+    private(set) var target: SourceLocation?
 
     var requiresChoice: Bool { mixed || sizes.count > 1 }
     var boundChoice: Bool { replacement == nil && selected != nil }
     var selected: Int? {
-        guard !mixed, sizes.count > 1 else { return nil }
+        guard !mixed, !pendingRevision else { return nil }
+        if target != nil { return replacement }
+        guard sizes.count > 1 else { return nil }
         if let replacement, alternatives.isEmpty { return replacement }
         guard Set(alternatives.values) == sizes else { return nil }
         if let (id, label) = decision { return source == id ? alternatives[label] : nil }
@@ -39,7 +44,8 @@ struct MethodPages: Sendable {
         account = label.trimmingCharacters(in: .whitespaces).lowercased()
     }
 
-    mutating func observe(_ direct: String, from skill: UUID, supplement: Bool) {
+    mutating func observe(_ direct: String, from skill: UUID, supplement: Bool, required: Bool,
+                          lists: [ComponentContextRead]) {
         guard !mixed else { return }
         let text = direct.lowercased()
         var counts = ReadConditions.pageCounts(text)
@@ -48,9 +54,28 @@ struct MethodPages: Sendable {
                   !counts.contains(where: { $0.0.overlaps(m.range) }) else { continue }
             counts.append((m.1.startIndex..<m.1.endIndex, n))
         }
+        // An appendix can narrow an existing grant. An optional example,
+        // a revoked quantity or an unresolved condition cannot activate it.
+        if supplement, source == skill, pendingRevision {
+            guard required, sizes.count == 1, let old = sizes.first, counts.count == 1,
+                  let (range, n) = counts.first, (1...500).contains(n),
+                  let operation = Self.revisedPage(text, range: range, retiring: old, in: lists) else { return }
+            replacement = n
+            target = operation.location
+            pendingRevision = false
+            return
+        }
+        if supplement, source == skill,
+           text.contains(/\b(?:revoked|withdrawn|pending confirmation)\b|(?:作废|撤销|待确认)/) {
+            pendingRevision = true
+            return
+        }
         guard !counts.isEmpty else { return }
         if let source, source != skill { mixed = true; return }
         source = skill
+        if !supplement, text.contains(/\b(?:draft|provisional|tentative)\b|暂定|草案/) {
+            pendingRevision = true
+        }
         let separators = "。！？.!?，,；;\n"
         for (range, n) in counts {
             guard n > 0, n <= 500, alternatives.count < 16 else { mixed = true; return }
@@ -79,5 +104,34 @@ struct MethodPages: Sendable {
             if let existing = alternatives[label], existing != n { mixed = true; return }
             alternatives[label] = n
         }
+    }
+
+    /// Accept a complete, unconditional read directive in the sole required
+    /// reference. Match only the current authorized operation, by full label
+    /// or the exact operation identifier used as the counted noun.
+    private static func revisedPage(_ text: String, range: Range<String.Index>, retiring old: Int,
+                                    in lists: [ComponentContextRead]) -> ComponentContextRead? {
+        let before = text[..<range.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
+        let after = text[range.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: ".。"))
+        let name: String
+        if before.wholeMatch(of: /(?:(?:final )?(?:correction|update|updated): )?(?:inspect|read|use)(?: the first| first| limit)?/) != nil {
+            if let change = after.wholeMatch(of: /instead of ([0-9]+|[a-z-]+)/) {
+                guard (Int(change.1) ?? ReadConditions.smallCounts[String(change.1)]) == old else { return nil }
+                name = ""
+            } else if let from = after.wholeMatch(of: /(?:from|of|in) (?:the )?(.+)/) {
+                name = String(from.1)
+            } else if after.isEmpty { name = "" }
+            else { return nil }
+        } else if let zh = before.wholeMatch(of: /请?(?:读取|查阅|查看)\s*(.*?)\s*前?/),
+                  after.isEmpty || after == "记录" {
+            name = String(zh.1)
+        } else { return nil }
+        let noun = text[range].split(separator: " ").last.map(String.init)
+        let matches = lists.filter { op in
+            if name.isEmpty { return noun == op.id.lowercased() || lists.count == 1 }
+            return name == op.descriptor["name"]?.text?.lowercased() || name == op.id.lowercased()
+        }
+        return matches.count == 1 ? matches.first : nil
     }
 }
