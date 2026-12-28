@@ -123,6 +123,14 @@ struct AboutMeOutboundTests {
         }
         let state = await service.store.snapshot()
         let task = try #require(state.runs.first { $0.id == id })
+        let projected = try #require(state.chatState(for: f.owner).tasks.first { $0.id == id })
+        #expect(projected.status.isTerminal && projected.status != .completed)
+        if interruption != .revoke {
+            #expect(projected.status == .failed && projected.error == RunSummary.reselectForNewMessage)
+            let event = try await service.store.inspect { _, tx in try TaskLedger(tx).summary(id)?.display }
+            let summary = try #require(event)
+            #expect(summary.phase == .failed && projected.projected(for: summary)?.error == projected.error)
+        }
         #expect(task.status.isTerminal && task.status != .completed)
         #expect(state.context.traces[id]?.restricted == true)
         #expect(state.context.calls.values.filter { $0.taskID == id && $0.dispatchedAt != nil }.count ==

@@ -317,7 +317,12 @@ struct ReplyRecovery: View {
                     if canReview { reviewAction }
                 }
             } else if task.status == .failed {
-                Text(L10n.text("Check the model and your connection, then send a new message."))
+                if task.error == RunSummary.reselectForNewMessage {
+                    Text(L10n.error(RunSummary.reselectForNewMessage))
+                    if canReview { reviewAction }
+                } else {
+                    Text(L10n.text("Check the model and your connection, then send a new message."))
+                }
             } else if task.status == .completed, (event?.missing ?? 0) > 0 {
                 Text(L10n.text("Some evidence was missing. Check your sources or add the missing material."))
                 reviewAction

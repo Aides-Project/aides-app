@@ -88,7 +88,9 @@ struct AidesService: Sendable {
             }
         }
         let recovered = await store.snapshot()
-        if recovered.runs.contains(where: { $0.status == .running }) || !recovered.interruptedMailApprovals.isEmpty ||
+        if recovered.runs.contains(where: {
+            $0.status == .running || (!$0.status.isTerminal && recovered.context.requests[$0.id]?.usesPreferredName == true)
+        }) || !recovered.interruptedMailApprovals.isEmpty ||
             !recovered.interruptedGmailReviews.isEmpty || !recovered.interruptedFileHandoffs.isEmpty {
             try await store.update { state in
                 state.recoverChatQueue()

@@ -178,6 +178,14 @@ struct ServerState: Codable, Sendable {
             runs[index].error = "Private review expired. Start a new request."
             runs[index].updatedAt = .now
         }
+        // The preferred-name ticket is process-local. A queued or waiting
+        // request has lost it just as surely as an interrupted generation.
+        for index in runs.indices where !runs[index].status.isTerminal &&
+            context.requests[runs[index].id]?.usesPreferredName == true {
+            transitionRun(at: index, to: .failed)
+            runs[index].error = RunSummary.reselectForNewMessage
+            runs[index].updatedAt = .now
+        }
         for index in runs.indices where runs[index].status == .running {
             // A save is never a model retry. Leave recovery to the original
             // journal and do not infer whether a dispatched write took effect.

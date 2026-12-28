@@ -111,6 +111,9 @@ extension Run {
                 result.error = issue.rawValue
             }
         }
+        if status == .failed, error == RunSummary.reselectForNewMessage {
+            result.error = RunSummary.reselectForNewMessage
+        }
         if weeklySave != nil && status == .failed {
             result.error = "Save could not be verified. Check the destination before trying again."
         }
@@ -145,6 +148,7 @@ extension RunSummary {
         result.hasOperationDetails = hasOperationDetails
         result.projectEditReview = projectEditReview
         if let issue = projectEditPlanningIssue { result.error = issue.rawValue }
+        if status == .failed, error == Self.reselectForNewMessage { result.error = Self.reselectForNewMessage }
         if modelID == nil, projectEditReview == false, status == .failed,
            error == "Save could not be verified. Check the destination before trying again." {
             result.error = error

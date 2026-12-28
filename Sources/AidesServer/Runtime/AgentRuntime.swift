@@ -340,14 +340,18 @@ actor AgentRuntime {
         let requiresApproval = error is ApprovalExpired || error is CheckpointError
         let invalid = error is CheckpointError
         do {
-            try await gateway.store.update { state in
+            return try await gateway.store.update { state in
+                if state.context.requests[self.claim.run.id]?.usesPreferredName == true {
+                    try state.stopReply(self.claim, status: .failed, reason: RunSummary.reselectForNewMessage)
+                    return WorkStatus.failed
+                }
                 if invalid { state.context.checkpointFailure = self.claim.run.id }
                 let unknown = state.agentReceipts(self.claim.run.id).contains { ["unknown","dispatching"].contains($0.1["status"]?.text) }
                 try state.stopReply(self.claim, status: status,
                                     reason: unknown ? "componentUnknown" : invalid ? "Saved progress is invalid. Review and resend." : message,
                                     needsApproval: requiresApproval)
+                return status
             }
-            return status
         } catch { return .cancelled }
     }
 }

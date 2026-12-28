@@ -2,6 +2,10 @@ import Foundation
 
 /// Public display metadata. No grant, user text, answer or attempt ownership.
 public struct RunSummary: Identifiable, Codable, Sendable {
+    // Safe, fixed guidance for a non-resumable local selection. No field,
+    // value, or provider error accompanies it across devices.
+    package static let reselectForNewMessage = "This one-time selection has ended. Select it again and resend your message."
+
     public let id: UUID
     public let title: String
     public let chatID: UUID?

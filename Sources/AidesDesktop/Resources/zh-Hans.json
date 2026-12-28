@@ -274,6 +274,7 @@
   "Loading steps": "正在载入步骤",
   "Review your sources and send a new message to continue.": "请重新审阅资料并发送新消息。",
   "The last request may already count toward usage. Continuing may use another request.": "上次请求可能已计入用量。继续可能会再消耗一次请求。",
+  "This one-time selection has ended. Select it again and resend your message.": "本次选择已失效。请重新选择后再发送原消息。",
   "Check the model and your connection, then send a new message.": "请检查模型和连接，然后发送新消息。",
   "Some evidence was missing. Check your sources or add the missing material.": "证据不全，请核对资料或补充缺少的内容。",
   "Review sources": "重新审阅资料",
