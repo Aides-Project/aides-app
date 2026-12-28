@@ -136,6 +136,7 @@ private extension TurnTrace {
         let reason: String
         var anchors = [Int](), paired = [Int](), background = [Int]()
         var saved = [Int](), displaced = [Int]()
+        var outsideFocus = [Int](), otherIdentifier = [Int](), lostFocus = [Int]()
         var steps = 0
         var cost: Int?, bytes: Int?
     }
@@ -147,14 +148,19 @@ private extension TurnTrace {
         let plan = policy.plan, input = plan.input, stages = start.stages
         let budget = ContextBudget(model: small, purpose: .reply)
         guard !budget.accommodates(input) else { return Refit(reason: "fits") }
-        guard policy.model.kind.isLocal, plan.purpose == .reply, plan.presentationOffer == nil,
-              plan.chartClarification == nil, plan.canvasInput == nil, !plan.projectDraftsAllowed,
-              plan.sideQuestionID == nil, plan.verifiedIDs.isEmpty, !plan.verifiedReport,
-              plan.steering.sequence == 0, plan.fittedReads == nil, plan.unresolved == 0,
-              !plan.trace.restricted, input.attachments.isEmpty, input.userUpdates.isEmpty,
-              pin.selection == nil, pin.queuedAfter == nil, pin.basis?.recall?.excludesHistory != true,
-              !history.previousUnavailable, !stages.queryContinues, !stages.queryHistorical,
-              !stages.queryChoice, stages.queryBytes <= 512 else { return Refit(reason: "guarded") }
+        guard policy.model.kind == .mock, plan.purpose == .reply, pin.projectWork == nil,
+              plan.dependencies.projectTool == nil else { return Refit(reason: "notFixtureReply") }
+        guard plan.presentationOffer == nil, plan.chartClarification == nil,
+              plan.canvasInput == nil else { return Refit(reason: "presentation") }
+        guard plan.sideQuestionID == nil, plan.steering.sequence == 0, input.userUpdates.isEmpty,
+              pin.queuedAfter == nil else { return Refit(reason: "followUp") }
+        guard plan.verifiedIDs.isEmpty, !plan.verifiedReport, plan.fittedReads == nil,
+              plan.unresolved == 0 else { return Refit(reason: "toolEvidence") }
+        guard !plan.trace.restricted, input.attachments.isEmpty, pin.selection == nil,
+              pin.basis?.recall?.excludesHistory != true else { return Refit(reason: "restricted") }
+        guard !history.previousUnavailable else { return Refit(reason: "gap") }
+        guard !stages.queryContinues, !stages.queryHistorical, !stages.queryChoice,
+              stages.queryBytes <= 512 else { return Refit(reason: "ambiguous") }
         let mirror = Mirror(reflecting: input)
         let high = try #require(mirror.descendant("evidenceMessages") as? Set<UUID>)
         let low = try #require(mirror.descendant("lowerPriorityTurns") as? Set<UUID>)
@@ -169,9 +175,13 @@ private extension TurnTrace {
         }
         var blocked = Set(stages.deviceAction + stages.attachment + stages.restrictedReply)
         blocked.formUnion(stages.echo + stages.derived + stages.blockedHistory)
+        if let count = history.recentSinceGap {
+            blocked.formUnion(start.prepared.dropLast(count).compactMap { offsets[$0] })
+        }
         let allowed = first.messages.subtracting(blocked)
         var usable = [Int](), anchors = Set<Int>(), linked = Set<Int>()
         var words = [Int: Set<String>]()
+        var different = Set<Int>(), neighbours = Set<Int>()
         let transcript = start.transcript
         for i in first.messages.sorted() where i.isMultiple(of: 2) {
             let user = transcript[i], reply = transcript[i + 1]
@@ -181,7 +191,9 @@ private extension TurnTrace {
                   pair.updatedUserText == nil, pair.updatedAssistantText == nil,
                   history.keyed?.range.contains(i) != false,
                   user.text.utf8.count <= 2048, RecallPolicy.direct(user.text) == user.text else { continue }
-            let terms = Set(HistoryQuery(user.text).searchTerms)
+            let source = HistoryQuery(user.text)
+            let terms = Set(source.searchTerms)
+            if topic.hasIdentifier, !source.identifiers.isSubset(of: topic.identifiers) { different.insert(i) }
             usable.append(i)
             words[i] = terms
             if topic.hasIdentifier ? topic.identifiers.isSubset(of: terms) : topic.strongTopic(in: terms) {
@@ -192,9 +204,12 @@ private extension TurnTrace {
         let active = Set(usable)
         for i in usable where i > 0 && active.contains(i - 2) {
             let response = transcript[i], proposal = transcript[i - 1]
-            guard case .adopt? = DecisionResponse(response.text),
-                  TaskContext.adjacentResponse(proposal, reply: response),
+            guard TaskContext.adjacentResponse(proposal, reply: response),
                   anchors.contains(i - 2) || anchors.contains(i) else { continue }
+            // An adjacent answer could decline or qualify the proposal.
+            // Keep ordinary priority without marking that as an adoption.
+            if anchors.contains(i - 2) { neighbours.insert(i) }
+            guard case .adopt? = DecisionResponse(response.text) else { continue }
             linked.formUnion([i - 2, i])
         }
         // Matching an assistant assertion alone cannot establish the topic.
@@ -203,7 +218,8 @@ private extension TurnTrace {
         let latest = first.messages.max().map { $0 - 1 }
         for i in usable {
             let user = transcript[i]
-            guard i != latest, !linked.contains(i), !anchors.contains(i), !high.contains(user.id),
+            guard i != latest, !neighbours.contains(i), !linked.contains(i), !anchors.contains(i),
+                  !high.contains(user.id),
                   !high.contains(transcript[i + 1].id), !low.contains(user.id),
                   let terms = words[i], !terms.isEmpty, terms.isDisjoint(with: subject),
                   !TaskContext.startsScope(user.text), !TaskContext.amendment(user.text),
@@ -221,6 +237,9 @@ private extension TurnTrace {
         try #require(try reordered.reviewableText() == wire)
         var trial = ContextPlan(purpose: plan.purpose, input: reordered, trace: plan.trace,
                                 dependencies: plan.dependencies)
+        // OperationFixture creates a project chat. Preserve the original
+        // capability bit even for ordinary replies with no project operation.
+        trial.projectDraftsAllowed = plan.projectDraftsAllowed
         while !budget.accommodates(trial.input) {
             try #require(try trial.trimOptional())
             result.steps += 1
@@ -230,10 +249,17 @@ private extension TurnTrace {
         try dispatch.validateMaterial(state)
         let actual = try Frame(trial, offsets: offsets, transcript: transcript)
         try #require(actual.messages.isSubset(of: first.messages))
-        try #require(actual.references == last.references && actual.changedReferences == last.changedReferences)
+        guard actual.references == last.references && actual.changedReferences == last.changedReferences
+        else { return Refit(reason: "referenceChange") }
         try #require(try trial.input.inputBytes() == trial.trace.estimatedBytes)
         result.saved = actual.messages.subtracting(last.messages).sorted()
         result.displaced = last.messages.subtracting(actual.messages).sorted()
+        // Count collateral changes independently from matching an anchor.
+        // Host scope and identity checks cannot establish answer quality.
+        let focus = anchors.union(linked)
+        result.outsideFocus = result.saved.filter { $0.isMultiple(of: 2) && !focus.contains($0) }
+        result.otherIdentifier = result.saved.filter(different.contains)
+        result.lostFocus = result.displaced.filter(focus.contains)
         result.cost = actual.cost
         result.bytes = actual.bytes
         return result
