@@ -5,6 +5,24 @@ import Testing
 
 @MainActor
 struct ContextScopeSettingsTests {
+    @Test func bothPreferenceEditorsCheckTrimmedCharactersAndUTF8Bytes() {
+        var draft = SettingsFieldDraft("")
+        for valid in [String(repeating: "物", count: 2_000), String(repeating: "🐚", count: 2_000)] {
+            draft.value = "  \(valid)\n"
+            #expect(ChatSettingEdit.preference.accepts(draft))
+            draft.value += "!"
+            #expect(!ChatSettingEdit.preference.accepts(draft))
+        }
+        draft.value = String(repeating: "👩‍💻", count: 1_000)
+        #expect(draft.value.count < 2_000 && draft.value.utf8.count > 8_000)
+        #expect(!ChatSettingEdit.preference.accepts(draft))
+        draft.receive("Peer")
+        draft.value = "Shorter"
+        #expect(!ChatSettingEdit.preference.accepts(draft))
+        draft.keepDraft()
+        #expect(ChatSettingEdit.preference.accepts(draft))
+    }
+
     @Test func unrelatedSyncCanKeepAPickerOnlyAfterRecheckingTheCatalog() throws {
         let workspace = Workspace(preview: true)
         let local = try #require(workspace.state.chatModels.first { $0.kind.isLocal })

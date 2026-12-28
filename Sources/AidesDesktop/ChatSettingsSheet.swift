@@ -136,6 +136,16 @@ enum ChatSettingEdit: Equatable {
 
     var limit: Int { self == .preference ? 2_000 : 3_000 }
 
+    static var preferenceHelp: String {
+        ccText("A workspace default. This turn’s source limits can exclude it. Sending it to a cloud model requires approval for this message.",
+               "这是工作区的默认偏好。本轮的来源限制可能会排除它。发给云模型前，需单独批准本条消息使用这项偏好。")
+    }
+
+    var sizeHelp: String {
+        ccText("Use up to \(limit) characters and \(limit * 4) UTF-8 bytes. Some emoji take more space.",
+               "请缩短至 \(limit) 个字符、\(limit * 4) 个 UTF-8 字节以内。部分表情符号占用的空间较多。")
+    }
+
     func withinLimit(_ text: String) -> Bool {
         text.utf8.count <= limit * 4 && text.count <= limit
     }
@@ -211,11 +221,14 @@ struct ChatSettingsSheet: View {
                     Text(ccText("This chat becomes read-only on all workspace devices. You can include a short report.",
                                 "归档后，工作区所有设备上的这段对话都将变为只读。可附上一份简短报告。"))
                         .desktopUIFont(.callout)
+                    Text(ccText("Archiving permanently removes Home history that depends on tasks in this chat.",
+                                "归档会永久删除首页中依赖本对话任务的历史记录。"))
+                        .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
                     if edit.hasPendingTask(in: workspace.state) {
                         Text(L10n.text("Finish or cancel the chat’s work before archiving.")).foregroundStyle(DesktopWarning())
                     }
                 case .preference:
-                    Text(L10n.text("This preference applies to future replies in every chat on all workspace devices."))
+                    Text(ChatSettingEdit.preferenceHelp)
                 }
                 if edit == .preference {
                     DesktopEditableField(edit.field, text: $draft.value, kind: .multiline, onRevert: { [original = draft] in
@@ -233,7 +246,7 @@ struct ChatSettingsSheet: View {
                         .accessibilityIdentifier("chat-archive-report")
                 }
                 if !edit.withinLimit(draft.value.trimmed) {
-                    Text(L10n.text("Shorten this text to at most \(edit.limit) characters."))
+                    Text(edit.sizeHelp)
                         .foregroundStyle(DesktopWarning())
                 }
                 SettingsConflictNotice(field: $draft, label: edit.field, summary: draft.latest)

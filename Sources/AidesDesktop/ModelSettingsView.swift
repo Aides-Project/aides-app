@@ -53,6 +53,10 @@ struct ModelSettingsView: View {
                         if !hasLocalModels {
                             Text(ccText("Download a model above to choose a local default.", "在上方下载模型后，即可选择默认本地模型。"))
                                 .desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
+                        } else {
+                            Text(ccText("Only local models are listed. Chats with a model already selected keep their choice.",
+                                        "这里只可选择本地模型。对话已单独选择的模型保持不变。"))
+                                .desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
                         }
                         SettingsConflictNotice(field: $selection, label: L10n.text("Default local chat model"),
                                                summary: modelName(selection.latest))
@@ -68,10 +72,10 @@ struct ModelSettingsView: View {
                             }
                         )
                         .accessibilityIdentifier("chat-settings-preference")
-                        if preference.dirty {
-                            Text(ccText("This preference applies across the workspace and may be sent to cloud models.",
-                                        "此偏好用于整个工作区，可能随请求发送给云模型。"))
-                                .desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
+                        Text(ChatSettingEdit.preferenceHelp)
+                            .desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
+                        if preference.dirty && !ChatSettingEdit.preference.withinLimit(preference.value.trimmed) {
+                            Text(ChatSettingEdit.preference.sizeHelp).desktopUIFont(.callout).foregroundStyle(DesktopWarning())
                         }
                         SettingsConflictNotice(field: $preference, label: L10n.text("Global reply preference"),
                                                summary: preference.latest)
@@ -146,7 +150,8 @@ struct ModelSettingsView: View {
             let choices = LocalModelChoices.chat(defaultID: selection.latest)
             guard workspace.state.models.contains(where: { $0.id == selection.value && choices.accepts($0) }) else { return false }
         }
-        return !preference.conflict && !selection.conflict && preference.latest == live.preference
+        return (!preference.dirty || ChatSettingEdit.preference.accepts(preference))
+            && !preference.conflict && !selection.conflict && preference.latest == live.preference
             && selection.latest == live.defaultModelID
     }
 
