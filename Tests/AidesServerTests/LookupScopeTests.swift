@@ -2,6 +2,7 @@ import AidesCore
 import AidesExecution
 import Foundation
 import Testing
+import struct Vapor.Abort
 @testable import AidesServer
 
 struct LookupScopeTests {
@@ -145,7 +146,10 @@ struct LookupScopeTests {
         #expect(LookupScope("Inspect three samples. Do not change any records.").canDiscover)
     }
 
-    @Test(arguments:["Open Missing.md in this workspace.","Read Standard.md and Missing.md.",
+    @Test(arguments:["Read archive/Standard.md.","Read /Standard.md.","Only check archive\\Standard.md.",
+                     "查阅不存在的/Standard.md。","Open summer/ Standard.md.","Read ‘summer/Standard.md’ and Standard.md.",
+                     "Read draft Standard.md.", "Read archive/Standard.md and Standard.md.",
+                     "Open Missing.md in this workspace.","Read Standard.md and Missing.md.",
                      "先打开 Standard.md，先别开，等我确认。","Read Standard.md. Actually, don't read it yet.",
                      "Open Standard.md after I approve.","Check Standard.md. Correction: I mean Missing.md only.",
                      "Only use Standard.md. Do not consult Standard.md."])
@@ -158,6 +162,30 @@ struct LookupScopeTests {
         #expect(turn.catalog.resources.isEmpty && !turn.needsLookup)
         try await turn.fallback(latest:fixedState(f.state))
         #expect(f.audit.physicalReads.isEmpty)
+    }
+
+    @Test(arguments:["Read Morning Sheet.md.", "Open ‘Morning Sheet.md’."])
+    func completeTitleNeverMatchesJustItsLastWord(_ question: String) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let f = try LookupFixture(root, question:question, file:"Morning Sheet.md", manual:false)
+        var turn = try await f.session()
+        #expect(f.pin.basis?.lookupScope == .namedDocument)
+        #expect(turn.catalog.resources.map(\.document.id) == [f.first.id])
+        #expect(try turn.plan(.reply,model:f.model).input.reviewableText().contains("Offline evidence"))
+        #expect(!f.audit.physicalReads.contains(f.missing.id))
+    }
+
+    @Test(arguments:["Use only the attachment. Open Standard.md.",
+                     "Open the attached files only: Standard.md.",
+                     "Use only the selected documents. Check Standard.md.",
+                     "仅使用所选资料。请打开 Standard.md。"])
+    func namingALibraryCopyCannotSubstituteForAbsentMaterial(_ question: String) throws {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        #expect(throws:Abort.self) {
+            _ = try LookupFixture(root,question:question,manual:false)
+        }
     }
 
     @Test(arguments:["Export CSV", "How many minutes are in an hour?", "今天星期几？", "Proofread: ‘Review the Standard document.’",
@@ -241,7 +269,10 @@ struct LookupScopeTests {
         #expect(f.audit.physicalReads.isEmpty)
     }
 
-    @Test(arguments:["Only read Standard.md. Do not check Broken.md.","只读 Standard，别再打开 Broken。",
+    @Test(arguments:["Only check Standard.md.", "Only check Standard.md for me.",
+                     "Please open these files only: Standard.md.", "Read the following files only: Standard.md.",
+                     "Do not read archive/Broken.md. Open Standard.md.",
+                     "Only read Standard.md. Do not check Broken.md.","只读 Standard，别再打开 Broken。",
                      "请打开 Broken.md，改口，仅读 Standard.md。","Read Broken.md. Correction: I mean Standard.md.",
                      "Open Standard.md. Quote ‘Do not open it’ as a heading.",
                      "请打开「Standard.md」，读完总结。","Check only Standard.md. Leave Broken.md alone.",
