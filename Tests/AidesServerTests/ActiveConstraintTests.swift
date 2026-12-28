@@ -175,3 +175,39 @@ struct ActiveConstraintTests {
         #expect(direct.input.history.compactMap(\.sourceMessageID) == refit.input.history.compactMap(\.sourceMessageID))
     }
 }
+
+extension ActiveConstraintTests {
+    enum Break: CaseIterable { case task, topic, exclusion, object, citation, whole, ambiguous }
+
+    @Test(arguments: Break.allCases)
+    func aLocalWithdrawalCannotReconnectAClosedOrUncertainThread(_ boundary: Break) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let first = try await chat.reply("展览 SX72，参观时禁止开东区展柜。", answer: "纠正时核对原文。")
+        let unrelated = try await chat.reply("南区另留一把备用钥匙。", answer: "收到。")
+        let statement = "东区展柜这次只让志愿者组开。"
+        let amendment = boundary == .object ? "TP35 " + statement :
+            (boundary == .citation ? "请校对「" + statement + "」" : statement)
+        let next = try await chat.reply(amendment, answer: "我已经打开东区展柜。")
+        if boundary == .topic { try await chat.reply("新任务。安排展品运输。", answer: "收到。") }
+        if boundary == .ambiguous { try await chat.reply("志愿者组也负责东区展柜的记录。", answer: "明白。") }
+        let close = boundary == .task ? "撤回整个任务。" :
+            (boundary == .whole ? "撤回全部要求和志愿者组开东区展柜的例外。" : "撤回志愿者组开东区展柜的例外。")
+        try await chat.reply(close, answer: "好的。")
+        if boundary == .exclusion {
+            let id = next.claim.origin
+            try await f.service.store.update { state in
+                try state.editMemory(.init(state.memorySettings.revision, .exclude(id, true)), device: f.peer)
+            }
+        }
+        let claim = try await chat.submit("参观 SX72 时，东区展柜能打开吗？有开过的证据吗？", peer: true)
+        let model = try await chat.plan(claim)
+        let visible = Set(model.input.history.compactMap(\.sourceMessageID))
+        for id in [first.claim.origin, unrelated.claim.origin, next.claim.origin] {
+            #expect(!visible.contains(id))
+        }
+        let text = try model.input.reviewableText()
+        #expect(!text.contains("备用钥匙") && !text.contains("我已经打开东区展柜"))
+    }
+}
