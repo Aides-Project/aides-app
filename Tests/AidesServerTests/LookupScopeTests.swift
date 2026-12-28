@@ -35,6 +35,29 @@ struct LookupScopeTests {
         }
     }
 
+    @Test(arguments:["请查阅所选资料，不要查阅其他文件。",
+                     "Do not read any other files. Please consult the selected material.",
+                     "Please read the selection. Do not use any other files."])
+    func excludingOtherDocumentsKeepsOnlyTheSelectedCopy(_ text:String) throws {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let f = try LookupFixture(root, question:text)
+        var pin = f.pin
+        pin.basis = nil
+        pin.basisVersion = nil
+        var selection = TurnSelection(revision:0)
+        selection.modelID = f.model.id
+        selection.lookup = true
+        selection.documents = [f.first.id]
+        selection.approved = [f.first.id]
+        pin.selection = selection
+        try pin.freeze(work:f.work, model:f.model, in:f.state)
+        try pin.validateFormat()
+        let basis = try #require(pin.basis)
+        #expect(basis.allows(f.first) && !basis.allows(f.missing))
+        #expect(basis.blocksDiscovery && basis.operationGrants == nil)
+    }
+
     @Test func missingEvidenceIsAConditionNotARequestToIgnoreIt() {
         #expect(LookupScope("Show my agreed sample. If you have no record of my choice, ask me.") == .standard)
         #expect(LookupScope("If you have no record of the choice, do not open any documents.").canDiscover == false)
