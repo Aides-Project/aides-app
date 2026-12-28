@@ -525,7 +525,8 @@ extension TaskContext {
             let i = hit.index
             var pair = [i]
             if i+3 < recent.count, adjacentResponse(recent[i+1],reply:recent[i+2]),
-               amendment(recent[i+2].text) { pair.append(i+2) }
+               amendment(recent[i+2].text), RecallPolicy.direct(recent[i].text) == recent[i].text,
+               RecallPolicy.direct(recent[i+2].text) == recent[i+2].text { pair.append(i+2) }
             let extra = pair.filter { !evidence.contains(recent[$0].id) }
             let cost = extra.reduce(0) { $0 + recent[$1].text.utf8.count + recent[$1+1].text.utf8.count }
             guard cost <= room else { continue }
