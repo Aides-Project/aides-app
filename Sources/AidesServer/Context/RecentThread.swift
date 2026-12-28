@@ -81,8 +81,14 @@ extension TaskContext {
         let turns = history.taskTurns, first = slots[0], last = slots[1]
         let revision = last == first + 1
         let pivot = revision ? first : last
-        guard !subject.hasIdentifier, !revision || revisitsEdit(turns[first][0].text, turns[last][0].text),
-              turns.indices.contains(pivot + 1) else { return nil }
+        guard !subject.hasIdentifier, turns.indices.contains(pivot + 1) else { return nil }
+        if revision {
+            guard revisitsEdit(turns[first][0].text, turns[last][0].text),
+                  turns[last][0].text.contains(/^(?:请)?撤[回销]/),
+                  turns[last][0].text.contains(/仍|保留|不变|照旧/),
+                  !turns.indices.contains(last + 1) ||
+                    history.original(forSelectedReply: turns[last + 1][1].id) != nil else { return nil }
+        }
         func terms(_ i: Int) -> Set<String> {
             var hits = [String]()
             _ = subject.score(turns[i][0].text, matches: &hits)
@@ -99,6 +105,7 @@ extension TaskContext {
             for i in before.indices.reversed() {
                 let text = turns[i][0].text
                 guard recent.contains(turns[i][0].id), recent.contains(turns[i][1].id), !startsScope(text),
+                      history.localPairs[turns[i][0].id]?.updatedUserText == nil,
                       let offset = history.order[turns[i][1].id],
                       history.order[turns[i + 1][0].id] == offset + 1 else { break }
                 if text.utf8.count <= 512, subject.strongTopic(in: terms(i).intersection(theme)) {
@@ -126,7 +133,11 @@ extension TaskContext {
         for i in indices {
             let pair = turns[i], user = pair[0]
             guard recent.contains(user.id), recent.contains(pair[1].id),
-                  history.original(forSelectedReply: pair[1].id)?.id == user.id,
+                  let grant = history.localPairs[user.id], grant.reply == pair[1].id,
+                  !grant.derived, !history.restrictedIDs.contains(grant.reply),
+                  grant.updatedUserText == nil, grant.updatedAssistantText == nil,
+                  user.text.utf8.count <= 512, pair[1].text.utf8.count <= 768,
+                  revision || history.original(forSelectedReply: pair[1].id)?.id == user.id,
                   (revision && i == last) || !startsScope(user.text),
                   !user.text.contains(/[?？]/), RecallPolicy.direct(user.text) == user.text else { return nil }
             bytes += user.text.utf8.count + pair[1].text.utf8.count
