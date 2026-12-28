@@ -124,6 +124,25 @@ struct HomeReplayTests {
         #expect(steps[9].status == 409 && steps[9].derived.isEmpty && steps[9].receipts.isEmpty)
     }
 
+    @Test func aQueryCanFindAnUnindexedFactWithoutCreatingAReceipt() async throws {
+        let fixture = try await HomeLinksTests.Fixture()
+        defer { fixture.approval.base.cleanup() }
+        var copy = await fixture.service.store.snapshot()
+        let revision = copy.app.revision
+        // Remove only the derived index in a detached value. A replay query
+        // must neither repair it nor count the live source as an indexed row.
+        copy.homeAgent?.entries.removeAll()
+        let now = Date.now
+        var step = HomeReplay.Step(op: "tick", device: .owner, at: now)
+        step.observe(copy, device: fixture.owner, now: now, dismissed: nil)
+        let item = try #require(step.derived.first)
+        #expect(item.kind == .approval && !item.indexed && step.receipts.isEmpty)
+        #expect(copy.app.revision == revision && copy.homeAgent?.entries.isEmpty == true)
+        var denied = HomeReplay.Step(op: "tick", device: .peer, at: now)
+        denied.observe(copy, device: UUID(), now: now, dismissed: nil)
+        #expect(denied.derived.isEmpty && denied.receipts.isEmpty)
+    }
+
     @Test func malformedBatchInputCannotSilentlySelectAnotherDeviceOrFixture() async {
         for story in [
             #"{"id":"typo","fixture":"empty","events":[{"op":"snapshot","device":"peerr"}]}"#,
