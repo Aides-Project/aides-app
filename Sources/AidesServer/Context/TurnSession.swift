@@ -1630,7 +1630,8 @@ struct TurnSession: Sendable {
         if conditions?.prior == true, let text = priorDecision(in: uses) {
             conditions?.restrictPage(RecallPolicy.direct(text), operations: catalog.operations)
             if let skill = selection?.skill, requestedMethod?.binding.id == skill {
-                conditions?.methodPages.bind(text, to: skill, for: question)
+                let requestText = question
+                conditions?.methodPages.bind(text, to: skill, for: requestText)
             }
         }
     }
