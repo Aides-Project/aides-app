@@ -96,6 +96,10 @@ struct HomeScopeUpdateTests {
             ("What is the status of the Orchid task from the portable computer?", "What is the status of the Orchid task from MacBook?"),
             ("由那台电脑发起的“Orchid”进展怎样？", "由 MacBook 发起的“Orchid”进展怎样？"),
             ("Which queued tasks were assigned to the portable computer?", "Which queued tasks were assigned to MacBook?"),
+            ("Show queued task “Orchid” assigned to the computer I call “Travel”.", "Show queued task “Orchid” assigned to MacBook."),
+            ("Show queued task “Orchid” from the computer I call “Travel”.", "Show queued task “Orchid” from MacBook."),
+            ("分配给某台电脑的“Orchid”排队任务有哪些？", "分配给 MacBook 的“Orchid”排队任务有哪些？"),
+            ("从某台电脑发起的“Orchid”排队任务有哪些？", "从 MacBook 发起的“Orchid”排队任务有哪些？"),
             ("目标设备是那台电脑的排队任务有哪些？", "目标设备是 MacBook 的排队任务有哪些？"),
             ("Which queued tasks from Studio were assigned to my other computer?", "Which queued tasks from Studio were assigned to MacBook?"),
             ("从那台电脑发起，目标设备是 Studio 的排队任务有哪些？", "从 MacBook 发起，目标设备是 Studio 的排队任务有哪些？")
