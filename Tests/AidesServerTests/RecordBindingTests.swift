@@ -66,11 +66,12 @@ struct RecordBindingTests {
     }
 
     enum Query: CaseIterable {
-        case englishID, chineseID, title, named, titleAndHue, chineseTitle, projection, general
+        case englishID, chineseID, addressFirst, title, named, titleAndHue, chineseTitle, projection, general
         var question: String {
             switch self {
             case .englishID: "What is the title of card Q74 in Coding’s Harbor Index?"
             case .chineseID: "请查一下 Coding 的 Studio Index 中 Q74 的标题。"
+            case .addressFirst: "In Harbor Index, find the record titled North."
             case .title: "Look up the card titled North in Harbor Index under Coding."
             case .named: "找一下 Studio Index 里叫「North」的卡片。"
             case .titleAndHue: "Find the card titled North with the green hue in Harbor Index."
@@ -83,7 +84,7 @@ struct RecordBindingTests {
             switch self {
             case .englishID, .chineseID: #","ids":["Q74"]"#
             case .titleAndHue: #","filter":{"title":"North","hue":"green"}"#
-            case .title, .named, .chineseTitle: #","filter":{"title":"North"}"#
+            case .addressFirst, .title, .named, .chineseTitle: #","filter":{"title":"North"}"#
             case .projection, .general: ""
             }
         }
@@ -143,6 +144,9 @@ struct RecordBindingTests {
         "Find Q74 in Studio Index.",
         "What is the title of card Q74 in Harbor Index Archive?",
         "Look up the card titled North with the green label in Harbor Index.",
+        "In Studio Index, find the record titled North in Harbor Index.",
+        "In Studio Index Archive, find the record titled North.",
+        "In Studio Index, do not find the record titled North.",
         "Find Q74 or Q17 in Harbor Index.",
         "Find the card titled North in Harbor Index in Design.",
         "Read Harbor Index where hue != red.",
