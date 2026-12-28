@@ -75,3 +75,44 @@ struct DistanceEvidenceTests {
         }
     }
 }
+
+extension DistanceEvidenceTests {
+    @Test(arguments: ["The picnic on Sunday will use the field tent.",
+                      "Translate “Put the spare bows under the counter.”",
+                      "New topic. Rent another building on Sunday."])
+    func neighboringTopicsAndQuotesDoNotAcquirePriority(_ independent: String) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let setup = Story.orchestra.turns[0]
+        try await chat.reply(setup.0, answer: "The desk is available.")
+        try await chat.reply(independent, answer: "All right.")
+        let detached = try await chat.reply("Correction, let Peyton handle it instead.", answer: "Fine.")
+        try await drift(chat, count: 19)
+        let claim = try await chat.submit(Story.orchestra.question)
+        var plan = try await chat.plan(claim)
+        var small = f.model
+        small.contextLength = 4096
+        while !ContextBudget(model: small, purpose: .reply).accommodates(plan.input) {
+            try #require(try plan.trimOptional())
+        }
+        #expect(!plan.input.history.contains { $0.sourceMessageID == detached.claim.origin })
+        #expect(try !plan.input.reviewableText().contains("Peyton"))
+    }
+
+    @Test func aOneTurnAttachmentStillBreaksTheChain() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let setup = Story.orchestra.turns[0]
+        try await chat.reply(setup.0, answer: setup.1)
+        try await chat.reply(Story.orchestra.turns[1].0, file: .init(name: "private.txt", text: "Cabinet XK99"),
+                             answer: "Personal drawer XK99.")
+        try await chat.reply(Story.orchestra.turns[2].0, answer: "Fine.")
+        try await drift(chat, count: 19)
+        let plan = try await chat.plan(chat.submit(Story.orchestra.question, peer: true))
+        let body = try plan.input.reviewableText()
+        #expect(!body.contains("XK99") && !body.contains("narrow drawer"))
+        #expect(plan.verifiedIDs.isEmpty)
+    }
+}
