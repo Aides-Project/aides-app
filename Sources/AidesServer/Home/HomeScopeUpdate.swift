@@ -453,6 +453,7 @@ extension HomeListIntent {
 enum HomeExclusion: Codable, Equatable, Sendable {
     case status(WorkStatus)
     case origin(UUID)
+    case target(UUID)
     case task(UUID)
 }
 
@@ -526,7 +527,7 @@ extension HomeTurnIntent {
         // clause or a reply-coverage check has no device/status operand.
         let language = request.language
         guard !language.exceptionsOnly, !language.replyPredicate, !language.wantsComparison,
-              language.workspace || !language.states.isEmpty || request.originVerb ||
+              language.workspace || !language.states.isEmpty || request.originVerb || request.containsTargetRestriction ||
                 request.originClause.name != nil || request.originClause.blocked ||
                 language.refersToList || request.earlierPopulation else { return nil }
         if predicate.contains(/^(?:actually )?(?:retry|send|approv|execut|cancel(?:ing|ling)|chang|resum)/) { return nil }
@@ -539,17 +540,30 @@ extension ServerState {
         guard (try? requirePairedDevice(caller)) != nil else { return nil }
         let subject = HomeWorkspaceLanguage(parts.subject)
         guard subject.states.isEmpty, !subject.negatesStatus, !subject.allDevices,
+              !subject.text.contains(/(?:not|never|don['’]t)|不(?:要|用|必)|别|勿/),
               HomeListIntent.containsOnlyPredicates(subject.withoutListReferences),
               !parts.predicate.isEmpty, !HomeWorkspaceLanguage(parts.predicate).unsupportedFilter else { return nil }
-        let devices = app.devices.compactMap { row -> String? in
-            guard (try? requirePairedDevice(row.id)) != nil else { return nil }
-            return homeOverviewDeviceName(row.id)
+        let devices = app.devices.compactMap { row -> (id: UUID, name: String)? in
+            guard (try? requirePairedDevice(row.id)) != nil, let name = homeOverviewDeviceName(row.id) else { return nil }
+            return (row.id, name)
         }
-        let source = HomeOriginClause(parts.predicate, aliases: devices)
+        // Resolve the operand after taking out the negative operator.
+        // An assigned target and a submitting device are independent.
+        let source: HomeOriginClause
+        let target: UUID?
+        if let binding = HomeOriginClause.assignment(parts.predicate, devices: devices) {
+            guard case .resolved(let remainder, let id) = binding, remainder.name == nil else { return nil }
+            source = remainder
+            target = id
+        } else {
+            source = HomeOriginClause(parts.predicate, aliases: devices.map(\.name))
+            target = nil
+        }
         let language = HomeWorkspaceLanguage(source.predicate)
         guard !source.blocked, !language.negatesStatus, !language.inclusiveScope,
               !language.text.contains(/\b(?:not|never|or|and|yesterday|today|tomorrow|since|recent|last|page)\b|不是|不在|没有|或者|昨天|今天|最近|上周|本周|前天|页面/),
               HomeListIntent.containsOnlyPredicates(language.withoutListReferences) else { return nil }
+        if let target { return language.states.isEmpty ? .target(target) : nil }
         if let name = source.name {
             let matches = app.devices.filter { homeOverviewDeviceName($0.id).map(HomeOverviewQuery.key) == name }
             guard language.states.isEmpty, matches.count == 1, let id = matches.first?.id,

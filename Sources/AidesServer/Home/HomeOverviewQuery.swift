@@ -558,6 +558,9 @@ extension ServerState {
                 guard let task, task.status != state else { return false }
             case .origin(let id):
                 guard let task, let request = context.requests[task.reference.taskID], request.deviceID != id else { return false }
+            case .target(let id):
+                guard let task, let turn = context.requests[task.reference.taskID]?.deviceTurn,
+                      !turn.clarify, turn.target != id else { return false }
             case nil: break
             }
             let topic = [task?.title, task?.project, task?.area].compactMap { $0 }

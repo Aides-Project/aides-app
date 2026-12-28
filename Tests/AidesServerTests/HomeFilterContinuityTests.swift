@@ -77,6 +77,24 @@ struct HomeFilterContinuityTests {
         #expect(steps[7].plan?.totalMatches == 0)
     }
 
+    @Test func losingTheExcludedDeviceDoesNotRecoverAPreviousLargerList() async throws {
+        let input = """
+        {"id":"unpair","fixture":"tasks","tasks":[
+          {"id":"a","title":"Orchid","target":"peer"},
+          {"id":"b","title":"Jasper","target":"owner"}],"events":[
+          {"op":"ask","conversation":"q","text":"List queued tasks","inspectPlan":true},
+          {"op":"ask","conversation":"q","text":"Exclude tasks assigned to MacBook","inspectPlan":true},
+          {"op":"revoke"},{"op":"restart"},
+          {"op":"ask","conversation":"q","text":"How many in total?","inspectPlan":true}]}
+        """
+        let steps = try await HomeReplay.run(Data(input.utf8)).steps
+        try check(steps[1], ["Jasper"], "before revocation")
+        #expect(steps[2].status == 200)
+        let after = try #require(steps.last)
+        #expect(after.plan?.totalMatches == nil && (after.plan?.shown ?? 0) == 0 &&
+                after.snapshot?.conversations.first?.turns.last?.tasks?.isEmpty != false)
+    }
+
     @Test func aNewConditionDoesNotUseAnUnknownDeviceOrAnInstructionInAQuote() async throws {
         let steps = try await story(["List all tasks", "Of those tasks, show the failed ones.",
                                      "Translate “Exclude tasks assigned to MacBook” into French.",

@@ -546,7 +546,11 @@ extension ServerState {
             guard base.deviceRole != nil, base.resolveDevice(in: self, caller: device) == selected,
                   (try? requirePairedDevice(selected)) != nil else { return nil }
         } else if base.deviceRole != nil { return nil }
-        if case .origin(let id) = restrictions.exclusion, (try? requirePairedDevice(id)) == nil { return nil }
+        switch restrictions.exclusion {
+        case .origin(let id), .target(let id):
+            guard (try? requirePairedDevice(id)) != nil else { return nil }
+        default: break
+        }
         base.exclusion = restrictions.exclusion
         base.statuses = states
         base.recent = restrictions.recent
