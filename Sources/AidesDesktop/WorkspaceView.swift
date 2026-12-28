@@ -1278,7 +1278,8 @@ extension WorkspaceView {
         page: WorkspacePage?,
         settings: SettingsPane?,
         search: Bool,
-        home: HomeAgentReading? = nil
+        home: HomeAgentReading? = nil,
+        chatDrafts: [UUID: String] = [:]
     ) {
         self.init(workspace: canvasWorkspace, updates: updates)
         var initialNavigation = WorkspaceNavigation()
@@ -1291,6 +1292,7 @@ extension WorkspaceView {
         _settingsPane = ViewState(initialValue: settings ?? .models)
         _showsChatSearch = ViewState(initialValue: search)
         if let home { _homeReading = ViewState(initialValue: home) }
+        if !chatDrafts.isEmpty { _drafts = ViewState(initialValue: chatDrafts) }
     }
 }
 

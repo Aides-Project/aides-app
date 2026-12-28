@@ -8,6 +8,135 @@ import Testing
 /// Run only in a dedicated test process. No installed app, screen capture,
 /// pairing, notification center, workspace directory or saved credentials.
 extension HomeAgentDesktopTests {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_HOME_CONTINUATION_WINDOWS"] == "1"))
+    @MainActor func isolatedHomeContinuationWindows() async throws {
+        let path = try #require(ProcessInfo.processInfo.environment["AIDES_HOME_EVIDENCE"])
+        try #require(path.hasPrefix("/") && !CloudPreviewData.isPreview)
+        let directory = URL(fileURLWithPath: path, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        _ = NSApplication.shared
+        let app = AXUIElementCreateApplication(getpid())
+        var windows: CFTypeRef?
+        if AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &windows) != .success {
+            NSApplication.shared.finishLaunching()
+        }
+        let args = UserDefaults.standard
+        let old = args.volatileDomain(forName: UserDefaults.argumentDomain)
+        defer { args.setVolatileDomain(old, forName: UserDefaults.argumentDomain) }
+        for english in [true, false] {
+            for compact in [true, false] {
+                let suite = "home-continuation-\(UUID().uuidString)"
+                let prefs = try #require(UserDefaults(suiteName: suite))
+                defer { prefs.removePersistentDomain(forName: suite) }
+                let localization = DesktopLocalization(preferences: prefs)
+                localization.language = english ? .english : .simplifiedChinese
+                var domain = old
+                domain["aides.language"] = localization.language.rawValue
+                args.setVolatileDomain(domain, forName: UserDefaults.argumentDomain)
+                prefs.set(compact ? "dark" : "light", forKey: "aides.appearance")
+                prefs.set(compact ? 18 : 13, forKey: DesktopTypography.uiKey)
+                prefs.set(compact ? 23 : 16, forKey: DesktopTypography.contentKey)
+                prefs.set(ChatFollowUpMode.steer.rawValue, forKey: ChatFollowUpMode.preferenceKey)
+                try await DesktopLocalization.$shared.withValue(localization) {
+                    try await checkContinuation(in: directory, english: english, compact: compact, defaults: prefs)
+                }
+            }
+        }
+    }
+
+    @MainActor private func checkContinuation(in directory: URL, english: Bool, compact: Bool,
+                                              defaults: UserDefaults) async throws {
+        let peer = try FollowWindowPeer()
+        defer { peer.close() }
+        let origin = PairedDevice(name: "Studio")
+        peer.state.devices = [origin]
+        peer.publish()
+        let workspace = peer.workspace
+        let reading = HomeAgentReading()
+        let ref = HomeAgentTaskReference(chatID: peer.chat.id, taskID: peer.task.id,
+                                        messageID: peer.origin.id, version: "v1")
+        var thread = HomeAgentConversation()
+        var turn = HomeAgentConversation.Turn(question: english ? "Which tasks are running?" : "哪些任务正在运行？",
+                                              answer: english ? "Field notes is running." : "Field notes 正在运行。")
+        turn.tasks = [ref]
+        thread.turns = [turn]
+        let source = HomeTaskContinuation(conversationID: thread.id, task: ref, viewer: peer.device,
+                                          origin: origin.id, attemptID: try #require(peer.task.followUpAttemptID))
+        var snapshot = HomeAgentSnapshot(workspaceID: peer.cursor.workspaceID, revision: 8)
+        snapshot.conversations = [thread]
+        snapshot.continuations = [source]
+        var actions = [HomeAgentAction]()
+        let api = HomeAgentAPI(fetch: { snapshot }, action: { action in
+            actions.append(action)
+            return snapshot
+        }, claim: { _ in throw CancellationError() })
+        workspace.home.connect(workspaceID: snapshot.workspaceID, deviceID: peer.device, revision: snapshot.revision,
+                               api: api, notices: .disabled)
+        defer { workspace.home.disconnect() }
+        await workspace.home.refresh()
+        reading.select(thread)
+        let privateDraft = english ? "What about tomorrow?" : "明天呢？"
+        reading.draft = privateDraft
+        let original = "Existing chat draft."
+        let scene = WorkspaceView(canvasWorkspace: workspace, updates: DesktopUpdates(), location: .home,
+                                  page: .homeAgent, settings: nil, search: false, home: reading,
+                                  chatDrafts: [peer.chat.id: original])
+        let size = NSSize(width: compact ? 862 : 1150, height: compact ? 740 : 810)
+        let host = NSHostingView(rootView: scene.frame(width: size.width, height: size.height)
+            .desktopWindowStyle().defaultAppStorage(defaults))
+        let window = NSWindow(contentRect: .init(origin: .zero, size: size), styleMask: .titled, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+        func settle() async throws {
+            for _ in 0..<5 {
+                host.layoutSubtreeIfNeeded()
+                try await Task.sleep(for: .milliseconds(55))
+            }
+        }
+        func save(_ step: String) throws {
+            try #require(!window.isVisible)
+            let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: rep)
+            let bytes = try #require(rep.representation(using: .png, properties: [:]))
+            let name = (english ? "en" : "zh") + (compact ? "-compact-" : "-wide-") + step
+            try bytes.write(to: directory.appendingPathComponent(name + ".png"), options: .withoutOverwriting)
+        }
+        try await settle()
+        try save("home")
+        try #require(hasControl("home-agent-task-source", in: host))
+        try #require(hasControl("home-agent-edit-task", in: host, press: true))
+        try await settle()
+        try #require(actions.count == 1 && actions[0].action == .openTask && actions[0].task == ref)
+        try #require(hasControl("home-task-edit-cancel", in: host))
+        let editor = try #require(composer(in: host))
+        try #require(editor.string.isEmpty && peer.attempts.isEmpty && peer.initialSubmissions.isEmpty)
+        let text = english ? "Use the corrected dates." : "请按更正后的日期继续。"
+        editor.insertText(text, replacementRange: .init(location: 0, length: 0))
+        try await settle()
+        try save("edit")
+        if compact {
+            peer.state.tasks[0].status = .completed
+            peer.publish()
+            try await settle()
+            try save("changed")
+            #expect(!hasControl("chat-send-draft", in: host) && !hasControl("chat-follow-up-send", in: host))
+            #expect(editor.string == text)
+            try #require(hasControl("home-task-edit-cancel", in: host, press: true))
+            try await settle()
+            #expect(composer(in: host)?.string == privateDraft && peer.attempts.isEmpty)
+        } else {
+            let send = english ? "chat-follow-up-alternate" : "chat-follow-up-send"
+            try #require(hasControl(send, in: host, press: true))
+            try await settle()
+            let received = try #require(peer.attempts.first)
+            #expect(peer.attempts.count == 1 && received.homeTask == source && received.text == text)
+            #expect(received.mode == (english ? .queue : .steer))
+            #expect(composer(in: host)?.string == original)
+        }
+        #expect(reading.draft == privateDraft && peer.initialSubmissions.isEmpty && peer.cancellations.isEmpty)
+    }
+
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_HOME_EVIDENCE"] != nil))
     @MainActor func isolatedHomeWindows() async throws {
         let path = try #require(ProcessInfo.processInfo.environment["AIDES_HOME_EVIDENCE"])
@@ -687,7 +816,7 @@ extension HomeAgentDesktopTests {
         #expect(workspace.state.chatFollowUps.first?.status == .queued)
     }
 
-    @MainActor private func hasControl(_ identifier: String, in host: NSView) -> Bool {
+    @MainActor private func hasControl(_ identifier: String, in host: NSView, press: Bool = false) -> Bool {
         if let window = host.window {
             var windows: CFTypeRef?
             _ = AXUIElementCopyAttributeValue(AXUIElementCreateApplication(getpid()), kAXWindowsAttribute as CFString, &windows)
@@ -698,7 +827,7 @@ extension HomeAgentDesktopTests {
         while let element = pending.popLast(), seen.count < 1_000 {
             guard seen.insert(ObjectIdentifier(element)).inserted else { continue }
             if element.accessibilityIdentifier?() == identifier {
-                return true
+                if !press || element.accessibilityPerformPress?() == true { return true }
             }
             pending += (element.accessibilityChildren?() ?? []).map { $0 as AnyObject }
         }
