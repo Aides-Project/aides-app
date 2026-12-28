@@ -126,4 +126,53 @@ struct ExcludedEchoTests {
         #expect(after.contains("RH41") && after.contains("BL78") && !after.contains("DG32"))
         #expect(!saved.plan.input.history.contains { $0.sourceMessageID == source.claim.run.id })
     }
+
+    @Test func repeatedRepliesDoNotReviveWithARestoredSource() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let original = try await chat.reply("The locker at the pool is JH-827.", answer: "收到。")
+        let first = try await chat.reply("泳池的柜子是哪一个？", peer: true, answer: "泳池用 JH-827。")
+        let second = try await chat.reply("Repeat that locker number.", answer: "Use JH-827 again.")
+        let independent = try await chat.reply("另一件事。剧场的座位是 JH-827。", answer: "剧场座位也是 JH-827。")
+        let old = [first.claim.run.id, second.claim.run.id]
+        try #require(old.allSatisfy { id in independent.plan.input.history.contains { $0.sourceMessageID == id } })
+        try await exclude(original.claim.origin, in: f)
+        let pending = try await chat.submit("Which locker did we choose?", peer: true)
+        let snapshot = await f.service.store.snapshot()
+        #expect(snapshot.memorySettings.excluded == [original.claim.origin])
+        var state = try AppJSON.decoder().decode(ServerState.self, from: snapshot.workspaceSnapshot())
+        try state.restoreRows(snapshot.workspaceRows())
+        func visible(_ state: ServerState) throws -> Set<UUID> {
+            let input = try ChatContextPreparation.prepare(work: pending.run, model: f.model, snapshot: state)
+            return Set(input.history.compactMap(\.sourceMessageID))
+        }
+        let allowed = try visible(state)
+        #expect(allowed.isDisjoint(with: old))
+        #expect(allowed.contains(independent.claim.origin) && allowed.contains(independent.claim.run.id))
+        try state.editMemory(.init(state.contextRevision ?? 0, .exclude(original.claim.origin, false)), device: f.owner)
+        #expect(try visible(state) == allowed)
+        try await f.service.store.update { current in
+            try current.editMemory(.init(current.contextRevision ?? 0, .exclude(original.claim.origin, false)), device: f.owner)
+        }
+        let plan = try await chat.plan(pending)
+        try await chat.complete(pending, plan, answer: "Please clarify.")
+        let fresh = try await chat.reply("请说说之前的泳池安排。", answer: "OK.")
+        let restored = Set(fresh.plan.input.history.compactMap(\.sourceMessageID))
+        #expect(restored.contains(original.claim.origin))
+        #expect(restored.isDisjoint(with: old))
+    }
+
+    @Test(arguments: ["午间紫色珊瑚展区", "Copper Meadow Gallery"])
+    func proseRepeatedFromAnAssistantReply(label: String) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let source = try await chat.reply("Suggest a name for the hall.", answer: label)
+        let echo = try await chat.reply("请重复一遍建议的名字。", peer: true, answer: "Suggested name: \(label).")
+        try #require(try echo.plan.input.reviewableText().contains(label))
+        try await exclude(source.claim.origin, in: f)
+        let current = try await chat.reply("What was the hall name?", answer: "Unknown.")
+        #expect(try !current.plan.input.reviewableText().contains(label))
+    }
 }
