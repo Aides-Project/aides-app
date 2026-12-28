@@ -5,6 +5,79 @@ import Testing
 @testable import AidesServer
 
 struct HomeReplyHistoryTests {
+    @Test func onlyTheFirstAmountChangesWhenLaterTurnsApplyAndConstrainIt() throws {
+        for value in ["38", "67"] {
+            let english = ["The spending cap is \(value) euros.", "That limit applies to our bakery.",
+                           "Keep it, but require a receipt.", "Tabulate the products.", "Review the ingredients.", "Sort the recipes."]
+            let chinese = ["花费上限是 \(value) 元。", "给烘焙坊用刚才那个标准。", "继续沿用，但需要收据。",
+                           "整理商品清单。", "检查配料表。", "排列菜谱。"]
+            for (users, questions) in [
+                (english, ["After applying my restrictions, what amount did I ultimately allow for the bakery?",
+                           "For the bakery, remind me of the amount I gave before the receipt requirement."]),
+                (chinese, ["我之前给烘焙坊定的金额是多少？只说数字。", "算上后来补充的条件，我之前说的金额在烘焙坊是多少？"])
+            ] {
+                for question in questions {
+                    let kept = try packedUsers(question, users: users, bulky: [0, 3, 4, 5])
+                    #expect(kept == Array(users.prefix(3)))
+                    #expect(kept.first?.contains(value) == true)
+                    #expect(HomeReplyHistory.required(question, users: Array(users[1...2]), positions: [1, 2]) == nil)
+                }
+            }
+        }
+    }
+
+    @Test func decisionSurvivesAdoptionThenWithdrawalOfAnUnrelatedCondition() throws {
+        for (en, zh) in [("approved", "同意"), ("declined", "拒绝")] {
+            let records = ["I \(en) the request.", "That decision concerns the orchid exhibit.",
+                           "For the orchid exhibit, add an evening condition.", "Print a roster.",
+                           "Withdraw the evening condition for the orchid exhibit. Keep the decision.", "Summarize the timetable."]
+            let chinese = ["我\(zh)了申请。", "刚才这个决定针对兰花展。", "兰花展新增晚间条件。", "列出轮值表。",
+                           "撤回兰花展的晚间条件，决定不变。", "整理时刻表。"]
+            for (users, question) in [
+                (records, "What was my original decision about the orchid exhibit after that condition was withdrawn?"),
+                (chinese, "晚间条件撤销后，我之前对兰花展的决定是什么？")
+            ] {
+                let kept = try packedUsers(question, users: users, bulky: [0, 2, 3, 5])
+                #expect(kept == [users[0], users[1], users[2], users[4]])
+            }
+        }
+    }
+
+    @Test func wholeAuthoredMaterialOutranksEvenARecentTableWithMoreQuestionWords() throws {
+        let table = String(repeating: "Unrelated amounts after taxes, revised request, receipt, sample cost 999.\n", count: 90)
+        for price in ["23", "41"] {
+            let records = ["The budget for Marigold is \(price) dollars.", table,
+                           "Change the due date for Marigold to Friday. Keep the budget.", table]
+            let question = "What amount did I give for Marigold after the revised receipt request? Return only the exact cost."
+            let kept = try packedUsers(question, users: records, bulky: [0, 1, 3])
+            #expect(kept == [records[0], records[2]])
+        }
+    }
+
+    @Test func anAmendmentDoesNotReplaceItsOnlyMatchingSourceTable() throws {
+        let rows = String(repeating: "quantity 2, type H, stock 60\n", count: 130)
+        for limit in ["35", "49"] {
+            let records = ["Juniper capacity \(limit)\n" + rows, "Warehouse receipt\n" + rows,
+                           "Juniper: change the opening day to Monday.", "Delivery figures\n" + rows]
+            let ask = "What number did I give for Juniper after adjusting the schedule?"
+            #expect(HomeReplyHistory.required(ask, users: records) == [0, 2])
+            let kept = try packedUsers(ask, users: records, bulky: [0, 1, 3])
+            #expect(kept == [records[0], records[2]])
+        }
+    }
+
+    @Test func unresolvedPointersAndPlainQuestionsCannotSupplyUserDecisions() {
+        let question = "What amount did I give for the riverside studio after the change?"
+        #expect(HomeReplyHistory.required(question, users: ["How much would be reasonable?",
+            "Use that figure for the riverside studio."]) == nil)
+        #expect(HomeReplyHistory.required(question, users: ["Our ceiling was 71 euros.",
+            "Use that figure for the riverside studio."], positions: [1, 3]) == nil)
+        #expect(HomeReplyHistory.required("我之前给河畔画室定的金额是多少？", users: ["按之前那个数给河畔画室。"],
+                                          positions: [3]) == nil)
+        #expect(HomeReplyHistory.required("What is five times nine?", users: ["The cap was 93.",
+            "Withdraw that figure."], positions: [0, 2]) == [])
+    }
+
     @Test func sixTurnSwapsKeepTheOriginalAndTheFieldEvenWhenOnlyOneNamesTheObject() throws {
         // Only one user turn varies. The same adjacent, complete pair must
         // reach the model in both arms, including its distinguishing value.
