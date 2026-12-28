@@ -113,7 +113,17 @@ struct ReadConditions: Sendable {
 
         // A positive clause can narrow a veto to a separate named binding.
         // Never infer a grant or disambiguate accounts from their names.
-        let veto = matches(noRead)
+        // "Don't use" may decline a method, not a data source. Only
+        // treat the object as a list when its complete live name matches.
+        let noUse = negative + #"(?:use\s+(?:the\s+)?|(?:使?用)\s*)"#
+        func declinesList(_ clause: String) -> Bool {
+            guard let prefix = clause.range(of: noUse, options: [.regularExpression, .caseInsensitive]) else { return false }
+            let name = clause[prefix.upperBound...].trimmingCharacters(in: .whitespaces)
+            return !name.isEmpty && operations.contains { $0.hasListName(name) }
+        }
+        let veto = matches(noRead) || (matches(noUse) && text.split(whereSeparator: {
+            "，,。.!！？?；;\n".contains($0)
+        }).contains { declinesList(String($0)) })
         let replacement = revising && matches(#"\b(?:read|check|inspect|open|fetch)\s+[^.!?;，。\n]+\binstead\b|(?:改[为成]?|换成)\s*(?:查|看|读|打开)"#)
         let exclusive = veto || replacement || matches(#"\bonly\b|[只仅](?:读|查|看)"#)
         // A hyphenated modifier such as "read-only" restricts effects.
@@ -211,7 +221,7 @@ struct ReadConditions: Sendable {
             let stopping = stop && body.contains(/\b(?:if|unless)\b|若|如果/) &&
                 (body.contains(/\bstop\b|停/) || (index + 1 < clauses.count &&
                     clauses[index + 1].0.wholeMatch(of: /\s*(?:(?:please )?stop|请?停[止下]?)\s*/) != nil))
-            let excluded = body.range(of: noRead, options: .regularExpression) != nil
+            let excluded = body.range(of: noRead, options: .regularExpression) != nil || (veto && declinesList(body))
             if onlyList, excluded, !labels.keys.contains(where: { body.contains($0) }),
                body.range(of: #"^\s*\#(noRead)\s*(?:其他|其它|别的)(?:账户|账号|列表|清单)\s*$"#,
                           options: .regularExpression) != nil {
@@ -1317,10 +1327,14 @@ struct TurnSession: Sendable {
         // admissible input. The account, method and all required references
         // have already been checked above. A page is not a claim that the
         // user's full task succeeded, or that an open search is complete.
-        let solePage = branch == cap && selection?.onlyPlanningMethod == true &&
+        // The scope and same-binding checks above rule out all other
+        // operations in this exact request, even when the catalog is wider.
+        let onlyTarget = catalog.operations.count == 1 || (conditions?.scope == [target.id] &&
+            catalog.operations.allSatisfy { $0.location == target || conditions?.blocks($0) == true })
+        let solePage = onlyTarget && branch == cap && selection?.onlyPlanningMethod == true &&
             method?.binding.id == selection?.skill && catalog.skills.count == 1 &&
             !targetAvailable && catalog.resources.isEmpty && workspaceDirectory.isEmpty &&
-            catalog.operations.count == 1 && action.descriptor["input"]?["properties"]?.objectValue?.count == 1 &&
+            action.descriptor["input"]?["properties"]?.objectValue?.count == 1 &&
             conditions?.rowCeiling == nil && conditions?.methodPages.boundChoice == true &&
             ReadConditions.singleCheck(question, method: method?.entry.name, account: action.component)
         guard goal?.count == cap || (goal == nil && (addressed || solePage)) else { return }
