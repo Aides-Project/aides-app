@@ -473,6 +473,12 @@ struct TurnSession: Sendable {
         let operations: [ComponentContextRead]
         let reads: [VerifiedEvidence.Read]
 
+        // Equal results share the same reopenable location, but each
+        // distinct request in the checked log contributes its own point.
+        var results: [VerifiedEvidence.Point] {
+            reads.flatMap(\.points).filter { $0.location.position.hasPrefix("operation/") }
+        }
+
         func validate(_ updates: SteeringSnapshot) throws {
             for item in updates.entries where item.sequence > sequence {
                 let added = ReadConditions(item.direct, operations: operations)
@@ -2025,7 +2031,10 @@ struct TurnSession: Sendable {
             if gaps[gap(for:read)] != nil { adjusted = true }
             let previous = Set(updated.checked.flatMap(\.points))
             if [.search_operations,.search_components,.describe_operation].contains(op.op) && read.outcome == .directoryOnly { gained = true }
-            if read.points.contains(where: { !previous.contains($0) }) { gained = true }
+            // Duplicate requests were skipped by fingerprint above. A
+            // different verified read can legitimately return identical data.
+            let newResult = read.operation == .read_operation && read.outcome == .hit && !read.points.isEmpty
+            if newResult || read.points.contains(where: { !previous.contains($0) }) { gained = true }
             candidate.checked.append(read)
             updated = candidate
         }

@@ -42,6 +42,7 @@ extension AgentScaleTests {
             let cmd = #"{"requests":[{"op":"read_operation","handle":"\#(handle)","input":{"limit":\#(size)}}]}"#
             let facts = try await turn.evaluate(cmd, latest: latest)
             #expect(facts.duplicateOnly == (index == 1 && pair == .identicalRequest))
+            #expect(facts.gained == !facts.duplicateOnly)
         }
         let expected = pair == .identicalRequest ? 1 : 2
         let proof = try turn.evidence()
@@ -61,13 +62,29 @@ extension AgentScaleTests {
         let sent = plan.input.blocks.filter { citations.contains($0.citation) }
         #expect(citations.count == expected)
         #expect(sent.map(\.text).sorted() == results.sorted())
-        #expect(plan.coverage.missing == 0)
+        #expect(plan.coverage.verified == expected && plan.coverage.missing == 0)
+        let wire = try plan.input.reviewableText()
+        #expect(!keys.contains { wire.contains($0) })
         try plan.dependencies.validate(pin, state: live, registry: chat.registry)
+
+        // Restoration uses both original receipts, never a replacement read.
+        var resumed = try await TurnSession(pin, latest: latest, work: claim.run, model: f.model,
+            registry: chat.registry, base: base, recovering: true, componentStore: store, componentHost: f.service.host)
+        try await resumed.restore(proof, latest: latest)
+        let recovered = try resumed.plan(.reply, model: f.model)
+        #expect(sources(recovered) == sources(plan))
+        #expect(recovered.input.blocks.filter { citations.contains($0.citation) }.map(\.text).sorted() == results.sorted())
+        #expect((await latest()).agentReceipts(claim.run.id).count == expected)
+        var stale = live
+        for id in Array(stale.components.datasets.keys) { stale.components.datasets[id]?.revision += 1 }
+        #expect(throws: (any Error).self) { try recovered.dependencies.validate(pin, state: stale, registry: chat.registry) }
+
         // Exercise the same retry as a narrower template, first retaining
         // exactly one result, then none. The issuer alone proves no coverage.
         for kept in (0..<expected).reversed() {
             while sources(plan).count > kept { try #require(try plan.trimOptional()) }
             #expect(sources(plan).count == kept)
+            #expect(plan.coverage.verified == kept)
             #expect(plan.coverage.missing == expected - kept)
         }
     }

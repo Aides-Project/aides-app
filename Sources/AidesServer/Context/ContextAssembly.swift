@@ -229,6 +229,25 @@ extension TurnSession {
                 if seen.insert(item.source).inserted { selected.append(item) }
             }
         }
+        // Only after normal selection and authorization. Reuse the same
+        // source and dependency, with one citation per checked request in
+        // read order. Neither parameters nor request hashes enter the text.
+        let evidence = lookup ? nil : fittedReads
+        if let results = evidence?.results, results.count > 1, Set(results).count < results.count {
+            var originals = [VerifiedEvidence.Point: ContextItem]()
+            var next = 0
+            for point in results {
+                if let item = originals[point] {
+                    selected.insert(item, at: next)
+                    trace.candidateCount? += 1
+                    next += 1
+                } else if let i = selected.firstIndex(where: { $0.kind == .reference && $0.source == point.location }),
+                          VerifiedEvidence.Point(point.location, selected[i].text) == point {
+                    originals[point] = selected[i]
+                    next = i + 1
+                }
+            }
+        }
         var blocks = [ContextBlock]()
         var optional = [(String, Int)]()
         // Reserve a bounded share for high-ranked direct matches. The rest
@@ -361,7 +380,7 @@ extension TurnSession {
         try dependencies.fit(fitted, trace: &trace)
         var plan = ContextPlan(purpose: purpose, input: fitted, trace: trace, dependencies: dependencies)
         if !lookup {
-            plan.fittedReads = fittedReads
+            plan.fittedReads = evidence
             plan.verifiedIDs = verifiedIDs
             plan.unresolved = missingCount
         }

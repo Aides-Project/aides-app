@@ -233,8 +233,20 @@ struct ContextPlan: Sendable {
     /// Recompute from the actual fitted input, including every MLX template retry.
     var coverage: (verified: Int, missing: Int) {
         let sent = Set(trace.sources.map { $0.location.id }).union(input.history.compactMap { $0.sourceMessageID })
-        let retained = verifiedIDs.intersection(sent).count
-        return (retained, unresolved + verifiedIDs.count - retained)
+        // One retained result cannot cover a different read from that
+        // binding, even when both replies have the same content digest.
+        let results = fittedReads?.results.map(\.location) ?? []
+        let other = verifiedIDs.subtracting(results.map(\.id))
+        var retained = other.intersection(sent).count
+        if !results.isEmpty {
+            var needed = Dictionary(grouping: results, by: { $0 }).mapValues(\.count)
+            for source in trace.sources where source.kind == .reference {
+                guard let n = needed[source.location], n > 0 else { continue }
+                needed[source.location] = n - 1
+                retained += 1
+            }
+        }
+        return (retained, unresolved + other.count + results.count - retained)
     }
 
     init(purpose: ContextPurpose, input: ModelContext, trace: ContextTrace,
