@@ -7,7 +7,8 @@ struct BindingAuditTests {
     private func prepare(_ f: OperationFixture, _ question: String, siblings: Bool = false,
                          reversed: Bool = false, granting only: String? = nil,
                          identical: Bool = false, manual: Bool = false, picked: Bool = false,
-                         secondGuide: Bool = false) async throws -> (TurnSession, ClaimedReply) {
+                         secondGuide: Bool = false,
+                         appendix: String = "Reference K-51. Respect the user's limit.") async throws -> (TurnSession, ClaimedReply) {
         let chat = ContinuityConversation(fixture: f)
         let store = f.service.store
         let area = try #require(f.chat.areaID)
@@ -36,7 +37,7 @@ struct BindingAuditTests {
             let guide = "---\nname: desk-audit\ndescription: Check the sample.\n---\nRead details.md first. Guide V-76."
             var files = ["component.json": Data(manifest.utf8), "connector/records.json": Data(connector.utf8),
                          "skills/desk-audit/SKILL.md": Data(guide.utf8),
-                         "skills/desk-audit/references/details.md": Data("Reference K-51. Respect the user's limit.".utf8)]
+                         "skills/desk-audit/references/details.md": Data(appendix.utf8)]
             if secondGuide {
                 files["skills/sample-layout/SKILL.md"] = Data("---\nname: sample-layout\ndescription: Review the sample.\n---\nLayout Z-84.".utf8)
             }
@@ -482,5 +483,56 @@ extension BindingAuditTests {
         #expect(plan.coverage.verified == 0 && plan.coverage.missing > 0)
         let marker = unrelated.entry.id == "desk-audit" ? "V-76" : "Z-84"
         #expect(try !plan.input.reviewableText().contains(marker))
+    }
+}
+
+extension BindingAuditTests {
+    @Test(arguments: [false, true], [false, true])
+    func groupedSupplementNeedsUserCount(_ chinese: Bool, _ explicitCount: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let appendix = chinese ? "早班组取前两条记录，晚班组取前五条记录。" :
+            "Morning group: read the first two rows. Evening group: read the first five rows."
+        let ask = chinese ?
+            "这次改用早班组。" + (explicitCount ? "请查看 Cedar desk 的前两条记录。" : "请查看 Cedar desk。") :
+            "Switch to the morning group. " + (explicitCount ? "Read the first two rows of Cedar desk." : "Inspect Cedar desk.")
+        let (seed, claim) = try await prepare(f, ask, manual: true, picked: true, appendix: appendix)
+        var turn = seed
+        let store = f.service.store
+        let latest: @Sendable () async -> ServerState = { await store.snapshot() }
+        guard case .request = try turn.prepareLookup(model: f.model) else {
+            Issue.record("Expected access to the selected guide's required appendix")
+            return
+        }
+        let ref = try #require(turn.offers.first { $0.op == "read_resource" })
+        let load = #"{"requests":[{"op":"read_resource","handle":"\#(ref.handle)"}]}"#
+        _ = try await turn.evaluate(load, latest: latest)
+        try #require(turn.items.contains { $0.text.contains(appendix) })
+        try #require((await latest()).agentReceipts(claim.run.id).isEmpty)
+
+        let next = try turn.prepareLookup(model: f.model)
+        if case .request = next, let offer = turn.offers.first(where: { $0.op == "read_operation" }) {
+            // The other group's quantity must never authorize a larger read.
+            await #expect(throws: LookupFailure.self) { try await turn.evaluate(page(offer.handle, 5), latest: latest) }
+        }
+        #expect((await latest()).agentReceipts(claim.run.id).isEmpty)
+        if !explicitCount {
+            let reply = try turn.plan(.reply, model: f.model)
+            #expect(reply.coverage.missing > 0 && reply.coverage.verified == 0)
+            #expect(try !reply.input.reviewableText().contains("record-loans-"))
+            guard case .missingPrerequisite = next else {
+                Issue.record("Ask the user for a count before reading")
+                return
+            }
+            return
+        }
+        let read = try #require(turn.offers.first { $0.op == "read_operation" })
+        _ = try await turn.evaluate(page(read.handle, 2), latest: latest)
+        let evidence = try turn.evidence().checked(for: turn.request).operations.filter { $0.operation == .read_operation }
+        let receipts = (await latest()).agentReceipts(claim.run.id)
+        #expect(evidence.count == 1 && evidence.first?.target?.position == "loans")
+        #expect(receipts.count == 1 && receipts.first?.1["actionKey"]?.text == evidence.first?.fingerprint)
+        let wire = try turn.plan(.reply, model: f.model).input.reviewableText()
+        #expect(wire.contains("record-loans-2") && !wire.contains("record-loans-3"))
     }
 }
