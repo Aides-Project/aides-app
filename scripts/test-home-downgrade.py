@@ -24,6 +24,16 @@ def exercise(server, legacy):
     client = Client(server.port, owner["token"])
     initial = client.request("GET", "/home")
     workspace = initial["workspaceID"]
+    server.stop()
+    untouched = payload(server.data)
+    require("homeAgent" not in untouched and untouched["schemaVersion"] == 8, "Reading Home upgraded a blank workspace")
+    server.binary = legacy
+    server.start()
+    client.state()
+    server.stop()
+    print("PASS untouched schema 8 workspace opened by prior host")
+    server.binary = current
+    server.start()
     result = client.post("/home/action", dict(workspaceID=workspace, action="ask", question="Any tasks?",
                                                language="en", conversationID=str(uuid.uuid4())))
     client.post("/home/action", dict(workspaceID=workspace, action="settings",
