@@ -902,3 +902,61 @@ extension BindingAuditTests {
         #expect((await f.service.store.snapshot()).agentReceipts(claim.run.id).isEmpty)
     }
 }
+
+extension BindingAuditTests {
+    // Naming output columns does not identify a single record. Conversely,
+    // a literal predicate cannot silently become an unconstrained list call.
+    @Test(arguments: [
+        "Show the first two rows in Cedar desk.",
+        "Show the first two rows in Cedar desk. Include the record ID and title.",
+        "Read Cedar desk. Show two rows in total. Return the entry ID and title.",
+        "Read Cedar desk. Show two rows in total.",
+        "在 Cedar desk 里看前两条记录，给出编号和标题。",
+        "在 Cedar desk 里看前两条记录，显示编号和标题。"
+    ])
+    func projectionIsNotAnIdentifier(_ ask: String) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let (seed, claim) = try await prepare(f, ask, titles: true, selectors: true)
+        var turn = seed
+        _ = try turn.prepareLookup(model: f.model)
+        let check = ReadConditions(ask, operations: seed.catalog.operations)
+        #expect(check.recordRestriction == nil && !check.forbidden)
+        let list = try #require(turn.offers.first { $0.op == "read_operation" })
+        let store = f.service.store
+        let latest: @Sendable () async -> ServerState = { await store.snapshot() }
+        var invalid = seed
+        _ = try invalid.prepareLookup(model: f.model)
+        let handle = try #require(invalid.offers.first { $0.op == "read_operation" }?.handle)
+        await #expect(throws: LookupFailure.self) { try await invalid.evaluate(page(handle, 4), latest: latest) }
+        try #require((await latest()).agentReceipts(claim.run.id).isEmpty)
+        _ = try await turn.evaluate(page(list.handle, 2), latest: latest)
+        let visible = try turn.plan(.reply, model: f.model).input.reviewableText()
+        #expect(visible.contains("record-loans-2") && !visible.contains("record-loans-3"))
+        #expect((await latest()).agentReceipts(claim.run.id).count == 1)
+    }
+
+    @Test(arguments: [
+        "Find the entry in Cedar desk with title Wild Fern.",
+        "Read Cedar desk. Only the record with ID record-loans-3.",
+        "Show the first two records matching title Wild Fern in Cedar desk.",
+        "在 Cedar desk 里，查一下记录编号 record-loans-3。",
+        "Read only ID: record-loans-3 in Cedar desk.",
+        "查 Cedar desk 里编号为 record-loans-3 的记录。",
+        "Show the record ID and title for record ID record-loans-3 in Cedar desk."
+    ])
+    func anotherPredicateCannotDisappear(_ ask: String) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let (seed, claim) = try await prepare(f, ask, titles: true, selectors: true)
+        var turn = seed
+        _ = try turn.prepareLookup(model: f.model)
+        let store = f.service.store
+        let latest: @Sendable () async -> ServerState = { await store.snapshot() }
+        if let list = turn.offers.first(where: { $0.op == "read_operation" }) {
+            await #expect(throws: LookupFailure.self) { try await turn.evaluate(page(list.handle, 2), latest: latest) }
+        }
+        #expect((await latest()).agentReceipts(claim.run.id).isEmpty)
+        #expect(try !turn.plan(.reply, model: f.model).input.reviewableText().contains("record-loans-1"))
+    }
+}
