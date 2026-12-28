@@ -85,14 +85,16 @@ struct HomeFilterContinuityTests {
     @Test(arguments: [false, true])
     func anExplicitSubsetCannotReplaceTheAlreadyBoundRole(_ chinese: Bool) async throws {
         let subset = chinese ? "这批任务只看分配给 Studio 的。" : "Of those tasks, show only those assigned to Studio."
+        let original = chinese ? "只看分配给 MacBook 的任务。" : "Only tasks assigned to MacBook."
         let steps = try await story(["List failed tasks from Studio assigned to MacBook", subset, "",
-                                     "How many in total?", "Show the next page"])
+                                     "How many in total?", "Show the next page", original, "", "How many in total?"])
         try check(steps[0], ["Orchid"], "original target")
-        for i in [1, 3, 4] {
+        for i in [1, 3, 4, 5, 7] {
             let plan = try #require(steps[i].plan)
-            // A conjunction of two different positive targets has no
-            // representable selector. A safe clarification is acceptable.
-            #expect(!plan.permitsGeneration && plan.shown == 0 && (plan.totalMatches ?? 0) == 0,
+            // A repeated restriction to the first target cannot undo
+            // the second. Ask again if both conditions cannot be proved.
+            #expect(!plan.permitsGeneration && plan.shown == 0 &&
+                    (plan.totalMatches == 0 || plan.totalMatches == nil && plan.clarification != nil),
                     "\(subset) step \(i), total \(plan.totalMatches ?? -1)")
             #expect(steps[i].snapshot?.conversations.first?.turns.last?.tasks?.isEmpty != false)
         }
