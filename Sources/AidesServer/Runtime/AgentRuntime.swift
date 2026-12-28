@@ -104,6 +104,29 @@ actor AgentRuntime {
         return outcome
     }
 
+    private func canRetireAfterPlanning(_ initial: ContextPlan, _ pin: ContextRequest?) -> Bool {
+        if (pin?.lookupCount ?? 0) == 0 {
+            return initial.trace.calls == 1 && initial.dependencies.lookup.isEmpty
+        }
+        // Exclude edits, analysis and other operations first. With one lookup
+        // charged in this attempt only a received planning call contributes
+        // input tokens to the initial trace. Don't scan the dispatch ledger.
+        guard let pin, pin.lookupCount == 1, pin.attemptID == claim.owner.attemptID,
+              pin.queuedAfter == nil, pin.selection == nil, pin.handoffDigest == nil,
+              pin.editBlock == nil, pin.editWaitID == nil, pin.needsNewApproval != true,
+              let basis = pin.basis, basis.agentVersion == 1, basis.operationGrants == nil,
+              basis.lookupScope?.canDiscover == true, !basis.isolated, initial.fittedReads == nil,
+              initial.trace.calls == 2, initial.trace.inputTokens > 0 else { return false }
+        // These describe availability, not evidence or an operation. Keep
+        // every dependency for the normal policy checks on the new draft.
+        return initial.dependencies.lookup.allSatisfy { use in
+            switch use {
+            case .memoryAvailable, .historyAvailable, .document(_, _, .directory), .skill(_, _, .directory): true
+            default: false
+            }
+        }
+    }
+
     private func reply(_ model: ModelProfile, plan initial: ContextPlan) async throws {
         var plan = initial
         // A private operation can leave a turn even if no excerpt survived
@@ -158,12 +181,12 @@ actor AgentRuntime {
             // question or a negotiated response to hurry a replacement.
             let canRetire = previewsText && model.kind == .mlx && plan.purpose == .reply &&
                 plan.sideQuestionID == nil && plan.canvasInput == nil && plan.input.attachments.isEmpty &&
-                plan.trace.calls == 1 && plan.verifiedIDs.isEmpty && plan.dependencies.lookup.isEmpty &&
+                plan.verifiedIDs.isEmpty &&
                 !plan.dependencies.deviceOperation && pin?.deviceTurn?.action == nil && pin?.deviceTurn?.target == nil &&
                 plan.dependencies.projectTool == nil && plan.dependencies.serviceReceipt == nil &&
                 claim.run.operationSeal == nil && claim.run.editSeal == nil && !claim.run.approvedCloud &&
                 pin?.projectWork == nil && pin?.editIntent == nil && pin?.sensitiveReply == nil &&
-                pin?.basis?.attachmentDigest == nil && (pin?.lookupCount ?? 0) == 0
+                pin?.basis?.attachmentDigest == nil && canRetireAfterPlanning(initial, pin)
             let draft = canRetire ? LocalReplyDraft() : nil
             let stream = try await notifications.openStream(claim.owner, previewsText: previewsText,
                                                             steeringSequence: plan.steering.sequence, localDraft: draft)
