@@ -5,11 +5,13 @@ import Testing
 
 struct BindingAuditTests {
     private func prepare(_ f: OperationFixture, _ question: String, siblings: Bool = false,
+                         reversed: Bool = false, granting only: String? = nil,
                          identical: Bool = false, manual: Bool = false, picked: Bool = false) async throws -> (TurnSession, ClaimedReply) {
         let chat = ContinuityConversation(fixture: f)
         let store = f.service.store
         let area = try #require(f.chat.areaID)
-        let keys = siblings ? ["loans", "holds"] : ["loans"]
+        let keys = siblings ? (reversed ? ["holds", "loans"] : ["loans", "holds"]) : ["loans"]
+        let granted = keys.filter { only == nil || only == $0 }
         let (account, method) = try await store.update { state in
             let manifest = """
             {"id":"archive","name":"Cedar desk","schemaVersion":1,"minAidesVersion":"0.7.0","version":"1.0.0",
@@ -47,7 +49,7 @@ struct BindingAuditTests {
             state.components.datasets[data.id] = data
             try state.bind(binding)
             state.components.settings[binding.id] = .object(["dataset": .id(data.id),
-                "operations": .array(keys.map { .string($0) })])
+                "operations": .array(granted.map { .string($0) })])
             var guideBinding = ComponentBinding(area: area, component: pack.storageKey, kind: .skill, entry: "desk-audit")
             guideBinding.manual = manual
             try state.bind(guideBinding)
@@ -59,6 +61,12 @@ struct BindingAuditTests {
         choice.lookup = true
         choice.approved = [account]
         if picked { choice.skill = method }
+        return try await submit(f, question, choice)
+    }
+
+    private func submit(_ f: OperationFixture, _ question: String, _ choice: TurnSelection) async throws -> (TurnSession, ClaimedReply) {
+        let chat = ContinuityConversation(fixture: f)
+        let store = f.service.store
         let claim = try await chat.submit(question, peer: true, selection: choice)
         let state = await store.snapshot()
         let pin = try #require(state.context.requests[claim.run.id])
@@ -318,5 +326,65 @@ extension BindingAuditTests {
         let plan = try turn.plan(.reply, model: f.model)
         #expect(plan.coverage.verified == 2 && (plan.coverage.missing > 0) == (exact != "neither"))
         #expect(plan.input.blocks.filter { $0.text.contains("record-same-5") }.count == 2)
+    }
+}
+
+extension BindingAuditTests {
+    // Only the operation grant changes. Both lists are installed, populated,
+    // and owned by the same selected account in either declaration order.
+    @Test(arguments: ["loans", "holds"], [false, true])
+    func unavailableSiblingIsNotSubstituted(_ requested: String, _ reversed: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let other = requested == "loans" ? "holds" : "loans"
+        func ask(_ key: String) -> String { "Read the first 2 rows of Cedar desk · Shelf \(key) only." }
+        let (seed, claim) = try await prepare(f, ask(requested), siblings: true, reversed: reversed, granting: other)
+        let store = f.service.store
+        let chat = ContinuityConversation(fixture: f)
+        let live: @Sendable () async -> ServerState = { await store.snapshot() }
+        var turn = seed
+        try #require(turn.catalog.operations.map(\.id) == [other])
+        let available = try #require(turn.catalog.operations.first)
+        try #require(available.explicit && available.binding.id == turn.request.selection?.approved.first)
+        if case .request(let plan) = try turn.prepareLookup(model: f.model) {
+            #expect(try !plan.input.reviewableText().contains(available.title))
+            let alternative = turn.offers.first { $0.op == "read_operation" }
+            #expect(alternative == nil)
+            let attempt = page(alternative?.handle ?? available.handle, 2)
+            try #require(try Lookup.parse(attempt).count == 1)
+            await #expect(throws: LookupFailure.self) { try await turn.evaluate(attempt, latest: live) }
+        }
+        let saved = try turn.evidence()
+        #expect(try !saved.checked(for: turn.request).operations.contains { $0.operation == .read_operation })
+        #expect((await live()).agentReceipts(claim.run.id).isEmpty)
+        var resumed = try await TurnSession(turn.request, latest: live, work: claim.run, model: f.model,
+            registry: chat.registry, base: turn.base, recovering: true, componentStore: store, componentHost: f.service.host)
+        try await resumed.restore(saved, latest: live)
+        let blocked = try turn.plan(.reply, model: f.model)
+        let restored = try resumed.plan(.reply, model: f.model)
+        for reply in [blocked, restored] {
+            #expect(reply.coverage.verified == 0)
+            #expect(try !reply.input.reviewableText().contains("record-"))
+        }
+        try #require((await live()).agentReceipts(claim.run.id).isEmpty)
+
+        // A fresh, explicit request for the available list is legitimate.
+        // Reuse neither the old task's offers nor an old context revision.
+        try await chat.complete(claim, blocked, answer: "I could not verify that list.")
+        var choice = try #require(turn.request.selection)
+        choice.revision = (await live()).contextRevision ?? 0
+        let (next, changed) = try await submit(f, ask(other), choice)
+        var active = next
+        try #require(changed.run.id != claim.run.id)
+        _ = try active.plan(.lookup, model: f.model)
+        let offer = try #require(active.offers.first { $0.op == "read_operation" })
+        try #require(offer.name.contains(available.title))
+        _ = try await active.evaluate(page(offer.handle, 2), latest: live)
+        let reads = try active.evidence().checked(for: active.request).operations.filter { $0.operation == .read_operation }
+        #expect(reads.count == 1 && reads.first?.target == available.location)
+        let receipts = (await live()).agentReceipts(changed.run.id)
+        #expect(receipts.count == 1 && receipts.first?.1["actionKey"]?.text == reads.first?.fingerprint)
+        let wire = try active.plan(.reply, model: f.model).input.reviewableText()
+        #expect(wire.contains("record-\(other)-2") && !wire.contains("record-\(other)-3") && !wire.contains("record-\(requested)-"))
     }
 }
