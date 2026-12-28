@@ -156,7 +156,7 @@ struct RecordRestriction: Equatable, Sendable {
                     // An ordinary setting can accompany an explicit source
                     // after the title. Keep the introductory clause in
                     // scope checks. Never discard a second list address.
-                    guard let setting = prefix.output.wholeMatch(of: /[Ii]n the ([a-z]+),\s*/),
+                    guard let setting = prefix.0.wholeMatch(of: /[Ii]n the ([a-z]+),\s*/),
                           !operations.contains(where: {
                               Self.names($0, String(prefix.1)) || Self.names($0, String(setting.1)) ||
                               $0.localAreaName?.caseInsensitiveCompare(String(setting.1)) == .orderedSame
