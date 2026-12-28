@@ -206,7 +206,7 @@ extension AgentScaleTests {
         let batch = #"{"requests":[{"op":"read_operation","handle":"\#(offered.handle)","input":{"limit":3}}]}"#
         _ = try await turn.evaluate(batch, latest: live)
         let n = turn.completedPageCount
-        print("SCOPED_STOP accounts=\(accounts) rows=\(total) more=\(!next.isEmpty) complete=\(n != nil) verified=\(turn.verifiedCount) missing=\(turn.missingCount) next=\(turn.needsLookup)")
+        print("SCOPED_STOP actions=\(turn.catalog.operations.count) skills=\(turn.catalog.skills.count) accounts=\(accounts) rows=\(total) more=\(!next.isEmpty) complete=\(n != nil) verified=\(turn.verifiedCount) missing=\(turn.missingCount) next=\(turn.needsLookup)")
         #expect(n == (closed ? min(3, total) : nil))
         if total == 0 { #expect(turn.confirmedEmpty && turn.missingCount > 0) }
         if closed {

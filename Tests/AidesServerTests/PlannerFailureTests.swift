@@ -190,10 +190,12 @@ extension PlannerFailureTests {
         let base = try ChatContextPreparation.prepare(work: owner.run, model: model, snapshot: started)
         let turn = try await TurnSession(pin, latest: fixedState(started), work: owner.run, model: model,
             registry: registry, base: base, componentStore: store, componentHost: host)
-        let action = try #require(turn.catalog.operations.first)
-        let pure = turn.catalog.operations.count == 1 && action.explicit && action.effects == "read" &&
-            ReadConditions.pagedList(action) && ReadConditions.firstPageGoal(inquiry.request, action: action,
-                method: nil, selected: true, returned: 0) != nil
+        let pure = turn.catalog.operations.count == 1 && turn.catalog.operations.contains { action in
+            action.explicit && action.effects == "read" && ReadConditions.pagedList(action) &&
+                ReadConditions.firstPageGoal(inquiry.request, action: action,
+                    method: nil, selected: true, returned: 0) != nil
+        }
+        if inquiry == .restrict { #expect(turn.catalog.operations.isEmpty) }
         let events = Mutex<[Bool]>([])
         let client = ModelClient(exchange: { _ in throw ModelExecutionError.unavailable },
             exchangeLines: { _, _ in throw ModelExecutionError.unavailable }, localGenerate: { request, _, _ in
