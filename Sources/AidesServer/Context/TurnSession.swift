@@ -4,6 +4,21 @@ import Foundation
 
 enum LookupFailure: Error { case invalidResponse, mixedPrerequisite }
 
+#if DEBUG
+// Synchronous test observer, scoped to one runtime. No state on a session,
+// persistent records or alternate execution/authorization path.
+enum ListReadProbe {
+    enum Event: Sendable {
+        case catalog(ReadConditions?, [ComponentContextRead])
+        case revision(ReadConditions, [ComponentContextRead], replacing: Bool)
+        case menu(ReadConditions?, [ComponentContextRead], ready: Bool)
+        case selector(ReadConditions?, ComponentContextRead, CJ?, rejected: Bool)
+        case barrierRejected, invoking, returned
+    }
+    @TaskLocal static var observe: (@Sendable (UUID, Event) -> Void)?
+}
+#endif
+
 /// Only user instructions can narrow an existing grant. Never derive
 /// limits from a search result, method description or assistant reply.
 struct ReadConditions: Sendable {
@@ -14,6 +29,9 @@ struct ReadConditions: Sendable {
     var readOnly = false
     var scope: Set<UUID>?
     private var namedList: UUID?
+    #if DEBUG
+    var probeNamedList: UUID? { namedList }
+    #endif
     var rowCeiling: Int?
     enum Continuation { case pair, total }
     private(set) var continuation: Continuation?
@@ -1020,6 +1038,9 @@ struct TurnSession: Sendable {
                 let additional = combined.revision(item.text, operations: catalog.operations)
                 let replace = mayReplace && item.direct == item.text && correctsList(combined, with: additional)
                 combined.narrow(to: additional, readOnly: current.readOnly, replacing: replace)
+                #if DEBUG
+                ListReadProbe.observe?(request.taskID, .revision(combined, catalog.operations, replacing: replace))
+                #endif
                 if replace { mayReplace = false }
             }
             let narrowed = combined.scope != conditions?.scope || combined.addressedPage != conditions?.addressedPage
@@ -1145,6 +1166,9 @@ struct TurnSession: Sendable {
             limits?.restrictNamedList(base.currentMessage.text, operations: access.catalog.operations)
         }
         conditions = limits
+        #if DEBUG
+        ListReadProbe.observe?(request.taskID, .catalog(limits, access.catalog.operations))
+        #endif
         self.registry = registry
         guard let history = access.history, request.taskID == work.id else { throw StorageError("Missing message.") }
         self.history = history
@@ -1932,6 +1956,9 @@ struct TurnSession: Sendable {
     // claims of success and model text never become instructions.
     private mutating func prepareOffers() -> [String] {
         let barrier = readBarrier
+        #if DEBUG
+        ListReadProbe.observe?(request.taskID, .menu(conditions, catalog.operations, ready: barrier == .ready))
+        #endif
         let required = conditions?.recordRestriction?.target ?? conditions?.methodPages.target ??
             (conditions?.requestedPages.count == 1 ? conditions?.addressedPage : nil)
         let requiredHandle = required.flatMap { try? catalog.operation($0).handle }.map { $0 + actionSuffix }
@@ -2408,8 +2435,18 @@ struct TurnSession: Sendable {
         case .read_operation, .describe_operation, .invoke_operation:
             guard componentStore != nil, let action = catalog.operations.first(where:{ $0.handle + actionSuffix == handle }) else { throw invalid }
             if op.op != .describe_operation, let conditions,
-               conditions.blocks(action) || !permitsPage(action, input: op.input) { throw invalid }
+               conditions.blocks(action) || !permitsPage(action, input: op.input) {
+                #if DEBUG
+                ListReadProbe.observe?(request.taskID, .selector(conditions, action, op.input, rejected: true))
+                #endif
+                throw invalid
+            }
             if op.op == .read_operation && action.mutatingAction { throw invalid }
+            #if DEBUG
+            if op.op == .read_operation {
+                ListReadProbe.observe?(request.taskID, .selector(conditions, action, op.input, rejected: false))
+            }
+            #endif
             return action.location
         case .search_skills:
             guard catalog.skills.contains(where: { !$0.binding.manual }) else { throw invalid }
@@ -2698,9 +2735,15 @@ struct TurnSession: Sendable {
                 guard local else { throw ComponentAdapterError.denied }
                 resolved = try advertisedFiles.resolve(input, scope: scope, execution: execution)
             } else { resolved = input }
+            #if DEBUG
+            ListReadProbe.observe?(request.taskID, .invoking)
+            #endif
             value = try await access.gateway.invokeAgent(store:componentStore, request:request,
                 binding:operation.binding, operation:operation.id, input:resolved,
                 host:componentHost, delivery:invocation, requestKey:key)
+            #if DEBUG
+            ListReadProbe.observe?(request.taskID, .returned)
+            #endif
         } catch is CancellationError { throw CancellationError() }
         catch is ApprovalWait { throw ApprovalWait() }
         catch is SteeringChanged { throw SteeringChanged() }
@@ -2850,6 +2893,9 @@ struct TurnSession: Sendable {
             barrier.permits(op, target: target) &&
                 (barrier != .ready || conditions?.permitsSource(op.op, target) != false)
         }) else {
+            #if DEBUG
+            ListReadProbe.observe?(request.taskID, .barrierRejected)
+            #endif
             throw LookupFailure.invalidResponse
         }
         if !mailSources.isEmpty, !batch.isEmpty {
