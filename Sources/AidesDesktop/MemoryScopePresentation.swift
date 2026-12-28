@@ -83,7 +83,7 @@ struct MemoryInheritance: View {
                         ForEach(parents, id: \.self) { parent in
                             let name = parent.scopeTitle(in: state)
                             let entries = MemorySections.current(settings, scope: parent)
-                            SettingsPairLayout {
+                            SettingsPairLayout(labelWidthLimit: 150) {
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(verbatim: name).desktopUIFont(.body, weight: .semibold)
                                     ForEach(entries.instructions) { note in

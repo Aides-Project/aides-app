@@ -374,7 +374,11 @@ private struct MemorySettingsPage: View {
                 if let parent = MemoryScopeOptions.disabledParent(of: editor.scope, state: workspace.state,
                                                                  disabled: settings.disabled) {
                     let name = scopeTitle(parent)
-                    Button(ccText("On here, paused in \(name). Review settings", "本级已开，\(name)已暂停。前往设置")) {
+                    Text(ccText("Paused in \(name). Memory won’t update automatically here. Your setting stays on.",
+                                "\(name)已暂停，当前不会自动更新记忆。本级仍保留开启偏好。"))
+                        .desktopUIFont(.callout).fixedSize(horizontal: false, vertical: true)
+                    Button(parent == .global ? ccText("Open workspace settings", "前往工作区设置")
+                           : ccText("Open settings for \(name)", "前往\(name)设置")) {
                         openParent(parent)
                     }.desktopLink().desktopUIFont(.callout).accessibilityIdentifier("memory-paused-parent")
                 } else if settings.disabled.contains(editor.scope) {
