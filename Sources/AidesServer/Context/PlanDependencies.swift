@@ -209,8 +209,17 @@ struct PlanDependencies: Sendable {
         }
         let needed = uses
         guard !needed.isEmpty else { return }
+        // Only plain local dialogue can validate a suffix. A lookup,
+        // selected item or derived reply can depend on earlier grants.
+        let direct = local && request.selection == nil && request.queuedAfter == nil &&
+            !deviceOperation && lookup.isEmpty && mandatory.isEmpty && replayParents == nil &&
+            blocks.values.allSatisfy(\.isEmpty) &&
+            history.keys.allSatisfy { id in
+                guard let pair = localPairs[id], !inherited.contains(id) else { return false }
+                return !pair.derived && pair.updatedUserText == nil
+            }
         let access = try TurnAccess(request, state: state, registry: registry, local: local,
-                                    validating: needed)
+                                    validating: needed, validatingRecent: direct ? Set(history.keys) : nil)
         try access.validate(needed, verifyFiles: verifyFiles, in: state)
         if let replayParents {
             guard let history = access.history,
@@ -256,7 +265,8 @@ struct TurnAccess {
     }
 
     init(_ request: ContextRequest, state: ServerState, registry: ComponentRegistry, local: Bool,
-         validating uses: Set<SourceUse>? = nil, discover: Bool = true) throws {
+         validating uses: Set<SourceUse>? = nil, validatingRecent: Set<UUID>? = nil,
+         discover: Bool = true) throws {
         let gateway = OperationGateway(registry: registry)
         self.gateway = gateway
         expiry = .now + LookupLimits.callDuration
@@ -301,7 +311,8 @@ struct TurnAccess {
         }
         priorAttachment = includeAttachments && request.basis?.blocksDiscovery != true ? chat.messages.prefix(index).last { $0.attachments?.isEmpty == false }?.id : nil
         if includeHistory {
-            history = ChatHistory(state, chat: chat, before: index, work: work, local: local)
+            history = ChatHistory(state, chat: chat, before: index, work: work, local: local,
+                                  validatingRecent: validatingRecent)
         } else {
             history = nil
         }

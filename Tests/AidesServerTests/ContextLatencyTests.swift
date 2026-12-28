@@ -80,3 +80,43 @@ struct ContextLatencyTests {
               samples.joined(separator: " "))
     }
 }
+
+extension ContextLatencyTests {
+    @Test func revalidateOnlyAnUnbrokenDirectSuffixAndNeverTrustAPriorCheck() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        for letter in "云山海江风雪霜天" {
+            try await chat.reply(String(repeating: String(letter), count: 850), peer: true)
+        }
+        let claim = try await chat.submit("What is a peninsula?")
+        let plan = try await chat.plan(claim)
+        let policy = DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry)
+        let state = await chat.service.store.snapshot()
+        let thread = state.app.chats[0]
+        let index = thread.messages.count - 1
+        let ids = Set(plan.dependencies.history.keys)
+        try #require(!ids.isEmpty && ids.count < index)
+        func checked(_ copy: ServerState, _ selected: Set<UUID>) -> ChatHistory {
+            ChatHistory(copy, chat: copy.app.chats[0], before: index, work: claim.run, local: true,
+                        validatingRecent: selected)
+        }
+        let recent = checked(state, ids)
+        #expect(Set(recent.recent.map(\.id)) == ids && recent.earlier.isEmpty)
+        #expect(!checked(state, Set(ids.dropFirst())).earlier.isEmpty)
+        let source = thread.messages[index - 2]
+        let answer = thread.messages[index - 1]
+        try policy.validate(state)
+        var gap = state
+        try gap.editMemory(.init(gap.contextRevision ?? 0, .exclude(source.id, true)), device: f.peer)
+        #expect(throws: ApprovalExpired.self) { try policy.validate(gap) }
+        var missing = state
+        missing.context.requests[answer.id] = nil
+        #expect(!checked(missing, ids).earlier.isEmpty)
+        #expect(throws: ApprovalExpired.self) { try policy.validate(missing) }
+        var restricted = state
+        restricted.context.traces[answer.id]?.restricted = true
+        #expect(!checked(restricted, ids).earlier.isEmpty)
+        #expect(throws: ApprovalExpired.self) { try policy.validate(restricted) }
+    }
+}

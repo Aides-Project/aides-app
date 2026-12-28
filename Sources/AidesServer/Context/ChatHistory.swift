@@ -273,7 +273,28 @@ struct ChatHistory {
         }
     }
 
-    init(_ state: ServerState, chat: Chat, before index: Int, work: Run, local: Bool) {
+    /// Recheck only a complete, contiguous suffix that is still ordinary
+    /// dialogue. A missing pair, gap or newly restricted source
+    /// requires the full walk. The same live checks run for every kept pair.
+    private static func validationStart(_ ids: Set<UUID>?, in messages: ArraySlice<Message>,
+                                        state: ServerState) -> Int {
+        guard let ids, !ids.isEmpty, ids.count.isMultiple(of: 2) else { return 0 }
+        let suffix = messages.suffix(ids.count)
+        guard Set(suffix.map(\.id)) == ids else { return 0 }
+        for (offset, message) in suffix.enumerated() {
+            if offset.isMultiple(of: 2) {
+                guard message.role == .user else { return 0 }
+            } else {
+                guard message.role == .assistant, state.context.traces[message.id]?.restricted == false,
+                      let pin = state.context.requests[message.id], pin.steeredReplyID == nil,
+                      pin.origin == messages[suffix.startIndex + offset - 1].id else { return 0 }
+            }
+        }
+        return suffix.startIndex
+    }
+
+    init(_ state: ServerState, chat: Chat, before index: Int, work: Run, local: Bool,
+         validatingRecent: Set<UUID>? = nil) {
         let request = state.context.requests[work.id]
         let messages = chat.messages.prefix(request?.basis?.recall?.excludesHistory == true ? 0 : index)
         let replies = state.runs.filter { $0.chatID == chat.id }
@@ -310,7 +331,8 @@ struct ChatHistory {
         var lastGap: Int?
         var queueGap = false
         var legacy: [Message] = []
-        for i in messages.indices where messages[i].role == .user {
+        let offset = Self.validationStart(validatingRecent, in: messages, state: state)
+        for i in messages.indices.dropFirst(offset) where messages[i].role == .user {
             let user = messages[i]
             let included = state.includesOriginal(user.id, through: request?.cutoff ?? state.app.revision)
             let next = i + 1 < index ? messages[i + 1] : nil
