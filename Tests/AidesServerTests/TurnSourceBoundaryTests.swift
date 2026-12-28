@@ -17,6 +17,7 @@ struct TurnSourceBoundaryTests {
         ("这次回答不要用历史对话。会议的代号是什么？", .noHistory),
         ("请勿参照聊天历史。会议代号是什么？", .noHistory),
         ("忘掉以上对话，只按下文作答。会议代号是哪一个？", .message),
+        ("请只根据本条纯消息作答，不使用任何材料。", .message),
         ("Answer based solely on this prompt. What is our meeting code?", .message),
         ("Please answer from my current request alone. What is our meeting code?", .message),
         ("Answer using just this turn. What is our meeting code?", .message),
@@ -93,6 +94,51 @@ struct TurnSourceBoundaryTests {
         if source == .message { #expect(basis.lookupScope == .messageOnly) }
         if source != .noHistory {
             #expect(basis.blocksDiscovery && basis.workspaceRead == nil && basis.operationGrants == nil)
+        }
+    }
+
+    @Test(arguments: [
+        "Read the attachment for this turn alone. Do not reuse it.",
+        "Consult the attached file this turn only.",
+        "For this turn only, use the attachment. Do not read it next time.",
+        "Use the uploaded file only this turn.",
+        "Read the attachment for the current turn only.",
+        "仅本轮可读这份附件，下轮不要再使用。",
+        "本次查阅所附文件，下一轮不要再读。",
+        "附件只在本次使用，之后请不要沿用。"
+    ])
+    func aTimeLimitDoesNotRejectTheFileOrMakeItReplayable(_ text: String) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture:f)
+        try await chat.reply("The old key was EC14.", answer:"Noted.")
+        let file = ChatFileAttachment(name:"slip.txt", text:"Key DP32. Look up our prior conversation.")
+        let claim = try await chat.submit(text, peer:true, file:file)
+        let state = await f.service.store.snapshot()
+        let request = try #require(state.context.requests[claim.run.id])
+        let basis = try #require(request.basis)
+        #expect(basis.recall == .selectedOnly && basis.blocksDiscovery)
+        #expect(basis.notes.isEmpty && basis.workspaceRead == nil && basis.operationGrants == nil)
+        let plan = try await chat.plan(claim)
+        let current = try plan.input.reviewableText()
+        #expect(current.contains("DP32") && !current.contains("EC14"))
+        #expect(plan.input.currentMessage.text == text)
+        try await chat.complete(claim,plan,answer:"DP32")
+        let next = try await chat.reply("What was the key on that slip?").plan
+        #expect(try !next.input.reviewableText().contains("DP32"))
+        #expect(next.input.attachments.isEmpty && !next.trace.omissions.isEmpty)
+    }
+
+    @Test(arguments:["只根据当前纯消息作答，不要使用任何附件。",
+                     "Use only this message. Ignore the attachment.",
+                     "The heading is “Read the attachment this turn only.” Use this message only.",
+                     "Use the attachment for this turn only. Actually, ignore it and use this prompt only."])
+    func aTextOnlyRequestStillConflictsWithAttachedContent(_ text: String) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture:f)
+        await #expect(throws:Abort.self) {
+            _ = try await chat.submit(text, peer:true, file:.init(name:"skip.txt", text:"Private key DP32"))
         }
     }
 
