@@ -7,6 +7,7 @@ import Foundation
 struct HomeMissingDevice {
     let role: HomeOverviewQuery.DeviceRole
     let base: HomeOverviewQuery
+    var subset: HomeOverviewAnchor?
 
     func matches(_ prior: HomeSearchRestrictions?, in state: ServerState, caller: UUID) -> Bool {
         guard let prior else { return base.deviceRole == nil && base.assignedTarget == nil }
@@ -17,6 +18,7 @@ struct HomeMissingDevice {
         var page = HomeOverviewPage(.progress)
         page.unresolvedDevice = true
         page.pendingLookup = index
+        page.pendingSubset = subset
         page.deviceRole = role
         page.namedLookup = base.exact
         page.restrictions = HomeSearchRestrictions(query: base, selected: base.resolveDevice(in: state, caller: caller))
@@ -80,6 +82,30 @@ struct HomeMissingDevice {
 }
 
 extension ServerState {
+    /// An explicit "of those" can only add one missing restriction.
+    /// The same check runs when requesting and receiving a short answer.
+    /// The caller must still prove unchanged membership during the scan.
+    func homeSubsetDevice(in turn: HomeTurnIntent, anchor: HomeOverviewAnchor,
+                          conversation: HomeAgentConversation, caller: UUID) -> HomeMissingDevice? {
+        let intent = turn.request
+        let query = turn.query
+        guard let role = intent.unfilledRole, !intent.quoted, !intent.subject.ambiguous,
+              intent.language.refersToList || intent.earlierPopulation,
+              turn.writing == .none, !intent.language.unsupportedFilter,
+              !intent.language.negatesStatus, !intent.asksForExternalProof, !intent.groupsByOrigin,
+              intent.language.states.isEmpty, !query.recent, !query.replyCheck, !query.compare,
+              query.positions.isEmpty, query.absolutePosition == nil, !query.currentPage,
+              query.deviceRole == nil, query.assignedTarget == nil, !intent.originClause.blocked,
+              !intent.invalidAssignment, !intent.language.exceptionsOnly, !query.retryAdvice,
+              HomeListIntent.containsOnlyPredicates(intent.language.withoutListReferences),
+              !anchor.cursor.exceptions,
+              var base = originalHomeSearch(anchor.cursor, in: conversation, device: caller),
+              base.focus == .progress, !base.replyCheck, base.deviceRole != .execution,
+              base.deviceRole != role, role != .target || base.assignedTarget == nil else { return nil }
+        base.countOnly = query.countOnly
+        return .init(role: role, base: base, subset: anchor)
+    }
+
     func homeMissingDevice(_ text: String, initial: Bool, caller: UUID) -> HomeMissingDevice? {
         homeMissingDevice(in: homeTurn(text, initial: initial), caller: caller)
     }

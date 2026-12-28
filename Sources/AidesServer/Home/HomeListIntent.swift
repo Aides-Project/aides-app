@@ -493,6 +493,9 @@ extension ServerState {
             } else if let supplied = answer, let slot = homeMissingDevice(in: initial, caller: device),
                       let amended = slot.applying(supplied, reply: turn, in: self, caller: device) {
                 base = amended
+            } else if let answer, base.deviceRole == .target,
+                      let amended = HomeMissingDevice(role: .origin, base: base).applying(answer, reply: turn, in: self, caller: device) {
+                base = amended
             } else if let amended = narrowingHomeSearch(base, by: amendment, device: device,
                                                          answer: answer, parsed: turn) {
                 base = amended
@@ -507,8 +510,12 @@ extension ServerState {
                       let amended = HomeMissingDevice(role: .target, base: base).choosing(answer, in: self, caller: device)
                 else { return nil }
                 base = amended
+            } else if let amended = update.addingTarget(to: base) {
+                base = amended
             } else {
-                guard let amended = update.addingTarget(to: base) else { return nil }
+                guard let answer = homeDeviceAnswer(update.request, caller: device),
+                      let amended = HomeMissingDevice(role: .target, base: base).applying(answer, reply: update, in: self, caller: device)
+                else { return nil }
                 base = amended
             }
         }

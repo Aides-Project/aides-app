@@ -133,6 +133,7 @@ struct HomeReplyPlan: Sendable {
               current.page.focus == page.focus, current.page.hasMore == page.hasMore,
               current.page.scope == page.scope, current.page.issue == page.issue,
               current.page.pendingOrigin == page.pendingOrigin, current.page.pendingLookup == page.pendingLookup,
+              current.page.pendingSubset == page.pendingSubset,
               current.page.verifiedOrigin == page.verifiedOrigin,
               current.page.unresolvedDevice == page.unresolvedDevice, current.page.attentionQuery == page.attentionQuery,
               current.page.restrictions == page.restrictions, current.page.needsExternalReceipt == page.needsExternalReceipt,

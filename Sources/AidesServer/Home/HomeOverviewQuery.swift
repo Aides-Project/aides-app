@@ -498,6 +498,7 @@ struct HomeOverviewPage: Sendable {
     var unresolvedDevice = false
     var pendingOrigin: HomeOverviewAnchor?
     var pendingLookup: Int?
+    var pendingSubset: HomeOverviewAnchor?
     var priorPositions: [Int] = []
 
     init(_ focus: Focus, rows: [HomeOverviewRow] = []) {
@@ -594,26 +595,16 @@ extension ServerState {
            intent.requiresIndependentProof || intent.checksDeliveryEvidence {
             return .receiptGuidance()
         }
-        if let missingRole = intent.unfilledRole {
+        if intent.unfilledRole != nil {
             guard bound == nil else { return .unverifiedDevice() }
             if let missing = homeMissingDevice(in: turn, caller: device) {
                 return missing.waiting(for: conversation.turns.count, in: self, caller: device)
             }
-            // Resolve "of those" only by rechecking the original cursor
-            // and its membership. Do not treat a named source as a title.
-            guard missingRole == .origin, !intent.quoted, !intent.subject.ambiguous, !intent.language.unsupportedFilter,
-                  !intent.language.negatesStatus, !intent.asksForExternalProof, !intent.groupsByOrigin,
-                  turn.writing == .none, intent.language.states.isEmpty, !query.recent, !query.replyCheck,
-                  intent.language.refersToList || intent.earlierPopulation,
-                  let cursor = saved, let scope = record?.overviewScope,
-                  let source = originalHomeSearch(cursor, in: conversation, device: device),
-                  source.focus == .progress, source.deviceRole == nil, !cursor.exceptions,
-                  !source.replyCheck else { return .unverifiedDevice() }
-            var waiting = HomeOverviewPage(.choose)
-            waiting.unresolvedDevice = true
-            waiting.deviceRole = .origin
-            waiting.pendingOrigin = HomeOverviewAnchor(scope: scope, cursor: cursor)
-            return waiting
+            guard let cursor = saved, let scope = record?.overviewScope,
+                  let missing = homeSubsetDevice(in: turn, anchor: .init(scope: scope, cursor: cursor),
+                                                 conversation: conversation, caller: device)
+            else { return .unverifiedDevice() }
+            return missing.waiting(for: conversation.turns.count, in: self, caller: device)
         }
         let changeTarget = turn.updatesTarget && record?.pendingLookup == nil
         if changeTarget {
@@ -654,6 +645,7 @@ extension ServerState {
            (conversation.turns.last?.tasks != nil && !HomeReplyHistory.freshTopic(question)) {
             return .init(.choose)
         }
+        var parent: (search: HomeOverviewQuery, scope: HomeOverviewScope)?
         var targetFilter: Int?
         var baseSearch: Int?
         var addedFilter: Int?
@@ -686,15 +678,30 @@ extension ServerState {
         if let lookup = record?.pendingLookup,
            supplied != nil || intent.deviceAnswerOnly || intent.language.exceptionsOnly ||
            intent.language.continuation || intent.language.countOfSelection && !intent.language.workspace {
-            guard conversation.turns.indices.contains(lookup),
-                  let missing = homeMissingDevice(conversation.turns[lookup].question, initial: lookup == 0, caller: device),
-                  missing.matches(record?.pendingRestrictions, in: self, caller: device) else { return .init(.choose) }
+            guard conversation.turns.indices.contains(lookup) else { return .unverifiedDevice() }
+            let original = homeTurn(conversation.turns[lookup].question, initial: lookup == 0)
+            let slot: HomeMissingDevice?
+            if let subset = record?.pendingSubset {
+                slot = homeSubsetDevice(in: original, anchor: subset, conversation: conversation, caller: device)
+            } else {
+                slot = homeMissingDevice(in: original, caller: device)
+            }
+            guard let missing = slot, missing.matches(record?.pendingRestrictions, in: self, caller: device)
+            else { return .unverifiedDevice() }
             guard let supplied, let completed = missing.applying(supplied, reply: turn, in: self, caller: device) else {
                 return missing.waiting(for: lookup, in: self, caller: device)
             }
             query = completed
-            baseSearch = lookup
-            addedFilter = conversation.turns.count
+            if let subset = missing.subset {
+                parent = (missing.base, subset.scope)
+                baseSearch = subset.cursor.search
+                addedFilter = missing.role == .origin ? conversation.turns.count : subset.cursor.originFilter
+                targetFilter = missing.role == .target ? conversation.turns.count : subset.cursor.targetFilter
+                statusFilter = subset.cursor.statusFilter
+            } else {
+                baseSearch = lookup
+                addedFilter = conversation.turns.count
+            }
         }
         if let fixedOrigin {
             guard baseSearch == nil, !awaitingDevice, let cursor = saved,
@@ -772,7 +779,6 @@ extension ServerState {
         }
         // A restriction on “those” must prove the original population
         // before publishing a subset. An explicit refresh is a new scan.
-        var parent: (search: HomeOverviewQuery, scope: HomeOverviewScope)?
         if changeTarget {
             guard baseSearch == nil, !awaitingDevice, coverage == nil,
                   let scope = record?.overviewScope, let cursor = saved, !cursor.exceptions,

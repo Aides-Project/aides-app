@@ -81,10 +81,16 @@ struct HomeWorkspaceLanguage {
             mentions("工作区", "任务", "审批", "待办", "待我", "事项", "队列", "排队", "工作进度", "工作清单")
     }
 
-    var refersToList: Bool {
-        mentions("these tasks", "those tasks", "of those", "of these", "of them", "this list", "that list", "the list above",
-                 "these items", "those items", "above tasks", "above items", "these results", "those results",
-                 "这个清单", "整个清单", "原清单", "刚才那份", "这批", "这些", "那些", "刚才的清单", "上一份", "那一批", "这一组", "它们", "前面那些", "这份清单", "这个列表", "上述", "上面的", "刚列出", "刚才列")
+    private static let listReferences = [
+        "these tasks", "those tasks", "of those", "of these", "of them", "this list", "that list", "the list above",
+        "these items", "those items", "above tasks", "above items", "these results", "those results",
+        "这个清单", "整个清单", "原清单", "刚才那份", "这批", "这些", "那些", "刚才的清单", "上一份", "那一批", "这一组", "它们", "前面那些", "这份清单", "这个列表", "上述", "上面的", "刚列出", "刚才列"
+    ].sorted { $0.count > $1.count }
+
+    var refersToList: Bool { Self.listReferences.contains { text.contains($0) } }
+
+    var withoutListReferences: String {
+        Self.listReferences.reduce(text) { $0.replacingOccurrences(of: $1, with: " ") }
     }
 
     /// An inventory of finished outputs has a positive, independently
