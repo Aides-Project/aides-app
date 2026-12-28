@@ -240,14 +240,27 @@ struct LookupIntent {
         return outside
     }
 
-    private static func literalTitle(_ body: String, needsCommand: Bool, namesFile: Bool = false) -> String? {
+    private static func literalTitle(_ body: String, needsCommand: Bool, namesFile: Bool = false) -> (title: String, alternatives: Set<String>)? {
         let request = body.range(of:"^" + Self.lead + #"(?:打开|阅读|核对|查[阅看]|读取?|open |read |check )\s*"#,options:.regularExpression)
         // A bare "read the latter" can select a title. For a quoted
         // instruction require explicit execution or the file as object.
-        guard request == nil ? !needsCommand : (needsCommand || namesFile),
-              let title = body[(request?.upperBound ?? body.startIndex)...].wholeMatch(of:/[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)*\.[a-z][a-z0-9]{0,9}/)
-        else { return nil }
-        return String(title.output)
+        guard request == nil ? !needsCommand : (needsCommand || namesFile) else { return nil }
+        var object = body[(request?.upperBound ?? body.startIndex)...]
+        var alternatives: Set<String> = [body]
+        if request != nil {
+            // Keep a restriction on a quoted read with its own object.
+            // Require whitespace at the noun boundary so a prefix of a
+            // filename is never silently discarded. No paths or clauses.
+            if object.hasSuffix(" only") { object = object.dropLast(5) }
+            // Treat the unstripped phrase as a competing title too.
+            // "Only A.md" can itself be a registered filename.
+            if let prefix = object.prefixMatch(of:/(?:only|file|document|资料库中?的|文档|文件)\s+/) {
+                alternatives.insert(String(object))
+                object = object[prefix.range.upperBound...]
+            }
+        }
+        guard object.wholeMatch(of:/[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)*\.[a-z][a-z0-9]{0,9}/) != nil else { return nil }
+        return (String(object), alternatives)
     }
 
     /// Resolve at most one explicit local read. No prior turns, connector
@@ -262,8 +275,8 @@ struct LookupIntent {
            let command = independentRead(in:text, quotes:ranges),
            let title = Self.literalTitle(command, needsCommand:true),
            RecallPolicy(text) != .selectedOnly {
-            filenames = [title]
-            unsplitNames = [command]
+            filenames = [title.title]
+            unsplitNames = title.alternatives
             supplied = false
             return true
         }
@@ -332,7 +345,7 @@ struct LookupIntent {
         let namesFile = target.contains(/文件|文档|\b(?:file|document)\b/)
         if grouped, !needsCommand && !namesFile { return false }
         let titles = items.compactMap { Self.literalTitle($0, needsCommand:needsCommand || grouped, namesFile:namesFile) }
-        guard titles.count == items.count, Set(titles).count == titles.count else { return false }
+        guard titles.count == items.count, Set(titles.map(\.title)).count == titles.count else { return false }
         if titles.count != 2, target.contains(/前|后|former|latter/) { return false }
         let index = target.contains(/前|第[一1]|first|former/) ? 0 : (target.contains(/第[三3]|third/) ? 2 : 1)
         guard titles.indices.contains(index) else { return false }
@@ -340,8 +353,8 @@ struct LookupIntent {
         // A neutral heading ("the following two ...") can only be
         // disambiguated once all literal commands and the choice are valid.
         supplied = false
-        filenames = [titles[index]]
-        unsplitNames = [items[index]]
+        filenames = [titles[index].title]
+        unsplitNames = titles[index].alternatives
         return true
     }
 
