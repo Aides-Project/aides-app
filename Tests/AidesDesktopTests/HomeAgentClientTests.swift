@@ -626,3 +626,34 @@ extension HomeAgentClientTests {
         #expect(item.sourceTask(in: state) == nil)
     }
 }
+
+extension HomeAgentClientTests {
+    @Test func claimRevisionMayReachTheSubscriberBeforeItsResponse() async throws {
+        let home = HomeAgentClient(events: NotificationCenter()), peer = HomePeer()
+        peer.onClaim = { [weak peer, weak home] in
+            guard let peer else { return }
+            peer.advance()
+            home?.observe(peer.state.revision)
+        }
+        peer.attach(home)
+        defer { home.disconnect() }
+        try await waitFor { peer.actions == [.delivered] }
+        #expect(peer.claims == 1 && peer.posts.count == 1 && home.snapshot?.items.first?.isRead == false)
+    }
+
+    @Test func returningAfterPermissionRevocationRetiresTheBannerAndItsUnopenedTap() async throws {
+        let home = HomeAgentClient(events: NotificationCenter()), peer = HomePeer()
+        peer.attach(home)
+        defer { home.disconnect() }
+        try await waitFor { peer.actions == [.delivered] }
+        let id = try #require(peer.posts.first)
+        home.queueSelection(id)
+        peer.permission = "denied"
+        peer.applicationEvents.post(name: NSApplication.didBecomeActiveNotification, object: nil)
+        try await waitFor { home.notificationPermission == "denied" && peer.delivered.isEmpty }
+        #expect(!home.canPresent(id))
+        await home.resumeSelection()
+        #expect(home.pendingSelection == nil && peer.actions == [.delivered])
+        #expect(home.snapshot?.items.first?.isRead == false && peer.prompts == 0)
+    }
+}
