@@ -37,7 +37,12 @@ extension ServerState {
             guard runs.indices.contains(index), runs[index].handoffID == nil,
                   let request = context.requests[runs[index].id],
                   var item = homeTask(runs[index], for: request.deviceID, now: now) else { return nil }
-            item.blockedCount = homeBlockedQueueCount(runs[index], for: request.deviceID)
+            let queue = homeBlockedQueue(runs[index], for: request.deviceID)
+            item.blockedCount = queue.count
+            if let comparison = homeQueuedCorrection(runs[index], queue: queue) {
+                item.version += "/correction/" + comparison.version
+                item.hasQueuedCorrection = true
+            }
             if item.blockedCount > 0 { item.version += "/queue/\(item.blockedCount)" }
             return item
         }

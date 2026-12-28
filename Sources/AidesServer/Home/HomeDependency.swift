@@ -105,12 +105,17 @@ extension ServerState {
     /// Match both ends of each queue receipt. Never count other sends in the
     /// same chat, or project the queued text onto the parent's approval card.
     func homeBlockedQueueCount(_ run: Run, for device: UUID) -> Int {
+        homeBlockedQueue(run, for: device).count
+    }
+
+    func homeBlockedQueue(_ run: Run, for device: UUID) -> [RunFollowUp] {
         guard run.status == .waiting, let additions = context.requests[run.id]?.followUps, !additions.isEmpty,
               (try? requirePairedDevice(device)) != nil,
               let head = homeDependencyRun(run.id), head.status == .waiting, head.chatID == run.chatID,
               let chat = app.chats.first(where: { $0.id == head.chatID && $0.archivedAt == nil }),
-              head.handoffID == nil, homeFactScope(head, in: chat) != nil else { return 0 }
+              head.handoffID == nil, homeFactScope(head, in: chat) != nil else { return [] }
         var linked = Set<UUID>()
+        var result = [RunFollowUp]()
         for addition in additions {
             let receipt = addition.display
             guard receipt.mode == .queue, receipt.status == .queued, receipt.chatID == chat.id,
@@ -120,8 +125,8 @@ extension ServerState {
                   let child = homeDependencyRun(id), child.status == .queued, child.inputMessageID == receipt.id,
                   child.submissionID == addition.requestID, child.submissionDigest == addition.digest,
                   child.handoffID == nil, homeFactScope(child, in: chat) != nil else { continue }
-            linked.insert(id)
+            if linked.insert(id).inserted { result.append(addition) }
         }
-        return linked.count
+        return result
     }
 }

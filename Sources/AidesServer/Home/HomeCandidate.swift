@@ -22,4 +22,5 @@ struct HomeCandidate: Equatable, Sendable {
     var sourceNames: [String] = []
     var blockedCount = 0
     var interrupted = false
+    var hasQueuedCorrection = false
 }
