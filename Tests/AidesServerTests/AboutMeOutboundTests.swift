@@ -14,7 +14,7 @@ struct AboutMeOutboundTests {
     private static let answer = "CrimsonLakeEcho"
     private static let zone = "Asia/Kolkata"
 
-    private func draft(_ f: OperationFixture, withdraw: Bool) async throws {
+    private func submitPrivateDraft(_ f: OperationFixture) async throws {
         let service = f.service
         let base = await service.store.snapshot()
         let id = try #require(base.workspaceID)
@@ -36,6 +36,11 @@ struct AboutMeOutboundTests {
             cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil, toolkitResourceID: nil,
             toolkitMailAccountID: nil, selection: selected, expectedRoute: route, requestID: UUID())
         _ = try await service.message(in: f.chat.id, input: input, deviceID: f.peer, preferredNameRoute: true)
+    }
+
+    private func draft(_ f: OperationFixture, withdraw: Bool) async throws {
+        let service = f.service
+        try await submitPrivateDraft(f)
         let claim = try #require(try await service.store.claimQueuedReply())
         let client = ModelClient(exchange: { _ in throw ModelExecutionError.unavailable },
                                  exchangeLines: { _, _ in throw ModelExecutionError.unavailable })
@@ -75,6 +80,65 @@ struct AboutMeOutboundTests {
         #expect((result == .completed) == !withdraw)
         #expect(done.context.traces[claim.run.id]?.restricted == true)
         #expect(done.context.summaries[claim.run.id] == nil && done.context.notes[claim.run.id] == nil)
+    }
+
+    enum Interruption: Sendable, CaseIterable { case queuedRestart, restart, rename, clear, revoke, unavailable }
+
+    @Test(arguments: Interruption.allCases)
+    func privateTurnNeverOffersAnImpossibleResume(_ interruption: Interruption) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        try await submitPrivateDraft(f)
+        let initial = await f.service.store.snapshot()
+        let id = try #require(initial.runs.last?.id)
+        let space = try #require(initial.workspaceID)
+        let service: AidesService
+        if interruption == .queuedRestart {
+            service = try await AidesService(host: f.service.host)
+        } else {
+            let claim = try #require(try await f.service.store.claimQueuedReply())
+            switch interruption {
+            case .restart, .queuedRestart:
+                service = try await AidesService(host: f.service.host)
+            case .rename, .clear, .unavailable, .revoke:
+                service = f.service
+                if interruption == .revoke {
+                    _ = try await service.revoke(f.peer, deviceID: f.owner)
+                } else if interruption != .unavailable {
+                    let edit = AboutMeEdit(workspace: space, field: .preferredName, revision: 1,
+                        action: interruption == .clear ? .clear : .set("NewPrivateValue"))
+                    try await service.store.update { try $0.editAboutMe(edit, device: f.owner) }
+                }
+                let gateway = ModelGateway(host: service.host, store: service.store, chatGPT: service.chatGPT,
+                    localModels: service.localModels, client: ModelClient())
+                let runtime = AgentRuntime(claim, gateway: gateway, notifications: ReplyNotifications(),
+                    registry: .init(workspace: service.host.directory), useLoop: true)
+                let status = await ModelClient.$stubReceiver.withValue({ _ in
+                    #expect(interruption == .unavailable)
+                    throw ModelExecutionError.unavailable
+                }) { await runtime.run() }
+                #expect(status.isTerminal)
+            }
+        }
+        let state = await service.store.snapshot()
+        let task = try #require(state.runs.first { $0.id == id })
+        #expect(task.status.isTerminal && task.status != .completed)
+        #expect(state.context.traces[id]?.restricted == true)
+        #expect(state.context.calls.values.filter { $0.taskID == id && $0.dispatchedAt != nil }.count ==
+            (interruption == .unavailable ? 1 : 0))
+        #expect(state.context.nameChoices.isEmpty)
+        let chat = try #require(state.app.chats.first { $0.id == f.chat.id })
+        #expect(chat.messages.count == 1 && chat.messages.first?.text.contains(Self.draft) == true)
+        #expect(state.homeFactGrant(task, in: chat) == nil)
+        await #expect(throws: (any Error).self) { try await service.resumeTask(id, deviceID: f.owner) }
+        let later = NewMessage(text: "Explain the next step.", modelID: f.model.id, approveCloud: false,
+            cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
+            toolkitResourceID: nil, toolkitMailAccountID: nil)
+        _ = try await service.message(in: f.chat.id, input: later, deviceID: f.owner)
+        let next = try #require(try await service.store.claimQueuedReply())
+        #expect(next.run.id != id)
+        let after = await service.store.snapshot()
+        #expect(after.context.requests[next.run.id]?.usesPreferredName == false)
     }
 
     @Test func removalDuringGenerationDiscardsLateOutput() async throws {
