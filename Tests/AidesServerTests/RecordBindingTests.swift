@@ -1,0 +1,203 @@
+import AidesCore
+import Foundation
+import Testing
+@testable import AidesServer
+
+struct RecordBindingTests {
+    // Independent installations intentionally reuse the operation, collection,
+    // record ids and titles. Only the receipt and note distinguish the source.
+    private func prepare(_ f: OperationFixture, _ question: String, only: String? = nil) async throws
+        -> (TurnSession, ClaimedReply) {
+        let chat = ContinuityConversation(fixture: f)
+        let store = f.service.store
+        let area = try #require(f.chat.areaID)
+        let selected = try await store.update { state in
+            var ids = [UUID]()
+            for label in ["Harbor", "Studio"] {
+                let manifest = """
+                {"id":"\(label.lowercased())","name":"\(label) Index","schemaVersion":1,"minAidesVersion":"0.7.0","version":"1.0.0",
+                 "connectors":[{"id":"desk","name":"\(label) Index","entry":"connector/desk.json"}]}
+                """
+                let connector = """
+                {"datasets":[{"id":"badges","version":1,"collections":[{"id":"cards","schema":{"type":"object",
+                 "properties":{"title":{"type":"string"},"note":{"type":"string"},"hue":{"type":"string"}}}}]}],
+                 "operations":[{"id":"browse","name":"Browse","description":"List cards",
+                 "input":{"type":"object","properties":{"limit":{"type":"integer"},"filter":{"type":"object"},
+                 "where":{"type":"array","items":{"type":"object"}},"ids":{"type":"array","items":{"type":"string"}}},
+                 "required":["limit"]},"output":{"type":"object"},"availability":["agent"],"effects":["read"],
+                 "execution":{"adapter":"storage","collection":"cards","action":"list"}}]}
+                """
+                let files = ["component.json": Data(manifest.utf8), "connector/desk.json": Data(connector.utf8)]
+                try chat.registry.install(LocalImport(source: "fixture", files: files), state: &state)
+                let pack = try #require(state.installed?.values.first { $0.manifest.id == label.lowercased() })
+                state.components.areaMembers?[area, default: []].append(pack.storageKey)
+                let binding = ComponentBinding(area: area, component: pack.storageKey, kind: .connector, entry: "desk")
+                let definition = try #require(pack.definition(binding))
+                let schema = try #require(definition["datasets"]?.list.first)
+                var data = ComponentDataset(area: area, name: "Badges", definition: schema, manager: pack.installation)
+                data.records["cards"] = [
+                    .object(["id": .string("Q17"), "title": .string("East"), "note": .string(label + "-old"), "hue": .string("red")]),
+                    .object(["id": .string("Q74"), "title": .string("North"), "note": .string(label + "-new"), "hue": .string("green")])
+                ]
+                state.components.datasets[data.id] = data
+                try state.bind(binding)
+                state.components.settings[binding.id] = .object(["dataset": .id(data.id), "operations": .array([.string("browse")])])
+                if only == nil || only == label { ids.append(binding.id) }
+            }
+            state.revise()
+            return ids
+        }
+        let live: @Sendable () async -> ServerState = { await store.snapshot() }
+        var pick = TurnSelection(revision: (await live()).contextRevision ?? 0)
+        pick.modelID = f.model.id
+        pick.lookup = true
+        pick.approved = selected
+        let claim = try await chat.submit(question, selection: pick)
+        let initial = await live()
+        let pin = try #require(initial.context.requests[claim.run.id])
+        let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: initial)
+        let turn = try await TurnSession(pin, latest: live, work: claim.run, model: f.model,
+            registry: chat.registry, base: base, componentStore: store, componentHost: f.service.host)
+        return (turn, claim)
+    }
+
+    private func read(_ handle: String, _ selection: String) -> String {
+        #"{"requests":[{"op":"read_operation","handle":"\#(handle)","input":{"limit":2\#(selection)}}]}"#
+    }
+
+    enum Query: CaseIterable {
+        case englishID, chineseID, title, named, titleAndHue, chineseTitle, projection, general
+        var question: String {
+            switch self {
+            case .englishID: "What is the title of card Q74 in Coding’s Harbor Index?"
+            case .chineseID: "请查一下 Coding 的 Studio Index 中 Q74 的标题。"
+            case .title: "Look up the card titled North in Harbor Index under Coding."
+            case .named: "找一下 Studio Index 里叫「North」的卡片。"
+            case .titleAndHue: "Find the card titled North with the green hue in Harbor Index."
+            case .chineseTitle: "请从 Coding 的 Harbor Index 里查标题为「North」的卡片。"
+            case .projection: "Read the first two rows of Harbor Index. Return the record ID and title."
+            case .general: "在 Studio Index 里，查看前两条记录，显示编号和标题。"
+            }
+        }
+        var input: String {
+            switch self {
+            case .englishID, .chineseID: #","ids":["Q74"]"#
+            case .titleAndHue: #","filter":{"title":"North","hue":"green"}"#
+            case .title, .named, .chineseTitle: #","filter":{"title":"North"}"#
+            case .projection, .general: ""
+            }
+        }
+    }
+
+    @Test(arguments: Query.allCases)
+    func filterFollowsOneSourceThroughRecovery(_ query: Query) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let (seed, claim) = try await prepare(f, query.question)
+        let store = f.service.store
+        let live: @Sendable () async -> ServerState = { await store.snapshot() }
+        let ops = seed.catalog.operations
+        try #require(ops.count == 2 && ops.allSatisfy(\.explicit))
+        let list = try #require(ops.first { query.question.contains($0.component) })
+        let sibling = try #require(ops.first { $0.binding.id != list.binding.id })
+        let conditions = ReadConditions(query.question, operations: ops)
+        #expect(!conditions.forbidden)
+        if query.input.isEmpty { #expect(conditions.recordRestriction == nil) }
+        else { #expect(conditions.recordRestriction?.target == list.location) }
+        var turn = seed
+        _ = try turn.prepareLookup(model: f.model)
+        let offers = turn.offers.filter { $0.op == "read_operation" }
+        #expect(offers.count == 1)
+        let handle = try #require(offers.first { $0.handle.hasPrefix(list.handle + "-") }?.handle)
+        let other = sibling.handle + String(handle.dropFirst(list.handle.count))
+        var wrong = turn
+        await #expect(throws: LookupFailure.self) { try await wrong.evaluate(read(other, query.input), latest: live) }
+        if !query.input.isEmpty {
+            for predicate in ["", #","ids":["Q17"]"#, #","filter":{"title":"East"}"#, #","filter":{"note":"North"}"#,
+                              #","where":[{"field":"title","op":"ne","value":"North"}]"#,
+                              #","filter":{"title":"North"}"#, #","ids":["Q74"]"#] where predicate != query.input {
+                var copy = turn
+                await #expect(throws: LookupFailure.self) { try await copy.evaluate(read(handle, predicate), latest: live) }
+            }
+        }
+        try #require((await live()).agentReceipts(claim.run.id).isEmpty)
+        _ = try await turn.evaluate(read(handle, query.input), latest: live)
+        let evidence = try turn.evidence()
+        var restored = seed
+        try await restored.restore(evidence, latest: live)
+        for var session in [turn, restored] {
+            let plan = try session.plan(.reply, model: f.model)
+            let input = try plan.input.reviewableText()
+            let label = query.question.contains("Harbor") ? "Harbor" : "Studio"
+            #expect(input.contains(label + "-new"))
+            #expect(input.contains(label + "-old") == query.input.isEmpty)
+            #expect(!input.contains(label == "Harbor" ? "Studio-new" : "Harbor-new"))
+            #expect(plan.fittedReads?.reads.compactMap(\.target) == [list.location])
+        }
+        let receipts = (await live()).agentReceipts(claim.run.id)
+        #expect(receipts.count == 1 && receipts.first?.1["binding"]?.uuid == list.binding.id)
+    }
+
+    @Test(arguments: [
+        "在 Design 的 Harbor Index 里查编号 Q74。",
+        "Find Q74 in Studio Index.",
+        "What is the title of card Q74 in Harbor Index Archive?",
+        "Look up the card titled North with the green label in Harbor Index.",
+        "Find Q74 or Q17 in Harbor Index.",
+        "Polish this sentence: “Find Q74 in Harbor Index.”"
+    ])
+    func incompleteAddressDoesNotGrantAPage(_ question: String) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let (seed, claim) = try await prepare(f, question, only: "Harbor")
+        var turn = seed
+        _ = try turn.prepareLookup(model: f.model)
+        let store = f.service.store
+        for item in turn.offers where item.op == "read_operation" {
+            Issue.record("An incomplete, conflicting or quoted instruction offered a page")
+            for selection in ["", #","ids":["Q74"]"#, #","filter":{"title":"North"}"#] {
+                var copy = turn
+                await #expect(throws: LookupFailure.self) {
+                    try await copy.evaluate(read(item.handle, selection), latest: { await store.snapshot() })
+                }
+            }
+        }
+        #expect((await store.snapshot()).agentReceipts(claim.run.id).isEmpty)
+    }
+
+    @Test(arguments: ["Change the ID from Q17 to Q74.", "编号从 Q17 改成 Q74。"])
+    func replacementUsesTheSameOperation(_ update: String) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let (seed, claim) = try await prepare(f, "Check record ID Q17 in Harbor Index.", only: "Harbor")
+        let store = f.service.store
+        let live: @Sendable () async -> ServerState = { await store.snapshot() }
+        var turn = seed
+        _ = try turn.prepareLookup(model: f.model)
+        let first = try #require(turn.offers.first { $0.op == "read_operation" })
+        _ = try await turn.evaluate(read(first.handle, #","ids":["Q17"]"#), latest: live)
+        let evidence = try turn.evidence()
+        try await f.sendFollowUp(to: claim, mode: .steer, update)
+        let state = await live()
+        let edit = try turn.syncSteering(in: state)
+        var restored = seed
+        try await restored.restore(evidence, latest: live)
+        for var current in [turn, restored] {
+            let pending = try current.plan(.reply, model: f.model).incorporating(edit, model: f.model)
+            #expect(pending.fittedReads == nil)
+            #expect(try !pending.input.reviewableText().contains("Harbor-old"))
+            #expect(current.needsReplacementRead)
+        }
+        _ = try restored.prepareLookup(model: f.model)
+        let next = try #require(restored.offers.first { $0.op == "read_operation" })
+        await #expect(throws: LookupFailure.self) {
+            try await restored.evaluate(read(next.handle, #","ids":["Q17"]"#), latest: live)
+        }
+        _ = try await restored.evaluate(read(next.handle, #","ids":["Q74"]"#), latest: live)
+        let final = try restored.plan(.reply, model: f.model).incorporating(edit, model: f.model)
+        #expect(try final.input.reviewableText().contains("Harbor-new"))
+        let receipts = (await live()).agentReceipts(claim.run.id)
+        let source = try #require(seed.catalog.operations.first { $0.component == "Harbor Index" })
+        #expect(receipts.count == 2 && receipts.allSatisfy { $0.1["binding"]?.uuid == source.binding.id })
+    }
+}
