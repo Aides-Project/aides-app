@@ -154,7 +154,7 @@ extension AttachmentHistoryBoundaryTests {
                         absent: ["RX67", "ZV73", "TM41"] + (allowed ? [] : ["JN28"]), gap: allowed)
     }
 
-    @Test(arguments: ["Translate “No, change it to linen.”", "If approved, change it to linen.",
+    @Test(arguments: ["No, change it to linen.", "Translate “No, change it to linen.”", "If approved, change it to linen.",
                       "No, change it to linen for XP99."])
     func anInterveningLineCanHaveADifferentPurpose(_ line: String) async throws {
         let f = try await OperationFixture()
@@ -164,8 +164,10 @@ extension AttachmentHistoryBoundaryTests {
         let middle = try await chat.reply(line, answer: "OK.")
         let right = try await chat.reply("Willow stage PL43 opens at dusk.", answer: "OK.")
         try await roll(chat)
-        try await check(f, "What backdrop and opening time for Willow stage PL43?",
-                        required: [(left.claim.origin, "canvas"), (right.claim.origin, "dusk")],
-                        blocked: [middle.claim.origin, middle.claim.run.id], absent: ["linen"])
+        let direct = line == "No, change it to linen."
+        var required = [(left.claim.origin, "canvas"), (right.claim.origin, "dusk")]
+        if direct { required.append((middle.claim.origin, "linen")) }
+        try await check(f, "What backdrop and opening time for Willow stage PL43?", required: required,
+                        blocked: direct ? [] : [middle.claim.origin, middle.claim.run.id], absent: direct ? [] : ["linen"])
     }
 }
