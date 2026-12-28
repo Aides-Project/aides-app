@@ -132,6 +132,8 @@ def export(args):
     probe = "OfflinePlanningProbe" if planning else "OfflineContinuityExport"
     src = (HERE / ("Planning.swift" if planning else "Export.swift")).read_text()
     materials = args.mode == "materials"
+    if args.mode == "export":
+        src = src.replace("__INITIAL_WINDOW__", str(args.initial_window or "nil"))
     if materials:
         probe = "OfflineMaterialsProbe"
         src = (HERE / "Materials.swift").read_text()
@@ -177,6 +179,8 @@ def export(args):
                    for row in samples for step in row["steps"]):
                 raise SystemExit("Unexpected MLX decoding mode in planning observations.")
             extra.update(mode="mlx", modelRevision=mlx["revision"], contextLength=mlx["window"], greedy=args.greedy)
+        if args.mode == "export" and args.initial_window:
+            extra["initialWindow"] = args.initial_window
         if materials and not args.classic:
             extra["previewWindow"] = args.preview_window
         save(args.out, {**extra, "cases": hashlib.sha256((directory / "input.json").read_bytes()).hexdigest(),
@@ -282,6 +286,9 @@ def main():
         x.add_argument("--lock", type=Path, default=HERE.parents[3] / "with-aides-lock")
         x.add_argument("--cases", type=Path, required=mode == "materials",
                        default=HERE / ("plans.json" if mode == "plan" else "cases.json"))
+        if mode == "export":
+            x.add_argument("--initial-window", type=int, choices=(4096, 8192),
+                           help="Pin the host context length for every turn, including the seeded history")
         if mode == "materials":
             x.add_argument("--synthetic-dir", type=Path, required=True)
             x.add_argument("--classic", action="store_true", help="Use pre-04b file selection")

@@ -34,16 +34,28 @@ struct OfflineContinuityExport {
     @Test func exportSyntheticContextOnly() async throws {
         let directory = URL(fileURLWithPath: __SYNTHETIC_DIRECTORY__)
         let cases = try JSONDecoder().decode([Row].self, from: Data(contentsOf: directory.appending(path: "input.json")))
+        let initialWindow: Int? = __INITIAL_WINDOW__
         var samples = [Sample]()
         for row in cases {
             let f = try await OperationFixture()
             defer { f.cleanup() }
             let store = f.service.store
+            // Pin the requested host budget before the first turn. Admission,
+            // history eligibility and validation all use the same model.
+            let model: ModelProfile
+            if let initialWindow {
+                model = try await store.update { state in
+                    let i = try #require(state.app.models.firstIndex { $0.id == f.model.id })
+                    state.app.models[i].contextLength = initialWindow
+                    state.revise()
+                    return state.app.models[i]
+                }
+            } else { model = f.model }
             let registry = ComponentRegistry(workspace: f.service.host.directory)
             for (i, pair) in (row.turns + [[row.ask]]).enumerated() {
                 let final = i == row.turns.count
                 let file = pair.count == 3 ? ChatFileAttachment(name: "note.txt", text: pair[2]) : nil
-                let input = NewMessage(text: pair[0], modelID: f.model.id, approveCloud: false,
+                let input = NewMessage(text: pair[0], modelID: model.id, approveCloud: false,
                     cloudPreferenceRevision: nil, computerObservation: nil, attachments: file.map { [$0] },
                     toolkitResourceID: nil, toolkitMailAccountID: nil)
                 _ = try await f.service.message(in: f.chat.id, input: input,
@@ -52,20 +64,21 @@ struct OfflineContinuityExport {
                 let state = await store.snapshot()
                 let pin = try #require(state.context.requests[claim.run.id])
                 let start = Date()
-                let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
+                let base = try ChatContextPreparation.prepare(work: claim.run, model: model, snapshot: state)
                 var session = try await TurnSession(pin, latest: fixedState(state), work: claim.run,
-                                                   model: f.model, registry: registry, base: base)
-                let fitted = try session.plan(.reply, model: f.model)
-                let policy = DispatchPolicy(claim: claim, model: f.model, plan: fitted, registry: registry)
+                                                   model: model, registry: registry, base: base)
+                let fitted = try session.plan(.reply, model: model)
+                let policy = DispatchPolicy(claim: claim, model: model, plan: fitted, registry: registry)
                 try policy.validate(state)
                 if final {
+                    try policy.validateMaterial(state)
                     let messages = state.app.chats[0].messages
                     for window in ["normal", "small"] {
                         var plan = fitted
                         var trims = 0
                         if window == "small" {
                             // Use the application's template overflow path, never splice the rendered text.
-                            var small = f.model
+                            var small = model
                             small.contextLength = 4096
                             let budget = ContextBudget(model: small, purpose: .reply)
                             while !budget.accommodates(plan.input) {
@@ -73,7 +86,7 @@ struct OfflineContinuityExport {
                                 trims += 1
                             }
                         }
-                        try DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: registry).validate(state)
+                        try DispatchPolicy(claim: claim, model: model, plan: plan, registry: registry).validate(state)
                         func source(_ id: UUID?, _ text: String, _ position: String) -> Source {
                             guard let offset = messages.firstIndex(where: { $0.id == id }) else {
                                 return Source(offset: -1, role: "other", position: position, truncated: false)
@@ -100,9 +113,9 @@ struct OfflineContinuityExport {
                                                                    inputTokens: nil, outputTokens: nil))
                 try await store.update { current in
                     try policy.validate(current, verifyFiles: false)
-                    try current.reserveCall(result.id, for: claim, purpose: .reply, modelID: f.model.id)
+                    try current.reserveCall(result.id, for: claim, purpose: .reply, modelID: model.id)
                     current.context.calls[result.id]?.dispatchedAt = .now
-                    try current.completeReply(claim, model: f.model, result: result, trace: fitted.trace)
+                    try current.completeReply(claim, model: model, result: result, trace: fitted.trace)
                 }
             }
         }
