@@ -97,9 +97,9 @@ struct ShortReplyEchoTests {
             cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil, toolkitResourceID: nil,
             toolkitMailAccountID: nil, selection: nil)
         _ = try await reopened.message(in: f.chat.id, input: input, deviceID: f.owner)
-        let claim = try #require(try await reopened.store.claimQueuedReply())
+        let finalClaim = try #require(try await reopened.store.claimQueuedReply())
         let state = await reopened.store.snapshot()
-        let prepared = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
+        let prepared = try ChatContextPreparation.prepare(work: finalClaim.run, model: f.model, snapshot: state)
         let ids = Set(prepared.history.compactMap(\.sourceMessageID))
         #expect(ids.contains(first.claim.origin) == !excluded)
         #expect(ids.contains(task) == !excluded)
