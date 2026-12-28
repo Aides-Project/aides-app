@@ -28,7 +28,7 @@ struct HomeReplyPlan: Sendable {
         chinese = action.language?.lowercased().hasPrefix("zh") == true
         settingsVersion = ledger.settings.version
         model = HomeInference.profile(ledger.settings.modelID, in: state.app)
-        let snapshot = try state.homeSnapshot(for: device, now: now)
+        let snapshot = try state.homeSnapshot(for: device, now: now, conversationID: id)
         let prior = ledger.conversations.first(where: { $0.value.id == id })
         if let prior {
             guard prior.owner == device, !prior.value.archived, prior.value.itemID == action.itemID,

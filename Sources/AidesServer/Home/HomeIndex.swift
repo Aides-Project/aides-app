@@ -252,7 +252,9 @@ extension ServerState {
         return entry.assessedBy == model.id && entry.suggested
     }
 
-    func homeSnapshot(for device: UUID, now: Date) throws -> HomeAgentSnapshot {
+    /// In-flight questions need the same live sources as the full Home
+    /// surface, but must not rebuild every unrelated private transcript.
+    func homeSnapshot(for device: UUID, now: Date, conversationID: UUID? = nil) throws -> HomeAgentSnapshot {
         try requirePairedDevice(device)
         guard let workspaceID else { throw Abort(.conflict) }
         var result = HomeAgentSnapshot(workspaceID: workspaceID, revision: app.revision)
@@ -307,7 +309,8 @@ extension ServerState {
         let visibleTasks = Set(result.items.compactMap(\.taskID))
         var cache: [UUID: HomeOverviewTask] = [:]
         result.conversations = ledger.conversations.compactMap { record in
-            guard record.owner == device, record.sources.isSubset(of: visible),
+            guard record.owner == device, conversationID == nil || record.value.id == conversationID,
+                  record.sources.isSubset(of: visible),
                   record.value.itemVersion.map(visible.contains) ?? true else { return nil }
             guard let current = homeOverviewHistory(record, now: now, cache: &cache),
                   current.values.allSatisfy({ $0.status != .waiting || visibleTasks.contains($0.reference.taskID) })
