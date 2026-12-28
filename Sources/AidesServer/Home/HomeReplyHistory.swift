@@ -46,7 +46,8 @@ enum HomeReplyHistory {
         "did", "you", "tell", "said", "say", "give", "gave", "mentioned", "mention", "please", "recall",
         "remember", "previous", "earlier", "before", "about", "original", "exact", "wording", "again",
         "its", "now", "current", "latest", "final", "use", "can", "only", "answer", "return", "should",
-        "remind", "exactly", "just", "wrote", "write", "told", "called", "provided",
+        "remind", "exactly", "just", "wrote", "write", "told", "called", "provided", "assigned", "assign",
+        "our", "were", "has", "had", "where", "when", "how", "one", "same", "first", "previously",
         "correction", "corrected", "change", "changed", "actually", "instead", "replace", "new", "last",
         "之前", "先前", "刚才", "前面", "上面", "原话", "说过", "提到", "记得", "当时", "现在", "目前",
         "最新", "最后", "原来", "最初", "那个", "这个", "给出", "告诉", "回答", "只需", "只说",
@@ -58,6 +59,38 @@ enum HomeReplyHistory {
         "编号", "号码", "代号", "代码", "编码", "标号", "标签", "名称", "名字", "颜色", "日期", "时间",
         "地址", "位置", "数量", "大小", "金额", "价格", "数值", "版本"
     ]
+
+    /// Strip the field and question framing before making Han bigrams.
+    /// Otherwise a pair spanning the object and field can outscore a
+    /// second mention of the same object with a different field.
+    private static func subjectTerms(_ question: String, terms: [String]) -> Set<String> {
+        var topic = String(question.prefix { $0 != "?" && $0 != "？" })
+        for term in terms where term.first?.unicodeScalars.first?.properties.isIdeographic == true &&
+            (generic.contains(term) || fields.contains(term)) {
+            topic = topic.replacingOccurrences(of: term, with: " ")
+        }
+        topic = topic.replacing(/[我你的是什么多少吗呢]/, with: " ")
+        return Set(HistoryQuery(topic).searchTerms).subtracting(generic).subtracting(fields)
+    }
+
+    /// A bare field assignment can introduce a value for the last object.
+    /// It cannot name the object by itself.
+    private static func assignsField(_ line: String) -> Bool {
+        let body = line.replacing(/^\s*(?:the\s+)?/, with: "")
+        return fields.contains { field in
+            guard body.hasPrefix(field) else { return false }
+            return String(body.dropFirst(field.count)).contains(/^\s*(?:[:=：为是]|is\b|was\b|reads\b)/)
+        }
+    }
+
+    private static func isEdit(_ line: String) -> Bool {
+        line.contains(/\b(?:correction|actually|instead|replace|changed?|wrong|withdraw|cancel|not|no longer)\b|更正|改为|改成|换成|不是|不对|不要|撤回|作废|有误|说错/)
+    }
+
+    private static func pointsBack(_ line: String) -> Bool {
+        line.contains(/\b(?:it|its|those|these|same|above|former|latter|previous|earlier)\b|它|[这那](?:一)?[个条项组串]|上述|前面|刚才|上面|上一|沿用|其余|其他条件/) ||
+            line.contains(/\b(?:that|this)\b(?!\s+(?:is|was|the|my|our|a|an)\b)/)
+    }
 
     /// nil requires clarification. An empty set permits ordinary recency
     /// trimming. Otherwise preserve the entire group, in transcript order.
@@ -91,20 +124,19 @@ enum HomeReplyHistory {
             _ = query.score(turn, matches: &terms)
             return Set(terms).subtracting(generic)
         }
-        let subjects = hits.map { matches in
-            matches.subtracting(fields).filter { word in
-                !word.contains(where: { "我你的是什么多少吗呢".contains($0) })
-            }
-        }
+        let named = subjectTerms(text, terms: terms)
+        let anchors = named.union(query.identifiers)
+        let subjects = hits.map { $0.intersection(anchors) }
         let recent = text.contains(/\b(?:previous|last) (?:answer|reply|response|message|question)\b|did i just say|上一(?:轮|条|句)|刚才那句/)
         let first = text.contains(/\bfirst (?:answer|question|message)\b|第一(?:轮|条|句)/)
         // A request for the last utterance can quote that turn itself.
         // It is not a request to apply a relative edit to another object.
-        let named = Set(query.searchTerms).subtracting(fields).subtracting(generic)
         if recent && authored && !field && !query.hasIdentifier && named.isEmpty {
             return [users.count - 1]
         }
         let strength = subjects.map(\.count).max() ?? 0
+        let partial = recall && field && !first && !recent && strength < named.count && !query.hasIdentifier
+        let multiple = partial && text.contains(/\b(?:and|both|compare)\b|和|以及|对比|、/)
         var required = Set<Int>()
         if first { required.insert(0) }
         if recent { required.insert(users.count - 1) }
@@ -115,13 +147,12 @@ enum HomeReplyHistory {
             }
             required.formUnion(users.indices.filter { !subjects[$0].isDisjoint(with: query.identifiers) })
         } else if strength > 0 {
-            required.formUnion(users.indices.filter { subjects[$0].count == strength })
+            required.formUnion(users.indices.filter { multiple ? !subjects[$0].isEmpty : subjects[$0].count == strength })
         }
         if required.isEmpty {
             if recall {
                 let candidates = users.indices.filter { !hits[$0].isDisjoint(with: fields) }
-                let subject = Set(query.searchTerms).subtracting(fields).subtracting(generic)
-                guard subject.isEmpty, candidates.count == 1, !incomplete else { return nil }
+                guard named.isEmpty, candidates.count == 1, !incomplete else { return nil }
                 required.insert(candidates[0])
             } else {
                 if incomplete && requiresPriorEvenIfEmpty(text) { return nil }
@@ -129,47 +160,114 @@ enum HomeReplyHistory {
                 required = Set(users.indices)
             }
         }
-        // Adjacency belongs to the authorized transcript, not the packed
-        // array. A missing predecessor can never be replaced by an older pair.
-        var dependent = [Int]()
-        for index in users.indices {
-            let line = users[index].lowercased()
-            guard !freshTopic(line) else { continue }
-            let edit = line.contains(/\b(?:correction|actually|instead|replace|changed?|wrong|withdraw|cancel|not|no longer)\b|更正|改为|改成|换成|不是|不对|不要|撤回|作废|有误|说错/)
-            let relative = line.contains(/^\s*(?:它|这个|那个|其余|其他条件|\b(?:it|its|that|same)\b)/)
-            guard edit || relative else { continue }
-            let reference = HistoryQuery(line)
-            let repeatsValue = reference.hasIdentifier && required.contains { earlier in
-                earlier < index && reference.identifierSupport(in: users[earlier]) != nil
-            }
-            if !subjects[index].isEmpty || repeatsValue {
-                required.insert(index)
-            } else if order[index] > 0 {
-                guard index > 0, order[index] - order[index - 1] == 1 else { return nil }
-                dependent.append(index)
-                if required.contains(index - 1) { required.insert(index) }
-            }
-        }
-        // A reduction in this very request cannot detach a kept follow-up.
-        for index in dependent.reversed() where required.contains(index) { required.insert(index - 1) }
-        // Questions which merely ask for the field cannot establish an
-        // answer supplied exclusively by the assistant.
-        if recall && !first && !recent && required.allSatisfy({ index in
+        func asksOnly(_ index: Int) -> Bool {
             let line = users[index].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             return line.contains(/^(?:what|which|when|where|whose|how|can you|could you)\b[^.?!]*\?$/) ||
                 line.contains(/^[^。！？]+(?:多少|什么|哪[个里天])[^。！？]*[?？]$/)
-        }) { return nil }
+        }
+        // Adjacency belongs to the authorized transcript, not the packed
+        // array. A missing predecessor can never be replaced by an older pair.
+        let keys = users.map { HistoryQuery($0).identifiers }
+        var predecessor = Set<Int>()
+        var continuation = Set<Int>()
+        for index in users.indices {
+            let line = users[index].lowercased()
+            guard !freshTopic(line) else { continue }
+            let edit = isEdit(line), relative = pointsBack(line)
+            let implicit = subjects[index].isEmpty
+            if !implicit && (edit || relative) { required.insert(index) }
+            let repeatsKey = !keys[index].isEmpty && users.indices.prefix(index).contains {
+                !keys[$0].isDisjoint(with: keys[index])
+            }
+            let follows = implicit && !repeatsKey && (edit || assignsField(line) ||
+                line.contains(/^\s*(?:它|这个|那个|其余|其他条件|\b(?:it|its|that|same)\b)/))
+            // A complete opening statement can introduce its own referent.
+            // A retained turn at a later position cannot claim that exception.
+            if relative && !repeatsKey && (order[index] > 0 || keys[index].isEmpty) {
+                predecessor.insert(index)
+            }
+            if follows && order[index] > 0 {
+                guard index > 0, order[index] - order[index - 1] == 1 else { return nil }
+                predecessor.insert(index)
+                continuation.insert(index)
+            }
+        }
+        // At most six authorized user turns. Follow a repeated identifier
+        // across gaps, but bind a relative phrase only to its actual parent.
+        // A later turn may be the first one to give an earlier value a name.
+        func linked(_ seeds: Set<Int>) -> Set<Int>? {
+            var group = seeds
+            for _ in users.indices {
+                let before = group
+                let identifiers = Set(group.flatMap { keys[$0] })
+                group.formUnion(users.indices.filter { !keys[$0].isDisjoint(with: identifiers) })
+                for index in predecessor.intersection(group) {
+                    guard index > 0, order[index] - order[index - 1] == 1 else { return nil }
+                    if recall && asksOnly(index - 1) { return nil }
+                    group.insert(index - 1)
+                }
+                for index in continuation where group.contains(index - 1) { group.insert(index) }
+                if group == before { break }
+            }
+            return group
+        }
+        // Qualifiers may span a linked pair. Two unrelated records must
+        // never supply half of a single object's name each.
+        func coversName(_ group: Set<Int>) -> Bool {
+            let found = Set(group.flatMap { subjects[$0] })
+            let characters = Set<Character>(found.joined())
+            return named.subtracting(found).allSatisfy { term in
+                // A bigram across a boundary between two named Han
+                // attributes need not occur as one contiguous token.
+                term.unicodeScalars.allSatisfy { $0.properties.isIdeographic } && term.allSatisfy(characters.contains)
+            }
+        }
+        if partial && !multiple {
+            let groups = required.compactMap { linked([$0]) }.filter(coversName)
+            guard !groups.isEmpty else { return nil }
+            required = Set(groups.joined())
+        } else {
+            guard let group = linked(required), !partial || coversName(group) else { return nil }
+            required = group
+        }
+        // Questions which merely ask for the field cannot establish an
+        // answer supplied exclusively by the assistant.
+        if recall && !first && !recent && required.allSatisfy(asksOnly) { return nil }
         return required
     }
 
-    /// On overflow drop the unrelated pairs together. An independent turn
-    /// still evicts one old pair at a time, keeping as much recency as fits.
+    /// Leave compact context in place for the real tokenizer's next fit.
+    /// Pair size orders optional removals only. It never decides evidence,
+    /// clips a message, or overrides the host's required source IDs.
     static func reducing(_ current: ModelContext, requiredPairs: Int) throws -> ModelContext {
         guard current.history.count > requiredPairs * 2 else { throw ModelExecutionError.inputLimit }
-        var reduced = try droppingOldest(current)
-        while requiredPairs > 0 && reduced.history.count > requiredPairs * 2 {
-            reduced = try droppingOldest(reduced)
+        guard requiredPairs > 0 else { return try droppingOldest(current) }
+        var minimum = current
+        while minimum.history.count > requiredPairs * 2 {
+            minimum = try droppingOldest(minimum)
         }
+        let pinned = Set(minimum.history.compactMap(\.sourceMessageID))
+        guard pinned.count == requiredPairs else { throw ModelExecutionError.inputLimit }
+        var remove = Set<UUID>()
+        var oldest: UUID?
+        for index in stride(from: 0, to: current.history.count, by: 2) {
+            let user = current.history[index], reply = current.history[index + 1]
+            guard let id = user.sourceMessageID, !pinned.contains(id) else { continue }
+            if oldest == nil { oldest = id }
+            if user.text.utf8.count + reply.text.utf8.count > 2_048 { remove.insert(id) }
+        }
+        if remove.isEmpty, let oldest { remove.insert(oldest) }
+        // An optional orphan can otherwise look like a correction to a
+        // different, newly adjacent record in the sparse prompt.
+        for index in stride(from: 2, to: current.history.count, by: 2) {
+            guard let prior = current.history[index - 2].sourceMessageID, remove.contains(prior),
+                  let id = current.history[index].sourceMessageID, !pinned.contains(id) else { continue }
+            let line = current.history[index].text.lowercased()
+            if pointsBack(line) || isEdit(line) || assignsField(line) { remove.insert(id) }
+        }
+        guard !remove.isEmpty else { throw ModelExecutionError.inputLimit }
+        var reduced = current.prioritizing(citations: [], messages: pinned, lowerPriority: remove)
+        for _ in remove { reduced = try droppingOldest(reduced) }
         return reduced
     }
 

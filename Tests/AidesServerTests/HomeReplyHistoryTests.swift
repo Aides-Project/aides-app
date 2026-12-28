@@ -5,6 +5,88 @@ import Testing
 @testable import AidesServer
 
 struct HomeReplyHistoryTests {
+    @Test func sixTurnSwapsKeepTheOriginalAndTheFieldEvenWhenOnlyOneNamesTheObject() throws {
+        // Only one user turn varies. The same adjacent, complete pair must
+        // reach the model in both arms, including its distinguishing value.
+        for value in ["RN-37", "YG-82"] {
+            let english = ["The new label reads \(value).", "Use that label for the violet suitcase.",
+                           "Sort the entries.", "Explain fractions.", "List some examples.", "Summarize the list."]
+            let chinese = ["我在说白瓷茶壶。", "编号是 \(value)。", "整理下面的清单。", "合并重复项。", "列出例子。", "总结清单。"]
+            for (question, users) in [("What label did I give the violet suitcase?", english),
+                                      ("我之前说的白瓷茶壶编号是多少？", chinese)] {
+                let needed = try #require(HomeReplyHistory.required(question, users: users))
+                #expect(needed == [0, 1])
+                let kept = try packedUsers(question, users: users, bulky: [2, 3, 4, 5])
+                #expect(kept == Array(users.prefix(2)))
+                #expect(kept.contains { $0.contains(value) })
+            }
+        }
+    }
+
+    @Test func aRepeatedKeyCanCarryAnUpdateOutsideTheHighestScoringTurn() throws {
+        for value in ["Fjord", "Pine"] {
+            let users = ["The winter cabin is listed under CC-57.", "Review this chart.", "CC-57: name = \(value).",
+                         "List some recipes.", "Show the ingredients.", "Compare the dishes."]
+            let question = "What name did I give the winter cabin?"
+            let kept = try packedUsers(question, users: users, bulky: [1, 3, 4, 5])
+            #expect(kept == [users[0], users[2]])
+            #expect(HomeReplyHistory.required(question, users: users) == [0, 2])
+        }
+    }
+
+    @Test func anUnverifiedQualifierOrDetachedAntecedentCannotBorrowASimilarValue() {
+        let ask = "What label did I give the violet suitcase?"
+        #expect(HomeReplyHistory.required(ask, users: ["The silver suitcase label is AB-10."], positions: [4]) == nil)
+        #expect(HomeReplyHistory.required(ask, users: ["Use that label for the violet suitcase."], positions: [4]) == nil)
+        #expect(HomeReplyHistory.required(ask, users: ["What label looks best?", "Use that label for the violet suitcase."]) == nil)
+        #expect(HomeReplyHistory.required("我之前说的白瓷茶壶编号是多少？",
+                                          users: ["玻璃茶壶编号是 AW-71。"]) == nil)
+        #expect(HomeReplyHistory.required("我之前说的白瓷茶壶编号是多少？",
+                                          users: ["编号是 AW-71。", "白瓷茶壶沿用这个编号。"], positions: [0, 3]) == nil)
+    }
+
+    @Test func onlyLinkedMentionsCanJointlyQualifyASingleObject() {
+        let ask = "What label did I give the violet suitcase?"
+        let linked = ["The violet one has label CP-40.", "That one is my suitcase."]
+        #expect(HomeReplyHistory.required(ask, users: linked) == [0, 1])
+        #expect(HomeReplyHistory.required(ask, users: ["A violet handbag has label L-7.", "The red suitcase is E-9."]) == nil)
+        #expect(HomeReplyHistory.required(ask, users: ["This is my violet suitcase. Its label is KB-61."]) == [0])
+        #expect(HomeReplyHistory.required("我之前说的白瓷茶壶编号是多少？",
+                                          users: ["白瓷款编号是 AW-71。", "刚才那个是茶壶。"]) == [0, 1])
+    }
+
+    @Test func overflowKeepsCompactAuthoredContextAlongsideNamedEvidence() throws {
+        let users = ["The passphrase will be wintergreen.", "Make a chart.", "My snowmobile label is LT-73.",
+                     "Check the totals.", "Render a table.", "Count the rows."]
+        let kept = try packedUsers("What label did I give my snowmobile?", users: users, bulky: [1, 3, 4, 5])
+        #expect(kept == [users[0], users[2]])
+    }
+
+    @Test func packingDoesNotRebindAnUnrelatedCorrectionToTheNamedObject() throws {
+        let users = ["The trailer label is SR-72.", "Here is the freight manifest.", "Its label is BF-38.",
+                     "Show all rows.", "Review the sizes.", "Sort the list."]
+        let kept = try packedUsers("What label did I give the trailer?", users: users, bulky: [1, 3, 4, 5])
+        #expect(kept == [users[0]])
+    }
+
+    private func packedUsers(_ question: String, users: [String], bulky: Set<Int>) throws -> [String] {
+        let needed = try #require(HomeReplyHistory.required(question, users: users))
+        let ids = users.map { _ in UUID() }
+        let noise = String(repeating: "Unrelated list entry.\n", count: 900)
+        let messages = users.indices.flatMap { index in
+            [ModelMessage(role: .user, text: users[index], localOnly: true, sourceMessageID: ids[index]),
+             ModelMessage(role: .assistant, text: bulky.contains(index) ? noise : "Noted.", localOnly: true)]
+        }
+        var context = ModelContext(applicationInstructions: "Test", history: messages,
+                                   currentMessage: .init(role: .user, text: question, localOnly: true))
+            .prioritizing(citations: [], messages: Set(needed.map { ids[$0] }))
+        while try context.inputBytes() > 65_536 {
+            context = try HomeReplyHistory.reducing(context, requiredPairs: needed.count)
+        }
+        #expect(context.history.count.isMultiple(of: 2))
+        return context.history.filter { $0.role == .user }.map(\.text)
+    }
+
     @Test func implicitEditsCannotCrossOmittedUserTurns() {
         let question = "What label did I give my helmet?"
         let records = ["My helmet label was AS-17.", "Actually, use PT-8 instead."]
