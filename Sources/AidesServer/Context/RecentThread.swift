@@ -18,9 +18,15 @@ extension TaskContext {
         let first = question.prefix { !marks.contains($0) }
         let topic = HistoryQuery(String(first))
         guard let end = question.lastIndex(where: { marks.contains($0) }),
-              first.endIndex < end, !topic.hasIdentifier, topic.searchTerms.count <= 3 else { return topic }
+              first.endIndex < end, !topic.hasIdentifier else { return topic }
         let next = HistoryQuery(String(question[question.index(after: first.endIndex)..<end]))
-        return next.searchTerms.count > topic.searchTerms.count ? next : topic
+        if topic.searchTerms.count <= 3 { return next.searchTerms.count > topic.searchTerms.count ? next : topic }
+        // Do not discard a potentially meaningful opening clause. A short
+        // lead-in can itself have four terms even without naming a topic.
+        if first.utf8.count <= 40, !next.hasIdentifier, next.searchTerms.count >= 2 * topic.searchTerms.count {
+            return HistoryQuery(String(first) + " " + String(question[question.index(after: first.endIndex)..<end]))
+        }
+        return topic
     }
 
     /// A strong topic hit can be the start of an exchange, with the
@@ -266,8 +272,27 @@ extension TaskContext {
                             return stem.count >= 4 ? stem : nil
                         })
                     }
-                    guard a.contains(/\p{Han}/) != anchor[0].text.contains(/\p{Han}/),
-                          !stems(a).isDisjoint(with: stems(b)) else { continue }
+                    let initial = anchor[0].text
+                    let left = stems(a), right = stems(b)
+                    let overlaps = !left.isDisjoint(with: right)
+                    if !overlaps || a.contains(/\p{Han}/) == initial.contains(/\p{Han}/) {
+                        // An explicit partial reversion links the last
+                        // two fields only if it also connects back to
+                        // the initial statement. An isolated shared word
+                        // (or an unrelated pair of edits) is insufficient.
+                        guard specific, keys.isEmpty,
+                              b.contains(/撤[回销]|作废|(?i:\b(?:revert|undo|scratch|go back)\b)/) else { continue }
+                        func names(_ text: String) -> Set<Substring> {
+                            Set(text.split(whereSeparator: { !$0.isLetter }).dropFirst().filter {
+                                $0.count >= 2 && $0.first?.isUppercase == true
+                            })
+                        }
+                        let revisits = !subjectTerms.isDisjoint(with: HistoryQuery(b).searchTerms)
+                        let replaces = a.contains(/(?i:\b(?:this|that)\b)|[这那]\p{Han}/)
+                        let connects = overlaps || !names(a).isDisjoint(with: names(b))
+                        guard (overlaps && !stems(initial).isDisjoint(with: left)) ||
+                            (revisits && (connects || replaces)) else { continue }
+                    }
                 }
             }
             if group.count > selected.count, selected.isSubset(of: group) {
