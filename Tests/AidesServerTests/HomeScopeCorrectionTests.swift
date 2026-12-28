@@ -1,0 +1,163 @@
+import AidesCore
+import Foundation
+import Testing
+@testable import AidesServer
+
+struct HomeScopeCorrectionTests {
+    private func nameDevices(_ f: OperationFixture, peer: String = "Lantern") async throws {
+        try await f.service.store.update { state in
+            var board = state.devices ?? DeviceBoard()
+            board.host = f.owner
+            board.aliases = [DeviceAlias(f.owner, value: "Juniper"), DeviceAlias(f.peer, value: peer)]
+            state.devices = board
+            state.revise()
+        }
+    }
+
+    private func queue(_ title: String, in f: OperationFixture, from device: UUID, to target: UUID) async throws -> UUID {
+        let id = UUID()
+        _ = try await f.service.createChat(.init(title: title, role: .task, projectID: nil, areaID: nil, id: id),
+                                           deviceID: device)
+        let input = NewMessage(text: "Never project this body", modelID: f.model.id, approveCloud: false,
+                               cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
+                               toolkitResourceID: nil, toolkitMailAccountID: nil, targetDevice: target)
+        _ = try await f.service.message(in: id, input: input, deviceID: device)
+        return id
+    }
+
+    private func pending(_ f: OperationFixture, in id: UUID, question: String) async throws -> HomeAgentSnapshot {
+        let current = try await f.service.homeSnapshot(f.owner)
+        var ask = HomeAgentAction(workspaceID: current.workspaceID, action: .ask)
+        ask.conversationID = id
+        ask.question = question
+        let first = try await f.service.homeAction(ask, device: f.owner)
+        #expect(first.scopeCorrections?[id] == nil)
+        ask.question = "Unknown Pier"
+        return try await f.service.homeAction(ask, device: f.owner)
+    }
+
+    private func request(_ snapshot: HomeAgentSnapshot, id: UUID, origin: HomeScopeCorrection.Choice,
+                         target: HomeScopeCorrection.Choice, zh: Bool = false) throws -> HomeAgentAction {
+        let correction = try #require(snapshot.scopeCorrections?[id])
+        var edit = correction.initial
+        edit.origin = origin
+        edit.target = target
+        var action = HomeAgentAction(workspaceID: snapshot.workspaceID, action: .ask)
+        action.conversationID = id
+        action.scopeEdit = edit
+        action.language = zh ? "zh" : "en"
+        return action
+    }
+
+    @Test(arguments: [false, true])
+    func aPrivateCorrectionAfterRestartAppliesBothRolesToTheSameRun(_ zh: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        try await nameDevices(f)
+        let chosen = try await queue("Cobalt", in: f, from: f.owner, to: f.peer)
+        _ = try await queue("Other target", in: f, from: f.owner, to: f.owner)
+        _ = try await queue("Other source", in: f, from: f.peer, to: f.peer)
+        let id = UUID()
+        let prior = try await pending(f, in: id, question: "List queued tasks from North Pier.")
+        let offered = try #require(prior.scopeCorrections?[id])
+        #expect(offered.title == nil && offered.statuses == [.queued])
+        #expect(offered.initial.turn == 1 && offered.initial.revision == prior.revision)
+        #expect(offered.initial.origin == .pending && offered.initial.target == .unrestricted)
+        #expect(Set(offered.devices.map(\.id)) == [f.owner, f.peer])
+        let wire = try AppJSON.encoder().encode(prior)
+        let decoded = try AppJSON.decoder().decode(HomeAgentSnapshot.self, from: wire)
+        #expect(decoded.scopeCorrections == prior.scopeCorrections)
+        #expect(!String(decoding: wire, as: UTF8.self).contains("Cobalt"))
+        let reopened = try await AidesService(host: f.service.host)
+        let other = try await reopened.homeSnapshot(f.peer)
+        #expect(other.scopeCorrections == nil && other.conversations.isEmpty)
+        let snapshot = try await reopened.homeSnapshot(f.owner)
+        let edit = try request(snapshot, id: id, origin: .device(f.owner), target: .device(f.peer), zh: zh)
+        await #expect(throws: (any Error).self) { try await reopened.homeAction(edit, device: f.peer) }
+        let corrected = try await reopened.homeAction(edit, device: f.owner)
+        let turns = try #require(corrected.conversations.first { $0.id == id }?.turns)
+        let sent = try #require(edit.scopeEdit)
+        #expect(turns.count == 3 && corrected.scopeCorrections == nil)
+        #expect(turns.last?.question == snapshot.scopeCorrections?[id]?.question(for: sent, chinese: zh))
+        #expect(turns.last?.tasks?.map(\.chatID) == [chosen])
+        #expect(!String(describing: turns.last).contains("Never project"))
+        await #expect(throws: (any Error).self) { try await reopened.homeAction(edit, device: f.owner) }
+        #expect(try await reopened.homeSnapshot(f.owner).conversations.first?.turns == turns)
+    }
+
+    @Test func explicitRemovalOfTheTargetKeepsTheQuotedTitle() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        try await nameDevices(f)
+        let named = try await queue("Lantern", in: f, from: f.owner, to: f.peer)
+        _ = try await queue("Other", in: f, from: f.owner, to: f.peer)
+        let id = UUID()
+        let snapshot = try await pending(f, in: id, question: "List tasks named “Lantern” targeted at North Pier.")
+        let correction = try #require(snapshot.scopeCorrections?[id])
+        #expect(correction.title == "Lantern" && correction.statuses.isEmpty)
+        #expect(correction.initial.origin == .unrestricted && correction.initial.target == .pending)
+        let edit = try request(snapshot, id: id, origin: .unrestricted, target: .unrestricted)
+        let result = try await f.service.homeAction(edit, device: f.owner)
+        #expect(result.conversations.first?.turns.last?.tasks?.map(\.chatID) == [named])
+        #expect(result.scopeCorrections == nil)
+    }
+
+    @Test func malformedMixedAndStaleRequestsCannotCommit() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        try await nameDevices(f)
+        let id = UUID()
+        let s = try await pending(f, in: id, question: "List failed tasks from North Pier")
+        let good = try request(s, id: id, origin: .device(f.peer), target: .unrestricted)
+        let initial = try #require(good.scopeEdit)
+        var mixed = good
+        mixed.question = "List all tasks"
+        var bound = good
+        bound.itemID = "hidden"
+        bound.version = "hidden"
+        var configuration = good
+        configuration.settings = s.settings
+        var outdated = good
+        outdated.scopeEdit = .init(revision: initial.revision, turn: 0, origin: initial.origin, target: initial.target)
+        var spoof = good
+        spoof.scopeEdit?.origin = .device(UUID())
+        var unresolved = good
+        unresolved.scopeEdit?.target = .pending
+        var erase = HomeAgentAction(workspaceID: s.workspaceID, action: .clear)
+        erase.scopeEdit = initial
+        var legacy = good
+        legacy.scopeEdit = nil
+        for attempt in [mixed, bound, configuration, outdated, spoof, unresolved, erase, legacy] {
+            await #expect(throws: (any Error).self) { try await f.service.homeAction(attempt, device: f.owner) }
+        }
+        let unchanged = try await f.service.homeSnapshot(f.owner)
+        #expect(unchanged == s)
+        _ = try await f.service.revoke(f.peer, deviceID: f.owner)
+        await #expect(throws: (any Error).self) { try await f.service.homeAction(good, device: f.owner) }
+        let refreshed = try await f.service.homeSnapshot(f.owner)
+        #expect(refreshed.scopeCorrections?[id]?.devices.map(\.id) == [f.owner])
+        let revoked = try request(refreshed, id: id, origin: .device(f.peer), target: .unrestricted)
+        await #expect(throws: (any Error).self) { try await f.service.homeAction(revoked, device: f.owner) }
+    }
+
+    @Test func pausedSourcesAndAmbiguousAliasesStayOutOfCorrections() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        try await nameDevices(f)
+        _ = try await ContinuityConversation(fixture: f).reply("Make a list", peer: true)
+        let id = UUID()
+        let snapshot = try await pending(f, in: id, question: "List completed tasks from North Pier")
+        let edit = try request(snapshot, id: id, origin: .device(f.peer), target: .unrestricted)
+        let revision = await f.service.store.snapshot().memorySettings.revision
+        let pause = MemoryEdit(revision, .automatic(.chat(f.chat.id), false))
+        try await f.service.store.update { try $0.editMemory(pause, device: f.peer) }
+        await #expect(throws: (any Error).self) { try await f.service.homeAction(edit, device: f.owner) }
+        let latest = try await f.service.homeSnapshot(f.owner)
+        let retry = try request(latest, id: id, origin: .device(f.peer), target: .unrestricted)
+        let result = try await f.service.homeAction(retry, device: f.owner)
+        #expect(result.conversations.first?.turns.last?.tasks == nil && result.scopeCorrections == nil)
+        try await nameDevices(f, peer: "JUNIPER")
+        let ambiguous = try await pending(f, in: UUID(), question: "List queued tasks from North Pier")
+        #expect(ambiguous.scopeCorrections == nil)
+    }
+}
