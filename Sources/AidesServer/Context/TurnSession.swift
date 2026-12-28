@@ -715,7 +715,8 @@ struct TurnSession: Sendable {
         let recalls = !continuing && !reminder && TaskContext.recalls(question)
         let short = question.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters)).lowercased()
         guard !Self.isGreeting(question) else { return false }
-        if base.attachments.isEmpty && short.range(of: "^(只检查|仅限|限于|只看|only (check|consider)|scope:|limit to)\\s*[a-z0-9 ._-]+$",
+        if request.basis?.lookupScope?.named != true && base.attachments.isEmpty &&
+            short.range(of: "^(只检查|仅限|限于|只看|only (check|consider)|scope:|limit to)\\s*[a-z0-9 ._-]+$",
             options: .regularExpression) != nil { return false }
         let asks = RecallPolicy.direct(question).range(of: "核对|核实|打开|查阅|对照|规范|参考|检索|根据|要求|标准|review|compare|check|verify|consult|according to|look up|[?？]",
                                   options: [.regularExpression, .caseInsensitive]) != nil
