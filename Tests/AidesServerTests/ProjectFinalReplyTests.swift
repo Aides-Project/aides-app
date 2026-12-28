@@ -3,6 +3,9 @@ import AidesCore
 import Foundation
 import Testing
 @testable import AidesServer
+#if canImport(MLX)
+import enum MLXLMCommon.Generation
+#endif
 
 struct ProjectFinalReplyTests {
     @Test(arguments: [true, false])
@@ -16,8 +19,22 @@ struct ProjectFinalReplyTests {
         let model = try #require(app.models.first { $0.kind == .mlx && $0.canRun })
         let client = ModelClient(exchange: { _ in throw ModelExecutionError.unavailable },
             exchangeLines: { _, _ in throw ModelExecutionError.unavailable },
-            localGenerate: { _, _, _ in
+            localGenerate: { request, _, emit in
+                #expect(request.localDraft == nil)
+                #if canImport(MLX)
+                let events = AsyncStream<Generation> { stream in
+                    stream.yield(.reasoning("hidden project fixture"))
+                    stream.yield(.info(.init(promptTokenCount: 317, generationTokenCount: 83,
+                                             promptTime: 0, generationTime: 0, stopReason: limit ? .length : .stop)))
+                    stream.finish()
+                }
+                return try await MLXRuntime.consume(events, worker: Task {}, request: request, promptTokens: 317) { text in
+                    Issue.record("A reasoning-only stream has no preview")
+                    await emit(text)
+                }
+                #else
                 throw limit ? ModelExecutionError.outputLimit : ModelExecutionError.unexpectedResponse
+                #endif
             })
         let gateway = ModelGateway(host: f.service.host, store: store, chatGPT: f.service.chatGPT,
                                    localModels: local.library, client: client)
@@ -52,6 +69,19 @@ struct ProjectFinalReplyTests {
         let run = try #require(initial.runs.first)
         #expect(initial.app.chats.first?.messages.map(\.role) == [.user])
         let reopened = try await AidesService(host: f.service.host)
+        let persisted = await reopened.store.snapshot()
+        let calls = persisted.context.calls.values.filter { $0.taskID == task && $0.purpose == .reply }
+        try #require(calls.count == 1)
+        let call = try #require(calls.first)
+        #expect(call.dispatchedAt != nil)
+        #if canImport(MLX)
+        #expect(call.receivedAt != nil && call.inputTokens == 317 && call.outputTokens == 83)
+        #expect(persisted.app.metrics.requests == 1 && persisted.app.metrics.inputTokens == 317)
+        #expect(persisted.app.metrics.outputTokens == 83 && persisted.app.metrics.networkBytes == 0)
+        #else
+        // A transport error with no completion must leave the reservation unpriced.
+        #expect(call.receivedAt == nil && call.inputTokens == nil && call.outputTokens == nil)
+        #endif
         let page = try await reopened.taskProgress(task, after: 0, deviceID: f.peer)
         let event = try #require(page.summary)
         try #require(event.status == .failed)
