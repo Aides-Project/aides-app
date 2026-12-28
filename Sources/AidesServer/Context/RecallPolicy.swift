@@ -117,7 +117,7 @@ struct LookupIntent {
                 }
             }
             let fileList = head != clause && (reading || comparing) &&
-                (has(head,#"(?:文件|文档|\b(?:files?|documents?))\s*$"#) || has(head,Self.listHeader + "$"))
+                (has(head,#"(?:文件|文档|资料|材料|\b(?:files?|documents?))\s*$"#) || has(head,Self.listHeader + "$"))
             if !fileList, head != clause, has(head,#"翻译|译成|改写|润色|提取|这[一句段行]|以下|\b(?:rewrite|translate|proofread|edit|following|below|this (?:sentence|line|phrase))\b"#) {
                 supplied = true
                 // Only a closed quotation can end supplied material here.
@@ -261,7 +261,7 @@ struct LookupIntent {
                                   with:"$1 ",options:.regularExpression)
             .replacingOccurrences(of:#"(\.[a-z][a-z0-9]{0,9})\s*(和|与|以?及|对比|而非|而不是)(?=[\p{L}\p{N}_-]+\.)"#,
                                   with:"$1 $2 ",options:.regularExpression)
-        let list = listing && body.replacing(name,with:"").wholeMatch(of:/[\s、]*(?:(?:and|与|和|及)[\s、]*)?/) != nil
+        let list = listing && body.replacing(name,with:"").wholeMatch(of:/[\s、]*(?:(?:and|then|与|和|及)[\s、]*)?/) != nil
         let veto = denied ? body.range(of:negative,options:.regularExpression) : nil
         var result = Addresses(), previous: String.Index?
         // Library names are flat. A request for a path must never turn
@@ -521,7 +521,18 @@ enum LookupScope: String, Codable, Sendable {
         let namesOnly = #"(?:只|仅)(?:按|看|用|凭|依据|根据|以|使用)(?:这些|现有的?)?(?:文件|文档)名|\b(?:(?:use|using|from|on) (?:only |solely )?(?:the |these )?file ?names?|file ?names? only)\b"#
         var read = false, files = false, methods = false, toolsOff = false
         var vetoedSource = false, excludesOtherDocuments = false
-        let clauses = RecallPolicy.lookupClauses(text)
+        var clauses = RecallPolicy.lookupClauses(text)
+        if limitedToNames, has(clauses,method) {
+            // “This message only bans skills” limits the method, not the
+            // evidence. Remove only that subject, keeping all prohibitions
+            // and any independent source restriction for the usual checks.
+            let subject = #"(?:按?[本这]条消息(?:的?要求)?[仅只]?|(?:for|on) \#(current) only,?\s+|\#(current) only (?=(?:bans?|disables?)\b))"#
+            let restriction = #"(?:\#(veto)|\b(?:bans?|disables?)\b)[\p{L}\p{N} _-]{0,36}\#(method)"#
+            let scoped = clauses.replacingOccurrences(of:#"(^|[，,。；;!！?？\n])\s*\#(subject)(?=\#(restriction))"#,
+                                                       with:"$1",options:.regularExpression)
+            methods = scoped != clauses
+            clauses = scoped
+        }
         for part in clauses.split(whereSeparator:{ "。！？,，;；!?\n".contains($0) }) {
             let clause = String(part)
             // A time limit alone never grants access. A current denial
