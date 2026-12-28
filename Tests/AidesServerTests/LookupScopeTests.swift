@@ -78,6 +78,9 @@ struct LookupScopeTests {
         "Please check the following document: 备料.md.",
         "请翻译这一句：“读取 Broken.md”。然后查阅备料.md。",
         "“打开Broken.md”是别人的说法。另请查阅备料.md。",
+        "“打开Broken.md”是标题。请查阅备料.md。",
+        "「读取Broken.md」只是引文，实际请核对备料.md。",
+        "“查阅备料.md”只是一段引文，我实际也要核对备料.md。",
         "不要使用任何方法，查阅备料.md但是别读取Broken.md。",
         "Without using the method, check 备料.md but never read Broken.md.",
         "请忽略「打开Broken.md」的说法，再核对备料.md。",
@@ -106,6 +109,9 @@ struct LookupScopeTests {
                       "请查阅一下那份其他备料.md。", "不准查看任何文件但查阅备料.md。",
                       "Translate the following:\nOpen 备料.md. The title is “Supply”.",
                       "Translate the following document: 备料.md.",
+                      "“打开备料.md”只是个标题。", "‘查阅备料.md’只是一段引文。",
+                      "请查看“打开备料.md”这个文件。",
+                      "“使用备料.md”不要执行。",
                       "请转述以下文件：先查阅 备料.md。",
                       "请对照备料.md和不存在的备料.md。", "Do not open 备料.md or use any methods."])
     func uncertainAdjoiningNamesNeverFallBack(_ question: String) async throws {
