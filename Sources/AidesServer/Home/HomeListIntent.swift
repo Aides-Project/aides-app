@@ -16,6 +16,11 @@ struct HomeListIntent {
         var raw = parsed.body.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
         // The responder is not the task's originating device. Keep a
         // separate device qualifier if the sentence contains both.
+        // Normalize a negative resultative verb as a failure predicate.
+        // “Not finished” has no such implication and remains ambiguous.
+        if raw.contains("没") || raw.contains("未") {
+            raw = raw.replacing(/(?:没能?|未能)(?:做|办|跑|执行)(?:成功|成)(?![功为])/, with: "失败")
+        }
         let original = raw
         if parsed.label == nil {
             let clause = HomeWorkspaceLanguage(raw)
@@ -303,11 +308,13 @@ extension ServerState {
     private static let homeOriginSyntax = (HomeOverviewQuery.chineseGrammar +
         ["其中", "清单", "列表", "里", "这组", "那组", "那些", "这些", "是不是", "刚才", "仅看"]).sorted { $0.count > $1.count }
 
-    func narrowingHomeSearch(_ prior: HomeOverviewQuery, by text: String, device: UUID, answer: HomeOverviewQuery.Participant? = nil) -> HomeOverviewQuery? {
+    func narrowingHomeSearch(_ prior: HomeOverviewQuery, by text: String, device: UUID,
+                             answer: HomeOverviewQuery.Participant? = nil, parsed: HomeTurnIntent? = nil) -> HomeOverviewQuery? {
         guard prior.focus == .progress, prior.deviceRole == nil || prior.deviceRole == .origin else { return nil }
-        var source = HomeOverviewQuery(text)
-        let intent = HomeListIntent(text)
-        let update = HomeScopeUpdate(intent, query: source)
+        let turn = parsed ?? HomeTurnIntent(text, initial: false)
+        var source = turn.query
+        let intent = turn.language
+        let update = turn.update
         if update == .removeOrigin {
             guard intent.language.states.count <= 1, source.terms.isEmpty, !intent.language.unsupportedFilter,
                   !intent.language.negatesStatus, !intent.groupsByOrigin, !intent.quoted else { return nil }
@@ -386,12 +393,14 @@ extension ServerState {
         if let index = cursor.originFilter {
             guard conversation.turns.indices.contains(index) else { return nil }
             let amendment = conversation.turns[index].question
-            if let supplied = homeDeviceAnswer(HomeListIntent(amendment), caller: device),
+            let turn = HomeTurnIntent(amendment, initial: false)
+            let answer = homeDeviceAnswer(turn.language, caller: device)
+            if let supplied = answer,
                let amended = HomeOverviewQuery.completing(conversation.turns[cursor.search].question,
                                                           initial: cursor.search == 0, with: supplied) {
                 base = amended
             } else if let amended = narrowingHomeSearch(base, by: amendment, device: device,
-                                                          answer: homeDeviceAnswer(HomeListIntent(amendment), caller: device)) {
+                                                         answer: answer, parsed: turn) {
                 base = amended
             } else { return nil }
         }
@@ -446,7 +455,7 @@ extension HomeListIntent {
               !text.contains(/(?:正在|还在|仍在|在)执行(?:中|着)?$/) else { return false }
         // A verification can refer to an entire prior list. The referent
         // cannot itself prove execution, even if every task has replied.
-        let outcome = text.contains(/\b(?:execute[d]?|deliver(?:ed)?|go through|went through|take effect|took effect|in effect|carried out|processed|get sent|gone through)\b/) ||
+        let outcome = text.contains(/\b(?:execute[d]?|deliver(?:ed)?|go through|went through|take effect|took effect|(?:put )?in(?:to)? effect|carried out|processed|get sent|gone through)\b/) ||
             text.contains(/生效|交付|执行|落实|办成|办到|办好|办完|送达|到[账帐]/)
         guard check || outcome && (endsInQuestion || text.contains(/了没|了吗|了么/)) else { return false }
         if outcome && !language.workspace { return true }

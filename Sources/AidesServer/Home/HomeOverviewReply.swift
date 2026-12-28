@@ -113,6 +113,10 @@ extension HomeOverviewPage {
                     "The previous search had no verified matches. Check the task name or try a different filter."]
             }
             if continuation { return lines + [zh ? "没有更多可核实的匹配项。" : "There are no more verified matches."] }
+            if attentionQuery == .interrupted && totalMatches == 0 {
+                return [zh ? "在当前可查的任务中，主页能核实的中断有 0 项。" :
+                    "Home can verify 0 interrupted tasks among the tasks it can check."]
+            }
             if countOnly && totalMatches == 0 {
                 return [zh ? "提问时可核实的匹配项共 0 项。" : "I can verify 0 matches in the current scope."]
             }

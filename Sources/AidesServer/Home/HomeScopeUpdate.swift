@@ -24,13 +24,75 @@ enum HomeScopeUpdate {
     }
 }
 
+/// Bind the request to a subject and an operation once per host lookup.
+/// This deliberately has no task records. It cannot grant authority, and
+/// a new call at commit time must construct it again from live state.
+struct HomeTurnIntent {
+    enum Target { case independent, single, page, population, unresolved }
+    enum Operation { case explanation, progress, draft, receipt, replies }
+    let language: HomeListIntent
+    let query: HomeOverviewQuery
+    let update: HomeScopeUpdate
+    let target: Target
+    let operation: Operation
+    let writing: HomeWriting
+
+    init(_ text: String, initial: Bool, parsed: HomeListIntent? = nil) {
+        let intent = parsed ?? HomeListIntent(text)
+        language = intent
+        let selection = HomeOverviewQuery(text, initial: initial, parsed: intent)
+        query = selection
+        update = HomeScopeUpdate(intent, query: selection)
+        let tokens = intent.language
+        let referring = intent.earlierPopulation || tokens.refersToList || tokens.priorReplyGroup
+        writing = HomeWriting(question: intent.subject.body)
+        if intent.isDefinition || intent.explainsProcess ||
+            (intent.independentReason && tokens.text.contains(/为什么|^why\s/)) {
+            operation = .explanation
+            target = .independent
+            return
+        }
+        if intent.subject.ambiguous { target = .unresolved }
+        else if selection.currentPage || selection.positionPage != nil { target = .page }
+        else if intent.quoted || selection.absolutePosition != nil || !selection.positions.isEmpty {
+            target = .single
+        } else if intent.wholeWorkspace || selection.countOnly && tokens.asksForTotal ||
+                    referring && !intent.singleReference || tokens.exceptionsOnly || selection.focus == .more {
+            target = .population
+        } else if intent.singleReference || intent.currentObjectProgress { target = .single }
+        else if selection.focus == .choose { target = .unresolved }
+        else { target = .independent }
+
+        if writing != .none { operation = .draft }
+        else if selection.replyCheck || tokens.checksReplies { operation = .replies }
+        else if intent.verifiesExternalOutcome { operation = .receipt }
+        else { operation = .progress }
+    }
+}
+
 extension HomeListIntent {
+    /// A noun being defined names a concept, not a workspace task.
+    var isDefinition: Bool {
+        let line = language.text
+        guard !subject.ambiguous, !language.refersToList, !language.refersToObject,
+              !line.contains(/我的|工作区|刚才|为什么|\b(?:my|workspace|earlier|why)\b/) else { return false }
+        if quoted {
+            return line.wholeMatch(of: /(?:what does|what is the meaning of)\s*(?:the (?:term|word|phrase))?\s*(?:mean)?/) != nil ||
+                line.contains(/^(?:请)?(?:解释|说明)?\s*(?:一下)?\s*(?:这个|这|一)?(?:词|术语|词语|概念)?(?:的)?(?:意思|含义|是什么意思|是什么含义|指什么)$/)
+        }
+        return line.wholeMatch(of: /(?:what does (?:the )?(?:term|word|phrase) [\p{L} -]+ mean|(?:please )?define (?:the )?(?:term|word|phrase) [\p{L} -]+)/) != nil ||
+            line.wholeMatch(of: /[\p{Han}]{1,10}(?:这个|这|一)(?:词|概念|术语)(?:的)?(?:是什么意思|指什么|是什么含义)/) != nil
+    }
+
     /// Parse the governed noun, never an arbitrary substring of the user's
     /// question. "on" without an origin verb is not an originating device.
     var sourceArgument: String? {
         let text = language.text
         guard !language.unsupportedFilter, !groupsByOrigin, !language.allDevices, !language.negatesStatus,
               !text.contains(/\b(?:project|area|since|between|before|after|yesterday|tomorrow)\b|项目|领域|昨天|明天|以来/) else { return nil }
+        if let match = text.wholeMatch(of: /(?:only )?from (.+?) instead/) {
+            return HomeOverviewQuery.key(String(match.1))
+        }
         if let match = text.firstMatch(of: /\b(?:i\s+)?(?:started|start|submitted|launched|created|initiated)\s+(?:on|from)\s+(?:my\s+)?([^,;.!?]+)$/) {
             return HomeOverviewQuery.key(String(match.1))
         }

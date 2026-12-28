@@ -16,6 +16,7 @@ struct HomeReplyPlan: Sendable {
     let model: ModelProfile?
     let chinese: Bool
     let promptBody: String
+    let standaloneExplanation: Bool
     let writing: HomeWriting
     let draft: HomeAgentConversation.Turn?
     let generalIndices: [Int]
@@ -60,11 +61,13 @@ struct HomeReplyPlan: Sendable {
                 throw Abort(.conflict)
             }
         }
-        let intent = HomeListIntent(question)
+        let turn = HomeTurnIntent(question, initial: conversation.turns.isEmpty)
+        let intent = turn.language
+        standaloneExplanation = turn.operation == .explanation
         promptBody = intent.subject.body
         let candidate = state.homeOverviewPage(question: question, snapshot: snapshot, conversation: conversation,
-                                               device: device, now: now, parsed: intent)
-        writing = candidate.focus == .change || intent.subject.ambiguous ? .none : HomeWriting(question: promptBody)
+                                               device: device, now: now, parsed: turn)
+        writing = candidate.focus == .change || intent.subject.ambiguous || standaloneExplanation ? .none : turn.writing
         var source = candidate
         var material: HomeAgentConversation.Turn?
         if writing == .revise, !HomeReplyHistory.freshTopic(question), prior?.lastWasDraft == true, let last = conversation.turns.last,
@@ -84,7 +87,7 @@ struct HomeReplyPlan: Sendable {
         }
         // A title, ordinal or bound notification can identify a task,
         // but the task's status cannot attest to an external side effect.
-        source.needsExternalReceipt = writing == .none && (intent.asksForExternalProof || intent.verifiesExternalOutcome) &&
+        source.needsExternalReceipt = writing == .none && (intent.asksForExternalProof || turn.operation == .receipt) &&
             source.issue == nil && source.replyCount == nil && !source.rows.isEmpty && source.focus != .change
         var used: [UUID] = []
         for row in source.rows {
@@ -109,7 +112,8 @@ struct HomeReplyPlan: Sendable {
               current.page.focus == page.focus, current.page.hasMore == page.hasMore,
               current.page.scope == page.scope, current.page.issue == page.issue,
               current.page.pendingOrigin == page.pendingOrigin, current.page.pendingLookup == page.pendingLookup,
-              current.page.unresolvedDevice == page.unresolvedDevice,
+              current.page.unresolvedDevice == page.unresolvedDevice, current.page.attentionQuery == page.attentionQuery,
+              current.page.restrictions == page.restrictions, current.page.needsExternalReceipt == page.needsExternalReceipt,
               current.page.totalMatches == page.totalMatches, current.page.firstDeadline == page.firstDeadline,
               current.page.rows.map({ $0.task?.authorization }) == page.rows.map({ $0.task?.authorization }),
               current.items == items, current.tasks == tasks else {

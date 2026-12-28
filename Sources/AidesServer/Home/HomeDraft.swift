@@ -47,7 +47,7 @@ extension HomeReplyPlan {
     }
 
     var modelHistoryIndices: [Int] {
-        guard page.focus == .general, writing == .none, !HomeReplyHistory.freshTopic(question) else { return [] }
+        guard page.focus == .general, !standaloneExplanation, writing == .none, !HomeReplyHistory.freshTopic(question) else { return [] }
         var history: [Int] = []
         for index in generalIndices.reversed() {
             let turn = conversation.turns[index]
@@ -68,7 +68,7 @@ extension HomeReplyPlan {
     }
 
     var missingPrior: Bool {
-        guard page.focus == .general, writing != .revise else { return false }
+        guard page.focus == .general, !standaloneExplanation, writing != .revise else { return false }
         if writing != .none { return HomeReplyHistory.requiresPriorEvenIfEmpty(question) && modelHistory.isEmpty }
         let indices = modelHistoryIndices
         let users = indices.map { conversation.turns[$0].question }
