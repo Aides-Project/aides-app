@@ -2,6 +2,7 @@
 import AidesCore
 import AppKit
 import SwiftUI
+import Synchronization
 import Testing
 @testable import AidesDesktop
 
@@ -13,6 +14,7 @@ private final class MemoryWindowTransport: URLProtocol, @unchecked Sendable {
     static let project = Project(name: "Atlas", areaID: area.id)
     static let brief = UUID(), style = UUID(), caption = UUID()
     static let pin = "src1:R1:pin:summary"
+    static let withdrawn = Mutex(false)
 
     private func scopeFixture(_ url: URL, zh: Bool) throws -> Data {
         let encoder = AppJSON.encoder()
@@ -32,6 +34,9 @@ private final class MemoryWindowTransport: URLProtocol, @unchecked Sendable {
             return try encoder.encode(MemorySettings(revision: 6, notes: [global, broad, local], disabled: [.global]))
         }
         if request.httpMethod == "POST", url.path == "/api/v1/context/options" {
+            if Self.withdrawn.withLock({ $0 }) {
+                return try encoder.encode(ContextOptions(revision: 7, items: [], supportsSelectedOnly: true, supportsMessageOnly: true))
+            }
             let items = [file] + [local, broad].map {
                 TurnOption($0.id, .instruction, "defaults", "", eligible: false, version: $0.version, displayScope: $0.scope)
             }
@@ -186,7 +191,7 @@ struct MemoryHierarchyWindowTests {
                         workspace.state.projects = [project]
                         let chat = Chat(title: zh ? "画册" : "Booklet", role: .task, projectID: project.id, areaID: area.id)
                         workspace.state.chats = [chat]
-                        for screen in ["project", "chat", "sources", "cloud", "reply"] {
+                        for screen in ["project", "chat", "sources", "stale", "message", "cloud", "reply"] {
                             do {
                                 try await exercise(workspace, scope: screen == "chat" ? .chat(chat.id) : .project(project.id),
                                                    prefs: preferences, theme: theme, narrow: narrow, zh: zh,
@@ -212,8 +217,8 @@ struct MemoryHierarchyWindowTests {
         let type = DesktopTypography(ui: narrow ? 20 : 13)
         let content: AnyView
         switch screen {
-        case "sources", "cloud":
-            let model = try #require(workspace.state.chatModels.first { $0.kind.isLocal == (screen == "sources") })
+        case "sources", "cloud", "stale", "message":
+            let model = try #require(workspace.state.chatModels.first { $0.kind.isLocal == (screen != "cloud") })
             var chat = try #require(workspace.state.chats.first)
             chat.modelID = model.id
             workspace.state.chats = [chat]
@@ -312,11 +317,37 @@ struct MemoryHierarchyWindowTests {
             if !pressed { try capture(screen + "-unpressed") }
             try #require(pressed, sourceLocation: location)
         }
-        if screen == "cloud" || screen == "sources" {
+        func reveal(_ id: String) async throws {
+            try await Task.sleep(for: .milliseconds(220))
+            host.layoutSubtreeIfNeeded()
+            let rect = try #require(control(id)?.accessibilityFrame?())
+            let scroll = try #require(views(NSScrollView.self, in: host).max {
+                ($0.documentView?.bounds.height ?? 0) < ($1.documentView?.bounds.height ?? 0)
+            })
+            let document = try #require(scroll.documentView)
+            let controlRect = document.convert(panel.convertFromScreen(rect), from: nil)
+            let clip = scroll.contentView
+            var viewport = clip.bounds
+            viewport.origin.y = controlRect.midY - viewport.height * 0.32
+            clip.scroll(to: clip.constrainBoundsRect(viewport).origin)
+            scroll.reflectScrolledClipView(clip)
+            try await Task.sleep(for: .milliseconds(180))
+            host.layoutSubtreeIfNeeded()
+            #expect(clip.bounds.intersects(controlRect))
+        }
+        if ["cloud", "sources", "stale", "message"].contains(screen) {
             let file = MemoryWindowTransport.brief.uuidString
+            if screen == "message" {
+                try await press("chat-message-only")
+                try await settle { control("preview-" + file) == nil && control("chat-message-only") != nil }
+                try await reveal("chat-message-only")
+                try capture(screen)
+                return
+            }
             if screen == "cloud" {
                 try await press("chat-context-lookup")
                 try await settle { named(L10n.text("Lookups may send this cloud model permitted results beyond your selection, including other areas and projects. Local-only content is excluded.")) != nil }
+                try await reveal("chat-context-lookup")
                 try capture(screen)
                 return
             }
@@ -325,12 +356,27 @@ struct MemoryHierarchyWindowTests {
             try await settle { named(excerpt) != nil }
             try await press("select-" + file)
             try await settle { control("chat-selected-only") != nil }
+            if screen == "stale" {
+                MemoryWindowTransport.withdrawn.withLock { $0 = true }
+                defer { MemoryWindowTransport.withdrawn.withLock { $0 = false } }
+                workspace.state.revision += 1
+                try await settle { control("chat-sources-reselect") != nil }
+                #expect(named(excerpt) == nil && control("select-" + file) == nil)
+                try capture(screen)
+                try await press("chat-sources-reselect")
+                try await settle { control("chat-message-only") != nil }
+                #expect(named(excerpt) == nil && control("select-" + file) == nil)
+                #expect(workspace.turnSelections.isEmpty)
+                return
+            }
             workspace.state.revision += 1
             try await Task.sleep(for: .milliseconds(150))
             try await settle { named(excerpt) != nil && control("chat-selected-only") != nil }
+            try await reveal("preview-" + file)
             try capture(screen)
             try await press("chat-selected-only")
             try await settle { control("preview-" + MemoryWindowTransport.style.uuidString) == nil }
+            try await reveal("chat-selected-only")
             try capture("limited")
             try await press("chat-context-use-once")
             let chat = try #require(workspace.state.chats.first)
@@ -369,6 +415,27 @@ struct MemoryHierarchyWindowTests {
             try await Task.sleep(for: .milliseconds(450))
             host.layoutSubtreeIfNeeded()
             try capture(screen)
+            if narrow {
+                try #require(panel.makeFirstResponder(nil))
+                panel.recalculateKeyViewLoop()
+                var reached = false
+                for _ in 0..<16 {
+                    panel.selectNextKeyView(nil)
+                    try await Task.sleep(for: .milliseconds(120))
+                    guard let button = control("memory-add"), let frame = button.accessibilityFrame?(),
+                          let view = panel.firstResponder as? NSView else { continue }
+                    let focused = view.convert(view.bounds, to: nil)
+                    if panel.convertFromScreen(frame).contains(CGPoint(x: focused.midX, y: focused.midY)) {
+                        reached = true
+                        break
+                    }
+                }
+                try await Task.sleep(for: .milliseconds(350))
+                try capture(screen + "-tab")
+                #expect(reached)
+                let frame = try #require(control("memory-add")?.accessibilityFrame?())
+                #expect(host.bounds.contains(host.convert(panel.convertFromScreen(frame), from: nil)))
+            }
             return
         }
         try #require(named(zh ? "添加记忆" : "Add memory") != nil)

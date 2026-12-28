@@ -440,6 +440,7 @@ private struct MemorySettingsPage: View {
                     if !adding {
                         Button(L10n.text("Add memory")) { navigate(.add(.fact)) }
                             .buttonStyle(editor.draft == nil ? .desktopFlatProminent : .desktopFlat)
+                            .focusable(true, interactions: .activate)
                             .accessibilityIdentifier("memory-add")
                     }
                 }
