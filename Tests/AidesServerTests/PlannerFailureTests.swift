@@ -140,3 +140,99 @@ struct PlannerFailureTests {
         }
     }
 }
+
+extension PlannerFailureTests {
+    // Observe the actual final handoff without modifying dispatch.
+    enum Inquiry: String, CaseIterable, Sendable {
+        case stop, malformed, deadline, empty, one, write, explain, revise, restrict
+
+        var request: String {
+            let list = "Check the first two rows of Catalog 0."
+            switch self {
+            case .write: return list + " If unavailable, write my invitation anyway."
+            case .explain: return list + " Explain how to reconcile two lists."
+            case .revise: return list + " Rewrite this message: the doors open at 4."
+            case .restrict: return "Do not read Catalog 0. Just explain how to sort a list."
+            default: return list
+            }
+        }
+    }
+
+    @Test(arguments: Inquiry.allCases)
+    func observePureReadGap(_ inquiry: Inquiry) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let host = f.service.host
+        let store = f.service.store
+        let local = try await ReviewTestLibrary(root: f.root, store: store)
+        try await AgentScaleTests().install(1, enabled: 1, perPackage: 1, on: f, paged: true)
+        let registry = ComponentRegistry(workspace: host.directory)
+        if inquiry == .one {
+            try await store.update { state in
+                let data = try #require(state.components.datasets.keys.first)
+                state.components.datasets[data]?.records["rows"] = [.object(["id": .string("parcel-88")])]
+                state.revise()
+            }
+        }
+        let state = await store.snapshot()
+        let model = try #require(state.app.models.first { $0.kind == .mlx && $0.canRun })
+        let binding = try #require(state.bindings?.first { $0.kind == .connector })
+        var pick = TurnSelection(revision: state.contextRevision ?? 0)
+        pick.modelID = model.id
+        pick.lookup = true
+        pick.approved = [binding.id]
+        let input = NewMessage(text: inquiry.request, modelID: model.id, approveCloud: false, cloudPreferenceRevision: nil,
+            computerObservation: nil, attachments: nil, toolkitResourceID: nil, toolkitMailAccountID: nil, selection: pick)
+        _ = try await f.service.message(in: f.chat.id, input: input, deviceID: f.peer)
+        let owner = try #require(try await store.claimQueuedReply())
+        let started = await store.snapshot()
+        let pin = try #require(started.context.requests[owner.run.id])
+        let base = try ChatContextPreparation.prepare(work: owner.run, model: model, snapshot: started)
+        let turn = try await TurnSession(pin, latest: fixedState(started), work: owner.run, model: model,
+            registry: registry, base: base, componentStore: store, componentHost: host)
+        let pure = turn.catalog.operations.count == 1 && turn.catalog.operations.contains { action in
+            action.explicit && action.effects == "read" && ReadConditions.pagedList(action) &&
+                ReadConditions.firstPageGoal(inquiry.request, action: action,
+                    method: nil, selected: true, returned: 0) != nil
+        }
+        if inquiry == .restrict { #expect(turn.catalog.operations.isEmpty) }
+        let events = Mutex<[Bool]>([])
+        let client = ModelClient(exchange: { _ in throw ModelExecutionError.unavailable },
+            exchangeLines: { _, _ in throw ModelExecutionError.unavailable }, localGenerate: { request, _, _ in
+                let active = await store.snapshot()
+                let receipts = active.agentReceipts(owner.run.id)
+                let source = request.context.blocks.flatMap { $0.offers ?? [] }.first { $0.op == "read_operation" }
+                if let source {
+                    let first = events.withLock { let new = $0.isEmpty; $0.append(false); return new }
+                    if first {
+                        switch inquiry {
+                        case .deadline: throw LookupTimedOut()
+                        case .malformed: return ModelOutput(text: "invalid", inputTokens: 12, outputTokens: 3)
+                        case .empty, .one:
+                            let text = #"{"requests":[{"op":"read_operation","handle":"\#(source.handle)","input":{"limit":2}}]}"#
+                            return ModelOutput(text: text, inputTokens: 19, outputTokens: 7)
+                        default: break
+                        }
+                    }
+                    return ModelOutput(text: #"{"action":"answer"}"#, inputTokens: 10, outputTokens: 3)
+                }
+                let seen = events.withLock { $0.contains(false) }
+                let context = request.context
+                let noMaterial = context.history.isEmpty && context.attachments.isEmpty &&
+                    context.excerpts.isEmpty && context.userUpdates.isEmpty &&
+                    !context.blocks.contains { $0.kind == .reference }
+                let candidate = pure && seen && noMaterial && receipts.isEmpty
+                print("READ_GAP case=\(inquiry.rawValue) exact=\(pure) lookup=\(seen) receipts=\(receipts.count) noMaterial=\(noMaterial) candidate=\(candidate)")
+                events.withLock { $0.append(candidate) }
+                return ModelOutput(text: "Fixture only.", inputTokens: 15, outputTokens: 4)
+            })
+        let gateway = ModelGateway(host: host, store: store, chatGPT: f.service.chatGPT,
+                                   localModels: local.library, client: client)
+        let status = await AgentRuntime(owner, gateway: gateway, notifications: ReplyNotifications(),
+                                        registry: registry, useLoop: true).run()
+        let end = await store.snapshot()
+        let calls = end.context.calls.values.filter { $0.taskID == owner.run.id && $0.dispatchedAt != nil }
+        #expect(status == .completed && calls.filter { $0.purpose == .reply }.count == 1)
+        #expect(events.withLock { $0.last } == [.deadline, .stop, .malformed].contains(inquiry))
+    }
+}
