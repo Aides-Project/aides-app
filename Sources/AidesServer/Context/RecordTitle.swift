@@ -5,6 +5,7 @@ import Foundation
 /// connector, enable lookup, map business synonyms or grant another read.
 struct RecordTitle: Equatable, Sendable {
     private let value: String
+    private(set) var target: SourceLocation?
 
     init?(_ raw: String, direct: String, operations: [ComponentContextRead]) {
         guard operations.contains(where: ReadConditions.pagedList) else { return nil }
@@ -14,21 +15,28 @@ struct RecordTitle: Equatable, Sendable {
         guard markers.count == 1, let marker = markers.first else { value = ""; return }
         var tail = raw[marker.range.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
         if let last = tail.last, ".。!?！？".contains(last) { tail.removeLast() }
+        var lists = operations.filter(ReadConditions.pagedList)
         if marker.output.hasPrefix("标题") {
+            let lead = raw[..<marker.range.lowerBound]
+            if let location = lead.firstMatch(of: /在\s*([^。，、；\n]{1,80}?)\s*[里中]\s*(?:查找|查[看阅询]?|读取?)\s*$/) {
+                let label = location.1.trimmingCharacters(in: .whitespaces)
+                lists = lists.filter { $0.component.caseInsensitiveCompare(label) == .orderedSame }
+            }
             if let end = tail.firstMatch(of: /\s*的(?:记录|条目)$/) { tail.removeSubrange(end.range) }
         } else {
-            // A preposition inside a name is not itself a field separator.
-            // Strip a trailing scope only against a real connector name.
-            for separator in tail.matches(of: /\s+(?:in|from)\s+/.ignoresCase()).reversed() {
+            // A missing source must not turn the remainder into part of
+            // a title on whichever other list happened to be available.
+            if let separator = tail.firstMatch(of: /\s+(?:in|from)\s+/.ignoresCase()) {
                 let suffix = tail[separator.range.upperBound...].lowercased()
-                guard operations.contains(where: { op in
-                    let scope = op.component.lowercased()
-                    return !scope.isEmpty && (suffix == scope || suffix.hasPrefix(scope + " in "))
-                }) else { continue }
+                lists = lists.filter { op in
+                    let label = op.component.lowercased()
+                    return !label.isEmpty && (suffix == label || suffix.hasPrefix(label + " in "))
+                }
                 tail = String(tail[..<separator.range.lowerBound])
-                break
             }
         }
+        if operations.contains(where: \.explicit) { lists.removeAll { !$0.explicit } }
+        if lists.count == 1 { target = lists.first?.location }
         if let quote = tail.wholeMatch(of: /(?:“([^”]+)”|"([^"]+)"|「([^」]+)」)/) {
             tail = String(quote.1 ?? quote.2 ?? quote.3 ?? "")
         }
@@ -37,7 +45,7 @@ struct RecordTitle: Equatable, Sendable {
         value = tail.wholeMatch(of: /[\p{L}\p{N} _-]{1,120}/) == nil ? "" : tail
     }
 
-    var resolved: Bool { !value.isEmpty }
+    var resolved: Bool { !value.isEmpty && target != nil }
 
     func matches(_ input: CJ?) -> Bool {
         guard resolved else { return false }

@@ -50,6 +50,12 @@ struct ReadConditions: Sendable {
         forbidden = matches(#"\bno tools?\b"#) || matches(negative + #"(?:run\b|execute\b|(?:use|call|invoke|using|calling)\s+(?:(?:any|the)\s+)?tools?\b|执行|运行|(?:使用|调用)(?:任何)?工具)"#)
         recordTitle = RecordTitle(raw, direct: text, operations: operations)
         if recordTitle?.resolved == false { forbidden = true }
+        defer {
+            if let named = recordTitle?.target {
+                scope = scope?.intersection([named.id]) ?? [named.id]
+                if scope?.isEmpty == true { forbidden = true }
+            }
+        }
         // A request for a plan or a future decision is not current consent.
         // A later turn still needs the normal grants and approval workflow.
         let deferred = matches(Self.deferred)
@@ -488,7 +494,7 @@ struct ReadConditions: Sendable {
     }
 
     private func excludes(_ action: ComponentContextRead) -> Bool {
-        if recordTitle != nil && !Self.pagedList(action) { return true }
+        if let recordTitle, recordTitle.target != action.location { return true }
         if let target = methodPages.target, target != action.location { return true }
         if scope?.contains(action.binding.id) == false { return true }
         if !requestedPages.isEmpty && requestedPages[action.location] == nil { return true }
@@ -741,6 +747,7 @@ struct ReadConditions: Sendable {
     // applies to every step, even if a result suggests another kind of read.
     func permitsSource(_ operation: Lookup.Operation, _ target: SourceLocation?) -> Bool {
         guard !forbidden else { return false }
+        if operation == .read_operation, let recordTitle, target != recordTitle.target { return false }
         if operation == .read_operation, let required = methodPages.target, target != required { return false }
         guard let scope else { return true }
         switch operation {
@@ -1780,7 +1787,7 @@ struct TurnSession: Sendable {
     // claims of success and model text never become instructions.
     private mutating func prepareOffers() -> [String] {
         let barrier = readBarrier
-        let required = conditions?.methodPages.target
+        let required = conditions?.recordTitle?.target ?? conditions?.methodPages.target
         let requiredHandle = required.flatMap { try? catalog.operation($0).handle }.map { $0 + actionSuffix }
         let available = directory.filter { entry in
             switch barrier {
@@ -1788,7 +1795,7 @@ struct TurnSession: Sendable {
             case .load(let id): return entry.operation == .load_skill && entry.target == id
             case .supplement(let required): return required.contains(entry.handle)
             case .ready:
-                if required != nil && entry.operation == .read_operation { return entry.handle == requiredHandle }
+                if required != nil && entry.operation == .read_operation && entry.handle != requiredHandle { return false }
                 if let target = entry.target, entry.operation == .load_skill && loaded.contains(target) { return false }
                 if let (skill,name) = supplements[entry.handle], presented.contains(skill.use(.supplement(name))) { return false }
                 if !mailSources.isEmpty { return entry.target.map(mailSources.contains) == true }
