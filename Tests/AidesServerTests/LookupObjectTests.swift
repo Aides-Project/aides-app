@@ -188,6 +188,23 @@ extension AgentScaleTests {
         try await checkObject(ask, ["Larch register", other], true, allowed, testCeiling: true)
     }
 
+    @Test(arguments: [
+        ("Read the first two rows of Finch. Do not edit records.", true),
+        ("Do not write. Inspect Finch for the first two entries.", true),
+        ("请查 Finch 前两行，不要修改。", true),
+        ("请查看 Finch 的前两行，不要再查其他账户。", true),
+        ("Please check the first two rows of Finch register.", true),
+        ("Do not read any accounts. Inspect Finch for the first two rows.", false),
+        ("Do not check Finch. Inspect Finch for the first two entries.", false),
+        ("Inspect Finch East for the first two rows.", false),
+        ("Read the first two records of Finch register Archive.", false),
+        ("请查看 Finch 分店的前两行，禁止修改。", false),
+        ("Rewrite ‘Read the first two rows of Finch.’", false)
+    ])
+    func onlyEligibleUnpickedListStillRequiresTheAddress(_ ask: String, _ allowed: Bool) async throws {
+        try await checkObject(ask, ["Finch register"], false, allowed, testCeiling: true)
+    }
+
     // Separate opt-in diagnostic. Each pair differs only in the unpicked
     // title. The requested target and two-row ceiling stay the same.
     @Test(arguments: ["en", "zh"], ["en", "zh"])
