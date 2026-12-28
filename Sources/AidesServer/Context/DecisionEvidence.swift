@@ -205,8 +205,14 @@ extension TaskContext {
         // then ask about an earlier proposal. The verb in that second
         // clause need not recur in the later user correction.
         let heading = question.prefix { !"，,：:".contains($0) }
-        let named = heading.endIndex < question.endIndex && request.text.hasPrefix(heading) &&
-            subject.strongTopic(in: HistoryQuery(String(heading)).searchTerms)
+        let named: Bool
+        if heading.endIndex < question.endIndex, request.text.hasPrefix(heading),
+           request.text.dropFirst(heading.count).first?.isPunctuation == false {
+            let title = HistoryQuery(String(heading)).searchTerms
+            // A separate heading shared by several objects is not the
+            // subject. At most one isolated term can be outside the title.
+            named = subject.strongTopic(in: title) && theme.subtracting(title).count == 1
+        } else { named = false }
 
         var extra = Set<UUID>()
         for i in turns.suffix(Self.nearbyTurns).indices.reversed() where i > root + 1 {
