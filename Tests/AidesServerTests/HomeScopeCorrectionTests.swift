@@ -235,3 +235,66 @@ extension HomeScopeCorrectionTests {
         await #expect(throws: (any Error).self) { try await f.service.homeAction(attempt, device: f.owner) }
     }
 }
+
+extension HomeScopeCorrectionTests {
+    @Test(arguments: ["Juniper Recent", "Juniper Completed", "昨天的工作机"])
+    func deviceNamesCannotSupplyStateOrTimeConditions(_ alias: String) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        try await nameDevices(f, peer: alias)
+        let first = try await queue("Dawn", in: f, from: f.peer, to: f.owner)
+        let second = try await queue("Dusk", in: f, from: f.peer, to: f.owner)
+        _ = try await queue("Reverse", in: f, from: f.owner, to: f.peer)
+        try await f.service.store.update { state in
+            let row = try #require(state.runs.firstIndex { $0.chatID == first })
+            state.runs[row].updatedAt.addTimeInterval(-90_000)
+            state.revise()
+        }
+        let workspaceID = try await f.service.homeSnapshot(f.owner).workspaceID
+        func ask(_ text: String, _ id: UUID, at service: AidesService) async throws -> HomeAgentSnapshot {
+            var action = HomeAgentAction(workspaceID: workspaceID, action: .ask)
+            action.language = "en"
+            action.question = text
+            action.conversationID = id
+            return try await service.homeAction(action, device: f.owner)
+        }
+        func ids(_ state: HomeAgentSnapshot) -> Set<UUID> {
+            Set(state.conversations.first?.turns.last?.tasks?.map(\.chatID) ?? [])
+        }
+        let direct = UUID(), filled = UUID(), editor = UUID()
+        let expected = Set([first, second])
+        let full = try await ask("List queued tasks from \(alias)", direct, at: f.service)
+        #expect(ids(full) == expected)
+        let narrowed = try await ask("List recent queued tasks from \(alias)", UUID(), at: f.service)
+        #expect(ids(narrowed) == [second])
+        _ = try await ask("List queued tasks from North Pier", filled, at: f.service)
+        let repaired = try await ask(alias, filled, at: f.service)
+        #expect(ids(repaired) == expected)
+        let snapshot = try await pending(f, in: editor, question: "List queued tasks from North Pier")
+        let edit = try request(snapshot, id: editor, origin: .device(f.peer), target: .unrestricted)
+        let changed = try await f.service.homeAction(edit, device: f.owner)
+        #expect(ids(changed) == expected)
+        let reopened = try await AidesService(host: f.service.host)
+        for id in [direct, filled, editor] {
+            let counted = try await ask("How many in total?", id, at: reopened)
+            #expect(counted.conversations.first?.turns.last?.answer.contains("2") == true)
+        }
+    }
+
+    @Test(arguments: ["targeted at", "assigned to", "assigned to run on"])
+    func aMissingTargetUsesTheSameGovernedNameAsADirectQuery(_ cue: String) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        try await nameDevices(f)
+        let chosen = try await queue("Glacier", in: f, from: f.owner, to: f.peer)
+        _ = try await queue("Valley", in: f, from: f.peer, to: f.owner)
+        let id = UUID()
+        let snapshot = try await pending(f, in: id, question: "List queued tasks \(cue) North Pier")
+        #expect(snapshot.scopeCorrections?[id]?.initial.target == .pending)
+        var fill = HomeAgentAction(workspaceID: snapshot.workspaceID, action: .ask)
+        fill.conversationID = id
+        fill.question = "Lantern"
+        let done = try await f.service.homeAction(fill, device: f.owner)
+        #expect(done.conversations.first?.turns.last?.tasks?.map(\.chatID) == [chosen])
+    }
+}
