@@ -922,9 +922,9 @@ struct TurnSession: Sendable {
     private mutating func checkFirstPage() throws {
         completedPageCount = nil
         incompletePageCount = nil
-        guard local, let cap = conditions?.rowCeiling, let last = checked.last,
-              last.operation == .read_operation, last.outcome == .hit, let target = last.target,
-              last.points.count == 1, let point = last.points.first, !last.automatic,
+        guard local, let cap = conditions?.rowCeiling,
+              let start = checked.firstIndex(where: { $0.operation == .read_operation }),
+              let target = checked[start].target,
               request.steering.sequence == 0, request.projectWork == nil, !usedWorkspace,
               base.attachments.isEmpty, selection?.documents.isEmpty != false, selection?.reference == nil,
               selection?.record == nil, missingCount == 0,
@@ -933,15 +933,13 @@ struct TurnSession: Sendable {
               action.descriptor["input"]?["properties"]?.objectValue?.count == 1,
               let revision = action.revision, catalog.unambiguous(action),
               conditions?.scope == [target.id] || (conditions?.scope == nil && (action.explicit || catalog.operations.count == 1)),
-              !catalog.operations.contains(where: { $0.binding.id == target.id && $0.location != target }),
-              let index = items.firstIndex(where: { $0.source == point.location && $0.kind == .reference })
+              !catalog.operations.contains(where: { $0.binding.id == target.id && $0.location != target })
         else { return }
-        // Looking up this exact operation's schema supplies no business
-        // evidence. Every other preceding read must belong to the method.
-        let prior = checked.dropLast().filter {
-            !($0.operation == .describe_operation && $0.target == target &&
-              $0.outcome == .directoryOnly && $0.points.isEmpty && !$0.automatic)
+        func schema(_ read: Read) -> Bool {
+            read.operation == .describe_operation && read.target == target &&
+                read.outcome == .directoryOnly && read.points.isEmpty && !read.automatic
         }
+        let prior = checked[..<start].filter { !schema($0) }
         let method = requestedMethod
         if conditions?.method == true || !loaded.isEmpty {
             guard let method, loaded == [method.binding.id],
@@ -959,24 +957,42 @@ struct TurnSession: Sendable {
         } else if !prior.isEmpty { return }
         let selected = action.explicit && selection?.approved == [target.id] &&
             (catalog.operations.count == 1 || conditions?.scope == [target.id]) && catalog.resources.isEmpty
-        guard let data = try? JSONDecoder().decode(CJ.self, from: Data(items[index].text.utf8)),
-              data["revision"]?.intValue == revision, let total = data["total"]?.intValue,
-              let count = data["items"]?.arrayValue?.count, count > 0, count <= min(total, cap),
-              ReadConditions.firstPageGoal(question, action: action, method: method?.entry.name,
-                                           selected: selected, returned: count) == cap
-        else { return }
-        // A smaller, valid first-page read proves only its own rows. It
-        // cannot discharge a larger explicit request, even after a restart.
-        let short = count < min(total, cap)
-        let first = Lookup(op: .read_operation, handle: nil, query: nil, filter: nil,
-                           input: .object(["limit": .int(short ? count : cap)]))
-        guard try Read.key(first, target: target) == last.fingerprint else { return }
-        if short {
-            incompletePageCount = count
+        // Limits on this list all start at row zero. Keep the largest
+        // independently verified prefix, never a sum of overlapping reads.
+        var best: (count: Int, total: Int, index: Int)?
+        var other = false
+        for read in checked[start...] where !schema(read) {
+            guard read.operation == .read_operation, read.target == target else {
+                // A different lookup cannot repair the earlier shortage.
+                other = true
+                continue
+            }
+            guard read.outcome == .hit, !read.automatic,
+                  read.points.count == 1, let point = read.points.first,
+                  let index = items.firstIndex(where: { $0.source == point.location && $0.kind == .reference }),
+                  let data = try? JSONDecoder().decode(CJ.self, from: Data(items[index].text.utf8)),
+                  data["revision"]?.intValue == revision, let total = data["total"]?.intValue,
+                  best == nil || total == best?.total,
+                  let count = data["items"]?.arrayValue?.count, count > 0, count <= min(total, cap)
+            else { return }
+            func matches(_ limit: Int) throws -> Bool {
+                let page = Lookup(op: .read_operation, handle: nil, query: nil, filter: nil,
+                                  input: .object(["limit": .int(limit)]))
+                return try Read.key(page, target: target) == read.fingerprint
+            }
+            // A shorter collection can also arrive under the requested limit.
+            guard try matches(count) || (count == total && count < cap && matches(cap)) else { return }
+            if count > (best?.count ?? 0) { best = (count, total, index) }
+        }
+        guard let best, ReadConditions.firstPageGoal(question, action: action, method: method?.entry.name,
+                                                     selected: selected, returned: best.count) == cap else { return }
+        if best.count < min(best.total, cap) {
+            incompletePageCount = best.count
             return
         }
-        items[index].required = true
-        completedPageCount = count
+        guard !other else { return }
+        items[best.index].required = true
+        completedPageCount = best.count
     }
 
     var needsLookup: Bool {
