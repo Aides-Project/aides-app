@@ -4,6 +4,16 @@ import Foundation
 extension HomeListIntent {
     static var subsetCue: Regex<Substring> { /其中|之中|里面|\b(?:within|among|of those|of them)\b/ }
 
+    // No replacement name, no role. A correction to a two-ended
+    // query can ask for the missing input but cannot select either end.
+    var unspecifiedDeviceChange: Bool {
+        guard !quoted, !subject.ambiguous, !language.workspace, language.states.isEmpty,
+              !originVerb, !containsTargetRestriction, !language.unsupportedFilter,
+              !language.text.contains(/\b(?:origin|source|not|never|don['’]t)\b|来源|不|别/) else { return false }
+        return language.text.contains(/\bdevice filters?\b|设备(?:条件|限制|筛选)/) &&
+            language.text.contains(/\b(?:change|switch)\b|改|换/)
+    }
+
     var subsetRequest: Bool {
         language.refersToList || earlierPopulation || restrictsList || language.text.contains(Self.subsetCue)
     }
@@ -13,7 +23,7 @@ extension HomeListIntent {
 /// Only a subset or a page can reuse the previous membership proof.
 /// Changing the source starts a fresh authorized scan of that search.
 enum HomeScopeUpdate {
-    case keep, subset, replaceOrigin, replaceTarget, removeOrigin, removeTarget, independent
+    case keep, subset, replaceOrigin, replaceTarget, removeOrigin, removeTarget, clarifyDevice, independent
 
     init(_ intent: HomeListIntent, query: HomeOverviewQuery) {
         let workspace = intent.language.words.contains("workspace") || intent.language.text.contains("工作区")
@@ -145,6 +155,13 @@ struct HomeTurnIntent {
         let language = request.language
         let ordinary = (prior?.generalTail ?? 0) > 0 || prior?.generalIndices?.isEmpty == false
         let cursor = ordinary ? nil : prior?.overviewCursor
+        if operation == .progress, cursor?.restrictions?.role == .origin,
+           cursor?.restrictions?.assignedTarget != nil, request.unspecifiedDeviceChange {
+            turn.update = .clarifyDevice
+            turn.target = .unresolved
+            turn.query.focus = .choose
+            return turn
+        }
         let previous = conversation.turns.dropLast().last
         let hasContext = selected || count > 0 || cursor != nil ||
             (!ordinary && (previous?.tasks?.isEmpty == false || previous?.itemVersions?.isEmpty == false))

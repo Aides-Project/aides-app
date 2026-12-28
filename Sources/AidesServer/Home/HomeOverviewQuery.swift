@@ -843,6 +843,12 @@ extension ServerState {
         // execution target. Preserve the cursor, but expose no rows until
         // a following message supplies the role and the search is rechecked.
         let dual = saved?.restrictions?.role == .origin && saved?.restrictions?.assignedTarget != nil
+        // The unqualified correction retained an anchor only to bind a
+        // concrete follow-up. A count or page cannot resolve that edit.
+        if dual, !awaitingDevice, intent.changedDevice == nil, query.deviceRole == nil,
+           query.countOnly || query.focus == .more || query.focus == .detail,
+           let last = conversation.turns.last, last.tasks?.isEmpty != false,
+           HomeListIntent(last.question).unspecifiedDeviceChange { return .unverifiedDevice() }
         if !newTopic, !awaitingDevice, query.focus == .general,
            intent.topicClarification != nil || (dual && intent.bareDeviceAnswer(directDevice)) {
             guard let cursor = saved, let scope = record?.overviewScope,
