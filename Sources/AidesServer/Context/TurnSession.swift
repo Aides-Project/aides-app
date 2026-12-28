@@ -1913,18 +1913,40 @@ struct TurnSession: Sendable {
         }
         if batch.isEmpty { try await updated.finishComparison(latest:latest) }
         if batch.count == 1 && !duplicateOnly { try updated.checkFirstPage() }
-        // Keep the existing opportunity to choose or stop only when the
-        // previous checks were guidance and a distinct list is still on
-        // this menu. Never infer a new request or reissue an earlier one.
-        let moreLists = local && simpleLimit && !adjusted && !checked.isEmpty &&
+        let remaining = !adjusted && !checked.isEmpty &&
             checked.allSatisfy { $0.target.map { loaded.contains($0.id) } == true } &&
-            batch.contains { $0.op == .read_operation } &&
-            offers.contains { offer in
-                offer.op == "read_operation" && !batch.contains { $0.handle == offer.handle }
-            }
+            updated.hasOtherMethodTarget(after: batch)
         self = updated
         return .init(answer: batch.isEmpty, duplicateOnly: duplicateOnly, gained: gained, adjusted: adjusted,
-                     verified: verifiedCount, missing: missingCount, methodHasOtherLists: moreLists)
+                     verified: verifiedCount, missing: missingCount, methodHasOtherTargets: remaining)
+    }
+
+    // A required guide is not a missing data target. Keep one opportunity
+    // to plan or stop after the first hit only for a distinct user goal.
+    // Neither the guide nor returned text can request another call.
+    private func hasOtherMethodTarget(after batch: [Lookup]) -> Bool {
+        guard local, request.steering.sequence == 0, completedPageCount == nil,
+              batch.contains(where: { $0.op == .read_operation }) else { return false }
+        let direct = RecallPolicy.direct(question).lowercased()
+        let multiple = direct.contains(/\b(?:compare|both|each|every)\b|对比|比较|对照|分别|两(?:个|份|种|页)/)
+        if simpleLimit {
+            let unused = Set(offers.filter { $0.op == "read_operation" }.map(\.handle)).subtracting(batch.compactMap(\.handle))
+            if !unused.isEmpty, multiple { return true }
+            if !unused.isEmpty, direct.contains(/\band\b|[、和与]/), catalog.operations.contains(where: {
+                unused.contains($0.handle + actionSuffix) && direct.contains(($0.descriptor["name"]?.text ?? $0.id).lowercased())
+            }) { return true }
+        }
+        guard batch.count == 1, let read = batch.first,
+              let action = catalog.operations.first(where: { $0.handle + actionSuffix == read.handle }),
+              !action.privateTurn, action.effects == "read",
+              action.descriptor["execution"]?["adapter"] == .string("storage") else { return false }
+        if action.descriptor["execution"]?["action"] == .string("get"),
+           let id = read.input?["id"]?.text, direct.contains(id.lowercased()) {
+            return multiple
+        }
+        return ReadConditions.pagedList(action) && conditions?.rowCeiling == nil &&
+            action.descriptor["input"]?["properties"]?["offset"]?["type"] == .string("integer") &&
+            pageReceipt?.partial == true && direct.contains(/\b(?:both|all|every|each|two|remaining) pages?\b|两页|每页|全部页|所有页/)
     }
 
     /// The first pass reserves three reads for the planner. Only when the

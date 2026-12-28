@@ -9,7 +9,7 @@ struct BatchObservation: Sendable {
     let adjusted: Bool
     let verified: Int
     let missing: Int
-    var methodHasOtherLists = false
+    var methodHasOtherTargets = false
 }
 
 struct LookupClock: Sendable {
@@ -66,9 +66,9 @@ struct AgentLoop: Codable, Sendable {
         }
         misses = facts.gained ? 0 : misses + 1
         // A method prerequisite contributes no business evidence. The
-        // first successful list after it need not close a multi-list task.
+        // first successful read after it need not cover every requested target.
         finished = facts.duplicateOnly || misses >= 2 ||
-            (hadGap && facts.gained && missing == 0 && !facts.methodHasOtherLists)
+            (hadGap && facts.gained && missing == 0 && !facts.methodHasOtherTargets)
         if facts.adjusted { return .adjusted }
         return missing > 0 || !facts.gained ? .gap : .verified
     }
