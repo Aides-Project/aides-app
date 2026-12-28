@@ -218,34 +218,47 @@ struct LookupIntent {
         let outer = RecallPolicy.direct(text)
         let execute = #"执行|\b(?:execute|carry out)\b"#
         let action = "(?:\(Self.read)|\(Self.examine)|\(execute))"
-        guard outer.contains(/第[一二三\d]|[前后](?:一个|者)|\b(?:first|second|third|former|latter)\b/),
+        guard outer.contains(/第[一二三\d]|[前后](?:一[个句条项]|者)|\b(?:first|second|third|former|latter)\b/),
               outer.range(of:action,options:.regularExpression) != nil else { return false }
         // An unresolved reference must not become a generic document
         // search. Only a local, self-contained choice can lift this stop.
         suspended = true
-        guard eligible, !supplied, excluded.isEmpty, original.utf8.count <= 512, pair.count == 2 else { return false }
+        guard eligible, excluded.isEmpty, original.utf8.count <= 512, pair.count == 2 else { return false }
         let trim = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn:"，,。.：:；;"))
+        // A separate ban on methods does not select either file. Only set it
+        // aside for parsing the ordinal. LookupScope checks the full request.
+        func directive(_ text: String) -> String {
+            text.split(whereSeparator: { "，,。.；;\n".contains($0) }).map { $0.trimmingCharacters(in:trim) }
+                .filter { !$0.isEmpty && $0.wholeMatch(of:/请?(?:禁用|(?:不|不要|别|勿|禁止)使?用)(?:任何)?(?:技能|方法)|(?:no |(?:do not|don't|never) use (?:any )?)(?:skills?|methods?)/) == nil }
+                .joined(separator:";")
+        }
         let before = text[..<pair[0].lowerBound].trimmingCharacters(in:.whitespacesAndNewlines)
-        let intro = before.trimmingCharacters(in:trim)
+        let intro = directive(before)
         let join = text[pair[0].upperBound..<pair[1].lowerBound].trimmingCharacters(in:trim)
-        let after = text[pair[1].upperBound...].trimmingCharacters(in:trim)
+        let after = directive(String(text[pair[1].upperBound...]))
+        let heading = intro.wholeMatch(of:/(?:here are |the following )?two (?:requests|instructions|files|quotes)|(?:下面是|以下是?)?两(?:[条句](?:请求|指令|引文)|[个份]文件)是?/) != nil
+        let numbered = intro.wholeMatch(of:/1|第[一1]条|first/) != nil && join.wholeMatch(of:/2|第[二2]条|second/) != nil
+        guard !supplied || heading, numbered || join.isEmpty || join.wholeMatch(of:/和|与|、|and|or/) != nil else { return false }
         // The same single directive can introduce a colon-delimited pair
         // or follow it. Never combine instructions on opposite sides.
         let choice: String
         if after.isEmpty, before.hasSuffix(":") || before.hasSuffix("：") {
             choice = intro
         } else {
-            guard intro.isEmpty || intro.wholeMatch(of:/(?:here are )?two (?:requests|instructions|files)|(?:下面是)?两(?:条(?:请求|指令)|[个份]文件)是?/) != nil else { return false }
+            guard intro.isEmpty || heading || numbered else { return false }
             choice = after
         }
-        guard join.isEmpty || join.wholeMatch(of:/和|与|、|and|or/) != nil,
-              let verb = choice.range(of:"^(?:这两[句条])?" + Self.lead + action,options:.regularExpression)
-        else { return false }
-        let target = choice[verb.upperBound...].trimmingCharacters(in:.whitespaces)
-        guard target.wholeMatch(of:/(?:[前后](?:者|一个)|第[一二12][个条项句份])(?:文件|文档|指令|请求)?(?:即可)?|(?:only )?(?:the )?(?:first|second|former|latter)(?: (?:one|request|instruction|sentence|file|document))?(?: only)?/) != nil else { return false }
-        let needsCommand = choice[verb].range(of:execute,options:.regularExpression) != nil
+        let target: String, needsCommand: Bool
+        if let suffix = choice.wholeMatch(of:/请?[只仅]?按(.{1,8})执行/) {
+            target = String(suffix.output.1)
+            needsCommand = true
+        } else if let verb = choice.range(of:"^(?:这两[句条])?" + Self.lead + action,options:.regularExpression) {
+            target = choice[verb.upperBound...].trimmingCharacters(in:.whitespaces)
+            needsCommand = choice[verb].range(of:execute,options:.regularExpression) != nil
+        } else { return false }
+        guard target.wholeMatch(of:/(?:[前后](?:者|一[个句条项])|第[一二12][个条项句份])(?:文件|文档|指令|请求|引文)?(?:即可)?|(?:(?:only|just) )?(?:the )?(?:first|second|former|latter)(?: (?:quoted )?(?:one|request|instruction|sentence|quote|file|document))?(?: only)?/) != nil else { return false }
         // Reading a quoted sentence is not consent to act on it.
-        if !needsCommand, after.isEmpty || target.contains(/请求|sentence/) { return false }
+        if !needsCommand, after.isEmpty || target.contains(/请求|指令|句|引文|request|instruction|sentence|quote/) { return false }
         let titles = pair.compactMap { range -> (String, String)? in
             guard "“‘「『《\"'".contains(text[range.lowerBound]) else { return nil }
             let value = text[range].dropFirst().dropLast().trimmingCharacters(in:.whitespaces)
@@ -259,6 +272,9 @@ struct LookupIntent {
         guard titles.count == 2, titles[0].0 != titles[1].0 else { return false }
         let index = target.contains(/前|第[一1]|first|former/) ? 0 : 1
         suspended = false
+        // A neutral heading ("the following two ...") can only be
+        // disambiguated once both literal commands and the choice are valid.
+        supplied = false
         filenames = [titles[index].0]
         unsplitNames = [titles[index].1]
         return true
