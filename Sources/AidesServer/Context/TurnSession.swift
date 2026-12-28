@@ -1289,8 +1289,19 @@ struct TurnSession: Sendable {
         if conditions.forbidden || conditions.scope?.isEmpty == true { return .denied }
         if conditions.needsCount { return .missing }
         if conditions.prior && priorDecision(in: consulted) == nil { return .missing }
-        guard conditions.method || selection?.skill != nil else { return .ready }
-        guard let skill = requestedMethod else { return .missing }
+        let skill: TurnCatalog.Skill
+        if conditions.method || selection?.skill != nil {
+            guard let requestedMethod else { return .missing }
+            skill = requestedMethod
+        } else {
+            // A voluntarily loaded guide can also carry prerequisites.
+            // Its presence in the directory alone must never block a read.
+            guard local, !loaded.isEmpty, catalog.operations.contains(where: ReadConditions.pagedList)
+            else { return .ready }
+            guard loaded.count == 1, let chosen = catalog.skills.first(where: { loaded.contains($0.binding.id) })
+            else { return .missing }
+            skill = chosen
+        }
         let id = skill.binding.id
         guard loaded.contains(id) else { return .load(id) }
         guard presented.contains(skill.use(.entry)),
@@ -2207,6 +2218,13 @@ struct TurnSession: Sendable {
             guard !batch.contains(where: { [.read_operation, .invoke_operation, .describe_operation,
                                              .search_components, .search_operations].contains($0.op) })
             else { throw LookupFailure.invalidResponse }
+        }
+        // A proposal cannot rely on instructions first delivered by its own
+        // batch. Validate both orders before dispatching even the first item.
+        if batch.count > 1, batch.contains(where: { $0.op == .read_operation || $0.op == .invoke_operation }),
+           batch.contains(where: { $0.op == .load_skill ||
+               ($0.op == .read_resource && supplements[$0.handle ?? ""] != nil) }) {
+            throw LookupFailure.invalidResponse
         }
         let targets = try batch.map(resolve)
         let barrier = readBarrier
