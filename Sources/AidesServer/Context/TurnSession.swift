@@ -32,6 +32,7 @@ struct ReadConditions: Sendable {
     private(set) var excludedLabel: String?
     var methodPages = MethodPages()
     private(set) var recordRestriction: RecordRestriction?
+    private(set) var replacesKey = false
     var needsCount: Bool {
         rowCeiling == 0 || (rowCeiling == nil && methodPages.requiresChoice && methodPages.selected == nil)
     }
@@ -743,6 +744,7 @@ struct ReadConditions: Sendable {
     func revision(_ text: String, operations: [ComponentContextRead]) -> Self {
         var added = Self(text, operations: operations, revising: true)
         if added.recordRestriction == nil, let next = recordRestriction?.revisingID(text), let source = next.target {
+            added.replacesKey = true
             added.recordRestriction = next
             added.scope = added.scope?.intersection([source.id]) ?? [source.id]
             added.readOnly = true
@@ -970,13 +972,13 @@ struct TurnSession: Sendable {
     private func correctsList(_ old: ReadConditions, with new: ReadConditions) -> Bool {
         // An ID-only correction can keep a loaded method, never swap
         // its list, remove a limit or grant a different operation.
-        if local, !usedWorkspace, new.readOnly, !old.forbidden, !new.forbidden,
+        if local, !usedWorkspace, new.replacesKey, !old.forbidden, !new.forbidden,
            !old.prior, !new.prior, !old.method, !new.method,
            request.projectWork == nil, request.editIntent == nil, request.sensitiveReply == nil,
            old.recordRestriction?.singleID == true, new.recordRestriction?.singleID == true,
            let target = old.recordRestriction?.target, new.recordRestriction?.target == target,
            old.scope == [target.id], new.scope == old.scope,
-           let op = try? catalog.operation(target), op.effects == "read", !op.mutatingAction,
+           let op = try? catalog.operation(target), catalog.unambiguous(op), op.effects == "read", !op.mutatingAction,
            !op.privateTurn, op.revision != nil, ReadConditions.pagedList(op) {
             return true
         }
