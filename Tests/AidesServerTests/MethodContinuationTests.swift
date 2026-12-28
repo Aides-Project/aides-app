@@ -73,3 +73,37 @@ extension AgentScaleTests {
         #expect(references.contains { $0.text.contains("R91") } == (multiple && target != .table))
     }
 }
+
+extension AgentScaleTests {
+    @Test func countPhraseKeepsItsOriginalBound() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        try await install(1, enabled: 1, perPackage: 1, on: f, paged: true)
+        let chat = ContinuityConversation(fixture: f)
+        let claim = try await chat.submit("Check Catalog 0.")
+        let state = await f.service.store.snapshot()
+        let pin = try #require(state.context.requests[claim.run.id])
+        let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
+        let turn = try await TurnSession(pin, latest: { state }, work: claim.run, model: f.model,
+            registry: chat.registry, base: base, componentStore: f.service.store)
+        let action = try #require(turn.catalog.operations.first)
+        for (text, expected) in [
+            ("订单最多十二笔，给出合计。",12),
+            ("至多两条即可。",2),
+            ("取前五条，只比较这几条记录。",5),
+            ("看头四行，仅归纳那几行的差异。",4),
+            ("先取三行，改成前几行就好。",0),
+            ("只看这几条。",0),
+            ("查前十多行。",0),
+            ("Check the first twenty three rows.",23),
+            ("Inspect at most a few entries.",0)
+        ] {
+            let limit = ReadConditions(text, operations: [action])
+            #expect(limit.rowCeiling == expected, "\(text)")
+            #expect(!limit.permitsPage(action, input: .object(["limit":.int(expected+1)])))
+            if expected > 0 {
+                #expect(limit.permitsPage(action, input: .object(["limit":.int(expected)])))
+            }
+        }
+    }
+}
