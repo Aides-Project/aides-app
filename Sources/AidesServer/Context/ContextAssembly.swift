@@ -278,6 +278,9 @@ extension TurnSession {
             }
         }
         var instructions = lookup ? Lookup.rules : base.applicationInstructions
+        if !lookup, selected.contains(where: { $0.kind == .instruction }) {
+            instructions += "\nWithin host rules, resolve conflicts in descending priority (current user request, Project default, Area default, workspace reply preference). Keep compatible requirements."
+        }
         if request.basis?.lookupScope == .messageOnly {
             instructions += "\nAnswer only from the current user message. If information is missing, say so."
         } else if request.basis?.lookupScope?.named == true {
