@@ -394,3 +394,55 @@ extension HomeListIntent {
             !line.contains(/\b(?:from|device|project|area|yesterday)\b/)
     }
 }
+
+
+/// Subtraction is an operation on an already authorized population.
+/// No task names, answer prose or list of accessible devices is stored.
+enum HomeExclusion: Codable, Equatable, Sendable {
+    case status(WorkStatus)
+    case origin(UUID)
+}
+
+extension HomeTurnIntent {
+    /// Keep both sides of the operator. In particular, a status on
+    /// the left must not silently become part of the negated predicate.
+    var subtraction: (subject: String, predicate: String)? {
+        guard writing == .none, !request.quoted, !request.subject.ambiguous else { return nil }
+        let body = request.subject.body.lowercased()
+        guard let marker = HomeWorkspaceLanguage.exclusions.compactMap({ body.range(of: $0) })
+            .min(by: { $0.lowerBound < $1.lowerBound }) else { return nil }
+        let predicate = String(body[marker.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+        // A negative instruction about acting is not a list operation.
+        if predicate.contains(/^(?:actually )?(?:retry|send|approv|execut|cancel(?:ing|ling)|chang|resum)/) ||
+           request.language.replyPredicate || request.language.wantsComparison { return nil }
+        return (String(body[..<marker.lowerBound]), predicate)
+    }
+}
+
+extension ServerState {
+    func homeExclusion(_ parts: (subject: String, predicate: String), caller: UUID) -> HomeExclusion? {
+        guard (try? requirePairedDevice(caller)) != nil else { return nil }
+        let subject = HomeWorkspaceLanguage(parts.subject)
+        guard subject.states.isEmpty, !subject.negatesStatus, !subject.allDevices,
+              HomeListIntent.containsOnlyPredicates(subject.withoutListReferences),
+              !parts.predicate.isEmpty, !HomeWorkspaceLanguage(parts.predicate).unsupportedFilter else { return nil }
+        let devices = app.devices.compactMap { row -> String? in
+            guard (try? requirePairedDevice(row.id)) != nil else { return nil }
+            return homeOverviewDeviceName(row.id)
+        }
+        let source = HomeOriginClause(parts.predicate, aliases: devices)
+        let language = HomeWorkspaceLanguage(source.predicate)
+        guard !source.blocked, !language.negatesStatus, !language.inclusiveScope,
+              !language.text.contains(/\b(?:not|never|or|and|yesterday|today|tomorrow|since|recent|last|page)\b|不是|不在|没有|或者|昨天|今天|最近|上周|本周|前天|页面/),
+              HomeListIntent.containsOnlyPredicates(language.withoutListReferences) else { return nil }
+        if let name = source.name {
+            let matches = app.devices.filter { homeOverviewDeviceName($0.id).map(HomeOverviewQuery.key) == name }
+            guard language.states.isEmpty, matches.count == 1, let id = matches.first?.id,
+                  (try? requirePairedDevice(id)) != nil else { return nil }
+            return .origin(id)
+        }
+        guard !language.text.contains(/\b(?:from|device|computer|origin|target|on|by)\b|设备|电脑|来自|发起|提交/),
+              language.states.count == 1, let status = language.states.first else { return nil }
+        return .status(status)
+    }
+}

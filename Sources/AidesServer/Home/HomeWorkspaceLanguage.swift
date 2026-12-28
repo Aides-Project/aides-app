@@ -293,9 +293,13 @@ struct HomeWorkspaceLanguage {
         mentions("所有设备", "全部设备", "各台设备", "各设备", "跨设备", "不同设备", "all devices", "every device", "both devices")
     }
 
+    static let exclusions = [
+        "排除", "不包括", "不包含", "不含", "除去", "不算", "除了", "不想看", "不要列", "别列", "不显示",
+        "except ", "excluding ", "exclude ", "other than", "without ", "omit ", "not including", "去掉", "移除"
+    ]
+
     var unsupportedFilter: Bool {
-        mentions("排除", "不包括", "不包含", "不含", "除去", "不算", "除了", "不想看", "不要列", "别列", "不显示",
-                 "except ", "excluding ", "exclude ", "other than", "without ", "omit ", "not including")
+        Self.exclusions.contains { text.contains($0) }
     }
 
     /// “All tasks including failures” has no restrictive status predicate.

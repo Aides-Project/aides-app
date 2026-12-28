@@ -37,6 +37,7 @@ struct HomeOverviewQuery {
     var participant: Participant?
     var conflictingDeviceRoles = false
     var assignedTarget: UUID?
+    var exclusion: HomeExclusion?
 
     init(_ question: String, initial: Bool = false, parsed: HomeListIntent? = nil) {
         let intent = parsed ?? HomeListIntent(question)
@@ -536,7 +537,109 @@ extension ServerState {
             }
             return row
         }
+        let bound = conversation.itemVersion
+        func matches(_ candidate: HomeOverviewRow, _ query: HomeOverviewQuery, _ selected: UUID?) -> Bool {
+            if let bound, candidate.item?.version != bound { return false }
+            if selected != nil {
+                guard let task = candidate.task,
+                      query.accepts(context.requests[task.reference.taskID], selected: selected) else { return false }
+            }
+            let task = candidate.task
+            switch query.exclusion {
+            case .status(let state):
+                guard let task, task.status != state else { return false }
+            case .origin(let id):
+                guard let task, let request = context.requests[task.reference.taskID], request.deviceID != id else { return false }
+            case nil: break
+            }
+            let topic = [task?.title, task?.project, task?.area].compactMap { $0 }
+            if let match = candidate.connectionMatch {
+                return query.terms.isEmpty || match.count > 0
+            } else {
+                let names = (query.exact || selected != nil ? topic : task?.names ?? []) + (candidate.item?.sourceNames ?? [])
+                return query.matches(names, origin: task?.origin)
+            }
+        }
+        // Both the original and the narrowed population pass the same
+        // per-task authorization path and ordered membership check.
+        func projectTasks(_ query: HomeOverviewQuery,
+                          parent: (search: HomeOverviewQuery, scope: HomeOverviewScope)?,
+                          page initial: HomeOverviewPage, scan initialScan: HomeOverviewScan,
+                          previous: HomeOverviewScope? = nil, rechecking: Bool = false) -> HomeOverviewPage {
+            var page = initial
+            var scan = initialScan
+            let selected = query.resolveDevice(in: self, caller: device)
+            // Filter inexpensive status and time fields before resolving a
+            // message. A run waiting for input must also have a visible Home
+            // source, never resurrect muted, dismissed, or snoozed reviews.
+            let earliest = now.addingTimeInterval(-86_400)
+            let index = HomeOverviewNames(in: self)
+            let visible = Set(items.compactMap(\.taskID))
+            let population = parent?.search ?? query
+            let origin = population.resolveDevice(in: self, caller: device)
+            if population.deviceRole != nil && origin == nil { return .init(.choose) }
+            var proof = HomeOverviewScan(absolute: nil, start: 0)
+            var original = HomeOverviewPage(.progress)
+            let offsets = runs.indices.filter { offset in
+                let run = runs[offset]
+                return (population.statuses.isEmpty || population.statuses.contains(run.status))
+                    && (!population.recent || (earliest...now).contains(run.updatedAt))
+                    && population.accepts(context.requests[run.id], selected: origin)
+                    && (run.status != .waiting || visible.contains(run.id))
+                    && (population.terms.isEmpty || index.mayMatch(population, run: run, in: self))
+            }.sorted { a, b in
+                runs[a].updatedAt == runs[b].updatedAt ? a > b : runs[a].updatedAt > runs[b].updatedAt
+            }
+            for offset in offsets {
+                let run = runs[offset]
+                let item = run.status == .waiting ? items.first(where: { $0.taskID == run.id }) : nil
+                guard (run.status != .waiting || item != nil),
+                      let chat = index.chats[run.chatID],
+                      let task = homeOverviewTask(at: offset, device: device, now: now, chatIndex: chat) else { continue }
+                let candidate = item.map { row($0, resolved: task) } ?? .init(item: nil, task: task)
+                if parent != nil {
+                    guard matches(candidate, population, origin) else { continue }
+                    proof.add(candidate, to: &original, in: self)
+                    guard query.statuses.isEmpty || query.statuses.contains(run.status),
+                          !query.recent || (earliest...now).contains(run.updatedAt) else { continue }
+                }
+                if matches(candidate, query, selected) { scan.add(candidate, to: &page, in: self) }
+            }
+            if let parent {
+                proof.finish(&original, previous: parent.scope, rechecking: true, exact: population.exact)
+                if original.scope != parent.scope {
+                    var changed = HomeOverviewPage(.choose)
+                    changed.issue = .changed
+                    return changed
+                }
+            }
+            scan.finish(&page, previous: previous, rechecking: rechecking, exact: query.exact)
+            return page
+        }
+
         if turn.operation == .explanation { return .init(.general) }
+        let newTopic = HomeReplyHistory.freshTopic(question)
+        let record = newTopic ? nil : homeAgent?.conversations.first { $0.owner == device && $0.value.id == conversation.id }
+        if let subtraction = turn.subtraction {
+            guard bound == nil, let cursor = record?.overviewCursor, let scope = record?.overviewScope,
+                  !cursor.exceptions, record?.generalIndices?.isEmpty != false, (record?.generalTail ?? 0) == 0,
+                  let source = originalHomeSearch(cursor, in: conversation, device: device),
+                  source.focus == .progress, source.exclusion == nil, !source.replyCheck,
+                  let omission = homeExclusion(subtraction, caller: device) else { return .unverifiedDevice() }
+            var reduced = source
+            reduced.exclusion = omission
+            var result = HomeOverviewPage(.progress)
+            result.refreshedSearch = cursor.search
+            result.originFilter = cursor.originFilter
+            result.targetFilter = cursor.targetFilter
+            result.statusFilter = cursor.statusFilter
+            result.deviceRole = source.deviceRole
+            result.countOnly = intent.language.asksForTotal || query.countOnly
+            result.namedLookup = source.exact
+            result.recent = source.recent
+            result.restrictions = HomeSearchRestrictions(query: reduced, selected: source.resolveDevice(in: self, caller: device))
+            return projectTasks(reduced, parent: (source, scope), page: result, scan: .init(absolute: nil, start: 0))
+        }
         // An unresolved target must stop both this projection and the
         // reuse of a wider cursor, even when the quoted title is unique.
         if intent.containsTargetRestriction && intent.assignedTarget == nil &&
@@ -554,7 +657,6 @@ extension ServerState {
             (intent.assignedTarget != nil && query.deviceRole != (intent.originClause.name == nil ? .target : .origin)) {
             return .unverifiedDevice()
         }
-        let bound = conversation.itemVersion
         if turn.writing == .none, query.focus == .general, !HomeReplyHistory.freshTopic(question),
            bound != nil || conversation.turns.last?.tasks?.isEmpty == false ||
                conversation.turns.last?.itemVersions?.contains(where: { !$0.isEmpty }) == true,
@@ -575,8 +677,6 @@ extension ServerState {
                 return detail
             }
         }
-        let newTopic = HomeReplyHistory.freshTopic(question)
-        let record = newTopic ? nil : homeAgent?.conversations.first { $0.owner == device && $0.value.id == conversation.id }
         // A successful ordinary answer may have its own numbered list.
         // Keep the verified cursor for an explicit return, never attach
         // that cursor to a bare ordinal in this other conversation.
@@ -990,21 +1090,6 @@ extension ServerState {
         if exceptions { page.replyCount = 0 }
         page.restrictions = HomeSearchRestrictions(query: query, selected: selected)
         page.recent = query.recent
-        func matches(_ candidate: HomeOverviewRow, _ query: HomeOverviewQuery, _ selected: UUID?) -> Bool {
-            if let bound, candidate.item?.version != bound { return false }
-            if selected != nil {
-                guard let task = candidate.task,
-                      query.accepts(context.requests[task.reference.taskID], selected: selected) else { return false }
-            }
-            let task = candidate.task
-            let topic = [task?.title, task?.project, task?.area].compactMap { $0 }
-            if let match = candidate.connectionMatch {
-                return query.terms.isEmpty || match.count > 0
-            } else {
-                let names = (query.exact || selected != nil ? topic : task?.names ?? []) + (candidate.item?.sourceNames ?? [])
-                return query.matches(names, origin: task?.origin)
-            }
-        }
         func include(_ candidate: HomeOverviewRow) {
             if matches(candidate, query, selected) { scan.add(candidate, to: &page, in: self) }
         }
@@ -1040,51 +1125,7 @@ extension ServerState {
             return page
         }
 
-        // Filter inexpensive status and time fields before resolving a
-        // message. A run waiting for input must also have a visible Home
-        // source, never resurrect muted, dismissed, or snoozed reviews.
-        let earliest = now.addingTimeInterval(-86_400)
-        let index = HomeOverviewNames(in: self)
-        let visible = Set(items.compactMap(\.taskID))
-        let population = parent?.search ?? query
-        let origin = population.resolveDevice(in: self, caller: device)
-        if population.deviceRole != nil && origin == nil { return .init(.choose) }
-        var proof = HomeOverviewScan(absolute: nil, start: 0)
-        var original = HomeOverviewPage(.progress)
-        let offsets = runs.indices.filter { offset in
-            let run = runs[offset]
-            return (population.statuses.isEmpty || population.statuses.contains(run.status))
-                && (!population.recent || (earliest...now).contains(run.updatedAt))
-                && population.accepts(context.requests[run.id], selected: origin)
-                && (run.status != .waiting || visible.contains(run.id))
-                && (population.terms.isEmpty || index.mayMatch(population, run: run, in: self))
-        }.sorted { a, b in
-            runs[a].updatedAt == runs[b].updatedAt ? a > b : runs[a].updatedAt > runs[b].updatedAt
-        }
-        for offset in offsets {
-            let run = runs[offset]
-            let item = run.status == .waiting ? items.first(where: { $0.taskID == run.id }) : nil
-            guard (run.status != .waiting || item != nil),
-                  let chat = index.chats[run.chatID],
-                  let task = homeOverviewTask(at: offset, device: device, now: now, chatIndex: chat) else { continue }
-            let candidate = item.map { row($0, resolved: task) } ?? .init(item: nil, task: task)
-            if parent != nil {
-                guard matches(candidate, population, origin) else { continue }
-                proof.add(candidate, to: &original, in: self)
-                guard query.statuses.isEmpty || query.statuses.contains(run.status),
-                      !query.recent || (earliest...now).contains(run.updatedAt) else { continue }
-            }
-            include(candidate)
-        }
-        if let parent {
-            proof.finish(&original, previous: parent.scope, rechecking: true, exact: population.exact)
-            if original.scope != parent.scope {
-                var changed = HomeOverviewPage(.choose)
-                changed.issue = .changed
-                return changed
-            }
-        }
-        scan.finish(&page, previous: previous, rechecking: rechecking, exact: query.exact)
+        page = projectTasks(query, parent: parent, page: page, scan: scan, previous: previous, rechecking: rechecking)
         if page.receiptOnly { return .receiptGuidance(changed: page.issue == .changed) }
         if let expected = askedCount?.count ?? query.expectedPopulation, page.issue == nil, page.totalMatches != expected {
             var uncertain = HomeOverviewPage(.choose)
