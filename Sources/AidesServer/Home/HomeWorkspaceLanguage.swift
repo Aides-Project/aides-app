@@ -103,7 +103,7 @@ struct HomeWorkspaceLanguage {
     var priorReplyGroup: Bool {
         refersToList || mentions("这组", "那组", "整组", "其中", "这份", "刚才列", "前面列", "这一批",
                                  "列表里", "清单里", "那一组", "这一批", "前面列", "这份", "每一条", "每一项",
-                                 "the list", "the group", "the set", "the whole set", "the entire group", "previous list",
+                                 "in the list", "on the list", "of the list", "the group", "the set", "the whole set", "the entire group", "previous list",
                                  "this group", "that group", "those entries", "this set", "that set", "the entire list")
     }
 

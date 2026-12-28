@@ -32,7 +32,7 @@ struct HomeWorkspaceLanguageTests {
     }
 
     @Test func finishedOutputInventoryHasADifferentSubjectFromAMissingReplyCheck() {
-        for question in ["List every finished reply.", "What responses are ready?", "Show each generated answer.",
+        for question in ["List every finished reply.", "Show me the list of all completed replies.", "What responses are ready?", "Show each generated answer.",
                          "How many replies have been completed?", "请问已经生成的回复有哪些？", "列出全部已完成的答复。"] {
             let q = HomeOverviewQuery(question)
             #expect(q.focus == .progress && q.statuses == [.completed] && !q.replyCheck && q.terms.isEmpty, "\(question)")
