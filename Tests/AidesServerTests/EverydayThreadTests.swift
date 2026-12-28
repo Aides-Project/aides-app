@@ -104,3 +104,35 @@ struct EverydayThreadTests {
         }
     }
 }
+
+extension EverydayThreadTests {
+    @Test(arguments: [
+        "My uncle closed his repair shop early today.",
+        "There's a new shop on the shoreline.",
+        "New topic. My uncle closed his repair shop.",
+        "Translate “This bird count is off” for my uncle.",
+        "Another ticket RD41 covers his repair."
+    ])
+    func adjacentFactsAboutAnotherSubjectDoNotFollowTheAnchor(_ fact: String) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let story = Story.birdCount
+        let seed = try await chat.reply(story.turns[0].0, answer: "Noted.")
+        try await chat.reply(fact, answer: "I see.")
+        let other = try await chat.reply("He will reopen after a knee operation.", answer: "Thanks.")
+        try await background(chat, 28)
+        let claim = try await chat.submit(story.question, peer: true)
+        var small = f.model
+        small.contextLength = 4096
+        var plan = try await chat.plan(claim)
+        while !ContextBudget(model: small, purpose: .reply).accommodates(plan.input) {
+            try #require(try plan.trimOptional())
+        }
+        if !TaskContext.startsScope(fact) {
+            #expect(plan.input.history.contains { $0.sourceMessageID == seed.claim.origin })
+        }
+        #expect(!plan.input.history.contains { $0.sourceMessageID == other.claim.origin })
+        #expect(try !plan.input.reviewableText().contains("knee operation"))
+    }
+}
