@@ -80,3 +80,73 @@ extension AgentScaleTests {
         if permitted { #expect(receipts.first?.1["binding"]?.uuid == ids[0]) }
     }
 }
+
+extension AgentScaleTests {
+    @Test(arguments: [
+        ("Check the first two rows of Birch inventory.", true, 2, true),
+        ("Inspect the first two rows from the selected inventory.", false, 2, true),
+        ("请查看所选 inventory 的前两行。", false, 2, true),
+        ("Check the first two rows of Birch inventory.", true, 1, false),
+        ("Inspect the first two rows from the selected inventory and compare both months.", false, 2, false),
+        ("Check the first two rows of Birch inventory. Then verify the next page.", true, 2, false)
+    ])
+    func objectReceiptCloses(_ ask: String, _ describe: Bool, _ size: Int, _ complete: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        try await install(describe ? 2 : 1, enabled: 2, perPackage: 1, on: f, paged: true)
+        let store = f.service.store
+        let id = try await store.update { state in
+            let package = try #require(state.installed?.values.first { $0.manifest.id == "synthetic0" })
+            let binding = try #require(state.bindings?.first { $0.component == package.storageKey })
+            var config = try #require(state.components.settings[binding.id]?.objectValue)
+            config["name"] = .string("Birch inventory")
+            state.components.settings[binding.id] = .object(config)
+            let dataset = try #require(config["dataset"]?.uuid)
+            state.components.datasets[dataset]?.records["rows"] = (1...3).map {
+                .object(["id": .string("line-\($0)")])
+            }
+            state.revise()
+            return binding.id
+        }
+        let chat = ContinuityConversation(fixture: f)
+        var choice = TurnSelection(revision: await store.snapshot().contextRevision ?? 0)
+        choice.modelID = f.model.id
+        choice.lookup = true
+        choice.approved = [id]
+        let claim = try await chat.submit(ask, peer: true, selection: choice)
+        let live: @Sendable () async -> ServerState = { await store.snapshot() }
+        let state = await live()
+        let pin = try #require(state.context.requests[claim.run.id])
+        let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
+        var turn = try await TurnSession(pin, latest: live, work: claim.run, model: f.model,
+            registry: chat.registry, base: base, componentStore: store, componentHost: f.service.host)
+        let plan = try turn.plan(.lookup, model: f.model)
+        let handle = try #require(turn.offers.first { $0.name.hasPrefix("Birch inventory ·") }?.handle)
+        if describe {
+            #expect(try plan.input.reviewableText().contains("describe_operation"))
+            let metadata = #"{"requests":[{"op":"describe_operation","handle":"\#(handle)"}]}"#
+            _ = try await turn.evaluate(metadata, latest: live)
+            #expect(turn.needsLookup && turn.verifiedCount == 0)
+            _ = try turn.plan(.lookup, model: f.model)
+        }
+        let command = #"{"requests":[{"op":"read_operation","handle":"\#(handle)","input":{"limit":\#(size)}}]}"#
+        let observation = try await turn.evaluate(command, latest: live)
+        #expect(observation.verified == 1 && !observation.answer)
+        #expect(turn.needsLookup == !complete)
+        #expect(turn.completedPageCount == (complete ? size : nil))
+        let receipts = (await live()).agentReceipts(claim.run.id)
+        #expect(receipts.count == 1 && receipts.first?.1["binding"]?.uuid == id)
+        let text = try #require(receipts.first?.1["preview"]?.text)
+        #expect(text.contains("line-\(size)") && !text.contains("line-\(size + 1)"))
+        var restored = try await TurnSession(pin, latest: live, work: claim.run, model: f.model,
+            registry: chat.registry, base: base, recovering: true, componentStore: store, componentHost: f.service.host)
+        try await restored.restore(turn.evidence(), latest: live)
+        #expect(restored.needsLookup == !complete)
+        var final = try restored.plan(.reply, model: f.model)
+        if complete {
+            while try final.trimOptional() {}
+            #expect(final.input.blocks.contains { $0.text == text && $0.citation != nil })
+        }
+        #expect((await live()).agentReceipts(claim.run.id).count == 1)
+    }
+}
