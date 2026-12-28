@@ -60,7 +60,7 @@ struct HomeOverviewQuery {
         }
         let text = intent.language.text.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
         func has(_ phrases: String...) -> Bool { phrases.contains { text.contains($0) } }
-        let language = HomeWorkspaceLanguage(text)
+        let language = text == intent.language.text ? intent.language : HomeWorkspaceLanguage(text)
         let writing = HomeWriting(question: text) == .compose
         let actor = language.awaitedActor
         if !exact, actor == .other, language.workspace || language.refersToList || language.replyPredicate {
@@ -90,9 +90,9 @@ struct HomeOverviewQuery {
         // Reject unbound additional roles. Assignment cannot prove execution.
         let allSources = language.allDevices || has("from this workspace", "from the workspace", "from my workspace", "从这个工作区")
         let origin = intent.originClause.name != nil || !allSources && (has("from ") || intent.originVerb || intent.sourceArgument != nil)
-        let target = has("目标设备", "指定设备", "target device", "targeting", "targeted at", "send to ", "sent to ", "assigned to run on") ||
+        let target = text.contains(HomeOriginClause.targetPrefix) || has("目标设备", "指定设备", "send to ") ||
             (has("指定") && has("执行", "运行"))
-        let execution = has("executed by", "running on ", "run on ", "executed on ", "assigned to ", "上执行", "上运行", "负责执行")
+        let execution = has("executed by", "running on ", "run on ", "executed on ", "上执行", "上运行", "负责执行")
         assignedTarget = intent.assignedTarget
         if origin && (target || execution) {
             conflictingDeviceRoles = true
@@ -587,14 +587,21 @@ extension ServerState {
             return .init(.general)
         }
         let saved = record?.overviewCursor
-        if intent.needsOrigin {
+        // A clarification has no new task row. The prior selection still
+        // rules out a free-form delivery claim. Never attach old evidence.
+        if !general, saved?.shown == 1, query.focus == .general,
+           turn.writing == .none, !intent.quoted, !intent.language.workspace,
+           intent.requiresIndependentProof || intent.checksDeliveryEvidence {
+            return .receiptGuidance()
+        }
+        if let missingRole = intent.unfilledRole {
             guard bound == nil else { return .unverifiedDevice() }
             if let missing = homeMissingDevice(in: turn, caller: device) {
                 return missing.waiting(for: conversation.turns.count, in: self, caller: device)
             }
             // Resolve "of those" only by rechecking the original cursor
             // and its membership. Do not treat a named source as a title.
-            guard !intent.quoted, !intent.subject.ambiguous, !intent.language.unsupportedFilter,
+            guard missingRole == .origin, !intent.quoted, !intent.subject.ambiguous, !intent.language.unsupportedFilter,
                   !intent.language.negatesStatus, !intent.asksForExternalProof, !intent.groupsByOrigin,
                   turn.writing == .none, intent.language.states.isEmpty, !query.recent, !query.replyCheck,
                   intent.language.refersToList || intent.earlierPopulation,

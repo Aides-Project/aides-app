@@ -78,7 +78,7 @@ struct HomeReplyPlan: Sendable {
            turn.writing == .none {
             let source = conversation.turns[index].question
             let original = state.homeTurn(source, initial: index == 0)
-            writing = original.request.needsOrigin && original.writing == .compose ? .compose : .none
+            writing = original.writing == .compose ? .compose : .none
             modelQuestion = writing == .compose ? source : question
         } else {
             writing = candidate.focus == .change || intent.subject.ambiguous || turn.operation == .explanation ? .none : turn.writing

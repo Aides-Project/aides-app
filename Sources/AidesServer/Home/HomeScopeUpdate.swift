@@ -143,7 +143,7 @@ extension HomeListIntent {
             line.contains(/\b(?:it|this|attention|reminder|i (?:need|have) to)\b|提醒|处理|确认|决定|介入|需要我/)
     }
 
-    fileprivate var checksDeliveryEvidence: Bool {
+    var checksDeliveryEvidence: Bool {
         let line = language.text
         let proof = line.contains(/\b(?:proof|evidence|receipt|confirmation)\b|回执|凭证|证明|证据/)
         let result = line.contains(/\b(?:delivery|execution|recipient|received|sent)\b|交付|执行|对方|签收|收到/)

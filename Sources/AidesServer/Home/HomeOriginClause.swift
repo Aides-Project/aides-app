@@ -142,7 +142,8 @@ extension HomeOriginClause {
         var result: [Argument] = []
         if let cue = body.firstMatch(of: targetPrefix) {
             let tail = body[cue.range.upperBound...]
-            let boundary = tail.firstMatch(of: /\s+(?:and|that|which|were|was|is|are|have|has|from)\b|[,;.?!，。；、！？]|的/)
+            let noun = tail.prefixMatch(of: /^\s*[我你他她它]们?的/)?.range.upperBound ?? tail.startIndex
+            let boundary = tail[noun...].firstMatch(of: /\s+(?:and|that|which|were|was|is|are|have|has|from)\b|[,;.?!，。；、！？]|的/)
             let end = boundary?.range.lowerBound ?? body.endIndex
             let argument = String(tail[..<end])
             if (1...64).contains(argument.count) {

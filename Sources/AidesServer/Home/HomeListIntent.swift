@@ -14,13 +14,13 @@ struct HomeListIntent {
 
     let assignedTarget: UUID?
     let invalidAssignment: Bool
-    let needsOrigin: Bool
+    let unfilledRole: HomeOverviewQuery.DeviceRole?
 
     init(_ question: String, devices: [(id: UUID, name: String)] = []) {
         let input = HomeReplyHistory.afterTopicBoundary(question) ?? question
-        let remainder = HomeOriginClause.omittingUnfilledOrigin(in: input)
-        needsOrigin = remainder != nil
-        let parsed = HomeWorkspaceLanguage.subject(remainder ?? input)
+        let remainder = HomeOriginClause.unfilledOperand(in: input)
+        unfilledRole = remainder?.role
+        let parsed = HomeWorkspaceLanguage.subject(remainder?.text ?? input)
         subject = parsed
         var raw = parsed.body.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
         if !parsed.ambiguous, parsed.label == nil, let request = Self.returnedRequest(raw) { raw = request }
