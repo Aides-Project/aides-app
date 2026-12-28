@@ -44,6 +44,27 @@ def expand(row):
     return dict(row, turns=turns)
 
 
+def validate_edits(row, fitted_history):
+    if "edits" not in row:
+        return
+    if not fitted_history or not isinstance(row["edits"], list):
+        raise SystemExit("A list of synthetic memory edits requires export --fitted-history.")
+    previous = 0
+    for edit in row["edits"]:
+        if not isinstance(edit, dict):
+            raise SystemExit("Expected a memory edit object.")
+        after, action = edit.get("after"), edit.get("action")
+        if type(after) is not int or not previous <= after <= len(row["turns"]):
+            raise SystemExit("Edits must be ordered by the number of completed, expanded turns.")
+        previous = after
+        if action in ("pause", "resume") and set(edit) == {"after", "action"}:
+            continue
+        target = edit.get("turn")
+        if (action not in ("exclude", "restore", "confirm", "forget") or
+                set(edit) != {"after", "action", "turn"} or type(target) is not int or not 1 <= target <= after):
+            raise SystemExit("Expected a supported edit and a one-based completed turn number.")
+
+
 def mlx_options(args, repo):
     if args.mlx_dir is None:
         if args.mlx_metal is not None or args.mlx_window is not None:
@@ -138,6 +159,7 @@ def export(args):
     if args.mode == "export":
         src = src.replace("__CAPTURE_INPUT__", str(args.capture_input).lower())
         src = src.replace("__INITIAL_WINDOW__", str(args.initial_window or "nil"))
+        src = src.replace("__FITTED_HISTORY__", str(args.fitted_history).lower())
     if materials:
         probe = "OfflineMaterialsProbe"
         src = (HERE / "Materials.swift").read_text()
@@ -165,6 +187,9 @@ def export(args):
                 raise SystemExit("Missing or changed synthetic fixture.")
     else:
         cases = [expand(row) for row in cases]
+        if args.mode == "export":
+            for row in cases:
+                validate_edits(row, args.fitted_history)
     assert len(set(row["id"] for row in cases)) == len(cases)
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
@@ -185,6 +210,10 @@ def export(args):
             extra.update(mode="mlx", modelRevision=mlx["revision"], contextLength=mlx["window"], greedy=args.greedy)
         if args.mode == "export" and args.initial_window:
             extra["initialWindow"] = args.initial_window
+        if args.mode == "export" and args.fitted_history:
+            if any("historyAudit" not in sample for sample in samples):
+                raise SystemExit("Missing fitted history audit.")
+            extra["fittedHistory"] = True
         if materials and not args.classic:
             extra["previewWindow"] = args.preview_window
         save(args.out, {**extra, "cases": hashlib.sha256((directory / "input.json").read_bytes()).hexdigest(),
@@ -293,6 +322,8 @@ def main():
         if mode == "export":
             x.add_argument("--capture-input", action="store_true",
                            help="Include the fitted synthetic role texts and reference metadata (no inference)")
+            x.add_argument("--fitted-history", action="store_true",
+                           help="Dispatch the local mock, commit actual fitted history and apply synthetic memory edits")
             x.add_argument("--initial-window", type=int, choices=REPLY_WINDOWS,
                            help="Pin the host context length for every turn, including the seeded history")
         if mode == "materials":

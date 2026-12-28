@@ -94,7 +94,9 @@ private struct FittedInput: Encodable {
         messages = rows
         references = try plan.trace.sources.map { cite in
             let block = try #require(context.blocks.first { $0.citation == cite.id })
-            let offset = offsets[cite.location.id]
+            // Confirming an automatic candidate can retain the original
+            // reply UUID. It is now a memory, not a replay of that answer.
+            let offset = cite.kind == .memory ? nil : offsets[cite.location.id]
             return Source(offset: offset, role: offset.map { transcript[$0].role.rawValue },
                           citation: cite.id, label: cite.label, kind: cite.kind.rawValue,
                           position: cite.location.position, version: cite.location.version,
