@@ -10,6 +10,7 @@ struct ReadConditions: Sendable {
     var forbidden = false
     var prior = false
     var method = false
+    var methodID: String?
     var readOnly = false
     var scope: Set<UUID>?
     private var namedList: UUID?
@@ -49,6 +50,15 @@ struct ReadConditions: Sendable {
             (conditional && matches(#"\b(?:previous|earlier|last time|updated|that (?:list|number))\b|上[次轮]|刚才|之前|前面|更正"#))
         method = matches(#"(?:\b(?:follow|consult|apply|use|using|according to|based on)\b|按|依照|根据|遵循|使用|参照)[^。！？.!?\n]{0,64}(?:\b(?:guide|skill|method|procedure)\b|指南|技能|方法|规程)"#) ||
             (conditional && matches(#"\b(?:guide|skill|method)\b|指南|技能|方法"#))
+        // A requested method is a prerequisite, never a grant. Reuse the
+        // same outside-quotation ID parser as the document lookup path.
+        if !methodLists, text.contains("-"), operations.contains(where: Self.pagedList) {
+            let intent = LookupIntent(raw)
+            if intent.methods, let id = intent.namedMethod {
+                methodID = id
+                method = true
+            }
+        }
         if method && TaskContext.recalls(text) { prior = true }
 
         restrictPage(text, operations: operations)
@@ -787,6 +797,10 @@ struct TurnSession: Sendable {
                 combined.forbidden = combined.forbidden || additional.forbidden
                 combined.prior = combined.prior || additional.prior
                 combined.method = combined.method || additional.method
+                if let id = additional.methodID {
+                    if let pinned = combined.methodID, pinned != id { combined.forbidden = true }
+                    combined.methodID = id
+                }
                 combined.readOnly = combined.readOnly || current.readOnly
                 if let scope = additional.scope { combined.scope = combined.scope?.intersection(scope) ?? scope }
                 combined.narrowPages(to: additional)
@@ -897,7 +911,10 @@ struct TurnSession: Sendable {
             let narrowed = limits?.scope?.intersection([binding]) ?? [binding]
             limits?.scope = narrowed
         }
-        if request.basis?.lookupScope == .noMethods { limits?.method = false }
+        if request.basis?.lookupScope == .noMethods {
+            limits?.method = false
+            limits?.methodID = nil
+        }
         if local, request.selection?.skill == nil {
             limits?.restrictNamedList(base.currentMessage.text, operations: access.catalog.operations)
         }
@@ -1005,7 +1022,7 @@ struct TurnSession: Sendable {
             if local, methods.count > cap, request.basis?.lookupScope?.permitsMethod != false,
                case .load(let id) = readBarrier,
                let index = methods.firstIndex(where: { $0.binding.id == id }), index >= cap {
-                let name = NSRegularExpression.escapedPattern(for: methods[index].entry.name)
+                let name = NSRegularExpression.escapedPattern(for: conditions?.methodID ?? methods[index].entry.name)
                 let use = #"^\s*(?:请|please\s+)?\#(Self.methodUse)\#(name)(?=$|[\s.,!?;:。！？，；：])"#
                 if RecallPolicy.direct(question).range(of: use, options: [.regularExpression, .caseInsensitive]) != nil {
                     methods.swapAt(cap - 1, index)
@@ -1459,9 +1476,11 @@ struct TurnSession: Sendable {
     }
 
     private var requestedMethod: TurnCatalog.Skill? {
+        let direct = RecallPolicy.direct(question)
         let eligible = catalog.skills.filter { skill in
+            if let methodID = conditions?.methodID, skill.entry.id.lowercased() != methodID { return false }
             if let id = selection?.skill { return id == skill.binding.id }
-            return !skill.binding.manual && question.localizedCaseInsensitiveContains(skill.entry.name)
+            return !skill.binding.manual && (conditions?.methodID != nil || direct.localizedCaseInsensitiveContains(skill.entry.name))
         }
         return eligible.count == 1 ? eligible.first : nil
     }
