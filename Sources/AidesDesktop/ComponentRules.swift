@@ -707,6 +707,9 @@ struct ComponentRuleEditor: View {
             .disabled(saving)
             Divider()
             SettingsActions(alignment: .trailing) {
+                if trigger == "schedule", selected != nil {
+                    runLimit.disabled(saving)
+                }
                 Button(L10n.text("Cancel"), action: cancel)
                     .disabled(saving).accessibilityIdentifier("area-automation-cancel")
                 Button(L10n.text("Authorize and enable"), action: save)
@@ -821,6 +824,13 @@ struct ComponentRuleEditor: View {
         }, showsLabel: false)
     }
 
+    // Keep the actual limit visible at authorization even if the two-zone
+    // preview pushes the rest of the form below the fold.
+    private var runLimit: some View {
+        Stepper(L10n.text("Run limit \(budget)"), value: $budget, in: 1...100)
+            .accessibilityIdentifier("area-automation-run-limit")
+    }
+
     private var triggerSection: some View {
         Section {
             DesktopPicker(L10n.text("Trigger"), selection: $trigger,
@@ -853,7 +863,7 @@ struct ComponentRuleEditor: View {
                                    value: AutomationPresentation.timestamp(Int(preview.timeIntervalSince1970), zone: zone))
                 }
             }
-            Stepper(L10n.text("Run limit \(budget)"), value: $budget, in: 1...100)
+            if trigger != "schedule" { runLimit }
             if !refresh && trigger != "record" {
                 let models = workspace.state.models.filter { $0.kind.isLocal && workspace.state.canUse($0, interactively: false) }
                 DesktopPicker(L10n.text("Model"), selection: $model,
