@@ -64,6 +64,7 @@ struct ProjectFinalReplyTests {
             let view = try await reopened.operationDetails(task, device: f.peer, summaryOnly: compact, explicitReview: !compact)
             let plan = try #require(view.plan)
             try #require(plan.steps.count == 4 && plan.steps.allSatisfy { $0.status == .verified })
+            #expect(plan.steps.first(where: { $0.action == .validate })?.exitCode == 0)
             let encoded = try AppJSON.encoder().encode(plan)
             let fields = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
             #expect((fields["finalReplyLimited"] as? Bool) == (limit ? true : nil))

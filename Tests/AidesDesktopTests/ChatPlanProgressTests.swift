@@ -46,6 +46,32 @@ struct ChatPlanProgressTests {
         }
     }
 
+    @Test func deliveryFailureShowsOnlyRecordedResults() {
+        func receipt(_ exit: Int32?, _ actions: [ProjectAction], hint: Bool = true) -> PlanProgress {
+            let event = TaskProgress(workspaceID: UUID(), taskID: UUID(), chatID: UUID(), originMessageID: UUID(),
+                                     attemptID: UUID(), sequence: 9, status: .failed, phase: .failed,
+                                     verified: 0, missing: 0, date: .now)
+            var record = OperationPlan(event: event, steps: actions.map {
+                .init(id: UUID(), action: $0, status: .verified, exitCode: exit)
+            })
+            if hint { record.finalReplyLimited = true }
+            return PlanProgress(record)
+        }
+        let full: [ProjectAction] = [.inspect, .validate, .createReport, .verifyReport]
+        let passed = receipt(0, full)
+        #expect(passed.checkExit == 0 && passed.reportVerified)
+        let failed = receipt(2, full)
+        #expect(failed.checkExit == 2 && failed.reportVerified)
+        let unknown = receipt(nil, full)
+        #expect(unknown.checkExit == nil && unknown.reportVerified)
+        let check = receipt(0, [.inspect, .validate])
+        #expect(check.checkExit == 0 && !check.reportVerified)
+        let old = receipt(0, full, hint: false)
+        #expect(old.checkExit == nil && !old.reportVerified)
+        let missing = receipt(0, [.inspect, .createReport])
+        #expect(missing.checkExit == nil && !missing.reportVerified)
+    }
+
     @MainActor @Test func narrowPlanExpandsForTheInterfaceFontInBothAppearances() throws {
         let waiting = plan(.waiting, [.verified, .pending, nil])
         for scheme in [ColorScheme.light, .dark] {
