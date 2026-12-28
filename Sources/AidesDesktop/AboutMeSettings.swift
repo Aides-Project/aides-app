@@ -3,11 +3,13 @@ import SwiftUI
 
 struct AboutMeDraft: Equatable {
     let field: AboutMeField
-    var base: AboutMeValue
+    private(set) var base: AboutMeValue
     var value: String
+    private var seenRevision: Int
     init(_ field: AboutMeField, record: AboutMeValue) {
         self.field = field
         base = record
+        seenRevision = record.revision
         value = record.value ?? ""
     }
     var changed: Bool { value != (base.value ?? "") }
@@ -16,9 +18,27 @@ struct AboutMeDraft: Equatable {
             ? (1...40).contains(value.trimmed.count) && value.contains(where: \.isLetter)
             : AboutMeField.validZone(value)
     }
+    enum Readback { case unchanged, matching, different, cleared }
+
+    /// A lost receipt says nothing about who wrote the current value. Only
+    /// reconcile a fresh read of this field, even across a reconnect.
+    mutating func reconcile(_ next: AboutMe, workspace: UUID) throws -> Readback {
+        let current = next[field]
+        guard next.workspace == workspace, current.revision >= seenRevision else { throw ServerError.invalidResponse }
+        if current.revision == base.revision {
+            guard current == base else { throw ServerError.invalidResponse }
+            return .unchanged
+        }
+        seenRevision = current.revision
+        guard let saved = current.value else { return .cleared }
+        let proposed = field == .preferredName ? value.trimmingCharacters(in: .whitespaces) : value
+        return saved == proposed ? .matching : .different
+    }
+
     mutating func retain(after latest: AboutMeValue) -> Bool {
-        guard latest.revision > base.revision, latest.value != nil else { return false }
+        guard latest.revision >= seenRevision, latest.revision > base.revision, latest.value != nil else { return false }
         base = latest
+        seenRevision = latest.revision
         return true
     }
 }
@@ -127,7 +147,7 @@ struct AboutMeSettings: View {
             Section {
                 Text(ccText("Optional. Saved on this workspace’s host. Paired devices can view and edit these details.",
                             "选填。保存在此工作区的主机上，已配对的设备可以查看和修改。"))
-                if let notice { Text(notice).foregroundStyle(DesktopSecondary()) }
+                if let notice { Text(notice).foregroundStyle(DesktopSecondary()).accessibilityIdentifier("about-notice") }
             }
             if key.session == nil {
                 Text(ccText("Reconnect to the workspace host. This page will refresh automatically.", "请连接工作区主机。连接后此页会自动刷新。"))
@@ -136,9 +156,9 @@ struct AboutMeSettings: View {
             } else if let problem {
                 Section {
                     Text(problem).foregroundStyle(DesktopWarning())
-                    Button(problem == needsHost ? ccText("Check again after updating", "更新后重新检查") : L10n.text("Retry")) {
+                    Button(problem == needsHost ? ccText("Check again after updating", "更新后重新检查") : ccText("Read again", "重新读取")) {
                         retry += 1
-                    }
+                    }.accessibilityIdentifier("about-read-retry")
                 }
             } else if let profile, profile.workspace == key.workspace {
                 if let usedRevision {
@@ -180,27 +200,45 @@ struct AboutMeSettings: View {
                     nameOnly.preferredName = try await workspace.authenticated().get(["about-me", id.uuidString, "preferred-name"])
                     next = nameOnly
                 } else { next = try await workspace.authenticated().get(["about-me", id.uuidString]) }
-                guard !Task.isCancelled, scope == key, next.workspace == id else { return }
-                if draft != nil, draftOwner != Owner(key) {
+                guard !Task.isCancelled, scope == key, !saving else { return }
+                guard next.workspace == id else { throw ServerError.invalidResponse }
+                if let profile, profile.workspace == id {
+                    for field in AboutMeField.allCases where next[field] != profile[field] {
+                        guard next[field].revision > profile[field].revision else { throw ServerError.invalidResponse }
+                        if draft == nil { notice = nil }
+                    }
+                }
+                if draft != nil, draftOwner == nil || draftOwner != Owner(key) {
                     draft = nil
                     notice = ccText("The workspace or device changed. The unsaved edit was discarded.",
                                     "工作区或设备已变更，未保存的修改已丢弃。")
-                } else if awaitingRefresh && draft != nil {
-                    notice = ccText("Reconnected. Review your unsaved edit before saving.",
-                                    "已重新连接。请核对未保存的修改后再保存。")
+                } else if var current = draft {
+                    switch try current.reconcile(next, workspace: id) {
+                    case .matching:
+                        draft = nil
+                        notice = ccText("Your draft matches the value on the host. No need to save again.",
+                                        "当前值已一致，无需再次保存。")
+                    case .cleared:
+                        draft = nil
+                        notice = ccText("This value has been cleared. Choose Set to enter a new value.",
+                                        "此项已清除。如需重新设置，请输入新值。")
+                    case .different:
+                        draft = current
+                        notice = nil
+                    case .unchanged:
+                        if awaitingRefresh {
+                            notice = ccText("Reconnected. Review your draft before saving.",
+                                            "已重新连接。请核对草稿后再保存。")
+                        }
+                    }
                 }
                 awaitingRefresh = false
-                if let current = draft, next[current.field].revision > current.base.revision,
-                   next[current.field].value == nil {
-                    draft = nil
-                    notice = ccText("This value has been cleared. Choose Set to enter a new value.",
-                                    "此项已清除。如需重新设置，请输入新值。")
-                }
                 if let clearing, profile?[clearing] != next[clearing] { self.clearing = nil }
                 profile = next
                 problem = nil
             } catch {
-                guard !Task.isCancelled, scope == key else { return }
+                guard !Task.isCancelled, scope == key, !saving else { return }
+                if draft == nil { notice = nil }
                 if case ServerError.response(let status, _) = error, [404,405].contains(status) { problem = needsHost }
                 else { problem = ccText("Couldn’t read these settings.", "暂时无法读取这些设置。") }
             }
@@ -211,8 +249,8 @@ struct AboutMeSettings: View {
             problem = nil
             if draft?.changed == true {
                 awaitingRefresh = true
-                notice = ccText("Your changes haven’t been saved. Reconnect to this workspace to review them.",
-                                "修改尚未保存。重新连接此工作区后可继续核对。")
+                notice = ccText("Reconnect to this workspace to check your draft. It won’t be sent automatically.",
+                                "重新连接此工作区后可核对草稿，草稿不会自动提交。")
                 if current != nil && draftOwner != Owner(key) {
                     draft = nil
                     notice = ccText("The workspace or device changed. The unsaved edit was discarded.",
@@ -307,16 +345,18 @@ struct AboutMeSettings: View {
         saving = true
         notice = nil
         Task {
-            defer { saving = false }
+            // A sync event may arrive while the edit is in flight. Always
+            // read once the request settles, without ever repeating the write.
+            defer { saving = false; retry += 1 }
+            guard scope.session == session, scope.workspace == stored.workspace else { return }
             do {
                 let saved: AboutMeValue = try await workspace.authenticated().post(["about-me", "edit"], body: edit)
                 guard scope.session == session, scope.workspace == stored.workspace else { return }
                 if (profile?[field].revision ?? 0) <= saved.revision { profile?[field] = saved }
                 draft = nil
                 notice = saved.value == nil ? ccText("Cleared", "已清除") : ccText("Saved", "已保存")
-                retry += 1
             } catch {
-                guard scope.session == session else { return }
+                guard scope.session == session, scope.workspace == stored.workspace else { return }
                 if case ServerError.response(400, _) = error {
                     notice = field == .scheduleTimeZone
                         ? ccText("Choose a valid time zone such as Asia/Tokyo or UTC.",
@@ -325,7 +365,6 @@ struct AboutMeSettings: View {
                                  "请使用简短的称呼，不含换行或凭据。")
                 } else {
                     notice = ccText("Save not confirmed. Check the latest value before retrying.", "尚未确认保存。请核对最新值后再试。")
-                    retry += 1
                 }
             }
         }

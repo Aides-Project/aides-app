@@ -34,6 +34,48 @@ struct AboutMeDesktopTests {
         #expect(draft.changed && draft.value == "Rose" && draft.base.revision == 2)
     }
 
+    @Test func onlyNewMatchingReadbackOfTheEditedFieldResolvesADraft() throws {
+        let id = UUID()
+        var profile = AboutMe(workspace: id)
+        var name = AboutMeDraft(.preferredName, record: profile.preferredName)
+        name.value = "  Aurora  "
+        profile.scheduleTimeZone = .init("UTC", revision: 4)
+        let unchanged = try name.reconcile(profile, workspace: id)
+        #expect(unchanged == .unchanged && name.changed)
+        profile.preferredName = .init("Aurora", revision: 1)
+        #expect(throws: ServerError.self) { try name.reconcile(profile, workspace: UUID()) }
+        let matched = try name.reconcile(profile, workspace: id)
+        #expect(matched == .matching)
+
+        var zone = AboutMeDraft(.scheduleTimeZone, record: profile.scheduleTimeZone)
+        zone.value = "Asia/Kolkata"
+        profile.scheduleTimeZone = .init("Asia/Calcutta", revision: 5)
+        let alias = try zone.reconcile(profile, workspace: id)
+        #expect(alias == .different)
+        profile.scheduleTimeZone = .init("Asia/Kolkata", revision: 6)
+        let exact = try zone.reconcile(profile, workspace: id)
+        #expect(exact == .matching)
+    }
+
+    @Test func olderOrContradictoryReadbackCannotResolveAConflict() throws {
+        var profile = AboutMe(workspace: UUID())
+        profile.preferredName = .init("Willow", revision: 2)
+        var draft = AboutMeDraft(.preferredName, record: profile.preferredName)
+        draft.value = "Aurora"
+        profile.preferredName = .init("Aurora", revision: 2)
+        #expect(throws: ServerError.self) { try draft.reconcile(profile, workspace: profile.workspace) }
+        profile.preferredName = .init("aurora", revision: 4)
+        let conflict = try draft.reconcile(profile, workspace: profile.workspace)
+        #expect(conflict == .different)
+        profile.preferredName = .init("Aurora", revision: 3)
+        #expect(throws: ServerError.self) { try draft.reconcile(profile, workspace: profile.workspace) }
+        let kept = draft.retain(after: profile.preferredName)
+        #expect(!kept && draft.base.revision == 2 && draft.value == "Aurora")
+        profile.preferredName = .init(nil, revision: 5)
+        let removed = try draft.reconcile(profile, workspace: profile.workspace)
+        #expect(removed == .cleared)
+    }
+
     @Test func timeZonePreservesCivilDayAndClock() throws {
         let format = ISO8601DateFormatter()
         let device = try #require(TimeZone(identifier: "America/Los_Angeles"))
