@@ -9,6 +9,17 @@ extension AgentScaleTests {
 
     @Test(arguments: RequestedTarget.allCases, [true, false])
     func twoTargetsOnOneHandle(_ target: RequestedTarget, _ multiple: Bool) async throws {
+        try await multipleReads(target, multiple, sizing: nil)
+    }
+
+    @Test(arguments: [("Read one row per page.", true), ("每页读取一条记录。", true),
+                      ("Read one row.", false), ("Read one row per page. At most one row in total.", false),
+                      ("Read the first 1 row.", false)])
+    func pageSizeAndTotal(_ sizing: String, _ proceed: Bool) async throws {
+        try await multipleReads(.page, proceed, sizing: sizing)
+    }
+
+    private func multipleReads(_ target: RequestedTarget, _ multiple: Bool, sizing: String?) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         try await install(1, enabled: 1, perPackage: target == .table ? 2 : 1, on: f,
@@ -29,10 +40,11 @@ extension AgentScaleTests {
         selection.skill = try #require(initial.bindings?.first { $0.kind == .skill }?.id)
         let goal = switch target {
         case .id: multiple ? "Compare R17 and R91" : "Check R17"
-        case .page: multiple ? "Check both pages" : "Check the opening page"
+        case .page: (multiple || sizing != nil) ? "Check both pages" : "Check the opening page"
         case .table: multiple ? "Check Item 0000 and Item 0001" : "Check Item 0000"
         }
-        let claim = try await chat.submit("Use the Reading guide. \(goal) from Catalog 0.", peer: true, selection: selection)
+        let question = "Use the Reading guide. \(goal) from Catalog 0." + (sizing.map { " " + $0 } ?? "")
+        let claim = try await chat.submit(question, peer: true, selection: selection)
         let latest: @Sendable () async -> ServerState = { await store.snapshot() }
         let state = await latest()
         let pin = try #require(state.context.requests[claim.run.id])
@@ -61,7 +73,22 @@ extension AgentScaleTests {
             case .table: #"{"limit":1}"#
             }
             let proposal = #"{"requests":[{"op":"read_operation","handle":"\#(handle)","input":\#(args)}]}"#
+            if sizing != nil {
+                let wrong = proposal.replacingOccurrences(of: #""offset":\#(i)"#, with: #""offset":2"#)
+                await #expect(throws: LookupFailure.self) { try await turn.evaluate(wrong, latest: latest) }
+                let shifted = proposal.replacingOccurrences(of: #""offset":\#(i)"#, with: #""offset":1"#)
+                if i == 0 {
+                    await #expect(throws: LookupFailure.self) { try await turn.evaluate(shifted, latest: latest) }
+                } else {
+                    let changed = proposal.replacingOccurrences(of: #""limit":1"#, with: #""limit":2"#)
+                    await #expect(throws: LookupFailure.self) { try await turn.evaluate(changed, latest: latest) }
+                }
+            }
             let result = try await turn.evaluate(proposal, latest: latest)
+            if !multiple, sizing != nil {
+                let forbidden = proposal.replacingOccurrences(of: #""offset":0"#, with: #""offset":1"#)
+                await #expect(throws: LookupFailure.self) { try await turn.evaluate(forbidden, latest: latest) }
+            }
             if multiple && target == .page { #expect(result.methodHasOtherTargets == (i == 0)) }
             _ = loop.observe(result)
             #expect(result.verified == 1 && result.missing == 0)
