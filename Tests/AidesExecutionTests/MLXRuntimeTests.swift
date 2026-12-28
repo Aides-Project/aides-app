@@ -8,6 +8,7 @@ import Testing
 import UniformTypeIdentifiers
 
 #if canImport(MLX)
+import Synchronization
 import enum MLXLMCommon.Generation
 import enum MLXLMCommon.GenerateStopReason
 import enum MLXLMCommon.QwenReasoningProtocol
@@ -49,6 +50,37 @@ private func finishLocalStream(
     }
     let result = try await finishLocalStream(.length, chunk: "partial")
     #expect(result.text == "partial" && result.inputTokens == 31 && result.outputTokens == 19)
+}
+
+@Test func strictLocalFinalNeverPreviewsUnverifiedText() async throws {
+    let request = ModelRequest(provider: .mlx, endpoint: URL(fileURLWithPath: "/"), model: "fixture",
+        context: .init(applicationInstructions: "Test", currentMessage: .init(role: .user, text: "Hello")),
+        requiresCompleteOutput: true)
+    for valid in [false, true] {
+        let preview = Mutex<[String]>([])
+        let events = AsyncStream<Generation> { stream in
+            stream.yield(.reasoning("PRIVATE_FIXTURE"))
+            if !valid {
+                stream.yield(.chunk("INVALID_FIXTURE</th"))
+                stream.yield(.chunk("ink>"))
+            }
+            stream.yield(.chunk("Hello"))
+            stream.yield(.chunk("!"))
+            stream.yield(.info(.init(promptTokenCount: 21, generationTokenCount: 8,
+                                    promptTime: 0, generationTime: 0, stopReason: .stop)))
+            stream.finish()
+        }
+        do {
+            let output = try await MLXRuntime.consume(events, worker: Task {}, request: request, promptTokens: 21) { piece in
+                preview.withLock { $0.append(piece) }
+            }
+            #expect(valid && output.text == "Hello!")
+        } catch ModelExecutionError.unexpectedResponse {
+            #expect(!valid)
+        }
+        let seen = preview.withLock { $0 }
+        #expect(seen == (valid ? ["Hello!"] : []))
+    }
 }
 
 @Test func correctedLocalStreamBeforeFirstTextKeepsUsageOnly() async throws {
