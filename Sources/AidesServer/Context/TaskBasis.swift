@@ -160,7 +160,7 @@ extension ContextRequest {
         let local = model.kind.isLocal
         let attached = state.pendingChatAttachments?[taskID]?.files.isEmpty == false
         let supplied = selection?.hasSelectedMaterial(attachments:attached) ?? attached
-        let temporary = supplied ? RecallPolicy.limitedMaterial(message.text) : nil
+        let temporary = RecallPolicy.limitedMaterial(message.text, supplied:supplied)
         let instruction = temporary ?? message.text
         let intent = LookupIntent(instruction)
         let approved = Set(selection?.approved ?? [])

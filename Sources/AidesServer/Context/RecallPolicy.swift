@@ -286,16 +286,14 @@ enum RecallPolicy: String, Codable, Sendable {
             with:" ",options:[.regularExpression,.caseInsensitive])
     }
 
-    fileprivate static let materialLabel = #"(?:附件|所附|随附|上传的|\b(?:attached|uploaded|attachments?|files?|documents?|pdfs?|(?:provided|supplied) (?:materials?|sources?))\b)"#
-
     /// A limit on *when* a supplied file can be read is not a request to
     /// discard it. Mask only that time adjunct for the other scope checks.
-    /// The original text still goes to the model. Callers must disable all
-    /// discovery and require the actual selected material on this path.
-    static func limitedMaterial(_ text: String) -> String? {
+    /// Require actual supplied material, independent of the noun or pronoun
+    /// the user chose. The original text still goes to the model.
+    static func limitedMaterial(_ text: String, supplied: Bool) -> String? {
+        guard supplied else { return nil }
         let direct = Self.direct(text)
         let options: String.CompareOptions = [.caseInsensitive, .regularExpression]
-        guard direct.range(of:materialLabel, options:options) != nil else { return nil }
         let turn = #"(?:this|the current) turn"#
         let period = #"\b(?:(?:only |just )?for (?:\#(turn)|this message)(?: only| alone)?|\#(turn) (?:alone|only)|(?:only|just) (?:(?:in|during) )?\#(turn)|(?:this |(?<=attachment )|(?<=file ))once)\b"# +
             #"|[只仅](?:在|允许|供)?(?:本|这|当前)(?:一?[次轮]|条消息)(?=可|才|使用|读取?|查)|[本这][轮次]才可|[只仅]限[本这][轮次]|只读一次"#
@@ -422,7 +420,7 @@ enum LookupScope: String, Codable, Sendable {
             // must still conflict with sending the supplied file.
             if timeLimitedMaterial {
                 let denied = #"(?:忽略|\b(?:ignore|disregard)\b|\#(veto)(?:\#(lookup)|\#(use))?)\s*"#
-                if has(RecallPolicy.vetoText(clause), denied + #"(?:[^\n.]{0,20}(?:\#(assets)|\#(RecallPolicy.materialLabel))|(?:it|them|它)[. ]*$)"#) {
+                if has(RecallPolicy.vetoText(clause), denied + #"(?:[^\n.]{0,20}(?:\#(assets)|所附|随附|\b(?:attached|uploaded)\b)|(?:it|them|this|that|它)[. ]*$)"#) {
                     self = .messageOnly
                     return
                 }
