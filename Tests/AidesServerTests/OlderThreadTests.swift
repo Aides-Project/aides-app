@@ -8,7 +8,7 @@ import Testing
 /// of the 24 KB tail. Count the user's actual sources, not an assistant
 /// repeating a value, before and after a provider asks for a smaller input.
 struct OlderThreadTests {
-    private func advance(_ chat: ContinuityConversation, _ distance: Int) async throws {
+    private func advance(_ chat: ContinuityConversation, _ distance: Int, varied: Bool = false) async throws {
         let material = [
             ("潮汐", "海面升降跟月球的引力有关。港湾形状和海底深浅会改变当地的潮差，潮水抵达各地的时间也不一样。"),
             ("shadows", "A lamp near a wall makes a small patch of light. Hold a leaf between them and move it toward the lamp. The shadow grows wider and its edges soften."),
@@ -29,7 +29,8 @@ struct OlderThreadTests {
         ]
         var bytes = 0
         for i in 0..<distance {
-            let prompts = (0..<8).map { material[(i + (1 + 2 * (i / material.count)) * $0) % material.count] }
+            let length = varied ? 3 + (i * 5) % 11 : 8
+            let prompts = (0..<length).map { material[(i + (1 + 2 * (i / material.count)) * $0) % material.count] }
             let title = prompts.map(\.0).joined(separator: ", ")
             let request = i.isMultiple(of: 2) ? "给这一组科普词条各写一小段，保留原语言。\(title)"
                 : "Write a short lesson for each heading in its original language. \(title)"
@@ -176,6 +177,44 @@ extension OlderThreadTests {
             #expect(try !plan.input.reviewableText().contains("375 monthly"))
             if next.hasPrefix("We") { #expect(!sources.contains(response.claim.origin)) }
             else { #expect(sources.contains(response.claim.origin)) }
+        }
+    }
+}
+
+extension OlderThreadTests {
+    @Test(arguments: [28, 64])
+    func aQuotedAlternativeCannotEraseAnActualAmendment(_ distance: Int) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let first = distance == 28
+            ? "Before the gallery opens, a friend and I are repairing the mobile in the courtyard of the textile museum. Each of its paper leaves is suspended from a separate hook, and I planned to buy white cotton thread for all the replacements."
+            : "我给鹭岛码头的风铃订了浅蓝色棉绳。"
+        let change = distance == 28 ? "Correction, use undyed linen instead." : "改用淡黄色的丝带。"
+        let quote = distance == 28 ? "Translate “Correction, use bronze wire instead.”" : "例句‘改用白麻线。’翻译成英文。"
+        let ask = distance == 28 ? "How should I hang the paper leaves on the textile museum mobile?"
+                                 : "鹭岛码头的风铃现在准备用什么来挂？"
+        let start = try await chat.reply(first, answer: "I can help you keep track.")
+        let update = try await chat.reply(change, peer: true, answer: "I already ordered some.")
+        let example = try await chat.reply(quote, answer: "Translated.")
+        try await advance(chat, distance, varied: true)
+        let ids = [start.claim.origin, update.claim.origin, example.claim.origin]
+        let (claim, variants) = try await plans(chat, question: ask, old: ids)
+        for plan in variants {
+            let sources = plan.trace.sources.filter { ids.contains($0.location.id) }
+            #expect(sources.map(\.location.id) == Array(ids.prefix(2)))
+            #expect(plan.input.blocks.contains { $0.text == change && $0.label.contains("user") })
+            #expect(plan.verifiedIDs.isEmpty && plan.dependencies.lookup.isEmpty)
+        }
+        let final = try #require(variants.last)
+        try await chat.complete(claim, final)
+        let state = await chat.service.store.snapshot()
+        if let ref = final.trace.sources.first(where: { $0.location.id == update.claim.origin }) {
+            guard case let .text(original) = try state.citation(claim.run.id, key: ref.id) else {
+                Issue.record("Expected the original replacement to reopen")
+                return
+            }
+            #expect(original == change)
         }
     }
 }
