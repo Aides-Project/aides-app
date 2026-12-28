@@ -9,12 +9,72 @@ import Testing
 /// session terminates here, including any unexpected request during editing.
 private final class MemoryWindowTransport: URLProtocol, @unchecked Sendable {
     static let coding = Area(name: "Coding", icon: .book, sortOrder: 0)
+    static let area = Area(name: "Atlas", icon: .book, sortOrder: 1)
+    static let project = Project(name: "Atlas", areaID: area.id)
+    static let brief = UUID(), style = UUID(), caption = UUID()
+    static let pin = "src1:R1:pin:summary"
+
+    private func scopeFixture(_ url: URL, zh: Bool) throws -> Data {
+        let encoder = AppJSON.encoder()
+        let project = ContextScope.project(Self.project.id)
+        let area = ContextScope.area(Self.area.id)
+        let global = ContextNote(scope: .global, topic: "Atlas", value: "A5")
+        var broad = ContextNote(scope: area, type: .instruction,
+                                value: zh ? "每段不超过三句话。" : "Keep paragraphs under three sentences.")
+        broad.id = Self.style
+        broad.version = 3
+        var local = ContextNote(scope: project, type: .instruction,
+                                value: zh ? "保留全部图注。" : "Keep all captions.")
+        local.id = Self.caption
+        local.version = 2
+        let file = TurnOption(Self.brief, .reference, "Guide.pdf", "", eligible: true, version: 1, displayScope: area)
+        if request.httpMethod == "GET", url.path == "/api/v1/context/memory" {
+            return try encoder.encode(MemorySettings(revision: 6, notes: [global, broad, local], disabled: [.global]))
+        }
+        if request.httpMethod == "POST", url.path == "/api/v1/context/options" {
+            let items = [file] + [local, broad].map {
+                TurnOption($0.id, .instruction, "defaults", "", eligible: false, version: $0.version, displayScope: $0.scope)
+            }
+            return try encoder.encode(ContextOptions(revision: 6, items: items, supportsSelectedOnly: true, supportsMessageOnly: true))
+        }
+        if request.httpMethod == "POST", url.path.lowercased() == "/api/v1/context/preview/\(file.id.uuidString.lowercased())/6" {
+            return try encoder.encode(ContextEvidence(zh ? "折页用 A5。" : "Use A5 for the leaflet."))
+        }
+        if request.httpMethod == "GET", url.path.hasPrefix("/api/v1/context/trace/") {
+            var trace = ContextTrace()
+            trace.calls = 1
+            trace.sources = [
+                .init(id: "R1", kind: .reference, location: .init(file.id), label: file.label),
+                .init(id: "I1", kind: .instruction, location: .init(local.id, version: local.version), label: zh ? "图注" : "Captions"),
+                .init(id: "I2", kind: .instruction, location: .init(broad.id, version: broad.version), label: zh ? "段落" : "Paragraphs")
+            ]
+            let pins = [Self.pin: "R1"]
+            return try encoder.encode(ChatCitationTrace(trace: trace, anchors: pins, displayPins: pins,
+                                                        displayScopes: ["I1": project, "I2": area]))
+        }
+        throw ServerError.invalidResponse
+    }
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func stopLoading() {}
 
     override func startLoading() {
+        if let token = request.value(forHTTPHeaderField: "Authorization"), token.hasPrefix("Bearer scope-"),
+           let url = request.url, url.host == "127.0.0.1", url.port == 53841,
+           let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
+                                          headerFields: [ChatPresentationProtocol.header: ChatPresentationProtocol.version]) {
+            do {
+                let data = try scopeFixture(url, zh: token.hasSuffix("-zh"))
+                client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                client?.urlProtocol(self, didLoad: data)
+                client?.urlProtocolDidFinishLoading(self)
+            } catch {
+                Issue.record("Unexpected operation in the read-only scope fixture")
+                client?.urlProtocol(self, didFailWithError: error)
+            }
+            return
+        }
         guard request.httpMethod == "GET", let url = request.url,
               url.path == "/api/v1/context/memory",
               let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil) else {
@@ -60,7 +120,19 @@ struct MemoryHierarchyWindowTests {
 
     @Test(.enabled(if: output != nil))
     func emptyAreaDraftThenGlobalChoiceAndSearch() async throws {
-        let folder = try #require(Self.output)
+        try await render(folder: #require(Self.output), context: false)
+    }
+
+    private nonisolated static var scoped: URL? {
+        ProcessInfo.processInfo.environment["AIDES_CONTEXT_SCOPE_CAPTURE"].map { URL(fileURLWithPath: $0) }
+    }
+
+    @Test(.enabled(if: scoped != nil))
+    func contextScopesInSettingsPickerAndReply() async throws {
+        try await render(folder: #require(Self.scoped), context: true)
+    }
+
+    private func render(folder: URL, context: Bool) async throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let name = "aides.memory.tests." + UUID().uuidString
         let preferences = try #require(UserDefaults(suiteName: name))
@@ -80,6 +152,7 @@ struct MemoryHierarchyWindowTests {
         }
         try await DesktopLocalization.$shared.withValue(localization) {
             for (index, theme) in DesktopTheme.allCases.enumerated() {
+                if context && index > 1 { break }
                 preferences.set(theme.rawValue, forKey: DesktopTheme.preferenceKey)
                 for narrow in [false, true] {
                     let zh = (index == 1) != narrow
@@ -97,13 +170,29 @@ struct MemoryHierarchyWindowTests {
                     let empty = Area(name: "Design", icon: .book, sortOrder: 1)
                     workspace.state = AppState()
                     workspace.state.areas = [MemoryWindowTransport.coding, empty]
+                    let token = (context ? "scope-" : "fixture-") + (zh ? "zh" : "en")
                     let peer = try ServerClient.$testSession.withValue(session) {
                         ServerClient(endpoint: try ServerEndpoint("http://127.0.0.1:53841"),
-                                     credential: .init(token: zh ? "fixture-zh" : "fixture-en", deviceID: UUID()),
+                                     credential: .init(token: token, deviceID: UUID()),
                                      requests: ConnectionRequests(revoked: {}))
                     }
                     workspace.previewPeer(peer, cursor: .init(workspaceID: UUID(), generation: UUID(), position: 0))
                     try #require(workspace.deviceID != nil)
+                    if context {
+                        workspace.state = CloudPreviewData.initialState()
+                        let area = MemoryWindowTransport.area
+                        let project = MemoryWindowTransport.project
+                        workspace.state.areas = [area]
+                        workspace.state.projects = [project]
+                        let chat = Chat(title: zh ? "画册" : "Booklet", role: .task, projectID: project.id, areaID: area.id)
+                        workspace.state.chats = [chat]
+                        for screen in ["project", "chat", "sources", "cloud", "reply"] {
+                            try await exercise(workspace, scope: screen == "chat" ? .chat(chat.id) : .project(project.id),
+                                               prefs: preferences, theme: theme, narrow: narrow, zh: zh,
+                                               folder: folder, screen: screen)
+                        }
+                        continue
+                    }
                     for scope in [ContextScope.area(empty.id), .global] {
                         try await exercise(workspace, scope: scope, prefs: preferences, theme: theme,
                                            narrow: narrow, zh: zh, folder: folder)
@@ -114,10 +203,33 @@ struct MemoryHierarchyWindowTests {
     }
 
     private func exercise(_ workspace: Workspace, scope: ContextScope, prefs: UserDefaults,
-                          theme: DesktopTheme, narrow: Bool, zh: Bool, folder: URL) async throws {
-        let size = CGSize(width: narrow ? 336 : 796, height: 548)
+                          theme: DesktopTheme, narrow: Bool, zh: Bool, folder: URL, screen: String = "") async throws {
+        let size = CGSize(width: narrow ? 336 : 796, height: screen.isEmpty ? 548 : 750)
         let type = DesktopTypography(ui: narrow ? 20 : 13)
-        let page = MemorySettingsView(workspace: workspace, initial: scope)
+        let content: AnyView
+        switch screen {
+        case "sources", "cloud":
+            let model = try #require(workspace.state.chatModels.first { $0.kind.isLocal == (screen == "sources") })
+            var chat = try #require(workspace.state.chats.first)
+            chat.modelID = model.id
+            workspace.state.chats = [chat]
+            workspace.turnSelections[chat.id] = nil
+            let target = try #require(ChatTurnTarget(workspace, chat: chat, model: model))
+            content = AnyView(ChatContextPicker(workspace: workspace, chat: chat, model: model, target: target, consume: { _ in }))
+        case "reply":
+            let message = Message("A5", role: .assistant, presentation: .init(blocks: [
+                .init(id: MemoryWindowTransport.pin, kind: "markdown", fallback: "A5", text: "A5")
+            ]))
+            let sources = ChatSources()
+            content = AnyView(UsedContext(workspace: workspace, message: message, sources: sources)
+                .environment(\.chatSources, sources).padding(18))
+        case "chat":
+            let owner = MemoryOwner(id: scope, session: try #require(ChatSession(workspace)), origin: scope)
+            content = AnyView(MemoryOriginSheet(workspace: workspace, owner: owner))
+        default:
+            content = AnyView(MemorySettingsView(workspace: workspace, initial: scope))
+        }
+        let page = content
             .frame(width: size.width, height: size.height)
             .background(theme.palette(dark: narrow).surface.color)
             .desktopColors()
@@ -179,7 +291,53 @@ struct MemoryHierarchyWindowTests {
             try data.write(to: folder.appending(path: stem + stage + ".png"))
         }
 
+        func press(_ id: String, location: Testing.SourceLocation = #_sourceLocation) async throws {
+            try await settle({ control(id) != nil }, sourceLocation: location)
+            let pressed = elements().contains { node in
+                node.accessibilityIdentifier?() == id && node.accessibilityPerformPress?() == true
+            }
+            try #require(pressed, sourceLocation: location)
+        }
+        if screen == "cloud" || screen == "sources" {
+            let file = MemoryWindowTransport.brief.uuidString
+            if screen == "cloud" {
+                try await press("chat-context-lookup")
+                try await settle { named(L10n.text("Lookups may send this cloud model permitted results beyond your selection, including other areas and projects. Local-only content is excluded.")) != nil }
+                try capture(screen)
+                return
+            }
+            let excerpt = zh ? "折页用 A5。" : "Use A5 for the leaflet."
+            try await press("preview-" + file)
+            try await settle { named(excerpt) != nil }
+            try await press("select-" + file)
+            try await settle { control("chat-selected-only") != nil }
+            workspace.state.revision += 1
+            try await Task.sleep(for: .milliseconds(150))
+            try await settle { named(excerpt) != nil && control("chat-selected-only") != nil }
+            try capture(screen)
+            try await press("chat-selected-only")
+            try await settle { control("preview-" + MemoryWindowTransport.style.uuidString) == nil }
+            try capture("limited")
+            try await press("chat-context-use-once")
+            let chat = try #require(workspace.state.chats.first)
+            #expect(workspace.turnSelections[chat.id]?.documents == [MemoryWindowTransport.brief])
+            #expect(workspace.turnSelections[chat.id]?.selectedOnly == true)
+            return
+        }
+        if screen == "reply" {
+            try await press("chat-source-list")
+            try await settle { control("chat-source-edit-memory") != nil }
+            try capture(screen)
+            return
+        }
         try await settle { control("memory-add") != nil }
+        if !screen.isEmpty {
+            try await settle { control("memory-paused-parent") != nil }
+            try await press("memory-inherited")
+            try await settle { control("memory-parent") != nil }
+            try capture(screen)
+            return
+        }
         try #require(named(zh ? "添加记忆" : "Add memory") != nil)
         #expect(control("memory-search") == nil)
         if scope != .global {
