@@ -206,7 +206,10 @@ extension ContextRequest {
         let instruction = temporary ?? message.text
         let approved = Set(selection?.approved ?? [])
         let copies = Set(selection?.documents ?? [])
-        var intent = LookupIntent(instruction, hasPickedCopies:!copies.isEmpty)
+        let standalone = projectWork == nil && editIntent == nil && work.handoffID == nil && sensitiveReply == nil &&
+            state.pendingChatAttachments?[taskID] == nil
+        let localOnly = standalone && local && !work.approvedCloud && selection == nil
+        var intent = LookupIntent(instruction, hasPickedCopies:!copies.isEmpty, allowLocalCondition:localOnly)
         // A local pick does not erase a narrower list of named titles.
         // An open comparison still follows the ordinary lookup path.
         let selectedRead = local && !work.approvedCloud && selection?.libraryChoice == true &&
@@ -214,10 +217,8 @@ extension ContextRequest {
         let selectedMethodRead = selectedRead && selection?.skill != nil
         let fileLookup = (selection == nil || selectedRead || ((local || selection?.lookup == true) && selection?.documents.isEmpty == true &&
             selection?.selectedOnly != true && selection?.skill == nil && selection?.workspaceSources?.isEmpty != false)) &&
-            projectWork == nil && editIntent == nil && work.handoffID == nil && sensitiveReply == nil &&
-            state.pendingChatAttachments?[taskID] == nil
-        let quotedChoice = fileLookup && intent.chooseLocalTitle(in:message.text,
-            eligible:local && !work.approvedCloud && selection == nil)
+            standalone
+        let quotedChoice = fileLookup && intent.chooseLocalTitle(in:message.text, eligible:localOnly)
         // A library copy with a matching name cannot replace a required
         // selection or attachment that was never supplied.
         let requestedRecall: RecallPolicy = temporary == nil ? RecallPolicy(message.text) : .selectedOnly

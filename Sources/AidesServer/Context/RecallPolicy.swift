@@ -37,7 +37,7 @@ struct LookupIntent {
         return String(id.output.1)
     }
 
-    init(_ original: String, hasPickedCopies: Bool = false) {
+    init(_ original: String, hasPickedCopies: Bool = false, allowLocalCondition: Bool = false) {
         var remaining = 8192
         let long = original.utf8.count > remaining
         guard !long || original.contains(/\.[a-zA-Z]/) else { return }
@@ -194,6 +194,47 @@ struct LookupIntent {
         }
         filenames.subtract(excluded)
         if !excluded.isEmpty && filenames.isEmpty { documents = false; methods = false }
+
+        // A separate conditional clause must not leave the action looking
+        // unconditional, even if its object was just a pronoun.
+        if !long, !suspended, clauses.contains(/\.[a-z]/),
+           clauses.contains(/如果|假如|除非|只有|前提是|(?:^|[\s，。；,;])若|\b(?:if|unless|provided that)\s+/),
+           documents || !filenames.isEmpty || has(clauses,read) || has(clauses,examine) {
+            guard allowLocalCondition, !supplied, !quoted, excluded.isEmpty, !conflictingNames,
+                  let title = Self.conditionalTitle(original) else { suspended = true; return }
+            filenames = [title.title]
+            unsplitNames.formUnion(title.alternatives)
+        }
+    }
+
+    /// Only the user's own single switch or the existence of the requested
+    /// file can be checked here. TaskBasis must still resolve one eligible
+    /// copy, without opening anything to decide which branch to take.
+    private static func conditionalTitle(_ text: String) -> (title: String, alternatives: Set<String>)? {
+        guard text.utf8.count <= 512 else { return nil }
+        var clauses = text.replacingOccurrences(of:#"\.(?=\s|$)"#,with:"。",options:.regularExpression)
+            .split(whereSeparator: { "，,。；;\n".contains($0) }).map { $0.trimmingCharacters(in:.whitespaces) }
+        guard (2...3).contains(clauses.count) else { return nil }
+        var command = clauses.removeLast().lowercased()
+        let condition = clauses.removeLast()
+        guard let mark = condition.prefixMatch(of:/(?:[Ii][Ff] |如果|若)/) else { return nil }
+        let test = condition[mark.range.upperBound...].trimmingCharacters(in:.whitespaces)
+        if let assignment = clauses.first {
+            // The entire test must repeat the same explicit, case-sensitive
+            // key=value pair. Quoted, repeated or compound facts cannot match.
+            guard assignment.wholeMatch(of:/[\p{L}_][\p{L}\p{N}_-]{0,31}\s*=\s*[\p{L}\p{N}_-]{1,32}/) != nil,
+                  test == assignment else { return nil }
+            return literalTitle(command, needsCommand:true)
+        }
+        let predicate = test.lowercased()
+        guard let suffix = predicate.firstMatch(of:/(?: exists|存在)$/),
+              let file = literalTitle(predicate[..<suffix.range.lowerBound].trimmingCharacters(in:.whitespaces), needsCommand:false)
+        else { return nil }
+        if let pronoun = command.firstMatch(of:/(?: it|它)$/) {
+            command.replaceSubrange(pronoun.range, with:" " + file.title)
+        }
+        guard let title = literalTitle(command, needsCommand:true), title.title == file.title else { return nil }
+        return title
     }
 
     func excludes(_ name: String) -> Bool {
