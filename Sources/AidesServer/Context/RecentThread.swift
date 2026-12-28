@@ -1,6 +1,14 @@
 import AidesCore
 import Foundation
 
+extension HistoryQuery {
+    func strongTopic<S: Sequence>(in hits: S) -> Bool where S.Element == String {
+        let topic = Set(searchTerms).intersection(hits)
+        guard identifiers.isSubset(of: topic) else { return false }
+        return topic.count >= 3 || topic.lazy.filter { $0.count >= 4 }.prefix(2).count == 2
+    }
+}
+
 extension TaskContext {
     // A short leading question can be just an introduction. A second
     // question may carry the actual subject. Instructions following the
@@ -40,6 +48,17 @@ extension TaskContext {
         guard subject.identifiers.count <= 1, subject.searchTerms.count >= 2 else { return }
         if let thread = linkedThread(subject, in: history, recent: recent, selected: selected, earlier: false) {
             selected = Set(thread.map { $0[0].id })
+        } else if selected.count == 2 {
+            // Two independent matches need not themselves be adjacent.
+            // Complete the newer one if both still fit the same reserve.
+            let slots = selected.compactMap { history.localPairs[$0]?.slot }.sorted()
+            let turns = history.taskTurns
+            guard slots.count == 2, slots[0] + 1 < slots[1], slots.allSatisfy(turns.indices.contains),
+                  let tail = linkedThread(subject, in: history, recent: recent,
+                                          selected: [turns[slots[1]][0].id], earlier: false),
+                  tail.startIndex == slots[1] else { return }
+            let bytes = (turns[slots[0]] + tail.flatMap { $0 }).reduce(0) { $0 + $1.text.utf8.count }
+            if bytes <= budget { selected.formUnion(tail.map { $0[0].id }) }
         }
     }
 
@@ -139,8 +158,7 @@ extension TaskContext {
             var detail = false
             var terse = !earlier && selected.contains(anchor[0].id) &&
                 theme.intersection(subject.searchTerms).count >= 3 && anchor[1].text.utf8.count <= 96
-            let topic = theme.intersection(subject.searchTerms)
-            let specific = topic.count >= 3 || topic.lazy.filter { $0.count >= 4 }.prefix(2).count == 2
+            let specific = subject.strongTopic(in: theme)
             let reversal = !earlier && specific &&
                 turns.indices.contains(root + 2) &&
                 revisitsEdit(turns[root + 1][0].text, turns[root + 2][0].text)
@@ -153,6 +171,7 @@ extension TaskContext {
                 // priority among recent originals, not a computed state.
                 let response = DecisionResponse(user)
                 var rollback = reversal && i == root + 2
+                if !earlier, specific, i == root + 1, revisitsEdit(anchor[0].text, user) { rollback = true }
                 if !earlier, i == root + 2, case .undo(1)? = response,
                    amendment(turns[i - 1][0].text) { rollback = true }
                 guard bytes <= budget, eligible(pair, rollback: rollback),
@@ -172,9 +191,15 @@ extension TaskContext {
                 // turn in another language. Keep both roles, not a value
                 // inferred from the assistant.
                 let echo = theme.intersection(terms(RecallPolicy.direct(pair[1].text)))
-                let linked = direct || (!shared.isEmpty && (overlap.count >= 2 || answers)) ||
+                // A short result may point straight back to the named
+                // attempt. Keep the roles and both complete originals.
+                let refersBack = !earlier && specific && keys.isEmpty && i == root + 1 && !answers &&
+                    pair[1].text.utf8.count <= 240 && selected.contains(anchor[0].id) &&
+                    (user.contains(/^(?:这[次回]|(?i:it|that|this)\b)/) ||
+                        !shared.isEmpty && overlap.contains { $0.count >= 4 })
+                let linked = direct || refersBack || (!shared.isEmpty && (overlap.count >= 2 || answers)) ||
                     (echo.count >= 3 && selected.contains(pair[0].id))
-                if !keys.isEmpty, !linked || reversal {
+                if !keys.isEmpty, !linked || reversal || rollback {
                     let named = HistoryQuery(user).identifiers
                     // A different identifier before the edit verb points
                     // at a separate object even when its fields match.

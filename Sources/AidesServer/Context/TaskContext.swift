@@ -503,27 +503,34 @@ extension TaskContext {
     /// smaller. Tag already accepted pairs for the existing removal order.
     /// This never authorizes a history lookup or copies text into a block.
     static func recentEvidence(_ question: String, recent: [Message], related: [UUID],
-                               history: ChatHistory? = nil, revisionsOnly: Bool = false) -> Set<UUID> {
+                               history: ChatHistory? = nil, revisionsOnly: Bool = false,
+                               alongsideEarlier: Bool = false) -> Set<UUID> {
         guard recent.count > 8, question.utf8.count <= 1024, !continues(question),
               !endsScope(question), !hasChoice(question),
               question.contains(where:{ "?？".contains($0) }) || recalls(question) || historical(question) ||
               recent.contains(where: { $0.role == .user && $0.text.utf8.count > 1200 })
         else { return [] }
+        if alongsideEarlier, historical(question) { return [] }
         let subject = recentSubject(question)
         var hits = [(index:Int,score:Int)]()
         // Compare the linked originals as a unit with other hits. An
         // incidental field in another turn cannot take the middle slot.
-        func revision(at i: Int) -> Set<UUID>? {
-            guard let history, i >= 0, i + 5 < recent.count,
-                  revisitsEdit(recent[i+2].text, recent[i+4].text),
+        func revision(endingAt end: Int) -> Set<UUID>? {
+            guard let history, end >= 2, end + 1 < recent.count,
+                  revisitsEdit(recent[end-2].text, recent[end].text),
                   !historical(question), !startsScope(question) else { return nil }
-            let score = subject.score(recent[i].text)
-            guard !hits.contains(where: { $0.index > i+4 && $0.score >= score }),
-                  let thread = linkedThread(subject, in: history, recent: Set(recent.map(\.id)),
-                                            selected: [recent[i].id], earlier: false),
-                  thread.count == 3, thread.first?.first?.id == recent[i].id,
-                  thread.last?.first?.id == recent[i+4].id else { return nil }
-            return Set(thread.map { $0[0].id })
+            let allowed = Set(recent.map(\.id))
+            // A named revision can itself start the pair. Do not let it
+            // authorize a search behind the withdrawal.
+            for i in [end-4, end-2] where i >= 0 {
+                let score = subject.score(recent[i].text)
+                guard !hits.contains(where: { $0.index > end && $0.score >= score }),
+                      let thread = linkedThread(subject, in: history, recent: allowed,
+                                                selected: [recent[i].id], earlier: false),
+                      thread.first?.first?.id == recent[i].id, thread.last?.first?.id == recent[end].id else { continue }
+                return Set(thread.map { $0[0].id })
+            }
+            return nil
         }
         for i in stride(from:recent.count-2,through:max(0,recent.count-2*limit),by:-2) {
             let user = recent[i]
@@ -535,7 +542,7 @@ extension TaskContext {
                     // Never give priority to an isolated, possibly cancelled
                     // anchor. Only a complete, consecutive group ending at
                     // this very withdrawal may qualify. Stop the search here.
-                    guard let group = revision(at: i-4) else { break }
+                    guard let group = revision(endingAt: i) else { break }
                     return group
                 }
             }
@@ -543,6 +550,12 @@ extension TaskContext {
             guard cost <= budget else { continue }
             var words = [String]()
             let score = subject.score(user.text,matches:&words)
+            if alongsideEarlier {
+                guard let history, let pair = history.localPairs[user.id], pair.reply == recent[i+1].id,
+                      !pair.derived, !history.restrictedIDs.contains(pair.reply),
+                      !user.text.contains(where: { "?？".contains($0) }),
+                      subject.strongTopic(in: words), RecallPolicy.direct(user.text) == user.text else { continue }
+            }
             // Keep a substantial original intact only with a matching identifier
             // or several terms. A long unrelated response is not an anchor.
             if cost > 1200 && score < 512 && (words.count < 3 || score < 6) { continue }
@@ -559,7 +572,7 @@ extension TaskContext {
         let ranked = hits.sorted {
             $0.score != $1.score ? $0.score > $1.score : (original ? $0.index < $1.index : $0.index > $1.index)
         }
-        if let first = ranked.first, let group = revision(at: first.index) { return group }
+        if let first = ranked.first, let group = revision(endingAt: first.index + 4) { return group }
         if revisionsOnly { return [] }
         var evidence = Set<UUID>()
         var room = budget

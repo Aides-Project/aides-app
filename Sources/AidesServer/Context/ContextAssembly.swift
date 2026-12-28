@@ -178,17 +178,23 @@ extension TurnSession {
                         .intersection(recentIDs)
                     lowerPriority.formUnion(history.lowerPriorityEchoes(for: question).intersection(recentIDs))
                 }
-                if !gap, task.quotes.isEmpty, ranked.isEmpty, task.suppressed.isEmpty,
-                   !task.clarify, recent.count > 8, dependencies.authored.isEmpty,
-                   retained.isEmpty || (retained.count == 1 && task.acknowledgement == retained.first) {
-                    let allowed = history.recent.filter { recentIDs.contains($0.id) }
-                    let originals = TaskContext.recentEvidence(question, recent: allowed, related: relatedOriginals,
-                                                              history: history, revisionsOnly: !retained.isEmpty)
-                    if !originals.isEmpty { retained = originals }
-                }
-                if !gap, task.quotes.isEmpty, ranked.isEmpty, task.suppressed.isEmpty,
+                // Ranked excerpts cover only messages outside the rolling
+                // history. They do not establish that its later decisions
+                // have survived fitting. Protect strong originals on both
+                // sides, without adding or searching any new source.
+                if !gap, task.quotes.isEmpty, task.suppressed.isEmpty,
                    dependencies.authored.isEmpty, !task.clarify {
-                    TaskContext.retainRecentThread(question, in: history, recent: recentIDs, selected: &retained)
+                    let earlier = !ranked.isEmpty
+                    if recent.count > 8, retained.isEmpty ||
+                        (retained.count == 1 && task.acknowledgement == retained.first) {
+                        let allowed = history.recent.filter { recentIDs.contains($0.id) }
+                        let originals = TaskContext.recentEvidence(question, recent: allowed, related: relatedOriginals,
+                            history: history, revisionsOnly: !retained.isEmpty, alongsideEarlier: earlier)
+                        if !originals.isEmpty { retained = originals }
+                    }
+                    if !earlier || !retained.isEmpty {
+                        TaskContext.retainRecentThread(question, in: history, recent: recentIDs, selected: &retained)
+                    }
                 }
             }
             candidates.removeAll { $0.kind == .history && task.suppressed.contains($0.source.id) }
