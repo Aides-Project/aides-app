@@ -44,11 +44,29 @@ struct TaskBasis: Codable, Sendable {
         let repositoryStatus: Bool
         var repositoryPages: [String: String]? = [:]
 
-        init?(_ name: String, in text: String) {
+        // Only the explicitly picked Git diff operation has no folder list.
+        // Qualifiers are not removed from ordinary Library document titles.
+        init?(_ name: String, in text: String, folderNames: [String]? = nil) {
             let direct = RecallPolicy.direct(text, preservingNames: true)
+            var title = name
+            if let folderNames {
+                if folderNames.count == 2, folderNames[0].lowercased() != folderNames[1].lowercased(),
+                   direct.lowercased().contains(/^\s*(?:please )?compare\s+/) {
+                    for pair in [folderNames, Array(folderNames.reversed())] {
+                        let prefix = pair.joined(separator:" and ").lowercased() + " "
+                        if name.hasPrefix(prefix) {
+                            title = String(name.dropFirst(prefix.count))
+                            break
+                        }
+                    }
+                }
+            } else if direct.lowercased().contains(/^\s*(?:please )?check\s+/),
+                      let command = name.firstMatch(of:/^(?:the )?(?:repository )?(?:status and )?diff for /) {
+                title = String(name[command.range.upperBound...])
+            }
             guard !direct.contains("/"), !direct.contains("\\"),
-                  let range = direct.range(of: name, options: .caseInsensitive),
-                  direct[range.upperBound...].range(of: name, options: .caseInsensitive) == nil else { return nil }
+                  let range = direct.range(of: title, options: .caseInsensitive),
+                  direct[range.upperBound...].range(of: title, options: .caseInsensitive) == nil else { return nil }
             let leaf = String(direct[range])
             guard (try? ComponentFilePin.validate(leaf)) != nil else { return nil }
             digest = Self.stamp(leaf)
@@ -244,7 +262,12 @@ extension ContextRequest {
             if picked {
                 if local, !work.approvedCloud, !intent.conflictingNames, intent.unsplitNames.isEmpty, intent.namedMethod == nil,
                    intent.filenames.count == 1, let name = intent.filenames.first {
-                    namedFile = TaskBasis.NamedFile(name, in: message.text)
+                    let settings = approved.compactMap { state.components.settings[$0] }
+                    let git = approved.count == 1 && settings.first?["directoryID"] != nil &&
+                        settings.first?["operations"]?.strings.contains("diff") == true
+                    let labels = settings.compactMap { $0["name"]?.text }
+                    namedFile = TaskBasis.NamedFile(name, in: message.text,
+                        folderNames: git ? nil : (labels.count == approved.count ? labels : []))
                 }
             } else if !intent.conflictingNames && intent.filenames.count <= LookupLimits.prefetchReads {
                 // A title that literally contains the conjunction or project
