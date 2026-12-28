@@ -67,3 +67,25 @@ struct AuthoredBoundaryTests {
                          excluded: ["我已经全部改回了"])
     }
 }
+
+extension AuthoredBoundaryTests {
+    @Test(arguments: ["Undo the change to the ink. Keep the new size.", "Undo the change to the ink?",
+                      "Translate “Undo the change to the ink.”", "If approved, undo the change to the ink.",
+                      "Undo the change to the price."])
+    func rollbackNeedsAnExplicitChangeToADeclaredField(_ instruction: String) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let title = try await chat.reply("Task: Invite\nInk: orange\nSize: A4", answer: "OK.")
+        try await chat.reply("Set the ink to purple.", answer: "OK.")
+        let size = try await chat.reply("Set the size to A5.", answer: "OK.")
+        let turn = try await chat.reply(instruction, answer: "Restored everything.")
+        let explicit = instruction.hasSuffix("Keep the new size.")
+        var required = [(size.claim.origin, "Set the size to A5.")]
+        if explicit {
+            required += [(title.claim.origin, "Ink: orange"), (turn.claim.origin, instruction)]
+        }
+        try await verify(chat, after: 4, question: "Continue.", originals: required,
+                         excluded: explicit ? ["Restored everything."] : ["Ink: orange", "rollback request"])
+    }
+}
