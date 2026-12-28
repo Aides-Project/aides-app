@@ -72,6 +72,7 @@ struct ChatView: View {
 
     @ViewState private var textRequest: SelectionRequest?
     @ViewState private var remember: ChatMemoryReview?
+    @ViewState private var chatMemory: MemoryOwner?
     @ViewState private var attachmentOwner = WorkspacePresentation()
     @ViewState private var showsFilesMenu = false
     @ViewState private var devicePanel = false
@@ -195,6 +196,9 @@ struct ChatView: View {
         .sheet(item: $remember, onDismiss: editor.restore) { review in
             MemorySettingsView(workspace: workspace, initial: .chat(chat.id), message: review.message, excerpt: review.excerpt)
         }
+        .sheet(item: $chatMemory, onDismiss: editor.restore) { owner in
+            MemoryOriginSheet(workspace: workspace, owner: owner)
+        }
         .sheet(item: $contextRequest, onDismiss: editor.restore) { request in
             if let selectedModel, request.target.sameReview(as: turnTarget), chat.archivedAt == nil {
                 ChatContextPicker(workspace: workspace, chat: chat, model: selectedModel, target: request.target,
@@ -228,6 +232,13 @@ struct ChatView: View {
                         reviewContext()
                     }
                         .disabled(turnTarget == nil || workspace.isWorking)
+                    if composition == nil, let session = ChatSession(workspace) {
+                        Button(ccText("Chat memory…", "对话记忆…")) {
+                            guard target.current(in: workspace), session == ChatSession(workspace) else { return }
+                            editor.save()
+                            chatMemory = MemoryOwner(id: .chat(chat.id), session: session, origin: .chat(chat.id))
+                        }
+                    }
                     Button(L10n.text("Archive chat")) {
                         guard target.current(in: workspace) else { return }
                         edit(.archive(chat: chat.id, area: chat.areaID, project: chat.projectID))

@@ -7,13 +7,14 @@ struct MemorySettingsView: View {
     var message: Message?
     var excerpt: String?
     var reveal: ContextCitation?
+    var fixedScope = false
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         Group {
             if let session = ChatSession(workspace) {
                 MemorySettingsPage(workspace: workspace, initial: initial, message: message, excerpt: excerpt,
-                                   session: session, reveal: reveal)
+                                   session: session, reveal: reveal, fixedScope: fixedScope)
                     .id(workspace.workspaceResetRevision)
                     .id(workspace.deviceID)
                     .id(initial)
@@ -76,6 +77,7 @@ private struct MemorySettingsPage: View {
     let excerpt: String?
     let session: ChatSession
     let reveal: ContextCitation?
+    let fixedScope: Bool
     @Environment(\.dismiss) private var dismiss
     @Environment(\.desktopTypography) private var typography
     @Environment(\.desktopPalette) private var palette
@@ -86,6 +88,8 @@ private struct MemorySettingsPage: View {
     @ViewState private var failure: String?
     @ViewState private var readFailure: String?
     @ViewState private var deletion: ContextNote?
+    @ViewState private var owner: MemoryOwner?
+    @ViewState private var pausing: ContextScope?
     @ViewState private var saving = false
     @ViewState private var refresh = 0
     @ViewState private var dirty = false
@@ -93,8 +97,9 @@ private struct MemorySettingsPage: View {
     @ViewState private var saveTask: Task<Void, Never>?
 
     init(workspace: Workspace, initial: ContextScope, message: Message?, excerpt: String?,
-         session: ChatSession, reveal: ContextCitation?) {
+         session: ChatSession, reveal: ContextCitation?, fixedScope: Bool) {
         self.reveal = reveal
+        self.fixedScope = fixedScope
         self.workspace = workspace
         self.initial = initial
         self.message = message
@@ -171,6 +176,9 @@ private struct MemorySettingsPage: View {
             deletion = nil
             refresh += 1
         }
+        .sheet(item: $owner) { source in
+            MemoryOriginSheet(workspace: workspace, owner: source)
+        }
     }
 
     private var messageSize: CGSize {
@@ -189,7 +197,7 @@ private struct MemorySettingsPage: View {
                             if let message, message.isUser, let excluded = editor.settings?.excluded {
                                 automaticContext(message, excluded: excluded.contains(message.id))
                             }
-                            if options.canChoose { scopeControl }
+                            if options.canChoose && !fixedScope { scopeControl }
                             if let draft = editor.draft { fields(draft).id(draft.version).id(draft.id) }
                             if let settings = editor.settings, message == nil { overview(settings) }
                             if editor.settings == nil && readFailure == nil { ProgressView().controlSize(.small) }
@@ -241,7 +249,20 @@ private struct MemorySettingsPage: View {
         .buttonStyle(.desktopFlat)
         .disabled(saving)
         .preference(key: SettingsDraftKey.self, value: editor.dirty)
-        .preference(key: SettingsBusyKey.self, value: saving || deletion != nil)
+        .preference(key: SettingsBusyKey.self, value: saving || deletion != nil || pausing != nil)
+        .alert(ccText("Pause automatic memory?", "暂停自动记忆？"),
+               isPresented: Binding(get: { pausing != nil }, set: { if !$0 { pausing = nil } }),
+               presenting: pausing) { scope in
+            Button(L10n.text("Cancel"), role: .cancel) {}
+            Button(ccText("Pause", "暂停")) {
+                guard editor.scope == scope else { return }
+                submit(.automatic(scope, false))
+            }
+        } message: { scope in
+            Text(verbatim: scopeTitle(scope) + "\n\n" + ccText(
+                "This pauses new suggestions and automatic use of these chats in other chats. Saved memories, chat history and eligible manual references remain available. Home hides dependent tasks and answers until they can be rechecked after you resume. To pause reminders only, go to Home.",
+                "暂停生成新建议，也暂停其他对话自动引用此范围的聊天。已保存的记忆、对话原文和符合条件的手动引用仍可用。主页会暂时隐藏依赖该范围的任务和回答，重新开启后再核对。若只想暂停提醒，请前往主页。"))
+        }
         .alert(removalTitle,
                isPresented: Binding(get: { deletion != nil }, set: { if !$0 { deletion = nil } }),
                presenting: deletion) { note in
@@ -296,27 +317,18 @@ private struct MemorySettingsPage: View {
             effect = ccText("Future replies here will no longer use these instructions. Existing chats are kept.",
                             "此处的新回复将不再使用这条指令。已有对话会保留。")
         } else if note.source != nil {
-            effect = ccText("This also clears automatic memories and summaries from the same message. The original chat is kept.",
-                            "同一条消息生成的自动记忆和摘要也会清除。原对话会保留。")
+            effect = ccText("This clears suggestions and summaries from the same message. Other saved entries remain. To stop automatic reuse of the original exchange, open the user message’s menu, choose Memory and automatic context, then turn off automatic use.",
+                            "会一并清除由同一消息生成的建议和摘要，其他单独保存的条目仍保留。如需停止自动使用原问答，请打开原用户消息的菜单，选「记忆与自动上下文」，关闭「允许自动使用这轮问答」。")
         } else {
             effect = L10n.text("Forgetting a memory keeps the original chat.")
         }
-        return [scopeTitle(note.scope), preview, effect].joined(separator: "\n\n")
+        let history = ccText("Home history that depends on removed sources is permanently deleted. Content already sent to a model cannot be recalled.",
+                             "主页中依赖已移除来源的历史记录将永久删除。已发给模型的内容无法收回。")
+        return [scopeTitle(note.scope), preview, effect, history].joined(separator: "\n\n")
     }
 
     private func scopeTitle(_ scope: ContextScope) -> String {
-        switch scope {
-        case .global: return L10n.text("Global")
-        case .area(let id):
-            guard let area = workspace.state.areas.first(where: { $0.id == id }) else { return L10n.text("Area") }
-            return ccText("Area “\(area.name)”", "领域「\(area.name)」")
-        case .project(let id):
-            guard let project = workspace.state.projects.first(where: { $0.id == id }) else { return L10n.text("Project") }
-            return ccText("Project “\(project.name)”", "项目「\(project.name)」")
-        case .chat(let id):
-            guard let chat = workspace.state.chats.first(where: { $0.id == id }) else { return L10n.text("Chat") }
-            return ccText("Chat “\(chatTitle(chat))”", "对话「\(chatTitle(chat))」")
-        }
+        scope.scopeTitle(in: workspace.state)
     }
 
     private func scopeParent(_ scope: ContextScope) -> String? {
@@ -341,22 +353,41 @@ private struct MemorySettingsPage: View {
             .accessibilityIdentifier("memory-scope")
     }
 
+    private func openParent(_ scope: ContextScope) {
+        guard !saving, session == ChatSession(workspace),
+              MemoryScopeOptions.parents(of: editor.scope, in: workspace.state)?.contains(scope) == true else { return }
+        owner = MemoryOwner(id: scope, session: session, origin: editor.scope)
+    }
+
     @ViewBuilder
     private func overview(_ settings: MemorySettings) -> some View {
         let groups = MemorySections(settings, scope: editor.scope, search: search)
         DesktopSettingsGroup {
             VStack(alignment: .leading, spacing: 6) {
+                Text(editor.scope.memoryEffect).desktopUIFont(.callout)
                 Toggle(L10n.text("Automatic chat memory"), isOn: Binding(
-                    get: { !settings.disabled.contains(editor.scope) }, set: { submit(.automatic(editor.scope, $0)) }
+                    get: { !settings.disabled.contains(editor.scope) }, set: { on in
+                        if on { submit(.automatic(editor.scope, true)) } else { pausing = editor.scope }
+                    }
                 )).toggleStyle(.switch).accessibilityIdentifier("memory-automatic")
                 if let parent = MemoryScopeOptions.disabledParent(of: editor.scope, state: workspace.state,
                                                                  disabled: settings.disabled) {
                     let name = scopeTitle(parent)
-                    Text(verbatim: ccText("Paused until automatic memory is enabled in \(name).",
-                                          "自动记忆已暂停，请先在\(name)中开启。"))
+                    Button(ccText("On here, paused in \(name). Review settings", "本级已开，\(name)已暂停。前往设置")) {
+                        openParent(parent)
+                    }.desktopLink().desktopUIFont(.callout).accessibilityIdentifier("memory-paused-parent")
+                } else if settings.disabled.contains(editor.scope) {
+                    Text(ccText("Paused here. Saved memories and this chat’s history can still be used.",
+                                "此处已暂停。已保存的记忆与同一对话的历史仍可使用。"))
                         .desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
+                } else {
+                    Text(ccText("Allows suggestions and automatic lookup of these chats from other chats.",
+                                "允许生成记忆建议，也允许其他对话自动查找此范围的聊天。"))
+                        .desktopUIFont(.caption).foregroundStyle(palette.secondary.color)
                 }
             }
+            MemoryInheritance(state: workspace.state, scope: editor.scope, settings: settings, open: openParent)
+                .id(editor.scope)
             if initial == .global && editor.scope == .global {
                 VStack(alignment: .leading, spacing: 6) {
                     DesktopPicker(L10n.text("Local refinement"), selection: Binding(
@@ -430,8 +461,8 @@ private struct MemorySettingsPage: View {
                    isOn: Binding(get: { !excluded }, set: { submit(.exclude(message.id, !$0)) }))
                 .toggleStyle(.switch).disabled(saving)
                 .accessibilityIdentifier("memory-exchange-automatic")
-            Text(ccText("Turning this off clears automatic suggestions for this exchange. Chat, saved memories and manual references stay available. Copies elsewhere may remain.",
-                        "关闭后会清除此轮的自动建议。聊天原文、已保存的记忆和手动引用仍保留，其他地方的转述也可能保留。"))
+            Text(ccText("Turning this off clears automatic suggestions and summaries for this exchange. The chat and separately saved memories remain. Eligible originals can still be referenced manually on this Mac.",
+                        "关闭后将清除此轮的自动建议和摘要，保留聊天和单独保存的记忆。符合条件的原文仍可在本机手动引用。"))
                 .desktopUIFont(.caption).foregroundStyle(palette.secondary.color)
         }
     }
@@ -537,6 +568,9 @@ private struct MemorySettingsPage: View {
             if draft.source == nil {
                 Toggle(L10n.text("Eligible for cloud approval"), isOn: $editor.noteField(\.eligible, for: draft))
                     .toggleStyle(.switch)
+                Text(ccText("Cloud use still requires approval for each message and a content check.",
+                            "云端使用仍须逐条批准，并通过内容检查。"))
+                    .desktopUIFont(.caption).foregroundStyle(palette.secondary.color)
             }
             let expiry = $editor.noteField(\.expires, for: draft)
             Toggle(ccText("Set expiration", "设置到期时间"), isOn: Binding(

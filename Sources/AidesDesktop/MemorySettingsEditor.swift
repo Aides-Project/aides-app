@@ -7,25 +7,33 @@ struct MemoryScopeOptions {
     let scopes: [ContextScope]
     var canChoose: Bool { scopes.count > 1 }
 
-    /// The switch stores a preference at this level. Automatic capture also
-    /// requires every parent on the server's resolved chat path to allow it.
-    static func disabledParent(of scope: ContextScope, state: AppState, disabled: Set<ContextScope>) -> ContextScope? {
-        guard scope != .global, !disabled.contains(scope) else { return nil }
-        if disabled.contains(.global) { return .global }
+    /// Mirrors the current location for display only. A moved or missing
+    /// project must not be attributed to the last area the user visited.
+    static func parents(of scope: ContextScope, in state: AppState) -> [ContextScope]? {
         switch scope {
         case .chat(let id):
             guard let chat = state.chats.first(where: { $0.id == id }) else { return nil }
             if let projectID = chat.projectID {
-                let project = ContextScope.project(projectID)
-                if disabled.contains(project) { return project }
-                return disabledParent(of: project, state: state, disabled: disabled)
+                guard let project = state.projects.first(where: { $0.id == projectID }),
+                      chat.areaID == nil || chat.areaID == project.areaID,
+                      let rest = parents(of: .project(projectID), in: state) else { return nil }
+                return [.project(projectID)] + rest
             }
-            return chat.areaID.map(ContextScope.area).flatMap { disabled.contains($0) ? $0 : nil }
+            guard let areaID = chat.areaID else { return [.global] }
+            return state.areas.contains { $0.id == areaID } ? [.area(areaID), .global] : nil
         case .project(let id):
-            let area = state.projects.first { $0.id == id }?.areaID.map(ContextScope.area)
-            return area.flatMap { disabled.contains($0) ? $0 : nil }
-        case .area, .global: return nil
+            guard let project = state.projects.first(where: { $0.id == id }) else { return nil }
+            guard let areaID = project.areaID else { return [.global] }
+            return state.areas.contains { $0.id == areaID } ? [.area(areaID), .global] : nil
+        case .area(let id): return state.areas.contains { $0.id == id } ? [.global] : nil
+        case .global: return []
         }
+    }
+
+    static func disabledParent(of scope: ContextScope, state: AppState, disabled: Set<ContextScope>) -> ContextScope? {
+        guard scope != .global, !disabled.contains(scope) else { return nil }
+        if disabled.contains(.global) { return .global }
+        return parents(of: scope, in: state)?.first(where: disabled.contains)
     }
 
     init(state: AppState, initial: ContextScope, message: Message?) {
@@ -36,18 +44,8 @@ struct MemoryScopeOptions {
                   chat.messages.contains(message) else { scopes = []; return }
             var path = [initial]
             if message.role == .user {
-                var areaID = chat.areaID
-                if let projectID = chat.projectID {
-                    guard let project = state.projects.first(where: { $0.id == projectID }),
-                          areaID == nil || areaID == project.areaID else { scopes = []; return }
-                    path.append(.project(projectID))
-                    areaID = project.areaID
-                }
-                if let areaID {
-                    guard state.areas.contains(where: { $0.id == areaID }) else { scopes = []; return }
-                    path.append(.area(areaID))
-                }
-                path.append(.global)
+                guard let parents = Self.parents(of: initial, in: state) else { scopes = []; return }
+                path += parents
             }
             scopes = path
             return
@@ -66,9 +64,15 @@ struct MemorySections {
     let showsSearch: Bool
     let noMatches: Bool
 
-    init(_ settings: MemorySettings, scope: ContextScope, search: String) {
+    static func current(_ settings: MemorySettings, scope: ContextScope) -> Self {
+        Self(settings, scope: scope, search: "", activeAt: .now)
+    }
+
+    init(_ settings: MemorySettings, scope: ContextScope, search: String, activeAt: Date? = nil) {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
         for note in settings.notes where note.scope == scope && note.status != .superseded {
+            if let activeAt, note.status != .confirmed || (note.expires ?? .distantFuture) <= activeAt ||
+                ModelContent.classify(note.value) == .credential { continue }
             if note.type == .instruction {
                 instructions.append(note)
             } else if query.isEmpty || note.topic.localizedStandardContains(query) || note.value.localizedStandardContains(query) {

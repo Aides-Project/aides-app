@@ -222,7 +222,7 @@ struct ChatSettingsSheet: View {
                                 "归档后，工作区所有设备上的这段对话都将变为只读。可附上一份简短报告。"))
                         .desktopUIFont(.callout)
                     Text(ccText("Archiving permanently removes Home history that depends on tasks in this chat.",
-                                "归档会永久删除首页中依赖本对话任务的历史记录。"))
+                                "归档会永久删除主页中依赖本对话任务的历史记录。"))
                         .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
                     if edit.hasPendingTask(in: workspace.state) {
                         Text(L10n.text("Finish or cancel the chat’s work before archiving.")).foregroundStyle(DesktopWarning())
