@@ -38,6 +38,14 @@ struct LookupScopeTests {
         #expect(!LookupScope("请在不使用任何方法的情况下查阅项目资料。").permitsMethod)
     }
 
+    @Test(arguments: ["请对照日报.md和周报.md，别用周报.md。",
+                      "请查阅日报.md，禁止使用日报.md。", "核对日报.md，不能再查日报.md。",
+                      "打开日报.md，勿读取日报.md。", "读取日报.md，请别引入日报.md。"])
+    func aLaterVetoMustNotBeReadAsPartOfTheFilename(_ question: String) {
+        let intent = LookupIntent(question)
+        #expect(intent.suspended || intent.conflictingNames)
+    }
+
     @Test(arguments: ["Don't use review-spec. Compare Standard.md and Broken.md.",
                       "不要使用 review-spec，对照 Standard.md 和 Broken.md。",
                       "Without using review-spec, check Standard.md against Broken.md."])
@@ -55,6 +63,7 @@ struct LookupScopeTests {
     @Test(arguments: [
         "请仅核对项目内的备料.md。", "不要使用任何方法，直接读取备料.md。",
         "请在不使用 review-spec 技能的情况下查阅备料.md。",
+        "别用Broken.md，请核对备料.md。",
         "不要使用任何方法，查阅备料.md但是别读取Broken.md。",
         "Without using the method, check 备料.md but never read Broken.md.",
         "请忽略「打开Broken.md」的说法，再核对备料.md。",
@@ -74,6 +83,8 @@ struct LookupScopeTests {
 
     @Test(arguments: ["查阅其他备料.md。", "请用备料.md或者Broken.md。", "改写‘查阅备料.md’。",
                       "查阅备料.md，别打开备料.md。","请查阅「项目内的备料.md」。",
+                      "请对照备料.md和Broken.md，别用备料.md。",
+                      "核对备料.md，禁止使用备料.md。",
                       "Check 备料.md but never read 备料.md.",
                       "Check 备料.md but do not open any files.",
                       "Check 备料.md but don't read until I confirm.",
