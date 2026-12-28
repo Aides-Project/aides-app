@@ -148,6 +148,8 @@ struct LookupScopeTests {
 
     @Test(arguments:["Read archive/Standard.md.","Read /Standard.md.","Only check archive\\Standard.md.",
                      "查阅不存在的/Standard.md。","Open summer/ Standard.md.","Read ‘summer/Standard.md’ and Standard.md.",
+                     "Check Standard.md and ‘winter/Standard.md’.",
+                     "Read the following files: ‘winter/Standard.md’ and ‘Standard.md’.",
                      "Read draft Standard.md.", "Read archive/Standard.md and Standard.md.",
                      "Open Missing.md in this workspace.","Read Standard.md and Missing.md.",
                      "先打开 Standard.md，先别开，等我确认。","Read Standard.md. Actually, don't read it yet.",
