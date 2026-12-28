@@ -68,6 +68,7 @@ struct DocumentGrantTests {
             _ = try await service.message(in: f.chat.id, input: input, deviceID: f.peer)
             return try #require(try await store.claimQueuedReply())
         }
+        let old = try await submit()
         let dispatches = Mutex(0)
         let parent = Mutex<[ContextBlock]>([])
         let client = ModelClient(exchange: { _ in throw ModelExecutionError.unavailable },
@@ -75,6 +76,11 @@ struct DocumentGrantTests {
                                  localGenerate: { request, _, _ in
             let n = dispatches.withLock { $0 += 1; return $0 }
             if n == 2 {
+                let live = await store.snapshot()
+                let calls = live.context.calls.values.filter {
+                    $0.taskID == old.run.id && $0.purpose == .lookup && $0.dispatchedAt != nil
+                }
+                #expect(calls.count == 2 && calls.filter { $0.receivedAt != nil }.count == 1)
                 switch result {
                 case .revoke: try await changeFirst(false)
                 case .empty: return ModelOutput(text: "[]", inputTokens: 10, outputTokens: 1)
@@ -91,7 +97,6 @@ struct DocumentGrantTests {
             await AgentRuntime(claim, gateway: gateway, notifications: service.jobs.notifications,
                                registry: registry, useLoop: true).run()
         }
-        let old = try await submit()
         if result != .revoke {
             try #require(await run(old) == .completed)
             let state = await store.snapshot()
