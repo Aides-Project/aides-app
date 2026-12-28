@@ -281,6 +281,24 @@ enum RecallPolicy: String, Codable, Sendable {
             with:" ",options:[.regularExpression,.caseInsensitive])
     }
 
+    /// A limit on *when* a supplied file can be read is not a request to
+    /// discard it. Mask only that time adjunct for the other scope checks.
+    /// The original text still goes to the model. Callers must disable all
+    /// discovery and require the actual selected material on this path.
+    static func limitedMaterial(_ text: String) -> String? {
+        let direct = Self.direct(text)
+        let options: String.CompareOptions = [.caseInsensitive, .regularExpression]
+        guard direct.range(of:#"附件|(?:所附|随附|上传的)(?:文件|文档)|\b(?:attachments?|files?|documents?|pdfs?)\b"#,
+                           options:options) != nil else { return nil }
+        let turn = #"(?:this|the current) turn"#
+        let period = #"\b(?:(?:only |just )?for (?:\#(turn)|this message)(?: only| alone)?|\#(turn) (?:alone|only)|(?:only|just) \#(turn)|(?:this |(?<=attachment )|(?<=file ))once)\b"# +
+            #"|[只仅](?:限|在|允许)?(?:本|这|当前)(?:一?[次轮]|条消息)(?=可|才|使用|读取?|查)|[本这][轮次]才可|只限本次|只读一次"#
+        let future = #"(?:下(?:一)?[次轮]|以后|之后)(?:请)?(?:不要|别|勿)(?:再)?(?:使用|读取?|打开|用|查)"# +
+            #"|\b(?:do not|don['’]t|never) (?:read|use|consult|open) it next time\b"#
+        let scoped = direct.replacingOccurrences(of:period + "|" + future, with:" ", options:options)
+        return scoped == direct ? nil : scoped
+    }
+
     init(_ text: String) {
         func matches(_ pattern: String, in value: String) -> Bool {
             value.range(of:pattern,options:[.caseInsensitive,.regularExpression]) != nil
@@ -289,7 +307,7 @@ enum RecallPolicy: String, Codable, Sendable {
         let veto = #"(?:不要|不许|不用|不必|禁止|请勿|别|无需|忽略|不使用|\b(?:do not|don['’]t|never|without|no|ignore)\b)"#
         let attached = #"(?:(?:我|此处)?(?:刚[才刚]?)?(?:发|上传|附上?|提供)的|所附|随信)\s*"#
         let material = #"\s*(?:\#(attached)pdfs?\b|(?:\#(attached))?(?:(?:这[份个些张]|本次|本|以下)\s*)?(?:(?:所选|选[择中])的?(?:材料|资料|附件|文档|文件)|附件|文档|文件)(?!名))"#
-        let english = #"(?:documents?|(?:text )?files?|attachments?|attached pdfs?|selection|selected (?:material|sources?))\b"#
+        let english = #"(?:documents?|(?:text )?files?|(?:this message['’]s )?attachments?|attached pdfs?|selection|selected (?:material|sources?))\b"#
         // An exception narrows the source only when the rest are expressly
         // excluded. Merely mentioning another document is not a selection.
         let except = #"除\#(material)(?:以)?外[，,\s]*\#(veto)(?:再)?(?:参考|使用|读|看)(?:任何|其他|其余)(?:资料|材料|来源|文档|文件)"#
@@ -366,8 +384,8 @@ enum LookupScope: String, Codable, Sendable {
         let veto = #"(?:禁[止用]|不(?:允许|要|可|准|得|使用|用|调用|必|希望|需要|是让)|没有让|请勿|(?<!分)别|无需|\b(?:do not|don['’]t|never|without|no)\b)\s*"#
         // The user can put the source before or after its restriction.
         // Keep the two close: asking for "only a number" is an output format.
-        let current = #"(?:this|(?:the|my) (?:current|present)) (?:message|prompt|turn|request|question)\b"#
-        let here = #"(?:下文|我?(?:发的?|这|本|当前这?)(?:一?[条轮]|则)?的?(?:消息|信息|输入|请求|提问|提供|内容))"#
+        let current = #"(?:this|(?:the|my) (?:current|present)) (?:message|prompt|turn|request|question)\b(?!['’]s\b)"#
+        let here = #"(?:下文|我?(?:发的?|这|本|当前这?)(?:一?[条轮]|则)?的?纯?(?:消息|信息|输入|请求|提问|提供|内容|文本))"#
         let exclusive = #"(?:[只仅](?:用|以|凭|使用|根据|依据|按|看|基于)|单凭|限(?:定|制)?[在于])\s*\#(here)|\#(here)(?:是|作?为)唯一(?:依据|来源)"# +
             #"|\b(?:only|just|solely|strictly|exclusively|nothing but|\#(RecallPolicy.limitAnswer)) (?:what i (?:wrote|said) )?(?:(?:use|using|from|in|on|within) )?\#(current)"# +
             #"|\b\#(current) (?:alone|only|(?:as|is) (?:the |your )?(?:sole|only) source)\b"#

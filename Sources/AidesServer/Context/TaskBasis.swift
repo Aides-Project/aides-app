@@ -158,7 +158,11 @@ extension ContextRequest {
             throw StorageError("The original request could not be verified.")
         }
         let local = model.kind.isLocal
-        let intent = LookupIntent(message.text)
+        let attached = state.pendingChatAttachments?[taskID]?.files.isEmpty == false
+        let supplied = selection?.hasSelectedMaterial(attachments:attached) ?? attached
+        let temporary = supplied ? RecallPolicy.limitedMaterial(message.text) : nil
+        let instruction = temporary ?? message.text
+        let intent = LookupIntent(instruction)
         let approved = Set(selection?.approved ?? [])
         let fileLookup = (selection == nil || ((local || selection?.lookup == true) && selection?.documents.isEmpty == true &&
             selection?.selectedOnly != true && selection?.skill == nil && selection?.workspaceSources?.isEmpty != false)) &&
@@ -166,11 +170,13 @@ extension ContextRequest {
             state.pendingChatAttachments?[taskID] == nil
         // A library copy with a matching name cannot replace a required
         // selection or attachment that was never supplied.
-        let requestedRecall = RecallPolicy(message.text)
+        let requestedRecall: RecallPolicy = temporary == nil ? RecallPolicy(message.text) : .selectedOnly
         let literal = fileLookup && requestedRecall != .selectedOnly &&
             (intent.conflictingNames || !intent.filenames.isEmpty)
-        var lookup = LookupScope(message.text, limitedToNames:literal,
+        var lookup = LookupScope(instruction, limitedToNames:literal,
                                  selectedMethod:selection?.skill != nil, selectedOnly:selection?.selectedOnly == true)
+        if temporary != nil, lookup == .standard { lookup = .noDiscovery }
+        if temporary != nil, lookup == .noDocuments { lookup = .messageOnly }
         if selection?.messageOnly == true || intent.suspended { lookup = .messageOnly }
         if intent.supplied, !intent.documents, !intent.methods, selection == nil, lookup == .standard,
            state.pendingChatAttachments?[taskID] == nil { lookup = .messageOnly }
@@ -252,8 +258,7 @@ extension ContextRequest {
             throw Abort(.badRequest, reason:"Remove the selected skill or clarify which method to use.")
         }
         if exclusive {
-            let attached = state.pendingChatAttachments?[taskID]?.files.isEmpty == false
-            guard selection?.hasSelectedMaterial(attachments:attached) ?? attached else {
+            guard supplied else {
                 throw Abort(.badRequest, reason:"Select a document or attach the material to use for this message.")
             }
             guard selection?.compatibleWithSelectedOnly != false,
