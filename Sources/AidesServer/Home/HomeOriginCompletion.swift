@@ -14,9 +14,7 @@ extension HomeTurnIntent {
             .replacing(/^改(?:查|看|为)/, with: " ")
             .replacing(/\b(?:the\s+)?same\s+(?:results|tasks|jobs)\b|这些|那些/, with: " ")
         guard HomeListIntent.containsOnlyPredicates(remaining) else { return nil }
-        var result = prior
-        result.deviceRole = prior.assignedTarget == nil ? nil : .target
-        result.participant = nil
+        var result = prior.removing(.origin)
         if !language.states.isEmpty { result.statuses = language.states }
         result.countOnly = query.countOnly
         return result
@@ -62,5 +60,52 @@ extension HomeListIntent {
             return .target
         default: return nil
         }
+    }
+}
+
+extension HomeOverviewQuery {
+    func removing(_ role: DeviceRole) -> Self {
+        var copy = self
+        if role == .target { copy.assignedTarget = nil }
+        if deviceRole == role {
+            copy.deviceRole = copy.assignedTarget == nil ? nil : .target
+            copy.participant = nil
+        }
+        return copy
+    }
+}
+
+extension HomeTurnIntent {
+    /// Only a complete directive can release a constraint. Parse the
+    /// remaining query normally, without treating a filter as a name.
+    static func releaseClause(_ text: String) -> (role: HomeOverviewQuery.DeviceRole, rest: String)? {
+        let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let part = words.prefixMatch(of: /(?i)^(?:(?:(?:now|please|can you)\s+)?(?:(?:drop|remove|ignore|clear)\s+(?:the\s+)?(?:target|origin)(?:\s+(?:device|filter|restriction))?|leave\s+(?:the\s+)?(?:target|origin)\s+open)|(?:先|这次|请)?(?:不限|取消|解除)(?:目标|发起)(?:设备|端)?(?:限制)?)(?:\s*[,，。.!?？！;；]\s*|$)/) else { return nil }
+        let origin = part.output.lowercased().contains("origin") || part.output.contains("发起")
+        return (origin ? .origin : .target, String(words[part.range.upperBound...]))
+    }
+
+    /// Apply one role at a time. Cursor restoration uses these same
+    /// edits, so later changes to the other role remain independent.
+    func editing(_ field: HomeOverviewQuery.DeviceRole, of prior: HomeOverviewQuery,
+                 in state: ServerState, caller: UUID) -> HomeOverviewQuery? {
+        guard let releasedRole, field != .execution, prior.deviceRole != .execution,
+              prior.focus == .progress, !prior.replyCheck, !prior.retryAdvice,
+              !request.quoted, !request.subject.ambiguous, !request.originClause.blocked,
+              request.unfilledRole == nil, !request.invalidAssignment, !query.conflictingDeviceRoles,
+              writing == .none, !query.replyCheck, !request.language.negatesStatus,
+              !request.language.unsupportedFilter, !request.language.replyPredicate,
+              !request.groupsByOrigin, !query.currentPage, query.positions.isEmpty,
+              query.absolutePosition == nil, !query.compare, !query.retryAdvice, query.relation == nil,
+              query.terms.isEmpty, !query.recent || prior.recent,
+              query.statuses.isEmpty || query.statuses == prior.statuses,
+              query.deviceRole != releasedRole, query.deviceRole != .execution,
+              query.deviceRole != .origin || query.assignedTarget == nil,
+              query.deviceRole != nil || HomeListIntent.containsOnlyPredicates(request.language.text)
+        else { return nil }
+        if field == releasedRole { return prior.removing(field) }
+        guard query.deviceRole == field, let id = query.resolveDevice(in: state, caller: caller),
+              let name = state.homeOverviewDeviceName(id) else { return nil }
+        return HomeMissingDevice(role: field, base: prior).choosing(.named(HomeOverviewQuery.key(name)), in: state, caller: caller)
     }
 }

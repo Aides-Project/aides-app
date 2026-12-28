@@ -215,8 +215,8 @@ extension HomeOverviewPage {
                 lines.append(zh ? "你指哪台设备发起的任务，\(names[0]) 还是 \(names[1])？" :
                     "Which device started the task, \(names[0]) or \(names[1])?")
             } else {
-                lines.append(zh ? "名称对应多项，无法唯一确定。请指定设备或选定一项。" :
-                    "More than one item matches the name. Specify a device or choose one item.")
+                lines.append(zh ? "有多项同名任务。请指定发起设备、目标设备，或选定一项。" :
+                    "More than one item matches the name. Specify the origin or target device, or choose one item.")
             }
         }
         if hasMore || continuation {

@@ -5,6 +5,58 @@ import Testing
 @testable import AidesServer
 
 struct HomeScopeUpdateTests {
+    @Test func aReleasedRolePreservesTheOtherConditionsAndRestartsFromTheSameSearch() async throws {
+        for (edit, expected) in [
+            ("Drop the target filter.", "Birch"),
+            ("Ignore the origin.", "Cedar"),
+            ("取消目标设备限制，列出所有失败任务", "Birch"),
+            ("Remove the target. List failed tasks from Studio.", "Birch"),
+            ("Ignore the origin. List failed tasks assigned to MacBook.", "Cedar")
+        ] {
+            let input = """
+            {"id":"remove","fixture":"tasks","tasks":[
+              {"id":"a","title":"Oak","status":"failed","device":"owner","target":"peer"},
+              {"id":"b","title":"Birch","status":"failed","device":"owner","target":"owner"},
+              {"id":"c","title":"Cedar","status":"failed","device":"peer","target":"peer"},
+              {"id":"d","title":"Lime","status":"queued","device":"owner","target":"peer"}],"events":[
+              {"op":"ask","conversation":"q","text":"List failed tasks from Studio assigned to MacBook","inspectPlan":true},
+              {"op":"ask","conversation":"q","text":"\(edit)","inspectPlan":true},
+              {"op":"restart"},
+              {"op":"ask","conversation":"q","text":"How many in total?","inspectPlan":true}
+            ]}
+            """
+            let s = try await HomeReplay.run(Data(input.utf8)).steps
+            #expect(s[0].plan?.totalMatches == 1)
+            for i in [1,3] {
+                let answer = try #require(s[i].snapshot?.conversations.first?.turns.last?.answer)
+                #expect(s[i].plan?.totalMatches == 2 && answer.contains(expected) && answer.contains("Oak"), "\(edit) \(i)")
+                #expect(!answer.contains("Lime") && s[i].plan?.permitsGeneration == false)
+            }
+        }
+    }
+
+    @Test func receivingAnExternalOrderRequiresEvidenceEvenAfterAnAssistantReply() async throws {
+        for changed in ["completeTask", "failTask"] {
+            let input = """
+            {"id":"delivery","fixture":"tasks","tasks":[
+              {"id":"o","title":"夏令营申请","status":"running","device":"owner"}],"events":[
+              {"op":"ask","conversation":"a","text":"“夏令营申请”的任务状态如何？","language":"zh","inspectPlan":true},
+              {"op":"\(changed)","task":"o","device":"owner"},
+              {"op":"restart"},
+              {"op":"ask","conversation":"a","text":"那项现在呢？","language":"zh","inspectPlan":true},
+              {"op":"ask","conversation":"a","text":"助手给我们回复了吗？","language":"zh","inspectPlan":true},
+              {"op":"ask","conversation":"a","text":"营地收到了申请表吗？","language":"zh","inspectPlan":true},
+              {"op":"ask","conversation":"a","text":"请翻译“已收到申请”","language":"zh","inspectPlan":true}
+            ]}
+            """
+            let s = try await HomeReplay.run(Data(input.utf8)).steps
+            let reply = try #require(s[4].snapshot?.conversations.first?.turns.last)
+            #expect(reply.answer.contains("回复") && reply.tasks?.count == 1)
+            #expect(s[5].plan?.receiptOnly == true && s[5].plan?.permitsGeneration == false)
+            #expect(s[6].plan?.permitsGeneration == true && s[6].plan?.evidenceCount == 0)
+        }
+    }
+
     @Test func anUnexplainedDeviceCannotBeDroppedFromANamedTaskOrForwardedAsChat() async throws {
         for prompt in ["Which failed task “Stone” has my laptop as the execution target?",
                        "我的另一台电脑收到的「Stone」任务有几条失败了？",

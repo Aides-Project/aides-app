@@ -645,7 +645,8 @@ extension ServerState {
         }
 
         if turn.operation == .explanation { return .init(.general) }
-        if let edit = turn.omission(in: question, previous: record?.overviewCursor?.restrictions?.exclusion) {
+        let omission = turn.omission(in: question, previous: record?.overviewCursor?.restrictions?.exclusion)
+        if turn.releasedRole != nil || omission != nil {
             guard bound == nil, let cursor = record?.overviewCursor, let scope = record?.overviewScope,
                   !cursor.exceptions, record?.generalIndices?.isEmpty != false, (record?.generalTail ?? 0) == 0,
                   let source = originalHomeSearch(cursor, in: conversation, device: device),
@@ -653,7 +654,24 @@ extension ServerState {
             var reduced = source
             var title: String?
             var refresh = false
-            switch edit {
+            var result = HomeOverviewPage(.progress)
+            result.refreshedSearch = cursor.search
+            result.originFilter = cursor.originFilter
+            result.targetFilter = cursor.targetFilter
+            result.statusFilter = cursor.statusFilter
+            switch omission {
+            case nil:
+                guard let release = turn.releasedRole else { return .unverifiedDevice() }
+                for field in [release, query.deviceRole].compactMap({ $0 }) {
+                    guard let changed = turn.editing(field, of: reduced, in: self, caller: device)
+                    else { return .unverifiedDevice() }
+                    reduced = changed
+                    if field == .origin { result.originFilter = conversation.turns.count }
+                    else { result.targetFilter = conversation.turns.count }
+                }
+                guard reduced.deviceRole != nil || !reduced.statuses.isEmpty || reduced.exact else { return .unverifiedDevice() }
+                // A wider population needs a fresh authorization pass.
+                refresh = true
             case .unsupported: return .unverifiedDevice()
             case .predicate(let subject, let predicate):
                 guard source.exclusion == nil,
@@ -668,16 +686,11 @@ extension ServerState {
                 else { return .unverifiedDevice() }
                 refresh = true
             }
-            var result = HomeOverviewPage(.progress)
-            result.refreshedSearch = cursor.search
-            result.originFilter = cursor.originFilter
-            result.targetFilter = cursor.targetFilter
-            result.statusFilter = cursor.statusFilter
-            result.deviceRole = source.deviceRole
+            result.deviceRole = reduced.deviceRole
             result.countOnly = intent.language.asksForTotal || query.countOnly || (refresh && intent.language.text.contains("数"))
             result.namedLookup = source.exact
             result.recent = source.recent
-            result.restrictions = HomeSearchRestrictions(query: reduced, selected: source.resolveDevice(in: self, caller: device))
+            result.restrictions = HomeSearchRestrictions(query: reduced, selected: reduced.resolveDevice(in: self, caller: device))
             return projectTasks(reduced, parent: refresh ? nil : (source, scope), page: result,
                                 scan: .init(absolute: nil, start: 0), excludingTitle: title)
         }

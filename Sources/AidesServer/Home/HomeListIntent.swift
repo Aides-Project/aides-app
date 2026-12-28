@@ -398,14 +398,14 @@ extension ServerState {
 
     func narrowingHomeSearch(_ prior: HomeOverviewQuery, by text: String, device: UUID,
                              answer: HomeOverviewQuery.Participant? = nil, parsed: HomeTurnIntent? = nil) -> HomeOverviewQuery? {
-        guard prior.focus == .progress, prior.deviceRole == nil || prior.deviceRole == .origin else { return nil }
+        guard prior.focus == .progress, prior.deviceRole != .execution else { return nil }
         let turn = parsed ?? homeTurn(text, initial: false)
         var source = turn.query
         let intent = turn.request
         guard !intent.originClause.blocked else { return nil }
         let update = answer != nil && intent.deviceAnswerOnly ? HomeScopeUpdate.replaceOrigin : turn.update
         if update == .removeOrigin { return turn.removingOrigin(from: prior) }
-        guard prior.assignedTarget == nil else { return nil }
+        guard source.assignedTarget == nil || source.assignedTarget == prior.assignedTarget else { return nil }
         if let answer { source.participant = answer }
         else if let name = intent.sourceArgument { source.participant = .named(name) }
         else if intent.localDevice { source.participant = .caller }
@@ -442,10 +442,11 @@ extension ServerState {
             guard matches.count == 1, let label = matches.first else { return nil }
             source.participant = .named(HomeOverviewQuery.key(label))
         }
-        guard let id = source.resolveDevice(in: self, caller: device),
-              prior.deviceRole == nil || prior.resolveDevice(in: self, caller: device) == id ||
-                update == .replaceOrigin else { return nil }
-        var result = prior
+        guard let id = source.resolveDevice(in: self, caller: device), let participant = source.participant,
+              prior.deviceRole != .origin || prior.resolveDevice(in: self, caller: device) == id ||
+                update == .replaceOrigin,
+              var result = HomeMissingDevice(role: .origin, base: prior).choosing(participant, in: self, caller: device)
+        else { return nil }
         // A device refinement can carry an independent state constraint.
         // Never report the full device count for the narrowed question.
         let states = source.replyCheck ? intent.replyStates : intent.language.states
@@ -454,9 +455,6 @@ extension ServerState {
             result = filtered
         }
         result.recent = result.recent || source.recent
-        result.deviceRole = .origin
-        result.assignedTarget = source.assignedTarget
-        result.participant = source.participant
         result.countOnly = source.countOnly && !source.replyCheck
         result.replyCheck = source.replyCheck
         return result
@@ -493,7 +491,10 @@ extension ServerState {
             if turn.updatesTarget, let id = turn.request.assignedTarget, let name = homeOverviewDeviceName(id) {
                 answer = .named(HomeOverviewQuery.key(name))
             }
-            if let answer, turn.request.topicClarification != nil {
+            if turn.releasedRole != nil {
+                guard let amended = turn.editing(.origin, of: base, in: self, caller: device) else { return nil }
+                base = amended
+            } else if let answer, turn.request.topicClarification != nil {
                 guard let amended = HomeMissingDevice(role: .origin, base: base).choosing(answer, in: self, caller: device)
                 else { return nil }
                 base = amended
@@ -512,7 +513,10 @@ extension ServerState {
         if let index = cursor.targetFilter {
             guard conversation.turns.indices.contains(index) else { return nil }
             let update = homeTurn(conversation.turns[index].question, initial: false)
-            if update.request.topicClarification != nil {
+            if update.releasedRole != nil {
+                guard let amended = update.editing(.target, of: base, in: self, caller: device) else { return nil }
+                base = amended
+            } else if update.request.topicClarification != nil {
                 guard let answer = homeDeviceAnswer(update.request, caller: device),
                       let amended = HomeMissingDevice(role: .target, base: base).choosing(answer, in: self, caller: device)
                 else { return nil }

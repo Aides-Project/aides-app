@@ -128,12 +128,7 @@ struct HomeMissingDevice {
     /// for the same saved search. Only replace the role the user chose.
     func choosing(_ device: HomeOverviewQuery.Participant, in state: ServerState, caller: UUID) -> HomeOverviewQuery? {
         guard base.focus == .progress, !base.replyCheck, base.deviceRole != .execution else { return nil }
-        var retained = base
-        if role == .target { retained.assignedTarget = nil }
-        if retained.deviceRole == role {
-            retained.deviceRole = nil
-            retained.participant = nil
-        }
+        let retained = base.removing(role)
         return Self(role: role, base: retained).applying(device, in: state, caller: caller)
     }
 }

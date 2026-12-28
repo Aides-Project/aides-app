@@ -5,7 +5,7 @@ import Foundation
 /// Only a subset or a page can reuse the previous membership proof.
 /// Changing the source starts a fresh authorized scan of that search.
 enum HomeScopeUpdate {
-    case keep, subset, replaceOrigin, removeOrigin, independent
+    case keep, subset, replaceOrigin, removeOrigin, removeTarget, independent
 
     init(_ intent: HomeListIntent, query: HomeOverviewQuery) {
         let workspace = intent.language.words.contains("workspace") || intent.language.text.contains("工作区")
@@ -42,14 +42,18 @@ struct HomeTurnIntent {
     private(set) var target: Target
     private(set) var operation: Operation
     let writing: HomeWriting
+    let releasedRole: HomeOverviewQuery.DeviceRole?
     // Only a previously named, revalidated reference may bridge a
     // clarification. A row count is never a source identity.
     private(set) var replySelection: Int?
 
     init(_ text: String, initial: Bool, devices: [(id: UUID, name: String)] = []) {
-        let intent = HomeListIntent(text, devices: devices)
+        let edit = Self.releaseClause(text)
+        releasedRole = edit?.role
+        let body = edit?.rest ?? text
+        let intent = HomeListIntent(body, devices: devices)
         request = intent
-        var selection = HomeOverviewQuery(text, initial: initial, parsed: intent)
+        var selection = HomeOverviewQuery(body, initial: initial, parsed: intent)
         let reply = intent.singleReplyInquiry && !HomeCoverageIntent.hasGroupSubject(intent.language)
         if reply {
             selection.focus = .detail
@@ -60,6 +64,12 @@ struct HomeTurnIntent {
         let tokens = intent.language
         let referring = intent.earlierPopulation || tokens.refersToList || tokens.priorReplyGroup
         writing = HomeWriting(question: intent.subject.body)
+        if let releasedRole {
+            target = .population
+            operation = .progress
+            update = releasedRole == .origin ? .removeOrigin : .removeTarget
+            return
+        }
         if intent.asksWithoutSources || intent.isDefinition || intent.explainsProcess ||
             (intent.independentReason && tokens.text.contains(/为什么|^why\s/)) {
             operation = .explanation
@@ -104,7 +114,7 @@ struct HomeTurnIntent {
     /// receipt. Reuse the ordinary detail lookup to revalidate its pins.
     func resolvingFollowUp(in conversation: HomeAgentConversation, question: String,
                            prior: HomeAgentLedger.Conversation?) -> Self {
-        guard writing == .none else { return self }
+        guard writing == .none, releasedRole == nil else { return self }
         if operation == .explanation, request.asksWithoutSources || request.isDefinition { return self }
         var turn = self
         let latest = conversation.turns.last
@@ -467,7 +477,13 @@ extension HomeTurnIntent {
                 let marker = value.trimmingCharacters(in: .whitespaces)
                 return left.hasSuffix(marker) || next.hasPrefix(marker)
             }
-            guard separated || adjacent else { return language.unsupportedFilter ? .unsupported : nil }
+            guard separated || adjacent else {
+                // A non-adjacent negative qualifier cannot safely identify
+                // a title for an affirmative lookup, even without a cursor.
+                let negative = left.contains(/\b(?:except|omit|exclude|excluding|without|not)\b|不含|排除|不要|除去/) ||
+                    left.contains(/\bleave\b/) && right.contains(/\bout\b/)
+                return language.unsupportedFilter || negative ? .unsupported : nil
+            }
             guard !left.contains(/\b(?:not|never|don['’]t)\b|不(?:要|用|必)|别|勿/),
                   !request.originVerb, !request.containsTargetRestriction, !request.localDevice,
                   !request.originClause.blocked, !language.replyPredicate, !language.negatesStatus,
