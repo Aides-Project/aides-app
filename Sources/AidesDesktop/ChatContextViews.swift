@@ -56,7 +56,7 @@ struct ChatContextPicker: View {
 
     private var canUse: Bool {
         guard live, !workspace.isWorking, let options, checkedRevision == workspace.state.revision else { return false }
-        return (selection.messageOnly != true || workspace.canUseMessageOnly(in: chat.id, attached: attached)) &&
+        return (!selection.limitedToMessage || workspace.canUseMessageOnly(in: chat.id, attached: attached)) &&
             workspace.selectedMaterialIssue(selection, in: chat.id, attached: attached) == nil &&
             ChatTurnSources.availableReference(selection.reference, in: workspace.state) &&
             target.accepts(selection, in: options) &&
@@ -126,7 +126,12 @@ struct ChatContextPicker: View {
             baseline = nil
             return
         }
-        workspace.turnSelections[chat.id] = next
+        if workspace.nameDrafts.contains(chat.id), next?.preferredName == nil, next != nil {
+            error = NameDraftText.reselect
+            return
+        }
+        if let next { workspace.turnSelections[chat.id] = next }
+        else { workspace.clearSources(in: chat.id) }
         if let requested, let mention = requested.mention, next?.approved.contains(requested.id) == true {
             consume(mention)
         }
@@ -223,7 +228,7 @@ struct ChatContextPicker: View {
         VStack(alignment: .leading, spacing: 10) {
             DesktopSectionHeader(L10n.text("Context for next message"))
             if let options, live, checkedRevision == workspace.state.revision {
-                if !options.items.isEmpty && selection.messageOnly != true { searchBar }
+                if !options.items.isEmpty && !selection.limitedToMessage { searchBar }
                 Form {
                     Section {
                         if let origin { Text(verbatim: origin).desktopUIFont(.body, weight: .semibold) }
@@ -245,8 +250,14 @@ struct ChatContextPicker: View {
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
-                    if origin == nil { messageOnlySection(options) }
-                    if selection.messageOnly != true {
+                    if origin == nil && requested == nil && reference == nil {
+                        PreferredNameSource(workspace: workspace, chat: chat, target: target, options: options,
+                                            attached: attached, selection: $selection)
+                    }
+                    if origin == nil && selection.preferredName == nil && !workspace.nameDrafts.contains(chat.id) {
+                        messageOnlySection(options)
+                    }
+                    if !selection.limitedToMessage && !workspace.nameDrafts.contains(chat.id) {
                         if selection.selectedOnly == true || selection.hasSelectedMaterial(attachments:attached) {
                             selectedMaterialSection(options)
                         }
@@ -353,12 +364,12 @@ struct ChatContextPicker: View {
             Divider()
             SettingsActions(alignment: .trailing) {
                 Button(L10n.text("Clear")) { commit(nil) }
-                    .disabled(!live || workspace.isWorking || baseline == nil || workspace.turnSelections[chat.id] == nil)
+                    .disabled(!live || workspace.isWorking || baseline == nil || (workspace.turnSelections[chat.id] == nil && !workspace.nameDrafts.contains(chat.id)))
                 Button(L10n.text("Cancel")) { exit.request(dismiss) }.keyboardShortcut(.cancelAction)
                 Button(L10n.text("Use once")) {
                     if canUse { commit(selection.hasChoices ? selection : nil) }
                 }
-                .disabled(!canUse)
+                .disabled(!canUse || (workspace.nameDrafts.contains(chat.id) && selection.preferredName == nil))
                 .buttonStyle(.desktopFlatProminent)
                 .accessibilityIdentifier("chat-context-use-once")
             }
@@ -692,6 +703,10 @@ struct UsedContext: View {
                 DisclosureGroup(title, isExpanded: $expanded) {
                     if let trace, let index {
                         VStack(alignment: .leading, spacing: 8) {
+                            if trace.preferredNameRevision != nil {
+                                Text(ccText("Your preferred name was supplied for this local draft only. You can change or clear it in Settings → About me. This reply stays here.",
+                                            "起草这条本地回复时提供了你的称呼。可在「设置 → 关于我」修改或清除，历史回复仍保留。"))
+                            }
                             if trace.calls > 0 && !index.entries.isEmpty {
                                 Text(ccText("These sources were provided to the model. The list cannot tell which ones shaped the reply.",
                                             "以下来源已提供给模型。清单无法说明模型实际采纳了哪些内容。"))
@@ -770,7 +785,7 @@ struct UsedContext: View {
                 // Ordinary collapsed rows keep only presence and count.
                 index = ChatCitationIndex(value, blocks: blocks)
             }
-            let other = !value.trace.omissions.isEmpty || value.trace.calls > 1 ||
+            let other = value.trace.preferredNameRevision != nil || !value.trace.omissions.isEmpty || value.trace.calls > 1 ||
                 value.trace.attachmentLabels?.isEmpty == false
             sourceCount = index.entries.count
             hasContext = !index.entries.isEmpty || other

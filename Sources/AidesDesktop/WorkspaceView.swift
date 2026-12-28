@@ -744,10 +744,18 @@ struct WorkspaceView: View {
         approval: ChatSubmissionApproval, from pendingChat: Chat, at destination: DraftChatLocation
     ) async {
         let revision = workspace.workspaceResetRevision
-        let title = String(message.prefix(while: { !$0.isNewline }).prefix(72)).trimmed
+        let initial = workspace.turnSelections[pendingChat.id]
+        let review = ChatReviewBaseline(initial)
+        let restricted = initial?.limitedToMessage == true || workspace.nameDrafts.contains(pendingChat.id)
+        guard workspace.canSendName(in: pendingChat.id, route: workspace.chatRoutesSeen[pendingChat.id],
+                                    attached: !attachments.isEmpty) else { return }
+        let title = restricted ? "" : String(message.prefix(while: { !$0.isNewline }).prefix(72)).trimmed
         guard let id = await workspace.createChat(title.isEmpty ? L10n.text("New Chat") : title,
                                                   areaID: pendingChat.areaID, projectID: pendingChat.projectID,
-                                                  id: createdChatIDs[pendingChat.id] ?? pendingChat.id),
+                                                  id: createdChatIDs[pendingChat.id] ?? pendingChat.id,
+                                                  automaticallyTitle: !restricted),
+              review.matches(workspace.turnSelections[pendingChat.id]),
+              initial?.preferredName == nil || id == pendingChat.id,
               workspace.workspaceResetRevision == revision else { return }
         if id != pendingChat.id { createdChatIDs[pendingChat.id] = id }
         guard await workspace.send(message, in: id, modelID: model.id,
@@ -987,7 +995,7 @@ struct WorkspaceView: View {
         return SelectionContext(workspace:workspace,workspaceID:workspace.currentWorkspaceID,client:session.client,ask:{ attachment in
             guard valid(), !workspace.isWorking else { throw CancellationError() }
             let chat = unsentChats[location] ?? location.makeChat()
-            guard workspace.turnSelections[chat.id]?.messageOnly != true else {
+            guard !workspace.nameDrafts.contains(chat.id), workspace.turnSelections[chat.id]?.messageOnly != true else {
                 throw ServerError.response(status: 409, message: L10n.text("Only this message cannot be combined with other sources or actions."))
             }
             let files = (draftAttachments[chat.id] ?? []) + [attachment]
@@ -1011,7 +1019,7 @@ struct WorkspaceView: View {
         let client = chat.projectID == nil && active?.client.area == chat.areaID ? active?.client : nil
         let attach: @MainActor (ChatFileAttachment) throws -> Void = { attachment in
             guard valid(), chat.archivedAt == nil, !workspace.isWorking else { throw CancellationError() }
-            guard workspace.turnSelections[chat.id]?.messageOnly != true else {
+            guard !workspace.nameDrafts.contains(chat.id), workspace.turnSelections[chat.id]?.messageOnly != true else {
                 throw ServerError.response(status: 409, message: L10n.text("Only this message cannot be combined with other sources or actions."))
             }
             let files = (draftAttachments[chat.id] ?? []) + [attachment]

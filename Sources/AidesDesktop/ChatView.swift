@@ -48,14 +48,17 @@ struct ChatView: View {
         return ChatTurnTarget(workspace, chat: chat, model: selectedModel)
     }
 
-    private var messageOnly: Bool { workspace.turnSelections[chat.id]?.messageOnly == true }
+    private var messageOnly: Bool {
+        workspace.nameDrafts.contains(chat.id) || workspace.turnSelections[chat.id]?.messageOnly == true
+    }
 
     private var materialIssue: String? {
         workspace.selectedMaterialIssue(workspace.turnSelections[chat.id], in: chat.id, attached: !draftAttachments.isEmpty)
     }
 
     private var contextReady: Bool {
-        (!messageOnly || workspace.canUseMessageOnly(in: chat.id, attached: !draftAttachments.isEmpty)) &&
+        workspace.canSendName(in: chat.id, route: route, attached: !draftAttachments.isEmpty) &&
+            (!messageOnly || workspace.canUseMessageOnly(in: chat.id, attached: !draftAttachments.isEmpty)) &&
             documentRequest.wrappedValue?.chatID != chat.id && materialIssue == nil &&
             sources.checked(workspace.turnSelections[chat.id], for: turnTarget, in: workspace.state)
     }
@@ -166,7 +169,10 @@ struct ChatView: View {
                 composerArea
             }
         }
-        .onChange(of: route, initial: true) { _, value in
+        .onDisappear { workspace.invalidateName(in: chat.id) }
+        .onChange(of: chat.id) { old, _ in workspace.invalidateName(in: old) }
+        .onChange(of: route, initial: true) { old, value in
+            if old != value { workspace.invalidateName(in: chat.id) }
             if let value, workspace.chatRoutesSeen[chat.id] == nil {
                 workspace.chatRoutesSeen[chat.id] = value
             }
@@ -434,7 +440,7 @@ struct ChatView: View {
 
     private var plainTextOnly: Bool {
         draftAttachments.isEmpty && !isPickingFiles && composition == nil &&
-            documentRequest.wrappedValue?.chatID != chat.id && workspace.turnSelections[chat.id] == nil &&
+            documentRequest.wrappedValue?.chatID != chat.id && !workspace.nameDrafts.contains(chat.id) && workspace.turnSelections[chat.id] == nil &&
             workspace.projectSelections[chat.id] == nil && workspace.files.targets[chat.id] == nil
     }
 
@@ -472,6 +478,9 @@ struct ChatView: View {
                     Button(L10n.text("Clear")) { workspace.projectSelections[chat.id] = nil }
                         .desktopLink().disabled(workspace.isWorking)
                 }.desktopUIFont(.caption)
+            }
+            if workspace.nameDrafts.contains(chat.id), workspace.turnSelections[chat.id]?.preferredName == nil {
+                NameDraftWarning(workspace: workspace, draft: chat.id, available: turnTarget != nil) { reviewContext() }
             }
             if workspace.turnSelections[chat.id] != nil || sources.mention != nil ||
                 documentRequest.wrappedValue?.chatID == chat.id {

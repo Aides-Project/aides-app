@@ -7,7 +7,7 @@ struct ChatRequest: Encodable {
     let role = "task"
     let projectID: UUID?
     let areaID: UUID?
-    let automaticallyTitle = true
+    var automaticallyTitle = true
 
     func matches(_ chat: Chat) -> Bool {
         chat.role == .task && chat.projectID == projectID && chat.areaID == areaID && chat.archivedAt == nil
@@ -27,6 +27,7 @@ enum ChatRoutes: String {
         case attachments = "attachment-messages"
         case selected = "selected-messages"
         case messageOnly = "message-only"
+        case preferredName = "preferred-name"
         case followUp = "follow-ups"
         case withdrawFollowUp = "withdraw-follow-up"
     }
