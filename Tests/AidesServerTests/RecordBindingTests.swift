@@ -157,7 +157,9 @@ struct RecordBindingTests {
         defer { f.cleanup() }
         let (seed, claim) = try await prepare(f, question, only: "Harbor")
         var turn = seed
-        _ = try turn.prepareLookup(model: f.model)
+        // A direct veto may already have removed planning itself.
+        if turn.needsLookup { _ = try turn.prepareLookup(model: f.model) }
+        else { #expect(turn.offers.isEmpty) }
         let store = f.service.store
         for item in turn.offers where item.op == "read_operation" {
             Issue.record("An incomplete, conflicting or quoted instruction offered a page")
