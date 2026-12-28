@@ -178,6 +178,6 @@ python3 -B "$DRIVER/capture-check.py" --pairs --check "$OUT/host-pairs.json"
 
 ### 首次选材的定位
 
-同一条 `export --turn-trace` 命令在包含观察点的 Debug 测试包中给出 `observedSelection=true`。最后一次组装的 `beforeFit` 和 `beforeReferenceFit` 表示进入预算计算的角色消息和引用。`taskSuppressed` 只表示普通引用候选被抑制，原文仍可能以明确任务引用或角色消息入选。`promoted`、`deprioritized`、`favored` 分别是优先保留消息、较早移除的轮次和优先引用。`removedBeforeFit` 表示准备后未进预算。`lostInitialMessage` 和 `lostInitialReference` 表示进入预算但没有以同一形式到达首装，也应核对是否改以另一形式保留。后续逐步删除仍在 `trims`。首装阶段未记录逐步成本，不能从两端差异推算删除顺序。
+同一条 `export --turn-trace` 命令在包含观察点的 Debug 测试包中给出 `observedSelection=true`。`linkedOriginal` 只记本轮按同一主题共同细节额外提高优先级的原始位置，不能证明已经采纳或执行。最后一次组装的 `beforeFit` 和 `beforeReferenceFit` 表示进入预算计算的角色消息和引用。`taskSuppressed` 只表示普通引用候选被抑制，原文仍可能以明确任务引用或角色消息入选。`promoted`、`deprioritized`、`favored` 分别是优先保留消息、较早移除的轮次和优先引用。`removedBeforeFit` 表示准备后未进预算。`lostInitialMessage` 和 `lostInitialReference` 表示进入预算但没有以同一形式到达首装，也应核对是否改以另一形式保留。后续逐步删除仍在 `trims`。首装阶段未记录逐步成本，不能从两端差异推算删除顺序。
 
 `requestOmissions`、`withheldCopies` 只列被本次明确排除及受牵连副本的用户消息位置，从 0 开始。`unresolvedOmission` 说明本次限制无法定位。旧主机缺失的字段不会推作零。`restrictionReasons` 区分本次选择、附件、整段禁用、限定轮、派生来源、继承限制与来源种类。原有 B 实验的 restricted 仍是跳过，不能计作比较。测试仅以合成聊天运行，不进入正式构建或持久记录。
