@@ -2,9 +2,10 @@ import AidesCore
 import Foundation
 
 extension HomeListIntent {
+    static var subsetCue: Regex<Substring> { /其中|之中|里面|\b(?:within|among|of those|of them)\b/ }
+
     var subsetRequest: Bool {
-        language.refersToList || earlierPopulation || restrictsList ||
-            language.text.contains(/其中|之中|里面|\b(?:within|among|of those|of them)\b/)
+        language.refersToList || earlierPopulation || restrictsList || language.text.contains(Self.subsetCue)
     }
 }
 
@@ -643,7 +644,10 @@ extension HomeTurnIntent {
             let start = clause.lastIndex(where: { "，,；;。".contains($0) }).map { body.index(after: $0) } ?? body.startIndex
             return (String(body[..<start]), clause[start...].trimmingCharacters(in: trim))
         }
-        guard let marker = HomeWorkspaceLanguage.exclusions.compactMap({ body.range(of: $0) })
+        // A negated display verb governs its entire operand. In particular,
+        // splitting 列出 midway leaves a spurious qualifier on the device.
+        let display = body.prefixMatch(of: /(?:please )?(?:do not|don['’]t)\s+(?:list|show)\s+|请?(?:别|不要)列出/)?.range
+        guard let marker = display ?? HomeWorkspaceLanguage.exclusions.compactMap({ body.range(of: $0) })
             .min(by: { $0.lowerBound < $1.lowerBound }) else { return nil }
         let predicate = String(body[marker.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
         // A negative instruction about acting, an ordinary "without"
