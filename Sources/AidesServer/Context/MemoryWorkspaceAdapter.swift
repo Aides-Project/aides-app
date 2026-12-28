@@ -270,6 +270,7 @@ struct MemoryWorkspaceAdapter: WorkspaceSearchAdapter {
             let messages = access.includes(.message, area: scope.areaID) &&
                 (access.request == nil || access.frozen?["chat/\(chat.id)"] != nil)
             guard messages || !linked.isEmpty else { continue }
+            let excludedCopies = messages ? state.excludedLegacyCopies(in: chat) : []
             var visibleReplies = [UUID: Int]()
             for index in chat.messages.indices.dropLast() where chat.messages[index].role == .user {
                 try Task.checkCancellation()
@@ -278,7 +279,7 @@ struct MemoryWorkspaceAdapter: WorkspaceSearchAdapter {
                       let position = runs[reply.id], let turn = pair(state.runs[position], chat: chat,
                         index: index, scope: scope, state: state, access: access) else { continue }
                 let visible = messages && state.includesOriginal(turn.user.id, through: access.request?.cutoff ?? state.app.revision)
-                if visible && state.permitsEcho(turn.reply.id, replayed: visibleReplies) {
+                if visible && state.permitsEcho(turn.reply.id, replayed: visibleReplies, legacy: excludedCopies) {
                     visibleReplies[turn.reply.id] = index
                 }
                 for message in [turn.user, turn.reply] {
@@ -308,7 +309,7 @@ struct MemoryWorkspaceAdapter: WorkspaceSearchAdapter {
             origin = scope
             if source.kind == .message {
                 guard state.includesOriginal(turn.user.id, through: access?.request?.cutoff ?? state.app.revision),
-                      id == turn.user.id || state.permitsEcho(turn.reply.id) else {
+                      id == turn.user.id || state.permitsEcho(turn.reply.id, legacy: state.excludedLegacyCopies(in: chat)) else {
                     throw unavailable
                 }
                 entry = try messageEntry(turn.user.id == id ? turn.user : turn.reply, pair: turn, chat: chat, scope: scope, state: state)

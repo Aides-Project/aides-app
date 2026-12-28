@@ -40,7 +40,7 @@ extension ServerState {
     // A bare repeat has no independently supplied subject. Bind the
     // reply to the actual last pair, including paraphrases. Other short
     // answers need both a field match and a whole value in that pair.
-    private static func repeatsLabel(_ answer: String, question: String, user: String) -> Bool {
+    private static func repeatsLabel(_ answer: String, question: String, user: String, reply: String) -> Bool {
         guard question.utf8.count <= 256, !isAcknowledgement(answer),
               RecallPolicy.direct(question) == question else { return false }
         let edges = CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters)
@@ -48,24 +48,32 @@ extension ServerState {
         if ask.wholeMatch(of: /(?:请)?(?:再)?(?:复述|重复)(?:一下|一遍)?|(?:please )?repeat(?: it| that)?/) != nil {
             return true
         }
-        guard answer.utf8.count <= 128, user.utf8.count <= 512, !TaskContext.startsScope(question),
-              question.contains(where: { "?？".contains($0) }), !user.contains(where: { "?？".contains($0) }),
-              RecallPolicy.direct(user) == user else { return false }
+        guard answer.utf8.count <= 128, !TaskContext.startsScope(question) else { return false }
+        let refers = ask.contains(/复述|重复|再说|上[轮条]|刚才|\b(?:repeat|(?:last|previous|earlier) (?:reply|answer|message|turn)|say .{1,36} again)\b/)
+        guard refers || question.contains(where: { "?？".contains($0) }) else { return false }
         let statement = answer.trimmingCharacters(in: edges)
         let field = statement.matches(of: /[是叫为:：]|(?i:\bis\s+)/).last
         let value = statement[(field?.range.upperBound ?? statement.startIndex)...].trimmingCharacters(in: edges)
         let words = value.split(separator: " ")
         guard (2...16).contains(value.count), (1...2).contains(words.count), words.allSatisfy({ $0.allSatisfy(\.isLetter) }),
-              !ask.contains(value.lowercased()), user.contains(value) else { return false }
+              !ask.contains(value.lowercased()) else { return false }
+        func containsLabel(_ source: String) -> Bool {
+            guard source.utf8.count <= 1024, source.contains(value) else { return false }
+            return source.split(whereSeparator: { $0.isNewline || ".,!?;，。！？；".contains($0) }).contains { part in
+                let clause = part.trimmingCharacters(in: edges)
+                guard clause.hasSuffix(value) else { return false }
+                return value.unicodeScalars.allSatisfy(\.properties.isIdeographic) ||
+                    clause.dropLast(value.count).last.map { !$0.isLetter || $0.unicodeScalars.first?.properties.isIdeographic == true } != false
+            }
+        }
+        // The value may have originated in the assistant's proposal.
+        // This records a dependency, not adoption or independent evidence.
+        guard containsLabel(reply) || (!user.contains(where: { "?？".contains($0) }) &&
+            containsLabel(user) && RecallPolicy.direct(user) == user) else { return false }
+        if refers { return true }
         var shared = [String]()
         _ = HistoryQuery(ask).score(user, matches: &shared)
-        guard shared.count >= 2 else { return false }
-        return user.split(whereSeparator: { $0.isNewline || ".,!?;，。！？；".contains($0) }).contains { part in
-            let clause = part.trimmingCharacters(in: edges)
-            guard clause.hasSuffix(value) else { return false }
-            return value.unicodeScalars.allSatisfy(\.properties.isIdeographic) ||
-                clause.dropLast(value.count).last.map { !$0.isLetter || $0.unicodeScalars.first?.properties.isIdeographic == true } != false
-        }
+        return shared.count >= 2
     }
 
     // Only actual final input counts. A user who supplies the value afresh
@@ -86,7 +94,7 @@ extension ServerState {
             pending.subtract(Self.copiedValues(user.text, matching: pending))
             if !pending.isEmpty { pending.subtract(Self.copiedValues(reply.text, matching: pending)) }
             if pending.count < count || (i == history.count - 1 &&
-                Self.repeatsLabel(answer, question: question, user: user.text)) {
+                Self.repeatsLabel(answer, question: question, user: user.text, reply: reply.text)) {
                 origins.append(id)
                 if origins.count > 8 { break }
             }
@@ -117,9 +125,35 @@ extension ServerState {
         return LocalImport.digest(Data(key.utf8))
     }
 
+    // Pre-link transcripts have no record of fitted parents. Never infer
+    // permission from adjacency. When an original was excluded, withhold
+    // an immediate, demonstrable repeat through the same visibility floor.
+    // Compute once for the chat, without rewriting the ledger or past traces.
+    func excludedLegacyCopies(in chat: Chat) -> Set<UUID> {
+        guard let changes = contextVisibility, !changes.isEmpty else { return [] }
+        let rows = chat.messages
+        var blocked = Set<UUID>()
+        for i in rows.indices.dropFirst(2).dropLast() where rows[i].role == .user {
+            let first = rows[i-2], previous = rows[i-1], answer = rows[i+1]
+            guard first.role == .user, previous.role == .assistant, answer.role == .assistant,
+                  changes[first.id] != nil || blocked.contains(previous.id),
+                  let pin = context.requests[answer.id], pin.origin == rows[i].id,
+                  pin.echoOrigins == nil, pin.echoDigest == nil, pin.scope.chatID == chat.id,
+                  pin.basis?.recall?.excludesHistory != true,
+                  !includesOriginal(first.id, through: pin.cutoff) || blocked.contains(previous.id),
+                  context.requests[previous.id]?.origin == first.id,
+                  let end = context.traces[previous.id]?.completedAtRevision, end <= pin.historyEnd,
+                  Self.repeatsLabel(answer.text, question: rows[i].text, user: first.text, reply: previous.text)
+            else { continue }
+            blocked.insert(answer.id)
+        }
+        return blocked
+    }
+
     // ChatHistory checks parents in its existing forward pass. An individual
     // workspace read has no pass to reuse, so walk only its sparse edges.
-    func permitsEcho(_ task: UUID, replayed: [UUID: Int]? = nil) -> Bool {
+    func permitsEcho(_ task: UUID, replayed: [UUID: Int]? = nil, legacy: Set<UUID> = []) -> Bool {
+        guard !legacy.contains(task) else { return false }
         guard let pin = context.requests[task], pin.echoOrigins != nil || pin.echoDigest != nil else { return true }
         var queue = [pin]
         var seen = Set<UUID>()
@@ -127,6 +161,7 @@ extension ServerState {
             guard let parents = current.echoOrigins, let digest = current.echoDigest,
                   digest == echoDigest(for: current, parents: parents) else { return false }
             for id in parents {
+                guard !legacy.contains(id) else { return false }
                 if let replayed {
                     guard replayed[id] != nil else { return false }
                 } else if seen.insert(id).inserted, let prior = context.requests[id],

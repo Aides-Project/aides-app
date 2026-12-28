@@ -338,11 +338,12 @@ struct ChatHistory {
         var lastGap: Int?
         var queueGap = false
         var legacy: [Message] = []
+        let excludedCopies = messages.isEmpty ? [] : state.excludedLegacyCopies(in: chat)
         let offset = Self.validationStart(validatingRecent, in: messages, state: state)
         for i in messages.indices.dropFirst(offset) where messages[i].role == .user {
             let user = messages[i]
             let included = state.includesOriginal(user.id, through: request?.cutoff ?? state.app.revision) &&
-                (byUser[user.id].map { state.permitsEcho($0.id, replayed: positions) } ?? true)
+                (byUser[user.id].map { state.permitsEcho($0.id, replayed: positions, legacy: excludedCopies) } ?? true)
             let next = i + 1 < index ? messages[i + 1] : nil
             let before = turns.count
             defer {
@@ -457,7 +458,7 @@ struct ChatHistory {
            let trace = state.context.traces[last.id],
            trace.restricted || (messages.count >= 2 &&
              !state.includesOriginal(messages[messages.count - 2].id, through: request.cutoff)) ||
-             !state.permitsEcho(last.id, replayed: positions),
+             !state.permitsEcho(last.id, replayed: positions, legacy: excludedCopies),
            let end = trace.completedAtRevision, end <= request.historyEnd {
             previousUnavailable = turns.last?.last?.id != last.id
         } else {
