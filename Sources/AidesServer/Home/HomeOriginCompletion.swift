@@ -66,7 +66,10 @@ extension HomeListIntent {
 extension HomeOverviewQuery {
     func removing(_ role: DeviceRole) -> Self {
         var copy = self
-        if role == .target { copy.assignedTarget = nil }
+        if role == .target {
+            copy.assignedTarget = nil
+            copy.intersectingTarget = nil
+        }
         if deviceRole == role {
             copy.deviceRole = copy.assignedTarget == nil ? nil : .target
             copy.participant = nil

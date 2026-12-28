@@ -37,6 +37,7 @@ struct HomeOverviewQuery {
     var participant: Participant?
     var conflictingDeviceRoles = false
     var assignedTarget: UUID?
+    var intersectingTarget: UUID?
     var exclusion: HomeExclusion?
 
     init(_ question: String, initial: Bool = false, parsed: HomeListIntent? = nil) {
@@ -435,6 +436,7 @@ struct HomeOverviewQuery {
         guard let deviceRole else { return true }
         guard let selected, let request else { return false }
         if let assignedTarget, request.deviceTurn?.target != assignedTarget { return false }
+        if let intersectingTarget, request.deviceTurn?.target != intersectingTarget { return false }
         switch deviceRole {
         case .origin: return request.deviceID == selected
         case .target: return request.deviceTurn?.target == selected

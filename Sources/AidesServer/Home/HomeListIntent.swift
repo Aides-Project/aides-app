@@ -252,6 +252,7 @@ struct HomeListIntent {
 
     var amendsOrigin: Bool {
         guard !quoted, !groupsByOrigin, !language.allDevices, !language.continuation else { return false }
+        if originClause.name != nil && restrictsList { return true }
         let cue = originVerb || has("from ", "这台") || localDevice
         guard cue else { return false }
         let reference = language.priorReplyGroup || has("其中", "只看", "仅看", "只要", "我指", "是指", "我要的是", "那台",
