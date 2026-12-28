@@ -247,8 +247,12 @@ extension HomeAgentDesktopTests {
         case .correctionChinese, .correctionEnglish:
             var thread = HomeAgentConversation()
             let question = sample.english ? "Which “Export” tasks from my laptop are queued?" : "从笔记本发起的「导出」任务，哪些还在排队？"
-            let answer = sample.english ? "Which device started the export?" : "导出是从哪台设备发起的？"
-            thread.turns = Array(repeating: .init(question: question, answer: answer), count: 2)
+            let answer = sample.english ? "I couldn’t identify the origin device. Choose it below or reply with its full name."
+                : "还没确认发起设备。请选择下方的发起设备或回复完整设备名。"
+            thread.turns = [
+                .init(question: question, answer: sample.english ? "Which device started the export?" : "导出是从哪台设备发起的？"),
+                .init(question: question, answer: answer)
+            ]
             snapshot.conversations = [thread]
             snapshot.items = []
             snapshot.scopeCorrections = [thread.id: .init(

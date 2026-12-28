@@ -35,6 +35,21 @@ extension HomeAgentDesktopTests {
         reading.scopeEdit?.origin = .unrestricted
         #expect(current.acceptsSelection(reading.scopeEdit ?? current.initial))
         #expect(current.wideningNotice(for: reading.scopeEdit ?? current.initial) != nil)
+        var anyOrigin = current.initial
+        anyOrigin.origin = .unrestricted
+        anyOrigin.target = .device(studio.id)
+        #expect(current.wideningNotice(for: anyOrigin) == L10n.text("Search will include tasks submitted to \(studio.name) from any device."))
+        var pendingTarget = current.initial
+        pendingTarget.origin = .unrestricted
+        pendingTarget.target = .pending
+        let opposite = HomeScopeCorrection(title: current.title, statuses: current.statuses,
+                                           devices: current.devices, initial: pendingTarget)
+        var anyTarget = pendingTarget
+        anyTarget.origin = .device(studio.id)
+        anyTarget.target = .unrestricted
+        #expect(opposite.wideningNotice(for: anyTarget) == L10n.text("Search will include tasks submitted from \(studio.name) to any device."))
+        #expect(current.filters.contains("Exports") && current.filters.contains(L10n.text("Queued")))
+        #expect(!current.filters.contains("·"))
         #expect(reading.draft == "Unsent follow-up")
         #expect(reading.question(in: snapshot)?.scopeEdit == nil)
         snapshot.conversations[0].turns.append(turn)
