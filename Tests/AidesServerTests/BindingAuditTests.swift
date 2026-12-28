@@ -205,3 +205,39 @@ extension BindingAuditTests {
         #expect(wire.contains("record-loans-2") && !wire.contains("record-loans-3"))
     }
 }
+
+extension BindingAuditTests {
+    @Test(arguments: [1, 2])
+    func reversedSiblingPages(_ lastCount: Int) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let ask = "Read the first two rows of Cedar desk · Shelf loans. Read the first five rows of Cedar desk · Shelf holds."
+        let (seed, claim) = try await prepare(f, ask, siblings: true)
+        let store = f.service.store
+        let live: @Sendable () async -> ServerState = { await store.snapshot() }
+        var turn = seed
+        _ = try turn.plan(.lookup, model: f.model)
+        let holds = try #require(turn.offers.first { $0.name.contains("Shelf holds [") }?.handle)
+        let loans = try #require(turn.offers.first { $0.name.contains("Shelf loans [") }?.handle)
+        // Reverse execution order. Neither a larger authorized page on
+        // the sibling nor its actual result changes the smaller limit.
+        let first = try await turn.evaluate(page(holds, 5), latest: live)
+        #expect(first.missing > 0 && turn.pendingPage)
+        _ = try turn.plan(.lookup, model: f.model)
+        await #expect(throws: LookupFailure.self) { try await turn.evaluate(page(loans, 5), latest: live) }
+        #expect((await live()).agentReceipts(claim.run.id).count == 1)
+        let second = try await turn.evaluate(page(loans, lastCount), latest: live)
+        let gap = lastCount < 2
+        #expect((second.missing > 0) == gap && turn.pendingPage == gap)
+        let reads = try turn.evidence().checked(for: turn.request).operations.filter { $0.operation == .read_operation }
+        #expect(reads.compactMap { $0.target?.position } == ["holds", "loans"])
+        let receipts = (await live()).agentReceipts(claim.run.id).map(\.1)
+        #expect(receipts.count == 2 && receipts.allSatisfy { $0["binding"]?.uuid == turn.request.selection?.approved.first })
+        #expect(Set(receipts.compactMap { $0["actionKey"]?.text }) == Set(reads.map(\.fingerprint)))
+        let reply = try turn.plan(.reply, model: f.model)
+        let wire = try reply.input.reviewableText()
+        #expect(wire.contains("record-holds-5") && wire.contains("record-loans-\(lastCount)"))
+        #expect(!wire.contains("record-loans-\(lastCount + 1)"))
+        #expect(reply.coverage.verified == 2 && (reply.coverage.missing > 0) == gap)
+    }
+}
