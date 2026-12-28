@@ -25,8 +25,8 @@ struct HomeAgentDesktopTests {
         chat.archivedAt = .now
         state.chats = [chat]
         #expect(item.waitingHeading(in: state) == nil)
-        chat.archivedAt = nil
-        chat.title = String(repeating: "Word ", count: 12)
+        chat = Chat(title: String(repeating: "Word ", count: 12), role: .task)
+        item.chatID = chat.id
         state.chats = [chat]
         #expect(item.waitingHeading(in: state) == nil)
         #expect(item.source(in: state).contains(chat.title.trimmed))
