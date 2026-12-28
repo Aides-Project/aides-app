@@ -42,7 +42,7 @@ extension HomeAgentDesktopTests {
         }
     }
 
-    @MainActor @Observable private final class Route {
+    @MainActor @Observable fileprivate final class Route {
         var overview = false
         var draft = ""
         let reading = HomeAgentReading()
