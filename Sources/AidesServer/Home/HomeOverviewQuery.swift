@@ -466,7 +466,7 @@ extension ServerState {
                           device: UUID, now: Date, parsed: HomeTurnIntent? = nil) -> HomeOverviewPage {
         guard snapshot.workspaceID == workspaceID, (try? requirePairedDevice(device)) != nil else { return .init(.choose) }
         let turn = parsed ?? HomeTurnIntent(question, initial: conversation.turns.isEmpty)
-        let intent = turn.language
+        let intent = turn.request
         var query = turn.query
         let items = snapshot.items
         func row(_ item: HomeAgentItem, resolved: HomeOverviewTask? = nil) -> HomeOverviewRow {
@@ -585,7 +585,7 @@ extension ServerState {
         }
         let update = turn.update
         let useOrigin = baseSearch == nil && coverage == nil && !explicitRole && !intent.devicePopulation &&
-            update != .independent && (correction != nil || namedRefinement || intent.amendsOrigin ||
+            !intent.quoted && !intent.wholeWorkspace && (correction != nil || namedRefinement || intent.amendsOrigin ||
                 referringToHomeOrigin(intent, query: query) ||
                 (update == .removeOrigin && !intent.language.workspace && saved != nil) ||
                 (update == .replaceOrigin && saved != nil && (intent.originCorrection != nil || intent.sourceArgument != nil)))
@@ -689,6 +689,7 @@ extension ServerState {
             // or an actual reference in the conversation selects a source.
             guard !conversation.turns.isEmpty else { return .init(.choose) }
             var detail = homeOverviewDetail(query, conversation: conversation, items: items, device: device, now: now)
+            guard intent.verifiesReference(detail) else { return .init(.choose) }
             detail.retryAdvice = retry
             if query.currentPage {
                 detail.countOnly = query.countOnly

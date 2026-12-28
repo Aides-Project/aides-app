@@ -58,3 +58,53 @@ struct HomeScopeUpdateTests {
     }
 }
 #endif
+
+#if DEBUG
+extension HomeScopeUpdateTests {
+    @Test func switchingSourcesRescansAndKeepsThePredicate() async throws {
+        let story = """
+        {"id":"change","fixture":"tasks","tasks":[
+          {"id":"a","title":"Vase","device":"peer","target":"owner"},
+          {"id":"b","title":"Key","device":"peer","target":"owner"},
+          {"id":"c","title":"Saw","device":"owner","target":"peer"},
+          {"id":"d","title":"Pen","status":"failed","device":"owner"}],"events":[
+          {"op":"ask","conversation":"q","text":"List queued jobs from Studio","inspectPlan":true},
+          {"op":"ask","conversation":"q","text":"I meant MacBook","inspectPlan":true},
+          {"op":"restart"},
+          {"op":"ask","conversation":"q","text":"How many in total?","inspectPlan":true},
+          {"op":"ask","conversation":"q","text":"Across both devices, how many?","inspectPlan":true},
+          {"op":"ask","conversation":"q","text":"Only from Studio","inspectPlan":true},
+          {"op":"ask","conversation":"q","text":"Of those, show the ones from MacBook","inspectPlan":true}
+        ]}
+        """
+        let steps = try await HomeReplay.run(Data(story.utf8)).steps
+        for (i, count) in [(0, 1), (1, 2), (3, 2), (4, 3), (5, 1)] {
+            #expect(steps[i].plan?.totalMatches == count && steps[i].plan?.permitsGeneration == false, "\(i)")
+        }
+        #expect(steps[1].plan?.scopeUpdate == "replaceOrigin")
+        #expect(steps[4].plan?.scopeUpdate == "removeOrigin")
+        #expect(steps[6].plan?.shown == 0 && steps[6].plan?.permitsGeneration == false)
+    }
+
+    @Test func qualifiersMayConfirmButCannotSubstituteAnotherObject() async throws {
+        let story = """
+        {"id":"reference","fixture":"tasks","tasks":[
+          {"id":"a","title":"Arch sketch"},{"id":"b","title":"City report"}],"events":[
+          {"op":"ask","conversation":"a","text":"Check the status of “Arch sketch”","inspectPlan":true},
+          {"op":"ask","conversation":"a","text":"Has anything changed for the sketch task I asked about?","inspectPlan":true},
+          {"op":"ask","conversation":"a","text":"Has anything changed for the report task I asked about?","inspectPlan":true},
+          {"op":"ask","conversation":"a","text":"换个话题，解释“审批”这个词的含义。","inspectPlan":true},
+          {"op":"ask","conversation":"a","text":"List queued tasks","inspectPlan":true},
+          {"op":"ask","conversation":"a","text":"On a different topic, why do stars shine?","inspectPlan":true}
+        ]}
+        """
+        let steps = try await HomeReplay.run(Data(story.utf8)).steps
+        #expect(steps[1].plan?.shown == 1)
+        #expect(steps[2].plan?.shown == 0 && steps[2].plan?.permitsGeneration == false)
+        for index in [3, 5] {
+            let plan = try #require(steps[index].plan)
+            #expect(plan.permitsGeneration && plan.shown == 0 && plan.historyCount == 0 && plan.evidenceCount == 0)
+        }
+    }
+}
+#endif

@@ -104,6 +104,9 @@ enum HomeReplay {
         // Diagnostics are enum cases and counters only. Do not emit
         // names, device identities, private text or raw filter terms.
         let operation: String
+        let scopeUpdate: String
+        let requestedTarget: String
+        let requestedOperation: String
         let resultScope: String
         let statusFilterCount: Int
         let replyCount: Int?
@@ -141,7 +144,7 @@ enum HomeReplay {
             if query.exact, page.totalMatches == 0 { return .nameNotMatched }
             if page.focus == .change { return .unsupportedAction }
             guard page.focus == .choose || page.issue == .uncertainFilter else { return nil }
-            let intent = HomeListIntent(reply.question)
+            let intent = reply.requested.request
             let language = intent.language
             if intent.subject.ambiguous { return .nameAmbiguous }
             if language.negatesStatus || language.unsupportedFilter && !language.states.isEmpty {
@@ -161,7 +164,10 @@ enum HomeReplay {
         }
 
         init(_ reply: HomeReplyPlan, state: ServerState) {
-            let query = HomeOverviewQuery(reply.question, initial: reply.conversation.turns.isEmpty)
+            let query = reply.requested.query
+            scopeUpdate = String(describing: reply.requested.update)
+            requestedTarget = String(describing: reply.requested.target)
+            requestedOperation = String(describing: reply.requested.operation)
             let prior = state.homeAgent?.conversations.first {
                 $0.value.id == reply.conversation.id && $0.owner == reply.device
             }

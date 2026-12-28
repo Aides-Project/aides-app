@@ -5,7 +5,7 @@ import Foundation
 /// Only a subset or a page can reuse the previous membership proof.
 /// Changing the source starts a fresh authorized scan of that search.
 enum HomeScopeUpdate {
-    case subset, replaceOrigin, removeOrigin, independent
+    case keep, subset, replaceOrigin, removeOrigin, independent
 
     init(_ intent: HomeListIntent, query: HomeOverviewQuery) {
         if intent.quoted || intent.wholeWorkspace {
@@ -18,8 +18,13 @@ enum HomeScopeUpdate {
         } else if intent.sourceArgument != nil || intent.originCorrection != nil || intent.localDevice ||
                     query.deviceRole == .origin && intent.language.text.contains(/换|改为|改成|\binstead\b/) {
             self = .replaceOrigin
-        } else {
+        } else if intent.amendsOrigin || intent.supplementsName || intent.statusFollowUp != nil ||
+                    query.deviceRole != nil && !intent.language.workspace {
             self = .subset
+        } else if query.focus == .more || query.focus == .detail || intent.language.exceptionsOnly {
+            self = .keep
+        } else {
+            self = .independent
         }
     }
 }
@@ -30,16 +35,16 @@ enum HomeScopeUpdate {
 struct HomeTurnIntent {
     enum Target { case independent, single, page, population, unresolved }
     enum Operation { case explanation, progress, draft, receipt, replies }
-    let language: HomeListIntent
+    let request: HomeListIntent
     let query: HomeOverviewQuery
     let update: HomeScopeUpdate
     let target: Target
     let operation: Operation
     let writing: HomeWriting
 
-    init(_ text: String, initial: Bool, parsed: HomeListIntent? = nil) {
-        let intent = parsed ?? HomeListIntent(text)
-        language = intent
+    init(_ text: String, initial: Bool) {
+        let intent = HomeListIntent(text)
+        request = intent
         let selection = HomeOverviewQuery(text, initial: initial, parsed: intent)
         query = selection
         update = HomeScopeUpdate(intent, query: selection)
@@ -78,7 +83,7 @@ extension HomeListIntent {
               !line.contains(/我的|工作区|刚才|为什么|\b(?:my|workspace|earlier|why)\b/) else { return false }
         if quoted {
             return line.wholeMatch(of: /(?:what does|what is the meaning of)\s*(?:the (?:term|word|phrase))?\s*(?:mean)?/) != nil ||
-                line.contains(/^(?:请)?(?:解释|说明)?\s*(?:一下)?\s*(?:这个|这|一)?(?:词|术语|词语|概念)?(?:的)?(?:意思|含义|是什么意思|是什么含义|指什么)$/)
+                line.contains(/^(?:请|帮我)?(?:解释|说明)?\s*(?:一下)?\s*(?:这个|这|一)?(?:词|术语|词语|概念)?(?:的)?(?:意思|含义|是什么意思|是什么含义|指什么)$/)
         }
         return line.wholeMatch(of: /(?:what does (?:the )?(?:term|word|phrase) [\p{L} -]+ mean|(?:please )?define (?:the )?(?:term|word|phrase) [\p{L} -]+)/) != nil ||
             line.wholeMatch(of: /[\p{Han}]{1,10}(?:这个|这|一)(?:词|概念|术语)(?:的)?(?:是什么意思|指什么|是什么含义)/) != nil
@@ -94,6 +99,9 @@ extension HomeListIntent {
             return HomeOverviewQuery.key(String(match.1))
         }
         if let match = text.firstMatch(of: /\b(?:i\s+)?(?:started|start|submitted|launched|created|initiated)\s+(?:on|from)\s+(?:my\s+)?([^,;.!?]+)$/) {
+            return HomeOverviewQuery.key(String(match.1))
+        }
+        if let match = text.firstMatch(of: /(?:从|来自|由)\s*([^，,。、]+?)\s*上?\s*(?:发起|提交|创建)(?:的|[，,、]|$)/) {
             return HomeOverviewQuery.key(String(match.1))
         }
         if let match = text.firstMatch(of: /(?:^|[，,、\s]|换成|改为|改成|那|从|由|来自)([^，,。、\s]+?)\s*上?\s*(?:发起|提交|创建)(?:的|[，,、]|$)/) {
@@ -162,8 +170,33 @@ extension HomeListIntent {
         }
     }
 
+    /// A qualifier in “the … task I asked about” can only validate
+    /// the previous selection. It cannot open a new title search.
+    var referenceQualifier: String? {
+        guard !quoted, !language.unsupportedFilter, !originVerb, !language.refersToList,
+              !language.negatesStatus, !language.replyPredicate else { return nil }
+        let line = language.text
+        if let match = line.firstMatch(of: /\b(?:the|that) ([\p{L}\p{N}-]+) (?:task|job) i (?:asked|told) (?:you )?about$/) {
+            return String(match.1)
+        }
+        if let match = line.firstMatch(of: /(?:刚才|上次|之前)(?:问|提)(?:你)?(?:过)?的(\p{Han}{2,10})(?:那|这)(?:一)?[项件条]/) {
+            return String(match.1)
+        }
+        return nil
+    }
+
+    func verifiesReference(_ page: HomeOverviewPage) -> Bool {
+        guard let name = referenceQualifier else { return true }
+        guard page.rows.count == 1, let title = page.rows.first?.task?.title else { return false }
+        if name.first?.isASCII == true {
+            return HomeOverviewQuery.key(title).split(separator: " ").contains(Substring(name))
+        }
+        return title.localizedCaseInsensitiveContains(name)
+    }
+
     var currentObjectProgress: Bool {
         guard !quoted, !language.unsupportedFilter, !language.replyPredicate, !originVerb, !groupsByOrigin else { return false }
+        if referenceQualifier != nil { return true }
         let line = language.text
         return line.wholeMatch(of: /(?:它|这(?:一)?[个份项条]|那(?:一)?[个份项条])(?:现在|目前|后来|最后|的)*(?:进度|进展|情况)?(?:怎样|怎么样|如何|到哪了)了?/) != nil ||
             line.wholeMatch(of: /how(?:['’]s| is) (?:it|that one|this one) (?:going|doing|progressing)(?: now)?/) != nil ||

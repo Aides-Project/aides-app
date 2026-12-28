@@ -16,7 +16,8 @@ struct HomeReplyPlan: Sendable {
     let model: ModelProfile?
     let chinese: Bool
     let promptBody: String
-    let standaloneExplanation: Bool
+    let requested: HomeTurnIntent
+    var standaloneExplanation: Bool { requested.operation == .explanation }
     let writing: HomeWriting
     let draft: HomeAgentConversation.Turn?
     let generalIndices: [Int]
@@ -62,12 +63,12 @@ struct HomeReplyPlan: Sendable {
             }
         }
         let turn = HomeTurnIntent(question, initial: conversation.turns.isEmpty)
-        let intent = turn.language
-        standaloneExplanation = turn.operation == .explanation
+        let intent = turn.request
+        requested = turn
         promptBody = intent.subject.body
         let candidate = state.homeOverviewPage(question: question, snapshot: snapshot, conversation: conversation,
                                                device: device, now: now, parsed: turn)
-        writing = candidate.focus == .change || intent.subject.ambiguous || standaloneExplanation ? .none : turn.writing
+        writing = candidate.focus == .change || intent.subject.ambiguous || turn.operation == .explanation ? .none : turn.writing
         var source = candidate
         var material: HomeAgentConversation.Turn?
         if writing == .revise, !HomeReplyHistory.freshTopic(question), prior?.lastWasDraft == true, let last = conversation.turns.last,

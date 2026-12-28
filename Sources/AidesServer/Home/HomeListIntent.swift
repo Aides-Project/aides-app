@@ -313,7 +313,7 @@ extension ServerState {
         guard prior.focus == .progress, prior.deviceRole == nil || prior.deviceRole == .origin else { return nil }
         let turn = parsed ?? HomeTurnIntent(text, initial: false)
         var source = turn.query
-        let intent = turn.language
+        let intent = turn.request
         let update = turn.update
         if update == .removeOrigin {
             guard intent.language.states.count <= 1, source.terms.isEmpty, !intent.language.unsupportedFilter,
@@ -394,7 +394,7 @@ extension ServerState {
             guard conversation.turns.indices.contains(index) else { return nil }
             let amendment = conversation.turns[index].question
             let turn = HomeTurnIntent(amendment, initial: false)
-            let answer = homeDeviceAnswer(turn.language, caller: device)
+            let answer = homeDeviceAnswer(turn.request, caller: device)
             if let supplied = answer,
                let amended = HomeOverviewQuery.completing(conversation.turns[cursor.search].question,
                                                           initial: cursor.search == 0, with: supplied) {
