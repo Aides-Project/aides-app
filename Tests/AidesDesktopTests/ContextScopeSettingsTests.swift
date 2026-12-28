@@ -77,6 +77,30 @@ struct ContextScopeSettingsTests {
         #expect(summary.candidates.isEmpty)
     }
 
+    @Test func parentWindowCannotFollowAMovedProjectOrOverwriteItsUnsavedDraft() throws {
+        let workspace = Workspace(preview: true)
+        let a = Area(name: "North", icon: .book, sortOrder: 0)
+        let b = Area(name: "South", icon: .book, sortOrder: 1)
+        let project = Project(name: "Posters", areaID: a.id)
+        workspace.state.areas = [a, b]
+        workspace.state.projects = [project]
+        let local = ContextScope.project(project.id)
+        let origin = MemoryOwner(id: .area(a.id), session: try #require(ChatSession(workspace)), origin: local)
+        var draft = MemorySettingsEditor(initial: local)
+        draft.receive(.init(revision: 1, notes: [], disabled: []))
+        draft.navigate(.add(.instruction))
+        draft.draft?.value = "Use captions"
+        #expect(origin.available(in: workspace))
+        let updated = ContextNote(scope: .area(a.id), type: .instruction, value: "Use labels")
+        draft.receive(.init(revision: 2, notes: [updated], disabled: [.global]))
+        #expect(draft.dirty && draft.draft?.value == "Use captions" && draft.draft?.scope == local)
+        workspace.state.projects[0].areaID = b.id
+        #expect(!origin.available(in: workspace))
+        workspace.state.projects = [project]
+        workspace.deviceID = UUID()
+        #expect(!origin.available(in: workspace))
+    }
+
     @Test func bothPreferenceEditorsCheckTrimmedCharactersAndUTF8Bytes() {
         var draft = SettingsFieldDraft("")
         for valid in [String(repeating: "物", count: 2_000), String(repeating: "🐚", count: 2_000)] {

@@ -317,8 +317,18 @@ private struct MemorySettingsPage: View {
             effect = ccText("Future replies here will no longer use these instructions. Existing chats are kept.",
                             "此处的新回复将不再使用这条指令。已有对话会保留。")
         } else if note.source != nil {
-            effect = ccText("This clears suggestions and summaries from the same message. Other saved entries remain. To stop automatic reuse of the original exchange, open the user message’s menu, choose Memory and automatic context, then turn off automatic use.",
-                            "会一并清除由同一消息生成的建议和摘要，其他单独保存的条目仍保留。如需停止自动使用原问答，请打开原用户消息的菜单，选「记忆与自动上下文」，关闭「允许自动使用这轮问答」。")
+            let kept = ccText("The original chat and separately saved entries remain. Suggestions and summaries from this message are cleared.",
+                              "会一并清除由同一消息生成的建议和摘要。原问答和其他单独保存的条目仍保留。")
+            if editor.settings?.excluded != nil, let chat = workspace.state.chats.first(where: {
+                $0.archivedAt == nil && $0.messages.contains { $0.id == note.source && ChatTurnSources.mayReference($0) }
+            }) {
+                let name = scopeTitle(.chat(chat.id))
+                effect = kept + "\n" + ccText("To stop automatic reuse, open the user message’s menu in \(name). Choose Memory and automatic context and turn off automatic use.",
+                                              "如需停止自动使用原问答，请在\(name)中打开原用户消息的菜单，选「记忆与自动上下文」，关闭「允许自动使用这轮问答」。")
+            } else {
+                effect = kept + "\n" + ccText("Forgetting this memory does not exclude the original exchange from future replies.",
+                                              "遗忘此条记忆不会排除原问答。")
+            }
         } else {
             effect = L10n.text("Forgetting a memory keeps the original chat.")
         }
@@ -332,18 +342,9 @@ private struct MemorySettingsPage: View {
     }
 
     private func scopeParent(_ scope: ContextScope) -> String? {
-        switch scope {
-        case .project(let id):
-            return workspace.state.projects.first { $0.id == id }?.areaID.map { scopeTitle(.area($0)) }
-        case .chat(let id):
-            guard let chat = workspace.state.chats.first(where: { $0.id == id }) else { return nil }
-            if let projectID = chat.projectID {
-                let parent = ContextScope.project(projectID)
-                return [scopeTitle(parent), scopeParent(parent)].compactMap { $0 }.joined(separator: ccText(", ", "，"))
-            }
-            return chat.areaID.map { scopeTitle(.area($0)) }
-        case .area, .global: return nil
-        }
+        guard let parents = MemoryScopeOptions.parents(of: scope, in: workspace.state) else { return nil }
+        let names = parents.filter { $0 != .global }.map(scopeTitle)
+        return names.isEmpty ? nil : names.joined(separator: ccText(", ", "，"))
     }
 
     private var scopeControl: some View {
@@ -473,6 +474,10 @@ private struct MemorySettingsPage: View {
     private func row(_ note: ContextNote) -> some View {
         let long = note.value.count > 120 || note.value.filter(\.isNewline).count > 3
         return VStack(alignment: .leading, spacing: 6) {
+            if note.source != nil && !note.eligible {
+                Text(ccText("From a chat · Local only", "来自对话 · 仅限本地"))
+                    .desktopUIFont(.caption).foregroundStyle(palette.secondary.color)
+            }
             if let date = note.expires {
                 let when = date.formatted(.dateTime.locale(L10n.locale).year().month().day().hour().minute())
                 Text(verbatim: date > .now ? ccText("Expires \(when)", "有效至 \(when)") : ccText("Expired \(when)", "已于 \(when) 到期"))
