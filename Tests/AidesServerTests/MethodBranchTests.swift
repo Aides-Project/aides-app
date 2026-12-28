@@ -7,6 +7,14 @@ import Testing
 extension AgentScaleTests {
     @Test(arguments: [
         ("For the quiet shift read 4 rows. For the live shift read 8 rows.", "Switch to the quiet shift.", 4),
+        ("Do not infer a shift. Inspect 8 rows for the live shift and four rows for the quiet shift.", "Our final decision is the quiet shift.", 4),
+        ("Read 4 records for quiet and 8 records for live.", "I choose the live shift.", 8),
+        ("Read 8 records for quiet and 4 records for quiet.", "Use the quiet shift.", 0),
+        ("Do not read 4 records for quiet and 8 records for live.", "Use the live shift.", 0),
+        ("Read 8 rows for the live shift and 4 rows for the quiet shift.", "Use the quiet shift again if possible.", 0),
+        ("静态班查四条，动态班查八条。", "更正，最后决定的是静态班。", 4),
+        ("动态班取八条，静态班取四条。", "我们最终约定的是动态班。", 8),
+        ("动态班取八条，静态班取四条。", "最后决定的是动态班的备选。", 0),
         ("Quiet: 4 rows. Live: 8 rows.", "Use the live shift after all.", 8),
         ("Inspect four rows for the quiet shift. Inspect eight rows for the live shift.", "Our choice is to use the quiet shift.", 4),
         ("For live use 8 rows. For quiet use 4 rows.", "Switch to the quiet shift.", 4),
