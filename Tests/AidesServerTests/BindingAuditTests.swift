@@ -163,21 +163,24 @@ struct BindingAuditTests {
 }
 
 extension BindingAuditTests {
-    enum MethodUse: CaseIterable, Sendable { case id, typedID, displayName, manual, selected, quoted }
+    enum MethodUse: CaseIterable, Sendable {
+        case id, typedID, displayName, manual, selected, quoted, readOnly, selectedID, selectedReadOnly
+    }
 
     @Test(arguments: MethodUse.allCases)
     func requiredListMethod(_ mode: MethodUse) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let ask: String = switch mode {
-        case .id, .manual: "Use desk-audit to read the first 2 rows of Cedar desk."
+        case .id, .manual, .selectedID: "Use desk-audit to read the first 2 rows of Cedar desk."
+        case .readOnly, .selectedReadOnly: "Use read-only mode. Read the first 2 rows of Cedar desk."
         case .typedID: "Use desk-audit skill to read the first 2 rows of Cedar desk."
         case .displayName: "Use the Batch guide to read the first 2 rows of Cedar desk."
         case .selected: "Read the first 2 rows of Cedar desk."
         case .quoted: "The example says “Use desk-audit”. Read the first 2 rows of Cedar desk."
         }
-        let (seed, claim) = try await prepare(f, ask, manual: mode == .manual || mode == .selected,
-                                              picked: mode == .selected)
+        let picked = mode == .selected || mode == .selectedID || mode == .selectedReadOnly
+        let (seed, claim) = try await prepare(f, ask, manual: mode == .manual || picked, picked: picked)
         let store = f.service.store
         let live: @Sendable () async -> ServerState = { await store.snapshot() }
         var turn = seed
@@ -194,9 +197,9 @@ extension BindingAuditTests {
             Issue.record("An authorized method or independent read should be available")
             return
         }
-        if mode != .quoted {
+        if mode != .quoted && mode != .readOnly {
             let guide = try #require(turn.catalog.skills.first { $0.entry.id == "desk-audit" })
-            let prerequisites = mode == .selected ? ["read_resource"] : ["load_skill", "read_resource"]
+            let prerequisites = picked ? ["read_resource"] : ["load_skill", "read_resource"]
             for op in prerequisites {
                 if let early = turn.offers.first(where: { $0.op == "read_operation" }) {
                     Issue.record("A data handle was offered before the requested method and its appendix")
