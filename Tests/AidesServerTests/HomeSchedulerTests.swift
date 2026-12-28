@@ -72,14 +72,21 @@ struct HomeSchedulerTests {
         #expect(retries.next(after: now) == nil)
     }
 
-    private func queuedComparison(_ f: OperationFixture) async throws -> HomeObservation {
-        let parent = try await ContinuityConversation(fixture: f).submit("Prepare a notice for Thursday.")
-        try await f.sendFollowUp(to: parent, mode: .queue, "Correction: the notice is for Friday.", by: f.owner)
+    #if DEBUG
+    private func connectionObservation(_ f: AccountFixture) async throws -> HomeObservation {
+        let connection = try await f.connect()
+        for area in [f.area, f.second] {
+            let (binding, _) = try await f.bind(connection, in: area)
+            _ = try await f.manage("automate", ["binding": .id(binding.id), "name": .string("Sync " + area.name),
+                "operation": .string("refresh"), "network": .bool(true), "budget": .int(8),
+                "trigger": .string("schedule"), "schedule": .string("14:00"),
+                "input": .object([:]), "timeZone": .string("UTC")], as: f.remote.id)
+        }
         let model = ModelProfile(name: "Local", kind: .mlx, endpoint: "", model: "fixture",
                                  downloadAvailable: true, contextLength: 512)
         let store = f.service.store
         try await store.update { state in
-            try state.stopReply(parent, status: .waiting, reason: "needsInput")
+            _ = try state.requireReauthorization(connection.id, retired: false)
             state.app.models.append(model)
             state.revise()
         }
@@ -87,15 +94,21 @@ struct HomeSchedulerTests {
             state.homeAgent?.settings.modelID = model.id
             state.revise()
         }
+        // Both devices see the same source before either opens Home.
         let state = await store.snapshot()
-        return try #require(HomeObservation.next(in: state, model: model, now: .now, excluding: []))
+        let work = try #require(HomeObservation.next(in: state, model: model, now: .now, excluding: []))
+        #expect(work.item.kind == .connection && work.item.connectionID == connection.id && work.item.count == 2)
+        #expect(state.homeCandidates(for: f.owner.id, now: .now).contains(work.item))
+        #expect(state.homeCandidates(for: f.remote.id, now: .now).contains(work.item))
+        return work
     }
 
     @Test func oversizedObservationStopsBeforeDispatchAndSurvivesRestartUntilCapacityChanges() async throws {
-        let f = try await OperationFixture()
-        defer { f.cleanup() }
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let f = try await AccountFixture(root.appending(path: "host"))
         let store = f.service.store
-        let first = try await queuedComparison(f)
+        let first = try await connectionObservation(f)
         let revision = await store.snapshot().app.revision
         let loads = Mutex<[Int]>([])
         let dispatches = Mutex(0)
@@ -105,7 +118,7 @@ struct HomeSchedulerTests {
             let capacity = try #require(work.model.contextLength)
             try await work.perform(in: store) {
                 let windows = HomeInference.observationWindows(requiredEvidence: work.requiredEvidence,
-                                                                allowExtendedWindow: work.hasComparison)
+                                                                allowExtendedWindow: false)
                 let fit = try await HomeInference.fit(windows: windows, capacity: capacity, validate: {}) { window, dispatch in
                     loads.withLock { $0.append(window) }
                     _ = try MLXRuntime.generationLimit(promptTokens: 480, contextLength: window, requested: 48)
@@ -149,10 +162,11 @@ struct HomeSchedulerTests {
     }
 
     @Test func capacityFailureBelongsToOneVersionAndModelAndExcludesTemporaryErrors() async throws {
-        let f = try await OperationFixture()
-        defer { f.cleanup() }
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let f = try await AccountFixture(root.appending(path: "host"))
         let store = f.service.store
-        let work = try await queuedComparison(f)
+        let work = try await connectionObservation(f)
         await #expect(throws: HomeInferenceError.timeout) {
             try await work.perform(in: store) { throw HomeInferenceError.timeout }
         }
@@ -170,18 +184,25 @@ struct HomeSchedulerTests {
         let index = try #require(changed.app.models.firstIndex { $0.id == work.model.id })
         changed.app.models[index] = replacement
         #expect(HomeObservation.next(in: changed, model: replacement, now: .now, excluding: []) != nil)
-        var fresh = failed
-        let old = try #require(failed.homeAgent?.entries[work.item.version])
-        fresh.homeAgent?.entries = ["prior-source-version": old]
-        fresh.reconcileHome(now: .now, force: true)
-        #expect(HomeObservation.next(in: fresh, model: work.model, now: .now, excluding: []) != nil)
+        // A real rule change replaces the evidence version of the same connection.
+        try await store.update { state in
+            let id = try #require(state.components.rules.keys.first)
+            var fields = try #require(state.components.rules[id]?.objectValue)
+            fields["name"] = .string("Monthly report")
+            state.components.rules[id] = .object(fields)
+            state.revise()
+        }
+        let fresh = await store.snapshot()
+        let current = try #require(HomeObservation.next(in: fresh, model: work.model, now: .now, excluding: []))
+        #expect(current.item.id == work.item.id && current.item.version != work.item.version)
     }
 
     @Test func aTruncatedGreedyDecisionNeverReplaysOnTheNextTimer() async throws {
-        let f = try await OperationFixture()
-        defer { f.cleanup() }
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let f = try await AccountFixture(root.appending(path: "host"))
         let store = f.service.store
-        let work = try await queuedComparison(f)
+        let work = try await connectionObservation(f)
         let revision = await store.snapshot().app.revision
         try await work.perform(in: store) { throw ModelExecutionError.outputLimit }
         let restored = try #require(try StateStore<ServerState>.readExisting(directory: f.service.host.directory))
@@ -192,12 +213,13 @@ struct HomeSchedulerTests {
                                      excluding: []) == nil)
     }
 
-    @Test func secondTimeoutStopsTheSameQueueAcrossRestartsWithoutInvalidatingClients() async throws {
-        let f = try await OperationFixture()
-        defer { f.cleanup() }
+    @Test func secondTimeoutStopsTheSameConnectionAcrossRestartsWithoutInvalidatingClients() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let f = try await AccountFixture(root.appending(path: "host"))
         let store = f.service.store
-        let work = try await queuedComparison(f)
-        let start = try await f.service.bootstrap(deviceID: f.peer)
+        let work = try await connectionObservation(f)
+        let start = try await f.service.bootstrap(deviceID: f.remote.id)
         await #expect(throws: HomeInferenceError.timeout) {
             try await work.perform(in: store) { throw HomeInferenceError.timeout }
         }
@@ -213,7 +235,7 @@ struct HomeSchedulerTests {
         #expect(entry.assessedBy == nil && !entry.suggested)
         let later = Date.now.addingTimeInterval(86_400)
         #expect(HomeObservation.next(in: twice, model: work.model, now: later, excluding: []) == nil)
-        let page = try await f.service.changes(after: start.cursor, deviceID: f.peer, timeout: .zero)
+        let page = try await f.service.changes(after: start.cursor, deviceID: f.remote.id, timeout: .zero)
         #expect(!page.reset && page.commits.isEmpty && page.cursor.position == start.cursor.position)
         #expect(twice.app.revision == start.state.revision)
 
@@ -223,16 +245,17 @@ struct HomeSchedulerTests {
         let larger = changed.app.models[index]
         #expect(HomeObservation.next(in: changed, model: larger, now: .now, excluding: []) != nil)
         let clear = HomeAgentAction(workspaceID: start.cursor.workspaceID, action: .clear)
-        _ = try await f.service.homeAction(clear, device: f.owner)
+        _ = try await f.service.homeAction(clear, device: f.owner.id)
         let cleared = await store.snapshot()
         #expect(HomeObservation.next(in: cleared, model: work.model, now: .now, excluding: []) != nil)
     }
 
     @Test func transientFailuresNeverSpendTheTimeoutRetryAndSuccessClearsIt() async throws {
-        let f = try await OperationFixture()
-        defer { f.cleanup() }
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let f = try await AccountFixture(root.appending(path: "host"))
         let store = f.service.store
-        let work = try await queuedComparison(f)
+        let work = try await connectionObservation(f)
         let failures: [any Error] = [HomeInferenceError.unavailable, MLXRuntimeError.modelInUse,
                                      MLXRuntimeError.missingModel, MLXRuntimeError.insufficientMemory, CancellationError()]
         for failure in failures {
@@ -246,7 +269,7 @@ struct HomeSchedulerTests {
         let pending = await store.snapshot()
         let retry = try #require(HomeObservation.next(in: pending, model: work.model, now: .now, excluding: []))
         try await retry.perform(in: store) {
-            HomeAssessment(reason: .conflict, references: ["E1", "E2"], inputTokens: 200, outputTokens: 4, window: 512)
+            HomeAssessment(reason: .blocked, references: ["E1", "E2"], inputTokens: 200, outputTokens: 4, window: 512)
         }
         let after = await store.snapshot()
         let entry = try #require(after.homeAgent?.entries[work.item.version])
@@ -256,27 +279,29 @@ struct HomeSchedulerTests {
     }
 
     @Test func lateTimeoutCannotRecordFailureAfterSourceAccessIsRevoked() async throws {
-        let f = try await OperationFixture()
-        defer { f.cleanup() }
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let f = try await AccountFixture(root.appending(path: "host"))
         let store = f.service.store
-        let work = try await queuedComparison(f)
-        let chat = f.chat.id
+        let work = try await connectionObservation(f)
+        let connection = try #require(work.item.connectionID)
         await #expect(throws: HomeInferenceError.timeout) {
             try await work.perform(in: store) { throw HomeInferenceError.timeout }
         }
         await #expect(throws: CancellationError.self) {
             try await work.perform(in: store) {
-                try await store.update { state in
-                    state.disabledMemory = [.chat(chat)]
-                    state.revise()
-                }
+                _ = try await f.manage("disconnect", ["connection": .id(connection)], as: f.remote.id)
                 throw HomeInferenceError.timeout
             }
         }
         let revoked = await store.snapshot()
         #expect(!work.valid(in: revoked, now: .now))
+        #expect(!revoked.homeCandidates(for: f.owner.id, now: .now).contains(work.item))
+        #expect(!revoked.homeCandidates(for: f.remote.id, now: .now).contains(work.item))
         #expect(revoked.homeAgent?.entries[work.item.version]?.capacityFailure == nil)
     }
+
+    #endif
 
     @Test func changingAnUnusedPartOfTheModelWindowDoesNotReloadIt() {
         var model = ModelProfile(name: "Local", kind: .mlx, endpoint: "", model: "fixture",
