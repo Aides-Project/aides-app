@@ -140,6 +140,12 @@ struct DispatchPolicy: Sendable {
         }
         switch plan.purpose {
         case .reply, .lookup:
+            if let preference = input.preference {
+                guard pin?.basis?.isolated != true,
+                      model.kind.isLocal || claim.run.cloudPreferenceRevision == preference.revision,
+                      preference.revision == state.app.settings.preferenceRevision,
+                      preference.text == state.app.settings.preference.prefix(2_000) else { throw invalid }
+            }
             if pin?.selection?.messageOnly == true {
                 guard plan.purpose == .reply, input.history.isEmpty, input.excerpts.isEmpty,
                       input.blocks.isEmpty, input.attachments.isEmpty, input.userUpdates.isEmpty,

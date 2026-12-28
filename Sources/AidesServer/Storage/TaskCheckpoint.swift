@@ -129,8 +129,8 @@ extension StateStore where State == ServerState {
                   pin.connectionID == state.app.cloudConnection(for: model)?.id,
                   pin.credentialRevision == state.app.cloudConnection(for: model)?.credentialRevision,
                   pin.reviewModelID == state.app.settings.reviewModelID,
-                  (!model.kind.isLocal && task.cloudPreferenceRevision == nil) ||
-                    pin.preferenceRevision == state.app.settings.preferenceRevision,
+                  task.cloudPreferenceRevision == basis.cloudPreferenceRevision,
+                  pin.acceptsPreferenceRevision(state.app.settings.preferenceRevision),
                   state.app.canUse(model, interactively: true) else {
                 throw ApprovalExpired(StorageError("Task authorization changed. Review the selected sources and resend."))
             }

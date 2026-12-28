@@ -71,6 +71,17 @@ struct ContextRows: Sendable {
     var isEmpty: Bool { artifacts.isEmpty && chatCards.isEmpty && calls.isEmpty && notes.isEmpty && forgotten.isEmpty && summaries.isEmpty && requests.isEmpty && traces.isEmpty }
 }
 
+extension ContextRequest {
+    /// Use the frozen scope for both dispatch and progress. Ordinary local
+    /// replies also pin an empty preference so a later edit cannot enter.
+    /// Keep explicit cloud consent and legacy requests version-bound.
+    func acceptsPreferenceRevision(_ current: Int) -> Bool {
+        if current == preferenceRevision { return true }
+        guard let basis, basis.cloudPreferenceRevision == nil else { return false }
+        return basis.isolated || !basis.target.provider.isLocal
+    }
+}
+
 extension ServerState: WorkspaceRowDelta {
     var needsRowMigration: Bool {
         $installed.large || components.datasets.values.contains { $0.records.values.reduce(0, { $0 + $1.count }) > 4000 }
@@ -229,8 +240,7 @@ extension ServerState: WorkspaceRowDelta {
               request.connectionID == app.cloudConnection(for: model)?.id,
               request.credentialRevision == app.cloudConnection(for: model)?.credentialRevision,
               request.reviewModelID == app.settings.reviewModelID, request.contextLength == model.contextLength,
-              (request.basis != nil && !model.kind.isLocal && work.cloudPreferenceRevision == nil) ||
-                  request.preferenceRevision == app.settings.preferenceRevision else {
+              request.acceptsPreferenceRevision(app.settings.preferenceRevision) else {
             throw StorageError("Context or authorization changed. Send a new message.")
         }
         guard let basis = request.basis else { return }
