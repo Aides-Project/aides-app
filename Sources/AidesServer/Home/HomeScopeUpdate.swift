@@ -79,13 +79,20 @@ extension HomeListIntent {
     /// A noun being defined names a concept, not a workspace task.
     var isDefinition: Bool {
         let line = language.text
+        // Two quoted words in a definitional comparison are concepts,
+        // not a request to open two named tasks. Do not generalize this
+        // to a question about the status of a particular task.
+        if subject.ambiguous && line.wholeMatch(of: /does\s+["“‘][\p{L} -]+["”’]\s+mean\s+["“‘][\p{L} -]+["”’]?/) != nil {
+            return true
+        }
         guard !subject.ambiguous, !language.refersToList, !language.refersToObject,
               !line.contains(/我的|工作区|刚才|为什么|\b(?:my|workspace|earlier|why)\b/) else { return false }
         if quoted {
             if line.wholeMatch(of: /(?:(?:please|could you|can you)\s+)?(?:explain|define|clarify)\s+(?:(?:the|this)\s+)?(?:term|word|phrase|concept)/) != nil { return true }
             return line.wholeMatch(of: /(?:what does|what is the meaning of)\s*(?:the (?:term|word|phrase))?\s*(?:mean)?/) != nil ||
-                line.contains(/^(?:请|帮我)?(?:解释|说明)?\s*(?:一下)?\s*(?:这个|这|一)?(?:词|术语|词语|概念)?(?:的)?(?:意思|含义|是什么意思|是什么含义|指什么)$/)
+                line.contains(/^(?:请|帮我)?(?:解释|说明)?\s*(?:一下)?\s*(?:这个|这|一)?(?:词|术语|词语|概念)?(?:的)?(?:意思|含义|是什么意思|是什么含义|指什么|(?:是)?(?:什么|啥)意思|怎么(?:解释|理解))$/)
         }
+        if language.words.isDisjoint(with: ["it", "this", "that"]), line.wholeMatch(of: /what does [\p{L}-]+ mean/) != nil { return true }
         return line.wholeMatch(of: /(?:what does (?:the )?(?:term|word|phrase) [\p{L} -]+ mean|(?:please )?define (?:the )?(?:term|word|phrase) [\p{L} -]+)/) != nil ||
             line.wholeMatch(of: /[\p{Han}]{1,10}(?:这个|这|一)(?:词|概念|术语)(?:的)?(?:是什么意思|指什么|是什么含义)/) != nil
     }

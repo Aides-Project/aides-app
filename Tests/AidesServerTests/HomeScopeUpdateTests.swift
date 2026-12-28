@@ -79,8 +79,10 @@ struct HomeScopeUpdateTests {
     }
 
     @Test func checkingAnOutcomeIsNotDraftingOrExplainingIt() async throws {
-        let checks = ["Did those go through?", "这些操作都生效了吗？", "Did the draft get sent?", "那些都交付了没？"]
-        let explanations = ["How are parcels delivered?", "换个话题，解释一下包裹如何送达。"]
+        let checks = ["Have the changes taken effect?", "Have they reached the recipient?", "那钱真的付出去了？",
+                      "Did those go through?", "这些操作都生效了吗？", "Did the draft get sent?", "那些都交付了没？"]
+        let explanations = ["What does pending mean?", "“待办”这个词怎么理解？", "Does “done” mean “delivered”?",
+                            "How are parcels delivered?", "换个话题，解释一下包裹如何送达。"]
         let queries = (checks + explanations).enumerated().map { index, prompt in
             #"""
             {"op":"ask","conversation":"q\#(index)","text":"List queued tasks","inspectPlan":true},

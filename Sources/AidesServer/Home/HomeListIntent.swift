@@ -152,6 +152,19 @@ struct HomeListIntent {
     var originCorrection: String? {
         guard !quoted, !language.workspace, language.states.isEmpty, !language.replyPredicate,
               !language.unsupportedFilter, !language.continuation else { return nil }
+        // A device can be supplied as a nominal correction or as the
+        // subject of a source assertion. Keep its complete argument. An
+        // exact unique authorized alias is still required by the host.
+        let line = language.text
+        if let match = line.wholeMatch(of: /(?:(?:the )?(?:source|origin|originating device) (?:is|was)\s+|(?:只(?:看|算))?(?:来源|发起(?:端|设备))(?:换成|改成|为|是)\s*)(.+)/) {
+            return HomeOverviewQuery.key(String(match.1))
+        }
+        if let match = line.wholeMatch(of: /^(?:就|只看|只算)\s*(.+?)\s*那台$/) {
+            return HomeOverviewQuery.key(String(match.1))
+        }
+        if let match = line.wholeMatch(of: /(?:the )?(.+?) (?:is|was) the (?:source|origin|originating device)/) {
+            return HomeOverviewQuery.key(String(match.1))
+        }
         let expression = /^(?:(?:i (?:mean|meant)|from|only from)\s+|(?:我?(?:指|说|问)(?:的)?是|来自|从)\s*)(.+)$/
         guard let value = language.text.wholeMatch(of: expression) else { return nil }
         return HomeOverviewQuery.key(String(value.1))
@@ -459,8 +472,9 @@ extension HomeListIntent {
         // A verification can refer to an entire prior list. The referent
         // cannot itself prove execution, even if every task has replied.
         let outcome = text.contains(/(?:办|做|发|交|通过)(?:没(?:有)?|了)(?:吗|没有|没|么)|实际(?:办|做|发|交|通过)/) ||
-            text.contains(/\b(?:execute[d]?|deliver(?:ed)?|go through|went through|take effect|took effect|(?:put )?in(?:to)? effect|carried out|processed|get sent|gone through)\b/) ||
-            text.contains(/生效|交付|执行|落实|办成|办到|办好|办完|送达|到[账帐]/)
+            text.contains(/\b(?:execute[d]?|deliver(?:ed)?|go through|went through|(?:take|took|taken) effect|(?:put )?in(?:to)? effect|carried out|processed|get sent|gone through)\b/) ||
+            text.contains(/生效|交付|执行|落实|办成|办到|办好|办完|送达|到[账帐]|(?:结果|操作|变更|改动)(?:真的|实际)?落地|(?:付|交|发|送)(?:出|上|到)(?:来|去)?了/) ||
+            text.contains(/\b(?:this|that|it|these|those|they)\b.*\b(?:happen(?:ed)?|reached|arrived)\b/)
         guard check || outcome && (endsInQuestion || text.contains(/了没|了吗|了么/)) else { return false }
         if outcome && !language.workspace { return true }
         return asksForExternalProof ||

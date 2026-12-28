@@ -533,7 +533,8 @@ extension ServerState {
         if query.focus == .choose { return .init(.choose) }
         let saved = record?.overviewCursor
         let awaitingDevice = record?.pendingLookup != nil || record?.pendingOrigin != nil
-        let answering = awaitingDevice || (saved != nil && query.focus == .general && intent.deviceAnswerOnly)
+        let answering = awaitingDevice || (saved != nil && intent.deviceAnswerOnly &&
+            (query.focus == .general || intent.originCorrection != nil))
         let supplied = answering ? homeDeviceAnswer(intent, caller: device) : nil
         if let lookup = record?.pendingLookup,
            supplied != nil || intent.deviceAnswerOnly || intent.language.exceptionsOnly ||
