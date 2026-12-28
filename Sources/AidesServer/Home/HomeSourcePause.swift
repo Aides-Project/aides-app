@@ -55,6 +55,20 @@ struct HomeTaskHold: Codable, Equatable, Sendable {
 }
 
 extension ServerState {
+    /// In-flight checks need to detect a pause and resume between snapshots.
+    /// These epochs do not change the durable version or historical grants.
+    func homeSourceEpochs(_ tasks: [UUID]) -> [ContextScope: UUID] {
+        guard let automaticEpochs, !automaticEpochs.isEmpty else { return [:] }
+        var result: [ContextScope: UUID] = [:]
+        for id in tasks {
+            guard let request = context.requests[id] else { continue }
+            for scope in request.scope.path {
+                if let epoch = automaticEpochs[scope] { result[scope] = epoch }
+            }
+        }
+        return result
+    }
+
     func homeMemoryPaused(_ scope: ResolvedScope) -> Bool {
         guard let disabledMemory, !disabledMemory.isEmpty else { return false }
         return scope.path.contains(where: disabledMemory.contains)

@@ -113,6 +113,9 @@ extension ServerState {
             item.id = Host.digest(workspaceID.uuidString + "/" + item.id)
             item.version = Host.digest(item.id + "/" + item.version)
             guard seen.insert(item.id).inserted else { return nil }
+            if let task = item.taskID, automaticEpochs?.isEmpty == false {
+                item.sourceEpochs = homeSourceEpochs([task] + item.relatedTasks)
+            }
             return item
         }
     }

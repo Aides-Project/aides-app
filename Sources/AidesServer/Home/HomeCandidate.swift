@@ -24,4 +24,5 @@ struct HomeCandidate: Equatable, Sendable {
     var interrupted = false
     var hasQueuedCorrection = false
     var relatedTasks: [UUID] = []
+    var sourceEpochs: [ContextScope: UUID] = [:]
 }

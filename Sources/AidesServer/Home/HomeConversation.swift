@@ -12,6 +12,7 @@ struct HomeReplyPlan: Sendable {
     let conversation: HomeAgentConversation
     let page: HomeOverviewPage
     let settingsVersion: Int
+    let sourceEpochs: [ContextScope: UUID]
     let model: ModelProfile?
     let chinese: Bool
     let writing: HomeWriting
@@ -67,6 +68,14 @@ struct HomeReplyPlan: Sendable {
                 material = last
             }
         }
+        var used: [UUID] = []
+        for row in source.rows {
+            if let task = row.task?.reference.taskID ?? row.item?.taskID { used.append(task) }
+            if let version = row.item?.version, let hold = ledger.entries[version]?.hold {
+                used.append(contentsOf: hold.related)
+            }
+        }
+        sourceEpochs = state.homeSourceEpochs(used)
         page = source
         draft = material
     }
@@ -76,7 +85,8 @@ struct HomeReplyPlan: Sendable {
 
     func check(_ state: ServerState, now: Date) throws {
         let current = try Self(action, in: state, device: device, now: now)
-        guard current.settingsVersion == settingsVersion, current.draft == draft, current.conversation == conversation,
+        guard current.settingsVersion == settingsVersion, current.sourceEpochs == sourceEpochs,
+              current.draft == draft, current.conversation == conversation,
               current.model?.id == model?.id, current.model?.model == model?.model,
               current.page.focus == page.focus, current.page.hasMore == page.hasMore,
               current.page.rows.map({ $0.task?.authorization }) == page.rows.map({ $0.task?.authorization }),
