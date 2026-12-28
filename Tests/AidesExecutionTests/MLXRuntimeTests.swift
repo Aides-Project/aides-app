@@ -114,7 +114,7 @@ private func finishLocalStream(
     #if canImport(MLX)
     let chat = request()
     for limit in [256, 1024, 2048] {
-        let budget = try #require(MLXRuntime.answerBudget(chat, limit: limit, reasoning: QwenReasoningProtocol.qwen35))
+        let budget = try #require(try MLXRuntime.answerBudget(chat, limit: limit, reasoning: QwenReasoningProtocol.qwen35))
         #expect(budget.minimumAnswerTokenCount == limit / 4)
         #expect(budget.maximumTokenCount > limit / 2)
         #expect(budget.maximumTokenCount + budget.minimumAnswerTokenCount < limit)
