@@ -245,8 +245,10 @@ struct ReadConditions: Sendable {
         // An omitted target can refer only to the sole explicitly bound
         // list on this turn. Merely ranking first cannot establish it.
         let omitted = selected ? "?" : ""
-        let en = #"^(?:please )?\#(use)(?:only )?(?:read|inspect|check|show) (?:only )?(?:the )?first #(?: (?:of|in|from) (?:the )?\#(label))\#(omitted)(?: only)?$"#
-        let zh = #"^请?\#(using)[仅只]?(?:查[看阅]?|读取?|看) *(?:\#(label) *的?)\#(omitted)前 *#(?:记录|样本)?$"#
+        let article = selected ? #"(?:(?:(?:my|the) )?selected |the )?"# : "(?:the )?"
+        let qualifier = selected ? "(?:(?:我?选中|所选)的? *)?" : ""
+        let en = #"^(?:please )?\#(use)(?:only )?(?:read|inspect|check|show(?: me)?) (?:only )?(?:the )?first #(?: (?:of|in|from) \#(article)\#(label))\#(omitted)(?: only)?$"#
+        let zh = #"^请?\#(using)[仅只]?(?:查[看阅]?|读取?|看) *(?:\#(qualifier)\#(label) *的?)\#(omitted)前 *#(?:记录|样本)?$"#
         if guide != nil, !text.contains(/\bonly\b|[仅只]/) { return nil }
         return text.range(of: en + "|" + zh, options: .regularExpression) != nil ? counts[0].1 : nil
     }
