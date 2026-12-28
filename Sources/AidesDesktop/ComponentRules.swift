@@ -843,7 +843,7 @@ struct ComponentRuleEditor: View {
                 }
             }
             if trigger == "schedule" {
-                ScheduleEditorClock(workspace: workspace, device: draftClock.zone, draft: $scheduleDraft)
+                ScheduleEditorClock(workspace: workspace, device: .autoupdatingCurrent, draft: $scheduleDraft)
                 DesktopPicker(L10n.text("Repeat"), selection: $weekday,
                               options: [DesktopOption(0, L10n.text("Daily"))] + weekdayNames.enumerated().map {
                                   DesktopOption($0.offset + 1, $0.element)

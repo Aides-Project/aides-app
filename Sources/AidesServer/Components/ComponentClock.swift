@@ -3,7 +3,18 @@ import AidesCore
 
 /// Constructed once by the host. Caller supplies a region, never an instant.
 struct ComponentClock {
-    static func context(at instant:Date = .now, zone:String? = nil, locale:String? = nil) throws -> CJ {
+    #if DEBUG
+    /// Scoped to one synthetic host tick. Explicit caller dates still win.
+    @TaskLocal static var fixtureInstant: Date?
+    #endif
+    private static var currentInstant: Date {
+        #if DEBUG
+        if let fixtureInstant { return fixtureInstant }
+        #endif
+        return .now
+    }
+
+    static func context(at instant:Date = currentInstant, zone:String? = nil, locale:String? = nil) throws -> CJ {
         let region = zone ?? TimeZone.current.identifier
         let language = locale ?? Locale.current.identifier(.bcp47)
         guard let timeZone = TimeZone(identifier:region), language.utf8.count <= 80,

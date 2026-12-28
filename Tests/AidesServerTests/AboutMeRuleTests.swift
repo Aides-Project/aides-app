@@ -5,6 +5,8 @@ import Foundation
 import Testing
 @testable import AidesServer
 
+private final class AboutMeRunnerLocator {}
+
 struct AboutMeRuleTests {
     @Test func actualClaimDoesNotRepeatAndAuthorizationKeepsTheOriginalZone() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
@@ -97,9 +99,9 @@ struct AboutMeRuleTests {
             #expect(result["nextTrigger"] == .int(due + 7 * 86400))
         }
     }
-    @Test(arguments: ["2027-01-06", "2027-07-07"])
-    func hostExecutesLocalDatasetAtTokyoMidnightUTC(_ day: String) async throws {
-        let f = try await AutomationAuthorizationTests.Fixture()
+    @Test(arguments: ["2027-01-06", "2027-07-07"], [false, true])
+    func hostExecutesLocalComponentAtTokyoMidnightUTC(_ day: String, script: Bool) async throws {
+        let f = try await AutomationAuthorizationTests.Fixture(clockScript: script)
         defer { f.dispose() }
         let tick = try #require(ISO8601DateFormatter().date(from: day + "T00:00:00Z"))
         let service = f.service
@@ -123,14 +125,23 @@ struct AboutMeRuleTests {
         }
         try await service.automationTick(gateway: runtime, now: tick.addingTimeInterval(-1))
         #expect(await service.store.snapshot().components.rules[id]?["spent"] == .int(0))
-        try await service.automationTick(gateway: runtime, now: tick)
+        let executable = Bundle(for: AboutMeRunnerLocator.self).bundleURL.deletingLastPathComponent()
+            .appendingPathComponent("AidesComponentRunner")
+        try await ComponentClock.$fixtureInstant.withValue(tick) {
+            try await service.automationTick(gateway: runtime, now: tick, delivery: ComponentDelivery(testRunnerURL: executable))
+        }
         try await service.automationTick(gateway: runtime, now: tick.addingTimeInterval(1))
         let final = await service.store.snapshot()
         let raw = try #require(final.components.rules[id])
         #expect(raw["executor"] == .id(f.host.id) && raw["spent"] == .int(1))
         #expect(raw["modelCalls"] == .int(0) && raw["timeZone"] == .string("Asia/Tokyo"))
         let value = try #require(raw["result"])
-        #expect(String(decoding: try JSONEncoder().encode(value), as: UTF8.self).contains("Only on target"))
+        if script {
+            #expect(value["day"] == .string(day) && value["zone"] == .string("Asia/Tokyo"))
+            #expect(value["instant"] == .string(tick.ISO8601Format()) && value["profile"] == .bool(false))
+        } else {
+            #expect(String(decoding: try JSONEncoder().encode(value), as: UTF8.self).contains("Only on target"))
+        }
         let due = Int(tick.timeIntervalSince1970)
         let actual = try #require(final.automationProjection(raw, device: f.manager.id))
         #expect(actual["recentRuns"]?.list == [.object(["started": .int(due), "status": .string("completed")])])
