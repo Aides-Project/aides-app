@@ -120,7 +120,7 @@ struct HomeAgentSettingsView: View {
                 }
             } footer: {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(L10n.text("Pausing automatic memory for the workspace, an Area, a project or a chat hides affected tasks and answers in Home. Home rechecks sources when you resume."))
+                    Text(L10n.text("Pausing automatic memory for the workspace, an Area, a project or a chat hides related Home records. Home stops using those tasks for suggestions and answers, then rechecks sources when you resume."))
                     Text(L10n.text("Home skips tasks limited to one message or selected material. Page approvals and automations use their own permissions."))
                     Text(L10n.text("If you revoke access or archive, permanently delete or forget a source, its related Home records can’t be restored."))
                 }
