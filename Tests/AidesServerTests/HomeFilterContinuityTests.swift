@@ -6,7 +6,7 @@ import Testing
 struct HomeFilterContinuityTests {
     // The same origin can target either device. A correct count alone
     // cannot distinguish which side of an exclusion reached the user.
-    private func story(_ questions: [String], extra: Int = 0) async throws -> [HomeReplay.Step] {
+    private func story(_ questions: [String], extra: Int = 0, waiting: Bool = false) async throws -> [HomeReplay.Step] {
         var tasks = [
             ["id":"one", "title":"Orchid", "status":"failed", "device":"owner", "target":"peer"],
             ["id":"two", "title":"Jasper", "status":"failed", "device":"owner", "target":"owner"],
@@ -14,6 +14,9 @@ struct HomeFilterContinuityTests {
             ["id":"four", "title":"Laurel", "status":"failed", "device":"peer", "target":"owner"],
             ["id":"five", "title":"Bamboo", "status":"queued", "device":"peer", "target":"peer"]
         ]
+        if waiting {
+            tasks.append(["id":"wait", "title":"Mallow", "status":"waiting", "device":"owner", "target":"owner"])
+        }
         for n in 0..<extra {
             tasks.append(["id":"p\(n)", "title":"Trellis \(n)", "status":"failed", "device":"owner", "target":"owner"])
         }
@@ -32,6 +35,54 @@ struct HomeFilterContinuityTests {
         for title in ["Orchid", "Jasper", "Robin", "Laurel", "Bamboo"] {
             #expect(answer.contains(title) == expected.contains(title), "\(note) \(title) \(answer)")
         }
+    }
+
+    @Test(arguments: [false, true])
+    func changeOneConditionAtATimeAfterTheLastPage(_ chinese: Bool) async throws {
+        let steps = try await story(["List failed tasks from Studio assigned to Studio", "Show the next page", "",
+            chinese ? "目标设备为 MacBook。" : "Target device MacBook.",
+            chinese ? "状态改为排队。" : "Change the status filter to queued.",
+            chinese ? "发起端改成 MacBook。" : "The origin is MacBook.", "", "How many in total?"],
+            extra: HomeOverviewPage.limit)
+        #expect(steps[0].plan?.totalMatches == HomeOverviewPage.limit + 1)
+        #expect(steps[1].plan?.continuation == true && steps[1].plan?.shown == 1)
+        try check(steps[3], ["Orchid"], "replace target")
+        try check(steps[4], ["Robin"], "replace state")
+        try check(steps[5], ["Bamboo"], "replace origin")
+        #expect(steps[7].plan?.totalMatches == 1 && steps[7].plan?.permitsGeneration == false)
+    }
+
+    @Test(arguments: [false, true])
+    func shortExceptionsSubtractOnlyTheNamedPredicate(_ chinese: Bool) async throws {
+        for (base, edit, keep, before) in [
+            ("List tasks from Studio assigned to MacBook", chinese ? "排队的除外。" : "Except the queued ones.",
+             "Orchid", ["Orchid", "Robin"]),
+            ("List failed tasks assigned to Studio", chinese ? "由 MacBook 发起的除外。" : "Except those from MacBook.",
+             "Jasper", ["Jasper", "Laurel"]),
+            ("List failed tasks from Studio", chinese ? "分配给 MacBook 的除外。" : "Except those assigned to MacBook.",
+             "Jasper", ["Jasper", "Orchid"])
+        ] {
+            let steps = try await story([base, edit, "", "How many in total?",
+                                         chinese ? "解除排除条件。" : "Remove the exclusion."])
+            try check(steps[0], before, base)
+            try check(steps[1], [keep], edit)
+            #expect(steps[3].plan?.totalMatches == 1 && steps[3].plan?.permitsGeneration == false, "\(edit)")
+            try check(steps[4], before, "restore after \(edit)")
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func aFreshExclusionDoesNotConsumeAnUnreadItem(_ chinese: Bool) async throws {
+        let query = chinese ? "列出失败任务，分配给 MacBook 的除外。" :
+            "List failed tasks, except those assigned to MacBook."
+        let steps = try await story(["", query, "", "How many in total?", "Remove the exclusion."], waiting: true)
+        let waiting = try #require(steps[0].derived.first { $0.kind == .waiting })
+        for step in steps {
+            #expect(step.receipts[waiting.version]?.read == false && step.receipts[waiting.version]?.dismissed == false)
+        }
+        try check(steps[1], ["Jasper", "Laurel"], query)
+        #expect(steps[3].plan?.totalMatches == 2 && steps[3].plan?.permitsGeneration == false)
+        try check(steps[4], ["Jasper", "Laurel", "Orchid"], "remove only the exclusion")
     }
 
     @Test(arguments: [false, true])
