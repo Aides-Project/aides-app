@@ -100,23 +100,16 @@ struct ModelGateway: Sendable {
                     prefersDirectLocalResponse: purpose == .reply && policy.plan.presentationOffer != nil)
                 if purpose == .reply { request.localCanvasHeader = policy.plan.presentationOffer?.creationHeader }
                 if !requireComplete { request.localDraft = localDraft }
+                request.recordsLocalFailureUsage = true
                 do {
                     return try await guarded.generateStreaming(request, onText: onText)
                 } catch let usage as StoppedLocalDraft {
-                    guard let draft = request.localDraft, usage.reachedLimit || draft.isSuperseded else {
-                        throw ModelExecutionError.unexpectedResponse
+                    try await account(usage, id: id, owner: policy.claim.owner)
+                    // Only a committed change to a replaceable draft may
+                    // request a rewrite. Usage never authorizes a retry.
+                    if let draft = request.localDraft, usage.reachedLimit || draft.isSuperseded {
+                        try policy.validate(await store.snapshot(), verifyFiles: false)
                     }
-                    try await store.update { state in
-                        guard state.receiveUsage(id, for: policy.claim.owner, inputTokens: usage.inputTokens,
-                                                 outputTokens: usage.outputTokens, networkBytes: 0) else {
-                            throw ObsoleteAttempt()
-                        }
-                        state.revise()
-                    }
-                    // Only a committed change in the current claim can
-                    // request a rewrite. Never manufacture a partial reply.
-                    try Task.checkCancellation()
-                    try policy.validate(await store.snapshot(), verifyFiles: false)
                     throw usage.reachedLimit ? ModelExecutionError.outputLimit : .unexpectedResponse
                 }
             }
@@ -153,6 +146,17 @@ struct ModelGateway: Sendable {
         try Task.checkCancellation()
         return ModelRequest(provider: method.executionProvider, endpoint: url, model: model.model, apiKey: key,
             context: input, maxOutputTokens: policy.outputLimit(for: purpose), cloudMethod: method, requiresCompleteOutput: purpose != .reply)
+    }
+
+    func account(_ usage: StoppedLocalDraft, id: UUID, owner: AttemptToken) async throws {
+        try await store.update { state in
+            guard state.receiveUsage(id, for: owner, inputTokens: usage.inputTokens,
+                                     outputTokens: usage.outputTokens, networkBytes: 0) else {
+                throw ObsoleteAttempt()
+            }
+            state.revise()
+        }
+        try Task.checkCancellation()
     }
 
     func account(_ result: CallResult, owner: AttemptToken) async throws {

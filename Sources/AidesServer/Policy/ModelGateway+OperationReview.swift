@@ -70,10 +70,17 @@ extension ModelGateway {
                 var reviewer = profile
                 reviewer.contextLength = OperationReviewRules.inputTokens + OperationReviewRules.outputTokens
                 return try await localModels.withModel(reviewer) { location in
-                    let request = ModelRequest(provider: .mlx, endpoint: location.directory, model: location.modelID,
+                    var request = ModelRequest(provider: .mlx, endpoint: location.directory, model: location.modelID,
                         context: context, maxOutputTokens: OperationReviewRules.outputTokens, localModel: location,
                         requiresCompleteOutput: true, greedyLocalDecoding: true)
-                    let output = try await guarded.generate(request)
+                    request.recordsLocalFailureUsage = true
+                    let output: ModelOutput
+                    do {
+                        output = try await guarded.generate(request)
+                    } catch let usage as StoppedLocalDraft {
+                        try await account(usage, id: callID, owner: claim.owner)
+                        throw usage.reachedLimit ? ModelExecutionError.outputLimit : .unexpectedResponse
+                    }
                     try await account(CallResult(id: callID, output: output), owner: claim.owner)
                     return output
                 }

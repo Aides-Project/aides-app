@@ -7,6 +7,7 @@ import MLX
 import MLXLLM
 import MLXLMCommon
 import MLXVLM
+import Synchronization
 import Tokenizers
 #endif
 
@@ -264,7 +265,10 @@ public actor MLXRuntime {
         _ events: AsyncStream<Generation>, worker: Task<Void, Never>, request: ModelRequest, promptTokens: Int,
         onText: @escaping @Sendable (String) async -> Void
     ) async throws -> ModelOutput {
-        return try await withTaskCancellationHandler {
+        // Cancelling an AsyncStream iterator closes the stream before MLX
+        // can yield its final usage. Cancel the worker, not this joined reader.
+        let cancelled = Mutex(Task.isCancelled)
+        let reader = Task {
             // Start with precisely the tokens already supplied to the model.
             // Never recognize, repair or wrap a model-generated fragment.
             var text = request.localCanvasHeader?.canvasPrefix ?? ""
@@ -274,9 +278,9 @@ public actor MLXRuntime {
             var responseError: ModelExecutionError?
             var superseded = false
             for await event in events {
-                if Task.isCancelled { break }
                 switch event {
                 case .chunk(let chunk):
+                    if cancelled.withLock({ $0 }) { continue }
                     outputBytes += chunk.utf8.count
                     if outputBytes > 1_048_576 {
                         worker.cancel()
@@ -300,28 +304,43 @@ public actor MLXRuntime {
                     worker.cancel()
                 }
             }
+            return (text, hasContent, completion, responseError, superseded)
+        }
+        let (text, hasContent, completion, responseError, superseded) = await withTaskCancellationHandler {
+            // The worker joins its GPU work and normally closes the stream.
+            // Bound only the drain of a cancelled worker with a broken stream.
             await worker.value
-            try Task.checkCancellation()
-            if let responseError { throw responseError }
-            // The worker can finish before its first visible token. Only a
-            // real completion can supply usage for a retired or exhausted draft.
-            guard let completion else { throw ModelExecutionError.unexpectedResponse }
-            let generated = completion.generationTokenCount
-            if case .cancelled = completion.stopReason {
-                guard superseded else { throw ModelExecutionError.unexpectedResponse }
-                throw StoppedLocalDraft(inputTokens: promptTokens, outputTokens: generated, reachedLimit: false)
-            }
-            if case .length = completion.stopReason, !hasContent || request.requiresCompleteOutput {
-                if request.localDraft != nil {
-                    throw StoppedLocalDraft(inputTokens: promptTokens, outputTokens: generated, reachedLimit: true)
+            if Task.isCancelled || worker.isCancelled {
+                let expiry = Task {
+                    try await Task.sleep(for: .seconds(1))
+                    reader.cancel()
                 }
-                throw ModelExecutionError.outputLimit
+                defer { expiry.cancel() }
+                return await reader.value
             }
-            guard hasContent else { throw ModelExecutionError.unexpectedResponse }
-            return ModelOutput(text: text, inputTokens: promptTokens, outputTokens: generated)
+            return await reader.value
         } onCancel: {
+            cancelled.withLock { $0 = true }
             worker.cancel()
         }
+        // A dispatch without a completion is not evidence of token counts.
+        guard let completion else {
+            try Task.checkCancellation()
+            throw responseError ?? ModelExecutionError.unexpectedResponse
+        }
+        let generated = completion.generationTokenCount
+        let limit = responseError == .outputLimit ||
+            (completion.stopReason == .length && (!hasContent || request.requiresCompleteOutput))
+        if Task.isCancelled || completion.stopReason == .cancelled || limit || !hasContent {
+            let retired = superseded && completion.stopReason == .cancelled
+            let stoppedDraft = request.localDraft != nil && (limit || retired) && !Task.isCancelled
+            if request.recordsLocalFailureUsage || stoppedDraft {
+                throw StoppedLocalDraft(inputTokens: promptTokens, outputTokens: generated, reachedLimit: limit)
+            }
+            try Task.checkCancellation()
+            throw limit ? ModelExecutionError.outputLimit : .unexpectedResponse
+        }
+        return ModelOutput(text: text, inputTokens: promptTokens, outputTokens: generated)
     }
     #endif
 

@@ -79,6 +79,9 @@ public struct ModelRequest: Sendable {
     let prefersDirectLocalResponse: Bool
     package var localCanvasHeader: PresentationHeader?
     package var localDraft: LocalReplyDraft?
+    // The host can settle a failed call even when its draft is not replaceable.
+    // Direct inference callers retain their ordinary model/cancellation errors.
+    package var recordsLocalFailureUsage = false
 
     public init(
         provider: ModelProvider, endpoint: URL, model: String, apiKey: String? = nil, context: ModelContext,
