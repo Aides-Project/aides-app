@@ -7,7 +7,7 @@ import Testing
 @testable import AidesServer
 
 struct AgentScaleTests {
-    private func package(_ n: Int, count: Int, guidance: String? = nil,
+    private func package(_ n: Int, count: Int, guidance: String? = nil, supplement: String? = nil,
                          paged: Bool = false, get: Bool = false, offset: Bool = false) -> LocalImport {
         let method = guidance == nil ? "" :
             #","skills":[{"id":"guide","name":"Reading guide","description":"How to read.","entry":"skills/guide/SKILL.md"}]"#
@@ -38,19 +38,21 @@ struct AgentScaleTests {
         if let guidance {
             let text = "---\nname: guide\ndescription: How to read.\n---\nRead details.md first.\n" + guidance
             files["skills/guide/SKILL.md"] = Data(text.utf8)
-            files["skills/guide/references/details.md"] = Data(("Use the original catalog.\n" + guidance).utf8)
+            files["skills/guide/references/details.md"] = Data(("Use the original catalog.\n" + (supplement ?? guidance)).utf8)
         }
         return LocalImport(source:"scale",files:files)
     }
 
     func install(_ count: Int, enabled: Int, perPackage: Int, on f: OperationFixture,
-                 guidance: String? = nil, paged: Bool = false, get: Bool = false, offset: Bool = false) async throws {
+                 guidance: String? = nil, paged: Bool = false, get: Bool = false, offset: Bool = false,
+                 supplement: String? = nil) async throws {
         let registry = ComponentRegistry(workspace:f.service.host.directory)
         let area = try #require(f.chat.areaID)
         try await f.service.store.update { state in
             state.contextRevision = 0
             for i in 0..<count {
-                try registry.install(package(i,count:perPackage,guidance:i == 0 ? guidance : nil,paged:paged,get:get,offset:offset),state:&state)
+                try registry.install(package(i,count:perPackage,guidance:i == 0 ? guidance : nil,
+                                             supplement:supplement,paged:paged,get:get,offset:offset),state:&state)
                 guard i < enabled else { continue }
                 let item = try #require(state.installed?.values.first { $0.manifest.id == "synthetic\(i)" })
                 state.components.areaMembers?[area,default:[]].append(item.storageKey)

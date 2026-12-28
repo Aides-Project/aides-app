@@ -5,18 +5,20 @@ import Testing
 extension AgentScaleTests {
     // The model may choose a guide voluntarily. It cannot already know
     // that guide or its appendix when it proposes the load.
-    @Test(arguments: ["direct", "combined", "automatic", "named", "pending"])
+    @Test(arguments: ["direct", "combined", "automatic", "named", "pending", "bounded"])
     func businessReadWaitsForTheChosenMethod(_ mode: String) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let rule = mode == "pending" ? "Wait for my confirmation before reading. The previous count is void." :
-            "Return the first three rows."
-        try await install(2, enabled: 2, perPackage: 1, on: f, guidance: rule, paged: true)
+            "Respect the user's first-page limit."
+        try await install(2, enabled: 2, perPackage: 1, on: f,
+                          guidance: "Normally use eight records. The reference takes precedence.", paged: true, supplement: rule)
         let chat = ContinuityConversation(fixture: f)
         let store = f.service.store
         let latest: @Sendable () async -> ServerState = { await store.snapshot() }
         let named = mode == "named" || mode == "pending"
-        let ask = named ? "Use the Reading guide. Inspect Catalog 0." : "Review the sample. Inspect Catalog 0."
+        let ask = mode == "bounded" ? "Use the Reading guide. Inspect the first three rows of Catalog 0." :
+            (named ? "Use the Reading guide. Inspect Catalog 0." : "Review the sample. Inspect Catalog 0.")
         let claim = try await chat.submit(ask, peer: true)
         let state = await latest()
         let pin = try #require(state.context.requests[claim.run.id])
@@ -86,6 +88,11 @@ extension AgentScaleTests {
                 try await turn.evaluate(#"{"requests":[\#(page(wrongHandle, 3))]}"#, latest: latest)
             }
         }
+        if mode == "bounded" {
+            let over = try call(turn, size: 8)
+            await #expect(throws: LookupFailure.self) { try await turn.evaluate(#"{"requests":[\#(over)]}"#, latest: latest) }
+            #expect((await latest()).agentReceipts(claim.run.id).isEmpty)
+        }
         let read = try call(turn)
         _ = try await turn.evaluate(#"{"requests":[\#(read)]}"#, latest: latest)
         let receipts = (await latest()).agentReceipts(claim.run.id)
@@ -93,5 +100,13 @@ extension AgentScaleTests {
         let reply = try turn.plan(.reply, model: f.model)
         let preview = try #require(receipts.first?.1["preview"]?.text)
         #expect(reply.input.blocks.contains { $0.text == preview })
+        if mode == "automatic" || mode == "named" {
+            var recovery = try await TurnSession(pin, latest: latest, work: claim.run, model: f.model,
+                registry: chat.registry, base: base, recovering: true, componentStore: store, componentHost: f.service.host)
+            try await recovery.restore(try turn.evidence(), latest: latest)
+            let restored = try recovery.plan(.reply, model: f.model)
+            #expect(restored.input.blocks.contains { $0.text == preview })
+            #expect((await latest()).agentReceipts(claim.run.id).count == 1)
+        }
     }
 }
