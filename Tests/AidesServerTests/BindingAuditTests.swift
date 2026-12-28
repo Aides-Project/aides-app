@@ -5,7 +5,7 @@ import Testing
 
 struct BindingAuditTests {
     private func prepare(_ f: OperationFixture, _ question: String, siblings: Bool = false,
-                         manual: Bool = false, picked: Bool = false) async throws -> (TurnSession, ClaimedReply) {
+                         identical: Bool = false, manual: Bool = false, picked: Bool = false) async throws -> (TurnSession, ClaimedReply) {
         let chat = ContinuityConversation(fixture: f)
         let store = f.service.store
         let area = try #require(f.chat.areaID)
@@ -41,7 +41,8 @@ struct BindingAuditTests {
             let schema = try #require(definition["datasets"]?.list.first)
             var data = ComponentDataset(area: area, name: "Shelf", definition: schema, manager: pack.installation)
             for key in keys {
-                data.records[key] = (1...5).map { .object(["id": .string("record-\(key)-\($0)")]) }
+                let label = identical ? "same" : key
+                data.records[key] = (1...5).map { .object(["id": .string("record-\(label)-\($0)")]) }
             }
             state.components.datasets[data.id] = data
             try state.bind(binding)
@@ -262,5 +263,35 @@ extension BindingAuditTests {
         #expect(wire.contains("record-holds-5") && wire.contains("record-loans-\(lastCount)"))
         #expect(!wire.contains("record-loans-\(lastCount + 1)"))
         #expect(reply.coverage.verified == 2 && (reply.coverage.missing > 0) == gap)
+    }
+}
+
+extension BindingAuditTests {
+    @Test(arguments: ["neither", "loans", "holds"])
+    func exactShortSibling(_ exact: String) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let keys = ["loans", "holds"]
+        let ask = keys.map { key in
+            "Read \(exact == key ? "exactly" : "the first") 6 rows of Cedar desk · Shelf \(key)."
+        }.joined(separator: " ")
+        let (seed, claim) = try await prepare(f, ask, siblings: true, identical: true)
+        let store = f.service.store
+        let live: @Sendable () async -> ServerState = { await store.snapshot() }
+        var turn = seed
+        for key in keys {
+            _ = try turn.plan(.lookup, model: f.model)
+            let handle = try #require(turn.offers.first { $0.name.contains("Shelf " + key + " [") }?.handle)
+            let hit = try await turn.evaluate(page(handle, 6), latest: live)
+            #expect((hit.missing > 0) == (key == keys.first || exact != "neither"))
+        }
+        // Both collections contain the same five rows. A short collection
+        // satisfies a first-page read, but cannot satisfy an exact six.
+        let rows = (await live()).agentReceipts(claim.run.id).map(\.1)
+        try #require(rows.count == 2 && Set(rows.compactMap { $0["actionKey"]?.text }).count == 2)
+        #expect(Set(rows.compactMap { $0["preview"]?.text }).count == 1)
+        let plan = try turn.plan(.reply, model: f.model)
+        #expect(plan.coverage.verified == 2 && (plan.coverage.missing > 0) == (exact != "neither"))
+        #expect(plan.input.blocks.filter { $0.text.contains("record-same-5") }.count == 2)
     }
 }
