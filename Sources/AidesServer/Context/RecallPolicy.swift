@@ -603,14 +603,16 @@ enum LookupScope: String, Codable, Sendable {
     /// A quoted title can identify an earlier passage. Require that source
     /// in the directive itself, never in a quotation or a pasted payload.
     static func priorTextClause(in original: String) -> String? {
-        guard original.utf8.count <= 2048 else { return nil }
-        let direct = RecallPolicy.direct(original)
-        guard direct != original, !direct.contains(where:{ ":：".contains($0) }) else { return nil }
+        let marker = "\u{FFFC}"
+        guard original.utf8.count <= 2048, !original.contains(marker) else { return nil }
+        let direct = RecallPolicy.direct(original, quoteMarker:marker)
+        guard direct.contains(marker), !direct.contains(where:{ ":：".contains($0) }) else { return nil }
         let prior = #"上(?:一?[轮段句]|一?条(?:消息|回复))|(?:刚才|前面|之前|上次|先前|最初)的?(?:那?一?[段条句轮]|对话|消息|回复)"# +
             #"|\b(?:last|previous|earlier|prior|first) (?:message|turn|reply|paragraph|passage|line)\b"#
         let clauses = RecallPolicy.lookupClauses(direct.lowercased())
         for part in clauses.split(whereSeparator:{ "。！？,，;；!?\n".contains($0) }) {
-            let clause = String(part)
+            guard part.contains(marker) else { continue }
+            let clause = part.replacingOccurrences(of:marker,with:" ")
             guard clause.range(of:prior,options:.regularExpression) != nil,
                   clause.range(of:transform,options:.regularExpression) != nil,
                   clause.range(of:veto,options:.regularExpression) == nil else { continue }

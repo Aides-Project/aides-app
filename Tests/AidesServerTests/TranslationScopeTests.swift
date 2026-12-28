@@ -50,6 +50,8 @@ struct TranslationScopeTests {
         "Translate “What did I say in my previous message?” into French.",
         "Translate this line: My last message was “Copper Path”.",
         "My last message mentioned “Copper Path”. Translate “Good night”.",
+        "我上一条消息的译名有误。翻译“Good night”。",
+        "Edit my previous message later. Translate “Copper Path”.",
         "Use only this message. Translate the previous paragraph about “Copper Path”."
     ])
     func suppliedTextDoesNotRequestHistory(_ text: String) {
