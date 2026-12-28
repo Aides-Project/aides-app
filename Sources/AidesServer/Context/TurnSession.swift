@@ -644,6 +644,21 @@ struct ReadConditions: Sendable {
         return min(requestedPages[location]?.count ?? rowCeiling, rowCeiling)
     }
 
+    // All later instructions can only narrow a fitted read. The fingerprint
+    // is compared against the intersection, never the new sentence alone.
+    mutating func narrow(to additional: Self, readOnly: Bool) {
+        forbidden = forbidden || additional.forbidden
+        prior = prior || additional.prior
+        method = method || additional.method
+        if let id = additional.methodID {
+            if let pinned = methodID, pinned != id { forbidden = true }
+            methodID = id
+        }
+        self.readOnly = self.readOnly || readOnly
+        if let scope = additional.scope { self.scope = self.scope?.intersection(scope) ?? scope }
+        narrowPages(to: additional)
+    }
+
     mutating func narrowPages(to additional: Self) {
         if let limit = additional.rowCeiling { rowCeiling = min(rowCeiling ?? limit, limit) }
         guard !additional.requestedPages.isEmpty else { return }
@@ -831,16 +846,7 @@ struct TurnSession: Sendable {
             verifiedPages.removeAll()
             for item in current.entries {
                 let additional = ReadConditions(item.text, operations: catalog.operations)
-                combined.forbidden = combined.forbidden || additional.forbidden
-                combined.prior = combined.prior || additional.prior
-                combined.method = combined.method || additional.method
-                if let id = additional.methodID {
-                    if let pinned = combined.methodID, pinned != id { combined.forbidden = true }
-                    combined.methodID = id
-                }
-                combined.readOnly = combined.readOnly || current.readOnly
-                if let scope = additional.scope { combined.scope = combined.scope?.intersection(scope) ?? scope }
-                combined.narrowPages(to: additional)
+                combined.narrow(to: additional, readOnly: current.readOnly)
             }
             let narrowed = combined.scope != conditions?.scope
             narrowedPage = narrowedPage || combined.rowCeiling != conditions?.rowCeiling ||
@@ -866,6 +872,7 @@ struct TurnSession: Sendable {
     // Neither an approval nor a model handoff may grant a replacement read.
     struct ReadScope: Sendable {
         let sequence: Int
+        let initial: ReadConditions
         let operations: [ComponentContextRead]
         let reads: [VerifiedEvidence.Read]
 
@@ -876,11 +883,14 @@ struct TurnSession: Sendable {
         }
 
         func validate(_ updates: SteeringSnapshot) throws {
+            var combined = initial
             for item in updates.entries where item.sequence > sequence {
-                // Use the same input as syncSteering. ReadConditions masks
-                // quotations but can still check a quoted binding name.
                 let added = ReadConditions(item.text, operations: operations)
-                if try reads.contains(where: { try added.withdraws($0, operations: operations, checkPage: true) }) {
+                let previous = combined
+                combined.narrow(to: added, readOnly: updates.readOnly)
+                let changed = combined.rowCeiling != previous.rowCeiling ||
+                    combined.requestedPages != previous.requestedPages
+                if try reads.contains(where: { try combined.withdraws($0, operations: operations, checkPage: changed) }) {
                     throw ApprovalExpired(StorageError("The approved sources or connection changed. Review your selection and send a new message."))
                 }
             }
@@ -890,7 +900,9 @@ struct TurnSession: Sendable {
     var fittedReads: ReadScope? {
         let reads = checked.filter { $0.operation == .read_operation && !$0.points.isEmpty }
         guard !reads.isEmpty else { return nil }
-        return ReadScope(sequence: request.steering.sequence, operations: catalog.operations, reads: reads)
+        let initial = conditions ?? ReadConditions("", operations: catalog.operations)
+        return ReadScope(sequence: request.steering.sequence, initial: initial,
+                         operations: catalog.operations, reads: reads)
     }
 
     private func withdraws(_ read: Read) throws -> Bool {
