@@ -249,7 +249,10 @@ struct HomeOverviewQuery {
         if exact && deviceRole == nil { return }
         var rest = initialPage ? selection : text
         if replyCheck && !initialPage {
-            (rest, expectedPopulation) = language.replyPopulation
+            let subject = language.replyPopulation
+            guard !subject.invalidCount else { focus = .choose; return }
+            rest = subject.text
+            expectedPopulation = subject.count
             if deviceRole != nil {
                 rest = rest.replacingOccurrences(of: #"\b(?:entries|entry|group)\b|(?:这|那)?(?:一|整)(?:组|批)|(?:这|那)些"#, with: " ", options: .regularExpression)
             }
@@ -454,8 +457,10 @@ extension ServerState {
         if newTopic && (query.focus == .detail || query.focus == .more) { return .init(.choose) }
         let record = newTopic ? nil : homeAgent?.conversations.first { $0.owner == device && $0.value.id == conversation.id }
         let saved = record?.overviewCursor
-        let coverage = HomeCoverageIntent.resolve(intent, query: query, cursor: saved)
+        let coverage = HomeCoverageIntent.resolve(intent, query: query, cursor: record?.previousList?.cursor ?? saved)
         if coverage == .clarify { return .init(.choose) }
+        let askedCount = query.replyCheck || coverage == .replies ? intent.language.replyPopulation : nil
+        if askedCount?.invalidCount == true { return .init(.choose) }
         if coverage == .receipt && !intent.language.priorReplyGroup {
             return .receiptGuidance()
         }
@@ -720,7 +725,7 @@ extension ServerState {
         }
         scan.finish(&page, previous: previous, rechecking: rechecking, exact: query.exact)
         if page.receiptOnly { return .receiptGuidance(changed: page.issue == .changed) }
-        if let expected = query.expectedPopulation, page.issue == nil, page.totalMatches != expected {
+        if let expected = askedCount?.count ?? query.expectedPopulation, page.issue == nil, page.totalMatches != expected {
             var uncertain = HomeOverviewPage(.choose)
             uncertain.issue = .uncertainFilter
             return uncertain

@@ -157,8 +157,9 @@ struct HomeWorkspaceLanguage {
     }
 
     var waitingForReply: Bool {
-        !waitingForUser && replyPredicate &&
-            mentions("等", "未", "没", "等待", "await", "waiting", "pending", "missing", "without")
+        guard !waitingForUser, replyPredicate else { return false }
+        return mentions("等", "未", "没", "缺", "await", "waiting", "pending", "missing", "without") ||
+            !words.isDisjoint(with: ["unanswered", "no"])
     }
 
     var checksReplies: Bool {
@@ -169,45 +170,6 @@ struct HomeWorkspaceLanguage {
             !words.isDisjoint(with: ["all", "every", "each", "exceptions", "missing", "without", "unanswered"]) ||
             mentions("每个", "全部", "都", "一组", "例外", "还没", "哪些没", "未生成", "哪些未",
                      "which ones", "no reply", "no response", "no replies", "how many", "多少", "几项")
-    }
-
-    /// A number modifying "all tasks" is an assertion to verify. Never
-    /// treat it as a title, a row number or an authorized population size.
-    var replyPopulation: (text: String, count: Int?) {
-        var subject = text
-        // A separate request to display gaps or explain a receipt is not
-        // part of the initiating device's name. Retain other clauses,
-        // especially any unrecognized change of subject or time period.
-        let parts = text.split(whereSeparator: { "?!.;。！？；".contains($0) })
-        if let head = parts.first, parts.count > 1,
-           parts.dropFirst().allSatisfy({ sentence in
-               let clause = Self(String(sentence).trimmingCharacters(in: .whitespaces))
-               guard !clause.workspace, !clause.negatesStatus,
-                     !clause.mentions("from ", " by ", "device", "project", "area ", "today", "yesterday", "recent",
-                                      "来自", "发起", "设备", "项目", "领域", "今天", "昨天", "最近", "指定") else { return false }
-               let receipt = clause.mentions("delivery", "delivered", "executed", "prove", "external", "实际", "执行", "送达", "办完")
-               return receipt || (clause.states.isEmpty && (clause.exceptionsOnly || clause.checksReplies ||
-                   (clause.omittedReplySubject && clause.mentions("missing", "exception", "例外"))))
-           }) {
-            subject = String(head)
-        }
-        // Discard only the reply predicate and exception-display clause.
-        // Unknown qualifiers still have to pass normal scope resolution.
-        for pattern in [
-            #"\b(?:the )?assistant (?:has )?(?:answered|replied|responded)(?: to| on)?\b"#,
-            #"\b(?:(?:receive[ds]?|get|got|have|has|generated?|produced?|missing|without)\s+)?(?:a |an |their |no |the )?(?:assistant(?:['’]s)?\s+)?(?:repl(?:y|ies)|responses?|answers?|answered|messages?)\b"#,
-            #"\b(?:list|show|find|name|flag)\s+(?:any |the )?exceptions?\b"#,
-            #"\b(?:still )?(?:waiting (?:on|for)|awaiting|pending)\s+(?:the |an? )?(?:assistant['’]?s?)?\b"#,
-            #"(?:还在|正在|在)?(?:等待|等)(?:助手|你)"#,
-            #"(?:还没|没有|尚未|是否|已|已经|有|未|都|还|生成|了|收到|得到)*(?:助手的?)?(?:回复|答复|回应|回答|作答|消息)"#,
-            #"(?:列出|找出|有)?例外"#
-        ] {
-            subject = subject.replacingOccurrences(of: pattern, with: " ", options: .regularExpression)
-        }
-        guard let range = subject.range(of: #"\ball\s+[0-9]+\s+(?:tasks|jobs)\b"#, options: .regularExpression),
-              let number = Int(subject[range].filter(\.isNumber)), number > 0 else { return (subject, nil) }
-        subject.replaceSubrange(range, with: "all tasks")
-        return (subject, number)
     }
 
     var asksAboutRetry: Bool {

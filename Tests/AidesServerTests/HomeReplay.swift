@@ -107,6 +107,7 @@ enum HomeReplay {
         let resultScope: String
         let statusFilterCount: Int
         let replyCount: Int?
+        let unresolvedDevice: Bool
         let checksEarlierList: Bool
         let receiptOnly: Bool
         let hasTitle: Bool
@@ -119,7 +120,8 @@ enum HomeReplay {
             operation = String(describing: query.focus)
             resultScope = String(describing: reply.page.focus)
             statusFilterCount = query.statuses.count
-            replyCount = reply.page.issue == nil ? reply.page.replyCount : nil
+            unresolvedDevice = reply.page.unresolvedDevice
+            replyCount = reply.page.issue == nil && reply.page.totalMatches != nil ? reply.page.replyCount : nil
             checksEarlierList = reply.page.coverageCursor != nil
             receiptOnly = reply.page.receiptOnly
             hasTitle = HomeWorkspaceLanguage.subject(reply.question).label != nil

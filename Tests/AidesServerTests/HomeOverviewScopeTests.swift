@@ -140,6 +140,40 @@ struct HomeOverviewScopeTests {
         }
     }
 
+    @Test func replyingDeviceAndAdditionalClausesDoNotResolveOrChangeAnOrigin() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        _ = try await queue(3, in: f)
+        var state = await f.service.store.snapshot()
+        var board = state.devices ?? DeviceBoard()
+        board.aliases = [DeviceAlias(f.owner, value: "Birch"), DeviceAlias(f.peer, value: "Elm")]
+        state.devices = board
+        let id = UUID()
+        for question in ["List all tasks", "Show task “Parcel 2”"] {
+            let selection = try plan(question, in: state, by: f.owner, id: id)
+            try selection.save("selected", in: &state, now: .now)
+        }
+        for text in ["Has every job from Birch received a reply? Only the exceptions, please.",
+                     "Have all three tasks submitted by Birch been answered by the assistant?",
+                     "由 Birch 提交的三项任务，助手都回答了吗？还有哪些例外？"] {
+            let result = try plan(text, in: state, by: f.owner, id: id)
+            #expect(result.page.totalMatches == 3 && result.page.replyCount == 0, "\(text)")
+            #expect(result.tasks.count == 3 && !result.supportsGeneration)
+        }
+        for text in ["Do all four tasks from Birch have answers?", "Have all tasks from Birch Bay received replies?",
+                     "来自 Birch 的两项任务都收到回答了吗？", "Birch 发起的任务是否都回复了？只查昨天的。"] {
+            let uncertain = try plan(text, in: state, by: f.owner, id: id)
+            #expect(uncertain.page.totalMatches == nil && uncertain.page.replyCount == nil, "\(text)")
+            #expect(uncertain.tasks.isEmpty && !uncertain.supportsGeneration)
+        }
+        let coverage = try plan("Do all tasks from Birch have replies?", in: state, by: f.owner, id: id)
+        try coverage.save("checked", in: &state, now: .now)
+        let proof = try plan("Can a reply prove the external work was completed?", in: state, by: f.owner, id: id)
+        #expect(proof.page.receiptOnly && proof.tasks.isEmpty && !proof.supportsGeneration)
+        let follow = try plan("List those with no answer.", in: state, by: f.owner, id: id)
+        #expect(follow.page.totalMatches == 3 && follow.page.replyCount == 0)
+    }
+
     @Test func groupCoverageReusesTheVerifiedPopulationInsteadOfFindingOnlyPositiveReplies() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }

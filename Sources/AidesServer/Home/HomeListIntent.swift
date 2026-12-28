@@ -402,7 +402,7 @@ enum HomeCoverageIntent {
         let first = intent.firstClause
         if response && (cursor != nil || language.workspace) &&
             ["count as", "prove", "mean ", "意味着", "能证明", "是否等同", "是否就算"].contains(where: first.contains) &&
-            ["action", "delivery", "execut", "sent", "delivered", "done", "操作", "已经完成", "送达", "执行"].contains(where: first.contains) {
+            ["action", "delivery", "execut", "sent", "delivered", "done", "external", "completed", "操作", "已经完成", "送达", "执行"].contains(where: first.contains) {
             return .receipt
         }
         let gap = language.exceptionsOnly || any("exception", "exceptions", "missing", "gaps", "outliers", "lacking", "without") ||
