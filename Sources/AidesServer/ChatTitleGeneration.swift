@@ -32,7 +32,13 @@ enum ChatTitleGeneration {
         )
     }
 
-    static func title(from output: String) -> String? {
+    // Only after the title receipt and the opening's authorization have
+    // both been checked. Never recover a title from a failed dispatch.
+    static func title(from output: String, approvedOpening: String) -> String? {
+        candidate(output) ?? candidate(String(approvedOpening.prefix(while: { !$0.isNewline })))
+    }
+
+    private static func candidate(_ output: String) -> String? {
         guard let line = output.split(whereSeparator: \.isNewline).first(where: {
             $0.contains(where: { !$0.isWhitespace })
         }) else { return nil }
@@ -41,7 +47,8 @@ enum ChatTitleGeneration {
         let title = compact.drop(while: { $0 == "#" }).trimmingCharacters(in: .whitespaces)
             .trimmingCharacters(in: decoration).trimmingCharacters(in: .whitespaces)
         guard title.unicodeScalars.allSatisfy({ $0.value >= 32 && $0.value != 127 }),
-              title.contains(where: { $0.isLetter || $0.isNumber }) else { return nil }
+              title.contains(where: { $0.isLetter || $0.isNumber }),
+              CloudBoundary.classify(title) == .ordinary else { return nil }
         return String(title.prefix(72))
     }
 }

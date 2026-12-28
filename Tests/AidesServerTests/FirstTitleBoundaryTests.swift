@@ -49,11 +49,12 @@ struct FirstTitleBoundaryTests {
         if mode == "selection" { selection.selectedOnly = true }
         let text = mode == "sensitive" ? "Discuss medical record 888." : "Draft the announcement YN56."
         let file = ChatFileAttachment(name: "brief.txt", text: "Notes NP16")
+        let route = try #require(ChatModelRoute(f.model, in: start.app))
         let input = NewMessage(text: text, modelID: f.model.id, approveCloud: false, cloudPreferenceRevision: nil,
             computerObservation: nil, attachments: ["attachment","selection"].contains(mode) ? [file] : nil,
             toolkitResourceID: nil, toolkitMailAccountID: nil,
             selection: ["message","selection"].contains(mode) ? selection : nil,
-            expectedRoute: try #require(ChatModelRoute(f.model, in: start.app)))
+            expectedRoute: route)
         _ = try await f.service.message(in: f.chat.id, input: input, deviceID: f.peer)
         let claim = try #require(try await store.claimQueuedReply())
         let reply = try await conversation.plan(claim)

@@ -63,7 +63,8 @@ actor ReplyFollowUp {
             guard (try? policy.validate(state, verifyFiles: false)) != nil else { return }
             if let refinement = policy.refinement {
                 refinement.apply(result.output.text, to: &state)
-            } else if let title = ChatTitleGeneration.title(from: result.output.text),
+            } else if let title = ChatTitleGeneration.title(from: result.output.text,
+                                                           approvedOpening: policy.plan.input.currentMessage.text),
                       let index = state.app.chats.firstIndex(where: { $0.id == policy.claim.chatID }) {
                 let old = state.app.chats[index].title
                 state.app.chats[index].applyAutomaticTitle(title, firstMessageID: policy.claim.origin)
