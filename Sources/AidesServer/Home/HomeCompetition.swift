@@ -86,7 +86,8 @@ enum HomeCompetition {
             var value = state.withLock { $0 }
             value.elapsedMS = elapsed
             value.error = error
-            if value.firstReadMS != nil, value.inputTokens == nil, error == "cancelled" {
+            if value.firstReadMS != nil, value.inputTokens == nil,
+               error == "cancelled" || error == "modelInUse" {
                 value.inputTokens = 0
                 value.outputTokens = 0
             }

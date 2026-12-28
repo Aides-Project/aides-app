@@ -270,9 +270,11 @@ public actor MLXRuntime {
     ) async throws -> ModelOutput {
         try Task.checkCancellation()
         let model: ModelContainer
-        if let purpose = request.homePurpose {
+        if request.homePurpose != nil {
+            // A Home question can wait for an idle slot. It must not evict
+            // the resident reviewer or the user's ordinary model to fit.
             model = try await Self.loadWhileIdle {
-                try await self.container(for: local, mayEvict: purpose == .conversation)
+                try await self.container(for: local, mayEvict: false)
             }
         } else {
             model = try await container(for: local)
@@ -655,7 +657,7 @@ public actor MLXRuntime {
         let tokenizer = LocalTokenizerLoader()
         var progress = LoadProgressHandlers()
         #if DEBUG
-        if !mayEvict, let report = MLXCompetitionEvent.report {
+        if let report = MLXCompetitionEvent.report {
             progress = .weights { update in report(.weights(update.completedUnitCount, update.totalUnitCount)) }
         }
         #endif
