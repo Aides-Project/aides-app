@@ -47,7 +47,7 @@ def parked(server, peer, cursor):
         yield connection
 
 
-def catch_up(peer, baseline, head):
+def catch_up(peer, baseline, head, *, resumed_task=None):
     cursor = baseline["cursor"]
     revision = baseline["state"]["revision"]
     commits = []
@@ -56,8 +56,13 @@ def catch_up(peer, baseline, head):
         require(not page["reset"] and 0 < len(page["commits"]) <= 100,
                 "Expected only complete transactions since the last cursor")
         for commit in page["commits"]:
-            require(not commit["invalidate"] and commit["previousRevision"] == revision,
-                    "A reply needed a full refresh or left a revision hole")
+            # A resume alone must refresh the follow-up target. The queued
+            # progress event has no worker and cannot represent that change.
+            events = commit["events"]
+            resume = (resumed_task is not None and len(events) == 1 and events[0]["taskID"] == resumed_task
+                      and events[0]["phase"] == "resumed" and events[0]["status"] == "queued")
+            require(commit["invalidate"] == resume and commit["previousRevision"] == revision,
+                    f"Unexpected reply invalidation or revision gap after {revision}")
             require(commit["position"] > cursor["position"], "Replay advanced out of order")
             cursor = {**cursor, "position": commit["position"]}
             revision = commit["revision"]
@@ -174,14 +179,18 @@ def exercise_running(server, owner, peer, model):
     smoke["wait_for_task"](owner, later, "completed")
     require(find(peer.request("GET", "/sync/bootstrap")["progress"], taskID=task) == waiting,
             "A new turn displaced an earlier waiting task")
-    peer.post(f'/tasks/{task}/resume?after={waiting["sequence"]}', {})
+    resumed = peer.post(f'/tasks/{task}/resume?after={waiting["sequence"]}', {})
+    target = find(resumed["tasks"], id=task)["followUpAttemptID"]
     newer = owner.request("GET", "/reply-preview", timeout=15)["preview"]
-    require(newer["ownerAttemptID"] != active["attemptID"] and newer["id"] == task
+    refreshed = owner.request("GET", "/sync/bootstrap")
+    require(find(refreshed["state"]["tasks"], id=task)["followUpAttemptID"] == target == newer["ownerAttemptID"]
+            and target != active["attemptID"] and newer["id"] == task
             and newer["originMessageID"] == active["originMessageID"], "Retry lost identity or reused an attempt")
     peer.post(f"/tasks/{task}/cancel", {})
     peer.post(f"/tasks/{task}/cancel", {})
     end = owner.request("GET", "/sync/bootstrap")
-    commits = catch_up(peer, running, end)
+    commits = catch_up(peer, running, end, resumed_task=task)
+    require(sum(c["invalidate"] for c in commits) == 1, "Missing or duplicate retry target refresh")
     events = [e for c in commits for e in c["events"] if e["taskID"] == task]
     require(events[0] == waiting and events[-1]["status"] == "cancelled"
             and sum(e["status"] == "cancelled" for e in events) == 1, "Cancellation was not durable and idempotent")
