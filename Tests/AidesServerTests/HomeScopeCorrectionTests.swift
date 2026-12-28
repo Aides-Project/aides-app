@@ -161,3 +161,23 @@ struct HomeScopeCorrectionTests {
         #expect(ambiguous.scopeCorrections == nil)
     }
 }
+
+extension HomeScopeCorrectionTests {
+    @Test func pairedAliasEditDoesNotAdvanceTheWorkspaceRevision() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        try await nameDevices(f)
+        let before = try await f.service.homeSnapshot(f.owner)
+        let board = try await f.service.deviceCall(.init(.poll, workspace: before.workspaceID), device: f.peer).board
+        let prior = try #require(board.aliases?.first { $0.id == f.peer })
+        var rename = DeviceCall(.setAlias, workspace: before.workspaceID)
+        rename.target = f.peer
+        rename.aliasRevision = prior.revision
+        rename.name = "Harbor"
+        let changed = try await f.service.deviceCall(rename, device: f.peer).board
+        let alias = try #require(changed.aliases?.first { $0.id == f.peer })
+        #expect(alias.revision != prior.revision && alias.value == "Harbor")
+        let after = try await f.service.homeSnapshot(f.owner)
+        #expect(before.revision == after.revision)
+    }
+}
