@@ -42,20 +42,28 @@ extension HomeAgentDesktopTests {
         let args = UserDefaults.standard
         let old = args.volatileDomain(forName: UserDefaults.argumentDomain)
         defer { args.setVolatileDomain(old, forName: UserDefaults.argumentDomain) }
+        let requested = ProcessInfo.processInfo.environment["AIDES_HOME_CONTINUATION_LANGUAGE"]
+        try #require(requested == nil || requested == "en" || requested == "zh-Hans")
         for english in [true, false] {
+            let language: AppLanguage = english ? .english : .simplifiedChinese
+            guard requested == nil || requested == language.rawValue else { continue }
+            // The previous argument domain also overrides newly created suites.
+            // Never derive the next override by reading a suite's old effective language.
+            var domain = old
+            domain["aides.language"] = language.rawValue
+            args.setVolatileDomain(domain, forName: UserDefaults.argumentDomain)
             for compact in [true, false] {
                 let suite = "home-continuation-\(UUID().uuidString)"
                 let prefs = try #require(UserDefaults(suiteName: suite))
                 defer { prefs.removePersistentDomain(forName: suite) }
                 let localization = DesktopLocalization(preferences: prefs)
-                localization.language = english ? .english : .simplifiedChinese
-                var domain = old
-                domain["aides.language"] = localization.language.rawValue
-                args.setVolatileDomain(domain, forName: UserDefaults.argumentDomain)
+                localization.language = language
+                try #require(localization.language == language)
                 prefs.set(compact ? "dark" : "light", forKey: "aides.appearance")
                 prefs.set(compact ? 18 : 13, forKey: DesktopTypography.uiKey)
                 prefs.set(compact ? 23 : 16, forKey: DesktopTypography.contentKey)
-                prefs.set(ChatFollowUpMode.steer.rawValue, forKey: ChatFollowUpMode.preferenceKey)
+                let mode: ChatFollowUpMode = compact ? .queue : .steer
+                prefs.set(mode.rawValue, forKey: ChatFollowUpMode.preferenceKey)
                 try await DesktopLocalization.$shared.withValue(localization) {
                     try await checkContinuation(in: directory, english: english, compact: compact, defaults: prefs)
                 }
@@ -135,6 +143,11 @@ extension HomeAgentDesktopTests {
         editor.insertText(text, replacementRange: .init(location: 0, length: 0))
         try await settle()
         try save("edit")
+        if recovery == nil {
+            let expected = compact ? (english ? "Queue after the current task" : "排在当前任务之后")
+                                   : (english ? "Steer the current task" : "追加到当前任务")
+            #expect(hasControl("chat-follow-up-send", in: host, label: expected))
+        }
         if let recovery {
             // Use the same text, even in the same Home target, in a different
             // window. Neither of these facts proves which editor submitted it.
@@ -886,7 +899,8 @@ extension HomeAgentDesktopTests {
         #expect(workspace.state.chatFollowUps.first?.status == .queued)
     }
 
-    @MainActor private func hasControl(_ identifier: String, in host: NSView, press: Bool = false) -> Bool {
+    @MainActor private func hasControl(_ identifier: String, in host: NSView, press: Bool = false,
+                                       label: String? = nil) -> Bool {
         if let window = host.window {
             var windows: CFTypeRef?
             _ = AXUIElementCopyAttributeValue(AXUIElementCreateApplication(getpid()), kAXWindowsAttribute as CFString, &windows)
@@ -897,6 +911,11 @@ extension HomeAgentDesktopTests {
         while let element = pending.popLast(), seen.count < 1_000 {
             guard seen.insert(ObjectIdentifier(element)).inserted else { continue }
             if element.accessibilityIdentifier?() == identifier {
+                if let label {
+                    let labels = [element.accessibilityLabel?(), element.accessibilityTitle?(),
+                                  (element.accessibilityValue?() as Any?) as? String].compactMap { $0 }
+                    return labels.contains(label)
+                }
                 if !press || element.accessibilityPerformPress?() == true { return true }
             }
             pending += (element.accessibilityChildren?() ?? []).map { $0 as AnyObject }

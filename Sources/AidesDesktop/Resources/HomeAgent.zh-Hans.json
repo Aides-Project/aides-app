@@ -76,7 +76,7 @@
   "Reminder ends [[1]]": "提醒有效至 [[1]]",
   "Edit in the original chat": "去原会话编辑",
   "Review the unsent draft or selections in the original chat first.": "请先回到原会话，核对未发送的草稿或所选资料。",
-  "Running in “[[1]]” · Started on [[2]]": "“[[1]]”正在运行 · 由 [[2]] 发起",
+  "Running in “[[1]]” · Submitted from [[2]]": "“[[1]]”正在运行 · 由 [[2]] 发起",
   "This task changed or is unavailable. Check it again in Home.": "任务已变更或不可用。请回到主页重新核对。",
   "Cancel editing and return to Home": "取消编辑并返回主页",
   "Hide details": "收起详情",
