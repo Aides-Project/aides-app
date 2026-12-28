@@ -46,6 +46,7 @@ struct ChatContextPicker: View {
     @ViewState private var reload = 0
     @ViewState private var checkedRevision: Int?
     @ViewState private var canRetry = false
+    @ViewState private var reviewInvalidated = false
     @FocusState private var finding: Bool
 
     private var live: Bool {
@@ -325,6 +326,20 @@ struct ChatContextPicker: View {
             } else if opened != nil && !live {
                 Text(L10n.text("Review sources after a model or permission change.")).foregroundStyle(DesktopSecondary())
                 Spacer()
+            } else if reviewInvalidated {
+                Text(ccText("Your source selection is out of date. A source or its permissions may have changed. Choose again to discard these unconfirmed choices. Your message draft stays.",
+                            "本次选择已失效，来源或访问权限可能已更改。重新选择会清除尚未确认的选项，保留消息草稿。"))
+                    .fixedSize(horizontal: false, vertical: true)
+                Button(ccText("Choose sources again", "重新选择来源")) {
+                    guard live else { return }
+                    reviewInvalidated = false
+                    options = nil
+                    initial = nil
+                    fromChat = nil
+                    search = ""
+                    reload += 1
+                }.buttonStyle(.desktopFlat).accessibilityIdentifier("chat-sources-reselect")
+                Spacer()
             } else if let error {
                 ScrollView {
                     Text(verbatim: error).foregroundStyle(DesktopWarning())
@@ -360,6 +375,7 @@ struct ChatContextPicker: View {
             previews.removeAll()
         }
         .task(id: [reload, workspace.state.revision]) {
+            guard !reviewInvalidated else { return }
             error = nil
             canRetry = false
             do {
@@ -386,9 +402,11 @@ struct ChatContextPicker: View {
                           WorkspaceLookup.available(selection, from: target.area, in: workspace.state) else {
                         previewTasks.values.forEach { $0.cancel() }
                         previews.removeAll()
+                        previewErrors.removeAll()
                         expanded.removeAll()
                         baseline = nil
-                        error = L10n.text("Review sources after a model or permission change.")
+                        checkedRevision = nil
+                        reviewInvalidated = true
                         return
                     }
                     self.options = payload
