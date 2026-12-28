@@ -209,6 +209,26 @@ struct HomeSchedulerTests {
         let entry = try #require(restored.homeAgent?.entries[work.item.version])
         #expect(!entry.suggested && entry.capacityFailure != nil && entry.assessedBy == nil)
         #expect(restored.app.revision == revision)
+        // A truncated local vote cannot suppress a verified cross-Area failure.
+        // Both devices keep the source and can ask what needs fixing.
+        for device in [f.owner.id, f.remote.id] {
+            let snapshot = try restored.homeSnapshot(for: device, now: .now)
+            let link = try #require(snapshot.items.first { $0.version == work.item.version })
+            #expect(!link.suggested && !link.eligible && link.connectionID == work.item.connectionID)
+            #expect(link.count == 2 && link.sourceNames.count == 2)
+            var action = HomeAgentAction(workspaceID: snapshot.workspaceID, action: .ask)
+            let id = UUID()
+            action.conversationID = id
+            action.question = "有哪些跨领域依赖？"
+            action.language = "zh"
+            let answer = try await f.service.homeAction(action, device: device)
+            let turn = try #require(answer.conversations.first { $0.id == id }?.turns.last)
+            #expect(turn.itemVersions == [link.version])
+            #expect(turn.answer.contains("重新授权") && link.sourceNames.allSatisfy { turn.answer.contains($0) })
+        }
+        let after = await store.snapshot()
+        #expect(after.runs.count == restored.runs.count)
+        #expect(HomeObservation.next(in: after, model: work.model, now: .now, excluding: []) == nil)
         #expect(HomeObservation.next(in: restored, model: work.model, now: Date.now.addingTimeInterval(901),
                                      excluding: []) == nil)
     }
