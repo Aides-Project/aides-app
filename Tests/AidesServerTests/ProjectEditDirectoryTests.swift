@@ -227,6 +227,30 @@ extension ProjectEditDirectoryTests {
 extension ProjectEditDirectoryTests {
     enum Stop: CaseIterable, Sendable { case beforePlacement, placed, substituted }
 
+    @Test func busyUnapprovedEditCanReplanAfterExplicitReview() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let tool = try await ProjectEditToolGatewayTests.Tool(f, prompt: "Create directory briefs/may")
+        let store = f.service.store, id = tool.claim.run.id
+        let slot = try ProjectEditTarget.directoryVacancy(grant: tool.grant, path: "briefs/may")
+        let command = ProjectToolEdit(input: .init(kind: .create, name: "briefs/may"), source: slot, destination: nil)
+        await #expect(throws: ApprovalWait.self) { try await tool.execute([command]) }
+        let original = try await tool.batch()
+        // The workspace lease might be held by another edit. A busy lease
+        // does not prove either an approval or an undecided proposal.
+        let note = try await ProjectEditJournal.withHostLease(directory: f.service.host.directory,
+            workspace: tool.grant.workspace, create: false) { _ in
+            try await f.sendFollowUp(to: tool.claim, mode: .steer, "改为创建 briefs/june", by: f.owner)
+        }
+        try #require(note?.status == .received)
+        #expect(try await store.claimQueuedReply() == nil)
+        let refreshed = try await store.routedEditResult(id, device: f.peer).summary
+        #expect(refreshed.reviews.isEmpty && refreshed.files.first?.status == .unavailable)
+        #expect(try await store.claimQueuedReply()?.run.id == id)
+        #expect(try await tool.batch() == original)
+        #expect(!fm.fileExists(atPath: f.folder.appending(path: "briefs").path))
+    }
+
     @Test(arguments: Stop.allCases, [false, true])
     func journalRecoveryRequiresAnExactPlacedHierarchy(_ stop: Stop, amended: Bool) async throws {
         let f = try await OperationFixture()
