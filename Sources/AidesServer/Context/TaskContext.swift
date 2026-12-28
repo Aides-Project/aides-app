@@ -525,8 +525,15 @@ extension TaskContext {
             let i = hit.index
             var pair = [i]
             if i+3 < recent.count, adjacentResponse(recent[i+1],reply:recent[i+2]),
-               amendment(recent[i+2].text), RecallPolicy.direct(recent[i].text) == recent[i].text,
-               RecallPolicy.direct(recent[i+2].text) == recent[i+2].text { pair.append(i+2) }
+               amendment(recent[i+2].text) {
+                // A quoted example alone cannot attach a later amendment.
+                // Quoting just the value leaves the actual topic intact.
+                let direct = RecallPolicy.direct(recent[i].text)
+                var terms = [String]()
+                let score = subject.score(direct, matches: &terms)
+                if (direct == recent[i].text || score >= 512 || (terms.count >= 2 && score >= 4)),
+                   amendment(RecallPolicy.direct(recent[i+2].text)) { pair.append(i+2) }
+            }
             let extra = pair.filter { !evidence.contains(recent[$0].id) }
             let cost = extra.reduce(0) { $0 + recent[$1].text.utf8.count + recent[$1+1].text.utf8.count }
             guard cost <= room else { continue }
