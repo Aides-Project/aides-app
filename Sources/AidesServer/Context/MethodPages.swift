@@ -130,7 +130,7 @@ struct MethodPages: Sendable {
         let noun = text[range].split(separator: " ").last.map(String.init)
         let matches = lists.filter { op in
             if name.isEmpty { return noun == op.id.lowercased() || lists.count == 1 }
-            return name == op.descriptor["name"]?.text?.lowercased() || name == op.id.lowercased()
+            return name == op.descriptor["name"]?.text.lowercased() || name == op.id.lowercased()
         }
         return matches.count == 1 ? matches.first : nil
     }
