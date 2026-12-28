@@ -34,9 +34,12 @@ extension ContextPlan {
         guard message.utf8.count <= 320, !message.contains(where: { $0.isNewline }) else { return false }
         // Accept a single extraction with an optional output format or a
         // literal fallback for missing text. Do not strip arbitrary conditions.
-        let ask = message.precomposedStringWithCompatibilityMapping.lowercased()
+        let text = message.precomposedStringWithCompatibilityMapping.lowercased()
             .trimmingCharacters(in: CharacterSet(charactersIn: ".。?! "))
-            .replacing(/[,。.;?!]\s*(?:(?:未|没有)(?:提及|注明|列出|找到|写明)(?:时|就)?请?(?:留空|(?:答|写|输出)(?:无|未知|未注明|none))|if (?:missing|absent|not (?:listed|stated|shown|found)),? (?:leave (?:it )?blank|(?:say|return|reply) (?:none|unknown)))$/, with:"")
+        let body = text
+            .replacing(/[,。.;?!]\s*(?:未|没有)(?:提及|注明|列出|找到|写明)(?:时|就)?请?(?:留空|(?:答|写|输出)(?:无|未知|未注明|none))$/, with:"")
+            .replacing(/[,。.;?!]\s*if (?:missing|absent|not (?:listed|stated|shown|found)),? (?:leave (?:it )?blank|(?:say|return|reply) (?:none|unknown))$/, with:"")
+        let ask = body
             .replacing(/[,。.;?!]\s*(?:只(?:回|给|输出)(?:原值|原文|数值|编号)|(?:just |only )(?:the )?(?:value|text|code|number))$/, with:"")
             .replacing(/^(?:请|please )/, with:"")
         // Require the user's own copy command or a field question. A bare
@@ -53,10 +56,15 @@ extension ContextPlan {
               !field.contains(/并|以及|然后|是否|如果|假设|推断|比较|判断|计算|相差|之[前后]|[更较最][早晚新大小高低]/),
               !field.contains(/\b(?:and|then|or|if|whether|before|after|both|compare|compute|calculate|difference|most|least|earlier|later|latest)\b/)
         else { return false }
-        // Copying or asking for a printed value still makes sense when the
-        // field is absent. For a plain "what is X", require the literal label,
-        // without finding an answer, rewriting evidence or interpreting its value.
-        return copy || field.contains(/列[出明]|印[着刷]|标[注明]|\b(?:listed|printed|shown|stated)\b/) ||
-            material.contains { $0.range(of:field,options:[.caseInsensitive,.literal]) != nil }
+        // Explicit transcription and missing-value instructions do not
+        // require a match. An unqualified "extract X" might instead ask for
+        // a derived result. Require a literal label, never a computed answer.
+        if copy && (body != text || target != subject ||
+                    ask.contains(/^(?:(?:只|仅)?(?:抄录|照抄|转写|转录|摘原文)|transcribe )/)) { return true }
+        if field.contains(/列[出明]|印[着刷]|标[注明]|^(?:listed|printed|shown|stated) /) { return true }
+        guard field.utf8.count >= 2 else { return false }
+        let literal = NSRegularExpression.escapedPattern(for: field)
+        let label = field.utf8.allSatisfy { $0 < 128 } ? #"\b"# + literal + #"\b"# : literal
+        return material.contains { $0.range(of: label, options: [.regularExpression, .caseInsensitive]) != nil }
     }
 }
