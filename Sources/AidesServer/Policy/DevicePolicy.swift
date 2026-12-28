@@ -105,16 +105,24 @@ extension Policy {
                 matches.formUnion(candidates)
             }
         }
-        // Organizing ideas is not a device operation. Narrow only a new,
-        // unbound local request, before freezing its scope. Explicit targets,
-        // paths, device aliases and mixed file requests retain their checks.
-        if action == .organize, !cloud, matches.isEmpty, !host, !here,
+        // Narrow only unbound local conversation before freezing its scope.
+        // Explicit targets, paths, aliases and mixed requests retain their checks.
+        if action == .organize || action == .save, !cloud, matches.isEmpty, !host, !here,
            request.selection == nil, request.projectWork == nil, request.handoffDigest == nil,
            request.sensitiveReply == nil, state.pendingChatAttachments?[request.taskID] == nil,
            q.range(of: #"文件|文档|目录|桌面|磁盘|硬盘|下载|电脑|设备|路径|[/\\]|\.[a-z0-9]{1,12}\b|\b(?:files?|folders?|director(?:y|ies)|documents?|desktop|downloads?|drive|disk|device|computer|mac|pc)\b"#,
-                   options: .regularExpression) == nil,
-           FileAction.intent(q.replacingOccurrences(of: "整理", with: " ").replacingOccurrences(of: "organize", with: " ")) == nil {
-            action = nil
+                   options: .regularExpression) == nil {
+            if action == .organize {
+                let other = q.replacingOccurrences(of: "整理", with: " ").replacingOccurrences(of: "organize", with: " ")
+                if FileAction.intent(other) == nil { action = nil }
+            } else if FileAction.onlyReportsCompletedSave(q) {
+                action = nil
+            } else {
+                // Only text operations already confined to this message can
+                // disregard an instruction that appears solely inside a quote.
+                let direct = RecallPolicy.direct(q)
+                if direct != q, FileAction.intent(direct) == nil, LookupScope(q) == .messageOnly { action = nil }
+            }
         }
         // For a named owner Area or selected original, the host must first
         // resolve a unique signed file. No device permission is inferred here.

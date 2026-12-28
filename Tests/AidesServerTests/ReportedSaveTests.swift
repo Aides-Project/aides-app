@@ -48,6 +48,7 @@ struct ReportedSaveTests {
             try Policy().resolveTurn(pin, text: text, selected: target, cloud: cloud, in: state)
         }
         for text in [
+            "已将校样发给你请保存。", "请保存了，再告诉我。",
             "先保存好了再告诉我。", "请保存已确认的版本。", "上周说过要保存，这次请照办。",
             "我把第一版保存了，请再保存校样。", "校样已保存，另将清单保存。",
             "把“请保存初稿”翻译后保存。", "请保存一份“保存初稿”的译文。",

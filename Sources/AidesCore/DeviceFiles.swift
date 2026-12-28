@@ -20,6 +20,17 @@ package enum FileAction: String, Codable, Sendable, CaseIterable {
         return nil
     }
 
+    /// Chinese can mark a completed save before the verb or after it.
+    /// Mask only those occurrences, then check for any remaining action.
+    package static func onlyReportsCompletedSave(_ text: String) -> Bool {
+        guard text.contains("保存") else { return false }
+        let object = #"(?:[把将][^请，。！？；：\n,.!?;:]{1,40}?)?"#
+        let speaker = #"(?:^|[，。！？；\n,!?;])\s*我(?:们)?(?:刚刚?)?"#
+        let completed = #"(已(?:经)?\#(object)|\#(speaker)\#(object)(?=保存[好完]?[了过]))保存"#
+        let remaining = text.replacingOccurrences(of: completed, with: "$1 ", options: .regularExpression)
+        return remaining != text && intent(remaining) == nil
+    }
+
     package static func leaf(_ name: String) -> Bool {
         !name.isEmpty && name.utf8.count <= 180 && name.unicodeScalars.first != "." &&
         !name.unicodeScalars.contains(where: { "/:\\\0".unicodeScalars.contains($0) }) &&
