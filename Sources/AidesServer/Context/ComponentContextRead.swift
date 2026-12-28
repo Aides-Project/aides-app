@@ -30,8 +30,12 @@ struct ComponentContextRead: Sendable {
     var privateDataset = false
     var connectorName: String?
     func hasListName(_ label: String) -> Bool {
-        component.caseInsensitiveCompare(label) == .orderedSame ||
-            connectorName?.caseInsensitiveCompare(label) == .orderedSame
+        if component.caseInsensitiveCompare(label) == .orderedSame ||
+            connectorName?.caseInsensitiveCompare(label) == .orderedSame { return true }
+        // Aides qualifies workspace storage, never a remote service or
+        // a renamed account. Do not strip arbitrary provider prefixes.
+        return connectorName == component && ReadConditions.pagedList(self) &&
+            ("Aides " + component).caseInsensitiveCompare(label) == .orderedSame
     }
     var managedUse: Bool {
         privateDataset || descriptor["execution"].map(DataPurposePolicy.managed) == true
