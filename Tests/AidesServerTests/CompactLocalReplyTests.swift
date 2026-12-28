@@ -29,6 +29,9 @@ struct CompactLocalReplyTests {
                     "Write an email for May 21 if booth Z3 is available.",
                     "写一封信，7月6日改到7月8日。", "Write a note for June 3 but remove room 402.",
                     "写个通知，删除6月9日的姓名。", "根据“6月19日到场”写一份通知。",
+                    "Draft a memo computing 15 days after July 3.", "Write an estimate for 14:30 plus 70 minutes.",
+                    "请写出9月2日距离15天后是星期几。", "Write an invite for 7 July and 12 August.",
+                    "Draft the net total of 28 and 51.", "请写一段，比较14:30和16:20哪趟车先到。",
                     "Test these conditions.\nA: ...\nB: ...", String(repeating: "long composition ", count: 24)] {
             #expect(!plan(ask).prefersDirectLocalResponse(for: variant))
         }
@@ -40,7 +43,10 @@ struct CompactLocalReplyTests {
         "用两句话给晨练小组写一封感谢信。",
         "署名小涟，写一条通知，请大家于7月16日下午在展台集合。",
         "Draft a welcome note for 15 November at booth G24.",
-        "Write an invitation for June 7 at 12:10, room 136."
+        "Write an invitation for June 7 at 12:10, room 136.",
+        "Draft a welcome note. On 23 August meet at scanner R27.",
+        "请写一份通知，5月9日在北侧4号储物柜见面。",
+        "Write a short reminder to meet at pier 18 on May 30 at 12:10."
     ])
     func shortTextThroughTheHost(_ variant: OperationReviewerModel, _ text: String) async throws {
         let f = try await OperationFixture()
