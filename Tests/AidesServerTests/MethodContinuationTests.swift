@@ -98,6 +98,14 @@ extension AgentScaleTests {
             #expect(result.verified == 1 && result.missing == (pending ? 1 : 0))
         }
         if !multiple { #expect(loop.finished) }
+        if sizing != nil, multiple {
+            // Simulate the same final dispatch decision as the ordinary agent.
+            let decision = loop.next(eligible: turn.needsLookup, consumed: turn.calls, reads: turn.reads,
+                                     now: .now, deadline: turn.deadline)
+            print("TWO_PAGES hits=\(turn.verifiedCount) missing=\(turn.missingCount) finished=\(loop.finished) hostStop=\(decision == .answer)")
+            #expect(decision == .answer)
+            #expect(turn.missingCount == 0 && turn.verifiedCount == 2)
+        }
         #expect((await latest()).agentReceipts(claim.run.id).count == expected)
         let reply = try turn.plan(.reply, model: f.model)
         #expect(!reply.input.applicationInstructions.contains("offset 1 and limit at most 1"))
