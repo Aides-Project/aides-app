@@ -193,7 +193,7 @@ extension ContextRequest {
         var lookup = LookupScope(instruction, limitedToNames:literal,
                                  selectedMethod:selection?.skill != nil, selectedOnly:selection?.selectedOnly == true,
                                  timeLimitedMaterial:temporary != nil, hasMaterial:supplied)
-        if !intent.excluded.isEmpty {
+        if !intent.excluded.isEmpty || intent.unparsedTitle {
             // Required material cannot be silently removed. A provider
             // approval never overrides the user's current exclusion.
             if state.pendingChatAttachments?[taskID]?.files.contains(where: { intent.excludes($0.name.lowercased()) }) == true ||

@@ -11,6 +11,7 @@ struct LookupIntent {
     var filenames = Set<String>()
     var unsplitNames = Set<String>()
     private(set) var excluded = Set<String>()
+    private(set) var unparsedTitle = false
     var conflictingNames = false
     var suspended = false
     var namedMethod: String?
@@ -22,7 +23,7 @@ struct LookupIntent {
     fileprivate static let examine = #"(?:核[实对查]|审查|检[查验]|对[照比]|比较|\b(?:check|compare|review|verify|audit)\b)"#
     fileprivate static let read = #"(?:看一看|读一读|查一查|查[询找阅看]?|搜[索查]?|检索|翻一下|翻阅|阅读|打开|读取?|参考|\b(?:read|consult|open|find|search|look|inspect|pull)\b)"#
     private static let prohibition = #"(?:不(?:要|得|能|许|可|准|需要|属于)|禁止|[不禁](?=使?用)|请?勿|(?<!分)别)"#
-    private static let negative = prohibition + #"|\b(?:never|without|not|don['’]t|nothing from|except|exclude|leave)\b"#
+    private static let negative = prohibition + #"|忽略|\b(?:never|without|not|don['’]t|nothing from|except|exclude|leave|ignore|disregard)\b"#
     // A literal list can follow this header. Do not match an attachment,
     // upload or selected copy, even when a filename follows the colon.
     fileprivate static let listHeader = "^" + lead + "(?:\(read)|\(examine))" +
@@ -37,7 +38,9 @@ struct LookupIntent {
     }
 
     init(_ original: String, hasPickedCopies: Bool = false) {
-        guard original.utf8.count <= 8192 else { return }
+        var remaining = 8192
+        let long = original.utf8.count > remaining
+        guard !long || original.contains(/\.[a-zA-Z]/) else { return }
         let marker = "\u{FFFC}"
         let markQuotes = !original.contains(marker)
         let direct = RecallPolicy.direct(original, preservingNames:markQuotes, quoteMarker:marker)
@@ -60,6 +63,7 @@ struct LookupIntent {
         var listing = false
         var replacing = false
         for value in clauses.split(whereSeparator:{ "。！？,，;；!?\n".contains($0) }) {
+            if long && !value.contains(/\.[a-z]/) { continue }
             let marked = String(value).trimmingCharacters(in:.whitespaces)
             let bounded = markQuotes && quoted && marked.hasSuffix(marker)
             // “打开X.md” can be a literal title. Mask the whole quotation
@@ -73,6 +77,19 @@ struct LookupIntent {
                 }
                 clause = clause.replacingOccurrences(of:#"^(?:please )?(?:ignore|disregard)\s+and\s+"#,
                                                        with:"",options:.regularExpression)
+            }
+            if long {
+                // A long message cannot create new catalog access. Scan
+                // complete title-bearing clauses for exclusions only. Never
+                // truncate a veto or interpret it as permission to proceed.
+                unparsedTitle = true
+                guard has(RecallPolicy.vetoText(clause), Self.negative) else { continue }
+                remaining -= literal.utf8.count
+                guard remaining >= 0 else { suspended = true; return }
+                let names = Self.addresses(in:literal, outer:clause, directive:false, listing:false, command:nil)
+                excluded.formUnion(names.excluded)
+                suspended = suspended || names.ambiguous
+                continue
             }
             // A revision replaces the active list. An incomplete revision
             // cannot silently keep its earlier target.
@@ -213,7 +230,7 @@ struct LookupIntent {
     /// can extend an explicit list only if it consists of names and joiners.
     private static func addresses(in clause:String, outer:String? = nil, directive:Bool, listing:Bool, command:String?) -> Addresses {
         let name = /[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)*\.[a-z][a-z0-9]{0,9}(?![a-z0-9_-])/
-        let denied = (outer ?? clause).range(of:negative,options:.regularExpression) != nil
+        let denied = RecallPolicy.vetoText(outer ?? clause).range(of:negative,options:.regularExpression) != nil
         guard directive || listing || denied else { return Addresses() }
         // Strip only the same leading command we recognized above. In
         // unspaced text, a conjunction between suffixes is not a title.
