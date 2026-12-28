@@ -3,6 +3,24 @@ import AidesExecution
 import Foundation
 
 enum ChatTitleGeneration {
+    // Older clients submit the first line here, before the message and
+    // its restrictions. Only publish a placeholder during that interval.
+    static func placeholder(_ proposed: String) -> String {
+        proposed == "新建聊天" ? proposed : "New Chat"
+    }
+
+    static func source(for claim: ClaimedReply, in state: ServerState) -> Message? {
+        guard let chat = state.app.chats.first(where: { $0.id == claim.chatID }),
+              chat.awaitsAutomaticTitle == true, chat.archivedAt == nil,
+              let first = chat.messages.first(where: { $0.role == .user }), first.id == claim.origin,
+              let request = state.context.requests[claim.run.id], request.sensitiveReply == nil,
+              let basis = request.basis, !basis.isolated, basis.attachmentDigest == nil,
+              state.context.traces[claim.run.id]?.restricted == false,
+              state.includesOriginal(first.id, through: request.cutoff),
+              CloudBoundary.classify(first.text) == .ordinary else { return nil }
+        return first
+    }
+
     static func context(for firstMessage: Message) -> ModelContext {
         ModelContext(
             applicationInstructions: """

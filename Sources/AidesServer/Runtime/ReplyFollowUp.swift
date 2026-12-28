@@ -29,9 +29,7 @@ actor ReplyFollowUp {
         guard !Task.isCancelled, let index = try? claim.index(in: snapshot, status: .completed),
               snapshot.runs[index].editInquiry == nil,
               let model = snapshot.app.models.first(where: { $0.id == claim.run.modelID }) else { return }
-        if let chat = snapshot.app.chats.first(where: { $0.id == claim.chatID && $0.awaitsAutomaticTitle == true }),
-           let first = chat.messages.first(where: { $0.role == .user }), first.id == claim.origin,
-           titles[claim.owner] == nil {
+        if titles[claim.owner] == nil, let first = ChatTitleGeneration.source(for: claim, in: snapshot) {
             let plan = ContextPlan(purpose: .title, input: ChatTitleGeneration.context(for: first), trace: .init())
             let policy = DispatchPolicy(claim: claim, model: model, plan: plan, registry: registry)
             titles[claim.owner] = Task(priority: .utility) {
