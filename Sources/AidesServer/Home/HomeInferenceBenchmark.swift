@@ -33,6 +33,7 @@ enum HomeInferenceBenchmark {
         let language: String?
         let history: [Turn]?
         let includeReply: Bool?
+        let drafting: Bool?
 
         var policy: String {
             if let mode { return mode.rawValue }
@@ -48,7 +49,7 @@ enum HomeInferenceBenchmark {
                       evidence.count <= HomeInferencePurpose.conversation.evidenceLimit else { return false }
                 return (history ?? []).allSatisfy { !$0.question.isEmpty && !$0.answer.isEmpty }
             }
-            guard question == nil, history == nil, language == nil, includeReply == nil else { return false }
+            guard question == nil, history == nil, language == nil, includeReply == nil, drafting == nil else { return false }
             if mode == .queuedCorrection {
                 return window != nil && foreground == nil && candidate == nil && requiredEvidence == nil && evidence.count == 2
             }
@@ -90,6 +91,8 @@ enum HomeInferenceBenchmark {
         let outputTokens: Int?
         let firstTextMS: Double?
         let reply: String?
+        let retainedTurns: Int?
+        let omittedTurns: Int?
         let elapsedMS: Int
         let peakRSSBytes: Int
         let peakMLXBytes: Int
@@ -210,7 +213,7 @@ enum HomeInferenceBenchmark {
 
     private struct Result: Sendable {
         var assessment: HomeAssessment?
-        var answer: ModelOutput?
+        var answer: HomeInference.Answer?
     }
 
     private static func evaluate(_ sample: Sample, model: ModelProfile, inference: HomeInference) async throws -> Result {
@@ -218,7 +221,7 @@ enum HomeInferenceBenchmark {
         let local = try sample.window.map { try inference.benchmark(at: $0) } ?? inference
         if let question = sample.question, sample.mode == .reply {
             let answer = try await local.reply(model: model, question: question, evidence: sample.evidence,
-                history: (sample.history ?? []).map { ($0.question, $0.answer) }, language: sample.language ?? "en") {}
+                history: (sample.history ?? []).map { ($0.question, $0.answer) }, language: sample.language ?? "en", drafting: sample.drafting == true) {}
             return Result(answer: answer)
         }
         let assessment: HomeAssessment
@@ -256,7 +259,7 @@ enum HomeInferenceBenchmark {
         let timing = meter.finish()
         let attemptedWindows = attempts.withLock { $0 }
         let assessment = result?.assessment
-        let answer = result?.answer
+        let answer = result?.answer?.output
         var usage = rusage()
         getrusage(RUSAGE_SELF, &usage)
         return Observation(id: sample.id, model: model.model, revision: revision,
@@ -267,6 +270,7 @@ enum HomeInferenceBenchmark {
             inputTokens: assessment?.inputTokens ?? answer?.inputTokens ?? timing.inputTokens,
             outputTokens: assessment?.outputTokens ?? answer?.outputTokens ?? timing.outputTokens,
             firstTextMS: timing.firstTextMS, reply: sample.includeReply == true ? answer?.text : nil,
+            retainedTurns: result?.answer?.retained, omittedTurns: result?.answer?.omitted,
             elapsedMS: Int(timing.elapsedMS), peakRSSBytes: Int(usage.ru_maxrss), peakMLXBytes: peakMLXBytes(), error: failure)
     }
 }

@@ -250,7 +250,7 @@ struct HomeInferenceTests {
             ModelOutput(text: "答辩提前了，导出仍在等待。", inputTokens: 134, outputTokens: 13)
         }.reply(model: test.model, question: "为什么？", evidence: Self.facts,
                 history: [("上次问了什么？", "导出格式。")], language: "zh-Hans") {}
-        #expect(answer.networkBytes == 0 && answer.text.contains("导出"))
+        #expect(answer.output.networkBytes == 0 && answer.text.contains("导出"))
         let request = try #require(test.calls.withLock { $0.first })
         #expect(request.homePurpose == .conversation && request.localModel?.contextLength == 4_096 && request.maxOutputTokens == 1_024)
         #expect(request.context.history.map(\.text) == ["上次问了什么？", "导出格式。"])
@@ -277,6 +277,48 @@ struct HomeInferenceTests {
         #expect(requests.allSatisfy { $0.maxOutputTokens == 1_024 && $0.requiresCompleteOutput })
         #expect(requests[0].context.applicationInstructions != requests[1].context.applicationInstructions)
         #expect(requests.allSatisfy { $0.context.localOnly && $0.context.blocks.map(\.text) == Self.facts })
+    }
+
+    @Test func largeHistoryDropsOnlyOldestOptionalPairsAndKeepsTheCurrentRequestAndSources() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let test = try await Fixture(root: root)
+        let history = (1...6).map { n in
+            (question: "Q\(n) " + String(repeating: "甲", count: 3_980), answer: "R\(n)")
+        }
+        let engine = test.inference()
+        let question = "What is seven times nine?"
+        let response = try await engine.reply(model: test.model, question: question, evidence: Self.facts,
+                                              history: history, language: "en") {}
+        let sent = try #require(test.calls.withLock { $0.first })
+        #expect(response.retained == 5 && response.omitted == 1)
+        #expect(sent.context.history.map(\.text) == history.suffix(5).flatMap { [$0.question, $0.answer] })
+        #expect(sent.context.currentMessage.text == question && sent.context.blocks.map(\.text) == Self.facts)
+        #expect(sent.context.history.allSatisfy { $0.localOnly == true })
+        for (ask, editing) in [("Now compare those earlier results.", false), ("把它改成英文", true)] {
+            await #expect(throws: ModelExecutionError.inputLimit) {
+                try await engine.reply(model: test.model, question: ask, evidence: Self.facts,
+                                       history: history, language: "en", drafting: editing) {}
+            }
+        }
+        #expect(test.calls.withLock { $0.count } == 1)
+        let fresh = try await engine.reply(model: test.model, question: "新问题：三加四等于几？",
+                                           evidence: [], history: history, language: "zh") {}
+        #expect(fresh.retained == 0 && test.calls.withLock { $0.last?.context.history.isEmpty } == true)
+    }
+
+    @Test func localReplyCannotTrimAndRetryAfterModelDispatch() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let test = try await Fixture(root: root)
+        var model = test.model
+        model.contextLength = 512
+        let local = test.inference { throw MLXRuntimeError.contextExceeded }
+        await #expect(throws: MLXRuntimeError.contextExceeded) {
+            try await local.reply(model: model, question: "How many hours are in a day?", evidence: [],
+                                  history: [("A", "B")], language: "en") {}
+        }
+        #expect(test.calls.withLock { $0.count } == 1)
     }
 
     @Test func dispatchIsRevalidatedAndAnAlreadyStartedCallIsNeverRetried() async throws {

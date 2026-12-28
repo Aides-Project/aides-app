@@ -270,15 +270,24 @@ struct HomeInference: Sendable {
         """
     }
 
+    struct Answer: Sendable {
+        let output: ModelOutput
+        let retained: Int
+        let omitted: Int
+        var text: String { output.text }
+    }
+
     func reply(model: ModelProfile, question: String, evidence: [String],
                history: [(question: String, answer: String)] = [], language: String, drafting: Bool = false,
-               validate: @escaping Validation) async throws -> ModelOutput {
+               validate: @escaping Validation) async throws -> Answer {
         guard !question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               question.utf8.count <= fieldLimit(16_384) else {
             throw ModelExecutionError.inputLimit
         }
         let blocks = try self.blocks(evidence, purpose: .conversation)
-        let messages = history.suffix(6).flatMap { turn in
+        let fresh = !drafting && HomeReplyHistory.freshTopic(question)
+        let selected = history.suffix(fresh ? 0 : 6)
+        let messages = selected.flatMap { turn in
             [ModelMessage(role: .user, text: turn.question, localOnly: true),
              ModelMessage(role: .assistant, text: turn.answer, localOnly: true)]
         }
@@ -288,8 +297,9 @@ struct HomeInference: Sendable {
             .including(blocks, localOnly: true, removalOrder: [])
         // Both sizes preserve the full reply allowance. Only the tokenizer
         // may request the second fit, before a single generation is started.
+        let canTrim = !drafting && !HomeReplyHistory.dependsOnEarlierTurns(question)
         let result = try await generate(model: model, purpose: .conversation, context: context,
-                                        windows: [4_096, 8_192], validate: validate)
+                                        windows: [4_096, 8_192], optionalHistory: canTrim, validate: validate)
         // A template that emitted internal reasoning as visible text cannot
         // supply the answer, even if a second part looks like a normal reply.
         let markers = ["<think>", "</think>", "<|im_start|>", "<|im_end|>", "<tool_call>", "</tool_call>"]
@@ -298,7 +308,7 @@ struct HomeInference: Sendable {
             throw ModelExecutionError.unexpectedResponse
         }
         try CloudBoundary.validate(result.output.text, local: true)
-        return result.output
+        return Answer(output: result.output, retained: result.retained, omitted: selected.count - result.retained)
     }
 
     private func budget(windows: [Int], capacity: Int, background: Bool) throws
@@ -315,7 +325,8 @@ struct HomeInference: Sendable {
     }
 
     private func generate(model: ModelProfile, purpose: HomeInferencePurpose, context: ModelContext,
-                          windows: [Int], validate: @escaping Validation) async throws -> (output: ModelOutput, window: Int) {
+                          windows: [Int], optionalHistory: Bool = false, validate: @escaping Validation)
+        async throws -> (output: ModelOutput, window: Int, retained: Int) {
         let background = purpose == .observation
         let started = ContinuousClock.now
         guard Self.eligible(model), let variant = await library.variant(for: model.model) else {
@@ -324,8 +335,22 @@ struct HomeInference: Sendable {
         let capacity = min(model.contextLength ?? variant.defaultContextLength, variant.contextLength)
         let plan = try budget(windows: windows, capacity: capacity, background: background)
         let deadline = started + plan.timeout
-        guard capacity >= 512, try context.inputBytes() <= plan.inputBytes else { throw ModelExecutionError.inputLimit }
-        try CloudBoundary.validate(context, local: true)
+        guard capacity >= 512 else { throw ModelExecutionError.inputLimit }
+        // Fixed-window diagnostics must count the full requested sample.
+        var mayTrim = optionalHistory && !background
+        #if DEBUG
+        if benchmarkWindow != nil { mayTrim = false }
+        #endif
+        let allowDrop = mayTrim
+        var admitted = context
+        while try admitted.inputBytes() > plan.inputBytes {
+            guard allowDrop else { throw ModelExecutionError.inputLimit }
+            admitted = try HomeReplyHistory.droppingOldest(admitted)
+        }
+        let initial = admitted
+        try CloudBoundary.validate(initial, local: true)
+        let retained = Mutex(initial.history.count / 2)
+        let maximum = min(capacity, plan.windows.last ?? capacity)
         let check: Validation = {
             try Task.checkCancellation()
             guard !background || allowsBackground() else { throw HomeInferenceError.unavailable }
@@ -333,19 +358,38 @@ struct HomeInference: Sendable {
             try Task.checkCancellation()
             guard ContinuousClock.now < deadline else { throw HomeInferenceError.timeout }
         }
-        return try await Self.fit(windows: plan.windows, capacity: capacity, validate: check) { window, dispatch in
-            let guarded = client.checkingDispatch(dispatch)
+        let result = try await Self.fit(windows: plan.windows, capacity: capacity, validate: check) { window, dispatch in
+            let started = Mutex(false)
+            let guarded = client.checkingDispatch {
+                started.withLock { $0 = true }
+                try await dispatch()
+            }
             var selected = model
             selected.contextLength = window
             let profile = selected
             let limit = min(purpose.outputLimit, window / 4)
             let output = try await Self.beforeDeadline(deadline) {
                 try await library.withModel(profile) { location in
-                    var request = ModelRequest(provider: .mlx, endpoint: location.directory, model: location.modelID,
-                        context: context, maxOutputTokens: limit, localModel: location,
-                        requiresCompleteOutput: true, greedyLocalDecoding: background)
-                    request.homePurpose = purpose
-                    return try await guarded.generate(request)
+                    var candidate = initial
+                    while true {
+                        var request = ModelRequest(provider: .mlx, endpoint: location.directory, model: location.modelID,
+                            context: candidate, maxOutputTokens: limit, localModel: location,
+                            requiresCompleteOutput: true, greedyLocalDecoding: background)
+                        request.homePurpose = purpose
+                        do {
+                            let output = try await guarded.generate(request)
+                            retained.withLock { $0 = candidate.history.count / 2 }
+                            return output
+                        } catch MLXRuntimeError.contextExceeded {
+                            // Only template fit can fail over. Stay inside the
+                            // same model lease and deadline, with no redispatch.
+                            guard window == maximum, allowDrop, !candidate.history.isEmpty,
+                                  !started.withLock({ $0 }) else { throw MLXRuntimeError.contextExceeded }
+                            try await check()
+                            candidate = try HomeReplyHistory.droppingOldest(candidate)
+                            try CloudBoundary.validate(candidate, local: true)
+                        }
+                    }
                 }
             }
             guard output.networkBytes == 0, let input = output.inputTokens, (1...(window - limit)).contains(input),
@@ -355,6 +399,7 @@ struct HomeInference: Sendable {
             }
             return output
         }
+        return (result.output, result.window, retained.withLock { $0 })
     }
 
     /// MLX fits the real template before checking dispatch. A failed fit can
