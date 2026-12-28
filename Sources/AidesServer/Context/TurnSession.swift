@@ -1078,12 +1078,21 @@ struct TurnSession: Sendable {
         for line in guide.text.split(whereSeparator: \.isNewline) where line.contains(".md") {
             guard line.range(of: #"\b(?:required|must|mandatory|use|read|see|consult)\b|必[须需读]|参[见照]|读取|查阅|依据"#,
                              options: [.regularExpression, .caseInsensitive]) != nil else { continue }
-            for match in line.matches(of: /[\p{L}\p{N}._\/-]+\.md/) {
-                var name = String(match.output)
-                if name.hasPrefix("references/") { name.removeFirst("references/".count) }
-                guard let handle = supplements.first(where: {
-                    $0.value.0.binding.id == id && $0.value.1 == name
-                })?.key else { return .missing }
+            for match in line.matches(of: /[\p{L}\p{N}._\/\\-]+\.md/) {
+                // Match the complete registered path, not a basename or
+                // a prefix of another extension. A Chinese instruction may
+                // touch its argument. Two possible files are still ambiguous.
+                let tail = line[match.range.upperBound...]
+                guard !tail.contains(/^(?:[a-zA-Z0-9_\/\\-]|\.[\p{L}\p{N}_.\/\\-])/) else { return .missing }
+                let candidates = supplements.filter { _, candidate in
+                    guard candidate.0.binding.id == id else { return false }
+                    return [candidate.1, "references/" + candidate.1].contains { path in
+                        guard match.output.hasSuffix(path) else { return false }
+                        let lead = match.output.dropLast(path.count)
+                        return lead.isEmpty || lead.wholeMatch(of: /请?(?:必[须需读])?(?:参[见照]|读取|查阅|依据)/) != nil
+                    }
+                }
+                guard candidates.count == 1, let (handle, (_, name)) = candidates.first else { return .missing }
                 if !presented.contains(skill.use(.supplement(name))) { pending.insert(handle) }
             }
         }
