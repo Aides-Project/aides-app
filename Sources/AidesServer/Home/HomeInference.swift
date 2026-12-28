@@ -274,6 +274,14 @@ struct HomeInference: Sendable {
         let output: ModelOutput
         let retained: Int
         let omitted: Int
+        let retainedIndices: [Int]
+
+        init(output: ModelOutput, retained: Int, omitted: Int, retainedIndices: [Int]? = nil) {
+            self.output = output
+            self.retained = retained
+            self.omitted = omitted
+            self.retainedIndices = retainedIndices ?? Array(omitted..<(omitted + retained))
+        }
         var text: String { output.text }
     }
 
@@ -286,23 +294,37 @@ struct HomeInference: Sendable {
         }
         let blocks = try self.blocks(evidence, purpose: .conversation)
         var fresh = !drafting && HomeReplyHistory.freshTopic(question)
+        var preserveAll = drafting
         #if DEBUG
-        if benchmarkWindow != nil { fresh = false }
+        if benchmarkWindow != nil { fresh = false; preserveAll = true }
         #endif
         let selected = history.suffix(fresh ? 0 : 6)
-        let messages = selected.flatMap { turn in
-            [ModelMessage(role: .user, text: turn.question, localOnly: true),
+        let ids = selected.map { _ in UUID() }
+        let required: Set<Int>
+        if preserveAll || (selected.isEmpty && !blocks.isEmpty) {
+            required = Set(ids.indices)
+        } else {
+            guard let needed = HomeReplyHistory.required(question, users: selected.map(\.question)) else {
+                throw HomeInferenceError.insufficientEvidence
+            }
+            required = needed
+        }
+        let messages = selected.enumerated().flatMap { index, turn in
+            [ModelMessage(role: .user, text: turn.question, localOnly: true, sourceMessageID: ids[index]),
              ModelMessage(role: .assistant, text: turn.answer, localOnly: true)]
         }
-        let rules = Self.replyInstructions(language: language, drafting: drafting)
+        var rules = Self.replyInstructions(language: language, drafting: drafting)
+        if !preserveAll && !required.isEmpty {
+            rules += "\nFor recall use the user's own words for the named object and field. Respect later corrections and withdrawals. If unverified, ask for the missing wording."
+        }
         let context = ModelContext(applicationInstructions: rules, history: messages,
                                    currentMessage: .init(role: .user, text: question, localOnly: true))
             .including(blocks, localOnly: true, removalOrder: [])
+            .prioritizing(citations: [], messages: Set(required.map { ids[$0] }))
         // Both sizes preserve the full reply allowance. Only the tokenizer
         // may request the second fit, before a single generation is started.
-        let canTrim = !drafting && !HomeReplyHistory.dependsOnEarlierTurns(question)
         let result = try await generate(model: model, purpose: .conversation, context: context,
-                                        windows: [4_096, 8_192], optionalHistory: canTrim, validate: validate)
+                                        windows: [4_096, 8_192], requiredPairs: required.count, validate: validate)
         // A template that emitted internal reasoning as visible text cannot
         // supply the answer, even if a second part looks like a normal reply.
         let markers = ["<think>", "</think>", "<|im_start|>", "<|im_end|>", "<tool_call>", "</tool_call>"]
@@ -311,7 +333,9 @@ struct HomeInference: Sendable {
             throw ModelExecutionError.unexpectedResponse
         }
         try CloudBoundary.validate(result.output.text, local: true)
-        return Answer(output: result.output, retained: result.retained, omitted: selected.count - result.retained)
+        let kept = ids.indices.filter { result.retained.contains(ids[$0]) }.map { selected.startIndex + $0 }
+        return Answer(output: result.output, retained: kept.count, omitted: selected.count - kept.count,
+                      retainedIndices: kept)
     }
 
     private func budget(windows: [Int], capacity: Int, background: Bool) throws
@@ -328,8 +352,8 @@ struct HomeInference: Sendable {
     }
 
     private func generate(model: ModelProfile, purpose: HomeInferencePurpose, context: ModelContext,
-                          windows: [Int], optionalHistory: Bool = false, validate: @escaping Validation)
-        async throws -> (output: ModelOutput, window: Int, retained: Int) {
+                          windows: [Int], requiredPairs: Int = 0, validate: @escaping Validation)
+        async throws -> (output: ModelOutput, window: Int, retained: Set<UUID>) {
         let background = purpose == .observation
         let started = ContinuousClock.now
         guard Self.eligible(model), let variant = await library.variant(for: model.model) else {
@@ -339,20 +363,14 @@ struct HomeInference: Sendable {
         let plan = try budget(windows: windows, capacity: capacity, background: background)
         let deadline = started + plan.timeout
         guard capacity >= 512 else { throw ModelExecutionError.inputLimit }
-        // Fixed-window diagnostics must count the full requested sample.
-        var mayTrim = optionalHistory && !background
-        #if DEBUG
-        if benchmarkWindow != nil { mayTrim = false }
-        #endif
-        let allowDrop = mayTrim
         var admitted = context
         while try admitted.inputBytes() > plan.inputBytes {
-            guard allowDrop else { throw ModelExecutionError.inputLimit }
-            admitted = try HomeReplyHistory.droppingOldest(admitted)
+            guard !background else { throw ModelExecutionError.inputLimit }
+            admitted = try HomeReplyHistory.reducing(admitted, requiredPairs: requiredPairs)
         }
         let initial = admitted
         try CloudBoundary.validate(initial, local: true)
-        let retained = Mutex(initial.history.count / 2)
+        let retained = Mutex(Set<UUID>())
         let maximum = min(capacity, plan.windows.last ?? capacity)
         let check: Validation = {
             try Task.checkCancellation()
@@ -381,15 +399,15 @@ struct HomeInference: Sendable {
                         request.homePurpose = purpose
                         do {
                             let output = try await guarded.generate(request)
-                            retained.withLock { $0 = candidate.history.count / 2 }
+                            retained.withLock { $0 = Set(candidate.history.compactMap(\.sourceMessageID)) }
                             return output
                         } catch MLXRuntimeError.contextExceeded {
                             // Only template fit can fail over. Stay inside the
                             // same model lease and deadline, with no redispatch.
-                            guard window == maximum, allowDrop, !candidate.history.isEmpty,
+                            guard window == maximum, !background, candidate.history.count > 2 * requiredPairs,
                                   !started.withLock({ $0 }) else { throw MLXRuntimeError.contextExceeded }
                             try await check()
-                            candidate = try HomeReplyHistory.droppingOldest(candidate)
+                            candidate = try HomeReplyHistory.reducing(candidate, requiredPairs: requiredPairs)
                             try CloudBoundary.validate(candidate, local: true)
                         }
                     }

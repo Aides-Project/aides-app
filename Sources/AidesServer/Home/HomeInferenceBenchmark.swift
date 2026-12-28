@@ -93,6 +93,7 @@ enum HomeInferenceBenchmark {
         let reply: String?
         let retainedTurns: Int?
         let omittedTurns: Int?
+        let retainedIndices: [Int]?
         let elapsedMS: Int
         let peakRSSBytes: Int
         let peakMLXBytes: Int
@@ -271,6 +272,7 @@ enum HomeInferenceBenchmark {
             outputTokens: assessment?.outputTokens ?? answer?.outputTokens ?? timing.outputTokens,
             firstTextMS: timing.firstTextMS, reply: sample.includeReply == true ? answer?.text : nil,
             retainedTurns: result?.answer?.retained, omittedTurns: result?.answer?.omitted,
+            retainedIndices: result?.answer?.retainedIndices,
             elapsedMS: Int(timing.elapsedMS), peakRSSBytes: Int(usage.ru_maxrss), peakMLXBytes: peakMLXBytes(), error: failure)
     }
 }

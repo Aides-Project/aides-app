@@ -40,6 +40,103 @@ enum HomeReplyHistory {
             "continue", "correction", "last", "prior", "then", "revisit", "still", "we"])
     }
 
+    /// Only user turns can identify an object or establish a correction.
+    /// Field words shared by unrelated records do not identify their owner.
+    private static let generic: Set<String> = [
+        "did", "you", "tell", "said", "say", "give", "gave", "mentioned", "mention", "please", "recall",
+        "remember", "previous", "earlier", "before", "about", "original", "exact", "wording", "again",
+        "its", "now", "current", "latest", "final", "use", "can", "only", "answer", "return", "should",
+        "之前", "先前", "刚才", "前面", "上面", "原话", "说过", "提到", "记得", "当时", "现在", "目前",
+        "最新", "最后", "原来", "最初", "那个", "这个", "给出", "告诉", "回答", "只需", "只说"
+    ]
+    private static let fields: Set<String> = [
+        "code", "number", "identifier", "id", "label", "tag", "reference", "name", "color", "colour",
+        "date", "time", "address", "location", "quantity", "size", "amount", "price", "value", "version",
+        "编号", "号码", "代号", "代码", "编码", "标号", "标签", "名称", "名字", "颜色", "日期", "时间",
+        "地址", "位置", "数量", "大小", "金额", "价格", "数值", "版本"
+    ]
+
+    /// nil requires clarification. An empty set permits ordinary recency
+    /// trimming. Otherwise preserve the entire group, in transcript order.
+    static func required(_ question: String, users: [String], incomplete: Bool = false) -> Set<Int>? {
+        if freshTopic(question) { return [] }
+        let text = question.lowercased()
+        let authored = text.contains(/\b(?:did i|i (?:said|gave|told|mentioned|wrote)|my exact|my original|my earlier)\b|我(?:的原话|说过|提过|之前|刚才|先前|上次|提到|给过)|原话/)
+        let earlier = dependsOnEarlierTurns(text)
+        let whole = needsWholeThread(text)
+        guard !users.isEmpty else {
+            return authored || requiresPriorEvenIfEmpty(text) || (incomplete && earlier) ? nil : []
+        }
+        if whole && incomplete { return nil }
+        if text.contains(/\b(?:all previous|everything above|entire conversation)\b|所有|全部/) {
+            return Set(users.indices)
+        }
+        let query = HistoryQuery(text)
+        let hits = users.map { turn -> Set<String> in
+            var terms = [String]()
+            _ = query.score(turn, matches: &terms)
+            return Set(terms).subtracting(generic)
+        }
+        let subjects = hits.map { matches in
+            matches.subtracting(fields).filter { word in
+                !word.contains(where: { "我你的是什么多少吗呢".contains($0) })
+            }
+        }
+        let recent = text.contains(/\b(?:previous|last) (?:answer|reply|response|message|question)\b|上一(?:轮|条|句)|刚才那句/)
+        let first = text.contains(/\bfirst (?:answer|question|message)\b|第一(?:轮|条|句)/)
+        let strength = subjects.map(\.count).max() ?? 0
+        var required = Set<Int>()
+        if first { required.insert(0) }
+        if recent { required.insert(users.count - 1) }
+        if query.hasIdentifier {
+            let found = subjects.reduce(into: Set<String>()) { $0.formUnion($1) }
+            if !query.identifiers.isSubset(of: found) {
+                return authored || (incomplete && earlier) ? nil : []
+            }
+            required.formUnion(users.indices.filter { !subjects[$0].isDisjoint(with: query.identifiers) })
+        } else if strength > 0 {
+            required.formUnion(users.indices.filter { subjects[$0].count == strength })
+        }
+        let field = !fields.isDisjoint(with: query.searchTerms)
+        if required.isEmpty {
+            let recall = authored || (field && (earlier || text.contains(/\b(?:my|was|were)\b|我|多少|哪个/)))
+            if recall {
+                let candidates = users.indices.filter { !hits[$0].isDisjoint(with: fields) }
+                let subject = Set(query.searchTerms).subtracting(fields).subtracting(generic)
+                guard subject.isEmpty, candidates.count == 1, !incomplete else { return nil }
+                required.insert(candidates[0])
+            } else {
+                if incomplete && earlier { return nil }
+                return earlier ? Set(users.indices) : []
+            }
+        }
+        // Keep revisions with their referents, including a short, immediately
+        // following withdrawal that refers only to "it" or a former value.
+        for index in users.indices where index > 0 {
+            let line = users[index].lowercased()
+            guard !freshTopic(line) else { continue }
+            let edit = line.contains(/\b(?:correction|actually|instead|replace|changed?|wrong|withdraw|cancel|not|no longer)\b|更正|改为|改成|换成|不是|不对|不要|撤回|作废|有误|说错/)
+            if edit && (!subjects[index].isEmpty || required.contains(index - 1)) {
+                required.insert(index)
+            }
+            if required.contains(index - 1) && line.contains(/^\s*(?:它|这个|那个|其余|其他条件|\b(?:it|its|that|same)\b)/) {
+                required.insert(index)
+            }
+        }
+        return required
+    }
+
+    /// On overflow drop the unrelated pairs together. An independent turn
+    /// still evicts one old pair at a time, keeping as much recency as fits.
+    static func reducing(_ current: ModelContext, requiredPairs: Int) throws -> ModelContext {
+        guard current.history.count > requiredPairs * 2 else { throw ModelExecutionError.inputLimit }
+        var reduced = try droppingOldest(current)
+        while requiredPairs > 0 && reduced.history.count > requiredPairs * 2 {
+            reduced = try droppingOldest(reduced)
+        }
+        return reduced
+    }
+
     /// Home supplies complete user and assistant pairs. Guard both shape and
     /// source equality so no other optional-content policy can drop a record.
     static func droppingOldest(_ current: ModelContext) throws -> ModelContext {
