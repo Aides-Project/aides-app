@@ -542,6 +542,11 @@ extension ServerState {
             conversation.turns.indices.contains(cursor.search) &&
                 HomeWorkspaceLanguage.subject(conversation.turns[cursor.search].question).label != nil
         } == true
+        // Sending is a possible side effect as well as an origin verb.
+        // The verb alone cannot supply a device or proof of delivery.
+        if query.focus == .general && intent.verifiesExternalOutcome && HomeWriting(question: intent.subject.body) == .none {
+            return .receiptGuidance()
+        }
         let useOrigin = baseSearch == nil && coverage == nil && !explicitRole && !intent.devicePopulation &&
             (correction != nil || namedRefinement || intent.amendsOrigin || referringToHomeOrigin(intent, query: query))
         if useOrigin && query.focus != .more && query.focus != .change && !query.retryAdvice && query.positions.isEmpty && query.absolutePosition == nil {
@@ -600,9 +605,6 @@ extension ServerState {
         } else if query.focus == .general && (intent.statusFollowUp != nil ||
             (intent.unresolvedProgress && (saved != nil || intent.language.refersToList))) {
             return .init(.choose)
-        }
-        if query.focus == .general && intent.verifiesExternalOutcome && HomeWriting(question: intent.subject.body) == .none {
-            return .receiptGuidance()
         }
         // Never ignore an unresolved device constraint by replacing it
         // with the wider saved cursor during a count or a continuation.
