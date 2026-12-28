@@ -1529,9 +1529,13 @@ struct TurnSession: Sendable {
             else { return .missing }
             skill = chosen
         }
+        return methodBarrier(skill, delivered: presented)
+    }
+
+    private func methodBarrier(_ skill: TurnCatalog.Skill, delivered: Set<SourceUse>) -> ReadBarrier {
         let id = skill.binding.id
         guard loaded.contains(id) else { return .load(id) }
-        guard presented.contains(skill.use(.entry)),
+        guard delivered.contains(skill.use(.entry)),
               let guide = items.first(where: { $0.kind == .skill && $0.source.id == id }) else { return .missing }
         // Only package Markdown references are possible supplements. A named
         // requirement may withhold a read, never open a path or grant access.
@@ -1554,7 +1558,7 @@ struct TurnSession: Sendable {
                     }
                 }
                 guard candidates.count == 1, let (handle, (_, name)) = candidates.first else { return .missing }
-                if !presented.contains(skill.use(.supplement(name))) { pending.insert(handle) }
+                if !delivered.contains(skill.use(.supplement(name))) { pending.insert(handle) }
             }
         }
         return pending.isEmpty ? .ready : .supplement(pending)
@@ -2722,6 +2726,16 @@ extension TurnSession {
             }
             if read.operation == .read_operation {
                 guard !restored.methodNeedsConfirmation, !restored.methodNeedsTarget else { throw CheckpointError() }
+                // Old snapshots could contain a valid list receipt without
+                // the requested procedure. A directory entry, a future read
+                // or an unverified dependency cannot restore that prerequisite.
+                if restored.conditions?.methodID != nil, let target = read.target,
+                   ReadConditions.pagedList(try catalog.operation(target)) {
+                    let delivered = Set(restored.items.compactMap { restored.provenance[$0.source] }).intersection(uses)
+                    guard let method = restored.requestedMethod,
+                          restored.methodBarrier(method, delivered: delivered) == .ready
+                    else { throw CheckpointError() }
+                }
                 if let target = read.target, let conditions = restored.conditions,
                    conditions.blocks(try catalog.operation(target)) { throw CheckpointError() }
             }
