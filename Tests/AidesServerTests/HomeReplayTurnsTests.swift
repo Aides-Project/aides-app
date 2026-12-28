@@ -5,6 +5,30 @@ import Testing
 @testable import AidesServer
 
 extension HomeReplayTests {
+    @Test func diagnosticShowsOnlyTheUnresolvedPartOfTheAuthorizedQuery() async throws {
+        let story = """
+        {"id":"anchor","fixture":"tasks","tasks":[{"id":"one","title":"Cedar"}],"events":[
+          {"op":"ask","conversation":"q","text":"List all queued tasks","inspectPlan":true},
+          {"op":"ask","conversation":"q","text":"Those from Quartz West","inspectPlan":true},
+          {"op":"ask","conversation":"q","text":"Next page","inspectPlan":true},
+          {"op":"ask","conversation":"q","device":"peer","text":"Next page","inspectPlan":true},
+          {"op":"ask","conversation":"r","text":"Which tasks are not queued?","inspectPlan":true},
+          {"op":"ask","conversation":"s","text":"Show task “Jasmine”","inspectPlan":true},
+          {"op":"ask","conversation":"t","text":"Next page","inspectPlan":true}
+        ]}
+        """
+        let steps = try await HomeReplay.run(Data(story.utf8)).steps
+        #expect(steps[0].plan?.clarification == nil)
+        #expect(steps[1].plan?.clarification == .deviceNotMatched && steps[1].plan?.pendingDevice == true)
+        #expect(steps[2].plan?.priorAnchor == .pendingDevice && steps[2].plan?.permitsGeneration == false)
+        #expect(steps[3].status == 409 && steps[3].plan == nil)
+        #expect(steps[4].plan?.clarification == .unsupportedState)
+        #expect(steps[5].plan?.clarification == .nameNotMatched)
+        #expect(steps[6].plan?.clarification == .noVerifiedScope)
+        let report = String(decoding: try JSONEncoder().encode(steps.compactMap(\.plan)), as: UTF8.self)
+        for name in ["Cedar", "Quartz", "West", "Jasmine", "Next page"] { #expect(!report.contains(name)) }
+    }
+
     @Test func planningCountersAreOptInAndNeverRevealAnotherDevicesScope() async throws {
         let story = """
         {"id":"plan","fixture":"tasks","tasks":[{"id":"one","title":"Cedar"}],"events":[

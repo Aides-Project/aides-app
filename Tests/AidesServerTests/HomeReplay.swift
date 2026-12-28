@@ -115,8 +115,67 @@ enum HomeReplay {
         let role: String?
         let issue: String?
 
-        init(_ reply: HomeReplyPlan) {
+        enum Clarification: String, Encodable {
+            case nameNotMatched, nameAmbiguous, roleUnresolved, deviceNotMatched
+            case noVerifiedScope, scopeChanged, positionUnavailable, scopeTooBroad
+            case unsupportedTime, unsupportedState, unsupportedAction
+            case uncertainFilter, chooseSubject
+        }
+        enum Anchor: String, Encodable { case none, pendingDevice, list, selection }
+        let clarification: Clarification?
+        let priorAnchor: Anchor
+        let pendingDevice: Bool
+
+        // Describe only the authorized input plan. No second search for
+        // matches or device aliases, including for unsuccessful queries.
+        private static func diagnostic(_ reply: HomeReplyPlan, query: HomeOverviewQuery, anchor: Anchor) -> Clarification? {
+            let page = reply.page
+            if page.unresolvedDevice { return .deviceNotMatched }
+            switch page.issue {
+            case .changed: return .scopeChanged
+            case .unavailable: return .positionUnavailable
+            case .ambiguous: return .nameAmbiguous
+            case .narrow: return .scopeTooBroad
+            case .uncertainFilter, nil: break
+            }
+            if query.exact, page.totalMatches == 0 { return .nameNotMatched }
+            if page.focus == .change { return .unsupportedAction }
+            guard page.focus == .choose || page.issue == .uncertainFilter else { return nil }
+            let intent = HomeListIntent(reply.question)
+            let language = intent.language
+            if intent.subject.ambiguous { return .nameAmbiguous }
+            if language.negatesStatus || language.unsupportedFilter && !language.states.isEmpty {
+                return .unsupportedState
+            }
+            if language.text.contains(/\b(?:yesterday|today|since|between|last week|this week)\b|昨天|今天|上周|本周|以来/) {
+                return .unsupportedTime
+            }
+            if intent.asksForExternalProof || language.awaitedActor == .other { return .unsupportedAction }
+            if query.deviceRole != nil || intent.amendsOrigin { return .roleUnresolved }
+            if anchor == .none && (language.refersToList || language.exceptionsOnly ||
+                query.focus == .more || query.requiresList || query.absolutePosition != nil) { return .noVerifiedScope }
+            if page.issue == .uncertainFilter || !query.terms.isEmpty || language.unsupportedFilter {
+                return .uncertainFilter
+            }
+            return .chooseSubject
+        }
+
+        init(_ reply: HomeReplyPlan, state: ServerState) {
             let query = HomeOverviewQuery(reply.question, initial: reply.conversation.turns.isEmpty)
+            let prior = state.homeAgent?.conversations.first {
+                $0.value.id == reply.conversation.id && $0.owner == reply.device
+            }
+            if HomeReplyHistory.freshTopic(reply.question) { priorAnchor = .none }
+            else if prior?.pendingOrigin != nil { priorAnchor = .pendingDevice }
+            else if prior?.previousList != nil { priorAnchor = .list }
+            else if let cursor = prior?.overviewCursor {
+                let turns = reply.conversation.turns
+                let named = turns.indices.contains(cursor.search) &&
+                    HomeWorkspaceLanguage.subject(turns[cursor.search].question).label != nil
+                priorAnchor = named && cursor.shown == 1 && prior?.overviewScope?.partial != true ? .selection : .list
+            } else { priorAnchor = .none }
+            pendingDevice = reply.page.pendingOrigin != nil
+            clarification = Self.diagnostic(reply, query: query, anchor: priorAnchor)
             operation = String(describing: query.focus)
             resultScope = String(describing: reply.page.focus)
             statusFilterCount = query.statuses.count
@@ -279,7 +338,7 @@ enum HomeReplay {
                         let input = inspect ? await service.store.snapshot() : nil
                         step.snapshot = try await service.homeAction(action, device: device, now: now)
                         if let input {
-                            step.plan = try Plan(HomeReplyPlan(action, in: input, device: device, now: now))
+                            step.plan = try Plan(HomeReplyPlan(action, in: input, device: device, now: now), state: input)
                         }
                         if let label = event.conversation, let id = action.conversationID {
                             threads[label] = (id, event.use ?? thread?.source)
