@@ -1,0 +1,85 @@
+import AidesCore
+import Foundation
+import Testing
+@testable import AidesServer
+
+/// A completed local conversation has a real reply and no delivery receipt.
+/// A plausible interpretation must not supply the missing external fact.
+struct HomeOutcomeEvidenceTests {
+    private func ask(_ question: String, _ f: OperationFixture, _ state: ServerState,
+                     thread: UUID = UUID()) throws -> HomeReplyPlan {
+        var action = HomeAgentAction(workspaceID: try #require(state.workspaceID), action: .ask)
+        action.conversationID = thread
+        action.question = question
+        action.language = question.first?.isASCII == true ? "en" : "zh"
+        return try HomeReplyPlan(action, in: state, device: f.peer, now: .now)
+    }
+
+    private func replyWithoutReceipt(_ f: OperationFixture) async throws -> UUID {
+        try await f.service.store.update { state in
+            state.app.chats = [Chat(title: "Marlin", role: .task, projectID: f.project.id,
+                                    areaID: f.chat.areaID, id: f.chat.id)]
+            state.revise()
+        }
+        let turn = try await ContinuityConversation(fixture: f).reply(
+            "Draft a reminder for the river trip.", answer: "The client confirmed delivery at 08:23.")
+        return turn.claim.run.id
+    }
+
+    private func needsProof(_ plan: HomeReplyPlan) {
+        let unsupported = "The recipient signed for it at 08:23."
+        let result = plan.answer(interpretation: unsupported)
+        #expect(!plan.supportsGeneration, "\(plan.question)")
+        #expect(!result.isDraft && !result.text.contains("08:23"), "\(plan.question)")
+        #expect(result.text == plan.answer(interpretation: nil).text && !result.text.isEmpty, "\(plan.question)")
+    }
+
+    @Test func anUnboundQuestionNeedsEvidenceForTheUsersActualOutcome() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let state = await f.service.store.snapshot()
+        for question in ["Tell me who signed for my package.", "我的邮件对方读过了吗？",
+                         "Which of my invitations got accepted?", "Did my email actually reach the client?"] {
+            needsProof(try ask(question, f, state))
+        }
+    }
+
+    @Test func aReplyDoesNotProveTheRecipientSawItOrAuthorizeAConditionalDraft() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let id = try await replyWithoutReceipt(f)
+        var state = await f.service.store.snapshot()
+        for question in ["Check that “Marlin” was received, then write a confirmation.",
+                         "确认对方收到「Marlin」之后，写一份简短总结。",
+                         "What time did the client open the “Marlin” message?", "客户签收「Marlin」了吗？"] {
+            needsProof(try ask(question, f, state))
+        }
+        let thread = UUID()
+        let status = try ask("Is there a reply to “Marlin”?", f, state, thread: thread)
+        try #require(status.tasks.map(\.taskID) == [id])
+        let facts = status.answer(interpretation: "The client confirmed delivery at 08:23.")
+        try #require(!status.supportsGeneration && !facts.text.contains("08:23"))
+        try status.save(facts.text, in: &state, now: .now)
+        for question in ["对方看了吗？", "And when did they sign for it?", "为什么对方收到的那么晚？",
+                         "Rephrase the answer as a delivery confirmation."] {
+            needsProof(try ask(question, f, state, thread: thread))
+        }
+    }
+
+    @Test func askingForWordingOrAnExplanationDoesNotAttestToAnOutcome() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        _ = try await replyWithoutReceipt(f)
+        let state = await f.service.store.snapshot()
+        for (question, text, draft) in [
+            ("Write a draft asking whether “Marlin” was delivered.", "Did it arrive?", true),
+            ("请帮我写一封询问对方是否收到的短信。", "您好，请问收到了吗？", true),
+            ("Translate “the customer received it” into German.", "Der Kunde hat es erhalten.", false),
+            ("为什么邮件有时候会延迟？", "可能受到网络状况的影响。", false)
+        ] {
+            let plan = try ask(question, f, state)
+            let answer = plan.answer(interpretation: text)
+            #expect(plan.supportsGeneration && answer.isDraft == draft && answer.text.contains(text), "\(question)")
+        }
+    }
+}
