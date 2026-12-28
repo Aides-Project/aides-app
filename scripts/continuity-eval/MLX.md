@@ -44,4 +44,8 @@ python3 -B scripts/continuity-eval/about-me.py --repo "$PWD" --lock "$LOCK" \
 
 每行包含字符串 id、kind（draft 或 hostOnly）、language（zh-Hans 或 en）、userText、profileWrites（字符串或 null 的数组）、selectedRevision（第几次写入后选择，从 1 起，null 表示不选）、布尔值 replayUsedSelection 和 route（localReply 或 cloudReply）。清除已有值用 null。各行的主机库和配对身份独立。记录的序号、标签和评测选项不会作为模型请求的一部分。
 
-模型版仅对 draft 和 localReply 同时成立的行加载 MLX，执行主机的真实消息受理、运行时和本地生成。输出 mode 为 offline-mlx 的行可含已完成的合成回复 reply，localCalls 取主机已派发记录。selectedNameBlocks 和 noAdditionalContext 仅对 isolated-receiver 的本地接收器有效。hostOnly 和 cloudReply 始终使用隔离接收器。不得用真实账户、个人消息、订阅或网络。报告不要包含评测原文或回复。
+模型版仅对 draft 和 localReply 同时成立的行加载 MLX，执行主机的真实消息受理、运行时和本地生成。hostOnly 和 cloudReply 始终使用隔离接收器。不得用真实账户、个人消息、订阅或网络。
+
+offline-mlx 不导出回复正文或模型中间内容。到达运行时的行包含 draft 观测结果。committed 表示主机确实保存了本次助理消息，characters、containsMarker、containsHan、containsLatin、endsSentence 和可选的 containsSelectedName 只用于检查已保存的成稿。elapsedMS 从启动任务运行时计至回读主机状态，含可能的首次模型加载。localCalls 取主机已派发记录，settledCalls、inputTokens、outputTokens 取已结算的调用。失败也可能有真实计量。
+
+核对 completed 与 draft.committed，并检查正文非空、无控制分隔符。字数、句末标点和是否使用了所选称呼无法单独证明成稿质量，尤其是用户当次另指定称呼时。selectedNameBlocks 和 noAdditionalContext 仅对 isolated-receiver 的本地接收器有效。报告只使用计数、状态和耗时。
