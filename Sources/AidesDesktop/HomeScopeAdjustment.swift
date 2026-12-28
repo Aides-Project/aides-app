@@ -11,11 +11,13 @@ extension HomeScopeCorrection {
         let anyTarget = edit.target == .unrestricted
         guard anyOrigin && initial.origin != .unrestricted || anyTarget && initial.target != .unrestricted else { return nil }
         if anyOrigin && anyTarget { return L10n.text("This searches all origin and target devices.") }
-        if anyOrigin { return L10n.text("This includes tasks started on any device.") }
-        return L10n.text("This includes tasks sent to any device.")
+        guard case .device(let id) = anyOrigin ? edit.target : edit.origin,
+              let name = devices.first(where: { $0.id == id })?.name else { return nil }
+        if anyOrigin { return L10n.text("Search will include tasks submitted to \(name) from any device.") }
+        return L10n.text("Search will include tasks submitted from \(name) to any device.")
     }
 
-    fileprivate var filters: String {
+    var filters: String {
         let labels = statuses.map { status in
             switch status {
             case .queued: L10n.text("Queued")
@@ -28,7 +30,10 @@ extension HomeScopeCorrection {
             case .cancelled: L10n.text("Cancelled")
             }
         }
-        return ([title?.trimmed].compactMap { $0 }.filter { !$0.isEmpty } + labels).joined(separator: " · ")
+        let status = labels.joined(separator: ", ")
+        guard let name = title?.trimmed, !name.isEmpty else { return L10n.text("\(status) tasks") }
+        if status.isEmpty { return L10n.text("Tasks named “\(name)”") }
+        return L10n.text("\(status) tasks named “\(name)”")
     }
 }
 
@@ -72,10 +77,10 @@ struct HomeScopeAdjustment: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityLabel(L10n.text("Unchanged filters, \(scope.filters)"))
                 DesktopPicker(L10n.text("Origin device"), selection: field(\.origin), options: options,
-                              placeholder: L10n.text("Pending"))
+                              placeholder: L10n.text("Choose…"))
                     .accessibilityIdentifier("home-agent-scope-origin")
                 DesktopPicker(L10n.text("Target device"), selection: field(\.target), options: options,
-                              placeholder: L10n.text("Pending"))
+                              placeholder: L10n.text("Choose…"))
                     .accessibilityIdentifier("home-agent-scope-target")
                 if let notice = scope.wideningNotice(for: edit) {
                     Text(verbatim: notice)
