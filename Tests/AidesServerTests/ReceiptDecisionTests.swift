@@ -57,6 +57,7 @@ struct ReceiptDecisionTests {
 
 extension ReceiptDecisionTests {
     @Test(arguments: ["Keep the name cedar.md.", "例句是“请把报告改为 spruce.md。”沿用原要求。",
+                      "保留当前报告，例句是“请改成别的文件.md”。", "Keep cedar.md. Example: “other.md”.",
                       "保留 cedar.md，参考 notes.md。", "Keep cedar.md. Refer to LOG.md."])
     func retainingTheOriginalTargetDoesNotWithdrawIt(_ wording: String) async throws {
         let f = try await OperationFixture()
@@ -76,7 +77,7 @@ extension ReceiptDecisionTests {
     }
 
     @Test(arguments: [false, true],
-          ["报告改成周报.md。", "把名字换成『周报.md』。", "Use spruce.md instead.",
+          ["引文：“另一个名字.md”。改为『周报.md』。", "报告改成周报.md。", "把名字换成『周报.md』。", "Use spruce.md instead.",
            "Keep cedar.md. Replace the report with notes.md.", "保留 cedar.md，或改名为 next.md？"])
     func anAlternateReportCannotUseAnOldApproval(_ voted: Bool, _ change: String) async throws {
         let f = try await OperationFixture()
