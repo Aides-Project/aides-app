@@ -7,6 +7,41 @@ import Testing
 /// A short middle decision may be in the rolling transcript even though
 /// matching the first attempt already filled a search slot.
 struct MiddleHistoryTests {
+    @Test(arguments: [true, false])
+    func separateShortOriginalsFitBeforeLengthyUnrelatedEntries(_ english: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        try await chat.reply("The hillside cable car stopped in the first trial.", answer: "Noted.")
+        func background(_ range: Range<Int>) async throws {
+            for day in range {
+                let notes = String(repeating: "白雾笼罩着草场和树林，日出时有鸟群飞过远山，薄霜在叶尖发亮。", count: 17)
+                try await chat.reply("摄影周记 \(day)\n" + notes, answer: "Understood.")
+            }
+        }
+        try await background(0..<9)
+        let change = try await chat.reply("The hillside cable car now has a replacement motor.", answer: "OK.")
+        let result = try await chat.reply("山坡缆车的复测结束了，满载运行平稳。", answer: "好。")
+        try await background(9..<17)
+        let ask = english ? "What changed on the hillside cable car? How was the next trial?"
+                          : "山坡缆车换了什么，复测情况如何？"
+        let claim = try await chat.submit(ask, peer: true)
+        let state = await chat.service.store.snapshot()
+        let pin = try #require(state.context.requests[claim.run.id])
+        let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
+        var session = try await TurnSession(pin, latest: fixedState(state), work: claim.run,
+            model: f.model, registry: chat.registry, base: base)
+        for size in [4096, 8192] {
+            var profile = f.model
+            profile.contextLength = size
+            let plan = try session.plan(.reply, model: profile)
+            let users = plan.input.history.filter { $0.role == .user }.compactMap(\.sourceMessageID)
+            #expect(users.contains(change.claim.origin))
+            #expect(users.contains(result.claim.origin))
+            try DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry).validate(state)
+        }
+    }
+
     @Test(arguments: [false, true], [false, true])
     func protectLaterAttemptBesideEarlierCitations(_ english: Bool, _ echo: Bool) async throws {
         let f = try await OperationFixture()
