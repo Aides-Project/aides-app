@@ -507,7 +507,7 @@ extension TaskContext {
               question.contains(where:{ "?？".contains($0) }) || recalls(question) || historical(question) ||
               recent.contains(where: { $0.role == .user && $0.text.utf8.count > 1200 })
         else { return [] }
-        let subject = HistoryQuery(String(question.prefix { !"?？".contains($0) }))
+        let subject = recentSubject(question)
         var hits = [(index:Int,score:Int)]()
         for i in stride(from:recent.count-2,through:max(0,recent.count-2*limit),by:-2) {
             let user = recent[i]

@@ -2,6 +2,19 @@ import AidesCore
 import Foundation
 
 extension TaskContext {
+    // A short leading question can be just an introduction. A second
+    // question may carry the actual subject. Instructions following the
+    // last question mark cannot provide it.
+    static func recentSubject(_ question: String) -> HistoryQuery {
+        let marks = "？?"
+        let first = question.prefix { !marks.contains($0) }
+        let topic = HistoryQuery(String(first))
+        guard let end = question.lastIndex(where: { marks.contains($0) }),
+              first.endIndex < end, !topic.hasIdentifier, topic.searchTerms.count <= 3 else { return topic }
+        let next = HistoryQuery(String(question[question.index(after: first.endIndex)..<end]))
+        return next.searchTerms.count > topic.searchTerms.count ? next : topic
+    }
+
     /// A strong topic hit can be the start of an exchange, with the
     /// concrete detail and its correction in the next short replies. Only
     /// affect deletion order for ordinary pairs already in this request.
@@ -23,7 +36,7 @@ extension TaskContext {
             guard hits.count == 1, let hit = hits.first, RecallPolicy.direct(hit.text) == hit.text else { return }
             selected.insert(hit.id)
         }
-        let subject = HistoryQuery(String(question.prefix { !"?？".contains($0) }))
+        let subject = recentSubject(question)
         guard subject.identifiers.count <= 1, subject.searchTerms.count >= 2 else { return }
         if let thread = linkedThread(subject, in: history, recent: recent, selected: selected, earlier: false) {
             selected = Set(thread.map { $0[0].id })
@@ -69,11 +82,17 @@ extension TaskContext {
     // value or treat these phrases as permission to act.
     static func revisitsEdit(_ edit: String, _ followUp: String) -> Bool {
         guard edit.utf8.count <= 240, followUp.utf8.count <= 240,
-              followUp.contains(/撤[回销]|作废|(?i:\b(?:revert|undo|scratch)\b)/),
-              edit.contains(/改|换成|(?i:\b(?:chang(?:e|ed)|switched|moved|updated)\b)/),
+              followUp.contains(/撤[回销]|作废|恢复.{0,6}(?:原|之前)|(?i:\b(?:revert|undo|scratch)\b)/),
+              edit.contains(/改|换成|(?i:\b(?:chang(?:e|ed)|switched|moved|updated|swap(?:ped)?)\b)/),
               !startsScope(edit), !edit.contains(/[?？]/), !followUp.contains(/[?？]/),
               !followUp.contains(/^(?:新任务|换话题)|如果|假设|(?i:\b(?:if|unless|example|new task|new topic)\b)/),
               RecallPolicy.direct(followUp) == followUp, RecallPolicy.direct(edit) == edit else { return false }
+        // Elliptical changes can leave the original subject implicit.
+        // Only link a leading edit with its own adjacent reversal. Treat
+        // a named object before the change as a separate decision.
+        if edit.contains(/^(?:请|我|我们)?(?:改|换成)|^(?i:(?:please )?(?:change|swap|move)\b)/) {
+            return true
+        }
         let words = HistoryQuery(edit)
         var common = [String]()
         _ = words.score(followUp, matches: &common)
@@ -120,7 +139,8 @@ extension TaskContext {
             var detail = false
             var terse = !earlier && selected.contains(anchor[0].id) &&
                 theme.intersection(subject.searchTerms).count >= 3 && anchor[1].text.utf8.count <= 96
-            let reversal = terse && turns.indices.contains(root + 2) &&
+            let reversal = !earlier && theme.intersection(subject.searchTerms).count >= 3 &&
+                turns.indices.contains(root + 2) &&
                 revisitsEdit(turns[root + 1][0].text, turns[root + 2][0].text)
             var bytes = anchor[0].text.utf8.count + anchor[1].text.utf8.count
             for i in turns.indices.suffix(from: root + 1).prefix(2) {
@@ -140,7 +160,7 @@ extension TaskContext {
                 let matches = terms(user)
                 let shared = theme.intersection(matches)
                 let answers = previous.text.contains(where: { "?？".contains($0) })
-                let direct = rollback || amendment(user) || response != nil || hasChoice(user)
+                let direct = reversal || rollback || amendment(user) || response != nil || hasChoice(user)
                 var hits = [String]()
                 _ = original.score(user, matches: &hits)
                 // A shared preposition must not turn one incidental noun
