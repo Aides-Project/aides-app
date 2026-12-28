@@ -97,8 +97,8 @@ struct PreferredNameSource: View {
                 Text(ccText("Remove other sources, attachments, targets and actions first.",
                             "请先移除其他来源、附件、目标设备和操作。"))
             } else {
-                Text(ccText("Only this message and your name go to the host’s local model. No history, instructions or tools. The reply stays in this chat on paired devices. A name you give in this message takes priority.",
-                            "只把本条消息和称呼交给主机的本地模型，不带前文、个人指令或工具。回复会保留在聊天中，已配对设备可见。本条写明的称呼优先。"))
+                Text(ccText("Only this message and your name go to the host’s local model. No history, personal instructions or tools. A name you give for yourself in this message takes priority. The reply stays in this chat on paired devices.",
+                            "只把本条消息和你的称呼交给主机的本地模型，不带前文、个人指令或工具。你在本条消息中为自己指定的称呼优先。回复会保留在聊天中，已配对设备可见。"))
                     .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 if let preview, let name = preview.name, let use = preview.use {
                     Text(verbatim: name).privacySensitive().textSelection(.enabled)
