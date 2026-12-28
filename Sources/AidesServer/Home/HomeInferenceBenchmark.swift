@@ -5,26 +5,53 @@ import Darwin
 import Synchronization
 import Foundation
 
-/// Runs only the Home classifier, in a fresh temporary store. No Host,
+/// Runs Home inference in a fresh temporary store. No Host,
 /// HTTP listener, user workspace, download, or notification is involved.
 enum HomeInferenceBenchmark {
     @TaskLocal static var attempted: (@Sendable (Int) -> Void)?
     @TaskLocal static var dispatched: (@Sendable () -> Void)?
 
-    struct Sample: Decodable {
+    static let windows = [512, 1_024, 2_048, 4_096, 8_192, 16_384, 32_768]
+    static let fieldBytes = 131_072
+    static let contextBytes = 262_144
+
+    struct Sample: Decodable, Sendable {
+        enum Mode: String, Decodable, Sendable { case queuedCorrection, reply }
+        struct Turn: Decodable, Sendable {
+            let question: String
+            let answer: String
+        }
+
         let id: String
         let evidence: [String]
         let window: Int?
         let foreground: String?
         let requiredEvidence: [Int]?
         let candidate: HomeDecision?
+        let mode: Mode?
+        let question: String?
+        let language: String?
+        let history: [Turn]?
+        let includeReply: Bool?
 
         var policy: String {
+            if let mode { return mode.rawValue }
             if let candidate { return candidate.rawValue }
             return window != nil ? "fixed" : requiredEvidence == nil ? "default" : "adaptive"
         }
 
         var hasValidCoverage: Bool {
+            if mode == .reply {
+                guard window != nil, candidate == nil, requiredEvidence == nil,
+                      let question, !question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                      (language?.utf8.count ?? 0) <= 32, (history?.count ?? 0) <= 6,
+                      evidence.count <= HomeInferencePurpose.conversation.evidenceLimit else { return false }
+                return (history ?? []).allSatisfy { !$0.question.isEmpty && !$0.answer.isEmpty }
+            }
+            guard question == nil, history == nil, language == nil, includeReply == nil else { return false }
+            if mode == .queuedCorrection {
+                return window != nil && foreground == nil && candidate == nil && requiredEvidence == nil && evidence.count == 2
+            }
             if let candidate {
                 return requiredEvidence == nil && window == nil && (candidate != .queuedCorrection || evidence.count == 2)
             }
@@ -32,9 +59,22 @@ enum HomeInferenceBenchmark {
             return window == nil && !indices.isEmpty && Set(indices).count == indices.count &&
                 indices.allSatisfy { $0 > 0 && $0 <= evidence.count }
         }
+
+        /// Bound raw fields before materializing the escaped model context.
+        /// HomeInference separately limits the complete formatted prompt.
+        func validateFixedInput() throws {
+            guard window != nil else { return }
+            let limit = mode == .reply ? HomeInferencePurpose.conversation : .observation
+            guard evidence.count <= limit.evidenceLimit else { throw HomeInferenceError.insufficientEvidence }
+            let fields = evidence + [question ?? ""] + (history ?? []).flatMap { [$0.question, $0.answer] }
+            guard fields.allSatisfy({ $0.utf8.count <= fieldBytes }),
+                  fields.reduce(0, { $0 + $1.utf8.count }) <= contextBytes else {
+                throw ModelExecutionError.inputLimit
+            }
+        }
     }
 
-    private struct Observation: Encodable {
+    struct Observation: Encodable, Sendable {
         let id: String
         let model: String
         let revision: String
@@ -48,6 +88,8 @@ enum HomeInferenceBenchmark {
         let references: [String]?
         let inputTokens: Int?
         let outputTokens: Int?
+        let firstTextMS: Double?
+        let reply: String?
         let elapsedMS: Int
         let peakRSSBytes: Int
         let peakMLXBytes: Int
@@ -61,7 +103,7 @@ enum HomeInferenceBenchmark {
         return try lines.map { line in
             let sample = try JSONDecoder().decode(Sample.self, from: line)
             guard (1...128).contains(sample.id.utf8.count), sample.hasValidCoverage,
-                  [nil, 512, 1_024, 2_048, 4_096, 8_192].contains(sample.window),
+                  sample.window.map({ windows.contains($0) }) ?? true,
                   seen.insert("\(sample.id):\(sample.policy):\(sample.window ?? 0)").inserted else {
                 throw StorageError("Check case identifiers, comparison windows, and duplicate cases.")
             }
@@ -84,6 +126,16 @@ enum HomeInferenceBenchmark {
 
     static func write(_ data: Data, to url: URL) throws {
         try data.write(to: url, options: .withoutOverwriting)
+    }
+
+    static func requirePrivateDirectory(input: URL, output: URL) throws {
+        let directory = input.deletingLastPathComponent()
+        let attributes = try FileManager.default.attributesOfItem(atPath: directory.path)
+        guard directory.path == output.deletingLastPathComponent().path,
+              (attributes[.ownerAccountID] as? NSNumber)?.uint32Value == geteuid(),
+              let mode = attributes[.posixPermissions] as? NSNumber, mode.intValue & 0o077 == 0 else {
+            throw StorageError("Save synthetic replies only within one private temporary directory.")
+        }
     }
 
     static func run(environment: [String: String]) async throws {
@@ -113,6 +165,9 @@ enum HomeInferenceBenchmark {
             throw StorageError("Use synthetic JSONL, a new output path and an isolated cache with only the selected models.")
         }
         let samples = try cases(Data(contentsOf: input))
+        if samples.contains(where: { $0.includeReply == true }) {
+            try requirePrivateDirectory(input: input, output: output)
+        }
         let directory = fm.temporaryDirectory.appending(path: "aides-home-evaluation-" + UUID().uuidString)
         try fm.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? fm.removeItem(at: directory) }
@@ -130,9 +185,11 @@ enum HomeInferenceBenchmark {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         if let arm {
-            guard samples.count == 1, let sample = samples.first, sample.requiredEvidence == nil, sample.candidate == nil else {
+            guard samples.count == 1, let sample = samples.first, sample.requiredEvidence == nil,
+                  sample.candidate == nil, sample.mode != .queuedCorrection, sample.includeReply != true else {
                 throw StorageError("Run one competition case per process.")
             }
+            try sample.validateFixedInput()
             let result = try await HomeCompetition.run(arm: arm, sample: sample, library: library,
                                                        model: model, foregroundModel: profile(foregroundID))
             var data = try encoder.encode(result)
@@ -144,43 +201,73 @@ enum HomeInferenceBenchmark {
         var reports = Data()
         for sample in samples {
             try Task.checkCancellation()
-            let started = ContinuousClock.now
-            var result: HomeAssessment?
-            var failure: String?
-            let attempts = Mutex([Int]())
-            let dispatches = Mutex(0)
-            do {
-                result = try await $attempted.withValue({ window in attempts.withLock { $0.append(window) } }) {
-                    try await $dispatched.withValue({ dispatches.withLock { $0 += 1 } }) {
-                        if let decision = sample.candidate {
-                            return try await inference.assess(model: model, evidence: sample.evidence, decision: decision, validate: {})
-                        }
-                        if let required = sample.requiredEvidence {
-                            return try await inference.assess(model: model, evidence: sample.evidence,
-                                requiredEvidence: Set(required), allowExtendedWindow: true, validate: {})
-                        }
-                        return try await inference.benchmark(model: model, evidence: sample.evidence, window: sample.window)
-                    }
-                }
-            } catch is CancellationError { throw CancellationError() }
-              catch let error as HomeInferenceError { failure = String(describing: error) }
-              catch let error as MLXRuntimeError { failure = String(describing: error) }
-              catch let error as ModelExecutionError { failure = String(describing: error) }
-              catch { failure = "withheld" }
-            let duration = (ContinuousClock.now - started).components
-            var usage = rusage()
-            getrusage(RUSAGE_SELF, &usage)
-            let row = Observation(id: sample.id, model: id, revision: artifact.revision,
-                policy: sample.policy, attemptedWindows: attempts.withLock { $0 },
-                dispatches: dispatches.withLock { $0 }, requestedWindow: sample.window, window: result?.window, reason: result?.reason.rawValue,
-                suggest: result?.suggest, references: result?.references, inputTokens: result?.inputTokens,
-                outputTokens: result?.outputTokens,
-                elapsedMS: Int(duration.seconds * 1_000 + duration.attoseconds / 1_000_000_000_000_000),
-                peakRSSBytes: Int(usage.ru_maxrss), peakMLXBytes: MLXRuntime.reviewBenchmarkPeakBytes, error: failure)
+            let row = try await observe(sample, model: model, revision: artifact.revision, inference: inference)
             reports.append(try encoder.encode(row))
             reports.append(10)
         }
         try write(reports, to: output)
+    }
+
+    private struct Result: Sendable {
+        var assessment: HomeAssessment?
+        var answer: ModelOutput?
+    }
+
+    private static func evaluate(_ sample: Sample, model: ModelProfile, inference: HomeInference) async throws -> Result {
+        try sample.validateFixedInput()
+        let local = try sample.window.map { try inference.benchmark(at: $0) } ?? inference
+        if let question = sample.question, sample.mode == .reply {
+            let answer = try await local.reply(model: model, question: question, evidence: sample.evidence,
+                history: (sample.history ?? []).map { ($0.question, $0.answer) }, language: sample.language ?? "en") {}
+            return Result(answer: answer)
+        }
+        let assessment: HomeAssessment
+        if let decision = sample.mode == .queuedCorrection ? HomeDecision.queuedCorrection : sample.candidate {
+            assessment = try await local.assess(model: model, evidence: sample.evidence, decision: decision, validate: {})
+        } else if let required = sample.requiredEvidence {
+            assessment = try await local.assess(model: model, evidence: sample.evidence,
+                requiredEvidence: Set(required), allowExtendedWindow: true, validate: {})
+        } else {
+            assessment = try await local.assess(model: model, evidence: sample.evidence) {}
+        }
+        return Result(assessment: assessment)
+    }
+
+    static func observe(_ sample: Sample, model: ModelProfile, revision: String, inference: HomeInference,
+                        peakMLXBytes: @Sendable () -> Int = { MLXRuntime.reviewBenchmarkPeakBytes }) async throws -> Observation {
+        let meter = HomeCompetition.Meter()
+        let attempts = Mutex([Int]())
+        let dispatches = Mutex(0)
+        var result: Result?
+        var failure: String?
+        do {
+            result = try await MLXCompetitionEvent.$report.withValue({ event in _ = meter.record(event) }) {
+                try await $attempted.withValue({ window in attempts.withLock { $0.append(window) } }) {
+                    try await $dispatched.withValue({ dispatches.withLock { $0 += 1 } }) {
+                        try await evaluate(sample, model: model, inference: inference)
+                    }
+                }
+            }
+        } catch is CancellationError { throw CancellationError() }
+          catch let error as HomeInferenceError { failure = String(describing: error) }
+          catch let error as MLXRuntimeError { failure = String(describing: error) }
+          catch let error as ModelExecutionError { failure = String(describing: error) }
+          catch { failure = "withheld" }
+        let timing = meter.finish()
+        let attemptedWindows = attempts.withLock { $0 }
+        let assessment = result?.assessment
+        let answer = result?.answer
+        var usage = rusage()
+        getrusage(RUSAGE_SELF, &usage)
+        return Observation(id: sample.id, model: model.model, revision: revision,
+            policy: sample.policy, attemptedWindows: attemptedWindows,
+            dispatches: dispatches.withLock { $0 }, requestedWindow: sample.window,
+            window: assessment?.window ?? timing.window ?? attemptedWindows.last, reason: assessment?.reason.rawValue,
+            suggest: assessment?.suggest, references: assessment?.references,
+            inputTokens: assessment?.inputTokens ?? answer?.inputTokens ?? timing.inputTokens,
+            outputTokens: assessment?.outputTokens ?? answer?.outputTokens ?? timing.outputTokens,
+            firstTextMS: timing.firstTextMS, reply: sample.includeReply == true ? answer?.text : nil,
+            elapsedMS: Int(timing.elapsedMS), peakRSSBytes: Int(usage.ru_maxrss), peakMLXBytes: peakMLXBytes(), error: failure)
     }
 }
 #endif

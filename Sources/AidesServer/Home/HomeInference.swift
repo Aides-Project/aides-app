@@ -81,6 +81,9 @@ struct HomeInference: Sendable {
     private let library: LocalModelLibrary
     private let client: ModelClient
     private let allowsBackground: @Sendable () -> Bool
+    #if DEBUG
+    private var benchmarkWindow: Int?
+    #endif
 
     init(library: LocalModelLibrary, client: ModelClient = ModelClient(),
          allowsBackground: @escaping @Sendable () -> Bool = HomeInference.hasPowerBudget) {
@@ -106,13 +109,20 @@ struct HomeInference: Sendable {
         model.kind == .mlx && model.downloadAvailable == true && model.connectionID == nil && !model.model.isEmpty
     }
 
-    private static func blocks(_ evidence: [String], purpose: HomeInferencePurpose,
-                               extended: Set<Int> = []) throws -> [ContextBlock] {
+    private func fieldLimit(_ standard: Int) -> Int {
+        #if DEBUG
+        if benchmarkWindow != nil { return HomeInferenceBenchmark.fieldBytes }
+        #endif
+        return standard
+    }
+
+    private func blocks(_ evidence: [String], purpose: HomeInferencePurpose,
+                        extended: Set<Int> = []) throws -> [ContextBlock] {
         guard evidence.count <= purpose.evidenceLimit else { throw HomeInferenceError.insufficientEvidence }
         // Byte limits only bound admission work. MLX measures the actual
         // template tokens before dispatch. Never truncate an authorized fact.
         for (index, fact) in evidence.enumerated() {
-            let limit = extended.contains(index + 1) ? 32_768 : 8_192
+            let limit = fieldLimit(extended.contains(index + 1) ? 32_768 : 8_192)
             guard fact.utf8.count <= limit, !fact.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw HomeInferenceError.insufficientEvidence
             }
@@ -163,7 +173,7 @@ struct HomeInference: Sendable {
                         requiredEvidence: Set<Int> = [], expectedReason: HomeAssessment.Reason? = nil,
                         comparison: HomeQueuedCorrection? = nil, predicate: HomeDecision? = nil,
                         validate: @escaping Validation) async throws -> HomeAssessment {
-        let blocks = try Self.blocks(evidence, purpose: .observation, extended: extended)
+        let blocks = try self.blocks(evidence, purpose: .observation, extended: extended)
         guard requiredEvidence.allSatisfy({ $0 > 0 && $0 <= blocks.count }), expectedReason?.positive != false else {
             throw HomeInferenceError.insufficientEvidence
         }
@@ -219,24 +229,29 @@ struct HomeInference: Sendable {
     }
 
     #if DEBUG
-    /// A fixed comparison arm never expands or changes the production policy.
+    /// Scope the fixed budget to a value copy in the offline runner. The
+    /// production coordinator and adaptive comparisons retain their defaults.
+    func benchmark(at window: Int) throws -> Self {
+        guard HomeInferenceBenchmark.windows.contains(window) else { throw ModelExecutionError.inputLimit }
+        var fixed = self
+        fixed.benchmarkWindow = window
+        return fixed
+    }
+
     func benchmark(model: ModelProfile, evidence: [String], window: Int?) async throws -> HomeAssessment {
         guard let window else { return try await assess(model: model, evidence: evidence) {} }
-        guard [512, 1_024, 2_048, 4_096, 8_192].contains(window) else { throw ModelExecutionError.inputLimit }
-        // Every fixed arm sees the same intact facts. No required IDs or
-        // expected reason are injected into a blind comparison.
-        let all = Set(1...HomeInferencePurpose.observation.evidenceLimit)
-        return try await assess(model: model, evidence: evidence, windows: [window], extended: all) {}
+        return try await benchmark(at: window).assess(model: model, evidence: evidence) {}
     }
     #endif
 
     func reply(model: ModelProfile, question: String, evidence: [String],
                history: [(question: String, answer: String)] = [], language: String, drafting: Bool = false,
                validate: @escaping Validation) async throws -> ModelOutput {
-        guard !question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, question.utf8.count <= 16_384 else {
+        guard !question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              question.utf8.count <= fieldLimit(16_384) else {
             throw ModelExecutionError.inputLimit
         }
-        let blocks = try Self.blocks(evidence, purpose: .conversation)
+        let blocks = try self.blocks(evidence, purpose: .conversation)
         let messages = history.suffix(6).flatMap { turn in
             [ModelMessage(role: .user, text: turn.question, localOnly: true),
              ModelMessage(role: .assistant, text: turn.answer, localOnly: true)]
@@ -267,15 +282,30 @@ struct HomeInference: Sendable {
         return result.output
     }
 
+    private func budget(windows: [Int], capacity: Int, background: Bool) throws
+        -> (windows: [Int], inputBytes: Int, timeout: Duration) {
+        let timeout: Duration = background ? .seconds(20) : .seconds(90)
+        #if DEBUG
+        if let fixed = benchmarkWindow {
+            // A smaller model must not be reported as a successful larger arm.
+            guard fixed <= capacity else { throw MLXRuntimeError.contextExceeded }
+            return ([fixed], HomeInferenceBenchmark.contextBytes, fixed > 8_192 ? .seconds(180) : timeout)
+        }
+        #endif
+        return (windows, 65_536, timeout)
+    }
+
     private func generate(model: ModelProfile, purpose: HomeInferencePurpose, context: ModelContext,
                           windows: [Int], validate: @escaping Validation) async throws -> (output: ModelOutput, window: Int) {
         let background = purpose == .observation
-        let deadline = ContinuousClock.now + (background ? .seconds(20) : .seconds(90))
+        let started = ContinuousClock.now
         guard Self.eligible(model), let variant = await library.variant(for: model.model) else {
             throw HomeInferenceError.unavailable
         }
         let capacity = min(model.contextLength ?? variant.defaultContextLength, variant.contextLength)
-        guard capacity >= 512, try context.inputBytes() <= 65_536 else { throw ModelExecutionError.inputLimit }
+        let plan = try budget(windows: windows, capacity: capacity, background: background)
+        let deadline = started + plan.timeout
+        guard capacity >= 512, try context.inputBytes() <= plan.inputBytes else { throw ModelExecutionError.inputLimit }
         try CloudBoundary.validate(context, local: true)
         let check: Validation = {
             try Task.checkCancellation()
@@ -284,7 +314,7 @@ struct HomeInference: Sendable {
             try Task.checkCancellation()
             guard ContinuousClock.now < deadline else { throw HomeInferenceError.timeout }
         }
-        return try await Self.fit(windows: windows, capacity: capacity, validate: check) { window, dispatch in
+        return try await Self.fit(windows: plan.windows, capacity: capacity, validate: check) { window, dispatch in
             let guarded = client.checkingDispatch(dispatch)
             var selected = model
             selected.contextLength = window
