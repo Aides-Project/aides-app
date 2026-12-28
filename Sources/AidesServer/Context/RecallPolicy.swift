@@ -227,7 +227,7 @@ struct LookupIntent {
         let body = located.replacingOccurrences(of:located == object ? qualifiers : "^(?:名为|\(read)|\(examine))",with:"",options:.regularExpression)
             .replacingOccurrences(of:#"(\#(prohibition)(?:再)?(?:打开|读取?|查[阅看]?|看|使用|用))(?=[\p{L}\p{N}_-])"#,
                                   with:"$1 ",options:.regularExpression)
-            .replacingOccurrences(of:#"(\.[a-z][a-z0-9]{0,9})(和|与|以?及|对比|而非|而不是)(?=[\p{L}\p{N}_-]+\.)"#,
+            .replacingOccurrences(of:#"(\.[a-z][a-z0-9]{0,9})\s*(和|与|以?及|对比|而非|而不是)(?=[\p{L}\p{N}_-]+\.)"#,
                                   with:"$1 $2 ",options:.regularExpression)
         let list = listing && body.replacing(name,with:"").wholeMatch(of:/[\s、]*(?:(?:and|与|和|及)[\s、]*)?/) != nil
         let veto = denied ? body.range(of:negative,options:.regularExpression) : nil
