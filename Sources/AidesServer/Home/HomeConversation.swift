@@ -16,7 +16,9 @@ private extension HomeListIntent {
         else { return nil }
         let record = String(parts[0][cue.range.upperBound...])
         let clock = /[0-9]{1,2}:[0-9]{2}/
-        guard parts.count == 2, !language.workspace, record.matches(of: clock).count == 1 else { return false }
+        // A single timestamp in a compound statement may belong to a different event.
+        guard parts.count == 2, !language.workspace, !record.contains(/[,，、&并且或]|\b(?:and|or)\b|以及/),
+              record.matches(of: clock).count == 1 else { return false }
         let query = String(parts[1]).replacing(scope, with: "")
         let time = /\b(?:when|what time)(?: did| was| is)?\b|几点|什么时间/
         guard query.matches(of: time).count == 1 else { return false }
