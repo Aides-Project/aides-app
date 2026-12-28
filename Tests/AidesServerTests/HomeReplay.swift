@@ -37,13 +37,14 @@ extension HomeReplayTests {
 
 enum HomeReplay {
     enum Invalid: Error { case story, event, fixture, item, input }
-    enum Fixture: String, Decodable { case empty, approval, calendar, accounts }
+    enum Fixture: String, Decodable { case empty, approval, calendar, accounts, tasks }
     enum Device: String, Codable { case owner, peer }
 
     struct Story: Decodable {
         let id: String
         let fixture: Fixture
         let localOnly: Bool?
+        let tasks: [HomeReplayTasks.Seed]?
         let events: [Event]
     }
 
@@ -52,6 +53,8 @@ enum HomeReplay {
         let device: Device?
         let save: String?
         let use: String?
+        let conversation: String?
+        let task: String?
         let index: Int?
         let seconds: Int?
         let time: String?
@@ -105,17 +108,26 @@ enum HomeReplay {
         var claims = 0
         var elapsedMS = 0.0
         var taskStatus: WorkStatus?
+        var taskVersion: String?
         var derived: [Derived] = []
         var receipts: [String: Receipt] = [:]
 
         /// Pure inspection of the post-event value already used for the
         /// counters. No Home request, new transaction or additional tick.
-        mutating func observe(_ state: ServerState, device: UUID, now: Date, dismissed: HomeAgentItem?) {
+        mutating func observe(_ state: ServerState, device: UUID, now: Date, dismissed: HomeAgentItem?, task: UUID? = nil) {
             guard status == 200, (try? state.requirePairedDevice(device)) != nil,
                   let workspace = state.workspaceID else { return }
             let ledger = state.homeAgent ?? HomeAgentLedger(workspace: workspace)
             guard ledger.workspace == workspace, ledger.active(now) else { return }
             let candidates = state.homeCandidates(for: device, now: now)
+            if let task, let offset = state.homeRunOffset(task),
+               let row = state.homeOverviewTask(at: offset, device: device, now: now),
+               row.status != .waiting || candidates.contains(where: {
+                   $0.taskID == task && ledger.visible($0, now: now) && state.permitsHomeAction($0)
+               }) {
+                taskStatus = row.status
+                taskVersion = row.reference.version
+            }
             for item in candidates where state.permitsHomeAction(item) {
                 let entry = ledger.entries[item.version]
                 if ledger.visibleKind(item, now: now) {
@@ -150,8 +162,16 @@ enum HomeReplay {
         var now = Date.now
         var report = Report(id: story.id)
         var saved = [String: HomeAgentItem]()
+        // Retain only a random identity and the original saved version's
+        // label. The host owns all history, including access and revocation.
+        var threads = [String: (id: UUID, source: String?)]()
         for event in story.events {
             try Task.checkCancellation()
+            if let label = event.conversation {
+                guard event.op == "ask", !label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                else { throw Invalid.input }
+            }
+            let task = try event.task.map { try host.taskID($0) }
             let start = ContinuousClock.now
             let side = event.device ?? .owner
             let device = side == .owner ? host.owner : host.peer
@@ -183,12 +203,17 @@ enum HomeReplay {
                 case "propose", "deny", "noise", "link", "move", "moveOther", "cancelEvent",
                      "revokeCalendar", "fail", "recover", "failOther", "recoverOther":
                     step.taskStatus = try await host.change(event, on: service, device: device, now: now)
+                case "startTask", "completeTask", "waitTask", "failTask", "resumeTask", "cancelTask", "excludeTask":
+                    guard let task else { throw Invalid.input }
+                    try await HomeReplayTasks.change(event.op, task: task, on: service, device: device, value: event.value)
                 default:
-                    let item = try event.use.map { key in
+                    let thread = event.conversation.flatMap { threads[$0] }
+                    let item = try (event.use ?? thread?.source).map { key in
                         guard let item = saved[key] else { throw Invalid.item }
                         return item
                     }
-                    let action = try await Self.action(event, service: service, device: device, item: item, now: now)
+                    let action = try await Self.action(event, service: service, device: device, item: item,
+                                                       conversation: thread?.id, now: now)
                     if event.op == "race" {
                         guard side == .owner else { throw Invalid.event }
                         let active = service, time = now
@@ -201,6 +226,9 @@ enum HomeReplay {
                         step.granted = try await service.homeClaim(action, device: device, now: now).granted
                     } else {
                         step.snapshot = try await service.homeAction(action, device: device, now: now)
+                        if let label = event.conversation, let id = action.conversationID {
+                            threads[label] = (id, event.use ?? thread?.source)
+                        }
                     }
                 }
             } catch let rejection as AbortError where (400...499).contains(rejection.status.code) {
@@ -220,8 +248,8 @@ enum HomeReplay {
             step.runs = state.runs.count
             step.calls = state.context.calls.count
             let observedAt = max(now, .now)
-            step.observe(state, device: device, now: observedAt, dismissed: event.use.flatMap { saved[$0] })
-            if step.status == 200, step.taskStatus == nil {
+            step.observe(state, device: device, now: observedAt, dismissed: event.use.flatMap { saved[$0] }, task: task)
+            if step.status == 200, task == nil, step.taskStatus == nil {
                 step.taskStatus = host.taskStatus(in: state, device: device, now: observedAt)
             }
             report.steps.append(step)
@@ -230,7 +258,7 @@ enum HomeReplay {
     }
 
     private static func action(_ event: Event, service: AidesService, device: UUID,
-                               item: HomeAgentItem?, now: Date) async throws -> HomeAgentAction {
+                               item: HomeAgentItem?, conversation: UUID?, now: Date) async throws -> HomeAgentAction {
         let state = await service.store.snapshot()
         guard let workspace = state.workspaceID else { throw Invalid.fixture }
         switch event.op {
@@ -256,7 +284,7 @@ enum HomeReplay {
             var question = HomeAgentAction(workspaceID: workspace, action: .ask, item: item)
             question.question = text
             question.language = event.language ?? "en"
-            question.conversationID = UUID()
+            question.conversationID = conversation ?? UUID()
             return question
         case "clear":
             return HomeAgentAction(workspaceID: workspace, action: .clear)

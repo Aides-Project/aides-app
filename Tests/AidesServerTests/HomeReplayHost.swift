@@ -14,6 +14,7 @@ struct HomeReplayHost {
     private var approval: ActionFixture?
     private var calendar: HomeLinksTests.Fixture?
     private var accounts: (first: UUID, other: UUID)?
+    private var taskIDs = [String: UUID]()
 
     init(_ story: HomeReplay.Story) async throws {
         switch story.fixture {
@@ -32,18 +33,21 @@ struct HomeReplayHost {
             service = f.service
             owner = f.owner
             peer = f.peer
-        case .empty, .accounts:
+        case .empty, .accounts, .tasks:
             let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             root = folder
             do {
                 let workspace = folder.appending(path: "host")
-                if story.fixture == .empty {
+                if story.fixture != .accounts {
                     let host = try Host(environment: ["AIDES_DATA_DIR": workspace.path,
                         "AIDES_MODEL_CACHE_DIR": folder.appending(path: "weights").path])
                     let server = try await AidesService(host: host)
                     service = server
                     owner = try await server.pair(code: host.createInvite(), name: "A").deviceID
                     peer = try await server.pair(code: host.createInvite(), name: "B").deviceID
+                    if story.fixture == .tasks {
+                        taskIDs = try await HomeReplayTasks.seed(story.tasks ?? [], on: server, owner: owner, peer: peer)
+                    }
                 } else {
                     let f = try await AccountFixture(workspace)
                     let first = try await f.connect(), other = try await f.connect()
@@ -69,6 +73,11 @@ struct HomeReplayHost {
     }
 
     func cleanup() { try? FileManager.default.removeItem(at: root) }
+
+    func taskID(_ name: String) throws -> UUID {
+        guard let id = taskIDs[name] else { throw Invalid.input }
+        return id
+    }
 
     func taskStatus(in state: ServerState, device: UUID, now: Date) -> WorkStatus? {
         guard state.homeAgent?.active(now) != false, let task = approval?.request.taskID,
