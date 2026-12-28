@@ -138,6 +138,7 @@ struct MemoryHierarchyWindowTests {
     }
 
     private func render(folder: URL, context: Bool) async throws {
+        let quick = ProcessInfo.processInfo.environment["AIDES_CONTEXT_SCOPE_QUICK"] == "1"
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let name = "aides.memory.tests." + UUID().uuidString
         let preferences = try #require(UserDefaults(suiteName: name))
@@ -192,6 +193,7 @@ struct MemoryHierarchyWindowTests {
                         let chat = Chat(title: zh ? "画册" : "Booklet", role: .task, projectID: project.id, areaID: area.id)
                         workspace.state.chats = [chat]
                         for screen in ["project", "chat", "sources", "stale", "message", "cloud", "reply"] {
+                            if quick && screen != "cloud" && (index != 0 || !["sources", "stale", "message"].contains(screen)) { continue }
                             do {
                                 try await exercise(workspace, scope: screen == "chat" ? .chat(chat.id) : .project(project.id),
                                                    prefs: preferences, theme: theme, narrow: narrow, zh: zh,
@@ -218,7 +220,9 @@ struct MemoryHierarchyWindowTests {
         let content: AnyView
         switch screen {
         case "sources", "cloud", "stale", "message":
-            let model = try #require(workspace.state.chatModels.first { $0.kind.isLocal == (screen != "cloud") })
+            let model = try #require(workspace.state.chatModels.first {
+                screen == "cloud" ? $0.kind == (narrow ? .qwen : .openAI) : $0.kind.isLocal
+            })
             var chat = try #require(workspace.state.chats.first)
             chat.modelID = model.id
             workspace.state.chats = [chat]
@@ -348,7 +352,25 @@ struct MemoryHierarchyWindowTests {
                 try await press("chat-context-lookup")
                 try await settle { named(L10n.text("Lookups may send this cloud model permitted results beyond your selection, including other areas and projects. Local-only content is excluded.")) != nil }
                 try await reveal("chat-context-lookup")
+                let model = try #require(workspace.state.chatModels.first { $0.id == workspace.state.chats.first?.modelID })
+                let recipient = (zh ? "接收方 · " : "Recipient · ") + workspace.state.billingLabel(for: model)
+                let frame = try #require(named(recipient)?.accessibilityFrame?())
+                #expect(host.bounds.contains(host.convert(panel.convertFromScreen(frame), from: nil)))
                 try capture(screen)
+                let original = workspace.state
+                defer { workspace.state = original }
+                if narrow {
+                    let index = try #require(original.cloudConnections?.firstIndex { $0.id == model.connectionID })
+                    workspace.state.cloudConnections?[index].isEnabled = false
+                } else {
+                    let alternate = try #require(original.cloudConnections?.first { $0.method == .chatGPTSubscription })
+                    let changed = workspace.state.enableCloudConnection(alternate.id)
+                    try #require(changed)
+                }
+                workspace.state.revision += 1
+                try await settle { named(L10n.text("Review sources after a model or permission change.")) != nil }
+                #expect(named(recipient) == nil && control("chat-context-lookup") == nil)
+                #expect(workspace.turnSelections.isEmpty)
                 return
             }
             let excerpt = zh ? "折页用 A5。" : "Use A5 for the leaflet."

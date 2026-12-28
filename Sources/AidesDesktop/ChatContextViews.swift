@@ -151,6 +151,9 @@ struct ChatContextPicker: View {
         let required = selection.lookup && selection.requiresCloudLookup(in: options)
         return Section {
             VStack(alignment: .leading, spacing: 6) {
+                Text(verbatim: ccText("Recipient · ", "接收方 · ") + workspace.state.billingLabel(for: model))
+                    .desktopUIFont(.body, weight: .semibold)
+                    .fixedSize(horizontal: false, vertical: true)
                 Toggle(L10n.text("Allow up to 3 additional lookup requests"), isOn: $selection.lookup)
                     .accessibilityIdentifier("chat-context-lookup")
                     .disabled(required || selection.canvasSummary != nil || selection.selectedOnly == true)
