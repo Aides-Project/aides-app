@@ -187,9 +187,13 @@ struct MemoryHierarchyWindowTests {
                         let chat = Chat(title: zh ? "画册" : "Booklet", role: .task, projectID: project.id, areaID: area.id)
                         workspace.state.chats = [chat]
                         for screen in ["project", "chat", "sources", "cloud", "reply"] {
-                            try await exercise(workspace, scope: screen == "chat" ? .chat(chat.id) : .project(project.id),
-                                               prefs: preferences, theme: theme, narrow: narrow, zh: zh,
-                                               folder: folder, screen: screen)
+                            do {
+                                try await exercise(workspace, scope: screen == "chat" ? .chat(chat.id) : .project(project.id),
+                                                   prefs: preferences, theme: theme, narrow: narrow, zh: zh,
+                                                   folder: folder, screen: screen)
+                            } catch {
+                                Issue.record(error, "Scope capture failed for \(screen), narrow=\(narrow), zh=\(zh)")
+                            }
                         }
                         continue
                     }
@@ -280,6 +284,7 @@ struct MemoryHierarchyWindowTests {
                 host.layoutSubtreeIfNeeded()
                 if ready() { return }
             } while ContinuousClock.now < end
+            if !screen.isEmpty { try capture(screen + "-missing") }
             try #require(ready(), sourceLocation: sourceLocation)
         }
         func capture(_ stage: String) throws {
@@ -324,9 +329,21 @@ struct MemoryHierarchyWindowTests {
             #expect(workspace.turnSelections[chat.id]?.selectedOnly == true)
             return
         }
+        // SwiftUI propagates DisclosureGroup's identifier to its children on
+        // macOS. Check the actual visible fields, not a child identifier.
+        func containsText(_ text: String) -> Bool {
+            elements().contains { node in
+                let label = node.accessibilityLabel?() ?? ""
+                let title = node.accessibilityTitle?() ?? ""
+                let value = (node.accessibilityValue?() as? String) ?? ""
+                return [label, title, value].contains { $0.contains(text) }
+            }
+        }
         if screen == "reply" {
             try await press("chat-source-list")
-            try await settle { control("chat-source-edit-memory") != nil }
+            try await settle {
+                containsText(zh ? "第 2 版" : "Version 2") && containsText(zh ? "第 3 版" : "Version 3")
+            }
             try capture(screen)
             return
         }
@@ -334,7 +351,8 @@ struct MemoryHierarchyWindowTests {
         if !screen.isEmpty {
             try await settle { control("memory-paused-parent") != nil }
             try await press("memory-inherited")
-            try await settle { control("memory-parent") != nil }
+            try await settle { containsText(zh ? "每段不超过三句话。" : "Keep paragraphs under three sentences.") }
+            #expect(containsText(zh ? "保留全部图注。" : "Keep all captions."))
             try capture(screen)
             return
         }
