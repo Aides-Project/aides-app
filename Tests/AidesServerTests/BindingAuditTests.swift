@@ -7,7 +7,7 @@ struct BindingAuditTests {
     private func prepare(_ f: OperationFixture, _ question: String, siblings: Bool = false,
                          reversed: Bool = false, granting only: String? = nil,
                          identical: Bool = false, manual: Bool = false, picked: Bool = false,
-                         secondGuide: Bool = false,
+                         secondGuide: Bool = false, titles: Bool = false,
                          guideRule: String = "Read details.md first.",
                          appendix: String = "Reference K-51. Respect the user's limit.") async throws -> (TurnSession, ClaimedReply) {
         let chat = ContinuityConversation(fixture: f)
@@ -22,11 +22,13 @@ struct BindingAuditTests {
              "connectors":[{"id":"records","name":"Records","entry":"connector/records.json"}],
              "skills":[{"id":"desk-audit","name":"Batch guide","description":"Check the sample.","entry":"skills/desk-audit/SKILL.md"}\(extra)]}
             """
-            let collections = keys.map { #"{"id":"\#($0)","schema":{"type":"object"}}"# }
+            let fields = titles ? #","properties":{"title":{"type":"string"}}"# : ""
+            let query = titles ? #","filter":{"type":"object"},"where":{"type":"array","items":{"type":"object"}}"# : ""
+            let collections = keys.map { #"{"id":"\#($0)","schema":{"type":"object"\#(fields)}}"# }
             let ops = keys.map { key in
                 """
                 {"id":"\(key)","name":"Shelf \(key)","description":"List shelf \(key)",
-                 "input":{"type":"object","properties":{"limit":{"type":"integer"}},"required":["limit"]},
+                 "input":{"type":"object","properties":{"limit":{"type":"integer"}\(query)},"required":["limit"]},
                  "output":{"type":"object"},"availability":["agent"],"effects":["read"],
                  "execution":{"adapter":"storage","collection":"\(key)","action":"list"}}
                 """
@@ -51,7 +53,11 @@ struct BindingAuditTests {
             var data = ComponentDataset(area: area, name: "Shelf", definition: schema, manager: pack.installation)
             for key in keys {
                 let label = identical ? "same" : key
-                data.records[key] = (1...5).map { .object(["id": .string("record-\(label)-\($0)")]) }
+                data.records[key] = (1...5).map { i in
+                    var row: [String:CJ] = ["id": .string("record-\(label)-\(i)")]
+                    if titles { row["title"] = .string(i == 2 ? "Wild Fern" : "Orchid") }
+                    return .object(row)
+                }
             }
             state.components.datasets[data.id] = data
             try state.bind(binding)
@@ -648,5 +654,55 @@ extension BindingAuditTests {
         #expect((await latest()).agentReceipts(claim.run.id).count == 1)
         let reply = try turn.plan(.reply, model: f.model).input.reviewableText()
         #expect(reply.contains("record-\(operation)-3") && !reply.contains("record-\(operation)-4"))
+    }
+}
+
+extension BindingAuditTests {
+    @Test(arguments: [("Find the record titled Wild Fern in Cedar desk.", true),
+                      ("在 Cedar desk 中查找标题为 Wild Fern 的记录。", true),
+                      ("Show the titles of the first two records from Cedar desk.", false)],
+          [false, true])
+    func exactRecordTitle(_ request: (String, Bool), _ useWhere: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let (seed, claim) = try await prepare(f, request.0, titles: true)
+        let store = f.service.store
+        let latest: @Sendable () async -> ServerState = { await store.snapshot() }
+        var turn = seed
+        _ = try turn.prepareLookup(model: f.model)
+        let list = try #require(turn.offers.first { $0.op == "read_operation" })
+        func read(_ title: String?) -> String {
+            let condition = title.map { value in useWhere ?
+                #","where":[{"field":"title","op":"eq","value":"\#(value)"}]"# :
+                #","filter":{"title":"\#(value)"}"# } ?? ""
+            return #"{"requests":[{"op":"read_operation","handle":"\#(list.handle)","input":{"limit":2\#(condition)}}]}"#
+        }
+        if request.1 {
+            for title in [nil, "Orchid", "Wild"] {
+                var check = turn
+                await #expect(throws: LookupFailure.self) { try await check.evaluate(read(title), latest: latest) }
+            }
+            #expect((await latest()).agentReceipts(claim.run.id).isEmpty)
+        }
+        _ = try await turn.evaluate(read(request.1 ? "Wild Fern" : nil), latest: latest)
+        let evidence = try turn.evidence()
+        let fitted = try turn.plan(.reply, model: f.model)
+        let visible = try fitted.input.reviewableText()
+        #expect(visible.contains("record-loans-2"))
+        #expect(visible.contains("record-loans-1") == !request.1)
+        var recovered = seed
+        try await recovered.restore(evidence, latest: latest)
+        #expect(try recovered.plan(.reply, model: f.model).input.reviewableText().contains("record-loans-2"))
+        try await f.sendFollowUp(to: claim, mode: .steer, "Read only the entry titled Orchid in Cedar desk.")
+        let state = await latest()
+        let update = try turn.syncSteering(in: state)
+        try #require(!update.entries.isEmpty)
+        #expect(throws: ApprovalExpired.self) { try fitted.fittedReads?.validate(update) }
+        var after = seed
+        try await after.restore(evidence, latest: latest)
+        for var t in [turn, after] {
+            #expect(try !t.plan(.reply, model: f.model).input.reviewableText().contains("record-loans-2"))
+        }
+        #expect((await latest()).agentReceipts(claim.run.id).count == 1)
     }
 }
