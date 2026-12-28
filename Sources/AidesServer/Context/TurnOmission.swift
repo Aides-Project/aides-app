@@ -22,7 +22,6 @@ struct TurnOmission {
             of: #"[,，](?!\s*(?:#?\d|(?:本次|这次|请|先)?(?:别|不要|请勿|不|忽略|跳过|排除)|(?:do not|don['’]t|ignore|exclude)\b))|\bbut\b|但是"#,
             with: "\n", options: .regularExpression)
         let address = #"(?:第\s*[0-9一二两三四五六七八九十百零〇、和及至到第\s-]+|上一?|前一)(?:轮|回合|条消息)|\b(?:turns?|exchanges?|messages?)\s*(?:number\s*)?#?\s*\d+|\b(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|last|previous|\d+(?:st|nd|rd|th))\s+(?:turn|exchange|message)\b"#
-        let names = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth"]
         let forwarding = #"(?:转发|转给|发给|发送|传给|传入|传至|传递|上传|外发|传(?!播))"#
         let veto = #"(?:忽略|跳过|排除|略过|撇开|不(?:用|采纳|计入|考虑|参考|引用|看|算|使用|\#(forwarding))"# +
             #"|(?:请勿|不要|禁止|别)(?:再)?(?:用|看|读(?:取)?|引用|参考|采纳|考虑|使用|依据|根据|计入|包含|\#(forwarding)|把(?=.{1,64}\#(forwarding)))"# +
@@ -62,7 +61,7 @@ struct TurnOmission {
             for hit in refs {
                 let number: Int?
                 if let raw = hit.1 { number = Self.ordinal(raw) }
-                else if let raw = hit.2, let n = names.firstIndex(of: String(raw)) { number = n + 1 }
+                else if let raw = hit.2, let n = Self.names.firstIndex(of: String(raw)) { number = n + 1 }
                 else { number = hit.2.flatMap { Int($0.dropLast(2)) } }
                 guard let number, number > 0 else { ambiguous = true; continue }
                 ordinals.insert(number)
@@ -77,6 +76,30 @@ struct TurnOmission {
             }
         }
         if !last && ordinals.isEmpty && !ambiguous && topic == nil { return nil }
+    }
+
+    private static let names = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth"]
+
+    /// An explicit transformation has a source even if the result has no
+    /// words in common with it. Only a complete, single-operand request
+    /// qualifies. An example, extra user content or a new subject does not.
+    static func transformationSource(_ text: String) -> Int? {
+        guard text.utf8.count <= 256,
+              text.contains("轮") || text.contains("回合") || text.contains("条消息") ||
+                text.localizedCaseInsensitiveContains("turn") ||
+                text.localizedCaseInsensitiveContains("exchange") ||
+                text.localizedCaseInsensitiveContains("message") else { return nil }
+        let body = text.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        if let match = body.wholeMatch(of: /(?:please )?(?:summari[sz]e|paraphrase|rephrase|rewrite|translate|repeat) (?:the )?(?:(?:answer|reply|text|message) (?:from|in|to) )?(?:(?:turn|exchange|message) (?:number )?#?([0-9]+)|([a-z]+|[0-9]+(?:st|nd|rd|th)) (?:turn|exchange|message))[.!]?/) {
+            if let digits = match.1 { return Int(digits) }
+            guard let name = match.2 else { return nil }
+            if let i = names.firstIndex(of: String(name)) { return i + 1 }
+            return Int(name.dropLast(2))
+        }
+        if let match = body.wholeMatch(of: /请?(?:总结|概括|复述|改写|翻译)(?:一下)?第\s*([0-9一二两三四五六七八九十]+)\s*(?:轮|回合|条消息)(?:的?(?:答复|回答|回复|内容|对话))?[。！]?/) {
+            return ordinal(match.1)
+        }
+        return nil
     }
 
     private static func ordinal(_ raw: Substring) -> Int? {
