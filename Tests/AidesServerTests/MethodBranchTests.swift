@@ -7,6 +7,13 @@ import Testing
 extension AgentScaleTests {
     @Test(arguments: [
         ("For the quiet shift read 4 rows. For the live shift read 8 rows.", "Switch to the quiet shift.", 4),
+        ("Quiet: 4 rows. Live: 8 rows.", "Use the live shift after all.", 8),
+        ("Inspect four rows for the quiet shift. Inspect eight rows for the live shift.", "Our choice is to use the quiet shift.", 4),
+        ("For live use 8 rows. For quiet use 4 rows.", "Switch to the quiet shift.", 4),
+        ("For live use 8 rows. For quiet use 4 rows.", "Switch to the quiet team.", 0),
+        ("Quiet: 4 rows. Live: 8 rows.", "Use the quiet shift alternative.", 0),
+        ("Quiet: 4 rows. Quiet shift: 8 rows.", "Use the quiet shift.", 8),
+        ("Quiet: 4 rows. Live: 8 rows. If unsure read 9 rows.", "Use the quiet shift.", 0),
         ("For the live shift read 8 rows. For the quiet shift read 4 rows.", "Switch to the quiet shift.", 4),
         ("For the live shift use limit eight. For the quiet shift use limit four.", "Switch to the quiet shift.", 4),
         ("For the quiet shift use limit 4. For the live shift use limit 8.", "Switch to the quiet shift.", 4),
@@ -23,6 +30,9 @@ extension AgentScaleTests {
 
     @Test(arguments: [
         ("For Catalog 0 use limit four. For other catalogs use limit eight.", 4),
+        ("Inspect 4 rows for Catalog 0. Inspect 8 rows for other catalogs.", 4),
+        ("Catalog 0: 4 rows. Other catalogs: 8 rows.", 4),
+        ("Catalog 0 archive: 4 rows. Catalog 0 plans: 8 rows.", 0),
         ("For other catalogs inspect 8 rows. For Catalog 0 inspect 4 rows.", 4),
         ("Catalog 0: read the first four records. Other catalogs: read the first eight records.", 4),
         ("For Catalog 01 use limit four. For other catalogs use limit eight.", 0),
