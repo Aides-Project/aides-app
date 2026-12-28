@@ -87,12 +87,25 @@ struct ReadConditions: Sendable {
         }
         guard exclusive || page || alternatives || quotedRead else { return }
         let selectedIDs = Set(bindings.values.filter(\.explicit).map { $0.binding.id })
+        let pinnedList = selectedList && selectedIDs.count == 1 &&
+            operations.allSatisfy { !$0.explicit || Self.pagedList($0) }
         var allowed = Set<UUID>(), excludedIDs = Set<UUID>()
         let start = #"(?:(?<![\w-])|(?:[只仅请]|\#(negative)|^\s*)(?:查[看阅询]?|读取?|看|打开|访问))"#
         let end = #"(?:(?![\w-]|\s+\d)|(?=的?(?:前|最多|至多)?[零一二两三四五六七八九十百千万几0-9]+(?:行|条|笔|项记录)))"#
         for (body, quotations) in clauses {
             let excluded = body.range(of: noRead, options: .regularExpression) != nil
-            let count = rowCeiling != nil && !Self.pageCounts(body).isEmpty
+            let sizes = rowCeiling == nil ? [] : Self.pageCounts(body)
+            let count = !sizes.isEmpty
+            // A standalone upper bound may narrow an independent request.
+            // Never treat it as that request or ignore a second object.
+            if excluded, pinnedList, let prefix = body.range(
+                of: #"^\s*(?:please\s+|请)?\#(noRead)\s*(?:more than\s+|超过\s*)"#, options: .regularExpression) {
+                guard sizes.count == 1, let (range, limit) = sizes.first, limit > 0,
+                      prefix.upperBound == range.lowerBound,
+                      body[range.upperBound...].wholeMatch(of: /\s*(?:记录|样本)?\s*/) != nil
+                else { forbidden = true; return }
+                continue
+            }
             let instruction = excluded || asksToRead(body) || (page && count)
             guard instruction || (selectedList && quotations.isEmpty && (exclusive || count)) else { continue }
             // A quoted argument can only match one whole, granted label.
@@ -119,7 +132,7 @@ struct ReadConditions: Sendable {
                 let tail = body[word.upperBound...]
                 // Identify conflicting names too. The selected-ID check
                 // below always vetoes an unselected match, even on its own.
-                let pinned = selectedList && selectedIDs.count == 1 && sources.count == 1
+                let pinned = pinnedList && sources.count == 1
                 if tail.wholeMatch(of: /\s*(?:only|的.*)?/) != nil {
                     return excluded || pinned || sources.contains(where: \.explicit)
                 }
