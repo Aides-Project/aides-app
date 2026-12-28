@@ -8,6 +8,24 @@ import enum MLXLMCommon.Generation
 #endif
 
 struct ProjectFinalReplyTests {
+    @Test func aLiteralEchoIsNotAnInstructionToGuessAShortAnswer() throws {
+        func make(_ text: String, _ purpose: ContextPurpose = .reply) -> ContextPlan {
+            .init(purpose: purpose, input: .init(applicationInstructions: "Test",
+                currentMessage: .init(role: .user, text: text)), trace: .init())
+        }
+        for text in ["只回复 COPY。", "Reply only with PING.", "请仅输出「确认收到」。", "Respond with “ready”."] {
+            #expect(make(text).prefersDirectLocalResponse)
+            #expect(!make(text, .lookup).prefersDirectLocalResponse)
+        }
+        for text in ["只回复数字。", "请解方程，只回复结果。", "Reply only with the winning number.",
+                     "If approved, respond with YES.", "他写了‘只回复 COPY。’请评论。",
+                     "What's next?", "Briefly explain your reasoning.", "只输出这张表里的编号。"] {
+            #expect(!make(text).prefersDirectLocalResponse)
+        }
+        let updated = try make("只回复 COPY。").input.addingUserUpdates(["请接着比较两份意见。"])
+        #expect(!ContextPlan(purpose: .reply, input: updated, trace: .init()).prefersDirectLocalResponse)
+    }
+
     @Test(arguments: [true, false])
     func verifiedProjectSurvivesMissingFinalAnswer(_ limit: Bool) async throws {
         let f = try await OperationFixture()
@@ -21,6 +39,7 @@ struct ProjectFinalReplyTests {
             exchangeLines: { _, _ in throw ModelExecutionError.unavailable },
             localGenerate: { request, _, emit in
                 #expect(request.localDraft == nil)
+                #expect(request.prefersDirectLocalResponse)
                 #if canImport(MLX)
                 let events = AsyncStream<Generation> { stream in
                     stream.yield(.reasoning("hidden project fixture"))
