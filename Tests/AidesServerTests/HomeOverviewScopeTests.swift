@@ -87,6 +87,19 @@ struct HomeOverviewScopeTests {
         }
     }
 
+    @Test func requestedSizeCannotSubstituteForARecheckedReplyPopulation() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        _ = try await queue(10, in: f)
+        let state = await f.service.store.snapshot()
+        let yes = try plan("Did all 10 tasks get a reply?", in: state, by: f.owner, id: UUID())
+        #expect(yes.page.totalMatches == 10 && yes.page.replyCount == 0 && yes.page.hasMore)
+        #expect(!yes.supportsGeneration && yes.tasks.count == 8)
+        let no = try plan("Have all 9 jobs received a response?", in: state, by: f.peer, id: UUID())
+        #expect(no.page.issue == .uncertainFilter && no.tasks.isEmpty && no.page.totalMatches == nil)
+        #expect(!no.supportsGeneration)
+    }
+
     @Test func hiddenMatchChangesInvalidateTheCountAndEarlierOrdinals() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }

@@ -18,6 +18,7 @@ struct HomeOverviewQuery {
     var compare = false
     var requiresList = false
     var replyCheck = false
+    var expectedPopulation: Int?
     var retryAdvice = false
     var absolutePosition: Int?
     var positionPage: Int?
@@ -239,6 +240,9 @@ struct HomeOverviewQuery {
         }
         if exact && deviceRole == nil { return }
         var rest = initialPage ? selection : text
+        if replyCheck && !initialPage {
+            (rest, expectedPopulation) = language.replyPopulation
+        }
         if writing {
             for phrase in ["帮我写", "写一份", "一份", "起草", "简报", "摘要", "汇总", "报告", "草稿", "关于", "所有", "全部"] {
                 rest = rest.replacingOccurrences(of: phrase, with: " ")
@@ -596,6 +600,11 @@ extension ServerState {
             include(item.map { row($0, resolved: task) } ?? .init(item: nil, task: task))
         }
         scan.finish(&page, previous: previous, rechecking: rechecking, exact: query.exact)
+        if let expected = query.expectedPopulation, page.issue == nil, page.totalMatches != expected {
+            var uncertain = HomeOverviewPage(.choose)
+            uncertain.issue = .uncertainFilter
+            return uncertain
+        }
         if ((whole && comparing && !exceptions && page.rows.count < 2) || (retry && page.rows.count != 1)) && page.issue == nil { return .init(.choose) }
         return page
     }

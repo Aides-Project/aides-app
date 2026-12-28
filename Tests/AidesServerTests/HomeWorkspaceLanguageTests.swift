@@ -31,6 +31,27 @@ struct HomeWorkspaceLanguageTests {
         }
     }
 
+    @Test func finishedOutputInventoryHasADifferentSubjectFromAMissingReplyCheck() {
+        for question in ["List every finished reply.", "What responses are ready?", "Show each generated answer.",
+                         "How many replies have been completed?", "请问已经生成的回复有哪些？", "列出全部已完成的答复。"] {
+            let q = HomeOverviewQuery(question)
+            #expect(q.focus == .progress && q.statuses == [.completed] && !q.replyCheck && q.terms.isEmpty, "\(question)")
+        }
+        let narrowed = HomeOverviewQuery("All finished responses from this computer")
+        #expect(narrowed.deviceRole == .origin && narrowed.statuses == [.completed])
+        for question in ["Do all of them have replies?", "Does every task have a reply?", "刚才的任务都已生成回复吗？"] {
+            #expect(HomeOverviewQuery(question).replyCheck, "\(question)")
+        }
+        for question in ["Draft a completed reply", "All of these replies are ready?", "列出没有生成的回复",
+                         "All replies that aren't finished", "Show every message that was delivered",
+                         "List unanswered replies", "给我改写所有已生成的回复"] {
+            #expect(HomeWorkspaceLanguage(question.lowercased()).outputInventory == nil, "\(question)")
+        }
+        let exact = HomeOverviewQuery("Show tasks called ‘Finished responses’")
+        #expect(exact.statuses.isEmpty && exact.terms == ["Finished responses"])
+        #expect(HomeOverviewQuery("新图书馆有两项验收。照明尚未通过。现在能开馆吗？").focus == .general)
+    }
+
     @Test func explicitPageAndEntryAreIndependent() {
         for text in ["the third entry on the first page", "第二页的第四项", "page 2, the second result"] {
             let query = HomeOverviewQuery(text)

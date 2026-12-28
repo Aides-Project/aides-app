@@ -6,11 +6,14 @@ import Foundation
 struct HomeListIntent {
     let language: HomeWorkspaceLanguage
     let quoted: Bool
+    private let endsInQuestion: Bool
 
     init(_ question: String) {
         let parsed = HomeWorkspaceLanguage.subject(question)
         let raw = parsed.body.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
-        language = HomeWorkspaceLanguage(parsed.label == nil ? HomeWorkspaceLanguage.selection(raw) : raw)
+        endsInQuestion = parsed.body.trimmingCharacters(in: .whitespacesAndNewlines).last.map { "？?".contains($0) } ?? false
+        let inventory = parsed.label == nil ? HomeWorkspaceLanguage(raw).outputInventory : nil
+        language = HomeWorkspaceLanguage(parsed.label == nil ? HomeWorkspaceLanguage.selection(inventory ?? raw) : raw)
         quoted = parsed.label != nil
     }
 
@@ -104,9 +107,10 @@ struct HomeListIntent {
 
     var independentScenario: Bool {
         guard !quoted, !language.workspace, !language.refersToList, !singleReference,
-              !has("刚才", "之前的", "previous", "above", "先前", "上次", "上页", "审批", "发起", "设备", "device", "order by"),
-              let question = language.text.firstIndex(where: { $0 == "?" || $0 == "？" }) else { return false }
-        let statement = language.text[..<question]
+              !has("刚才", "之前的", "previous", "above", "先前", "上次", "上页", "审批", "发起", "设备", "device", "order by") else { return false }
+        let question = language.text.firstIndex(where: { $0 == "?" || $0 == "？" })
+        guard endsInQuestion || question != nil else { return false }
+        let statement = language.text[..<(question ?? language.text.endIndex)]
         return statement.contains("。") || statement.contains(". ") || statement.contains("\n")
     }
 }
