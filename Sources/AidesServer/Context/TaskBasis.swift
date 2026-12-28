@@ -450,6 +450,12 @@ extension ContextRequest {
         }
         for source in selection?.workspaceSources ?? [] {
             try state.validateWorkspaceSource(source, for: self)
+            // Search selections use signed locations, not selection.documents.
+            // Only compare titles after verifying the exact workspace copy.
+            if source.kind == .document, !intent.excluded.isEmpty,
+               let doc = state.documents?.first(where: { $0.id == source.id }), intent.excludes(doc.name.lowercased()) {
+                throw Abort(.badRequest, reason:"Remove conflicting sources or clarify which materials to use.")
+            }
         }
     }
 
