@@ -2,7 +2,7 @@ import AidesCore
 import AidesExecution
 import Foundation
 
-enum LookupFailure: Error { case invalidResponse }
+enum LookupFailure: Error { case invalidResponse, mixedPrerequisite }
 
 /// Only user instructions can narrow an existing grant. Never derive
 /// limits from a search result, method description or assistant reply.
@@ -2497,7 +2497,7 @@ struct TurnSession: Sendable {
         if batch.count > 1, batch.contains(where: { $0.op == .read_operation || $0.op == .invoke_operation }),
            batch.contains(where: { $0.op == .load_skill ||
                ($0.op == .read_resource && supplements[$0.handle ?? ""] != nil) }) {
-            throw LookupFailure.invalidResponse
+            throw LookupFailure.mixedPrerequisite
         }
         let targets = try batch.map(resolve)
         let barrier = readBarrier
@@ -2642,9 +2642,12 @@ struct TurnSession: Sendable {
         checked.append(read)
     }
 
-    mutating func fallback(latest: @Sendable () async -> ServerState) async throws {
+    mutating func fallback(after failure: LookupFailure? = nil, latest: @Sendable () async -> ServerState) async throws {
         guard request.basis?.blocksDiscovery != true else { return }
         omissions.append("Lookup incomplete. Used available evidence.")
+        // Rollback discards the proposed handles. Never turn a rejected
+        // procedure plus dependent action into a second, guessed procedure.
+        guard failure != .mixedPrerequisite else { return }
         guard readBarrier == .ready, conditions?.scope == nil else { return }
         guard mailSources.isEmpty, calls > 0, now() < deadline, LookupLimits.permitsRead(after: reads) else { return }
         let current = try beforeLookup(await latest(), verifyFiles: true).catalog

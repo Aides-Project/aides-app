@@ -423,7 +423,7 @@ struct OfflinePlanningProbe {
                 if loop.beginFallback() {
                     turn.planningIncomplete = true
                     let prior = turn.reads
-                    try await turn.fallback(latest:latest)
+                    try await turn.fallback(after: error as? LookupFailure, latest: latest)
                     step.fallbackReads = turn.reads - prior
                 }
             } catch is CancellationError {

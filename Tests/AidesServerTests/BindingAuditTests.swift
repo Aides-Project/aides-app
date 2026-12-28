@@ -473,7 +473,7 @@ extension BindingAuditTests {
         let fallback = loop.beginFallback()
         try #require(fallback)
         turn.planningIncomplete = true
-        try await turn.fallback(latest: latest)
+        try await turn.fallback(after: failure, latest: latest)
         let reads = try turn.evidence().checked(for: turn.request).operations
         #expect(!reads.contains { $0.operation == .read_operation || $0.target?.id == unrelated.binding.id })
         #expect(!turn.items.contains { $0.kind == .skill && $0.source.id == unrelated.binding.id })

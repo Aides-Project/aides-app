@@ -303,7 +303,7 @@ struct TurnPreparation: Sendable {
                 guard decision.beginFallback() else { break }
                 turn.planningIncomplete = true
                 if !Self.noLocalProposal(error) {
-                    do { try await turn.fallback(latest: latestState) }
+                    do { try await turn.fallback(after: error as? LookupFailure, latest: latestState) }
                     catch is SteeringChanged { continue planning }
                     catch let error as StorageError { throw ApprovalExpired(error) }
                 }
