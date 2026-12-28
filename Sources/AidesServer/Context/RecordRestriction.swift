@@ -23,38 +23,32 @@ struct RecordRestriction: Equatable, Sendable {
         // a complete output clause, never a second constraint in that clause.
         let identifier = /\b(?:record|entry|item|with|matching|(?:find|check|read|show)(?: only)?(?: the)?) id(?=\s|[:：=#])|\bid\s*[:：=#]|编号(?=\s*(?:为|是|[:：=#]|[A-Za-z0-9_-]))/.ignoresCase()
         let columns = /(?:include|return|show|list) (?:the )?(?:(?:record|entry|item) )?id(?: (?:and|with) (?:the )?title| for each(?: (?:record|entry|item))?|, (?:then )?(?:the )?title)?/.ignoresCase()
-        // A request for the title *of* a specific alphanumeric key
-        // cannot be satisfied by a title search or by the first page.
-        if let key = direct.firstMatch(of: /\btitle of ([A-Za-z0-9_-]{2,120}) (?:in|from) ([\p{L}\p{N} _-]{1,120})[.!?]?$/.ignoresCase()),
-           key.1.contains(where: \.isLetter), key.1.contains(where: \.isNumber) {
-            kind = .identifier
-            value = String(key.1)
-            guard raw == direct, raw.utf8.count <= 2048,
-                  direct[..<key.range.lowerBound].wholeMatch(of: /(?:please )?(?:read|show|give|find|check)(?: me)? (?:the )?/.ignoresCase()) != nil
-            else { return }
-            let source = key.2.trimmingCharacters(in: .whitespaces)
-            let locations = lists.filter { op in
-                if op.hasListName(source) { return true }
-                guard let split = source.range(of: " in ", options: [.backwards, .caseInsensitive]),
-                      op.localAreaName?.caseInsensitiveCompare(
-                        String(source[split.upperBound...])) == .orderedSame else { return false }
-                return op.hasListName(String(source[..<split.lowerBound]))
-            }
-            if locations.count == 1, let op = locations.first, op.effects == "read", !op.mutatingAction,
-               op.descriptor["input"]?["properties"]?["ids"]?["type"] == .string("array") {
-                target = op.location
-                exactRecordCommand = true
-            }
-            return
-        }
-        if direct.contains(identifier), direct.split(whereSeparator: { ".。!！?？;\n".contains($0) }).contains(where: {
+        let header = /\b(?:(?:entry|item|record) (?:titled|called|named)|\p{L}+ (?:titled|called|named)(?=\s+[^.!?\n]+\s+(?:in|from)\s+)|\p{L}+ titled(?=\s+[^.!?\n]+\s+with\s+)|(?:with|matching) (?:the )?title|whose title is)\b\s*|\btitle\s*[:=]\s*|标题(?:为|是|[:：=])\s*|[里中]\s*叫\s*/.ignoresCase()
+        let specified = direct.contains(identifier) && direct.split(whereSeparator: { ".。!！?？;\n".contains($0) }).contains {
             $0.contains(identifier) && $0.trimmingCharacters(in: .whitespaces).wholeMatch(of: columns) == nil
-        }) {
+        }
+        // A key in a record slot is a restriction even when the user omits
+        // "ID". A projection, count or a digit in a list name isn't a key.
+        let hasTitle = direct.contains(header)
+        let bare = !hasTitle && direct.contains(where: \.isNumber) &&
+            direct.matches(of: /([a-z0-9_-]{2,120})(?:\s+(?:in|from)\s+|\s*的标题)/.ignoresCase()).contains { token in
+                token.1.contains(where: \.isNumber) && token.1.contains(where: \.isLetter) &&
+                    direct[..<token.range.lowerBound].suffix(80).contains(/\b(?:title of|find|read|show|check|look up)\b|[里中]/.ignoresCase())
+            }
+        if specified || bare {
             kind = .identifier
             let body = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             guard raw.utf8.count <= 2048, raw == direct else { value = ""; return }
             let name: String
-            if let zh = body.wholeMatch(of: /在\s*(?:[\p{L}\p{N} _-]{1,64}的\s*)?([\p{L}\p{N} _-]{1,80}?)\s*[里中]\s*[，,]?\s*[只仅]?(?:查[看询]?|读取?)(?:一下)?(?:记录)?编号\s*[为是:：]?\s*([a-zA-Z0-9_-]{1,120})(?:[，,]\s*(?:不要|别)读(?:别的|其他记录))?[。！]?/) {
+            if bare, !specified, let key = body.wholeMatch(of: /(?:what(?: is|['’]s) the title of |(?:please )?(?:read|show|give|find|check|look up)(?: me)? (?:(?:the )?title of )?)(?:\p{L}+ )?([A-Za-z0-9_-]{2,120}) (?:in|from) ([\p{L}\p{N} _'’-]{1,120}?)(?: and (?:tell|show) me its title)?[.!?]?/.ignoresCase()),
+               key.1.contains(where: \.isLetter), key.1.contains(where: \.isNumber),
+               !body.contains(/\b(?:not|never|if|or|without)\b/.ignoresCase()) {
+                name = String(key.2)
+                value = String(key.1)
+            } else if bare, !specified, let key = body.wholeMatch(of: /请?(?:查[看询]?|读取?)(?:一下)?\s*([\p{L}\p{N} _-]{1,120}?)\s*[里中]\s*([a-zA-Z0-9_-]{2,120})\s*的标题[。？]?/) {
+                name = String(key.1)
+                value = String(key.2)
+            } else if let zh = body.wholeMatch(of: /在\s*([\p{L}\p{N} _-]{1,120}?)\s*[里中]\s*[，,]?\s*[只仅]?(?:查[看询]?|读取?)(?:一下)?(?:记录)?编号\s*[为是:：]?\s*([a-zA-Z0-9_-]{1,120})(?:[，,]\s*(?:不要|别)读(?:别的|其他记录))?[。！]?/) {
                 name = String(zh.1)
                 value = String(zh.2)
             } else if let en = body.wholeMatch(of: /(?:please )?(?:check|read|show|find) (?:only )?(?:the )?(?:(?:record|entry|item) (?:with )?)?ID(?:\s*[:：=#]\s*|\s+)([a-zA-Z0-9_-]{1,120}) (?:in|from) ([\p{L}\p{N} _-]{1,80})[.!]?/.ignoresCase()) {
@@ -67,7 +61,7 @@ struct RecordRestriction: Equatable, Sendable {
                 name = String(named.1)
                 value = String(named.2)
             } else { value = ""; return }
-            lists.removeAll { !$0.hasListName(name.trimmingCharacters(in: .whitespaces)) }
+            lists.removeAll { !Self.names($0, name) }
             if lists.count == 1, let op = lists.first, op.effects == "read", !op.mutatingAction,
                op.descriptor["input"]?["properties"]?["ids"]?["type"] == .string("array") {
                 target = op.location
@@ -75,14 +69,13 @@ struct RecordRestriction: Equatable, Sendable {
             }
             return
         }
-        let header = /\b(?:(?:entry|item|record) (?:titled|called|named)|\p{L}+ (?:titled|called|named)(?=\s+[^.!?\n]+\s+(?:in|from)\s+)|\p{L}+ titled(?=\s+[^.!?\n]+\s+with\s+)|(?:with|matching) (?:the )?title|whose title is)\b\s*|\btitle\s*[:=]\s*|标题(?:为|是|[:：=])\s*/.ignoresCase()
         let order = /\bby (ascending|descending) ID\b/.ignoresCase()
         // Recognizing a requested order is separate from proving its
         // applicability. Do not drop a second predicate or a negated sort.
         let hasOrder = direct.contains(/\b(?:sort(?:ed)?\s+by|by\s+(?:id\b|(?:ascending|descending)\b))/.ignoresCase())
         if hasOrder {
             kind = .order
-            guard direct == raw, direct.utf8.count <= 2048, !direct.contains(header),
+            guard direct == raw, direct.utf8.count <= 2048, !hasTitle,
                   let direction = direct.firstMatch(of: order),
                   !direct.contains(/\b(?:title|where|not|never|without)\b|n['’]t\b|标题|[不别勿]/.ignoresCase()),
                   direct.matches(of: order).count == 1,
@@ -104,7 +97,11 @@ struct RecordRestriction: Equatable, Sendable {
             }
             return
         }
-        guard direct.contains(header) else { return nil }
+        guard hasTitle else {
+            guard Self.unboundPredicate(direct, in: operations) else { return nil }
+            value = ""
+            return
+        }
         let markers = raw.matches(of: header)
         guard markers.count == 1, let marker = markers.first else { value = ""; return }
         var tail = raw[marker.range.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
@@ -121,33 +118,46 @@ struct RecordRestriction: Equatable, Sendable {
                 guard let address = rest.firstMatch(of: /\b(?:in|from)\s+([\p{L}\p{N} _-]+?)(?=\s+and\b|$)/.ignoresCase()),
                       !rest.contains(/\b(?:or|except|without|not|another|instead)\b/.ignoresCase()),
                       rest.matches(of: /\b(?:in|from)\s+/.ignoresCase()).count == 1 else { value = ""; return }
-                lists.removeAll { !$0.hasListName(String(address.1)) }
+                lists.removeAll { !Self.names($0, String(address.1)) }
                 tail.removeSubrange(clause.range.lowerBound...)
             } else {
                 tail.removeSubrange(clause.range)
             }
         }
         var addressed = false
-        func names(_ op: ComponentContextRead, _ label: String) -> Bool {
-            if op.hasListName(label) { return true }
-            guard let name = op.descriptor["name"]?.text else { return false }
-            return op.explicit && op.title == op.component + " · " + name &&
-                op.title.caseInsensitiveCompare(label) == .orderedSame
-        }
-        if marker.output.hasPrefix("标题") {
-            if let location = lead.firstMatch(of: /在\s*([^。，、；\n]{1,80}?)\s*[里中]\s*(?:查找|查[看阅询]?|读取?)\s*$/) {
-                let label = location.1.trimmingCharacters(in: .whitespaces)
-                lists = lists.filter { names($0, label) }
-                addressed = location.range.lowerBound == raw.startIndex
-                lead = raw[..<location.range.lowerBound]
+        let chinese = marker.output.hasPrefix("标题") || marker.output.contains("叫")
+        if chinese {
+            // A delimited literal can precede a noun. Keep only the quoted
+            // value; a second condition cannot be appended to the slot.
+            if let end = tail.firstMatch(of: /\s*的(?:记录|条目)$/) {
+                tail.removeSubrange(end.range)
+            } else if let title = tail.wholeMatch(of: /([「“"][^」”"]+[」”"])\s*的\p{L}{1,3}/) {
+                tail = String(title.1)
             }
-            if let end = tail.firstMatch(of: /\s*的(?:记录|条目)$/) { tail.removeSubrange(end.range) }
+            let address = marker.output.contains("叫") ? raw[...marker.range.lowerBound] : lead
+            if address.contains(/[查找读]|调出/),
+               let location = address.wholeMatch(of: /请?(?:从|在|查找|找(?:一下)?|查(?:一下)?)\s*([^。，、；\n]{1,120}?)\s*[里中]\s*(?:[只仅]?(?:查找|查[看阅询]?|读取?|调出)(?:一下)?)?\s*/) {
+                let label = String(location.1)
+                lists.removeAll { !Self.names($0, label) }
+                addressed = true
+                lead = lead.prefix(0)
+            } else if !address.trimmingCharacters(in: .whitespaces).isEmpty {
+                value = ""
+                return
+            }
         } else {
             // A source can precede the predicate too. A failed address
             // must not transfer its literal to a different available list.
-            if let match = lead.firstMatch(of: /\b(?:entry|record|item)s?\s+(?:in|from)\s+([^,.!?;\n]+)$/.ignoresCase()) {
+            if let prefix = lead.prefixMatch(of: /(?:in|from)\s+([^,;.!?\n]{1,120}),\s*/.ignoresCase()) {
+                let command = lead[prefix.range.upperBound...]
+                guard command.wholeMatch(of: /(?:please )?(?:find|read|check|show|look up)(?: only)?(?: the)?\s*/.ignoresCase()) != nil,
+                      !tail.contains(/\s+(?:in|from)\s+/.ignoresCase()) else { value = ""; return }
+                lists.removeAll { !Self.names($0, String(prefix.1)) }
+                addressed = true
+                lead = command
+            } else if let match = lead.firstMatch(of: /\b(?:entry|record|item)s?\s+(?:in|from)\s+([^,.!?;\n]+)$/.ignoresCase()) {
                 let label = match.1.trimmingCharacters(in: .whitespaces)
-                lists.removeAll { !names($0, label) }
+                lists.removeAll { !Self.names($0, label) }
                 addressed = true
                 lead = raw[..<match.range.lowerBound]
             }
@@ -156,11 +166,7 @@ struct RecordRestriction: Equatable, Sendable {
             if let separator = tail.firstMatch(of: /\s+(?:in|from)\s+/.ignoresCase()) {
                 let suffix = tail[separator.range.upperBound...].lowercased()
                 addressed = !addressed && !suffix.contains(" in ")
-                lists = lists.filter { op in
-                    if names(op, suffix) { return true }
-                    guard let place = suffix.range(of: " in ", options: .backwards) else { return false }
-                    return op.hasListName(String(suffix[..<place.lowerBound]))
-                }
+                lists.removeAll { !Self.names($0, suffix) }
                 tail = String(tail[..<separator.range.lowerBound])
             }
         }
@@ -173,7 +179,8 @@ struct RecordRestriction: Equatable, Sendable {
             return
         }
         guard tail.wholeMatch(of: /[\p{L}\p{N} _-]{1,120}/) != nil, lists.count == 1,
-              let action = lists.first else { value = ""; return }
+              let action = lists.first, action.effects == "read", !action.mutatingAction,
+              action.listStringFields.isEmpty || action.listStringFields.contains("title") else { value = ""; return }
         if let (name, literal) = field {
             let keys = action.listStringFields.filter {
                 $0.lowercased() == name || $0.lowercased() == name + "s"
@@ -187,15 +194,75 @@ struct RecordRestriction: Equatable, Sendable {
         target = action.location
         // A validated literal occupies just the title slot. A command
         // inside a quotation or another instruction cannot use this path.
-        exactRecordCommand = addressed && action.effects == "read" && !action.mutatingAction &&
-            (marker.output.hasPrefix("标题") ? command.isEmpty :
+        exactRecordCommand = addressed &&
+            (chinese ? command.isEmpty :
                 command.wholeMatch(of: /(?:please )?(?:find|read|check|show|look up)(?: only)?(?: the)?(?: (?:entry|record|item))?/.ignoresCase()) != nil)
+    }
+
+    // A selector can be clear enough to rule out an arbitrary page even
+    // when its source, operator or value could not be resolved. This path
+    // can only decline a read. It never invents a filter from a phrase.
+    private static func unboundPredicate(_ text: String, in operations: [ComponentContextRead]) -> Bool {
+        let title = text.contains(/\btitle\b|标题/.ignoresCase())
+        let comparison = text.contains(/\bwhere\s+[\p{L}_][\p{L}\p{N}_-]*\s*(?:[<>=]|!=|\bis\b|\bequals?\b)|叫(?:作|做)?\s*\S+\s*的/.ignoresCase())
+        let fields = text.matches(of: /\b([a-z_][a-z0-9_-]*)\s*(?:[<>=]|!=|\bis\b|\bequals?\b)/.ignoresCase())
+        guard title || comparison || !fields.isEmpty else { return false }
+        let named = operations.filter {
+            ReadConditions.pagedList($0) && text.localizedCaseInsensitiveContains($0.component)
+        }
+        guard !named.isEmpty else { return false }
+        if comparison { return true }
+        if !fields.isEmpty {
+            let available = Set(named.flatMap(\.listStringFields).map { $0.lowercased() })
+            if fields.contains(where: { available.contains($0.1.lowercased()) }) { return true }
+        }
+        guard title, text.contains(where: \.isNumber) else { return false }
+        // Exclude digits belonging to a source label. Numbered menus and
+        // an ordinary request for title/ID columns are still page reads.
+        return text.matches(of: /[a-zA-Z][a-zA-Z0-9_-]*/).contains { token in
+            token.output.contains(where: \.isNumber) && !named.contains {
+                $0.title.localizedCaseInsensitiveContains(String(token.output)) ||
+                    $0.localAreaName?.localizedCaseInsensitiveContains(String(token.output)) == true
+            }
+        }
+    }
+
+    // Resolve the entire address against one live list. Neither dropping a
+    // workspace suffix nor discarding a possessive prefix is sound.
+    private static func names(_ op: ComponentContextRead, _ text: String) -> Bool {
+        func list(_ label: String) -> Bool {
+            if op.hasListName(label) { return true }
+            guard let name = op.descriptor["name"]?.text else { return false }
+            return op.explicit && op.title == op.component + " · " + name &&
+                op.title.caseInsensitiveCompare(label) == .orderedSame
+        }
+        let label = text.trimmingCharacters(in: .whitespaces)
+        if list(label) { return true }
+        guard let area = op.localAreaName, !area.isEmpty else { return false }
+        if let split = label.matches(of: /\s+(?:in|under)\s+/.ignoresCase()).last,
+           area.caseInsensitiveCompare(String(label[split.range.upperBound...])) == .orderedSame {
+            return list(String(label[..<split.range.lowerBound]))
+        }
+        if let split = label.firstMatch(of: /(?:['’]s\s+|\s*的\s*)/.ignoresCase()),
+           area.caseInsensitiveCompare(String(label[..<split.range.lowerBound])) == .orderedSame {
+            return list(String(label[split.range.upperBound...]))
+        }
+        return false
     }
 
     // A change of key has no authority of its own. Retain the exact
     // operation and binding version. Both IDs must be unquoted literals.
     func revisingID(_ text: String) -> Self? {
         guard singleID, text.utf8.count <= 512, text == RecallPolicy.direct(text) else { return nil }
+        // An explicit old -> new correction can carry the original location
+        // forward, never change it or select a different kind of predicate.
+        if let change = text.wholeMatch(of: /(?:(?:please )?(?:change|correct) (?:the )?ID from |(?:请)?编号从\s*)([a-zA-Z0-9_-]{2,120})\s*(?:to |改[为成]\s*)([a-zA-Z0-9_-]{2,120})[。.!！]?/.ignoresCase()) {
+            var result = self
+            let next = change.2
+            result.value = change.1 == value && next.contains(where: \.isLetter) &&
+                next.contains(where: \.isNumber) ? String(next) : ""
+            return result
+        }
         let clauses = text.split { ".。!！;；\n".contains($0) }
         guard let last = clauses.last?.trimmingCharacters(in: .whitespaces),
               let edit = last.wholeMatch(of: /(?:(?:please )?(?:use|go by|read|check)\s+|改(?:用|查)\s*)([a-zA-Z0-9_-]{2,120})(?: instead)?\s*(?:and (?:leave|exclude|omit)|[，,]\s*(?:排除|不要|别用))\s*([a-zA-Z0-9_-]{2,120})(?: out)?/.ignoresCase()),
@@ -223,7 +290,11 @@ struct RecordRestriction: Equatable, Sendable {
         // Extra predicates can manufacture an empty result even when
         // the requested item exists. Compare the complete selection.
         let selection = args.filter { !["limit", "offset", "fields", "revision"].contains($0.key) }
-        if singleID { return selection == ["ids": .array([.string(value)])] }
+        if singleID {
+            // DatasetQuery applies offset after filtering; skipping past
+            // the only eligible row must not manufacture an empty answer.
+            return (args["offset"] ?? .int(0)) == .int(0) && selection == ["ids": .array([.string(value)])]
+        }
         if ordered {
             return selection.keys.allSatisfy { $0 == "sort" || $0 == "descending" } &&
                 selection["sort"] == .string("id") &&
