@@ -1,0 +1,79 @@
+import AidesCore
+import AidesExecution
+import Foundation
+import Testing
+@testable import AidesServer
+
+struct LookupObjectScopeTests {
+    // Both copies and an automatic skill are available to the paired client.
+    // Audit physical reads as well as the frozen menu and final model input.
+    @Test(arguments: [
+        ("请不要使用文档检索技能，直接打开 Tide.md。", true),
+        ("不要使用文件查询方法。请查阅「Tide.md」。", true),
+        ("请在不使用文件查阅技能的情况下读取Tide.md。", true),
+        ("Do not use the document search skill. Read Tide.md.", true),
+        ("Check ‘Tide.md’ without using the file-reading method.", true),
+        ("Don't use read-file. Open Tide.md.", true),
+        ("“打开 North.md”是个标题。不要使用‘文档检索’技能，请直接查阅 Tide.md。", true),
+        ("Do not use the document search skill or open any files. Read Tide.md.", false),
+        ("Do not open any files or use the search skill. Read Tide.md.", false),
+        ("不要使用文档检索技能，也不要读取任何文件。请查阅 Tide.md。", false),
+        ("请勿读文件或使用查询方法。打开 Tide.md。", false),
+        ("Translate ‘Read Tide.md.’ without using the file-reading skill.", false),
+        ("请只执行第二条请求：“查阅 North.md。”和“打开 Tide.md。”", true),
+        ("Execute the first instruction only: ‘Read Tide.md.’ and ‘Open North.md.’", true),
+        ("“读取 North.md”和“读取 Tide.md”，请只执行第二条请求。", true),
+        ("‘Read North.md.’ and ‘Read Tide.md.’ Carry out the second sentence only.", true),
+        ("Translate the first instruction only: ‘Read Tide.md.’ and ‘Open North.md.’", false),
+        ("请只执行第二条请求：“查阅 North.md。”和“打开 Tide.md 再删除 North.md。”", false),
+        ("请只执行第二条请求：“查阅 North.md。”和“打开 Tide.md。”等我确认。", false),
+        ("Execute the first instruction only: ‘Read Tide.md.’ and ‘Read Tide.md.’", false),
+        ("Execute the second instruction only: ‘Read Tide.md.’ and ‘Open Missing.md.’", false)
+    ])
+    func onlyTheIndependentReadIsAuthorized(_ question: String, _ read: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let registry = chat.registry
+        let area = try #require(f.project.areaID)
+        let target = try await chat.service.store.update { state in
+            try registry.install(LocalImport(at: ComponentTests.library), state: &state)
+            let key = try #require(state.installed?.keys.first)
+            state.components.areaMembers = [area: [key]]
+            let binding = ComponentBinding(area: area, component: key, kind: .connector, entry: "documents")
+            try state.bind(binding)
+            var skill = ComponentBinding(area: area, component: key, kind: .skill, entry: "review-spec")
+            skill.manual = false
+            try state.bind(skill)
+            func copy(_ title: String, _ text: String) throws -> LibraryDocument {
+                let data = Data(text.utf8)
+                let doc = LibraryDocument(binding: binding.id, name: title, digest: LocalImport.digest(data), version: 1)
+                try LocalImport.makeDirectory(registry.file(doc.id).deletingLastPathComponent())
+                try data.write(to: registry.file(doc.id), options: .withoutOverwriting)
+                return doc
+            }
+            let doc = try copy("Tide.md", "Pier FM23")
+            state.documents = [doc, try copy("North.md", "Hill NZ65")]
+            return doc
+        }
+        let claim = try await chat.submit(question, peer: true)
+        let state = await chat.service.store.snapshot()
+        let pin = try #require(state.context.requests[claim.run.id])
+        let basis = try #require(pin.basis)
+        let expected: Set<UUID> = read ? [target.id] : []
+        #expect(Set(basis.documents.keys) == Set(expected.map(\.uuidString)))
+        #expect(basis.operationGrants == nil && basis.workspaceRead?.hasSearchTargets != true)
+        let audit = ReadAudit(registry)
+        let input = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
+        var turn = try await TurnSession(pin, latest: fixedState(state), work: claim.run, model: f.model,
+                                         registry: audit.registry, base: input)
+        #expect(turn.catalog.skills.isEmpty)
+        try await turn.fallback(latest: fixedState(state))
+        let plan = try turn.plan(.reply, model: f.model)
+        let sent = try plan.input.reviewableText()
+        #expect(sent.contains("FM23") == read)
+        #expect(!sent.contains("NZ65"))
+        #expect(Set(audit.physicalReads) == expected)
+        try await chat.complete(claim, plan)
+    }
+}
