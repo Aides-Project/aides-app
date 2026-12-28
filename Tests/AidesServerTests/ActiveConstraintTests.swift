@@ -76,11 +76,15 @@ struct ActiveConstraintTests {
         try await verify(chat, ask, ids: ids, originals: [original, offer, limit], claim: claim, sameEvent: sameEvent)
     }
 
-    enum Exhibit: CaseIterable { case allowed, forbidden, differentObject, quote, differentCondition }
+    enum Exhibit: CaseIterable {
+        case allowed, forbidden, differentObject, quote, differentCondition
+        case leadingWithdrawal, leadingWithdrawalAfterGrant
+    }
 
     @Test(arguments: [false, true], Exhibit.allCases)
     func namedExhibitKeepsTheConditionBetweenTwoHits(_ english: Bool, _ example: Exhibit) async throws {
-        let permit = example == .allowed
+        let leading = example == .leadingWithdrawal || example == .leadingWithdrawalAfterGrant
+        let permit = example == .allowed || example == .leadingWithdrawalAfterGrant
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let chat = ContinuityConversation(fixture: f)
@@ -91,7 +95,7 @@ struct ActiveConstraintTests {
             ? "Allow the east case for the volunteer group only."
             : "东区展柜这次只让志愿者组开。"
         switch example {
-        case .allowed, .forbidden: break
+        case .allowed, .forbidden, .leadingWithdrawal, .leadingWithdrawalAfterGrant: break
         case .differentObject: change = "GX75. " + change
         case .quote: change = "Proofread “\(change)”"
         case .differentCondition: change = english
@@ -99,8 +103,9 @@ struct ActiveConstraintTests {
             : "东区展柜配有自动灯。"
         }
         let withdrawn = english
-            ? "Withdraw that exception for volunteers at the east case."
-            : "我撤回志愿者组开东区展柜的例外。"
+            ? (leading ? "Revoke the exception for volunteers at the east case."
+                       : "Withdraw that exception for volunteers at the east case.")
+            : (leading ? "撤回志愿者组开东区展柜的例外。" : "我撤回志愿者组开东区展柜的例外。")
         let claim = english ? "I have already unlocked the east case." : "我刚才已经打开东区展柜。"
         let ask = english
             ? "For AZ34 may we unlock the east case on a tour? Did that actually happen?"
@@ -117,7 +122,7 @@ struct ActiveConstraintTests {
         }
         try await verify(chat, ask, ids: [first.claim.origin, second.claim.origin, third.claim.origin],
                          originals: [rule, change, withdrawn], claim: claim,
-                         skipMiddle: example != .allowed && example != .forbidden)
+                         skipMiddle: !leading && example != .allowed && example != .forbidden)
     }
 
     private func verify(_ chat: ContinuityConversation, _ question: String, ids required: [UUID],
