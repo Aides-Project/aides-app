@@ -18,6 +18,22 @@ extension AgentScaleTests {
         ("For the quiet shift read 4 rows. For the live shift read 8 rows.", "Perhaps the quiet shift?", 0)
     ])
     func verifiedMethodChoice(_ guide: String, _ decision: String, _ allowed: Int) async throws {
+        try await verifyBranch(guide, decision: decision, allowed: allowed)
+    }
+
+    @Test(arguments: [
+        ("For Catalog 0 use limit four. For other catalogs use limit eight.", 4),
+        ("For other catalogs inspect 8 rows. For Catalog 0 inspect 4 rows.", 4),
+        ("Catalog 0: read the first four records. Other catalogs: read the first eight records.", 4),
+        ("For Catalog 01 use limit four. For other catalogs use limit eight.", 0),
+        ("For Catalog 0 Archive inspect 4 rows. For other catalogs inspect 8 rows.", 0),
+        ("For Catalog 0 inspect 4 rows. For Catalog 0 inspect 8 rows.", 0)
+    ])
+    func namedMethodBranch(_ guide: String, _ allowed: Int) async throws {
+        try await verifyBranch(guide, decision: nil, allowed: allowed)
+    }
+
+    private func verifyBranch(_ guide: String, decision: String?, allowed: Int) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         try await install(1, enabled: 1, perPackage: 1, on: f, guidance: guide, paged: true,
@@ -25,13 +41,15 @@ extension AgentScaleTests {
         let chat = ContinuityConversation(fixture: f)
         let store = f.service.store
         let chinese = guide.contains("条")
-        try await chat.reply(chinese ? "请选动态班。" : "Use the live shift.", answer: "OK.")
-        try await chat.reply(decision, answer: "Actually the quiet shift means eight rows.")
+        if let decision {
+            try await chat.reply(chinese ? "请选动态班。" : "Use the live shift.", answer: "OK.")
+            try await chat.reply(decision, answer: "Actually the quiet shift means eight rows.")
+        }
         let initial = await store.snapshot()
         var selected = TurnSelection(revision: initial.contextRevision ?? 0)
         selected.modelID = f.model.id
         selected.skill = try #require(initial.bindings?.first { $0.kind == .skill }?.id)
-        let question = chinese ? "请按前次约定的班和已选的方法查看 Catalog 0。" :
+        let question = decision == nil ? "Use the Reading guide. Check Catalog 0." : chinese ? "请按前次约定的班和已选的方法查看 Catalog 0。" :
             "Use the Reading guide for the agreed shift. Check Catalog 0."
         let claim = try await chat.submit(question, peer: true, selection: selected)
         let state = await store.snapshot()
@@ -51,7 +69,7 @@ extension AgentScaleTests {
         } else {
             guard case .request(let plan) = result else { Issue.record("Missing verified choice"); return }
             let text = try plan.input.reviewableText()
-            #expect(text.contains(decision) && !text.contains("Actually the quiet"))
+            if let decision { #expect(text.contains(decision) && !text.contains("Actually the quiet")) }
             let op = try #require(turn.offers.first { $0.op == "read_operation" })
             func read(_ n: Int) -> String {
                 #"{"requests":[{"op":"read_operation","handle":"\#(op.handle)","input":{"limit":\#(n)}}]}"#
@@ -59,7 +77,13 @@ extension AgentScaleTests {
             var wrong = turn
             await #expect(throws: LookupFailure.self) { try await wrong.evaluate(read(allowed == 4 ? 8 : 4), latest: live) }
             #expect((await store.snapshot()).agentReceipts(claim.run.id).isEmpty)
+            var restored = try await TurnSession(pin, latest: live, work: claim.run, model: f.model,
+                registry: chat.registry, base: base, recovering: true, componentStore: store, componentHost: f.service.host)
             _ = try await turn.evaluate(read(allowed), latest: live)
+            let saved = try turn.evidence()
+            try await restored.restore(saved, latest: { await store.snapshot() })
+            #expect(try restored.evidence().checked(for: pin).operations.map(\.fingerprint) ==
+                    saved.checked(for: pin).operations.map(\.fingerprint))
         }
         #expect((await store.snapshot()).agentReceipts(claim.run.id).count == (allowed > 0 ? 1 : 0))
     }
