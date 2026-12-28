@@ -20,9 +20,13 @@ struct HomeQueuedCorrectionTests {
         try await store.update { state in
             try state.stopReply(parent, status: .waiting, reason: "needsInput")
             state.app.models.append(model)
-            state.homeAgent?.settings.modelID = model.id
             state.revise()
         }
+        let snapshot = try await f.service.homeSnapshot(f.owner)
+        var settings = HomeAgentAction(workspaceID: snapshot.workspaceID, action: .settings)
+        settings.settings = snapshot.settings
+        settings.settings?.modelID = model.id
+        _ = try await f.service.homeAction(settings, device: f.owner)
         let now = Date.now
         var state = await store.snapshot()
         let visible = try state.homeSnapshot(for: f.owner, now: now)
@@ -33,6 +37,8 @@ struct HomeQueuedCorrectionTests {
             #expect(candidate == nil)
             return
         }
+        #expect(state.homeAgent?.settings.modelID == model.id)
+        #expect(state.homeSharedFacts(now: now).first?.hasQueuedCorrection == true)
         let work = try #require(candidate)
         #expect(work.hasComparison && work.requiredEvidence == [1, 2] && work.expectedReason == .conflict)
         #expect(work.evidence.count == 2 && work.evidence[0].contains(original) && work.evidence[1].contains(correction))
