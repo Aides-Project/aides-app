@@ -97,7 +97,7 @@ struct ModelGateway: Sendable {
                 var request = ModelRequest(provider: .mlx, endpoint: location.directory, model: location.modelID,
                     context: input, maxOutputTokens: policy.outputLimit(for: purpose), localModel: location,
                     requiresCompleteOutput: requireComplete,
-                    prefersDirectLocalResponse: purpose == .reply && policy.plan.presentationOffer != nil)
+                    prefersDirectLocalResponse: purpose == .reply && policy.plan.prefersDirectLocalResponse)
                 if purpose == .reply { request.localCanvasHeader = policy.plan.presentationOffer?.creationHeader }
                 if !requireComplete { request.localDraft = localDraft }
                 request.recordsLocalFailureUsage = true

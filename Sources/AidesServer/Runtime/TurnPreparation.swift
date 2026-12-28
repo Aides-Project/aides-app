@@ -183,6 +183,7 @@ struct TurnPreparation: Sendable {
         var lookups = edits?.calls ?? 0
         var inputTokens = edits?.tokens ?? 0
         var observation: String?
+        var reportVerified = false
         planning: while true {
             try Task.checkCancellation()
             let latest = await latestState()
@@ -211,6 +212,10 @@ struct TurnPreparation: Sendable {
             case .answer:
                 if let book, let plan = pin.projectWork {
                     observation = try book.observation(for: plan, updates: steering)
+                    // Only after the last step has reopened the approved
+                    // report. Interrupted, changed and partial plans stay out.
+                    reportVerified = plan.operations.last?.action == .verifyReport &&
+                        book.completed == plan.operations.count
                 }
                 break planning
             case .perform(let id):
@@ -330,6 +335,7 @@ struct TurnPreparation: Sendable {
         turn.recheckTarget(in: finalState)
         var final = try reviewedReply(&turn, review: review, model: model, observation: observation,
                                       privateTurn: finalState.context.mail[claim.run.id] != nil)
+        final.verifiedReport = reportVerified && lookups == 0 && review == nil
         final.trace.inputTokens = inputTokens
         final.trace.calls = lookups + 1
         return final

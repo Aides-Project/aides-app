@@ -101,6 +101,23 @@ struct ContextPlan: Sendable {
     private var plainInput: ModelContext?
     var canvasInput: CanvasInputGrant?
     var projectDraftsAllowed = false
+    var verifiedReport = false
+
+    /// This affects only a local template hint. It never answers on the
+    /// user's behalf, changes the input or authorizes another operation.
+    var prefersDirectLocalResponse: Bool {
+        guard purpose == .reply else { return false }
+        if presentationOffer != nil { return true }
+        guard sideQuestionID == nil, input.attachments.isEmpty, input.excerpts.isEmpty,
+              input.blocks.allSatisfy({ $0.kind == .progress }),
+              verifiedIDs.isEmpty, unresolved == 0 else { return false }
+        if verifiedReport { return true }
+        // A literal acknowledgment is self-contained. A short answer to a
+        // calculation, lookup, or conditional instruction can still need reasoning.
+        let text = input.currentMessage.text
+        guard input.userUpdates.isEmpty, text.utf8.count <= 160 else { return false }
+        return text.wholeMatch(of: #/\s*(?:请?(?:只|仅)(?:回复|输出)|(?i:reply|respond) (?:only )?with)\s*(?:[A-Z][A-Z0-9_-]{1,23}|"[^"\n]{1,32}"|“[^”\n]{1,32}”|「[^」\n]{1,32}」)[.。]?\s*/#) != nil
+    }
     private(set) var steering = SteeringSnapshot()
     var sideQuestionID: UUID?
     var fittedReads: TurnSession.ReadScope?
