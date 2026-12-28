@@ -252,16 +252,19 @@ extension HomeOverviewPage {
 
 extension HomeTurnIntent {
     func updatesTarget(inList: Bool = false) -> Bool {
+        let editing = inList && (update == .replaceTarget || request.subsetRequest)
         guard !request.quoted, !request.subject.ambiguous, !request.wholeWorkspace,
-              !request.language.workspace || request.language.refersToList || (inList && request.subsetRequest),
+              !request.language.workspace || request.language.refersToList || editing,
               operation == .progress, !query.replyCheck,
-              request.language.states.isEmpty else { return false }
+              request.language.states.isEmpty || editing else { return false }
         return request.assignedTarget != nil && request.originClause.name == nil
     }
 
     func addingTarget(to previous: HomeOverviewQuery) -> HomeOverviewQuery? {
         guard updatesTarget(inList: true), let id = request.assignedTarget, previous.focus == .progress,
               !previous.replyCheck, !previous.retryAdvice, !query.recent,
+              !request.language.negatesStatus, !request.language.unsupportedFilter,
+              !request.language.inclusiveScope, request.language.states.count <= 1,
               previous.deviceRole != .execution, query.positions.isEmpty,
               query.absolutePosition == nil, !query.currentPage, !query.compare else { return nil }
         var amended = previous

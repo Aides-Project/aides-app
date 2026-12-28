@@ -954,7 +954,14 @@ extension ServerState {
             if source.assignedTarget == nil || source.assignedTarget == amended.assignedTarget {
                 parent = (source, scope)
             }
+            // A list reference can have a detail-shaped query with no
+            // statuses. Use the independent state predicate from this edit.
+            // The cursor already pins the resulting states across replay.
             query = amended
+            if !intent.language.states.isEmpty {
+                guard let narrowed = amended.filtering(by: intent.language.states) else { return .unverifiedDevice() }
+                query = narrowed
+            }
             baseSearch = cursor.search
             targetFilter = conversation.turns.count
             statusFilter = cursor.statusFilter

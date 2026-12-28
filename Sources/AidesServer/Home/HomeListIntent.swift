@@ -11,6 +11,9 @@ struct HomeListIntent {
     private let endsInQuestion: Bool
 
     let originClause: HomeOriginClause
+    // Preserve the edited field before assignment consumes its operand.
+    // An assignment in a standalone search carries no such operation.
+    let changedDevice: (role: HomeOverviewQuery.DeviceRole, operand: String)?
 
     let assignedTarget: UUID?
     let invalidAssignment: Bool
@@ -25,6 +28,11 @@ struct HomeListIntent {
         var raw = parsed.body.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
         if !parsed.ambiguous, parsed.label == nil, let request = Self.returnedRequest(raw) { raw = request }
         if !parsed.ambiguous { raw = Self.scopedBody(raw) }
+        let change = /(?:please )?(?:set|change|switch) (?:the )?(?:target|origin)(?: device)?(?: filter)? to\s+|请?(?:把|将)?(?:目标|发起)(?:设备|端)?(?:改为|改成|换成)\s*/
+        if !parsed.ambiguous, parsed.label == nil, let prefix = raw.prefixMatch(of: change) {
+            let origin = prefix.output.contains("origin") || prefix.output.contains("发起")
+            changedDevice = (origin ? .origin : .target, String(raw[prefix.range.upperBound...]))
+        } else { changedDevice = nil }
         let assignment = devices.isEmpty ? nil : HomeOriginClause.assignment(raw, devices: devices)
         switch assignment {
         case let .resolved(source, id):
@@ -193,6 +201,9 @@ struct HomeListIntent {
     var originCorrection: String? {
         guard !quoted, !language.workspace, language.states.isEmpty, !language.replyPredicate,
               !language.unsupportedFilter, !language.continuation else { return nil }
+        if let changedDevice, changedDevice.role == .origin {
+            return HomeOverviewQuery.key(changedDevice.operand)
+        }
         // A device can be supplied as a nominal correction or as the
         // subject of a source assertion. Keep its complete argument. An
         // exact unique authorized alias is still required by the host.

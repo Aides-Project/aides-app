@@ -288,7 +288,8 @@ struct HomeFilterContinuityTests {
 /// Same titles, same counts, opposite flows. Expected pins come only
 /// from the fixture's post-event observations, never from another query.
 struct HomeRoleIntersectionTests {
-    private func grid(_ prompts: [String], peer: Bool) async throws -> [HomeReplay.Step] {
+    private func grid(_ prompts: [String], peer: Bool, control: String? = nil,
+                      afterFirst: [[String:String]] = []) async throws -> [HomeReplay.Step] {
         let devices = ["owner", "peer"]
         var tasks = [[String:String]]()
         var events = [[String:Any]]()
@@ -301,12 +302,17 @@ struct HomeRoleIntersectionTests {
             }
         }
         tasks.append(["id":"extra", "title":"Cuttings", "status":"queued", "device":"owner", "target":"peer"])
-        for text in prompts {
+        for (index, text) in prompts.enumerated() {
+            if index == 1 { for action in afterFirst { events.append(action) } }
             if text.isEmpty { events.append(["op":"restart"]) }
             else {
                 events.append(["op":"ask", "device":client, "language":peer ? "zh" : "en",
                                "conversation":"q", "text":text, "inspectPlan":true])
             }
+        }
+        if let control {
+            events.append(["op":"ask", "device":client, "language":peer ? "zh" : "en",
+                           "conversation":"separate", "text":control, "inspectPlan":true])
         }
         let data = try JSONSerialization.data(withJSONObject: ["id":"pin", "fixture":"tasks", "tasks":tasks, "events":events])
         return try await HomeReplay.run(data).steps
@@ -354,6 +360,82 @@ struct HomeRoleIntersectionTests {
         try members(steps, 1, expected, text)
         try members(steps, 3, expected, text)
         #expect(steps[8].plan?.totalMatches == expected.count && steps[8].plan?.shown == 0)
+    }
+
+    @Test(arguments: [false, true])
+    func combinedAndEditedSearchesHaveTheSameMembers(_ zh: Bool) async throws {
+        let original = "List failed tasks from Studio assigned to Studio"
+        let toPeer = "List failed tasks from Studio assigned to MacBook"
+        let fromPeer = "List failed tasks from MacBook assigned to Studio"
+        let cases: [(String, String, String, [Int])] = [
+            (original, zh ? "把目标设备改成 MacBook，列出失败的任务。" :
+                "Change the target filter to MacBook, list failed tasks.", toPeer, [1]),
+            (original, zh ? "把发起端改成 MacBook。" : "Change the origin filter to MacBook.", fromPeer, [2]),
+            (original, zh ? "将发起设备换成 MacBook，列出失败的任务。" :
+                "Switch the origin device to MacBook, list failed tasks.", fromPeer, [2]),
+            ("List tasks assigned to Studio", zh ? "这批任务里只看从 MacBook 发起的失败任务。" :
+                "Of those tasks, list failed tasks from MacBook.", fromPeer, [2]),
+            ("List tasks from Studio", zh ? "这批任务里只看分配给 MacBook 的失败任务。" :
+                "Of those tasks, list failed tasks assigned to MacBook.", toPeer, [1]),
+            ("List tasks from MacBook", zh ? "这批任务里只看分配给 Studio 的排队任务。" :
+                "Of those tasks, list queued tasks assigned to Studio.", "List queued tasks from MacBook assigned to Studio", []),
+            ("List failed tasks assigned to Studio", zh ? "其中，不要列出从 Studio 发起的任务。" :
+                "Of those tasks, don't show the ones from Studio.", fromPeer, [2])
+        ]
+        for (first, change, direct, expected) in cases {
+            let steps = try await grid([first, change, "", "How many in total?"], peer: zh, control: direct)
+            let reference = try #require(steps[8].snapshot?.conversations.first { $0.turns.first?.question == direct })
+            let versions = try expected.map { id in try #require(steps[id].taskVersion) }
+            #expect(steps[8].plan?.totalMatches == expected.count && steps[8].plan?.permitsGeneration == false, "\(direct)")
+            #expect(Set(reference.turns.last?.tasks?.map(\.version) ?? []) == Set(versions), "\(direct)")
+            #expect(steps[5].plan?.priorAnchor == .list)
+            try members(steps, 1, expected, change)
+            try members(steps, 3, expected, change)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func anUnresolvedEditCannotReuseTheOtherEnd(_ zh: Bool) async throws {
+        let edits = zh ? ["把发起端改成 MacBook Annex，列出失败任务。", "把目标设备改成 MacBook Annex，列出失败任务。"] :
+            ["Change the origin filter to MacBook Annex, list failed tasks.",
+             "Change the target filter to MacBook Annex, list failed tasks."]
+        for edit in edits {
+            let steps = try await grid(["List failed tasks from Studio assigned to Studio", edit,
+                                        "", "How many in total?"], peer: zh)
+            for i in [5, 7] {
+                let plan = try #require(steps[i].plan)
+                #expect(plan.clarification != nil && !plan.permitsGeneration && plan.totalMatches == nil &&
+                        plan.shown == 0 && steps[i].calls == 0, "\(edit) step \(i)")
+            }
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func aNewMemberInvalidatesTheParentEvenWhenTheIntersectionIsEmpty(_ zh: Bool) async throws {
+        // The queued owner -> peer row joins the failed list. It would
+        // still be excluded by the requested target. The old scope must
+        // be checked in full before reporting a zero.
+        let edit = zh ? "这批任务里只看分配给 Studio 的失败任务。" :
+            "Of those tasks, list failed tasks assigned to Studio."
+        let steps = try await grid(["List failed tasks assigned to MacBook", edit], peer: zh,
+            afterFirst: [["op":"startTask", "task":"extra"], ["op":"failTask", "task":"extra"]])
+        try members(steps, 0, [1, 3], "prior")
+        #expect(steps[5].status == 200 && steps[6].status == 200)
+        let plan = try #require(steps[7].plan)
+        #expect(plan.priorAnchor == .list && plan.clarification == .scopeChanged &&
+                plan.shown == 0 && plan.totalMatches == nil && !plan.permitsGeneration)
+    }
+
+    @Test func aRevokedOriginalTargetIsNotAnInvitationToRebind() async throws {
+        let events = try await grid(["List failed tasks from Studio assigned to MacBook",
+            "Of those tasks, list failed tasks assigned to Studio.", "", "How many in total?"], peer: false,
+            afterFirst: [["op":"revoke"]])
+        try members(events, 0, [1], "prior")
+        #expect(events[5].status == 200)
+        for index in [6, 8] {
+            #expect(events[index].plan?.totalMatches == nil && events[index].plan?.permitsGeneration != true)
+            #expect(events[index].snapshot?.conversations.first?.turns.last?.tasks?.isEmpty != false)
+        }
     }
 
     @Test(arguments: [false, true], [false, true])
