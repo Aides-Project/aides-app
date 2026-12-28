@@ -221,3 +221,28 @@ extension HistoryRepetitionCycleTests {
         #expect(sent.contains(next.claim.run.id))
     }
 }
+
+extension HistoryRepetitionCycleTests {
+    @Test(arguments: [false, true])
+    func reportsAfterCorrectionDoNotOutvoteTheTwoActualDecisions(_ explicitHistory: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let first = try await chat.reply("The copper bell rehearsal uses kit GD32.", answer: "Noted.")
+        let current = try await chat.reply("The copper bell rehearsal now uses kit RC71.", answer: "OK.")
+        let echo = "The copper bell rehearsal uses kit GD32."
+        var ids = [UUID]()
+        for query in ["How should I pack the mats?", "要带几把伞？", "Should I take a notebook?"] {
+            let repeated = try await chat.reply(query, answer: echo)
+            ids.append(repeated.claim.run.id)
+        }
+        let renewed = try await chat.reply("I checked again. The copper bell rehearsal needs kit GD32 after all.", answer: "All right.")
+        let followUp = try await chat.reply("How early should we arrive?", answer: echo)
+        let ask = explicitHistory ? "Look back at the copper bell rehearsal and show each earlier answer."
+            : "Which kit is current for the copper bell rehearsal?"
+        let check = try await chat.reply(ask, peer: true)
+        let sent = check.plan.input.history.compactMap(\.sourceMessageID)
+        #expect([first.claim.origin, current.claim.origin, renewed.claim.origin, followUp.claim.run.id].allSatisfy(sent.contains))
+        #expect(sent.filter(ids.contains) == (explicitHistory ? ids : Array(ids.suffix(1))))
+    }
+}
