@@ -150,11 +150,22 @@ struct RecordRestriction: Equatable, Sendable {
             // must not transfer its literal to a different available list.
             if let prefix = lead.prefixMatch(of: /(?:in|from)\s+([^,;.!?\n]{1,120}),\s*/.ignoresCase()) {
                 let command = lead[prefix.range.upperBound...]
-                guard command.wholeMatch(of: /(?:please )?(?:find|read|check|show|look up)(?: only)?(?: the)?\s*/.ignoresCase()) != nil,
-                      !tail.contains(/\s+(?:in|from)\s+/.ignoresCase()) else { value = ""; return }
-                lists.removeAll { !Self.names($0, String(prefix.1)) }
-                addressed = true
-                lead = command
+                guard command.wholeMatch(of: /(?:please )?(?:find|read|check|show|look up)(?: only)?(?: the)?\s*/.ignoresCase()) != nil
+                else { value = ""; return }
+                if tail.contains(/\s+(?:in|from)\s+/.ignoresCase()) {
+                    // An ordinary setting can accompany an explicit source
+                    // after the title. Keep the introductory clause in
+                    // scope checks. Never discard a second list address.
+                    guard let setting = prefix.output.wholeMatch(of: /[Ii]n the ([a-z]+),\s*/),
+                          !operations.contains(where: {
+                              Self.names($0, String(prefix.1)) || Self.names($0, String(setting.1)) ||
+                              $0.localAreaName?.caseInsensitiveCompare(String(setting.1)) == .orderedSame
+                          }) else { value = ""; return }
+                } else {
+                    lists.removeAll { !Self.names($0, String(prefix.1)) }
+                    addressed = true
+                    lead = command
+                }
             } else if let match = lead.firstMatch(of: /\b(?:entry|record|item)s?\s+(?:in|from)\s+([^,.!?;\n]+)$/.ignoresCase()) {
                 let label = match.1.trimmingCharacters(in: .whitespaces)
                 lists.removeAll { !Self.names($0, label) }
