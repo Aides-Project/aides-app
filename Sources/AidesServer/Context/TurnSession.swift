@@ -510,7 +510,9 @@ struct TurnSession: Sendable {
 
         func validate(_ updates: SteeringSnapshot) throws {
             for item in updates.entries where item.sequence > sequence {
-                let added = ReadConditions(item.direct, operations: operations)
+                // Use the same input as syncSteering. ReadConditions masks
+                // quotations but can still check a quoted binding name.
+                let added = ReadConditions(item.text, operations: operations)
                 if try reads.contains(where: { try added.withdraws($0, operations: operations, checkPage: true) }) {
                     throw ApprovalExpired(StorageError("The approved sources or connection changed. Review your selection and send a new message."))
                 }
@@ -1106,7 +1108,7 @@ struct TurnSession: Sendable {
     /// evaluated against the *previous* projection, before performing any I/O.
     private var readBarrier: ReadBarrier {
         guard let conditions else { return .ready }
-        if conditions.forbidden { return .denied }
+        if conditions.forbidden || conditions.scope?.isEmpty == true { return .denied }
         if conditions.needsCount { return .missing }
         if conditions.prior && priorDecision(in: consulted) == nil { return .missing }
         guard conditions.method || selection?.skill != nil else { return .ready }
