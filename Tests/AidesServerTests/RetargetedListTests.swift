@@ -5,9 +5,9 @@ import Testing
 
 struct RetargetedListTests {
     enum Amendment: CaseIterable, Sendable {
-        case title, identifier, sibling, unavailable, reuse, messageOnly, conflict
+        case title, identifier, sibling, unavailable, reuse, messageOnly, conflict, unpicked, overLimit, mixed
 
-        var menu: Bool { self == .sibling || self == .unavailable }
+        var menu: Bool { self == .sibling || self == .unavailable || self == .overLimit }
         var replace: Bool { self == .title || self == .identifier || self == .sibling }
 
         var initial: String {
@@ -18,7 +18,9 @@ struct RetargetedListTests {
 
         var update: String {
             switch self {
-            case .title: return "Find the record titled Maple in Roster."
+            case .title, .unpicked: return "Find the record titled Maple in Roster."
+            case .mixed: return "Check record ID P19 in Roster."
+            case .overLimit: return "Read exactly three rows of Roster · Departures."
             case .identifier: return "在 Roster 里查编号 P19。"
             case .sibling, .unavailable: return "Read the first two rows of Roster · Departures only."
             case .reuse: return "Use only the records already returned. Do not read again."
@@ -102,16 +104,16 @@ struct RetargetedListTests {
         var selected = TurnSelection(revision: (await live()).contextRevision ?? 0)
         selected.modelID = f.model.id
         selected.lookup = true
-        selected.approved = [binding]
+        if change != .unpicked { selected.approved = [binding] }
         let claim = try await chat.submit(change.initial, selection: selected)
         let initial = await live()
         let pin = try #require(initial.context.requests[claim.run.id])
         let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: initial)
         var turn = try await TurnSession(pin, latest: live, work: claim.run, model: f.model,
             registry: chat.registry, base: base, componentStore: store, componentHost: f.service.host)
-        let expected = change == .sibling ? ["arrivals", "departures"] : ["arrivals"]
+        let expected = change.menu && change != .unavailable ? ["arrivals", "departures"] : ["arrivals"]
         try #require(Set(turn.catalog.operations.map(\.id)) == Set(expected))
-        try #require(turn.catalog.operations.allSatisfy { $0.explicit && $0.binding.id == binding })
+        try #require(turn.catalog.operations.allSatisfy { $0.explicit == (change != .unpicked) && $0.binding.id == binding })
         _ = try turn.prepareLookup(model: f.model)
         let first = try #require(turn.offers.first { $0.name.hasPrefix("Roster · Arrivals [") })
         _ = try await turn.evaluate(change.read(first.handle, changed: false), latest: live)
@@ -191,5 +193,17 @@ struct RetargetedListTests {
         #expect(rows.count == 2 && rows.allSatisfy { $0["binding"]?.uuid == binding })
         #expect(Set(rows.compactMap { $0["actionKey"]?.text }) == [firstKey, replacement.fingerprint])
         try DispatchPolicy(claim: claim, model: f.model, plan: final, registry: chat.registry).validate(done)
+
+        // A second restart keeps the new result, not the withdrawn receipt.
+        let updated = try turn.evidence()
+        var restored = try await TurnSession(active, latest: live, work: claim.run, model: f.model,
+            registry: chat.registry, base: base, recovering: true, componentStore: store, componentHost: f.service.host)
+        try await restored.restore(updated, latest: live)
+        let replay = try restored.plan(.reply, model: f.model).incorporating(amendment, model: f.model)
+        let again = try replay.input.reviewableText()
+        #expect(again.contains("NEW-96") && !again.contains("OLD-71"))
+        #expect(replay.fittedReads?.reads.map(\.fingerprint) == [replacement.fingerprint])
+        #expect(!restored.needsReplacementRead)
+        #expect((await live()).agentReceipts(claim.run.id).count == 2)
     }
 }
