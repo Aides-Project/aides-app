@@ -215,8 +215,18 @@ extension TaskContext {
                   edit.text.utf8.count <= 512, !edit.text.contains(/[?？]/) else { continue }
             var hits = [String]()
             _ = subject.score(edit.text, matches: &hits)
-            guard theme.isSubset(of: hits) || (named && edit.text.hasPrefix(heading)),
-                  RecallPolicy.direct(edit.text) == edit.text else { continue }
+            if !theme.isSubset(of: hits) && !(named && edit.text.hasPrefix(heading)) {
+                // Only an elliptical change can borrow its subject. It
+                // must directly follow the selected exchange and precede
+                // the already matched withdrawal, with neither edge missing.
+                let previous = turns[root + 1][1]
+                guard turns.indices.contains(i + 1), extra.contains(turns[i + 1][0].id),
+                      theme.isDisjoint(with: hits), Self.amendment(edit.text),
+                      !HistoryQuery(edit.text).hasIdentifier, Self.revisitsEdit(edit.text, turns[i + 1][0].text),
+                      Self.adjacentResponse(previous, reply: edit),
+                      let before = history.order[previous.id], history.order[edit.id] == before + 1 else { continue }
+            }
+            guard RecallPolicy.direct(edit.text) == edit.text else { continue }
             // A later mention can be the withdrawal itself, or a
             // recollection. Keep it beside the most recent complete pair.
             if extra.isEmpty { extra.insert(edit.id) }
