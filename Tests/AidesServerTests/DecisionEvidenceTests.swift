@@ -341,12 +341,33 @@ extension DecisionEvidenceTests {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let chat = ContinuityConversation(fixture: f)
-        try await chat.reply(restriction, answer: "OK.")
-        try await chat.reply("KV73 改成 AR25。", answer: "OK.")
-        try await chat.reply("Undo the last change.", answer: "Restored LK62.")
+        let first = try await chat.reply(restriction, answer: "OK.")
+        let edit = try await chat.reply("KV73 改成 AR25。", answer: "OK.")
+        let undo = try await chat.reply("Undo the last change.", answer: "Restored LK62.")
         try await advance(chat)
         let plan = try await chat.plan(chat.submit("What is the current backdrop for exhibit KV73?", peer: true))
+        let ids = [first.claim.origin, edit.claim.origin, undo.claim.origin]
+        #expect(plan.trace.sources.map(\.location.id).filter(ids.contains) == ids)
+        #expect(plan.input.blocks.contains { $0.kind == .history && $0.text == restriction })
         #expect(!plan.trace.sources.contains { $0.label.contains("requested version") })
         #expect(plan.verifiedIDs.isEmpty)
+    }
+}
+
+
+extension DecisionEvidenceTests {
+    @Test func affirmativeOriginalInChineseSupportsAnEnglishRollback() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let texts = ["BX12 的灯罩是 XP43。", "Change BX12 to RN95.", "Undo the last change."]
+        var messages = [(UUID, String)]()
+        for step in texts {
+            let sent = try await chat.reply(step, answer: "OK.")
+            messages.append((sent.claim.origin, step))
+        }
+        try await advance(chat)
+        try await check(chat, "BX12 当前灯罩是哪款？", messages: messages,
+                        requested: messages[0].0, rollback: messages[2].0)
     }
 }
