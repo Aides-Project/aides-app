@@ -124,6 +124,7 @@ struct HomeReplyPlan: Sendable {
                 group.addTask {
                     let response = try await inference.reply(model: model, question: question,
                         evidence: page.lines(chinese: chinese, forModel: true), history: modelHistory,
+                        historyIndices: writing == .none ? modelHistoryIndices : nil,
                         language: action.language ?? "en", drafting: writing != .none) {
                         try await check(store.snapshot(), now: .now)
                     }

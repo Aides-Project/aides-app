@@ -59,8 +59,11 @@ enum HomeReplyHistory {
 
     /// nil requires clarification. An empty set permits ordinary recency
     /// trimming. Otherwise preserve the entire group, in transcript order.
-    static func required(_ question: String, users: [String], incomplete: Bool = false) -> Set<Int>? {
+    static func required(_ question: String, users: [String], positions: [Int]? = nil, incomplete: Bool = false) -> Set<Int>? {
         if freshTopic(question) { return [] }
+        let order = positions ?? Array(users.indices)
+        guard order.count == users.count, order.allSatisfy({ $0 >= 0 }), order == Set(order).sorted() else { return nil }
+        let incomplete = incomplete || order != Array(users.indices)
         let text = question.lowercased()
         let authored = text.contains(/\b(?:did i (?:just )?(?:say|tell|give|write|mention|provide|call|choose|pick|ask|assign)|i (?:said|gave|told|mentioned|wrote)|my (?:exact|original|earlier|first|previous))\b|我(?:的原话|说过|提过|之前|刚才|先前|上次|提到|给过)|原话/)
         let earlier = dependsOnEarlierTurns(text)
@@ -113,25 +116,29 @@ enum HomeReplyHistory {
                 return earlier ? Set(users.indices) : []
             }
         }
-        // Keep revisions with their referents, including a short, immediately
-        // following withdrawal that refers only to "it" or a former value.
-        for index in users.indices where index > 0 {
+        // Adjacency belongs to the authorized transcript, not the packed
+        // array. A missing predecessor can never be replaced by an older pair.
+        var dependent = [Int]()
+        for index in users.indices {
             let line = users[index].lowercased()
             guard !freshTopic(line) else { continue }
             let edit = line.contains(/\b(?:correction|actually|instead|replace|changed?|wrong|withdraw|cancel|not|no longer)\b|更正|改为|改成|换成|不是|不对|不要|撤回|作废|有误|说错/)
-            if edit {
-                let reference = HistoryQuery(line)
-                let repeatsValue = reference.hasIdentifier && required.contains { earlier in
-                    earlier < index && reference.identifierSupport(in: users[earlier]) != nil
-                }
-                if !subjects[index].isEmpty || repeatsValue || (required.contains(index - 1) && line.utf8.count <= 1_024) {
-                    required.insert(index)
-                }
+            let relative = line.contains(/^\s*(?:它|这个|那个|其余|其他条件|\b(?:it|its|that|same)\b)/)
+            guard edit || relative else { continue }
+            let reference = HistoryQuery(line)
+            let repeatsValue = reference.hasIdentifier && required.contains { earlier in
+                earlier < index && reference.identifierSupport(in: users[earlier]) != nil
             }
-            if required.contains(index - 1) && line.contains(/^\s*(?:它|这个|那个|其余|其他条件|\b(?:it|its|that|same)\b)/) {
+            if !subjects[index].isEmpty || repeatsValue {
                 required.insert(index)
+            } else if order[index] > 0 {
+                guard index > 0, order[index] - order[index - 1] == 1 else { return nil }
+                dependent.append(index)
+                if required.contains(index - 1) { required.insert(index) }
             }
         }
+        // A reduction in this very request cannot detach a kept follow-up.
+        for index in dependent.reversed() where required.contains(index) { required.insert(index - 1) }
         // Questions which merely ask for the field cannot establish an
         // answer supplied exclusively by the assistant.
         if recall && !first && !recent && required.allSatisfy({ index in

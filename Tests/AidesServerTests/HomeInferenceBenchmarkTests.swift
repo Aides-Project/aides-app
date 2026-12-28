@@ -223,6 +223,17 @@ struct HomeInferenceBenchmarkTests {
         recall["history"] = [mixed[1]]
         let missing = try await run(recall, profile: model)
         #expect(missing.dispatches == 0 && missing.attemptedWindows.isEmpty && missing.error == "insufficientEvidence")
+        recall["history"] = [mixed[0], ["question": "Correction: use QA-11 instead.", "answer": "Noted."]]
+        recall["historyIndices"] = [0, 2]
+        let gap = try await run(recall, profile: model)
+        #expect(gap.dispatches == 0 && gap.attemptedWindows.isEmpty && gap.error == "insufficientEvidence")
+        recall["history"] = [mixed[0], mixed[2]]
+        let explicit = try await run(recall, profile: model)
+        #expect(explicit.dispatches == 1 && explicit.retainedIndices == [0, 1])
+        for invalid in [[0], [1, 1], [2, 1], [-1, 0]] {
+            recall["historyIndices"] = invalid
+            await #expect(throws: StorageError.self) { try await run(recall, profile: model) }
+        }
     }
 }
 #endif

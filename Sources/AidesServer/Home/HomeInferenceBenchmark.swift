@@ -32,6 +32,7 @@ enum HomeInferenceBenchmark {
         let question: String?
         let language: String?
         let history: [Turn]?
+        let historyIndices: [Int]?
         let includeReply: Bool?
         let drafting: Bool?
 
@@ -43,13 +44,18 @@ enum HomeInferenceBenchmark {
 
         var hasValidCoverage: Bool {
             if mode == .reply {
+                if let indices = historyIndices {
+                    guard window == nil, drafting != true, indices.count == history?.count,
+                          indices.allSatisfy({ $0 >= 0 }), indices == Set(indices).sorted() else { return false }
+                }
                 guard candidate == nil, requiredEvidence == nil,
                       let question, !question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                       (language?.utf8.count ?? 0) <= 32, (history?.count ?? 0) <= (drafting == true ? 1 : 6),
                       evidence.count <= HomeInferencePurpose.conversation.evidenceLimit else { return false }
                 return (history ?? []).allSatisfy { !$0.question.isEmpty && !$0.answer.isEmpty }
             }
-            guard question == nil, history == nil, language == nil, includeReply == nil, drafting == nil else { return false }
+            guard question == nil, history == nil, historyIndices == nil, language == nil, includeReply == nil,
+                  drafting == nil else { return false }
             if mode == .queuedCorrection {
                 return window != nil && foreground == nil && candidate == nil && requiredEvidence == nil && evidence.count == 2
             }
@@ -190,7 +196,8 @@ enum HomeInferenceBenchmark {
         encoder.outputFormatting = [.sortedKeys]
         if let arm {
             guard samples.count == 1, let sample = samples.first, sample.requiredEvidence == nil,
-                  sample.candidate == nil, sample.mode != .queuedCorrection, sample.includeReply != true else {
+                  sample.candidate == nil, sample.mode != .queuedCorrection, sample.includeReply != true,
+                  sample.historyIndices == nil else {
                 throw StorageError("Run one competition case per process.")
             }
             try sample.validateFixedInput()
@@ -222,7 +229,8 @@ enum HomeInferenceBenchmark {
         let local = try sample.window.map { try inference.benchmark(at: $0) } ?? inference
         if let question = sample.question, sample.mode == .reply {
             let answer = try await local.reply(model: model, question: question, evidence: sample.evidence,
-                history: (sample.history ?? []).map { ($0.question, $0.answer) }, language: sample.language ?? "en", drafting: sample.drafting == true) {}
+                history: (sample.history ?? []).map { ($0.question, $0.answer) }, historyIndices: sample.historyIndices,
+                language: sample.language ?? "en", drafting: sample.drafting == true) {}
             return Result(answer: answer)
         }
         let assessment: HomeAssessment

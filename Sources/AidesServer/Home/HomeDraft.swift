@@ -57,8 +57,10 @@ extension HomeReplyPlan {
     var missingPrior: Bool {
         guard page.focus == .general, writing != .revise else { return false }
         if writing != .none { return HomeReplyHistory.requiresPriorEvenIfEmpty(question) && modelHistory.isEmpty }
-        let users = modelHistory.map(\.question)
-        return HomeReplyHistory.required(question, users: users, incomplete: users.count < conversation.turns.count) == nil
+        let indices = modelHistoryIndices
+        let users = indices.map { conversation.turns[$0].question }
+        return HomeReplyHistory.required(question, users: users, positions: indices,
+                                         incomplete: users.count < conversation.turns.count) == nil
     }
 
     func answer(interpretation: String?, capacityExceeded: Bool = false) -> (text: String, isDraft: Bool) {

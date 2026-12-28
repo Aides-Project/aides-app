@@ -5,6 +5,19 @@ import Testing
 @testable import AidesServer
 
 struct HomeReplyHistoryTests {
+    @Test func implicitEditsCannotCrossOmittedUserTurns() {
+        let question = "What label did I give my helmet?"
+        let records = ["My helmet label was AS-17.", "Actually, use PT-8 instead."]
+        #expect(HomeReplyHistory.required(question, users: records, positions: [0, 1]) == [0, 1])
+        #expect(HomeReplyHistory.required(question, users: records, positions: [0, 2]) == nil)
+        let explicit = [records[0], "Correction: the helmet label is PT-8."]
+        #expect(HomeReplyHistory.required(question, users: explicit, positions: [0, 2]) == [0, 1])
+        let linked = [records[0], "Replace AS-17 with PT-8."]
+        #expect(HomeReplyHistory.required(question, users: linked, positions: [0, 2]) == [0, 1])
+        let chinese = ["羽毛球拍编号为 GD-7。", "更正，改成 JT-3。"]
+        #expect(HomeReplyHistory.required("我之前说的球拍编号是多少？", users: chinese, positions: [2, 4]) == nil)
+    }
+
     @Test func referencesNeedAPremiseAndCanLinkAWithdrawalAcrossTopics() {
         let records = ["Use QN-42 for the hanging lamp.", "Put the next invoice in a table.",
                        "Correction: QN-42 is no longer valid. Leave this blank."]
