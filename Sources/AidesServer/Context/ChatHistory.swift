@@ -40,6 +40,13 @@ struct ChatHistory {
     // already selected reply, never enumerate it as another search pool.
     private let uninterrupted: ArraySlice<[Message]>
 
+    /// A limited withdrawal can itself mark the topic boundary. Whether
+    /// another boundary followed it does not depend on the length or text
+    /// of the next exchange. This check cannot admit any additional pair.
+    func currentTopic(follows slot: Int) -> Bool {
+        keyed == nil && taskTurns.indices.contains(slot) && uninterrupted.startIndex == slot + 1
+    }
+
     func original(forSelectedReply id: UUID) -> Message? {
         guard let pair = localPairs[id], pair.reply == id,
               !pair.derived, pair.updatedUserText == nil, pair.updatedAssistantText == nil,

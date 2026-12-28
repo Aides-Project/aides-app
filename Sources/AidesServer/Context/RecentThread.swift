@@ -86,8 +86,7 @@ extension TaskContext {
             guard revisitsEdit(turns[first][0].text, turns[last][0].text),
                   turns[last][0].text.contains(/^(?:请)?撤[回销]/),
                   turns[last][0].text.contains(/仍|保留|不变|照旧/),
-                  !turns.indices.contains(last + 1) ||
-                    history.original(forSelectedReply: turns[last + 1][1].id) != nil else { return nil }
+                  history.currentTopic(follows: last) else { return nil }
         }
         func terms(_ i: Int) -> Set<String> {
             var hits = [String]()
