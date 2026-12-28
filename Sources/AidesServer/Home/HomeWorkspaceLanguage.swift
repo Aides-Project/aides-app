@@ -133,6 +133,8 @@ struct HomeWorkspaceLanguage {
         return residual.split { !$0.isLetter && !$0.isNumber }.allSatisfy { grammar.contains(String($0)) }
     }
 
+    var attentionQuery: HomeAttentionQuery? { HomeAttentionQuery(self) }
+
     enum AwaitedActor { case user, assistant, other }
 
     /// Identify the person being waited on. A first-person subject and
