@@ -340,10 +340,22 @@ struct MemoryHierarchyWindowTests {
             #expect(clip.bounds.intersects(controlRect))
         }
         if ["cloud", "sources", "stale", "message"].contains(screen) {
+            func hasScopeHint(enabled: Bool) -> Bool {
+                let subject = screen == "message"
+                    ? (zh ? "本轮只使用你输入的文字" : "your message text")
+                    : (zh ? "本轮只使用附件和所选文档" : "attachments and selected documents")
+                let prefix = enabled ? (zh ? "本轮只使用" : "This reply uses only") : (zh ? "开启后，" : "When enabled,")
+                return elements().contains { node in
+                    let value = (node as? NSAccessibilityProtocol)?.accessibilityValue() as? String
+                    return [value, node.accessibilityLabel?(), node.accessibilityTitle?()].compactMap { $0 }
+                        .contains { $0.hasPrefix(prefix) && $0.contains(subject) }
+                }
+            }
             let file = MemoryWindowTransport.brief.uuidString
             if screen == "message" {
+                try await settle { hasScopeHint(enabled: false) }
                 try await press("chat-message-only")
-                try await settle { control("preview-" + file) == nil && control("chat-message-only") != nil }
+                try await settle { control("preview-" + file) == nil && hasScopeHint(enabled: true) }
                 try await reveal("chat-message-only")
                 try capture(screen)
                 return
@@ -396,8 +408,11 @@ struct MemoryHierarchyWindowTests {
             try await settle { named(excerpt) != nil && control("chat-selected-only") != nil }
             try await reveal("preview-" + file)
             try capture(screen)
+            try await reveal("chat-selected-only")
+            try await settle { hasScopeHint(enabled: false) }
+            if ProcessInfo.processInfo.environment["AIDES_CONTEXT_SCOPE_QUICK"] == "1" { try capture("limited-off") }
             try await press("chat-selected-only")
-            try await settle { control("preview-" + MemoryWindowTransport.style.uuidString) == nil }
+            try await settle { control("preview-" + MemoryWindowTransport.style.uuidString) == nil && hasScopeHint(enabled: true) }
             try await reveal("chat-selected-only")
             try capture("limited")
             try await press("chat-context-use-once")

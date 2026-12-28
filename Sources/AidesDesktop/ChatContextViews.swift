@@ -65,6 +65,9 @@ struct ChatContextPicker: View {
 
     private func messageOnlySection(_ options: ContextOptions) -> some View {
         let compatible = workspace.canUseMessageOnly(in: chat.id, attached: attached)
+        let hint = selection.messageOnly == true
+            ? L10n.text("This reply uses only your message text. It skips chat history, memory, preferences, skills and lookups.")
+            : L10n.text("When enabled, only your message text is used. This clears other source choices for this turn and skips chat history, memory, preferences, skills and lookups.")
         return Section {
             if options.supportsMessageOnly == true {
                 Toggle(L10n.text("This message only"), isOn: Binding(
@@ -77,9 +80,7 @@ struct ChatContextPicker: View {
                     }))
                     .disabled(!compatible && selection.messageOnly != true)
                     .accessibilityIdentifier("chat-message-only")
-                Text(compatible
-                     ? L10n.text("Use just the text of this message. Skip chat history, memory, preferences, skills and lookups. This clears other source choices for this turn.")
-                     : L10n.text("Remove attachments, device targets and project checks to use just this message."))
+                Text(compatible ? hint : L10n.text("Remove attachments, device targets and project checks to use just this message."))
                     .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                     .fixedSize(horizontal: false, vertical: true)
             } else {
@@ -109,8 +110,11 @@ struct ChatContextPicker: View {
                     Text(L10n.text("Clear the project check in the composer to use only selected material."))
                         .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                 } else {
-                    Text(L10n.text("For this reply, use only attached files and selected documents. Skip history, saved preferences and additional lookups. A selected skill may guide formatting."))
+                    Text(selection.selectedOnly == true
+                         ? L10n.text("This reply uses only attachments and selected documents. It skips history, saved preferences and additional lookups. A selected skill may guide formatting.")
+                         : L10n.text("When enabled, this reply uses only attachments and selected documents. It skips history, saved preferences and additional lookups. A selected skill may guide formatting."))
                         .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             } else {
                 Text(L10n.text("This host cannot guarantee a reply limited to selected material."))
