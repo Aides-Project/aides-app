@@ -95,7 +95,7 @@ struct LookupIntent {
                 let tail = literal.dropFirst(addresses.count + 1).trimmingCharacters(in:.whitespaces)
                 mentions = Self.addresses(in:tail.last == "." ? String(tail.dropLast()) : tail,
                                           directive:false,listing:true,command:nil)
-                if mentions.requested.isEmpty { supplied = true; break }
+                if mentions.requested.isEmpty { supplied = true; suspended = suspended || mentions.ambiguous; break }
             } else {
                 mentions = addresses.contains(".") ? Self.addresses(in:addresses, outer:head, directive:directed, listing:listing && joined,
                     command:start + "(?:\(examine)|\(read)|\(source))") : Addresses()
@@ -256,13 +256,14 @@ enum RecallPolicy: String, Codable, Sendable {
             let name = !quote.trimmingCharacters(in:.whitespaces).hasPrefix(">") &&
                 value.wholeMatch(of:/[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)*\.[a-zA-Z][a-zA-Z0-9]{0,9}/) != nil
             if let quoteMarker {
-                // Only retain a compound title immediately addressed by
-                // an outer read. Its words are still masked for intent.
-                let addressed = !name && value.contains(".") &&
+                // A compound title needs an outer read. A path is retained
+                // for refusal even later in a list. Neither supplies verbs.
+                let address = !name && value.contains(".") &&
                     value.wholeMatch(of:/[\p{L}\p{N}_. \x2F\\-]+\.[a-zA-Z][a-zA-Z0-9]{0,9}/) != nil &&
-                    String((text as NSString).substring(to:match.range.location).suffix(64))
-                        .range(of:"(?:\(LookupIntent.read)|\(LookupIntent.examine))\\s*$",options:[.caseInsensitive,.regularExpression]) != nil
-                result.replaceCharacters(in:match.range,with:quoteMarker + (name || addressed ? String(value) : "") + quoteMarker)
+                    (value.contains("/") || value.contains("\\") ||
+                     String((text as NSString).substring(to:match.range.location).suffix(64))
+                        .range(of:"(?:\(LookupIntent.read)|\(LookupIntent.examine))\\s*$",options:[.caseInsensitive,.regularExpression]) != nil)
+                result.replaceCharacters(in:match.range,with:quoteMarker + (name || address ? String(value) : "") + quoteMarker)
             } else {
                 result.replaceCharacters(in:match.range,with:name ? " " + String(value) + " " : " ")
             }
