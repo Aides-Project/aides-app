@@ -107,13 +107,15 @@ struct LookupIntent {
         // Strip only the same leading command we recognized above. In
         // unspaced text, a conjunction between suffixes is not a title.
         let raw = clause.replacingOccurrences(of:command,with:"",options:.regularExpression)
+        let prohibition = #"(?:不(?:要|得|能|许|可|准|需要|属于)|禁止|[不禁](?=使?用)|请?勿|(?<!分)别)"#
         let body = raw.replacingOccurrences(of:#"^\s*(?:当前|本)?项目[内中]?的"#,with:"",options:.regularExpression)
-            .replacingOccurrences(of:#"((?:不要|不得|禁止|请勿|别)(?:再)?(?:打开|读取?|查阅?|看))(?=[\p{L}\p{N}_-])"#,
+            .replacingOccurrences(of:#"(\#(prohibition)(?:再)?(?:打开|读取?|查[阅看]?|看|使用|用))(?=[\p{L}\p{N}_-])"#,
                                   with:"$1 ",options:.regularExpression)
             .replacingOccurrences(of:#"(\.[a-z][a-z0-9]{0,9})(和|与|及|对比|而非|而不是)(?=[\p{L}\p{N}_-]+\.)"#,
                                   with:"$1 $2 ",options:.regularExpression)
         let list = listing && body.replacing(name,with:"").wholeMatch(of:/[\s、]*(?:(?:and|与|和|及)[\s、]*)?/) != nil
-        let veto = body.firstMatch(of: /不要|不得|禁止|不需要|请勿|别|不属于|\b(?:never|without|not|don['’]t|nothing from|except|exclude|leave)\b/)
+        let veto = body.range(of:prohibition + #"|\b(?:never|without|not|don['’]t|nothing from|except|exclude|leave)\b"#,
+                              options:.regularExpression)
         var result = Addresses(), previous: String.Index?
         if raw != body {
             result.unsplit = Set(raw.matches(of:name).map { String($0.output) })
@@ -121,7 +123,10 @@ struct LookupIntent {
         }
         for item in body.matches(of:name) {
             defer { previous = item.range.upperBound }
-            if let veto, item.range.lowerBound >= veto.range.lowerBound {
+            if let veto, item.range.upperBound > veto.lowerBound {
+                // If a denial is still fused to the token, its target is
+                // unknown. Do not assume that earlier names remain allowed.
+                if item.range.lowerBound < veto.upperBound { result.ambiguous = true }
                 result.excluded.insert(String(item.output))
             } else if directive || list {
                 if item.output.range(of:#"\.[a-z][a-z0-9]{0,9}\p{Han}"#,options:.regularExpression) != nil {
