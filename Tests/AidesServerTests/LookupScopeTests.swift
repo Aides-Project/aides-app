@@ -267,6 +267,32 @@ struct LookupScopeTests {
         if !open { #expect(basis.operationGrants == nil) }
     }
 
+    @Test(arguments: [
+        ("Open Standard.md.", "Cancel that request."),
+        ("查看项目资料。", "先别打开它。"),
+        ("Read the project documents.", "Only if the curator agreed."),
+        ("查阅 Standard.md。", "前提是我确认。")
+    ])
+    func longMessageStillRestrictsASelectedCopy(_ ask: String, _ end: String) throws {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let question = ask + "\n" + String(repeating:"a", count:8193) + "\n" + end
+        let f = try LookupFixture(root, question:question)
+        #expect(f.pin.basis?.blocksDiscovery == true)
+        #expect(f.pin.basis?.documents.isEmpty == true)
+        var request = f.pin
+        request.basis = nil
+        request.basisVersion = nil
+        var selection = TurnSelection(revision:0)
+        selection.modelID = f.model.id
+        selection.documents = [f.first.id]
+        selection.approved = [f.first.id]
+        selection.lookup = true
+        request.selection = selection
+        #expect(throws:Abort.self) { try request.freeze(work:f.work, model:f.model, in:f.state) }
+        #expect(f.audit.physicalReads.isEmpty)
+    }
+
     @Test(arguments:["Do not use Standard.md.", "请不要使用 Standard.md。",
                      "不要用 Broken.md。请概括已选文件。", "Summarize the selection. Do not use Broken.md."])
     func aSelectedCopyCannotOverrideAnExplicitVeto(_ question: String) throws {
