@@ -241,7 +241,7 @@ struct LookupIntent {
     }
 
     private static func literalTitle(_ body: String, needsCommand: Bool, namesFile: Bool = false) -> String? {
-        let request = body.range(of:#"^(?:请|please )?(?:打开|阅读|核对|查[阅看]|读取?|open |read |check )\s*"#,options:.regularExpression)
+        let request = body.range(of:"^" + Self.lead + #"(?:打开|阅读|核对|查[阅看]|读取?|open |read |check )\s*"#,options:.regularExpression)
         // A bare "read the latter" can select a title. For a quoted
         // instruction require explicit execution or the file as object.
         guard request == nil ? !needsCommand : (needsCommand || namesFile),
