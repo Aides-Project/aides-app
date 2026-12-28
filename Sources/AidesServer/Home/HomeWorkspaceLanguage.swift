@@ -13,6 +13,41 @@ struct HomeWorkspaceLanguage {
         self.words = Set(text.split { !$0.isLetter && !$0.isNumber }.map(String.init))
     }
 
+    /// Extract at most one entire quoted label. A contraction in the
+    /// question must not consume the opening quote of a one-letter title.
+    static func subject(_ input: String) -> (body: String, label: String?, ambiguous: Bool) {
+        let closing: [Character: Character] = ["“": "”", "‘": "’", "\"": "\"", "「": "」", "《": "》", "'": "'"]
+        var body = ""
+        var start: String.Index?
+        var end: Character?
+        var label: String?
+        for index in input.indices {
+            let character = input[index]
+            if character == "'" || character == "’" {
+                let before = input[..<index].last
+                let after = input[input.index(after: index)...].first
+                if before?.isLetter == true && after?.isLetter == true, before?.isASCII == true, after?.isASCII == true {
+                    if start == nil { body.append(character) }
+                    continue
+                }
+            }
+            if let opening = start {
+                guard character == end else { continue }
+                let name = input[opening..<index].trimmingCharacters(in: .whitespacesAndNewlines)
+                guard label == nil, !name.isEmpty else { return (input, nil, true) }
+                label = name
+                start = nil
+                body.append(" ")
+            } else if let close = closing[character] {
+                start = input.index(after: index)
+                end = close
+            } else {
+                body.append(character)
+            }
+        }
+        return (body, label, start != nil)
+    }
+
     private func mentions(_ phrases: String...) -> Bool {
         phrases.contains { text.contains($0) }
     }
@@ -52,26 +87,22 @@ struct HomeWorkspaceLanguage {
     /// “All tasks including failures” has no restrictive status predicate.
     /// “Completed and failed” has two. A queue waiting to run does not
     /// imply it is waiting for the user.
-    func predicates() -> Set<WorkStatus> {
-        if workspace && mentions("也算", "也要列", "也要包括", "也要包含", "也包括", "也包含", "也列") {
+    var inclusiveScope: Bool {
+        guard workspace else { return false }
+        if mentions("也算", "也要列", "也要包括", "也要包含", "也包括", "也包含", "也列") {
             let clauses = text.split(whereSeparator: { ",，。;；".contains($0) })
             if let first = clauses.first, clauses.count > 1, HomeWorkspaceLanguage(String(first)).states.isEmpty {
-                return []
+                return true
             }
         }
-        let inclusive = ["including", "include ", "even the", "even if", "as well as", "包括", "包含", "哪怕", "即使"]
-            .compactMap { text.range(of: $0)?.lowerBound }.min()
-        if workspace, let inclusive {
-            let prefix = String(text[..<inclusive])
-            let explicitAll = mentions("全部", "所有", "整个", "全量", "所有的", "每个", "all ", "every ")
-            if explicitAll && (HomeWorkspaceLanguage(prefix).states.isEmpty ||
-                mentions("也包括", "也包含", "也要包括", "也要包含", "也算", "在内")) { return [] }
-            if HomeWorkspaceLanguage(prefix).workspace && HomeWorkspaceLanguage(prefix).states.isEmpty { return [] }
-        }
-        return states
+        let markers = ["including", "include ", "even the", "even if", "as well as", "包括", "包含", "哪怕", "即使"]
+        guard let split = markers.compactMap({ text.range(of: $0)?.lowerBound }).min() else { return false }
+        let prefix = HomeWorkspaceLanguage(String(text[..<split]))
+        let explicitAll = mentions("全部", "所有", "整个", "全量", "每个", "all ", "every ")
+        return (prefix.workspace || explicitAll) && prefix.states.isEmpty
     }
 
-    private var states: Set<WorkStatus> {
+    var states: Set<WorkStatus> {
         var values = Set<WorkStatus>()
         if mentions("queue", "backlog", "排队", "队列", "等待运行", "等待执行", "等待开始", "待执行", "尚未开始", "waiting to run") {
             values.insert(.queued)
@@ -94,7 +125,7 @@ struct HomeWorkspaceLanguage {
     /// function words only in the unquoted part of a workspace query.
     static let scopeWords = [
         "整个工作区", "这个工作区", "当前工作区", "工作区中", "工作区里", "工作区", "所有设备", "全部设备", "各台设备",
-        "各设备", "不同设备", "跨设备", "请问", "麻烦", "帮忙", "烦请", "可否", "能不能", "能否", "可以", "一下", "谢谢",
+        "各设备", "不同设备", "跨设备", "请问", "替我", "麻烦", "帮忙", "烦请", "可否", "能不能", "能否", "可以", "一下", "谢谢",
         "给我", "为我", "我要看", "我想看", "我想知道", "看下", "查一下", "查看", "查询", "展示", "显示", "列出来", "列出",
         "列一下", "罗列", "列举", "清单", "列表", "梳理", "概览", "综合", "总览", "统计", "总结", "汇总", "报告", "一份",
         "包括在内", "也要包括", "也要包含", "包括", "包含", "也算", "在内", "一并", "也要", "每个", "所有", "全部", "全量",

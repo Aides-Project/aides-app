@@ -28,19 +28,12 @@ struct HomeOverviewQuery {
     var participant: Participant?
 
     init(_ question: String) {
-        // A quoted title may itself contain words like "running" or "first".
-        var body = question
-        for (start, end) in [("“", "”"), ("‘", "’"), ("\"", "\""), ("「", "」"), ("《", "》"), ("'", "'")] {
-            guard let a = body.range(of: start), let b = body[a.upperBound...].range(of: end) else { continue }
-            if start == "'", (body[..<a.lowerBound].last?.isLetter == true || body[b.upperBound...].first?.isLetter == true) { continue }
-            let name = String(body[a.upperBound..<b.lowerBound]).trimmingCharacters(in: .whitespaces)
-            guard !name.isEmpty else { continue }
+        let subject = HomeWorkspaceLanguage.subject(question)
+        if let name = subject.label {
             terms = [name]
             exact = true
-            body.removeSubrange(a.lowerBound..<b.upperBound)
-            break
         }
-        let text = body.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+        let text = subject.body.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
         func has(_ phrases: String...) -> Bool { phrases.contains { text.contains($0) } }
         let language = HomeWorkspaceLanguage(text)
         let writing = HomeWriting(question: text) == .compose
@@ -57,13 +50,13 @@ struct HomeOverviewQuery {
         }
         if ["ok", "okay", "yes", "sure", "go ahead", "do it", "approve", "approve it",
             "好", "可以", "好的", "同意", "确认", "通过", "执行", "批准", "就这样", "继续吧"].contains(text)
-            || has("帮我批准", "替我", "帮我执行", "全部批准", "approve all", "send it", "cancel the task")
+            || has("帮我批准", "替我批准", "替我执行", "替我重试", "帮我执行", "全部批准", "approve all", "send it", "cancel the task")
             || ["approve ", "please approve ", "cancel ", "retry ", "pause ", "批准", "确认执行", "暂停", "重试"]
                 .contains(where: { text.hasPrefix($0) }) {
             focus = .change
             return
         }
-        if exact && has("“", "‘", "\"", "「", "《") {
+        if subject.ambiguous {
             // A single exact-name filter cannot prove a multi-name request.
             focus = .choose
             return
@@ -144,7 +137,8 @@ struct HomeOverviewQuery {
             focus = .detail
             return
         }
-        statuses = language.predicates()
+        let inclusive = language.inclusiveScope
+        statuses = inclusive ? [] : language.states
         let attention = has("automation", "connection", "自动化", "连接", "attention", "waiting", "pending", "approval", "blocked",
                             "intervene", "needs me", "need me", "my input", "priority", "prioriti",
                             "do next", "待办", "待处理", "等我", "等待我", "要我", "待我", "需要处理", "需处理", "等待中", "需要我", "介入", "审批", "阻塞",
@@ -155,7 +149,7 @@ struct HomeOverviewQuery {
         if (progress || attention) && text.split(whereSeparator: { !$0.isLetter }).contains("first") {
             wantsPriority = true
         }
-        if !statuses.isEmpty { focus = .progress }
+        if inclusive || !statuses.isEmpty { focus = .progress }
         else if compare && !exact && !language.workspace { focus = .detail; return }
         else if attention || wantsPriority { focus = .review }
         else if progress || (countOnly && exact) { focus = .progress }
