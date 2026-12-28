@@ -149,7 +149,7 @@ extension HomeAgentDesktopTests {
 
     private enum Sample: String, CaseIterable {
         case overview, englishDark, compact, compactEnglish, quiet, noModel, paused, off, details, later, conversation, settings
-        case offline, withdrawn, cited, dependency, queue, editing, history, many, interrupted, updatedTask
+        case offline, withdrawn, cited, dependency, queue, editing, history, historyChinese, many, interrupted, updatedTask
         var english: Bool { [.englishDark, .compactEnglish, .noModel, .off, .later, .editing, .history, .dependency].contains(self) }
         var dark: Bool { [.englishDark, .compactEnglish, .quiet, .details, .later, .withdrawn, .history, .queue].contains(self) }
         var compact: Bool { self == .compact || self == .compactEnglish }
@@ -238,13 +238,14 @@ extension HomeAgentDesktopTests {
             var automation = HomeAgentItem(id: "automation", version: "failed", kind: .automation)
             automation.areaID = area.id
             snapshot.items += [approval, automation]
-        case .history:
+        case .history, .historyChinese:
             reading.reply(to: linked, in: snapshot)
-            reading.draft = "Is there time to update the presentation?"
+            reading.draft = sample.english ? "Is there time to update the presentation?" : "还来得及更新演示稿吗？"
             reading.overview()
             reading.history = true
             var prior = HomeAgentConversation()
-            prior.turns = [.init(question: "What’s still waiting for me?", answer: "One approval.")]
+            prior.turns = [.init(question: sample.english ? "What’s still waiting for me?" : "还有什么需要我处理？",
+                                 answer: sample.english ? "One approval." : "还有一项审批。")]
             snapshot.conversations = [prior]
             snapshot.items = []
         case .cited, .updatedTask:
@@ -285,6 +286,10 @@ extension HomeAgentDesktopTests {
         for _ in 0..<4 {
             host.layoutSubtreeIfNeeded()
             try await Task.sleep(for: .milliseconds(45))
+        }
+        if [.overview, .englishDark, .compact, .compactEnglish].contains(sample) {
+            let editor = try #require(composer(in: host))
+            #expect(editor.placeholder == (sample.english ? "Ask about this workspace…" : "询问工作区…"))
         }
         if sample == .editing || sample == .withdrawn {
             let editor = try #require(composer(in: host))

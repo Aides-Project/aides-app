@@ -4,6 +4,29 @@ import Testing
 @testable import AidesDesktop
 
 struct HomeAgentDesktopTests {
+    @Test func homeSidebarCountsOnlyUnreadItemsInTheInbox() {
+        var snapshot = HomeAgentSnapshot(workspaceID: UUID(), revision: 1)
+        var read = HomeAgentItem(id: "read", version: "v1", kind: .waiting)
+        read.isRead = true
+        snapshot.items = [read, .init(id: "new", version: "v1", kind: .approval)]
+        snapshot.snoozed = [.init(id: "later", version: "v1", kind: .connection)]
+        #expect(snapshot.inboxUnreadCount == 1)
+        snapshot.items[1].isRead = true
+        #expect(snapshot.inboxUnreadCount == 0)
+    }
+
+    @Test func askingHomeAndStartingOrdinaryChatsUseDistinctLabels() {
+        for language in [AppLanguage.english, .simplifiedChinese] {
+            let home = L10n.lookup("New Home conversation", language: language)
+            #expect(home == (language == .english ? "New Home conversation" : "新建主页对话"))
+            #expect(home != L10n.lookup("New Chat", language: language))
+            #expect(L10n.lookup("Ask Home Agent", language: language) ==
+                (language == .english ? "Ask Home Agent" : "询问主页助手"))
+            #expect(L10n.lookup("[[1]] unread", language: language) ==
+                (language == .english ? "[[1]] unread" : "[[1]] 项未读"))
+        }
+    }
+
     @Test func homeButtonAlwaysReturnsToOverviewWithoutMakingAChat() {
         let homeChat = Chat(title: "Choose a draft", role: .task)
         let area = Area(name: "Design", icon: .paintbrush, sortOrder: 0)
