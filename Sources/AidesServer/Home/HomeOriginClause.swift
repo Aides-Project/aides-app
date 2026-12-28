@@ -69,8 +69,11 @@ struct HomeOriginClause {
             return
         }
         let remaining = text.replacingCharacters(in: range, with: " ")
-        // A valid name in a disjunction proves neither arm uniquely.
-        blocked = remaining.contains(/\b(?:or|nor)\s+[\p{L}-]+\s*(?:\?|$)|(?:来自|发起|提交)[^，。！？]{0,20}(?:还是|或者)/) &&
+        // A postposition can govern several names. The last complete
+        // name is not the only subject in that case.
+        let joint = text[..<range.lowerBound].contains(/(?:和|与|及|、|或者|还是|\b(?:or|nor|and)\b)\s*$/) &&
+            text[range.upperBound...].contains(trailing)
+        blocked = joint || remaining.contains(/\b(?:or|nor)\s+[\p{L}-]+\s*(?:\?|$)|(?:来自|发起|提交)[^，。！？]{0,20}(?:还是|或者)/) &&
             HomeWorkspaceLanguage(remaining).states.isEmpty
         name = key
         predicate = HomeWorkspaceLanguage(key).states.isEmpty ? text : remaining
