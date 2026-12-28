@@ -276,7 +276,7 @@ struct OfflinePlanningProbe {
             let name = state.components.settings[binding]?["name"]?.text
             return (row.accounts ?? ["Maple"]).first { $0 + " ledger" == name }
         }
-        func guidance(_ source: SourceLocation) -> String? {
+        func guidance(_ source: AidesCore.SourceLocation) -> String? {
             guard let method = turn.catalog.skills.first(where: { $0.binding.id == source.id }) else { return nil }
             return method.binding.entry + (source.position.isEmpty ? "" : "/" + source.position)
         }
