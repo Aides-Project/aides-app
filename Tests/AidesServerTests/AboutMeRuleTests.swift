@@ -8,6 +8,49 @@ import Testing
 private final class AboutMeRunnerLocator {}
 
 struct AboutMeRuleTests {
+    @Test func recordNoticeUsesItsOwnTimeRegardlessOfNewScheduleDefaults() async throws {
+        let f = try await AutomationAuthorizationTests.Fixture()
+        defer { f.dispose() }
+        let base = await f.service.store.snapshot()
+        let format = ISO8601DateFormatter()
+        for (day, utc) in [("2027-01-06", "16:45"), ("2027-07-07", "15:45")] {
+            let start = try #require(format.date(from: day + "T00:00:00Z"))
+            let due = try #require(format.date(from: day + "T" + utc + ":00Z"))
+            let seconds = Int(due.timeIntervalSince1970)
+            for hasDefault in [false, true] {
+                var state = base
+                if hasDefault {
+                    try state.editAboutMe(.init(workspace: f.workspace, field: .scheduleTimeZone, revision: 0,
+                                               action: .set("Asia/Tokyo")), device: f.host.id)
+                }
+                state.components.datasets[f.dataset]?.records["records"] = [
+                    .object(["id": .string("one"), "version": .int(1), "title": .string("Due"), "date": .string(day)])
+                ]
+                var body = f.record
+                body["timeZone"] = .string("America/Los_Angeles")
+                body["time"] = .string("08:45")
+                var leaked = body
+                leaked["scheduleZoneRevision"] = .int(1)
+                #expect(throws: (any Error).self) {
+                    try state.editAutomation(.object(leaked), device: f.creator.id, now: start)
+                }
+                try state.editAutomation(.object(body), device: f.creator.id, now: start)
+                let id = try #require(state.components.rules.keys.first)
+                try state.editAboutMe(.init(workspace: f.workspace, field: .scheduleTimeZone,
+                                           revision: hasDefault ? 1 : 0, action: .set("Europe/London")), device: f.host.id)
+                let rule = try state.automation(#require(state.components.rules[id]))
+                #expect(rule.timeZone == "America/Los_Angeles" && rule.notification?.time == "08:45")
+                #expect(rule.schedule == nil && rule.weekday == nil && rule.recipient == f.manager.id)
+                let poll = CJ.object(["action": .string("notices"), "workspace": .id(f.workspace),
+                                      "permission": .string("authorized")])
+                try state.advanceNotices(id, now: seconds - 1)
+                #expect(try state.notices(poll, device: f.manager.id, now: seconds - 1)["items"]?.list.isEmpty == true)
+                try state.advanceNotices(id, now: seconds)
+                #expect(try state.notices(poll, device: f.manager.id, now: seconds)["items"]?.list.count == 1)
+            }
+        }
+    }
+
     @Test func actualClaimDoesNotRepeatAndAuthorizationKeepsTheOriginalZone() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

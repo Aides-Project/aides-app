@@ -46,6 +46,24 @@ struct ScheduleDraft {
     }
 }
 
+extension AutomationDraftClock {
+    /// Build only the active trigger's time fields. A record without its own
+    /// time uses the opening device's clock, even after editing a schedule.
+    func ruleFields(trigger: String, recordTime: Date, schedule: ScheduleDraft,
+                    weekday: Int) -> [String: ComponentJSON]? {
+        guard trigger == "schedule" else {
+            var fields: [String: ComponentJSON] = ["timeZone": .string(zone.identifier)]
+            if trigger == "record" { fields["time"] = .string(wallTime(recordTime)) }
+            return fields
+        }
+        guard schedule.ready, let id = schedule.zoneID else { return nil }
+        var fields: [String: ComponentJSON] = ["timeZone": .string(id), "schedule": .string(schedule.hhmm)]
+        if let revision = schedule.sourceRevision { fields["scheduleZoneRevision"] = .number(Double(revision)) }
+        if weekday > 0 { fields["weekday"] = .number(Double(weekday)) }
+        return fields
+    }
+}
+
 struct ScheduleEditorClock: View {
     let workspace: Workspace
     let device: TimeZone

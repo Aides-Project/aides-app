@@ -104,6 +104,35 @@ struct AboutMeDesktopTests {
         #expect(fresh.zoneID == device.identifier && !fresh.fromProfile)
     }
 
+    @Test func switchingToRecordPreservesDeviceClockAfterScheduleOverrides() throws {
+        let device = try #require(TimeZone(identifier: "America/Los_Angeles"))
+        let clock = AutomationDraftClock(zone: device)
+        for instant in ["2027-01-06T16:45:00Z", "2027-07-07T15:45:00Z"] {
+            let time = try #require(ISO8601DateFormatter().date(from: instant))
+            for hasDefault in [false, true] {
+                var draft = ScheduleDraft(now: time, device: device)
+                draft.initialize(.init(hasDefault ? "Asia/Tokyo" : nil, revision: 5), device: device)
+                draft.setTime("02:30")
+                func fields(_ trigger: String) -> [String: ComponentJSON]? {
+                    clock.ruleFields(trigger: trigger, recordTime: time, schedule: draft, weekday: 4)
+                }
+                let defaults = try #require(fields("schedule"))
+                #expect(defaults["timeZone"] == .string(hasDefault ? "Asia/Tokyo" : device.identifier))
+                #expect(defaults["scheduleZoneRevision"] == (hasDefault ? .number(5) : nil))
+                draft.select("Europe/London")
+                let override = try #require(fields("schedule"))
+                #expect(override == ["timeZone": .string("Europe/London"), "schedule": .string("02:30"),
+                                     "weekday": .number(4)])
+                let record = try #require(fields("record"))
+                #expect(record == ["timeZone": .string("America/Los_Angeles"), "time": .string("08:45")])
+                #expect(fields("manual") == ["timeZone": .string(device.identifier)])
+                #expect(fields("schedule") == override)
+                draft.failed = true
+                #expect(fields("schedule") == nil && fields("record") == record)
+            }
+        }
+    }
+
     @Test @MainActor func lostGrantCannotRevertToOrdinaryDelivery() async throws {
         let workspace = Workspace(preview: true)
         let id = UUID(), other = UUID()
