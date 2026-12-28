@@ -156,3 +156,26 @@ struct OlderThreadTests {
         }
     }
 }
+
+extension OlderThreadTests {
+    @Test(arguments: ["We rented a studio for drawing lessons.", "I do not accept your suggestion."])
+    func aPairOfPronounsDoesNotAuthorizeAnotherStory(_ next: String) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let opening = try await chat.reply("Suggest a wood for the pavilion entrance arch.", answer: "Try alder.")
+        let response = try await chat.reply(next, answer: "Okay.")
+        let separate = try await chat.reply("She pays 375 monthly for it.", answer: "Noted.")
+        try await advance(chat, 28)
+        let (_, variants) = try await plans(chat, question: "Which wood did I choose for the pavilion entrance arch?",
+                                            old: [opening.claim.origin, response.claim.origin, separate.claim.origin])
+        for plan in variants {
+            let sources = plan.trace.sources.map(\.location.id)
+            #expect(sources.contains(opening.claim.origin))
+            #expect(!sources.contains(separate.claim.origin))
+            #expect(try !plan.input.reviewableText().contains("375 monthly"))
+            if next.hasPrefix("We") { #expect(!sources.contains(response.claim.origin)) }
+            else { #expect(sources.contains(response.claim.origin)) }
+        }
+    }
+}
