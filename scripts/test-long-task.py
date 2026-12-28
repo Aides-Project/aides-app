@@ -2,7 +2,9 @@
 """Real-time, local-only recovery exercise for a Debug AidesServer.
 
 Default runs use controlled inference, --staged also supports an installed MLX
-model. --read-restart tests concurrent manual recovery during a read-only call.
+model. --staged --interrupt needs an explicit Debug crash hook for the model.
+Stock binaries enable that hook for mock inference only. --read-restart tests
+concurrent manual recovery during a read-only call.
 Both paired clients, the SQLite journal,
 the sandboxed check, the exclusive create, crash, restart and reconciliation
 use the running app. Each approval is a synthetic user's explicit decision.
@@ -10,8 +12,9 @@ An independent sequence of checks keeps working while the first Run awaits
 review. Distinguish its waiting time from CPU time and from chain throughput.
 """
 import argparse
-from contextlib import closing
+from contextlib import closing, contextmanager, nullcontext
 from datetime import datetime
+import fcntl
 import hashlib
 import http.client
 import json
@@ -113,6 +116,7 @@ def read_restart(server, root, log):
 
 
 def exercise(server, root, seconds, log, staged=None, expire=False):
+    begun = time.monotonic()
     a, b, workspace, project, binding, model, folder = setup(server, root, staged, expire)
     native = staged and staged.variant
 
@@ -166,19 +170,25 @@ def exercise(server, root, seconds, log, staged=None, expire=False):
         actor.post(f"/tasks/{task}/operations/decision", change)
         log("approve", task=task, id=change["id"], peer=actor is b)
 
-    def crash(task, target):
-        require(server.process.wait(timeout=20) == 86, "Missing post-write crash")
+    def post_write(task, target):
+        require(server.process.wait(timeout=360 if native else 20) == 86, "Missing post-write crash")
         saved = identity(target)
         log("crash", task=task, file=saved)
         server.stop()
         del server.environment["AIDES_TEST_CRASH_AFTER_REPORT"]
+        return saved
+
+    def recover(task):
         server.start()
         wait(a, task, "waiting")
         current = details(task, b)
         require(current["entries"][-1]["status"] in ("dispatched", "unknown"),
                 "Unconfirmed operation shown as verified")
         log("recover", task=task, status=current["entries"][-1]["status"], sequence=current["sequence"])
-        return saved, current
+        return current
+
+    def crash(task, target):
+        return post_write(task, target), recover(task)
 
     def book_for(task):
         with closing(sqlite3.connect((server.data / "aides.sqlite3").as_uri() + "?mode=ro", uri=True)) as db:
@@ -280,7 +290,8 @@ def exercise(server, root, seconds, log, staged=None, expire=False):
         message["expectedRoute"].update(kind="mlx" if native else "mock", model=native or model_name)
         if drop:
             dropped_request(actor, path, message)
-            fixtures["wait_for"](lambda: find(a.state().get("chatFollowUps", []), taskID=task, text=text),
+            other = a if actor is b else b
+            fixtures["wait_for"](lambda: find(other.state().get("chatFollowUps", []), taskID=task, text=text),
                                  "Follow-up not committed before disconnect")
         row = receipt(actor.post(path, message), task, text)
         require(receipt(actor.post(path, message), task, text)["id"] == row["id"], "Duplicate input")
@@ -293,13 +304,47 @@ def exercise(server, root, seconds, log, staged=None, expire=False):
     status, _ = follow(a, "steer", "目前到哪一步了？")
     require("批准" in status["answer"], "Missing host progress")
     if staged:
+        times = dict(paused=0, interrupted=0, waitingForLock=0, deliveryWall=0)
+
+        @contextmanager
+        def delivery():
+            # The host has a single verified model, never loaded until a
+            # dispatch. Release the shared slot only after the process exits.
+            handle = nullcontext()
+            if native:
+                require(not mlx["installation"](a, native)["loaded"], "Unexpected early model load")
+            if staged.mlx_lock:
+                handle = open(staged.mlx_lock, "ab", opener=lambda name, flags: os.open(name, flags | os.O_NOFOLLOW, 0o600))
+            with handle as lock:
+                if lock:
+                    log("waitingForLock", task=task)
+                    start = time.monotonic()
+                    fcntl.flock(lock, fcntl.LOCK_EX)
+                    times["waitingForLock"] += time.monotonic() - start
+                start = time.monotonic()
+                log("deliveryStart", task=task, exclusive=bool(staged.mlx_lock))
+                try:
+                    yield
+                finally:
+                    server.stop()
+                    times["deliveryWall"] += time.monotonic() - start
+            log("deliveryEnd", task=task, exclusive=bool(staged.mlx_lock))
+
+        def sleep_offline(seconds, check=None):
+            server.stop()
+            start = time.monotonic()
+            while time.monotonic() - start < seconds:
+                time.sleep(max(0, min(45, seconds - (time.monotonic() - start))))
+                if check:
+                    check()
+            times["interrupted" if check else "paused"] += time.monotonic() - start
+
         def reopen(delay, offline):
             expected = details(task, b)
             before = suite["base"]["task_records"](server, task)
             require(not before[0] and before[1], "Expected a checkpoint before the first inference")
-            server.stop()
             log("offline", task=task, sequence=expected["sequence"], seconds=delay)
-            time.sleep(delay)
+            sleep_offline(delay)
             # Seatbelt cannot be nested inside the network profile. The
             # middle process does only the explicitly approved, sandboxed
             # script. Every actual inference uses the offline profile.
@@ -321,21 +366,75 @@ def exercise(server, root, seconds, log, staged=None, expire=False):
         create = review(task, "createReport")
         proposal = details(task, b)["entries"][-1]["changes"]
         require("Exit status 0" in proposal and not target.exists(), "Wrong handoff to the report review")
+        interrupted = staged.interrupt is not None
+        if interrupted:
+            server.environment["AIDES_TEST_CRASH_AFTER_REPORT"] = "1"
         reopen(staged.pause, True)
         b.post(f"/tasks/{task}/operations/decision", first, 409)
-        revised = follow(a, "steer", "Correction: use the release label LM86. Keep the two-line format.")[0]
-        side = follow(b, "steer", "插问：请只回答数字，一周有多少天？")[0]
-        decide(task, a, create)
-        completed(task, target.name, create["id"])
-        require(target.read_text() == proposal, "Written bytes differ from the second approval")
-        mlx["task_with_status"](b, child, "completed", timeout=240)
-        state = b.state()
+        correction = "Correction: use the release label LM86. Keep the two-line format."
+        question = "插问：请只回答数字，一周有多少天？"
+        if interrupted:
+            with delivery():
+                side = follow(b, "steer", question)[0]
+                decide(task, a, create)
+                original = post_write(task, target)
+            uncertain = recover(task)
+            before = suite["base"]["task_records"](server, task)
+            records, checkpoint = before
+            require(target.read_text() == proposal and len(records) == 1 and checkpoint
+                    and all(c.get("receivedAt") and c.get("networkBytes") == 0 and c["modelID"] == model
+                            for c in records.values()), "Missing side delivery or unexpected calls")
+            approved = book_for(task)
+            require(approved["reservedSeconds"] == 14 and uncertain["entries"][-1]["id"] == create["id"],
+                    "Operation mismatch at interruption")
+            point = cursor(checkpoint, uncertain)
+            require(not point or point["reconcile"], "Unknown effect lacks a reconciliation marker")
+            log("suspended", task=task, seconds=staged.interrupt, cursor=point, checkpointDigest=sha(checkpoint))
+
+            def unchanged():
+                require(identity(target) == original and book_for(task) == approved
+                        and suite["base"]["task_records"](server, task) == before,
+                        "Changed file, dispatch or checkpoint during interruption")
+                log("evidenceCheck", task=task, digest=original["digest"])
+
+            for index in range(2):
+                sleep_offline(staged.interrupt / 2, unchanged)
+                server.start()
+                unchanged()
+                require(details(task, b) == uncertain and find(a.state()["tasks"], id=child)["status"] == "queued",
+                        "An unconfirmed operation or dependent queue moved on restart")
+                if not index:
+                    progress = follow(b, "steer", "What is the status?")[0]
+                    require("waiting" in progress["answer"], "Wrong recovery status")
+                    revised = follow(a, "steer", correction, drop=True)[0]
+            b.post(f"/tasks/{task}/operations/decision", create, 409)
+            b.post(f'/tasks/{task}/resume?after={create["sequence"]}', {}, 409)
+
+        with delivery():
+            if interrupted:
+                b.post(f'/tasks/{task}/resume?after={uncertain["sequence"]}', {})
+                log("resume", task=task, interruptedSeconds=round(times["interrupted"], 3))
+            else:
+                revised = follow(a, "steer", correction)[0]
+                side = follow(b, "steer", question)[0]
+                decide(task, a, create)
+            actual = completed(task, target.name, create["id"])
+            require(target.read_text() == proposal and (not interrupted or actual == original),
+                    "Report changed after approval or creation")
+            mlx["task_with_status"](b, child, "completed", timeout=240)
+            state = b.state()
         require(receipt(state, task, queued["text"])["status"] == "started", "Queue did not start")
         for item in (amendment, revised, side):
             require(receipt(state, task, item["text"])["status"] == "applied", "Supplement not applied")
         answer = receipt(state, task, side["text"])
         require(answer.get("continued") and answer.get("answer"), "Missing side answer or continuation")
         main = find(state["tasks"], id=task)["result"]
+        if interrupted:
+            # The late write receipt still belongs to the first amendment.
+            # Only reopening the report occurs after the second amendment.
+            goals = [row.get("goalSequence") for row in book_for(task)["entries"]]
+            require(not point or goals == [0, amendment["sequence"], amendment["sequence"], revised["sequence"]],
+                    "Later amendment changed the version of an earlier operation")
         observations = {}
         for ident in (task, child):
             calls = list(suite["base"]["task_records"](server, ident)[0].values())
@@ -350,7 +449,12 @@ def exercise(server, root, seconds, log, staged=None, expire=False):
         log("delivered", task=task, queuedTask=child, side=answer["answer"], answer=main,
             newest="LM86" in main, stale=any(code in main for code in ("PK27", "BD42")),
             sideExact=answer["answer"].strip() == "7", calls=observations)
-        log("pass", task=task, verifiedOperations=4, releaseLabelScored=bool(native))
+        wall = time.monotonic() - begun
+        # Delivery wall includes host overhead. Provider dispatch/receipt
+        # timestamps are recorded above separately for each actual call.
+        log("pass", task=task, verifiedOperations=4, releaseLabelScored=bool(native),
+            wallSeconds=round(wall, 3), otherWallSeconds=round(wall - sum(times.values()), 3),
+            seconds={key: round(value, 3) for key, value in times.items()})
         return
     batches = max(2, math.ceil(seconds / 360))
     interval = seconds / (2 * batches)
@@ -472,15 +576,21 @@ def main():
     mode.add_argument("--read-restart", action="store_true", help="Interrupt a lookup and race two resume requests")
     mode.add_argument("--staged", action="store_true", help="One approved Run across two cold restarts")
     parser.add_argument("--pause", type=int, default=0, help="Seconds with server stopped before each approval")
+    parser.add_argument("--interrupt", type=int, help="In --staged, crash after writing then wait before resuming")
+    parser.add_argument("--mlx-lock", type=Path, help="Shared local MLX slot, required with --variant")
     parser.add_argument("--model-cache", type=Path, help="Existing Aides cache, cloned into the disposable host")
     parser.add_argument("--variant", help="Installed MLX catalog ID. Omit for controlled CPU exercise")
     parser.add_argument("--window", type=int, default=8192)
     args = parser.parse_args()
     if not 0 <= args.pause <= 180 or (not args.staged and (args.pause or args.variant or args.model_cache)):
         parser.error("Use --staged with --pause 0..180 and optional MLX settings")
+    if args.interrupt is not None and (not args.staged or args.interrupt < 0):
+        parser.error("--interrupt requires --staged and a nonnegative wall time")
+    if args.mlx_lock and not args.staged:
+        parser.error("--mlx-lock requires --staged")
     if args.model_cache or args.variant:
-        if not (args.model_cache and args.variant and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]+", args.variant)):
-            parser.error("Use --variant ID and --model-cache PATH together")
+        if not (args.mlx_lock and args.model_cache and args.variant and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]+", args.variant)):
+            parser.error("Use --variant ID, --model-cache PATH and --mlx-lock PATH together")
         source = args.model_cache.resolve(strict=True) / args.variant
         if source.is_symlink() or not (source / ".aides-ready").is_file() or any(
                 file.is_symlink() for file in source.rglob("*")):
@@ -497,8 +607,11 @@ def main():
             if event != "heartbeat":
                 print(event, round(time.monotonic() - start, 2), flush=True)
         binary = args.binary.resolve(strict=True)
-        waiting = None if args.expiry else 0 if args.read_restart else args.pause * 2 if args.staged else args.seconds
-        log("start", seconds=waiting, expiry=args.expiry, readRestart=args.read_restart, binarySHA256=binary_sha(binary),
+        waiting = 2 * args.pause + (args.interrupt or 0) if args.staged else args.seconds
+        if args.expiry or args.read_restart:
+            waiting = None
+        log("start", seconds=waiting, interrupt=args.interrupt, expiry=args.expiry, readRestart=args.read_restart,
+            binarySHA256=binary_sha(binary),
             fixture=args.variant or "mock", staged=args.staged, window=args.window if args.variant else None,
             transport="loopback", scriptSHA256=sha(Path(__file__).read_bytes()))
         with tempfile.TemporaryDirectory(prefix="aides-long-", dir="/private/tmp") as temp:
