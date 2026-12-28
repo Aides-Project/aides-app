@@ -1,0 +1,94 @@
+import AidesCore
+@testable import AidesExecution
+@testable import AidesServer
+import Foundation
+import Synchronization
+import Testing
+
+/// Use real admission, dispatch, claim ownership and persistent receipts.
+/// Only the local inference callback is substituted. No external credentials.
+struct PlannerFailureTests {
+    enum Failure: CaseIterable, Sendable {
+        case length, empty, nativeWindow, input, badForm, stop, revoke, cancel, provider
+    }
+
+    @Test(arguments: Failure.allCases, [true, false])
+    func missingLookupNeverConfirmsAnUnreadSource(_ failure: Failure, _ selected: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let host = f.service.host
+        let store = f.service.store
+        let local = try await ReviewTestLibrary(root: f.root, store: store)
+        try await AgentScaleTests().install(1, enabled: 1, perPackage: 1, on: f, paged: true)
+        let registry = ComponentRegistry(workspace: host.directory)
+        let docs = try await store.update { state -> [UUID] in
+            guard selected else { return [] }
+            try registry.install(LocalImport(at: ComponentTests.library), state: &state)
+            let library = try #require(state.installed?.values.first { $0.manifest.id != "synthetic0" })
+            let area = try #require(f.chat.areaID)
+            let connector = ComponentBinding(area: area, component: library.storageKey, kind: .connector, entry: "documents")
+            try state.bind(connector)
+            return try ["North-48", "Lake-36", "Unselected-72"].map { word in
+                let bytes = Data(word.utf8)
+                let doc = LibraryDocument(binding: connector.id, name: word + ".md", digest: LocalImport.digest(bytes), version: 1)
+                try LocalImport.makeDirectory(registry.file(doc.id).deletingLastPathComponent())
+                try bytes.write(to: registry.file(doc.id))
+                if state.documents == nil { state.documents = [] }
+                state.documents?.append(doc)
+                return doc.id
+            }
+        }
+        let original = await store.snapshot()
+        let model = try #require(original.app.models.first { $0.kind == .mlx && $0.canRun })
+        let book = try #require(original.bindings?.first { $0.kind == .connector && $0.entry == "source" })
+        var pick = TurnSelection(revision: original.contextRevision ?? 0)
+        pick.modelID = model.id
+        pick.lookup = true
+        pick.documents = Array(docs.prefix(2))
+        pick.approved = pick.documents + [book.id]
+        let text = "Check the first 2 rows of Catalog 0." + (selected ? " Compare with both selected documents." : "")
+        let input = NewMessage(text: text, modelID: model.id, approveCloud: false, cloudPreferenceRevision: nil,
+            computerObservation: nil, attachments: nil, toolkitResourceID: nil, toolkitMailAccountID: nil, selection: pick)
+        _ = try await f.service.message(in: f.chat.id, input: input, deviceID: f.peer)
+        let owner = try #require(try await store.claimQueuedReply())
+        let wires = Mutex<[String]>([])
+        let client = ModelClient(exchange: { _ in throw ModelExecutionError.unavailable },
+            exchangeLines: { _, _ in throw ModelExecutionError.unavailable }, localGenerate: { request, _, _ in
+                let wire = try request.context.reviewableText()
+                let n = wires.withLock { $0.append(wire); return $0.count }
+                #expect(!wire.contains("Unselected-72"))
+                if n == 1 {
+                    #expect(request.requiresCompleteOutput && wire.contains("read_operation"))
+                    switch failure {
+                    case .revoke:
+                        try await store.update { state in state.bindings = nil; state.revise() }
+                        throw ModelExecutionError.outputLimit
+                    case .cancel: throw CancellationError()
+                    case .provider: throw ModelExecutionError.invalidConfiguration
+                    case .length: throw ModelExecutionError.outputLimit
+                    case .empty: throw ModelExecutionError.unexpectedResponse
+                    case .nativeWindow: throw MLXRuntimeError.contextExceeded
+                    case .input: throw ModelExecutionError.inputLimit
+                    case .badForm: return ModelOutput(text: #"{"action":"answer","text":"unverified"}"#, inputTokens: 14, outputTokens: 4)
+                    case .stop: return ModelOutput(text: #"{"action":"answer"}"#, inputTokens: 12, outputTokens: 3)
+                    }
+                }
+                #expect(n == 2)
+                #expect(request.context.blocks.contains { $0.kind == .progress && $0.label == "Lookup status" })
+                #expect(wire.contains("North-48") == selected && wire.contains("Lake-36") == selected)
+                return ModelOutput(text: "The list could not be checked.", inputTokens: 16, outputTokens: 6)
+            })
+        let gateway = ModelGateway(host: host, store: store, chatGPT: f.service.chatGPT,
+                                   localModels: local.library, client: client)
+        let status = await AgentRuntime(owner, gateway: gateway, notifications: ReplyNotifications(),
+                                        registry: registry, useLoop: true).run()
+        let end = await store.snapshot()
+        let calls = end.context.calls.values.filter { $0.taskID == owner.run.id && $0.dispatchedAt != nil }
+        let stop = failure == .revoke || failure == .cancel || failure == .provider
+        #expect((status == .completed) != stop)
+        #expect(wires.withLock { $0.count } == (stop ? 1 : 2))
+        #expect(calls.filter { $0.purpose == .lookup }.count == 1)
+        #expect(calls.filter { $0.purpose == .reply }.count == (stop ? 0 : 1))
+        #expect(end.agentReceipts(owner.run.id).isEmpty)
+    }
+}
