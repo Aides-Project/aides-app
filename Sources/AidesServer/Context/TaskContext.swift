@@ -712,10 +712,19 @@ extension TaskContext {
                     // Reuse the same checked three-turn link as older hits,
                     // only when the first part was actually retained.
                     if j == i + 1, j + 1 < window.endIndex, answer.text.contains(where: { "?？".contains($0) }),
-                       ranked.contains(next.id) || quotes.contains(where: { $0.original.id == next.id }),
-                       let group = Self.linkedThread(match, in: history, recent: recent, selected: [user.id], earlier: true),
-                       group.count == 3 {
-                        keep(window[j + 1][0])
+                       ranked.contains(next.id) || quotes.contains(where: { $0.original.id == next.id }) {
+                        let tail = window[j + 1]
+                        if Self.linkedThread(match, in: history, recent: recent, selected: [user.id], earlier: true)?.count == 3 {
+                            keep(tail[0])
+                        } else if anchors.last == j + 1, !lookBack, !match.hasIdentifier,
+                                  !related.contains(tail[0].id), match.score(user.text) >= 6,
+                                  match.score(tail[0].text) == 2, match.score(tail[1].text) == 0 {
+                            // An unlinked third turn cannot become a second
+                            // topic and bring its reply on one weak overlap.
+                            suppressed.insert(tail[0].id)
+                            anchors.removeLast()
+                            break
+                        }
                     }
                 }
             }
