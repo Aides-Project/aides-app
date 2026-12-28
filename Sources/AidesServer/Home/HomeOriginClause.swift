@@ -52,14 +52,12 @@ struct HomeOriginClause {
             predicate = text
             return
         }
-        // A shorter alias embedded in a longer one is not a second
-        // candidate unless the remainder itself forms a status predicate.
+        // Once a complete alias is bound, even a suffix that resembles
+        // a state belongs to that name. Equal aliases stay ambiguous.
         let complete = candidates.filter { candidate in
             !candidates.contains { other in
-                guard other.1 != candidate.1, other.1.lowerBound <= candidate.1.lowerBound,
-                      other.1.upperBound >= candidate.1.upperBound else { return false }
-                let difference = String(text[candidate.1.upperBound..<other.1.upperBound])
-                return HomeWorkspaceLanguage(difference).states.isEmpty
+                other.1 != candidate.1 && other.1.lowerBound <= candidate.1.lowerBound &&
+                    other.1.upperBound >= candidate.1.upperBound
             }
         }
         guard complete.count == 1, let (key, range) = complete.first else {
@@ -73,7 +71,15 @@ struct HomeOriginClause {
         // name is not the only subject in that case.
         let joint = text[..<range.lowerBound].contains(/(?:和|与|及|、|或者|还是|\b(?:or|nor|and)\b)\s*$/) &&
             text[range.upperBound...].contains(trailing)
-        blocked = joint || remaining.contains(/\b(?:or|nor)\s+[\p{L}-]+\s*(?:\?|$)|(?:来自|发起|提交)[^，。！？]{0,20}(?:还是|或者)/) &&
+        // Do not resolve a second alias as an ordinary search term
+        // after consuming the first one, even with a separate state filter.
+        let next = text[range.upperBound...]
+        let alternate = next.contains(/^\s*(?:\b(?:or|nor)\b|或者|还是)/) ||
+            (next.contains(/^\s*(?:\band\b|和|与|及|、)/) && aliases.contains { candidate in
+                let other = candidate.lowercased()
+                return !other.isEmpty && next.contains(other)
+            })
+        blocked = joint || alternate || remaining.contains(/\b(?:or|nor)\s+[\p{L}-]+\s*(?:\?|$)|(?:来自|发起|提交)[^，。！？]{0,20}(?:还是|或者)/) &&
             HomeWorkspaceLanguage(remaining).states.isEmpty
         name = key
         // An exact device name is a noun, never a time or status
