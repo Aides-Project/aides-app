@@ -7,7 +7,8 @@ import Testing
 @testable import AidesServer
 
 struct AgentScaleTests {
-    private func package(_ n: Int, count: Int, guidance: String? = nil, paged: Bool = false, get: Bool = false) -> LocalImport {
+    private func package(_ n: Int, count: Int, guidance: String? = nil,
+                         paged: Bool = false, get: Bool = false, offset: Bool = false) -> LocalImport {
         let method = guidance == nil ? "" :
             #","skills":[{"id":"guide","name":"Reading guide","description":"How to read.","entry":"skills/guide/SKILL.md"}]"#
         let manifest = """
@@ -17,6 +18,7 @@ struct AgentScaleTests {
         let declarations = (0..<count).map { i in
             let id = String(format: "%04d", n * count + i)
             let input = get ? #"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"# :
+                offset ? #"{"type":"object","properties":{"limit":{"type":"integer"},"offset":{"type":"integer"}},"required":["limit"]}"# :
                 paged ? #"{"type":"object","properties":{"limit":{"type":"integer"}},"required":["limit"]}"# : #"{"type":"object"}"#
             // Keep the timing fixture compatible with the preceding host.
             let search = count == 10
@@ -41,14 +43,14 @@ struct AgentScaleTests {
         return LocalImport(source:"scale",files:files)
     }
 
-    private func install(_ count: Int, enabled: Int, perPackage: Int, on f: OperationFixture,
-                         guidance: String? = nil, paged: Bool = false, get: Bool = false) async throws {
+    func install(_ count: Int, enabled: Int, perPackage: Int, on f: OperationFixture,
+                 guidance: String? = nil, paged: Bool = false, get: Bool = false, offset: Bool = false) async throws {
         let registry = ComponentRegistry(workspace:f.service.host.directory)
         let area = try #require(f.chat.areaID)
         try await f.service.store.update { state in
             state.contextRevision = 0
             for i in 0..<count {
-                try registry.install(package(i,count:perPackage,guidance:i == 0 ? guidance : nil,paged:paged,get:get),state:&state)
+                try registry.install(package(i,count:perPackage,guidance:i == 0 ? guidance : nil,paged:paged,get:get,offset:offset),state:&state)
                 guard i < enabled else { continue }
                 let item = try #require(state.installed?.values.first { $0.manifest.id == "synthetic\(i)" })
                 state.components.areaMembers?[area,default:[]].append(item.storageKey)
