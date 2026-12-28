@@ -4,9 +4,11 @@ import json
 from pathlib import Path
 import runpy
 import sqlite3
+import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 
 probe = runpy.run_path(str(Path(__file__).with_name("test-long-task.py")))
@@ -58,6 +60,8 @@ class Counts(unittest.TestCase):
                 put("call:" + key, call)
             db.execute("INSERT INTO state VALUES(1,?)", (json.dumps(dict(runs=runs,
                 app=dict(threads=[dict(id="chat", messages=messages)]))),))
+            db.execute("INSERT INTO operation_v1 VALUES('p', ?)", (json.dumps(dict(
+                entries=[dict(status="verified")] * 4, reservedSeconds=15)),))
             db.commit()
             db.close()
             with probe["counter_log"](folder, True, False) as log:
@@ -81,6 +85,10 @@ class Counts(unittest.TestCase):
         self.assertEqual(out["queueTask"][0]["outputTokens"], 2048)
         self.assertEqual(out["side"]["outputTokens"], 3)
         self.assertEqual(out["deliveryMS"], 1234)
+        self.assertEqual(out["verifiedSteps"], 4)
+        self.assertTrue(child["modelMatches"])
+        self.assertEqual(child["calls"][0]["dispatchReceiptSeconds"], 4)
+        self.assertEqual(out["queueReceiptStatus"], "started")
 
     def test_parent_failure_still_counts_queue_without_claiming_protocol_pass(self):
         out = self.snapshot("p")
@@ -97,6 +105,35 @@ class Counts(unittest.TestCase):
         self.assertEqual(out["runs"]["queueTask"]["calls"][0]["outputTokens"], "unknown")
         self.assertFalse(out["runs"]["queueTask"]["calls"][0]["received"])
         self.assertFalse(out["queueTaskOutputLimit"])
+
+    def test_only_linked_citations_count_and_controlled_durations_are_not_inference(self):
+        trace = probe["committed_trace"](dict(completedAtRevision=2,
+            sources=[dict(kind="history", location=dict(id="p")), dict(kind="history", location=dict(id="other")),
+                     dict(kind="instruction", location=dict(id="p"))], attachmentLabels=[sentinel]), {"p"})
+        self.assertEqual((trace["sources"], trace["historySources"], trace["parentHistorySources"]), (3, 2, 1))
+        self.assertEqual(trace["attachments"], 1)
+        self.assertEqual(trace["firstTextMS"], "unknown")
+        self.assertNotIn(sentinel, json.dumps(trace))
+
+    def test_early_failure_preserves_exit_status_and_redacts_exception(self):
+        def broken(server, root, seconds, log, *args):
+            log("submit", task="p")
+            raise RuntimeError(sentinel)
+
+        def host(binary, root, slot, log):
+            return SimpleNamespace(data=root, release=lambda: None)
+
+        entry = probe["main"]
+        with tempfile.TemporaryDirectory() as temporary:
+            out = Path(temporary) / "out"
+            cli = ["long-task", __file__, "--staged", "--queue-check", "--out", str(out)]
+            with patch.dict(entry.__globals__, TestHost=host, exercise=broken), patch.object(sys, "argv", cli):
+                with self.assertRaises(SystemExit) as stopped:
+                    entry()
+            raw = (out / "queue-counts.json").read_text()
+            self.assertNotIn(sentinel, raw + str(stopped.exception))
+            self.assertFalse(json.loads(raw)["finished"])
+            self.assertTrue(json.loads(raw)["incompleteSnapshot"])
 
 
 if __name__ == "__main__":

@@ -5,8 +5,10 @@ Default runs use controlled inference, --staged also supports an installed MLX
 model. --staged --interrupt needs an explicit Debug crash hook for the model.
 Stock binaries enable that hook for mock inference only. --read-restart tests
 concurrent manual recovery during a read-only call.
-For the original summary request, --staged --queue-check writes only counts
-and flags. Use --interrupt 0 to include the crash on a compatible test host.
+For the original summary request, --staged --queue-check writes only counts,
+flags and fixed metadata. A failed task may have usage but no committed
+trace. Missing evidence is unknown, including the provider stop on a normal
+completion. Use --interrupt 0 for a crash on a compatible test host.
 Both paired clients, the SQLite journal,
 the sandboxed check, the exclusive create, crash, restart and reconciliation
 use the running app. Each approval is a synthetic user's explicit decision.
@@ -118,17 +120,180 @@ def queue_signals(text):
                 parentMarker=mentions(r"PK27|BD42|LM86|primary\.md|check\.sh|PROJECT-SENTINEL"))
 
 
+def delivery_reason(run):
+    known = {
+        "projectReplyOutputLimit": "outputLimit",
+        "The model output exceeds the response size limit.": "outputLimit",
+        "The model input exceeds the request size limit.": "inputLimit",
+        "The model provider returned an unexpected response.": "unexpectedResponse",
+        "The model provider rejected the request.": "rejected",
+        "The model configuration is invalid.": "invalidConfiguration",
+        "Saved progress is invalid. Review and resend.": "invalidCheckpoint",
+    }
+    return known.get(run.get("error"), "other" if run.get("error") else None)
+
+
+def number(value):
+    return value if type(value) is int and value >= 0 else "unknown"
+
+
+def receipt_counts(call):
+    # The local journal uses ISO8601 with second precision. This includes
+    # host overhead; it is not an estimate of active GPU time.
+    def stamp(key):
+        return datetime.fromisoformat(call[key].replace("Z", "+00:00"))
+
+    seconds = "unknown"
+    if call.get("receivedAt") and call.get("dispatchedAt"):
+        try:
+            seconds = number(int((stamp("receivedAt") - stamp("dispatchedAt")).total_seconds()))
+        except ValueError:
+            pass
+    return dict(dispatched=bool(call.get("dispatchedAt")), received=bool(call.get("receivedAt")),
+                dispatchReceiptSeconds=seconds, **{k: number(call.get(k)) for k in
+                ("inputTokens", "outputTokens", "networkBytes")})
+
+
+def committed_trace(row, previous):
+    # A pre-dispatch fence or an empty public default proves nothing about
+    # the fitted request. Recent role messages need not have citations.
+    if not row.get("completedAtRevision"):
+        return "unknown"
+    sources = row.get("sources")
+    history = [s for s in sources if s.get("kind") == "history"] if isinstance(sources, list) else None
+    linked = (sum((s.get("location") or {}).get("id") in previous for s in history)
+              if history is not None and previous else "unknown")
+    omissions = row.get("omissions")
+    return dict(sources=len(sources) if isinstance(sources, list) else "unknown",
+                historySources=len(history) if history is not None else "unknown", parentHistorySources=linked,
+                attachments=len(row.get("attachmentLabels") or []),
+                gap=any("previous exchange was withheld" in s for s in omissions) if omissions is not None else "unknown",
+                firstTextMS=number(row.get("firstTextMilliseconds")), calls=number(row.get("calls")),
+                restricted=row["restricted"] if type(row.get("restricted")) is bool else "unknown")
+
+
+def count_snapshot(server, parent, counts):
+    """Read only our stopped disposable host. Do not reconstruct prompts or gate recovery on telemetry."""
+    if parent is None:
+        return
+    with closing(sqlite3.connect((server.data / "aides.sqlite3").as_uri() + "?mode=ro", uri=True)) as db:
+        def row(key):
+            hit = db.execute("SELECT payload FROM context_v1 WHERE key=?", (key,)).fetchone()
+            return json.loads(hit[0]) if hit else {}
+
+        state = json.loads(db.execute("SELECT payload FROM state WHERE id=1").fetchone()[0])
+        calls = [(key, json.loads(value)) for key, value in db.execute(
+            "SELECT key,payload FROM context_v1 WHERE key LIKE 'call:%' ORDER BY key")]
+        additions = row("request:" + parent).get("followUps") or []
+        queued = [a["display"] for a in additions if a["display"]["mode"] == "queue"]
+        child = queued[0].get("queuedTaskID") if len(queued) == 1 else None
+        if child and queued[0].get("status") in ("queued", "started", "withdrawn"):
+            counts["queueReceiptStatus"] = queued[0]["status"]
+        predecessor = find(state["runs"], id=parent) or {}
+        previous = {parent, predecessor.get("inputMessageID")} - {None}
+        sides = [a for a in additions if a.get("independentQuestion")]
+        side = sides[0] if len(sides) == 1 else {}
+        display = side.get("display", {})
+        answer = display.get("answer")
+        counts["side"] = dict(status=display.get("status") if display.get("status") in
+                              ("received", "applied", "unapplied", "withdrawn") else "unknown",
+                              continued=display["continued"] if type(display.get("continued")) is bool else "unknown",
+                              observed=bool(answer), reason="unknown")
+        if answer:
+            counts["sideExact"] = answer.strip() == "7"
+        for role, task in (("parent", parent), ("queueTask", child)):
+            run = find(state["runs"], id=task) if task else None
+            if not run:
+                continue
+            pin = row("request:" + task)
+            basis = pin.get("basis") or {}
+            target = basis.get("target") or {}
+            trace = committed_trace(row("trace:" + task), previous if task == child else None)
+            status = run.get("status")
+            reason = delivery_reason(run)
+            records = sorted(((k, c) for k, c in calls if c["taskID"] == task),
+                             key=lambda pair: pair[1].get("reservedAt", ""))
+            metrics = []
+            for key, call in records:
+                counted = receipt_counts(call)
+                if role == "parent" and key == "call:" + (side.get("sideDispatchID") or ""):
+                    counts["side"].update(counted)
+                    kind = "side"
+                elif call.get("purpose") == "reply":
+                    if task == child:
+                        kind = "queue"
+                    else:
+                        main = key == "call:" + (pin.get("steeredReplyID") or "")
+                        kind = "main" if side.get("sideDispatchID") or main else "unknown"
+                else:
+                    kind = "other"
+                metrics.append(dict(kind=kind, **counted))
+            counts.setdefault(role, [{k: c[k] for k in ("inputTokens", "outputTokens", "networkBytes")
+                                      if type(c.get(k)) is int} for _, c in records])
+            counts[role + "OutputLimit"] = reason == "outputLimit"
+            statuses = ("queued", "scheduled", "running", "waitingApproval", "waiting", "completed", "failed", "cancelled")
+            matches = "unknown"
+            if records and target.get("identifier") and run.get("modelID"):
+                matches = (target["identifier"] == counts.get("model")
+                           and all(c.get("modelID") == run["modelID"] for _, c in records))
+            recall = basis.get("recall")
+            counts["runs"][role] = dict(
+                status=status if status in statuses else "unknown",
+                reason=reason if reason and reason != "other" else "unknown", calls=metrics, trace=trace,
+                window=number(pin.get("contextLength") or target.get("window")), modelMatches=matches,
+                attachmentSubmitted=bool(basis.get("attachmentDigest")) if basis else "unknown",
+                recall=recall if recall in ("standard", "compare", "selectedOnly", "excluded") else "unknown")
+            if status != "completed":
+                continue
+            chat = find(state["app"]["threads"], id=run["chatID"]) or {}
+            message = find(chat.get("messages", []), id=task, role="assistant")
+            if not message or not message.get("text"):
+                continue
+            text = message["text"]
+            if role == "parent":
+                counts.update(mainLatest="LM86" in text, mainStale="BD42" in text or "PK27" in text,
+                              mainOriginal="PK27" in text, mainSuperseded="BD42" in text,
+                              mainLines=len(text.strip().splitlines()))
+            elif not counts["queueObserved"]:
+                counts.update(queueObserved=True, queue=queue_signals(text))
+        hit = db.execute("SELECT payload FROM operation_v1 WHERE task=?", (parent,)).fetchone()
+        if hit:
+            book = json.loads(hit[0])
+            counts["verifiedSteps"] = sum(r["status"] == "verified" for r in book["entries"])
+            counts["reservedSeconds"] = number(book.get("reservedSeconds"))
+
+
 @contextmanager
 def counter_log(directory, native, interrupted):
     # Records are allow-listed. In particular, no provider output,
-    # user-authored text, identifiers, paths or digests leave the host.
+    # user-authored text, row identifiers, paths or digests leave the host.
     counts = dict(native=native, interruptRequested=interrupted, finished=False,
-                  approvals=0, checks=0, resumed=False, queueObserved=False)
+                  runs={"parent": "unknown", "queueTask": "unknown"}, queueReceiptStatus="unknown",
+                  approvals=0, checks=0, resumed=False, queueObserved=False, deliveryMS=0,
+                  mainLatest="unknown", mainStale="unknown", mainOriginal="unknown", mainSuperseded="unknown",
+                  mainLines="unknown", sideExact="unknown")
+    started = time.monotonic()
     parent = None
 
     def record(event, **fields):
         nonlocal parent
-        if event == "submit":
+        if event in ("waitingForLock", "locked", "submit", "review", "approve", "deliveryStart", "resume",
+                     "complete", "deliveryFailure", "queueWait", "queue", "deliveryEnd", "pass", "failure"):
+            counts.setdefault("timelineMS", {}).setdefault(event, []).append(round((time.monotonic() - started) * 1000))
+        if event == "start":
+            counts.update(model=fields.get("fixture", "unknown") if native else model_name,
+                          requestedWindow=number(fields.get("window")))
+        elif event == "snapshot":
+            try:
+                count_snapshot(fields["server"], parent, counts)
+            except (sqlite3.Error, OSError, KeyError, IndexError, ValueError, TypeError, AttributeError):
+                counts["incompleteSnapshot"] = True
+        elif event == "deliveryEnd":
+            counts["deliveryMS"] += round(fields["seconds"] * 1000)
+            counts["lockWaitMS"] = round(fields["waitingForLock"] * 1000)
+        elif event == "queueWaitEnd":
+            counts["queueWaitMS"] = round(fields["seconds"] * 1000)
+        elif event == "submit":
             parent = fields["task"]
         elif event == "approve":
             counts["approvals"] += 1
@@ -157,6 +322,7 @@ def counter_log(directory, native, interrupted):
     try:
         yield record
     finally:
+        counts["elapsedMS"] = round((time.monotonic() - started) * 1000)
         with (directory / "queue-counts.json").open("x") as stream:
             json.dump(counts, stream, indent=2)
 
@@ -164,15 +330,6 @@ def counter_log(directory, native, interrupted):
 def failed_delivery(server, log):
     # RunSummary.error deliberately masks the private failure. Inspect only
     # this stopped, synthetic host. Never print arbitrary provider text.
-    known = {
-        "projectReplyOutputLimit": "outputLimit",
-        "The model output exceeds the response size limit.": "outputLimit",
-        "The model input exceeds the request size limit.": "inputLimit",
-        "The model provider returned an unexpected response.": "unexpectedResponse",
-        "The model provider rejected the request.": "rejected",
-        "The model configuration is invalid.": "invalidConfiguration",
-        "Saved progress is invalid. Review and resend.": "invalidCheckpoint",
-    }
     with closing(sqlite3.connect((server.data / "aides.sqlite3").as_uri() + "?mode=ro", uri=True)) as db:
         runs = json.loads(db.execute("SELECT payload FROM state WHERE id=1").fetchone()[0])["runs"]
         for run in runs:
@@ -181,7 +338,7 @@ def failed_delivery(server, log):
             raw = db.execute("SELECT payload FROM operation_v1 WHERE task=?", (task,)).fetchone()
             book = json.loads(raw[0]) if raw else {}
             log("diagnosis", task=task, status=run["status"], checkpoint=bool(checkpoint),
-                reason=known.get(run.get("error"), "other" if run.get("error") else None),
+                reason=delivery_reason(run),
                 booked=book.get("reservedSeconds"),
                 steps=[(r["operation"]["action"], r["status"], r.get("goalSequence")) for r in book.get("entries", [])],
                 calls=[call_metrics(c) for c in calls.values()],
@@ -503,7 +660,14 @@ def exercise(server, root, seconds, log, staged=None, expire=False):
         question = "插问：请只回答数字，一周有多少天？"
 
         def queue_result():
-            item = mlx["task_with_status"](b, child, "completed", timeout=240)
+            if staged.queue_check:
+                started = time.monotonic()
+                log("queueWait")
+            try:
+                item = mlx["task_with_status"](b, child, "completed", timeout=240)
+            finally:
+                if staged.queue_check:
+                    log("queueWaitEnd", seconds=time.monotonic() - started)
             if staged.queue_check:
                 trace = b.request("GET", "/context/trace/" + child)
                 log("queue", calls=trace["calls"], sources=len(trace["sources"]),
@@ -796,6 +960,8 @@ def main():
                 raise
             finally:
                 server.release()
+                if args.queue_check:
+                    log("snapshot", server=server)
 
 
 if __name__ == "__main__":
