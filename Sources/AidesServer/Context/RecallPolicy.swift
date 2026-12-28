@@ -168,7 +168,7 @@ struct LookupIntent {
             } else if addresses.contains(".") {
                 var command = start + "(?:\(examine)|\(read)|\(source))"
                 if let method {
-                    let prefix = start + methodUse + NSRegularExpression.escapedPattern(for:method) +
+                    let prefix = start + Self.methodUse + NSRegularExpression.escapedPattern(for:method) +
                         #"\s*(?:(?:技能|方法|skill|to)\s*)?"# + "(?:\(examine)|\(read))"
                     if has(head,prefix) {
                         command = prefix
