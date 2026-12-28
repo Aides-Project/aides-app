@@ -108,7 +108,7 @@ private struct TurnTrace: Encodable {
         for i in (requestOmissions ?? []) { mark("requestOmission", [i, i+1]) }
         for i in (withheldCopies ?? []) { mark("withheldCopy", [i, i+1]) }
         if let seen = start.observed {
-            for key in ["taskSuppressed", "taskSelected", "taskQuote", "beforeFit", "beforeReferenceFit",
+            for key in ["linkedOriginal", "taskSuppressed", "taskSelected", "taskQuote", "beforeFit", "beforeReferenceFit",
                         "promoted", "deprioritized", "favored", "linkedOriginal"] {
                 mark(key, (seen[key] ?? []).compactMap { offsets[$0] })
             }

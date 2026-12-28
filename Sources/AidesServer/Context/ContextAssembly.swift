@@ -214,8 +214,16 @@ extension TurnSession {
                     }
                 }
                 if !gap, dependencies.authored.isEmpty {
+                    #if DEBUG
+                    let beforeGroup = debugSelection == nil ? nil : retained.union(task.quotes.map(\.original.id))
+                    #endif
                     task.retainSharedSubject(question, in: history, recent: recentIDs, selected: &retained)
                     dependencies.decisionGroup = task.decisionGroup
+                    #if DEBUG
+                    if let beforeGroup {
+                        debugSelection?["linkedOriginal"] = retained.union(task.quotes.map(\.original.id)).subtracting(beforeGroup)
+                    }
+                    #endif
                 }
             }
             #if DEBUG
