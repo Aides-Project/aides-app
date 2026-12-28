@@ -21,6 +21,9 @@ struct SettingsHierarchyTests {
             (.application, "check for updates", "检查更新")
         ]
         #expect(queries.map { $0.0 } == SettingsPane.allCases)
+        for query in ["工作区默认时区", "Workspace default", "default time zone"] {
+            #expect(SettingsPane.allCases.filter { $0.matches(query) } == [.aboutMe])
+        }
         for (page, english, chinese) in queries {
             for query in [english, chinese] {
                 #expect(SettingsPane.allCases.filter { $0.matches(query) } == [page])

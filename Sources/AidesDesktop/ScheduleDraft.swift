@@ -80,7 +80,7 @@ struct ScheduleEditorClock: View {
             } else if let id = draft.zoneID {
                 SettingsDetail(ccText("Schedule time zone", "规则时区"), value: id)
                 if draft.fromProfile {
-                    Text(ccText("From About me", "来自「关于我」")).foregroundStyle(DesktopSecondary())
+                    Text(ccText("Workspace default", "工作区默认时区")).foregroundStyle(DesktopSecondary())
                 }
                 SettingsField(ccText("Time", "时间")) {
                     DatePicker(id, selection: $draft.time, displayedComponents: .hourAndMinute)
@@ -93,7 +93,7 @@ struct ScheduleEditorClock: View {
                 Button(ccText("Use this Mac’s time zone", "仅这条使用本机时区")) {
                     draft.select(device.identifier)
                     changing = false
-                }
+                }.accessibilityIdentifier("schedule-device-zone")
             }
             if changing {
                 ScheduleZoneChoice(selected: draft.zoneID ?? "") { id in draft.select(id); changing = false }

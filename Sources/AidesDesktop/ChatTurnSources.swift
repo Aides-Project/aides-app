@@ -78,11 +78,8 @@ struct ChatTurnTarget: Equatable {
     }
 
     func accepts(_ selection: TurnSelection, in options: ContextOptions) -> Bool {
-        if let use = selection.preferredName {
-            guard options.supportsPreferredName == true, route.kind.supportsPreferredName,
-                  selection.compatibleWithPreferredName, use.workspace == workspaceID, use.chat == chatID,
-                  use.device == session.device else { return false }
-        }
+        // An older host can still advertise the retired capability.
+        guard selection.preferredName == nil else { return false }
         guard selection.messageOnly != true ||
                 (options.supportsMessageOnly == true && selection.compatibleWithMessageOnly) else { return false }
         let approved = Set(selection.approved)
@@ -399,10 +396,6 @@ struct ChatTurnBar: View {
     private func chips(_ selection: TurnSelection, items: [TurnOption]) -> some View {
         ScrollView(.horizontal) {
             HStack(spacing: 6) {
-                if selection.preferredName != nil {
-                    Label(ccText("Preferred name for just this local reply", "我的称呼，仅本次本地起草"), systemImage: "person")
-                        .accessibilityIdentifier("name-local-draft")
-                }
                 if selection.messageOnly == true {
                     Button(L10n.text("This message only")) { review(nil) }
                         .accessibilityIdentifier("chat-message-only-review")

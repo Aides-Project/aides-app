@@ -867,13 +867,11 @@ struct WorkspaceView: View {
         let revision = workspace.workspaceResetRevision
         let selection = workspace.turnSelections[pendingChat.id]
         let baseline = ChatReviewBaseline(selection)
-        guard workspace.canSendName(in: pendingChat.id, route: workspace.chatRoutesSeen[pendingChat.id],
-                                    attached: !attachments.isEmpty) else { return }
+        guard !workspace.hasRetiredName(in: pendingChat.id) else { return }
         let request = ChatRequest.opening(message, in: pendingChat,
             id: createdChatIDs[pendingChat.id] ?? pendingChat.id,
             selection: selection, attached: !attachments.isEmpty)
         guard let id = await workspace.createChat(request),
-              selection?.preferredName == nil || id == pendingChat.id,
               workspace.workspaceResetRevision == revision else { return }
         if id != pendingChat.id { createdChatIDs[pendingChat.id] = id }
         guard baseline.matches(workspace.turnSelections[pendingChat.id]) else {

@@ -31,7 +31,6 @@ struct ChatContextPicker: View {
     @Environment(\.dismiss) private var dismiss
     @ViewState private var options: ContextOptions?
     @ViewState private var selection = TurnSelection(revision: 0)
-    @ViewState private var nameReview = NameReview.idle
     @ViewState private var error: String?
     @ViewState private var fromChat: UUID?
     @ViewState private var preference = ""
@@ -56,16 +55,12 @@ struct ChatContextPicker: View {
     }
 
     private var confirmLabel: String {
-        if selection.preferredName != nil { return ccText("Use name once", "仅本次使用称呼") }
-        if nameReview == .removing && workspace.nameDrafts.contains(chat.id) {
-            return ccText("Remove from message", "从本条消息移除")
-        }
         return selection.hasChoices ? L10n.text("Use once") : L10n.text("Done")
     }
 
     private var canUse: Bool {
         guard live, !workspace.isWorking, let options, checkedRevision == workspace.state.revision else { return false }
-        return nameReview.allows(selection, constrained: workspace.nameDrafts.contains(chat.id)) &&
+        return !workspace.hasRetiredName(in: chat.id) && selection.preferredName == nil &&
             (!selection.limitedToMessage || workspace.canUseMessageOnly(in: chat.id, attached: attached)) &&
             workspace.selectedMaterialIssue(selection, in: chat.id, attached: attached) == nil &&
             ChatTurnSources.availableReference(selection.reference, in: workspace.state) &&
@@ -140,8 +135,8 @@ struct ChatContextPicker: View {
             baseline = nil
             return
         }
-        if workspace.nameDrafts.contains(chat.id), next?.preferredName == nil, next != nil {
-            error = NameDraftIssue.reselect.text
+        if next?.preferredName != nil || (workspace.hasRetiredName(in: chat.id) && next != nil) {
+            error = NameDraftWarning.reason
             return
         }
         if let next { workspace.turnSelections[chat.id] = next }
@@ -267,14 +262,10 @@ struct ChatContextPicker: View {
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
-                    if origin == nil && requested == nil && reference == nil {
-                        PreferredNameSource(workspace: workspace, chat: chat, target: target, options: options,
-                                            attached: attached, selection: $selection, review: $nameReview)
-                    }
-                    if origin == nil && selection.preferredName == nil && !workspace.nameDrafts.contains(chat.id) && nameReview == .idle {
+                    if origin == nil && selection.preferredName == nil && !workspace.nameDrafts.contains(chat.id) {
                         messageOnlySection(options)
                     }
-                    if !selection.limitedToMessage && !workspace.nameDrafts.contains(chat.id) && nameReview == .idle {
+                    if !selection.limitedToMessage && !workspace.nameDrafts.contains(chat.id) {
                         if selection.selectedOnly == true || selection.hasSelectedMaterial(attachments:attached) {
                             selectedMaterialSection(options)
                         }
@@ -361,7 +352,6 @@ struct ChatContextPicker: View {
                 Button(ccText("Choose sources again", "重新选择来源")) {
                     guard live else { return }
                     reviewInvalidated = false
-                    nameReview = .idle
                     options = nil
                     initial = nil
                     fromChat = nil
@@ -381,7 +371,7 @@ struct ChatContextPicker: View {
             }
             Divider()
             SettingsActions(alignment: .trailing) {
-                if nameReview != .removing && (workspace.turnSelections[chat.id] != nil || workspace.nameDrafts.contains(chat.id)) {
+                if workspace.turnSelections[chat.id] != nil || workspace.nameDrafts.contains(chat.id) {
                     Button(workspace.nameDrafts.contains(chat.id) ? ccText("Remove from message", "从本条消息移除")
                            : L10n.text("Clear")) { commit(nil) }
                         .disabled(!live || workspace.isWorking || baseline == nil)
@@ -731,15 +721,15 @@ struct UsedContext: View {
                 let title = count > 0 ? ccText(count == 1 ? "1 source" : "\(count) sources", "\(count) 个来源")
                     : L10n.text("Context used")
                 if hasNameSource {
-                    Text(ccText("This local draft won’t be included in follow-ups. Select your preferred name again and describe any edits.",
-                                "后续消息不会自动带入这段本地草稿。需要改写时，请重新选择称呼并说明要求。"))
+                    Text(ccText("This local draft stays in the chat and won’t be used for follow-ups.",
+                                "这段本地草稿保留在对话中，不会自动带入后续消息。"))
                         .desktopUIFont(.callout).foregroundStyle(DesktopSecondary()).padding(.top, 8)
                 }
                 DisclosureGroup(title, isExpanded: $expanded) {
                     if let trace, let index {
                         VStack(alignment: .leading, spacing: 8) {
                             if let revision = trace.preferredNameRevision {
-                                Button(ccText("About me → Preferred name", "关于我 → 我的称呼")) {
+                                Button(ccText("View current name setting", "查看称呼的当前状态")) {
                                     aboutSource = AboutSource(revision: revision)
                                 }
                                     .desktopLink().accessibilityIdentifier("about-name-source")

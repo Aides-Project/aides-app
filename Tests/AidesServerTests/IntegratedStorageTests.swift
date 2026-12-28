@@ -57,7 +57,7 @@ struct IntegratedStorageTests {
         let id = try #require(await f.service.store.snapshot().workspaceID)
         if personal {
             let edit = AboutMeEdit(workspace: id, field: .preferredName, revision: 0, action: .set("OrchidPrivate"))
-            try await f.service.store.update { try $0.editAboutMe(edit, device: f.peer) }
+            try await f.service.store.update { try $0.seedLegacyDetail(edit, device: f.peer) }
         }
         if home {
             var pause = HomeAgentAction(workspaceID: id, action: .settings)
@@ -97,7 +97,7 @@ struct IntegratedStorageTests {
         let service = f.service
         let id = try #require(await service.store.snapshot().workspaceID)
         let name = AboutMeEdit(workspace: id, field: .preferredName, revision: 0, action: .set("OrchidPrivate"))
-        try await service.store.update { try $0.editAboutMe(name, device: f.owner) }
+        try await service.store.update { try $0.seedLegacyDetail(name, device: f.owner) }
         _ = try await disk(service, id: id, version: 8)
         if clear == .aboutMe { try legacyInspection(f, reason: "Unsupported context schema") }
 
