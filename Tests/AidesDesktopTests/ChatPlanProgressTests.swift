@@ -72,6 +72,39 @@ struct ChatPlanProgressTests {
         #expect(missing.checkExit == nil && !missing.reportVerified)
     }
 
+    @MainActor @Test func interruptedReportDistinguishesPendingVerificationFromUnknownResult() throws {
+        func report(_ state: OperationStatus) -> OperationPlan {
+            OperationPlan(event: TaskProgress(workspaceID: UUID(), taskID: UUID(), chatID: UUID(),
+                originMessageID: UUID(), attemptID: UUID(), sequence: 4, status: .waiting,
+                phase: .waiting, verified: 2, missing: 2, date: .now), steps: [
+                    .init(id: UUID(), action: .inspect, status: .verified),
+                    .init(id: UUID(), action: .validate, status: .verified),
+                    .init(id: UUID(), action: .createReport, status: state),
+                    .init(id: UUID(), action: .verifyReport, status: nil)])
+        }
+        let sent = report(.dispatched), unknown = report(.unknown)
+        let before = try #require(PlanStage.reportNotice(sent.steps[2], run: .waiting))
+        let after = try #require(PlanStage.reportNotice(unknown.steps[2], run: .waiting))
+        #expect(before != after)
+        #expect(PlanStage.reportNotice(unknown.steps[2], run: .running) == nil)
+        #expect(PlanStage.reportNotice(report(.verified).steps[2], run: .waiting) == nil)
+        #expect(PlanStage.reportNotice(plan(.waiting, [.unknown]).steps[0], run: .waiting) == nil)
+        for scheme in [ColorScheme.light, .dark] {
+            func height(_ plan: OperationPlan) throws -> Int {
+                let view = TaskOperationPlan(plan: plan).frame(width: 186)
+                    .environment(\.colorScheme, scheme)
+                    .environment(\.desktopTypography, DesktopTypography(ui: 20))
+                return try #require(ImageRenderer(content: view).cgImage).height
+            }
+            let normal = try height(report(.pending))
+            for state in [sent, unknown] {
+                let visible = try height(state)
+                #expect(visible > normal)
+                #expect(PlanProgress(state).current == state.steps[2])
+            }
+        }
+    }
+
     @MainActor @Test func narrowPlanExpandsForTheInterfaceFontInBothAppearances() throws {
         let waiting = plan(.waiting, [.verified, .pending, nil])
         for scheme in [ColorScheme.light, .dark] {

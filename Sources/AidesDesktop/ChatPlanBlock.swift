@@ -65,6 +65,21 @@ enum PlanStage: Equatable {
         }
     }
 
+    // A waiting report may have been sent but not checked yet. Only an
+    // unknown receipt confirms the host could not verify the result.
+    static func reportNotice(_ step: OperationPlan.Step, run: WorkStatus) -> String? {
+        guard run == .waiting, step.action == .createReport else { return nil }
+        switch step.status {
+        case .dispatched:
+            return ccText("Report creation was interrupted. Check the result in task details before trying again.",
+                          "创建报告时中断，结果待核验。请先查看任务详情，再决定是否重试。")
+        case .unknown:
+            return ccText("Aides couldn’t verify the original report and didn’t create another copy. Check the target folder and task details.",
+                          "未能核实原报告，Aides 没有重新创建。请核对目标文件夹和任务详情。")
+        default: return nil
+        }
+    }
+
     var title: LocalizedText {
         switch self {
         case .planned: "Planned"
@@ -181,7 +196,11 @@ struct TaskOperationPlan: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(L10n.text(step.action.label))
                     .fontWeight(current ? .medium : .regular).foregroundStyle(palette.text.color)
-                Text(L10n.text(stage.title)).desktopUIFont(.caption)
+                if let notice = PlanStage.reportNotice(step, run: plan.status) {
+                    Text(verbatim: notice).desktopUIFont(.caption)
+                } else {
+                    Text(L10n.text(stage.title)).desktopUIFont(.caption)
+                }
             }
         }
         .accessibilityElement(children: .combine)
