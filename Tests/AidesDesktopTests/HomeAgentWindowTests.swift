@@ -38,7 +38,92 @@ extension HomeAgentDesktopTests {
                 defaults.set(sample.compact ? 28 : 16, forKey: DesktopTypography.contentKey)
                 try await capture(sample, in: directory, defaults: defaults)
             }
+            try await checkChatRoundTrip(defaults)
         }
+    }
+
+    @MainActor @Observable private final class Route {
+        var overview = false
+        var draft = ""
+        let reading = HomeAgentReading()
+    }
+
+    private struct RoundTrip: View {
+        @Bindable var route: Route
+        let workspace: Workspace
+        let chat: Chat
+
+        var body: some View {
+            if route.overview {
+                HomeAgentPage(workspace: workspace, reading: route.reading, covered: false,
+                              settings: {}, open: { _ in })
+            } else {
+                ChatView(workspace: workspace, chat: chat, draft: $route.draft,
+                         draftAttachments: .constant([]), composition: nil)
+                    .id(chat.id)
+                    .environment(\.homeChatPosition, route.reading.ordinaryPosition(for: chat.id))
+            }
+        }
+    }
+
+    /// Exercise both real SwiftUI lifecycles. The editors and clip view are
+    /// found inside this hidden host only, never on another process's screen.
+    @MainActor private func checkChatRoundTrip(_ defaults: UserDefaults) async throws {
+        let workspace = Workspace(preview: true)
+        workspace.state = AppState()
+        var chat = Chat(title: "Reading position", role: .task)
+        let reply = (1...40).map { "Line \($0)" }.joined(separator: "\n\n")
+        chat.messages = [Message("Read", role: .user), Message(reply, role: .assistant)]
+        workspace.state.chats = [chat]
+        workspace.home.preview(.init(workspaceID: UUID(), revision: 1))
+        let route = Route()
+        let page = RoundTrip(route: route, workspace: workspace, chat: chat)
+            .frame(width: 860, height: 730).desktopWindowStyle().defaultAppStorage(defaults)
+        let host = NSHostingView(rootView: page)
+        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 860, height: 730),
+                              styleMask: .titled, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = host
+        func timeline(_ node: NSView) -> NSScrollView? {
+            if let view = node as? NSScrollView, (view.documentView?.bounds.height ?? 0) > 1_000 { return view }
+            for child in node.subviews {
+                if let found = timeline(child) { return found }
+            }
+            return nil
+        }
+        func settle(_ ready: () -> Bool, at site: Testing.SourceLocation = #_sourceLocation) async throws {
+            for _ in 0..<45 {
+                try await Task.sleep(for: .milliseconds(50))
+                host.layoutSubtreeIfNeeded()
+                if ready() { return }
+            }
+            try #require(ready(), sourceLocation: site)
+        }
+        try await settle { (timeline(host)?.contentView.bounds.minY ?? 0) > 500 }
+        let range = NSRange(location: 2, length: 6)
+        let draft = "My ordinary chat draft"
+        do {
+            let field = try #require(composer(in: host))
+            try #require(window.makeFirstResponder(field))
+            field.insertText(draft, replacementRange: .init(location: 0, length: 0))
+            field.setSelectedRange(range)
+            let scroll = try #require(timeline(host))
+            scroll.contentView.scroll(to: .init(x: 0, y: 240))
+            scroll.reflectScrolledClipView(scroll.contentView)
+            try await settle { abs(scroll.contentView.bounds.minY - 240) < 2 && route.draft == draft }
+        }
+        route.reading.draft = "Only for Home"
+        route.overview = true
+        try await settle { composer(in: host)?.string == "Only for Home" && timeline(host) == nil }
+        route.overview = false
+        try await settle { composer(in: host)?.string == draft && timeline(host) != nil }
+        try await Task.sleep(for: .milliseconds(200))
+        let restored = try #require(timeline(host))
+        #expect(abs(restored.contentView.bounds.minY - 240) < 2)
+        #expect(composer(in: host)?.selectedRange() == range)
+        #expect(route.reading.draft == "Only for Home")
+        #expect(!window.isVisible && workspace.state.metrics.requests == 0)
     }
 
     @MainActor private func checkOrdinarySelection() {
