@@ -95,6 +95,7 @@ enum HomeReplay {
     /// No new source data, model credentials or generated text are recorded.
     struct Plan: Encodable {
         let shown: Int
+        let totalMatches: Int?
         let hasMore: Bool
         let continuation: Bool
         let permitsGeneration: Bool
@@ -103,6 +104,7 @@ enum HomeReplay {
 
         init(_ reply: HomeReplyPlan) {
             shown = reply.page.rows.count
+            totalMatches = reply.page.totalMatches
             hasMore = reply.page.hasMore
             continuation = reply.page.continuation
             permitsGeneration = reply.supportsGeneration
