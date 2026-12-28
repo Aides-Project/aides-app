@@ -289,13 +289,21 @@ extension BindingAuditTests {
         // Reverse execution order. Neither a larger authorized page on
         // the sibling nor its actual result changes the smaller limit.
         let first = try await turn.evaluate(page(holds, 5), latest: live)
-        #expect(first.missing > 0 && turn.pendingPage)
+        #expect(first.missing > 0 && turn.pendingPage && turn.needsLookup)
         _ = try turn.plan(.lookup, model: f.model)
         await #expect(throws: LookupFailure.self) { try await turn.evaluate(page(loans, 5), latest: live) }
         #expect((await live()).agentReceipts(claim.run.id).count == 1)
         let second = try await turn.evaluate(page(loans, lastCount), latest: live)
         let gap = lastCount < 2
         #expect((second.missing > 0) == gap && turn.pendingPage == gap)
+        #expect(turn.needsLookup == gap)
+        var resumed = seed
+        try await resumed.restore(turn.evidence(), latest: live)
+        #expect(resumed.needsLookup == gap)
+        // Completing a request is independent of the planner's grammar.
+        // A malformed stop must never become a model-provided answer.
+        let badStop = #"{"action":"answer","text":"UNTRUSTED"}"#
+        await #expect(throws: LookupFailure.self) { try await turn.evaluate(badStop, latest: live) }
         let reads = try turn.evidence().checked(for: turn.request).operations.filter { $0.operation == .read_operation }
         #expect(reads.compactMap { $0.target?.position } == ["holds", "loans"])
         let receipts = (await live()).agentReceipts(claim.run.id).map(\.1)
@@ -328,6 +336,7 @@ extension BindingAuditTests {
             let hit = try await turn.evaluate(page(handle, 6), latest: live)
             #expect((hit.missing > 0) == (key == keys.first || exact != "neither"))
         }
+        #expect(turn.needsLookup == (exact != "neither"))
         // Both collections contain the same five rows. A short collection
         // satisfies a first-page read, but cannot satisfy an exact six.
         let rows = (await live()).agentReceipts(claim.run.id).map(\.1)
