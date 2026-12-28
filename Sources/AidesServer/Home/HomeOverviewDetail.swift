@@ -9,17 +9,17 @@ extension ServerState {
                             items: [HomeAgentItem], device: UUID, now: Date) -> HomeOverviewPage {
         let cursor = homeAgent?.conversations.first { $0.owner == device && $0.value.id == conversation.id }?.overviewCursor
         var turns = conversation.turns[...]
-        if !query.positions.isEmpty, let cursor {
+        if (!query.positions.isEmpty || query.currentPage), let cursor {
             guard turns.indices.contains(cursor.page), cursor.shown > 0,
                   query.positionPage == nil || query.positionPage == (cursor.shown - 1) / HomeOverviewPage.limit + 1
             else { return .init(.choose) }
             turns = turns[cursor.page...cursor.page]
-        } else if query.positionPage != nil { return .init(.choose) }
+        } else if query.currentPage || query.positionPage != nil { return .init(.choose) }
         for turn in turns.reversed() {
             let versions = turn.itemVersions ?? []
             let tasks = turn.tasks ?? []
             let count = max(versions.count, tasks.count)
-            if count == 1, HomeOverviewQuery(turn.question).focus == .detail {
+            if !query.currentPage, count == 1, HomeOverviewQuery(turn.question).focus == .detail {
                 // An ordinal can refer back to a list, but a vague comparison
                 // cannot silently promote one page to the entire search.
                 if !query.positions.isEmpty { continue }
@@ -27,9 +27,9 @@ extension ServerState {
             }
             guard count > 0, count <= HomeOverviewPage.limit else { break }
             if query.compare && query.positions.isEmpty && count < 2 { return .init(.choose) }
-            var positions = query.positions
+            var positions = query.lastOnPage ? [count - 1] : query.positions
             if positions.isEmpty {
-                guard count == 1 || query.compare else { break }
+                guard count == 1 || query.compare || query.currentPage else { break }
                 positions = Array(0..<count)
             }
             var rows: [HomeOverviewRow] = []

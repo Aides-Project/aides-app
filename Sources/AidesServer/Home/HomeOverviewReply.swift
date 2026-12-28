@@ -118,13 +118,20 @@ extension HomeOverviewPage {
                 : "I found no matching status in the tasks I can check. Try a task title or the name of the originating device."]
         }
 
-        if !forModel, replyCount == nil, let total = totalMatches, countOnly || hasMore || continuation || issue != nil {
+        if !forModel, replyCount == nil, relation != .advancedEvent, let total = totalMatches, countOnly || hasMore || continuation || issue != nil {
             if hasMore || continuation {
                 lines.append(zh ? "当前可核实的匹配项共 \(total) 项，本页显示 \(rows.count) 项。" :
                     "There are \(total) verified matches. This page shows \(rows.count).")
             } else {
                 lines.append(zh ? "当前可核实的匹配项共 \(total) 项。" :
                     (total == 1 ? "There is 1 verified match in the current scope." : "There are \(total) verified matches in the current scope."))
+            }
+        }
+        if let origins, !origins.isEmpty {
+            lines.append(zh ? "按发起设备统计" : "Tasks by originating device")
+            for name in origins.keys.sorted() {
+                let count = origins[name, default: 0]
+                lines.append(zh ? "\(name) 发起 \(count) 项" : "\(name) · \(count)")
             }
         }
         if retryAdvice {

@@ -11,7 +11,7 @@ struct HomeOverviewQuery {
     enum DeviceRole: Equatable, Sendable { case origin, target, execution }
     enum Participant: Sendable { case caller, host, named(String) }
 
-    let focus: Focus
+    var focus: Focus
     var statuses = Set<WorkStatus>()
     var terms: [String] = []
     var positions: [Int] = []
@@ -21,6 +21,9 @@ struct HomeOverviewQuery {
     var retryAdvice = false
     var absolutePosition: Int?
     var positionPage: Int?
+    var lastOnPage = false
+    var currentPage = false
+    var distribution = false
     var refresh = false
     var countOnly = false
     var wantsPriority = false
@@ -40,6 +43,7 @@ struct HomeOverviewQuery {
         let text = subject.body.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
         func has(_ phrases: String...) -> Bool { phrases.contains { text.contains($0) } }
         let language = HomeWorkspaceLanguage(text)
+        let intent = HomeListIntent(question)
         let writing = HomeWriting(question: text) == .compose
         let draftFollowUp = has("about it", "about them", "for this one", "针对这", "关于这") ||
             (writing && has("these", "those", "them", "the list", "above", "这些", "这几", "它们", "上述", "以上", "这份列表"))
@@ -47,7 +51,8 @@ struct HomeOverviewQuery {
         countOnly = has("how many", "total number", "count ", "多少", "几个", "几项", "总数", "数量")
         wantsPriority = has("which first", "comes first", "do first", "go first", "handle first", "first priority", "priority", "urgent", "earliest", "prioriti", "先做", "先看", "先处理", "优先", "最急", "紧急", "最早")
         implicitDraft = writing && has("summary", "response", "reply", "report", "update", "回复", "报告", "汇总", "摘要", "总结")
-        if !draftFollowUp && !workspaceDraft && !language.refersToList && ["write ", "translate ", "draft ", "rewrite ", "compose ", "写一", "翻译", "帮我写", "起草", "改写"]
+        let draftSelection = writing && (exact || intent.singleReference || has("第", " item", " one", "这一项", "那项"))
+        if !draftSelection && !draftFollowUp && !workspaceDraft && !language.refersToList && ["write ", "translate ", "draft ", "rewrite ", "compose ", "写一", "翻译", "帮我写", "起草", "改写"]
             .contains(where: { text.hasPrefix($0) }) {
             focus = .general
             return
@@ -74,6 +79,31 @@ struct HomeOverviewQuery {
         if !exact && language.refresh && !language.workspace {
             refresh = true
             focus = .more
+            return
+        }
+        if intent.groupsByOrigin {
+            countOnly = true
+            distribution = true
+            requiresList = true
+            focus = language.refersToList || !language.workspace ? .detail : .progress
+            return
+        }
+        if !exact && (intent.pageOnly || intent.lastOnPage) {
+            lastOnPage = intent.lastOnPage
+            currentPage = true
+            requiresList = true
+            compare = has("比较", "对比", "compare", "difference")
+            let page = intent.lastOnPage && !intent.pageOnly ? Self.pageSelection(text) : (text, nil)
+            guard let (body, number) = page, let raw = Self.ordinals(in: body, comparing: compare),
+                  raw.allSatisfy({ $0 <= HomeOverviewPage.limit }) else { focus = .choose; return }
+            positions = raw.map { $0 - 1 }
+            positionPage = number
+            focus = .detail
+            return
+        }
+        if !exact && intent.asksAboutStart && !language.workspace && !has("第", "first", "second", "third") {
+            requiresList = true
+            focus = .detail
             return
         }
         if !exact && language.asksForTotal {
@@ -104,6 +134,7 @@ struct HomeOverviewQuery {
                             "across areas", "multiple areas", "different areas")
         if has("提前了多久", "提前多久", "提前了多少", "提前多少", "how much earlier", "how far forward",
                "how much sooner", "how much did the event move") {
+            countOnly = false
             relation = .advancedEvent
         } else if has("依赖", "关联", "联动", "相互影响", "dependencies", "dependency", "depend on",
                       "linked tasks", "are linked", "are related", "connections between", "relationships") {
@@ -117,7 +148,7 @@ struct HomeOverviewQuery {
         let host = has("主机", "workspace host", "the host")
         let origin = has("from ", "initiated", "started by", "submitted", "created by", "originated", "launched", "sent by",
                          "来自", "发起", "创建", "提交", "发出")
-        if language.allDevices { deviceRole = nil }
+        if language.allDevices || has("from this workspace", "from the workspace", "from my workspace", "从这个工作区") { deviceRole = nil }
         else if origin { deviceRole = .origin }
         else if has("目标设备", "指定设备", "target device", "targeting", "targeted at", "send to ", "sent to ", "assigned to run on") || (has("指定") && has("执行", "运行")) { deviceRole = .target }
         else if host || has("executed by", "running on ", "run on ", "executed on ", "assigned to ", "上执行", "上运行", "负责执行") {
@@ -130,11 +161,12 @@ struct HomeOverviewQuery {
         }
         compare = language.wantsComparison || has("compare", "these two", "both of", "between them", "difference", "which of them",
                       "比较", "两项", "这两个", "它们", "区别", "这几项", "这些", "哪项更")
-        requiresList = compare || language.refersToList || draftFollowUp || countOnly || replyCheck || retryAdvice || language.refersToObject
+        requiresList = compare || language.refersToList || draftFollowUp || countOnly || replyCheck || retryAdvice || intent.singleReference
         guard let (selection, pageNumber) = Self.pageSelection(text),
               let ranks = Self.ordinals(in: selection, comparing: compare),
               ranks.isEmpty || !exact else { focus = .choose; return }
-        if let pageNumber {
+        let initialPage = pageNumber == 1 && ranks.isEmpty && language.workspace && !language.refersToList && !compare
+        if let pageNumber, !initialPage {
             if ranks.count > 1, ranks.allSatisfy({ $0 <= HomeOverviewPage.limit }) {
                 positions = ranks.map { $0 - 1 }
                 positionPage = pageNumber
@@ -156,7 +188,7 @@ struct HomeOverviewQuery {
             return
         }
         positions = ranks.map { $0 - 1 }
-        if !exact && (retryAdvice || language.refersToObject || (replyCheck && !language.workspace)) {
+        if !exact && (retryAdvice || (intent.singleReference && !intent.wholeWorkspace) || (replyCheck && !language.workspace)) {
             focus = .detail
             return
         }
@@ -176,11 +208,11 @@ struct HomeOverviewQuery {
         if (progress || attention) && text.split(whereSeparator: { !$0.isLetter }).contains("first") {
             wantsPriority = true
         }
-        if inclusive || !statuses.isEmpty { focus = .progress }
+        if inclusive || !statuses.isEmpty || (intent.genericList && !attention) { focus = .progress }
         else if compare && !exact && !language.workspace { focus = .detail; return }
         else if attention || wantsPriority { focus = .review }
-        else if progress || (countOnly && exact) { focus = .progress }
-        else if HomeReplyHistory.freshTopic(question) { focus = .general; return }
+        else if progress || (exact && (countOnly || writing || text.isEmpty || has("呢", "现在", "what about", "how about"))) { focus = .progress }
+        else if intent.independentScenario || HomeReplyHistory.freshTopic(question) { focus = .general; return }
         else if has("why", "next step", "that one", "what now", "tell me more", "为什么", "原因", "怎么办", "这项", "那个", "接下来", "下一步") {
             focus = .detail
             return
@@ -189,7 +221,7 @@ struct HomeOverviewQuery {
             return
         }
         if exact && deviceRole == nil { return }
-        var rest = text
+        var rest = initialPage ? selection : text
         if writing {
             for phrase in ["帮我写", "写一份", "一份", "起草", "简报", "摘要", "汇总", "报告", "草稿", "关于", "所有", "全部"] {
                 rest = rest.replacingOccurrences(of: phrase, with: " ")
@@ -207,6 +239,9 @@ struct HomeOverviewQuery {
         if deviceRole != nil && participant == nil {
             participant = .named(wordsLeft.joined(separator: " "))
         } else if !exact {
+            // A qualifier we cannot interpret in an all-tasks request
+            // must not silently narrow it to a similarly named task.
+            if intent.genericList && !wordsLeft.isEmpty { focus = .choose; return }
             terms = wordsLeft
         }
     }
@@ -246,7 +281,7 @@ struct HomeOverviewQuery {
         return terms.allSatisfy { term in names.contains { matches($0, term) } }
     }
 
-    private static func key(_ label: String) -> String {
+    static func key(_ label: String) -> String {
         label.lowercased().split { !$0.isLetter && !$0.isNumber }.joined(separator: " ")
     }
 
@@ -303,6 +338,8 @@ struct HomeOverviewPage: Sendable {
     var recent = false
     var continuation = false
     var refreshedSearch: Int?
+    var originFilter: Int?
+    var origins: [String: Int]?
     var hasUnverifiedTerms = false
     var replyCount: Int?
     var retryAdvice = false
@@ -353,6 +390,19 @@ extension ServerState {
                 return detail
             }
         }
+        let intent = HomeListIntent(question)
+        var baseSearch: Int?
+        var addedFilter: Int?
+        if intent.amendsOrigin && query.focus != .more && query.focus != .change && !query.retryAdvice && query.positions.isEmpty && query.absolutePosition == nil {
+            guard let cursor = homeAgent?.conversations.first(where: { $0.owner == device && $0.value.id == conversation.id })?.overviewCursor,
+                  let source = originalHomeSearch(cursor, in: conversation, device: device),
+                  let amended = narrowingHomeSearch(source, by: question, device: device) else {
+                return .init(.choose)
+            }
+            query = amended
+            baseSearch = cursor.search
+            addedFilter = conversation.turns.count
+        }
         let priorFocus = conversation.turns.last.map { HomeOverviewQuery($0.question).focus }
         let fromList = priorFocus == .progress || priorFocus == .review || priorFocus == .more
         if query.focus == .general, fromList, query.implicitDraft {
@@ -365,6 +415,7 @@ extension ServerState {
             return items.count == 1 ? .init(.change, rows: [row(items[0])]) : .init(.choose)
         }
 
+        let distribution = query.distribution
         let absolute = query.absolutePosition
         let refresh = query.refresh
         let continuation = query.focus == .more && !refresh
@@ -372,7 +423,7 @@ extension ServerState {
         let comparing = query.compare
         let retry = query.retryAdvice
         var exceptions = query.replyCheck
-        let whole = query.focus == .detail && query.positions.isEmpty && absolute == nil && (fromList || exceptions || query.countOnly)
+        let whole = !query.currentPage && !intent.singleReference && query.focus == .detail && query.positions.isEmpty && absolute == nil && (fromList || exceptions || query.countOnly)
         if query.focus == .detail && absolute == nil && !whole {
             guard !conversation.turns.isEmpty else {
                 if !query.requiresList, !query.countOnly, query.positions.isEmpty, items.count == 1 { return .init(.detail, rows: [row(items[0])]) }
@@ -380,6 +431,10 @@ extension ServerState {
             }
             var detail = homeOverviewDetail(query, conversation: conversation, items: items, device: device, now: now)
             detail.retryAdvice = retry
+            if query.currentPage {
+                detail.countOnly = query.countOnly
+                detail.totalMatches = detail.rows.count
+            }
             for index in detail.rows.indices {
                 if let item = detail.rows[index].item, item.kind == .meeting { detail.rows[index] = row(item) }
             }
@@ -389,13 +444,13 @@ extension ServerState {
         let rechecking = continuation || whole || absolute != nil
         var previous: HomeOverviewScope?
         var offset = 0
-        var refreshedSearch: Int?
+        var refreshedSearch: Int? = baseSearch
         if rechecking || refresh {
             guard let prior = homeAgent?.conversations.first(where: { $0.owner == device && $0.value.id == conversation.id }),
                   let cursor = prior.overviewCursor, let scope = prior.overviewScope,
                   conversation.turns.indices.contains(cursor.search), cursor.shown >= 0 else { return .init(.choose) }
-            let search = HomeOverviewQuery(conversation.turns[cursor.search].question)
-            guard search.focus == .review || search.focus == .progress else { return .init(.choose) }
+            guard let search = originalHomeSearch(cursor, in: conversation, device: device) else { return .init(.choose) }
+            addedFilter = cursor.originFilter
             previous = scope
             query = search
             if refresh { refreshedSearch = cursor.search }
@@ -408,6 +463,11 @@ extension ServerState {
         var page = HomeOverviewPage(absolute != nil || whole ? .detail : query.focus)
         page.continuation = continuation
         page.refreshedSearch = refreshedSearch
+        page.originFilter = addedFilter
+        if distribution {
+            guard query.focus == .progress else { return .init(.choose) }
+            page.origins = [:]
+        }
         page.retryAdvice = retry
         if exceptions {
             guard query.focus == .progress else { return .init(.choose) }

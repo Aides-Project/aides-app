@@ -60,7 +60,7 @@ struct HomeWorkspaceLanguage {
     var refersToList: Bool {
         mentions("these tasks", "those tasks", "of those", "of these", "this list", "that list", "the list above",
                  "these items", "those items", "above tasks", "above items", "these results", "those results",
-                 "这批", "这些", "那些", "刚才的清单", "上一份", "那一批", "这一组", "它们", "前面那些", "这份清单", "这个列表", "上述", "上面的", "刚列出", "刚才列")
+                 "这个清单", "整个清单", "原清单", "刚才那份", "这批", "这些", "那些", "刚才的清单", "上一份", "那一批", "这一组", "它们", "前面那些", "这份清单", "这个列表", "上述", "上面的", "刚列出", "刚才列")
     }
 
     var checksReplies: Bool {
@@ -92,7 +92,7 @@ struct HomeWorkspaceLanguage {
     var asksForTotal: Bool {
         guard !workspace && !mentions("of the ", "minutes", "hours") else { return false }
         return mentions("总共", "总数", "一共有", "一共几", "共多少", "合计", "加起来", "the total", "in total", "altogether") &&
-            (refersToList || mentions("多少", "几项", "总数", "the total", "how many"))
+            (refersToList || mentions("多少", "几项", "几条", "几个", "总数", "the total", "how many"))
     }
 
     var continuation: Bool {
@@ -120,6 +120,8 @@ struct HomeWorkspaceLanguage {
     /// imply it is waiting for the user.
     var inclusiveScope: Bool {
         guard workspace else { return false }
+        if mentions("all statuses", "all states", "regardless of", "irrespective of", "not just", "not only", "whether ",
+                    "不论状态", "无论", "不管状态", "不限状态", "所有状态", "各种状态", "不只是", "不只看") { return true }
         if mentions("也算", "也要列", "也要包括", "也要包含", "也包括", "也包含", "也列") {
             let clauses = text.split(whereSeparator: { ",，。;；".contains($0) })
             if let first = clauses.first, clauses.count > 1, HomeWorkspaceLanguage(String(first)).states.isEmpty {
@@ -155,6 +157,7 @@ struct HomeWorkspaceLanguage {
     /// Do not strip words from an explicitly named task. These are
     /// function words only in the unquoted part of a workspace query.
     static let scopeWords = [
+        "完整", "无论", "不管", "不限", "不只看", "不只是", "分页", "按页", "各自", "每项", "逐条", "一览", "分批",
         "整个工作区", "这个工作区", "当前工作区", "工作区中", "工作区里", "工作区", "所有设备", "全部设备", "各台设备",
         "各设备", "不同设备", "跨设备", "请问", "替我", "麻烦", "帮忙", "烦请", "可否", "能不能", "能否", "可以", "一下", "谢谢",
         "给我", "为我", "重新", "从头", "刷新", "重列", "我要看", "我想看", "我想知道", "看下", "查一下", "查看", "查询", "展示", "显示", "列出来", "列出",
@@ -168,18 +171,19 @@ struct HomeWorkspaceLanguage {
     ]
     static let scopeTokens = Set("""
         refresh again relist d like want please could would may you kindly thanks thank give get fetch find provide return see display list out across
-        name altogether ended came even only entire whole every everything each both all jobs job workspace their full complete overview report
+        starting start with pages our those statuses just not irrespective
+        name altogether ended came even only entire whole whatever every everything each both all jobs job workspace their full complete overview report
         including include includes even ones regardless whether well as that have had current far until since
         also in too yet queue backlog started waiting run for still status all states pending state created
         submit send sent originating origin originate originated issued assigned submitted named sent launched summarize summary
         """.split(whereSeparator: \.isWhitespace).map(String.init))
 
     private static let pageWords = ([
-        "后面", "往后", "接上", "上回", "接续", "上一个", "过的", "有没有", "没有", "是否", "了", "都", "接下来", "最后", "一批", "再看", "刚才", "上次", "前面", "清单", "先前", "刚刚", "延续", "未列", "补全", "完", "完了", "完毕", "请给", "看看", "后续", "下面", "没", "翻", "下一页", "下页", "下一批", "下批", "剩下", "剩余", "余下", "其余", "其他", "别的", "继续", "接着", "往下", "还有",
+        "后面", "往后", "接上", "接下去", "接着来", "没列完", "下去", "下一个", "后面的", "继续列", "上回", "接续", "上一个", "过的", "有没有", "没有", "是否", "了", "都", "接下来", "最后", "一批", "再看", "刚才", "上次", "前面", "清单", "先前", "刚刚", "延续", "未列", "补全", "完", "完了", "完毕", "请给", "看看", "后续", "下面", "没", "翻", "下一页", "下页", "下一批", "下批", "剩下", "剩余", "余下", "其余", "其他", "别的", "继续", "接着", "往下", "还有",
         "更多", "哪些", "什么", "任务", "结果", "事项", "一页", "再", "列", "请", "的", "吗", "呢", "看", "有", "项"
     ] + scopeWords).sorted { $0.count > $1.count }
     private static let pageTokens = Set("""
-        from there did i those after that this list of next above prior previous finish showing listing finish remaining more else page batch another any others rest continue remaining left results items tasks what which
+        from there did i those after that this list of next above prior previous finish showing listing go carry further remaining more else page batch another any others rest continue remaining left results items tasks what which
         keep going show please the and are there me a of in can do we us is it on
         """.split(whereSeparator: \.isWhitespace).map(String.init))
 

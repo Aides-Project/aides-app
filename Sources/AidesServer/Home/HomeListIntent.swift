@@ -1,0 +1,106 @@
+import AidesCore
+import Foundation
+
+/// Scope and operation are independent. A request for every job is not a
+/// title search. An explicit quote, in contrast, is always a literal label.
+struct HomeListIntent {
+    let language: HomeWorkspaceLanguage
+    let quoted: Bool
+
+    init(_ question: String) {
+        let parsed = HomeWorkspaceLanguage.subject(question)
+        language = HomeWorkspaceLanguage(parsed.body.lowercased())
+        quoted = parsed.label != nil
+    }
+
+    private func has(_ phrases: String...) -> Bool {
+        phrases.contains { language.text.contains($0) }
+    }
+
+    var wholeWorkspace: Bool {
+        guard language.workspace, !quoted else { return false }
+        return !language.words.isDisjoint(with: ["all", "every", "entire", "whole", "everything", "full"]) ||
+            has("所有", "全部", "整个", "每个", "每一", "全量", "全工作区")
+    }
+
+    var genericList: Bool {
+        guard wholeWorkspace, !language.unsupportedFilter else { return false }
+        return !has("named ", "called ", "matching ", "containing ", "about ", "relating to ", "title ",
+                    "project ", "area ", "for the project", " titled", "名为", "名称", "包含文字", "标题", "有关", "项目", "领域")
+    }
+
+    var groupsByOrigin: Bool {
+        guard has("发起", "提交", "来源", "来自", "origin", "initiated", "submitted", "from", "per device", "by device"),
+              has("各自", "分别", "各有", "各发", "按", "分布", "每台", "多少台", "每个设备", "哪些设备",
+                  "breakdown", "break down", "per device", "by device", "each device", "which devices", "how many devices")
+        else { return false }
+        return !has("按时间", "按先后", "按照顺序")
+    }
+
+    var amendsOrigin: Bool {
+        guard !quoted, !groupsByOrigin, !language.allDevices else { return false }
+        let source = has("来自", "发起", "提交", "本机", "这台", "from ", "submitted by", "initiated", "originating")
+        return source && (language.refersToList || has("其中", "只看", "仅看", "只要", "我指", "是指", "我要的是", "那台",
+            "i mean", "the one", "the ones", "those from", "of them", "of these", "within", "among") ||
+            (!language.workspace && language.states.isEmpty && !has("work from", "progress", "进展", "进度") &&
+             ["from ", "only from ", "submitted by ", "initiated by ", "来自", "从", "这台", "本机"].contains(where: language.text.hasPrefix)))
+    }
+
+    var pageOnly: Bool {
+        has("本页", "这页", "这一页", "当前页", "this page", "current page")
+    }
+
+    var lastOnPage: Bool {
+        has("最后一项", "最后一条", "最后一个", "末项", "最末", "last one", "last item", "last task", "last entry", "last result")
+    }
+
+    var asksAboutStart: Bool {
+        has("开始了吗", "启动了吗", "开始了没", "动起来了吗", "执行了吗", "has it started", "has that started", "did it start",
+            "already started", "started yet", "is it running")
+    }
+
+    var singleReference: Bool {
+        language.refersToObject || asksAboutStart || has("this item", "this entry", "that one", "for it", "for this one",
+            "about it", "for that one", "它开始", "它已经", "这项", "那项", "这一件", "那一条", "该项", "为它", "给它", "围绕它")
+    }
+
+    var independentScenario: Bool {
+        !quoted && !language.workspace && !language.refersToList && !language.refersToObject &&
+            has("。", ". ", "\n") && has("？", "?") && !has("刚才", "之前的", "previous", "above", "先前")
+    }
+}
+
+extension ServerState {
+    /// Re-resolve an explicit source refinement on every page. The saved
+    /// input is an index into a private turn, never a cached device grant.
+    func narrowingHomeSearch(_ prior: HomeOverviewQuery, by text: String, device: UUID) -> HomeOverviewQuery? {
+        guard prior.focus == .progress, prior.deviceRole == nil || prior.deviceRole == .origin else { return nil }
+        var source = HomeOverviewQuery(text)
+        if source.resolveDevice(in: self, caller: device) == nil {
+            let phrase = HomeWorkspaceLanguage.subject(text).body.lowercased()
+            let matches = app.devices.compactMap { row -> String? in
+                guard let name = homeOverviewDeviceName(row.id), !name.isEmpty,
+                      phrase.contains(name.lowercased()) else { return nil }
+                return name
+            }
+            guard matches.count == 1, let label = matches.first else { return nil }
+            source.participant = .named(HomeOverviewQuery.key(label))
+        }
+        guard let id = source.resolveDevice(in: self, caller: device),
+              prior.deviceRole == nil || prior.resolveDevice(in: self, caller: device) == id else { return nil }
+        var result = prior
+        result.deviceRole = .origin
+        result.participant = source.participant
+        result.countOnly = source.countOnly
+        return result
+    }
+
+    func originalHomeSearch(_ cursor: HomeOverviewCursor, in conversation: HomeAgentConversation, device: UUID) -> HomeOverviewQuery? {
+        guard conversation.turns.indices.contains(cursor.search) else { return nil }
+        let base = HomeOverviewQuery(conversation.turns[cursor.search].question)
+        guard base.focus == .review || base.focus == .progress else { return nil }
+        guard let index = cursor.originFilter else { return base }
+        guard conversation.turns.indices.contains(index) else { return nil }
+        return narrowingHomeSearch(base, by: conversation.turns[index].question, device: device)
+    }
+}

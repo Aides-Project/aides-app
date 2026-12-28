@@ -110,6 +110,7 @@ struct HomeOverviewScan {
     let absolute: Int?
     private let start: Int
     private var matches = 0
+    private var originIDs: [String: UUID] = [:]
     private var keys: [String] = []
     private var firstDue: Date?
     private var tied = false
@@ -126,6 +127,15 @@ struct HomeOverviewScan {
         if state.automaticEpochs?.isEmpty == false, let task = reference?.taskID ?? item?.taskID {
             let related = item.flatMap { state.homeAgent?.entries[$0.version]?.hold?.related } ?? []
             page.scopeEpochs.merge(state.homeSourceEpochs([task] + related)) { _, latest in latest }
+        }
+        if page.origins != nil {
+            if let name = row.task?.origin, let task = reference?.taskID, let id = state.context.requests[task]?.deviceID,
+               (originIDs[name] == nil || originIDs[name] == id), (originIDs[name] != nil || originIDs.count < HomeOverviewPage.limit) {
+                originIDs[name] = id
+                page.origins?[name, default: 0] += 1
+            } else {
+                page.issue = .narrow
+            }
         }
         if let deadline = item?.homeDecisionDeadline {
             if deadline == firstDue { tied = true }
@@ -192,6 +202,7 @@ struct HomeOverviewCursor: Codable, Equatable, Sendable {
     var page: Int
     var shown: Int
     var exceptions: Bool
+    var originFilter: Int?
 }
 
 extension HomeAgentLedger.Conversation {
@@ -206,10 +217,10 @@ extension HomeAgentLedger.Conversation {
             let original = page.refreshedSearch ?? index
             overviewScope = page.scope
             overviewCursor = page.scope.map { _ in
-                HomeOverviewCursor(search: original, page: index, shown: page.rows.count, exceptions: page.replyCount != nil)
+                HomeOverviewCursor(search: original, page: index, shown: page.rows.count, exceptions: page.replyCount != nil, originFilter: page.originFilter)
             }
         } else if page.replyCount != nil, page.issue == nil, let saved = overviewCursor {
-            overviewCursor = HomeOverviewCursor(search: saved.search, page: index, shown: page.rows.count, exceptions: true)
+            overviewCursor = HomeOverviewCursor(search: saved.search, page: index, shown: page.rows.count, exceptions: true, originFilter: saved.originFilter)
         }
     }
 }
