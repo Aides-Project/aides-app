@@ -13,7 +13,7 @@ extension HomeListIntent {
 /// Only a subset or a page can reuse the previous membership proof.
 /// Changing the source starts a fresh authorized scan of that search.
 enum HomeScopeUpdate {
-    case keep, subset, replaceOrigin, removeOrigin, removeTarget, independent
+    case keep, subset, replaceOrigin, replaceTarget, removeOrigin, removeTarget, independent
 
     init(_ intent: HomeListIntent, query: HomeOverviewQuery) {
         let workspace = intent.language.words.contains("workspace") || intent.language.text.contains("工作区")
@@ -23,6 +23,8 @@ enum HomeScopeUpdate {
             self = .independent
         } else if intent.subsetRequest {
             self = .subset
+        } else if intent.changedDevice?.role == .target {
+            self = .replaceTarget
         } else if intent.sourceArgument != nil || intent.originCorrection != nil || intent.localDevice ||
                     query.deviceRole == .origin && intent.language.text.contains(/换|改为|改成|\binstead\b/) {
             self = .replaceOrigin
@@ -646,7 +648,7 @@ extension HomeTurnIntent {
         }
         // A negated display verb governs its entire operand. In particular,
         // splitting 列出 midway leaves a spurious qualifier on the device.
-        let display = body.prefixMatch(of: /(?:please )?(?:do not|don['’]t)\s+(?:list|show)\s+|请?(?:别|不要)列出/)?.range
+        let display = body.firstMatch(of: /\b(?:please )?(?:do not|don['’]t)\s+(?:list|show)\s+|请?(?:别|不要)列出/)?.range
         guard let marker = display ?? HomeWorkspaceLanguage.exclusions.compactMap({ body.range(of: $0) })
             .min(by: { $0.lowerBound < $1.lowerBound }) else { return nil }
         let predicate = String(body[marker.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
@@ -668,7 +670,7 @@ extension ServerState {
         let subject = HomeWorkspaceLanguage(parts.subject)
         guard subject.states.isEmpty, !subject.negatesStatus, !subject.allDevices,
               !subject.text.contains(/\b(?:not|never|don['’]t)\b|不(?:要|用|必)|别|勿/),
-              HomeListIntent.containsOnlyPredicates(subject.withoutListReferences),
+              HomeListIntent.containsOnlyPredicates(subject.withoutListReferences.replacing(HomeListIntent.subsetCue, with: " ")),
               !parts.predicate.isEmpty, !HomeWorkspaceLanguage(parts.predicate).unsupportedFilter else { return nil }
         let devices = app.devices.compactMap { row -> (id: UUID, name: String)? in
             guard (try? requirePairedDevice(row.id)) != nil, let name = homeOverviewDeviceName(row.id) else { return nil }
