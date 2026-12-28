@@ -1022,8 +1022,14 @@ extension AgentScaleTests {
             registry: chat.registry, base: base, componentStore: store, componentHost: f.service.host)
         if steer { try await f.sendFollowUp(to: claim, mode: .steer, target) }
         let live = await store.snapshot()
-        _ = try turn.syncSteering(in: live)
-        let plan = try turn.plan(.lookup, model: f.model)
+        let steering = try turn.syncSteering(in: live)
+        let raw = try turn.plan(.lookup, model: f.model)
+        if steer {
+            // A current directory by itself cannot authorize stale input.
+            let stale = DispatchPolicy(claim: claim, model: f.model, plan: raw, registry: chat.registry)
+            #expect(throws: SteeringChanged.self) { try stale.validate(live) }
+        }
+        let plan = try raw.incorporating(steering, model: f.model)
         #expect(turn.offers.map(\.op) == ["read_operation"])
         let handle = try #require(turn.offers.first { $0.name.hasPrefix("Catalog 9 ·") }?.handle)
         #expect(try plan.input.reviewableText().contains("search_operations"))
