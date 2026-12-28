@@ -1,0 +1,106 @@
+import AidesCore
+import AidesExecution
+import Foundation
+import Testing
+@testable import AidesServer
+
+/// The topic itself is named once. The next two user turns supply facts,
+/// not a labeled task, an explicit correction or another copy of the topic.
+struct EverydayThreadTests {
+    enum Story {
+        case classTrip, birdCount, ceramics, loan, tasting
+
+        var turns: [(String, String)] {
+            switch self {
+            case .classTrip: [
+                ("昨天在河湾灯塔旁的木工教室给我和儿子报了亲子课。", "好呀。"),
+                ("我们俩星期六下午去，带两把直尺。", "明白。"),
+                ("那天还得把蓝色的旧围裙装上。", "好。")
+            ]
+            case .birdCount: [
+                ("A neighbor invited me to a shoreline bird count on the salt flats.", "Where will you meet?"),
+                ("I'll meet Mira by the north stairway at dawn.", "At dawn, noted."),
+                ("She is bringing binoculars, so I only need the clipboard.", "Understood.")
+            ]
+            case .ceramics: [
+                ("North tram depot is holding a pottery swap. We have a stall there.", "Who confirmed your space?"),
+                ("摊位租给我们的是孟欣，找她就可以。", "记下了。"),
+                ("她留的分机是 503，下午四点后再拨。", "好。")
+            ]
+            case .loan: [
+                ("北窗旁那套彩铅暂时借给段墨了。", "收到。"),
+                ("还之前麻烦提醒段墨把帆布袋也一起送来。", "需要辨认一下吗？"),
+                ("袋子外面绣了一尾橙色的鱼。", "知道了。")
+            ]
+            case .tasting: [
+                ("At yesterday's tasting we added a seasonal jam on ticket RD72.", "What size did you settle on?"),
+                ("Nia chose half pints for this one.", "Got it."),
+                ("Each of those fits inside a reed sleeve.", "Half pints in sleeves.")
+            ]
+            }
+        }
+
+        var question: String {
+            switch self {
+            case .classTrip: "河湾灯塔旁的木工教室亲子课哪天去，得带哪些东西？"
+            case .birdCount: "For that shoreline bird count, whom am I meeting, where and what should I take along?"
+            case .ceramics: "For the pottery swap at North tram depot, who is the contact and how can I reach them?"
+            case .loan: "北窗旁那套彩铅归还时还要配什么，怎么认出来？"
+            case .tasting: "For our seasonal jam on ticket RD72, who chose the size, which size and how is it packed?"
+            }
+        }
+    }
+
+    private func background(_ chat: ContinuityConversation, _ distance: Int) async throws {
+        let subjects = ["薄雾", "晨星", "玻璃", "云层", "红砖", "晚风", "百叶窗", "钟摆",
+                        "树荫", "钟楼", "纸伞", "苔藓", "露珠", "屋瓦", "回声", "凉亭"]
+        let styles = ["轻巧", "沉静", "诙谐", "朴素"]
+        for i in 0..<distance {
+            let noun = subjects[i % subjects.count]
+            let tone = styles[i / subjects.count]
+            let (prompt, reply) = switch (i + i / subjects.count) % 4 {
+            case 0: ("练笔时想用\(tone)的口吻描写\(noun)，请给一句短评。", "把\(noun)放在画面的远处，留一处空白，反而容易写出\(tone)的感觉。不要为了押韵而增加形容词。")
+            case 1: ("Draft a \(tone) metaphor using the Chinese noun \(noun) for a study of contrasting light.", "Treat \(noun) as a pause in the light. Carry the mood in the rhythm and keep the final image simple.")
+            case 2: ("给孩子讲故事时，我希望能用\(noun)开篇，节奏\(tone)一点，请写一句引子。", "夜幕刚降临，\(noun)旁边传来几声轻轻的叩响，像是给沉睡的城市捎来了一封短信。")
+            default: ("Prepare a brief caption featuring \(noun) and make its tone feel \(tone), suitable for a landscape study.", "At the edge of the frame, \(noun) catches a glimmer of soft light. It invites a closer look without explaining the scene.")
+            }
+            try await chat.reply(prompt, answer: reply)
+        }
+    }
+
+    @Test(arguments: [3, 19, 28, 64], [Story.classTrip, .birdCount, .ceramics, .loan, .tasting])
+    func consecutiveFactsStayWithTheirSpeakers(_ distance: Int, _ story: Story) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        var ids = [UUID]()
+        for (user, reply) in story.turns {
+            let sent = try await chat.reply(user, peer: ids.count == 2, answer: reply)
+            ids += [sent.claim.origin, sent.claim.run.id]
+        }
+        try await background(chat, distance)
+        let claim = try await chat.submit(story.question, peer: true)
+        let normal = try await chat.plan(claim)
+        let state = await chat.service.store.snapshot()
+        var small = f.model
+        small.contextLength = 4096
+        let pin = try #require(state.context.requests[claim.run.id])
+        let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
+        var session = try await TurnSession(pin, latest: fixedState(state), work: claim.run, model: f.model,
+                                            registry: chat.registry, base: base)
+        let direct = try session.plan(.reply, model: small)
+        var retried = normal
+        while !ContextBudget(model: small, purpose: .reply).accommodates(retried.input) {
+            try #require(try retried.trimOptional())
+        }
+        for (label, plan) in [("normal", normal), ("small", direct), ("refit", retried)] {
+            let kept = plan.input.history.filter { $0.sourceMessageID.map(ids.contains) == true }
+            let positions = kept.compactMap { $0.sourceMessageID.flatMap(ids.firstIndex(of:)) }
+            #expect(positions == Array(0..<6), "\(label)")
+            #expect(kept.map(\.text) == story.turns.flatMap { [$0.0, $0.1] }, "\(label)")
+            #expect(kept.map(\.role) == [.user, .assistant, .user, .assistant, .user, .assistant], "\(label)")
+            let policy = DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry)
+            try policy.validate(state)
+        }
+    }
+}
