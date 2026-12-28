@@ -50,8 +50,8 @@ extension HomeOverviewPage {
                 "The earlier list changed or can no longer be verified. Run the search again before choosing an item."]
         }
         if receiptOnly {
-            return [zh ? "生成回复不能证明操作已经执行或送达。请到原任务核对操作回执。" :
-                "A reply does not prove execution or delivery. Check the action receipts in the original tasks."]
+            return [zh ? "仅凭回复状态无法确认操作是否已执行或送达。请到原任务核对操作回执。" :
+                "Reply status does not prove execution or delivery. Check the action receipts in the original tasks."]
         }
         if issue == .uncertainFilter {
             return [zh ? "我无法确认筛选范围。请用引号标出任务名，或只指定状态和设备。" :

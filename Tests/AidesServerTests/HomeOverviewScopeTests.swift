@@ -239,10 +239,17 @@ struct HomeOverviewScopeTests {
         let check = try plan("Has every entry received a reply? Was each delivery completed?", in: state, by: f.owner, id: id)
         #expect(check.page.totalMatches == 4 && check.page.replyCount == 0 && !check.supportsGeneration)
         try check.save(check.answer(interpretation: nil).text, in: &state, now: .now)
-        let proof = try plan("Has everything actually been delivered?", in: state, by: f.owner, id: id)
-        #expect(proof.page.receiptOnly && !proof.supportsGeneration)
+        for question in ["Has everything actually been delivered?", "Do those with no reply count as completed actions?"] {
+            let proof = try plan(question, in: state, by: f.owner, id: id)
+            #expect(proof.page.receiptOnly && !proof.supportsGeneration)
+        }
+        let both = try plan("Do all of them have replies? Does that mean they were executed?", in: state, by: f.owner, id: id)
+        #expect(both.page.replyCount == 0 && both.page.totalMatches == 4 && !both.page.receiptOnly)
+        let dependent = try plan("那一件为什么会这样？", in: state, by: f.owner, id: id)
+        #expect(!dependent.supportsGeneration)
         for question in ["Which exceptions are part of the Python standard library?", "How does a thermometer actually work?",
-                         "What are all the HTTP response codes?"] {
+                         "What are all the HTTP response codes?", "树叶为什么会变黄？",
+                         "Why do autumn leaves turn yellow?"] {
             let independent = try plan(question, in: state, by: f.owner, id: id)
             #expect(independent.supportsGeneration && independent.tasks.isEmpty, "\(question)")
         }

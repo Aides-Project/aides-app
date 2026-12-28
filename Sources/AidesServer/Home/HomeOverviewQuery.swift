@@ -238,7 +238,7 @@ struct HomeOverviewQuery {
         else if compare && !exact && !language.workspace { focus = .detail; return }
         else if attention || wantsPriority { focus = .review }
         else if progress || exact { focus = .progress }
-        else if HomeReplyHistory.freshTopic(question) { focus = .general; return }
+        else if HomeReplyHistory.freshTopic(question) || (has("为什么", "why") && intent.independentReason) { focus = .general; return }
         else if has("why", "next step", "that one", "what now", "tell me more", "为什么", "原因", "怎么办", "这项", "那个", "接下来", "下一步") {
             focus = .detail
             return

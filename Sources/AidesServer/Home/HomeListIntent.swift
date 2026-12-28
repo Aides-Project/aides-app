@@ -121,6 +121,20 @@ struct HomeListIntent {
                                 options: .regularExpression) != nil || has("它开始", "它已经", "这项", "那项", "这一件", "那一条", "该项", "为它", "给它", "围绕它")
     }
 
+    /// A bare "why?" depends on the chosen item. A causal question
+    /// with its own subject need not import old task references.
+    var independentReason: Bool {
+        let line = language.text
+        guard !quoted, !language.workspace, !language.refersToList, !singleReference, !language.replyPredicate,
+              !HomeReplyHistory.dependsOnEarlierTurns(line), !unresolvedProgress,
+              !has("它", "这", "那", "该", "刚", "原", "我", "问你", "审批", "设备", "执行", "消息", "结果", "设置", "操作", "没有", "没能", "未能"),
+              language.words.isDisjoint(with: ["they", "he", "she", "this", "my", "our", "device", "message", "result", "action"]) else { return false }
+        if let why = line.range(of: "为什么会") {
+            return line[..<why.lowerBound].filter(\.isLetter).count >= 2 && !line[why.upperBound...].isEmpty
+        }
+        return line.range(of: #"^why (?:do|does|are|is) (?:an? |the )?\p{L}+ \p{L}+"#, options: .regularExpression) != nil
+    }
+
     var independentScenario: Bool {
         guard !quoted, !language.workspace, !language.refersToList, !singleReference,
               !has("刚才", "之前的", "previous", "above", "先前", "上次", "上页", "审批", "发起", "设备", "device", "order by") else { return false }
@@ -219,9 +233,10 @@ extension HomeListIntent {
     /// noun ("completed responses") or a separate question about delivery.
     var replyStates: Set<WorkStatus> { replyClause.states }
 
+    var firstClause: String { String(language.text.prefix { !"?!.;。！？；".contains($0) }) }
+
     var replyClause: HomeWorkspaceLanguage {
-        let clause = String(language.text.prefix { !"?!.;。！？；".contains($0) })
-        let predicate = clause.replacingOccurrences(
+        let predicate = firstClause.replacingOccurrences(
             of: #"\b(?:completed|finished|done)\s+(?:responses?|repl(?:y|ies)|answers?|actions?)\b|(?:完成|结束)(?:了|的)?(?:回复|答复|回答)"#,
             with: " ", options: .regularExpression)
         return HomeWorkspaceLanguage(predicate)
@@ -312,6 +327,14 @@ enum HomeCoverageIntent {
         let proof = contains("executed", "delivered", "办妥", "执行成功", "执行过", "送达", "办完", "办结", "外部操作") ||
             confirmation && (any("done", "complete", "completed", "finished", "delivery", "execution", "run", "performed") ||
                              contains("执行", "完成", "做完", "送出"))
+        // Separate an inference about the meaning of a reply from a
+        // second question following a request for the actual counts.
+        let first = intent.firstClause
+        if response && (cursor != nil || language.workspace) &&
+            ["count as", "prove", "mean ", "意味着", "能证明", "是否等同", "是否就算"].contains(where: first.contains) &&
+            ["action", "delivery", "execut", "sent", "delivered", "done", "操作", "已经完成", "送达", "执行"].contains(where: first.contains) {
+            return .receipt
+        }
         let gap = language.exceptionsOnly || any("exception", "exceptions", "missing", "gaps", "outliers", "lacking", "without") ||
             contains("例外", "缺", "遗漏", "漏回", "没有", "没收到", "没回", "还没", "未回", "未答", "n't", "n’t", "nothing back")
         let request = any("just", "only", "list", "show", "give", "which", "where", "any", "who", "filter") ||
@@ -351,7 +374,7 @@ enum HomeCoverageIntent {
         if language.exceptionsOnly || narrow {
             return cursor?.exceptions == true ? .exceptions : .clarify
         }
-        if proof && (!response || contains("count as", "does that mean", "是否等同", "是否就算")) { return .receipt }
+        if proof && !response { return .receipt }
         // An explicit workspace or independent population replaces the
         // earlier list. Without an object, a plural follow-up refers to
         // the selected scope, never the last displayed row.
