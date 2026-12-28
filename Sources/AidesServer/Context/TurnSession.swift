@@ -149,8 +149,29 @@ struct ReadConditions: Sendable {
                 guard !name.isEmpty else { return false }
                 let token = quotations.contains(name) ? "\u{fffc}" : name
                 if body.contains(token) {
-                    partial = true
                     let literal = NSRegularExpression.escapedPattern(for: token)
+                    if pinnedList, !excluded, !stopping, !sources.contains(where: \.explicit) {
+                        // A nominal purpose can share a title with a list. Set it
+                        // aside only after a complete, independently named read.
+                        // Do not remove it from veto, count or completion checks.
+                        if !quoted, !conditional, !veto, sizes.count == 1,
+                           let id = selectedIDs.first, let action = bindings[id],
+                           name.wholeMatch(of: /[\p{L}-]{1,40}/) != nil,
+                           let suffix = body.range(of: #"(?:\s+for (?:my|our|an?|the) |用于(?:准备|撰写|编写|制作)\s*)"# + literal + #"\s*$"#,
+                                                   options: .regularExpression),
+                           Self.firstPageGoal(String(body[..<suffix.lowerBound]), action: action,
+                                              method: nil, selected: false, returned: 0) == sizes[0].1 {
+                            return false
+                        }
+                        // Han characters join the preceding verb or the next
+                        // conjunct. Recognize that conflict only to refuse it.
+                        if body.range(of: #"(?:查[看阅询]?|读取?|看|打开|访问|核对)\s*"# + literal +
+                                      #"(?=$|[和与的]|[^\w-])"#, options: .regularExpression) != nil {
+                            partial = true
+                            return true
+                        }
+                    }
+                    partial = true
                     return body.range(of: start + literal + end, options: .regularExpression) != nil
                 }
                 // A short form can only narrow an explicit choice or exclude a source.
