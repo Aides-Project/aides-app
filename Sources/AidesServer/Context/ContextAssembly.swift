@@ -415,6 +415,16 @@ extension TurnSession {
         guard lookup || dependencies.keepsReference(in: fitted) else { throw ModelExecutionError.inputLimit }
         try dependencies.fit(fitted, trace: &trace)
         var plan = ContextPlan(purpose: purpose, input: fitted, trace: trace, dependencies: dependencies)
+        // Check the complete authorized catalog and the pre-fit sources.
+        // Trimming a prior reply or a document cannot justify a host answer.
+        if request.queuedAfter != nil, plainLocal, history.previousUnavailable,
+           history.recent.isEmpty, history.earlier.isEmpty, history.localPairs.isEmpty,
+           recent.isEmpty, request.basis?.recall?.excludesHistory == false,
+           request.basis?.workspaceRead?.hasSearchTargets != true,
+           catalog.resources.isEmpty, catalog.notes.isEmpty, catalog.skills.isEmpty, catalog.operations.isEmpty,
+           candidates.allSatisfy({ $0.kind == .progress && $0.source.id == request.taskID && $0.source.position == "device" }) {
+            plan.queuedClarification = LookupIntent.queuedComparison(base.currentMessage.text)
+        }
         if !lookup {
             plan.fittedReads = evidence
             plan.verifiedIDs = verifiedIDs

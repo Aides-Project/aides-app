@@ -132,17 +132,18 @@ actor AgentRuntime {
         // A private operation can leave a turn even if no excerpt survived
         // fitting. Do not infer preview access from the fitted excerpts alone.
         let snapshot = await gateway.store.snapshot()
-        if initial.chartClarification != nil && snapshot.context.requests[claim.run.id]?.steering.sequence == 0 &&
+        if (initial.chartClarification != nil || initial.queuedClarification != nil) &&
+            snapshot.context.requests[claim.run.id]?.steering.sequence == 0 &&
             snapshot.context.requests[claim.run.id]?.hasQuestion != true {
             let policy = DispatchPolicy(claim: claim, model: model, plan: initial, registry: registry)
-            if snapshot.canClarifyChartLocally(policy) {
+            if snapshot.canClarifyLocally(policy) {
                 do {
                     try policy.validate(snapshot)
                     let elapsed = elapsedMilliseconds
                     try await gateway.store.update { state in
                         try policy.validate(state, verifyFiles: false)
                         guard state.context.requests[policy.claim.run.id]?.pendingQuestion == nil else { throw SteeringChanged() }
-                        try state.completeChartClarification(policy, elapsed: elapsed)
+                        try state.completeLocalClarification(policy, elapsed: elapsed)
                     }
                     return
                 } catch is SteeringChanged { /* Process the new request below. */ }
