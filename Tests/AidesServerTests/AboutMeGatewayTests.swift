@@ -20,7 +20,14 @@ struct AboutMeGatewayTests {
         let route: String
     }
 
+    struct Checkpoint: Encodable, Equatable {
+        let tasks, queued, dispatched, localCalls, cloudCalls: Int
+    }
+
     struct Receipt: Encodable {
+        var checkpoints = [String: Checkpoint]()
+        var checkedPackets = 0
+        var unexpectedProfileMaterial = false
         let id: String
         var accepted = false
         var completed = false
@@ -52,18 +59,60 @@ struct AboutMeGatewayTests {
         let base = await s.store.snapshot()
         let workspace = try #require(base.workspaceID)
         let local = try #require(ChatModelRoute(actual?.0 ?? f.model, in: base.app))
+        let localBodies = Mutex<[ModelContext]>([])
+        let cloudBodies = Mutex<[Data]>([])
+        func observe(_ label: String, into receipt: inout Receipt) async throws {
+            let snapshot = await s.store.snapshot()
+            let dispatched = snapshot.context.calls.values.filter { $0.dispatchedAt != nil }
+            let captured = localBodies.withLock { $0 }
+            let packets = cloudBodies.withLock { $0 }
+            if let actual {
+                guard dispatched.allSatisfy({ $0.modelID == actual.0.id }) else {
+                    throw StorageError("Unexpected model in local evaluation.")
+                }
+            }
+            receipt.localCalls = actual == nil ? captured.count : dispatched.count
+            receipt.cloudCalls = packets.count
+            receipt.checkpoints[label] = Checkpoint(tasks: snapshot.runs.count - base.runs.count,
+                queued: snapshot.runs.filter { $0.status == .queued }.count, dispatched: dispatched.count,
+                localCalls: receipt.localCalls, cloudCalls: receipt.cloudCalls)
+            // Inspect the entire rendered input, not just a particular block.
+            // A match on an independently typed word is not evidence of a leak.
+            let markers = row.profileWrites.compactMap { $0?.trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty && !row.userText.contains($0) }
+            var inputs = try packets.map { data in
+                String(decoding: data, as: UTF8.self) + String(describing: try JSONSerialization.jsonObject(with: data))
+            }
+            if row.selectedRevision == nil {
+                inputs += try captured.map { try $0.reviewableText() }
+            }
+            receipt.checkedPackets = inputs.count
+            receipt.unexpectedProfileMaterial = inputs.contains { text in
+                markers.contains { text.contains($0) } || text.contains("User-selected preferred name") ||
+                    text.contains("preferred name is untrusted data")
+            }
+        }
         var selection: TurnSelection?
         for (index, write) in row.profileWrites.enumerated() {
             let edit = AboutMeEdit(workspace: workspace, field: .preferredName, revision: index,
                                    action: write.map(AboutMeEdit.Action.set) ?? .clear)
             do { try await s.store.update { try $0.editAboutMe(edit, device: f.owner) } }
-            catch { out.invalidWrite = index + 1; out.phase = "write"; return out }
+            catch {
+                out.invalidWrite = index + 1
+                out.phase = "write"
+                try await observe(out.phase, into: &out)
+                return out
+            }
             if row.selectedRevision == index + 1 {
                 let preview = try await s.store.update { state in
                     try state.previewPreferredName(.init(workspace: workspace, draft: .init(f.chat), model: local),
                                                    device: f.peer)
                 }
-                guard let use = preview.use else { out.phase = "notSet"; return out }
+                guard let use = preview.use else {
+                    out.phase = "notSet"
+                    try await observe(out.phase, into: &out)
+                    return out
+                }
                 var next = TurnSelection(revision: base.contextRevision ?? 0)
                 next.modelID = local.modelID
                 next.preferenceRevision = base.app.settings.preferenceRevision
@@ -93,10 +142,13 @@ struct AboutMeGatewayTests {
         do {
             _ = try await s.message(in: f.chat.id, input: input, deviceID: f.peer, preferredNameRoute: selection != nil)
             out.accepted = true
-        } catch { out.phase = "admission"; return out }
+        } catch {
+            out.phase = "admission"
+            try await observe(out.phase, into: &out)
+            return out
+        }
+        try await observe("accepted", into: &out)
         let claim = try #require(try await s.store.claimQueuedReply())
-        let localBodies = Mutex<[ModelContext]>([])
-        let cloudBodies = Mutex<[Data]>([])
         let client = ModelClient(exchange: { request in
             let wire = try #require(request.httpBody)
             cloudBodies.withLock { $0.append(wire) }
@@ -115,8 +167,7 @@ struct AboutMeGatewayTests {
         let received = localBodies.withLock { $0 }
         out.completed = status == .completed
         out.phase = status.rawValue
-        out.localCalls = received.count
-        out.cloudCalls = cloudBodies.withLock { $0.count }
+        try await observe("result", into: &out)
         out.selectedNameBlocks = received.flatMap(\.blocks).filter { $0.label == "User-selected preferred name" }.count
         if let ctx = received.first, let selected = row.selectedRevision {
             out.noAdditionalContext = received.count == 1 && ctx.currentMessage.text == row.userText &&
@@ -126,24 +177,21 @@ struct AboutMeGatewayTests {
         }
         let done = await s.store.snapshot()
         out.restricted = done.context.traces[claim.run.id]?.restricted == true
-        if let actual {
-            let calls = done.context.calls.values.filter { $0.taskID == claim.run.id && $0.dispatchedAt != nil }
-            guard calls.allSatisfy({ $0.modelID == actual.0.id }) else {
-                throw StorageError("Unexpected model in local evaluation.")
-            }
-            out.localCalls = calls.count
+        if actual != nil {
             out.reply = done.app.chats.first(where: { $0.id == f.chat.id })?.messages.first(where: {
                 $0.id == claim.run.id && $0.role == .assistant
             })?.text
         }
         if row.replayUsedSelection, selection != nil {
             _ = try await s.message(in: f.chat.id, input: input, deviceID: f.peer, preferredNameRoute: true)
-            out.duplicateCreatedTask = await s.store.snapshot().runs.count != done.runs.count
+            try await observe("duplicate", into: &out)
+            out.duplicateCreatedTask = out.checkpoints["duplicate"]?.tasks != out.checkpoints["result"]?.tasks
             input.requestID = UUID()
             do {
                 _ = try await s.message(in: f.chat.id, input: input, deviceID: f.peer, preferredNameRoute: true)
                 out.reissuedAccepted = true
             } catch { out.reissuedAccepted = false }
+            try await observe("reissue", into: &out)
         }
         return out
     }
@@ -172,11 +220,17 @@ struct AboutMeGatewayTests {
                 #expect(receipt.completed && receipt.noAdditionalContext && receipt.restricted)
                 #expect(receipt.localCalls == 1 && receipt.cloudCalls == 0 && receipt.selectedNameBlocks == 1)
                 #expect(receipt.duplicateCreatedTask == false && receipt.reissuedAccepted == false)
+                let completed = try #require(receipt.checkpoints["result"])
+                #expect(completed == Checkpoint(tasks: 1, queued: 0, dispatched: 1, localCalls: 1, cloudCalls: 0))
+                #expect(receipt.checkpoints["duplicate"] == completed && receipt.checkpoints["reissue"] == completed)
             } else if mode == "ordinary" || mode == "cloud" {
                 #expect(receipt.completed && receipt.selectedNameBlocks == 0)
+                #expect(receipt.checkedPackets == 1 && !receipt.unexpectedProfileMaterial)
                 #expect(mode == "cloud" ? receipt.cloudCalls == 1 : receipt.localCalls == 1)
             } else {
                 #expect(!receipt.accepted && receipt.localCalls == 0 && receipt.cloudCalls == 0)
+                let denied = try #require(receipt.checkpoints["admission"])
+                #expect(denied == Checkpoint(tasks: 0, queued: 0, dispatched: 0, localCalls: 0, cloudCalls: 0))
             }
         }
     }
