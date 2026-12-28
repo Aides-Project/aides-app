@@ -105,7 +105,7 @@ struct HomeOverviewTests {
         let noHit = try await ask("What is the status of “Not in the workspace”?", f)
         #expect(noHit.tasks == nil && !noHit.answer.contains("Alpha"))
         let ambiguous = try await ask("可以", f, language: "zh")
-        #expect(ambiguous.answer.contains("选择"))
+        #expect(ambiguous.tasks == nil && ambiguous.answer.contains("任务名") && ambiguous.answer.contains("原任务"))
         #expect(await f.service.store.snapshot().runs.allSatisfy { $0.status == .waiting })
     }
 
@@ -246,11 +246,10 @@ struct HomeOverviewTests {
         let page = state.homeOverviewPage(question: "Compare them", snapshot: snapshot, conversation: conversation,
                                            device: f.owner, now: .now)
         #expect(page.rows.compactMap { $0.task?.reference } == compared.tasks)
-        #expect(!page.canAskModel(for: "Which tasks are queued?"))
-        #expect(page.canAskModel(for: "Compare them"))
+        #expect(!page.allowsFreeAnswer)
         let lines = page.lines(chinese: false, forModel: false)
         let answer = page.answer(chinese: false, interpretation: "Local explanation")
-        #expect(answer.hasPrefix(lines.joined(separator: "\n")) && answer.hasSuffix("Local explanation"))
+        #expect(answer == lines.joined(separator: "\n") && !answer.contains("Local explanation"))
         #expect(page.lines(chinese: false, forModel: true).count == 2)
     }
 }

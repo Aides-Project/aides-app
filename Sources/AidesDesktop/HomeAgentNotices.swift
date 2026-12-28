@@ -24,33 +24,62 @@ struct HomeAgentNotices {
     static let disabled = Self(permission: { "unavailable" }, authorize: {}, delivered: { [] },
                                withdraw: { _ in }, post: { _ in throw CancellationError() })
 
-    static let system = Self(permission: {
-        guard let center = RecordNotifications.shared.center else { return "unavailable" }
+    /// Only the platform boundary is replaceable in the paired transport
+    /// fixture. Permission policy, request construction and withdrawal are
+    /// shared with the live app.
+    struct Center {
+        let settings: @MainActor () async -> (UNAuthorizationStatus, UNNotificationSetting)?
+        let authorize: @MainActor (UNAuthorizationOptions) async -> Void
+        let delivered: @MainActor () async -> Set<String>
+        let removePending: @MainActor ([String]) -> Void
+        let removeDelivered: @MainActor ([String]) -> Void
+        let add: @MainActor (UNNotificationRequest) async throws -> Void
+        let device: HomeAgentDevice
+    }
+
+    static func platform(_ center: Center) -> Self {
+        Self(permission: {
+            guard let (status, alerts) = await center.settings() else { return "unavailable" }
+            switch status {
+            case .authorized: return alerts == .enabled ? "authorized" : "denied"
+            case .denied: return "denied"
+            case .notDetermined: return "notDetermined"
+            default: return "unavailable"
+            }
+        }, authorize: {
+            await center.authorize([.alert])
+        }, delivered: center.delivered, withdraw: { identifiers in
+            guard !identifiers.isEmpty else { return }
+            let ids = Array(identifiers)
+            center.removePending(ids)
+            center.removeDelivered(ids)
+        }, post: { identifier in
+            let content = UNMutableNotificationContent()
+            content.title = "Aides"
+            content.body = L10n.text("There’s a time-sensitive item to review in Home.")
+            // Respect Focus, preview and sound preferences. No task details,
+            // credentials, target links, or actions enter the notification.
+            try await center.add(UNNotificationRequest(identifier: identifier, content: content, trigger: nil))
+        }, device: center.device)
+    }
+
+    static let system = platform(Center(settings: {
+        guard let center = RecordNotifications.shared.center else { return nil }
         let settings = await center.notificationSettings()
-        switch settings.authorizationStatus {
-        case .authorized: return settings.alertSetting == .enabled ? "authorized" : "denied"
-        case .denied: return "denied"
-        case .notDetermined: return "notDetermined"
-        default: return "unavailable"
-        }
-    }, authorize: {
-        _ = try? await RecordNotifications.shared.center?.requestAuthorization(options: [.alert])
+        return (settings.authorizationStatus, settings.alertSetting)
+    }, authorize: { options in
+        _ = try? await RecordNotifications.shared.center?.requestAuthorization(options: options)
     }, delivered: {
         guard let center = RecordNotifications.shared.center else { return [] }
         return Set(await center.deliveredNotifications().map(\.request.identifier))
-    }, withdraw: { identifiers in
-        guard !identifiers.isEmpty, let center = RecordNotifications.shared.center else { return }
-        center.removePendingNotificationRequests(withIdentifiers: Array(identifiers))
-        center.removeDeliveredNotifications(withIdentifiers: Array(identifiers))
-    }, post: { identifier in
+    }, removePending: {
+        RecordNotifications.shared.center?.removePendingNotificationRequests(withIdentifiers: $0)
+    }, removeDelivered: {
+        RecordNotifications.shared.center?.removeDeliveredNotifications(withIdentifiers: $0)
+    }, add: { request in
         guard let center = RecordNotifications.shared.center else { throw CancellationError() }
-        let content = UNMutableNotificationContent()
-        content.title = "Aides"
-        content.body = L10n.text("There’s a time-sensitive item to review in Home.")
-        // Respect Focus, preview and sound preferences. No task details,
-        // credentials, target links, or actions enter the notification.
-        try await center.add(UNNotificationRequest(identifier: identifier, content: content, trigger: nil))
-    }, device: .system)
+        try await center.add(request)
+    }, device: .system))
 }
 
 

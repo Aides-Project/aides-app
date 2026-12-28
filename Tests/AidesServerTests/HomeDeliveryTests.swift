@@ -91,6 +91,32 @@ struct HomeDeliveryTests {
         let expected = Array(history.dropFirst(daily ? 1 : 0)) + [edge]
         #expect(claimed.homeAgent?.claims == expected)
 
+        // A successful platform submission is still just a claim. Only
+        // the claiming device can confirm its observed delivery or error.
+        let echo = try await service.homeSnapshot(winner, now: edge)
+        let selected = try #require(echo.items.first { $0.version == item.version })
+        #expect(selected.notificationClaimedHere && !selected.isRead && !selected.eligible)
+        let report = HomeAgentAction(workspaceID: echo.workspaceID, action: daily ? .delivered : .failed, item: selected)
+        let wire = try AppJSON.decoder().decode(HomeAgentAction.self, from: AppJSON.encoder().encode(report))
+        await #expect(throws: (any Error).self) {
+            _ = try await service.homeAction(wire, device: other, now: edge)
+        }
+        #expect(await service.store.snapshot().app.revision == claimed.app.revision)
+        let response = try await service.homeAction(wire, device: winner, now: edge)
+        #expect(response.items.contains { $0.version == item.version && !$0.isRead && !$0.eligible })
+        let disk = try await AidesService(host: service.host)
+        let persisted = await disk.store.snapshot()
+        let accepted = try #require(persisted.homeAgent?.entries[item.version])
+        #expect(accepted.delivery == (daily ? .delivered : .failed))
+        #expect(!accepted.dismissed && !accepted.read && accepted.deliveredTo == winner)
+        #expect(persisted.homeAgent?.claims == expected)
+        #expect(try persisted.homeSnapshot(for: other, now: edge).items.contains {
+            $0.version == item.version && !$0.isRead && !$0.eligible && !$0.notificationClaimedHere
+        })
+        await #expect(throws: (any Error).self) {
+            _ = try await service.homeAction(wire, device: winner, now: edge)
+        }
+
         // Another actionable version with another civil time zone still shares
         // the same budget. The previous version's delivery marker cannot help.
         let advanced = minute.addingTimeInterval(1200)
@@ -99,6 +125,11 @@ struct HomeDeliveryTests {
         let changed = try #require(next.items.first)
         try #require(changed.kind == .meeting && changed.eventDate == advanced && changed.version != item.version)
         #expect(!changed.eligible)
+        let revision = await service.store.snapshot().app.revision
+        await #expect(throws: (any Error).self) {
+            _ = try await service.homeAction(wire, device: winner, now: edge.addingTimeInterval(1))
+        }
+        #expect(await service.store.snapshot().app.revision == revision)
         let retry = HomeAgentAction(workspaceID: next.workspaceID, action: .claim, item: changed)
         #expect(try await !service.homeClaim(retry, device: other, now: edge.addingTimeInterval(1)).granted)
 

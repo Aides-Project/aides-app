@@ -2,49 +2,30 @@ import AidesCore
 import Foundation
 
 extension HomeOverviewPage {
-    /// Status lookups are complete without generation. Use inference only
-    /// for a user-requested interpretation, draft, or free-form conversation.
-    func canAskModel(for question: String) -> Bool {
-        guard completeForModel else { return false }
-        switch focus {
-        case .choose, .change, .more: return false
-        case .general: return true
-        case .review, .detail, .progress:
-            guard !rows.isEmpty else { return false }
-            let text = question.lowercased()
-            let interpret = [
-                "why", "how should", "explain", "compare", "difference", "should i", "impact", "recommend",
-                "priority", "which first", "comes first", "draft", "write ", "next step", "what now",
-                "为什么", "原因", "解释", "比较", "区别", "关联", "影响", "建议", "优先", "先做", "先处理",
-                "怎么办", "怎么处理", "下一步", "起草", "写一", "帮我写"
-            ]
-            return interpret.contains { text.contains($0) }
-        }
-    }
+    /// Only an unbound conversation may use unconstrained prose as its
+    /// answer. A request to write or revise a draft is a separate channel.
+    /// Task state, wait reasons and receipts belong to the host.
+    var allowsFreeAnswer: Bool { focus == .general && rows.isEmpty && completeForModel }
 
     /// Keep source order and wording under host control even when the model
     /// omits or reorders an item. The model has no authority to change a pin.
     func answer(chinese zh: Bool, interpretation: String? = nil) -> String {
         var sections = lines(chinese: zh, forModel: false)
         if focus == .progress, !continuation, issue == nil, totalMatches != nil,
-           replyCount == nil, !namedLookup || countOnly || rows.isEmpty || hasMore {
+           replyCount == nil, !rows.isEmpty, !namedLookup || countOnly || hasMore {
             // A one-row or status-filtered inventory can also be partial.
             // Never consult the existence or number of hidden sources.
-            sections.append(zh ? "仅统计主页可核实的任务。其他任务请在原对话查看。" :
-                "Home only counts tasks it can verify. Check original chats for other tasks.")
+            sections.append(zh ? "仅统计主页可核实的任务。可到原对话查证。" :
+                "Home only counts verified tasks. Check original chats for details.")
         }
         if needsExternalReceipt && !rows.contains(where: { $0.item == nil && $0.task?.status == .completed }) {
             sections.append(zh ? "任务状态无法证明操作已执行或送达。请到原任务核对回执。" :
                 "Task status cannot confirm execution or delivery. Check the original task’s receipt.")
         }
         let facts = sections.joined(separator: "\n")
-        guard completeForModel, let extra = interpretation?.trimmingCharacters(in: .whitespacesAndNewlines),
+        guard allowsFreeAnswer, let extra = interpretation?.trimmingCharacters(in: .whitespacesAndNewlines),
               !extra.isEmpty else { return facts }
-        if focus == .general { return extra }
-        guard !rows.isEmpty, focus != .change, extra != facts, facts.utf8.count + extra.utf8.count < 16_320
-        else { return facts }
-        let heading = zh ? "本地分析" : "Local interpretation"
-        return facts + "\n\n" + heading + "\n" + extra
+        return extra
     }
 
     func lines(chinese zh: Bool, forModel: Bool) -> [String] {
@@ -62,8 +43,8 @@ extension HomeOverviewPage {
                 "I can’t verify the filter. Quote a task title or specify just the status and device."]
         }
         if issue == .narrow {
-            return [zh ? "请先指定要比较或起草的范围。可以提供任务名称或设备，也可以问“还有哪些？”" :
-                "Please narrow the scope by task name or device before comparing or drafting, or ask “What else?”"]
+            return [zh ? "我能核对主页可见的任务状态，无法仅凭状态核实每项结果。请限定任务名称或发起设备。" :
+                "I can verify task status in Home. To check results, narrow the scope by name or originating device."]
         }
         if issue == .unavailable {
             return [zh ? "当前列表里找不到这一项。请核对序号或指定任务名称。" :
@@ -74,20 +55,32 @@ extension HomeOverviewPage {
                 : "The local model is unavailable. I can still check task progress, recent replies and decisions waiting for you."]
         }
         if unresolvedDevice {
+            if pendingOrigin?.awaitingRole != nil {
+                return [zh ? "你指发起端还是目标设备？只需回复“发起端”或“目标设备”。" :
+                    "Did you submit the tasks from that device or assign them to it? Reply “origin” or “target”."]
+            }
+            if pendingLookup != nil && status == .queued {
+                return [zh ? "这些排队任务从哪台设备发起？只需回复完整设备名。" :
+                    "Which device did you submit the queued tasks from? Just reply with its full name."]
+            }
             if pendingLookup != nil {
                 return [zh ? "从哪台设备发起？只需回复完整设备名，我会按刚才的条件重新查找。" :
                     "Which device started the work? Reply with its full name to check the same filters again."]
             }
             if pendingOrigin != nil {
-                return [zh ? "无法唯一确定发起设备。请用“来自”加上设备的完整名称，我会重新核对原清单。" :
-                    "Which device started the task? Say “from” followed by its full device name to recheck the earlier list."]
+                return [zh ? "要核对原清单中的哪台发起设备？请回复完整设备名。" :
+                    "Which device started the tasks in that list? Reply with its full name."]
             }
-            return [zh ? "无法唯一确定这台设备。请提供不同的设备别名，或用“这台设备”查询本机发起的任务。"
-                : "I can’t identify a unique device. Use a distinct device alias, or ask about tasks from this device."]
+            if deviceRole == .execution || deviceRole == .target {
+                return [zh ? "要查哪台设备上安排执行的任务？请说明完整设备名。" :
+                    "Which device was assigned the work? Include its full name in the question."]
+            }
+            return [zh ? "无法确定发起设备。请在问题中注明发起设备的完整名称。" :
+                "I can’t identify the originating device. Include its full name in the question."]
         }
         if focus == .choose {
-            return [zh ? "请先选择具体事项，或告诉我任务名称。要确认或更改操作，请打开原任务或审批。"
-                : "Choose an item or tell me its task name. To confirm or change anything, open the original task or approval."]
+            return [zh ? "你想核对哪项任务？请用引号标出任务名。"
+                : "Which task do you mean? Put its title in quotes."]
         }
         var lines: [String] = []
         if replyCount != nil && totalMatches == 0 {
@@ -96,16 +89,17 @@ extension HomeOverviewPage {
         }
         if let replyCount, let total = totalMatches, total > 0 {
             let missing = total - replyCount
+            let origin = verifiedOrigin.map { zh ? "\($0) 发起的 " : " from \($0)" } ?? ""
             if missing == 0 {
                 if total == 1 {
-                    return [zh ? "提问时能核实的这项任务已生成回复。请到原任务核对外部操作回执。" :
-                        "The one verified task had a reply at query time. Check the original receipt for any external action."]
+                    return [zh ? "\(origin)这项任务已核实有回复。外部操作请到原任务核对回执。" :
+                        "The verified task\(origin) had a reply. Check the original receipt for any external action."]
                 }
-                return [zh ? "提问时可核实的 \(total) 项任务都已生成回复。外部操作是否完成，请查看原任务回执。" :
-                    "At query time, all \(total) verified tasks had replies. Check the original receipts for external actions."]
+                return [zh ? "\(origin)\(total) 项任务都已核实有回复。外部操作请到原任务核对回执。" :
+                    "All \(total) verified tasks\(origin) had replies. Check the original receipts for external actions."]
             }
-            lines.append(zh ? "提问时可核实的 \(total) 项任务中，\(replyCount) 项已生成回复，\(missing) 项还没有。外部操作请核对原任务回执。以下仅列未生成回复的任务。" :
-                "Of \(total) tasks verified at query time, \(replyCount) have replies and \(missing) do not. Verify external actions in the original receipts. Only tasks without a reply are listed below.")
+            lines.append(zh ? "\(origin)\(total) 项任务中，以下 \(missing) 项尚未确认有回复，\(replyCount) 项已有回复。" :
+                "Of \(total) verified tasks\(origin), \(missing) had no confirmed reply. \(replyCount) had replies.")
         }
         if rows.isEmpty {
             if continuation && totalMatches == 0 {
@@ -113,6 +107,14 @@ extension HomeOverviewPage {
                     "The previous search had no verified matches. Check the task name or try a different filter."]
             }
             if continuation { return lines + [zh ? "没有更多可核实的匹配项。" : "There are no more verified matches."] }
+            if namedLookup && totalMatches == 0 {
+                return [zh ? "主页这次查不到符合条件的同名任务。可修改条件，或到原对话核对。" :
+                    "I couldn’t verify a task with that title and these filters. Try different filters or check the original chat."]
+            }
+            if attentionQuery == .interrupted && totalMatches == 0 {
+                return [zh ? "在当前可查的任务中，主页能核实的中断有 0 项。" :
+                    "Home can verify 0 interrupted tasks among the tasks it can check."]
+            }
             if countOnly && totalMatches == 0 {
                 return [zh ? "提问时可核实的匹配项共 0 项。" : "I can verify 0 matches in the current scope."]
             }
@@ -150,6 +152,10 @@ extension HomeOverviewPage {
                 : "I found no matching status in the tasks I can check. Try a task title or the name of the originating device."]
         }
 
+        if !forModel, replyCount == nil, let verifiedOrigin, countOnly || continuation || hasMore {
+            lines.append(zh ? "只查由 \(verifiedOrigin) 发起的任务。" :
+                "This covers only tasks started from \(verifiedOrigin).")
+        }
         if !forModel, replyCount == nil, relation != .advancedEvent, let total = totalMatches, countOnly || hasMore || continuation || issue != nil {
             if hasMore || continuation {
                 lines.append(zh ? "提问时可核实的匹配项共 \(total) 项，本页显示 \(rows.count) 项。" :
@@ -194,7 +200,8 @@ extension HomeOverviewPage {
             if forModel, priorPositions.indices.contains(index) {
                 prefix += zh ? "上一份列表第 \(priorPositions[index] + 1) 项 · " : "Earlier item \(priorPositions[index] + 1) · "
             }
-            var text = row.task?.label(chinese: zh) ?? ""
+            let repeated = !forModel && replyCount != nil && verifiedOrigin == row.task?.origin
+            var text = row.task?.label(chinese: zh, includeOrigin: !repeated) ?? ""
             if !forModel, let match = row.connectionMatch, let name = match.name, match.count > 0 {
                 if match.count == 1 { text = zh ? "匹配到“\(name)”" : "Matched “\(name)”" }
                 else {
@@ -208,12 +215,28 @@ extension HomeOverviewPage {
             let heading = index == 0 ? context.map { $0 + "\n" } ?? "" : ""
             lines.append(heading + prefix + text + details)
         }
+        if !forModel, !needsExternalReceipt, !retryAdvice, replyCount == nil, issue == nil,
+           !countOnly, rows.count == 1, let row = rows.first, row.item == nil,
+           let state = row.task?.status {
+            switch state {
+            case .queued, .scheduled:
+                lines.append(zh ? "可在原任务查看安排，暂时无需重新提交。" :
+                    "Check the original task for scheduling details. No need to submit it again.")
+            case .running:
+                lines.append(zh ? "可在原任务查看最新进展。" :
+                    "Open the original task for the latest progress.")
+            default: break
+            }
+        }
+        if replyCount != nil && !forModel {
+            lines.append(zh ? "外部操作请到原任务核对回执。" : "Check the original receipts for external actions.")
+        }
         if issue == .ambiguous {
             let names = rows.compactMap { $0.task?.origin }
             if namedLookup, !hasMore, rows.count == 2, names.count == 2,
                names[0].lowercased() != names[1].lowercased() {
-                lines.append(zh ? "同名任务有两项。你指从 \(names[0]) 发起的，还是从 \(names[1]) 发起的？" :
-                    "Which of the two tasks do you mean, the one from \(names[0]) or the one from \(names[1])?")
+                lines.append(zh ? "你指哪台设备发起的任务，\(names[0]) 还是 \(names[1])？" :
+                    "Which device started the task, \(names[0]) or \(names[1])?")
             } else {
                 lines.append(zh ? "名称对应多项，无法唯一确定。请指定设备或选定一项。" :
                     "More than one item matches the name. Specify a device or choose one item.")
@@ -311,9 +334,9 @@ extension HomeOverviewPage {
 }
 
 private extension HomeOverviewTask {
-    func label(chinese zh: Bool) -> String {
+    func label(chinese zh: Bool, includeOrigin: Bool = true) -> String {
         var parts = [title, project, area].compactMap { $0 }
-        if let origin { parts.append(zh ? "由 \(origin) 发起" : "from \(origin)") }
+        if includeOrigin, let origin { parts.append(zh ? "由 \(origin) 发起" : "from \(origin)") }
         if let target, target != origin { parts.append(zh ? "目标设备 \(target)" : "target device \(target)") }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: zh ? "zh_CN" : "en_US")

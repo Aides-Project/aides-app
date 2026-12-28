@@ -42,6 +42,7 @@ extension HomeOverviewQuery {
         for suffix in line.components(separatedBy: "第").dropFirst() {
             let token = suffix.drop(while: \.isWhitespace)
             let digits = token.prefix(while: \.isNumber)
+            if !digits.isEmpty, token.dropFirst(digits.count).first == "次" { continue }
             guard !digits.isEmpty, digits.count <= 12,
                   token.dropFirst(digits.count).first.map({ !".、,/-~至到".contains($0) }) != false else { return nil }
             if let value = Int(digits), value > 0 {
@@ -149,6 +150,7 @@ struct HomeOverviewScan {
             let related = item.flatMap { state.homeAgent?.entries[$0.version]?.hold?.related } ?? []
             page.scopeEpochs.merge(state.homeSourceEpochs([task] + related)) { _, latest in latest }
         }
+        if keys.isEmpty, page.deviceRole == .origin { page.verifiedOrigin = row.task?.origin }
         if page.origins != nil {
             if let name = row.task?.origin, let task = reference?.taskID, let id = state.context.requests[task]?.deviceID,
                (originIDs[name] == nil || originIDs[name] == id), (originIDs[name] != nil || originIDs.count < HomeOverviewPage.limit) {
@@ -221,6 +223,14 @@ extension HomeAgentItem {
 struct HomeOverviewAnchor: Codable, Equatable, Sendable {
     let scope: HomeOverviewScope
     let cursor: HomeOverviewCursor
+    // A role alone can complete an already named, still paired device.
+    // Retain no name or new task data. Recheck both the typed label in
+    // the user's original turn and the device identity after reconnect.
+    struct Device: Codable, Equatable, Sendable {
+        let turn: Int
+        let id: UUID
+    }
+    var awaitingRole: Device?
 }
 
 /// Final restrictions of the search, not a history of partially parsed
@@ -231,12 +241,14 @@ struct HomeSearchRestrictions: Codable, Equatable, Sendable {
     let recent: Bool
     let role: HomeOverviewQuery.DeviceRole?
     let device: UUID?
+    let assignedTarget: UUID?
 
     init(query: HomeOverviewQuery, selected: UUID?) {
         states = query.statuses.sorted { $0.rawValue < $1.rawValue }
         recent = query.recent
         role = query.deviceRole
         device = selected
+        assignedTarget = query.assignedTarget
     }
 }
 
@@ -255,7 +267,7 @@ extension HomeAgentLedger.Conversation {
         let index = value.turns.count
         pendingOrigin = page.pendingOrigin
         pendingLookup = page.pendingOrigin == nil ? page.pendingLookup : nil
-        if page.unresolvedDevice {
+        if page.unresolvedDevice || page.issue == .uncertainFilter {
             overviewCursor = nil
             overviewScope = nil
             previousList = nil

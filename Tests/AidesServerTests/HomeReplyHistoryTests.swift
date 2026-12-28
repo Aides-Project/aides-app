@@ -6,6 +6,16 @@ import Testing
 @testable import AidesServer
 
 struct HomeReplyHistoryTests {
+    @Test func aClockFormatAfterTheQuestionIsNotAnIdentifierButARequestedDurationStillIs() {
+        let users = ["The linen workshop meets at 16:10."]
+        #expect(HomeReplyHistory.required("What time did I give the linen workshop? Reply with the 24-hour time.",
+                                          users: users) == [0])
+        #expect(HomeReplyHistory.required("What time did I give the 12-hour linen workshop? Use the 24-hour clock.",
+                                          users: users) == nil)
+        #expect(HomeReplyHistory.required("What time did I give the linen workshop? Check MX-3.",
+                                          users: users) == nil)
+    }
+
     @Test func repeatedModelNumbersAndTableProseDoNotJoinDistinctRecords() {
         let rows = String(repeating: "\nZX9 visitors: this is not the approved count. 9 visitors per entry.", count: 48)
         let sheet = String(repeating: "\nZX9 这个摊位的编号不是实际编号，条件未确认。", count: 48)
@@ -362,5 +372,182 @@ struct HomeReplyHistoryTests {
         let independent = try plan("New question: What is eight times seven?", restored)
         #expect(!independent.missingPrior && independent.modelHistory.isEmpty && independent.supportsGeneration)
         #expect(restored.runs.isEmpty && restored.context.calls.isEmpty)
+    }
+}
+
+
+extension HomeReplyHistoryTests {
+    @Test func aSuccessfulIndependentAnswerOwnsItsReferencesUntilAnExplicitReturn() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        for name in ["Brush", "Palette"] {
+            let chat = UUID()
+            _ = try await f.service.createChat(.init(title: name, role: .task, projectID: nil, areaID: nil, id: chat),
+                                           deviceID: f.owner)
+            let input = NewMessage(text: "Synthetic", modelID: f.model.id, approveCloud: false,
+                                   cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
+                                   toolkitResourceID: nil, toolkitMailAccountID: nil)
+            _ = try await f.service.message(in: chat, input: input, deviceID: f.owner)
+        }
+        let workspace = try await f.service.homeSnapshot(f.owner).workspaceID
+        let owner = f.owner
+        let id = UUID()
+        @Sendable func plan(_ text: String, _ state: ServerState) throws -> HomeReplyPlan {
+            var action = HomeAgentAction(workspaceID: workspace, action: .ask)
+            action.conversationID = id
+            action.question = text
+            action.language = "en"
+            return try HomeReplyPlan(action, in: state, device: owner, now: .now)
+        }
+        try await f.service.store.update { state in
+            let initial = try plan("List the queued tasks", state)
+            #expect(initial.tasks.count == 2)
+            try initial.save(initial.answer(interpretation: nil).text, in: &state, now: .now)
+            let request = try plan("Suggest two names for a park.", state)
+            #expect(request.supportsGeneration && request.tasks.isEmpty)
+            let answer = "1. Lake View\n2. Oak Green"
+            let output = HomeInference.Answer(output: ModelOutput(text: answer, inputTokens: 21, outputTokens: 8), retained: 0, omitted: 0)
+            try request.save(answer, in: &state, now: .now, generated: output)
+        }
+        var state = try #require(try StateStore<ServerState>.readExisting(directory: f.service.host.directory))
+        for phrase in ["The second one", "第二个", "Second item", "第2条"] {
+            let next = try plan(phrase, state)
+            #expect(next.tasks.isEmpty && next.items.isEmpty, "\(phrase)")
+        }
+        let back = try plan("Back to the earlier task list, how many in total?", state)
+        #expect(back.page.totalMatches == 2)
+        let definition = try plan("What does “archive” mean?", state)
+        #expect(definition.supportsGeneration && definition.modelHistory.isEmpty)
+        let answer = "It means to store something for later."
+        let reply = HomeInference.Answer(output: ModelOutput(text: answer, inputTokens: 17, outputTokens: 9), retained: 0, omitted: 0)
+        try definition.save(answer, in: &state, now: .now, generated: reply)
+        let repeatAnswer = try plan("Repeat your last response verbatim.", state)
+        #expect(repeatAnswer.supportsGeneration && repeatAnswer.modelHistory.map(\.answer) == [answer])
+    }
+
+    @Test func historyPlanningCostsAcrossOneAssistantTurn() async throws {
+        guard ProcessInfo.processInfo.environment["AIDES_HOME_TIME_SELECTION"] == "1" else { return }
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        var state = await f.service.store.snapshot()
+        let workspace = try await f.service.homeSnapshot(f.owner).workspaceID
+        let owner = f.owner, id = UUID()
+        func plan(_ text: String) throws -> HomeReplyPlan {
+            var action = HomeAgentAction(workspaceID: workspace, action: .ask)
+            action.conversationID = id
+            action.question = text
+            action.language = "en"
+            return try HomeReplyPlan(action, in: state, device: owner, now: .now)
+        }
+        for index in 0..<6 {
+            let line = "Section \(index) of the inventory. " + String(repeating: "paper ", count: 320)
+            let turn = try plan(line)
+            let reply = HomeInference.Answer(output: ModelOutput(text: "Noted", inputTokens: 585, outputTokens: 2),
+                                             retained: index, omitted: 0)
+            try turn.save("Noted", in: &state, now: .now, generated: reply)
+        }
+        var samples: [Double] = []
+        var counts = 0
+        for index in 0..<22 {
+            let turn = try plan("Which section was the first?")
+            let start = DispatchTime.now().uptimeNanoseconds
+            let allowed = turn.supportsGeneration
+            let history = turn.modelHistory
+            let positions = turn.modelHistoryIndices
+            let result = turn.answer(interpretation: "The first was section zero.")
+            let retained = turn.modelHistoryIndices
+            let ms = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6
+            if index >= 2 { samples.append(ms) }
+            if allowed && history.count == 6 && positions == retained && !result.text.isEmpty { counts += 1 }
+        }
+        samples.sort()
+        print("HomeHostHistory debug host only warmup=2 n=20 p50ms=\(samples[9]) p95ms=\(samples[18])")
+        #expect(counts == 22)
+    }
+}
+
+
+extension HomeReplyHistoryTests {
+    /// A direct timing comparison of the pre-b3f5210c0 host projection
+    /// with the current plan on the same authorized inputs. No optimizer,
+    /// tokenizer, model, network, durable write, rendering or system alerts.
+    @Test func measurePrivateSelectionByHistoryDepth() async throws {
+        guard ProcessInfo.processInfo.environment["AIDES_HOME_TIME_TREND"] == "1" else { return }
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let original = await f.service.store.snapshot()
+        let workspace = try await f.service.homeSnapshot(f.owner).workspaceID
+        let owner = f.owner
+        func timed<T>(_ f: () throws -> T) rethrows -> (T, Double) {
+            let start = DispatchTime.now().uptimeNanoseconds
+            let result = try f()
+            return (result, Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6)
+        }
+        func previousIndices(_ turn: HomeReplyPlan) -> [Int] {
+            guard turn.page.focus == .general, !turn.standaloneExplanation, turn.writing == .none,
+                  !HomeReplyHistory.freshTopic(turn.question) else { return [] }
+            var result: [Int] = []
+            for index in turn.generalIndices.reversed() {
+                let item = turn.conversation.turns[index]
+                guard item.tasks == nil, item.itemVersions == nil,
+                      HomeWriting(question: HomeListIntent(item.question).subject.body) == .none,
+                      HomeOverviewQuery(item.question).focus == .general else { break }
+                result.insert(index, at: 0)
+            }
+            return result
+        }
+        for (kind, body) in [("short", "blue"), ("plain", String(repeating: "paper ", count: 320)),
+                             ("symbols", String(repeating: "#%+~", count: 480)),
+                             ("mixed", String(repeating: "雪a", count: 480))] {
+            var state = original
+            let id = UUID()
+            func plan(_ text: String) throws -> HomeReplyPlan {
+                var action = HomeAgentAction(workspaceID: workspace, action: .ask)
+                action.conversationID = id
+                action.question = text
+                action.language = "en"
+                return try HomeReplyPlan(action, in: state, device: owner, now: .now)
+            }
+            for depth in 0...6 {
+                if depth > 0 {
+                    let seed = try plan("Section \(depth) of the inventory. " + body)
+                    let answer = HomeInference.Answer(output: ModelOutput(text: "Noted", inputTokens: 1, outputTokens: 1),
+                                                      retained: depth - 1, omitted: 0)
+                    try seed.save("Noted", in: &state, now: .now, generated: answer)
+                }
+                guard [0, 1, 3, 6].contains(depth) else { continue }
+                var samples: [[Double]] = []
+                for iteration in 0...3 {
+                    let (request, build) = try timed { try plan("Which section was the first?") }
+                    let (prior, oldIndex) = timed { previousIndices(request) }
+                    let (selection, newIndex) = timed { request.modelHistoryIndices }
+                    #expect(prior == selection && prior.count == depth)
+                    let (_, oldRead) = timed {
+                        HomeReplyHistory.assess(request.question, users: prior.map { request.conversation.turns[$0].question },
+                                                positions: prior, incomplete: false)
+                    }
+                    let (_, cold) = timed { request.supportsGeneration }
+                    let (_, hot) = timed { request.supportsGeneration }
+                    let (_, gather) = timed { (request.modelHistory, request.modelHistoryIndices) }
+                    let (_, check) = try timed { try request.check(state, now: .now) }
+                    let (result, render) = timed { request.answer(interpretation: "Noted") }
+                    var transient = state
+                    let (_, commit) = try timed {
+                        try request.save(result.text, in: &transient, now: .now,
+                                         generated: .init(output: ModelOutput(text: result.text, inputTokens: 1, outputTokens: 1),
+                                                          retained: depth, omitted: 0))
+                    }
+                    let (_, overhead) = timed { () }
+                    // Timings here sum measured host stages only. Never
+                    // extrapolate the cost of the old repeated lookups.
+                    let total = build + cold + gather + hot + check + render + commit
+                    if iteration > 0 { samples.append([oldIndex, newIndex, oldRead, cold, hot, build, gather, check, render, commit, total, overhead]) }
+                }
+                let columns = samples[0].indices.map { index in
+                    String(format: "%.5f", samples.map { $0[index] }.sorted()[1])
+                }.joined(separator: ",")
+                print("HomePlanTrend kind=\(kind) bodyBytes=\(body.utf8.count) turns=\(depth) warmup=1 n=3 medianMS=\(columns)")
+            }
+        }
     }
 }

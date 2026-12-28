@@ -1,4 +1,5 @@
 import AidesCore
+import AidesExecution
 import Foundation
 import Testing
 @testable import AidesServer
@@ -136,13 +137,21 @@ struct HomeOverviewScopeTests {
             #expect(!noImplicitList.supportsGeneration)
             let named = try plan("Explain the status of “Parcel 0”", in: state, by: f.owner, id: id)
             #expect(named.tasks.map(\.chatID) == [chats[0]] && named.page.totalMatches == 1)
-            #expect(named.supportsGeneration)
-            let small = named.answer(interpretation: nil, capacityExceeded: true)
+            #expect(!named.supportsGeneration && named.answer(interpretation: "Executed").text.contains("Queued"))
+            let writing = try plan("Draft an update for “Parcel 0”", in: state, by: f.owner, id: id)
+            #expect(writing.supportsGeneration && writing.tasks == named.tasks)
+            let small = writing.answer(interpretation: nil, capacityExceeded: true)
             #expect(small.text.contains("narrow") && !small.isDraft)
             let broad = try plan("Draft an update on all queued tasks", in: state, by: f.owner, id: UUID())
             #expect(!broad.supportsGeneration && broad.page.totalMatches == 17)
             let missing = try plan("Draft an update on the task “No such parcel”", in: state, by: f.owner, id: UUID())
             #expect(!missing.supportsGeneration && !missing.answer(interpretation: "fiction").isDraft)
+            for chinese in [true, false] {
+                let answer = missing.page.answer(chinese: chinese)
+                #expect(answer.contains(chinese ? "原对话" : "original chat"))
+                #expect(!answer.contains(chinese ? "提供任务名" : "title in quotes"))
+                #expect(!answer.contains(chinese ? "仅统计" : "Home only counts"))
+            }
         }
     }
 
@@ -163,6 +172,49 @@ struct HomeOverviewScopeTests {
         #expect(proof.answer(interpretation: "Already sent").text.contains("cannot confirm"))
         let detail = try plan("Show task “Parcel 0”", in: state, by: f.owner, id: UUID())
         #expect(!detail.page.answer(chinese: false).contains("Home only counts"))
+    }
+
+    @Test(arguments: [false, true])
+    func generatedWordsNeverBecomeEvidenceForAWorkspaceReceipt(_ zh: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        _ = try await queue(1, in: f, titles: ["Fern"])
+        let initial = await f.service.store.snapshot()
+        let claim = zh ? "我已执行并送达。R90" : "I executed and delivered it. R90"
+        let output = HomeInference.Answer(output: ModelOutput(text: claim, inputTokens: 90, outputTokens: 10),
+                                          retained: 0, omitted: 0)
+        let verify = zh ? "解释「Fern」为什么已经执行成功。" : "Explain why “Fern” was delivered."
+        let status = zh ? "查看「Fern」任务的状态。" : "Show task “Fern”."
+        let prompts = [
+            ("status", status),
+            ("proof", verify),
+            ("interpretation", zh ? "解释「Fern」为什么还在排队。" : "Explain why “Fern” is queued."),
+            ("draft", zh ? "请把「Fern」的进度写成一份简报。" : "Draft a status update for “Fern”."),
+            ("general", zh ? "把这句话翻译成英语：我已执行并送达。" : "Translate this sentence into French: I executed and delivered it.")
+        ]
+        for (kind, text) in prompts {
+            var state = initial
+            let id = UUID()
+            let first = try plan(text, in: state, by: f.owner, id: id, zh: zh)
+            let general = kind == "general"
+            let literal = kind == "status" || kind == "proof" || kind == "interpretation"
+            #expect(first.supportsGeneration == !literal, "\(kind) \(zh)")
+            #expect(first.tasks.count == (general ? 0 : 1) && first.items.allSatisfy(\.isEmpty), "\(kind) \(zh)")
+            let result = first.answer(interpretation: claim)
+            if literal { #expect(!result.text.contains("R90"), "\(kind)") }
+            if kind == "draft" {
+                #expect(result.isDraft && result.text.hasPrefix(zh ? "草稿（未发送）" : "Draft (not sent)"))
+            }
+            print("HomeClaimAudit zh=\(zh) lane=\(kind) eligible=\(first.supportsGeneration) visible=\(result.text.contains("R90"))")
+            try first.save(result.text, in: &state, now: .now, isDraft: result.isDraft,
+                           generated: first.supportsGeneration ? output : nil)
+            let check = try plan(verify, in: state, by: f.owner, id: id, zh: zh)
+            #expect(!check.supportsGeneration && check.page.needsExternalReceipt && check.modelHistory.isEmpty)
+            #expect(!check.answer(interpretation: claim).text.contains("R90"))
+            let current = try plan(status, in: state, by: f.owner, id: id, zh: zh)
+            #expect(current.page.rows.first?.task?.status == .queued && current.tasks == check.tasks)
+            #expect(current.modelHistory.isEmpty && !current.answer(interpretation: nil).text.contains("R90"))
+        }
     }
 
     @Test func aRealDeliveryCannotBeInferredByAnUnboundConversation() async throws {
@@ -253,10 +305,18 @@ struct HomeOverviewScopeTests {
             try selection.save("selected", in: &state, now: .now)
         }
         for text in ["Has every job from Birch received a reply? Only the exceptions, please.",
+                     "Please check, have the tasks I submitted on Birch received replies?",
+                     "Have all tasks from Birch had replies? — thanks",
+                     "请问，来自 Birch 的任务都收到答复了吗？谢谢",
                      "Have all three tasks submitted by Birch been answered by the assistant?",
                      "由 Birch 提交的三项任务，助手都回答了吗？还有哪些例外？"] {
             let result = try plan(text, in: state, by: f.owner, id: id)
             #expect(result.page.totalMatches == 3 && result.page.replyCount == 0, "\(text)")
+            for zh in [true, false] {
+                let opening = result.page.answer(chinese: zh).prefix { $0 != "\n" }
+                #expect(opening.contains("Birch") && opening.contains("3"))
+                #expect(result.page.lines(chinese: zh, forModel: true).isEmpty)
+            }
             #expect(result.tasks.count == 3 && !result.supportsGeneration)
         }
         for text in ["Do all four tasks from Birch have answers?", "Have all tasks from Birch Bay received replies?",

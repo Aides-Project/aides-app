@@ -61,7 +61,7 @@ struct HomeReplyPopulation {
         #"\b(?:am i |are we |i(?:['’]m| am) |we(?:['’]re| are) )?(?:still )?waiting (?:for|on) (?:you|aides|(?:the |my )?assistant) to (?:write back|respond|reply|answer)\b"#,
         #"\b(?:the )?assistant (?:has )?(?:answered|replied|responded)(?: to| on)?\b"#,
         #"\b(?:still )?(?:waiting (?:on|for)|awaiting|pending)\s+(?:the |an? )?(?:assistant['’]?s?(?: to)?)?\b"#,
-        #"\b(?:(?:receive[ds]?|get|got|have|has|generated?|produced?|missing|without)\s+)?(?:a |an |their |no |the )?(?:assistant(?:['’]s)?\s+)?(?:repl(?:y|ies)|responses?|answers?|answered|messages?|respond)(?: by the assistant)?\b"#,
+        #"\b(?:(?:receive[ds]?|get|got|have|has|had|generated?|produced?|missing|without)\s+)?(?:a |an |their |no |the )?(?:assistant(?:['’]s)?\s+)?(?:repl(?:y|ies)|responses?|answers?|answered|messages?|respond)(?: by the assistant)?\b"#,
         #"\b(?:list|show|find|name|flag)\s+(?:any |the )?exceptions?\b"#,
         #"^(?:considering|regarding|among|across)\s+"#,
         #"(?:还在|正在|在)?(?:等待|等)(?:助手|你)"#,

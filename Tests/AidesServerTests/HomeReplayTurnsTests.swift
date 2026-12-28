@@ -156,6 +156,36 @@ extension HomeReplayTests {
         #expect(steps[9].snapshot?.conversations.isEmpty == true)
     }
 
+    @Test func evidenceAloneNeverAcknowledgesAnUpdatedItemOnAnotherDevice() async throws {
+        let story = """
+        {"id":"paired","fixture":"calendar","events":[{"op":"link"},
+          {"op":"move","seconds":1800},
+          {"op":"snapshot","save":"first"},
+          {"op":"ask","text":"Why now?","use":"first","conversation":"a"},
+          {"op":"snapshot","device":"peer"},
+          {"op":"read","device":"peer","use":"first"},
+          {"op":"snapshot"},
+          {"op":"move","seconds":3600},
+          {"op":"snapshot","save":"next"},
+          {"op":"ask","conversation":"b","text":"为什么现在提醒我？","language":"zh","use":"next"},
+          {"op":"restart"},
+          {"op":"snapshot","device":"peer"},
+          {"op":"open","device":"peer","use":"next"},
+          {"op":"snapshot"}]}
+        """
+        let steps = try await HomeReplay.run(Data(story.utf8)).steps
+        #expect(steps.allSatisfy { $0.status == 200 })
+        let original = try #require(steps[2].snapshot?.items.first)
+        let changed = try #require(steps[8].snapshot?.items.first)
+        #expect(original.version != changed.version)
+        for index in [2, 3, 4, 8, 9, 11] {
+            #expect(steps[index].snapshot?.items.first?.isRead == false)
+        }
+        for index in [5, 6, 12, 13] {
+            #expect(steps[index].snapshot?.items.first?.isRead == true)
+        }
+    }
+
     @Test func handlesStayInOneStoryAndDoNotGrantAccessToAnotherDevice() async throws {
         let story = #"""
         {"id":"bound","fixture":"approval","events":[

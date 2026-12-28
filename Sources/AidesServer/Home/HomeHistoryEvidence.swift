@@ -92,7 +92,12 @@ struct HomeHistoryEvidence {
         #endif
     }
 
-    private func refuse(_ source: Source, _ index: Int? = nil) -> Set<Int>? {
+    private(set) var missing: Source?
+    private(set) var missingPosition: Int?
+
+    private mutating func refuse(_ source: Source, _ index: Int? = nil) -> Set<Int>? {
+        missing = source
+        missingPosition = index.map { order[$0] }
         note(source, index)
         return nil
     }
@@ -121,7 +126,7 @@ struct HomeHistoryEvidence {
     /// Strip the field and question framing before making Han bigrams.
     /// Otherwise a pair spanning the object and field can outscore a
     /// second mention of the same object with a different field.
-    private static func subjectTerms(_ question: String, terms: [String]) -> Set<String> {
+    static func subjectTerms(_ question: String, terms: [String]) -> Set<String> {
         var topic = String(question.prefix { $0 != "?" && $0 != "？" })
         for term in terms where term.first?.unicodeScalars.first?.properties.isIdeographic == true &&
             (generic.contains(term) || fields.contains(term)) {
@@ -230,6 +235,20 @@ struct HomeHistoryEvidence {
     private let renames: [Set<Int>]
     private let unbound: Set<Int>
 
+    /// Remove only an output convention in a complete formatting clause
+    /// after the question. The same token in the subject or a lookup
+    /// instruction remains mandatory. Excerpt admission uses the same keys.
+    static func recordKeys(in text: String, query: HistoryQuery) -> Set<String> {
+        let keys = query.identifiers
+        guard !keys.isEmpty, let end = text.firstIndex(where: { $0 == "?" || $0 == "？" }) else { return keys }
+        let tail = text[text.index(after: end)...].lowercased()
+        let cleaned = tail.replacing(
+            /(?:^|[.,;!?])\s*(?:please\s+)?(?:(?:reply|respond|return|write|give|use|print|answer|format|show|provide)(?:\s+(?:it|the\s+(?:time|answer|result)))?\s+)?(?:(?:with|in|using|as)\s+)?(?:the\s+|a\s+)?(?:(?:12|24)-hour\s+(?:time|clock|format|notation)|[1-9][0-9]?-(?:digit|decimal)\s+(?:number|format|notation))\s*(?=[.,;!?]|$)/,
+            with: " ")
+        guard cleaned != tail else { return keys }
+        return keys.intersection(HistoryQuery(String(text[...end]) + " " + cleaned).identifiers)
+    }
+
     init(_ question: String, users: [String], order: [Int], incomplete: Bool) {
         let turns = users.map(HomeHistoryTurn.init)
         self.users = turns
@@ -244,14 +263,15 @@ struct HomeHistoryEvidence {
         requestedFields = fields
         let names = Self.subjectTerms(text, terms: terms)
         self.names = names
-        identifiers = query.identifiers
+        let keys = Self.recordKeys(in: text, query: query)
+        identifiers = keys
         qualification = Self.owner(text, names: names, fields: fields)
         let hits = users.map { turn -> Set<String> in
             var matches = [String]()
             _ = query.score(turn, matches: &matches)
             return Set(matches)
         }
-        let anchors = names.union(query.identifiers)
+        let anchors = names.union(keys)
         let subjects = hits.map { $0.intersection(anchors) }
         self.subjects = subjects
         let declarations = turns.indices.map { index -> Set<String> in
@@ -325,7 +345,7 @@ struct HomeHistoryEvidence {
             (!users.isEmpty && (incomplete || earlier || text.contains(/\b(?:was|were)\b/)))))
     }
 
-    func required() -> Set<Int>? {
+    mutating func required() -> Set<Int>? {
         guard !users.isEmpty else {
             return recall || HomeReplyHistory.requiresPriorEvenIfEmpty(text) || (incomplete && earlier) ? refuse(.missingContext) : []
         }
@@ -346,7 +366,12 @@ struct HomeHistoryEvidence {
         for index in seeds.sorted() { note(.position, index) }
         if !identifiers.isEmpty {
             guard identifiers.isSubset(of: Set(subjects.joined())) else {
-                return recall || (incomplete && earlier) ? refuse(.missingIdentifier) : []
+                // A direct record lookup may have no pronoun or past tense.
+                // Unknown keys must not fall through to ordinary recency.
+                let lookup = identifiers.contains { $0.contains(/^[a-z]+-?[0-9]+$/) } &&
+                    users.contains { $0.dense || !$0.keys.isEmpty } &&
+                    text.contains(/\b(?:how many|how much|which|where|when|look up|find|check|what (?:is|was|are|were|date|time|quantity))\b|多少|几[个号件份箱]|哪[一张个笔里条]|查询|查找|核对/)
+                return recall || lookup || (incomplete && earlier) ? refuse(.missingIdentifier) : []
             }
             for key in identifiers.sorted() {
                 let matches = users.indices.filter { subjects[$0].contains(key) }
@@ -446,10 +471,56 @@ struct HomeHistoryEvidence {
         }
     }
 
+    /// Scope only the dependency check. Never remove text from a retained
+    /// turn. A demonstrative in an independent sentence cannot make a
+    /// correction elsewhere in the message depend on a previous turn.
+    private func referenceScope(_ index: Int) -> String {
+        let original = users[index].statement
+        let parts = original.replacing(/(?:[.!?;]\s+|[。！？；]|\n+)/, with: "\n")
+            .split(whereSeparator: \.isNewline)
+        guard parts.count > 1, !declarations[index].isEmpty else { return original }
+        let query = HistoryQuery(text)
+        let relevant = declarations[index].union(requestedFields).union(identifiers)
+        let kept = parts.filter { part in
+            let sentence = HomeHistoryTurn(String(part))
+            guard sentence.relative, !sentence.continues, !sentence.material,
+                  !part.contains(/\b(?:it|its|same|previous|earlier|above|former|latter|them)\b|它|沿用|其余|其他条件|照旧|同前/),
+                  part.contains(/\b(?:these|those|this|that)\s+\p{L}+\s+\p{L}+|(?:刚才|前面|上面)的\p{L}{2,}|[这那]一?[个条项组串]\p{L}{2,}/)
+            else { return true }
+            var hits = [String]()
+            _ = query.score(String(part), matches: &hits)
+            return !relevant.isDisjoint(with: hits)
+        }
+        guard !kept.isEmpty, kept.count < parts.count else { return original }
+        return kept.joined(separator: ". ")
+    }
+
+    /// Resolve an intra-turn possessive only when the same authored
+    /// declaration actually names the queried subject before assigning
+    /// the field. A reference to an earlier value still needs its source.
+    /// Never consult the assistant turn to establish either endpoint.
+    private func bindsWithinTurn(_ index: Int) -> Bool {
+        let line = referenceScope(index)
+        if line != users[index].statement && !HomeHistoryTurn(line).relative { return true }
+        guard !declarations[index].isEmpty,
+              !line.contains(/\b(?:same|previous|earlier|prior|above|former|latter|those|these|them)\b|上[述面一]|前面|刚才|沿用|其余|其他条件/),
+              let link = line.firstMatch(of: /\b(?:it|its)\b|\b(?:this|that)\b(?!\s+(?:is|was|the|my|our|a|an)\b)|它|[这那]一?[个条项组串]/) else { return false }
+        let prefix = line[..<link.range.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let stop = prefix.last, ".!?;:。！？；：".contains(stop) else { return false }
+        let authored = HistoryQuery(prefix)
+        let subject = Set(authored.searchTerms).union(authored.identifiers)
+        if !qualification.isEmpty {
+            guard qualification.isSubset(of: subject) else { return false }
+        } else if subject.isDisjoint(with: declarations[index]) { return false }
+        let rest = line[link.range.lowerBound...]
+        return rest.contains(/^(?:its\s+[\p{L} -]{1,48}\s+(?:is|was|reads?|costs?|equals?)\b|it\s+(?:is|was|has|costs?|holds?)\b|它的?[^，。；\n]{1,18}[为是叫])/) &&
+            !rest.contains(/\b(?:unchanged|as before|that (?:one|value)|keep it)\b|不变|照旧|同前/)
+    }
+
     /// Each edge has to be established independently. Shared identifiers
     /// and explicit renames allow remote links. Pronouns require adjacency
     /// in the original transcript, not in a packed array.
-    private func linked(_ seed: Int) -> Set<Int>? {
+    private mutating func linked(_ seed: Int) -> Set<Int>? {
         var group: Set<Int> = [seed]
         for _ in users.indices {
             let before = group
@@ -485,8 +556,7 @@ struct HomeHistoryEvidence {
                 if follows && group.contains(index - 1), group.insert(index).inserted {
                     note(.continuation, index, related: index - 1)
                 }
-                let pointsBack = turn.relative && (order[index] > 0 || turn.keys.isEmpty)
-                guard group.contains(index), follows || pointsBack else { continue }
+                guard group.contains(index), follows || (turn.relative && !bindsWithinTurn(index)) else { continue }
                 guard index > 0, order[index] - order[index - 1] == 1,
                       !recall || !users[index - 1].asksOnly else { return refuse(.missingPredecessor, index) }
                 if group.insert(index - 1).inserted { note(.predecessor, index - 1, related: index) }

@@ -49,6 +49,20 @@ struct HomeDraftTests {
         #expect(editor.draft?.answer == "Draft for editing only")
         #expect(editor.items == [item.version])
         #expect(throws: (any Error).self) { try HomeReplyPlan(action, in: state, device: f.base.peer, now: now) }
+        let title = try #require(first.page.rows.first?.task?.title)
+        for name in [title, title + " Annex"] {
+            action.question = "Make the update for task “\(name)” shorter."
+            let followUp = try HomeReplyPlan(action, in: state, device: f.base.owner, now: now)
+            if name == title {
+                #expect(followUp.draft == editor.draft && followUp.tasks == editor.tasks)
+                #expect(followUp.supportsGeneration && followUp.items == [item.version])
+            } else {
+                let result = followUp.answer(interpretation: "Draft for editing only")
+                #expect(followUp.draft == nil && followUp.modelHistory.isEmpty && !followUp.supportsGeneration)
+                #expect(followUp.items.isEmpty && followUp.tasks.isEmpty && !result.isDraft)
+                #expect(!result.text.contains("Draft for editing only") && !result.text.contains(title))
+            }
+        }
         action.question = "Why now?"
         let fact = try HomeReplyPlan(action, in: state, device: f.base.owner, now: now)
         #expect(fact.writing == .none && fact.draft == nil)

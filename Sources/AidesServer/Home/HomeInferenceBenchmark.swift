@@ -18,6 +18,7 @@ enum HomeInferenceBenchmark {
     struct HistoryFit: Encodable, Sendable {
         let window: Int
         let positions: [Int]
+        let excerpts: [HomeHistoryExcerpt.Rows]?
     }
 
     final class HistoryTrace: Sendable {
@@ -28,6 +29,10 @@ enum HomeInferenceBenchmark {
             var attribution = [HomeReplyHistory.Attribution]()
         }
         private let state = Mutex(State())
+        // Only the CPU admission test supplies a byte ceiling. Neither
+        // the CLI nor a model request can set it through the input file.
+        private let preflightBytes: Int?
+        init(preflightBytes: Int? = nil) { self.preflightBytes = preflightBytes }
         func bind(ids: [UUID], positions: [Int], required: Set<Int>) {
             guard ids.count == positions.count else { return }
             state.withLock { trace in
@@ -35,11 +40,12 @@ enum HomeInferenceBenchmark {
                 trace.required = required.sorted().map { positions[$0] }
             }
         }
-        func attempt(window: Int, history: [ModelMessage]) {
+        func attempt(window: Int, context: ModelContext, excerpts: [HomeHistoryExcerpt.Rows]?) throws {
             state.withLock { trace in
-                let positions = history.compactMap { $0.sourceMessageID }.compactMap { trace.source[$0] }
-                trace.fits.append(HistoryFit(window: window, positions: positions))
+                let positions = context.history.compactMap { $0.sourceMessageID }.compactMap { trace.source[$0] }
+                trace.fits.append(HistoryFit(window: window, positions: positions, excerpts: excerpts))
             }
+            if let preflightBytes, try context.inputBytes() > preflightBytes { throw MLXRuntimeError.contextExceeded }
         }
         func record(_ event: HomeReplyHistory.Attribution) {
             state.withLock { trace in

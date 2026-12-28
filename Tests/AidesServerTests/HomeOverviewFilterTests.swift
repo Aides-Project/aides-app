@@ -97,6 +97,89 @@ struct HomeOverviewFilterTests {
         #expect(byID.tasks?.map(\.chatID) == [mine])
     }
 
+    @Test func aDeviceNameEndsBeforeThePredicateAndNeverInsideAnotherName() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        try await f.service.store.update { state in
+            var board = state.devices ?? DeviceBoard()
+            board.host = f.owner
+            board.aliases = [DeviceAlias(f.owner, value: "Harbor"), DeviceAlias(f.peer, value: "Harbor East")]
+            state.devices = board
+            state.revise()
+        }
+        let a = try await submit("Draw", in: f, by: f.owner, target: f.peer)
+        let b = try await submit("Print", in: f, by: f.peer, target: f.owner)
+        for question in ["Which tasks from Harbor East are still queued?", "从 Harbor East 提交的任务中哪些还在排队？",
+                         "How many queued tasks were submitted by Harbor East?"] {
+            let result = try await ask(question, on: f.service, as: f.owner)
+            #expect(result.tasks?.map(\.chatID) == [b], "\(question) → \(result.answer)")
+        }
+        for targetName in ["Harbor East", "Harbor", "Harbor West"] {
+            for question in ["Show task “Draw” from Harbor targeted at \(targetName).",
+                             "目标设备为 \(targetName)，由 Harbor 发起的「Draw」任务。"] {
+                let result = try await ask(question, on: f.service, as: f.owner)
+                if targetName == "Harbor East" {
+                    #expect(result.tasks?.map(\.chatID) == [a], "\(question) → \(result.answer)")
+                } else {
+                    #expect(result.tasks?.isEmpty != false && result.itemVersions == nil, "\(question) → \(result.answer)")
+                }
+            }
+        }
+        let originOnly = try await ask("Show task “Draw” from Harbor.", on: f.service, as: f.owner)
+        #expect(originOnly.tasks?.map(\.chatID) == [a])
+        let target = try await ask("Which queued tasks are targeted at Harbor East?", on: f.service, as: f.owner)
+        #expect(target.tasks?.map(\.chatID) == [a])
+        for question in ["Which tasks from Harbor West are queued?", "Which tasks from Harbor-East-2 are queued?",
+                         "来自 Harbor 西门的排队任务", "Which jobs were not submitted by Harbor?",
+                         "Which queued jobs are from Harbor or Harbor East?"] {
+            let result = try await ask(question, on: f.service, as: f.owner)
+            #expect(result.tasks?.isEmpty != false, "\(question) → \(result.answer)")
+        }
+        let c = try await submit("Draw", in: f, by: f.owner, target: f.owner)
+        let d = try await submit("Draw", in: f, by: f.peer, target: f.peer)
+        for (sender, targetName, expected) in [("Harbor", "Harbor East", a), ("Harbor", "Harbor", c),
+                                               ("Harbor East", "Harbor East", d)] {
+            for question in ["Show task “Draw” from \(sender) targeted at \(targetName).",
+                             "Check the status of “Draw” assigned to run on \(targetName), submitted by \(sender)."] {
+                let result = try await ask(question, on: f.service, as: f.owner)
+                #expect(result.tasks?.map(\.chatID) == [expected], "\(question) → \(result.answer)")
+            }
+        }
+    }
+
+    @Test func assignmentAndOriginApplyToOneRecordEvenWithoutAName() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        try await f.service.store.update { state in
+            var board = state.devices ?? DeviceBoard()
+            board.host = f.owner
+            board.aliases = [DeviceAlias(f.owner, value: "Orchid"), DeviceAlias(f.peer, value: "Dahlia")]
+            state.devices = board
+            state.revise()
+        }
+        let first = try await submit("Proof", in: f, by: f.owner, target: f.peer)
+        let second = try await submit("Proof", in: f, by: f.peer, target: f.owner)
+        let third = try await submit("Etching", in: f, by: f.owner, target: f.owner)
+        for (question, expected) in [
+            ("Which tasks came from Orchid and were assigned to Dahlia?", [first]),
+            ("列出由 Dahlia 发起、目标设备为 Orchid 的任务。", [second]),
+            ("Show task “Proof” submitted by Orchid and assigned to Dahlia", [first]),
+            ("「Proof」任务由 Dahlia 发起且目标为 Dahlia 吗？", []),
+            ("Which tasks are assigned to Orchid?", [second, third]),
+            ("分配给 Dahlia 的任务有哪些？", [first]),
+            ("List the tasks from Orchid", [first, third])
+        ] {
+            let turn = try await ask(question, on: f.service, as: f.owner)
+            #expect(Set(turn.tasks?.map(\.chatID) ?? []) == Set(expected), "\(question) → \(turn.answer)")
+            if expected.isEmpty { #expect(turn.answer.contains("couldn’t verify a task")) }
+        }
+        for question in ["Which jobs came from Orchid and were assigned to Dahlia South?",
+                         "列出不是 Orchid 发起但目标设备为 Dahlia 的任务。"] {
+            let turn = try await ask(question, on: f.service, as: f.owner)
+            #expect(turn.tasks?.isEmpty != false, "\(question) → \(turn.answer)")
+        }
+    }
+
     @Test func identicalTargetsCannotProveThatTheInitiatingDevicesMatch() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
@@ -121,20 +204,20 @@ struct HomeOverviewFilterTests {
         _ = try await ask("Show task “Draw”", on: f.service, as: f.owner, conversation: named)
         let across = try await ask("Has every entry from Tablet received an assistant reply?",
                                    on: f.service, as: f.owner, conversation: named)
-        #expect(across.tasks?.map(\.chatID) == [b] && across.answer.contains("have replies"))
+        #expect(across.tasks?.map(\.chatID) == [b] && across.answer.contains("no confirmed reply"))
         let nextGap = try await ask("Only the exceptions", on: f.service, as: f.owner, conversation: named)
         #expect(nextGap.tasks?.map(\.chatID) == [b])
         let thread = UUID()
         _ = try await ask("List all tasks", on: f.service, as: f.owner, conversation: thread)
         let subset = try await ask("Which of those from Tablet are waiting for an assistant reply?",
                                    on: f.service, as: f.owner, conversation: thread)
-        #expect(subset.tasks?.map(\.chatID) == [b] && subset.answer.contains("have replies"))
+        #expect(subset.tasks?.map(\.chatID) == [b] && subset.answer.contains("no confirmed reply"))
         let author = try await ask("Did each entry receive an answer from the assistant?",
                                    on: f.service, as: f.owner, conversation: thread)
-        #expect(author.tasks?.map(\.chatID) == [b] && author.answer.contains("have replies"))
+        #expect(author.tasks?.map(\.chatID) == [b] && author.answer.contains("no confirmed reply"))
         let other = try await ask("Have those from Tablet South received replies?",
                                   on: f.service, as: f.owner, conversation: thread)
-        #expect(other.tasks?.isEmpty != false && !other.answer.contains("have replies"))
+        #expect(other.tasks?.isEmpty != false && !other.answer.contains("no confirmed reply"))
     }
 
     @Test func verifiedCalendarLinkHasBothInstantsAndElapsedTimeOnlyForItsAudience() async throws {

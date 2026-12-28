@@ -1,0 +1,289 @@
+import AidesCore
+import Foundation
+
+/// What part of the previous search, if any, the user is changing.
+/// Only a subset or a page can reuse the previous membership proof.
+/// Changing the source starts a fresh authorized scan of that search.
+enum HomeScopeUpdate {
+    case keep, subset, replaceOrigin, removeOrigin, independent
+
+    init(_ intent: HomeListIntent, query: HomeOverviewQuery) {
+        if intent.quoted || intent.wholeWorkspace {
+            self = .independent
+        } else if intent.combinesDevices {
+            self = .removeOrigin
+        } else if intent.language.refersToList || intent.earlierPopulation ||
+                    intent.language.text.contains(/其中|之中|里面|\b(?:within|among|of those|of them)\b/) {
+            self = .subset
+        } else if intent.sourceArgument != nil || intent.originCorrection != nil || intent.localDevice ||
+                    query.deviceRole == .origin && intent.language.text.contains(/换|改为|改成|\binstead\b/) {
+            self = .replaceOrigin
+        } else if intent.amendsOrigin || intent.supplementsName || intent.statusFollowUp != nil ||
+                    query.deviceRole != nil && !intent.language.workspace {
+            self = .subset
+        } else if query.focus == .more || query.focus == .detail || intent.language.exceptionsOnly {
+            self = .keep
+        } else {
+            self = .independent
+        }
+    }
+}
+
+/// Bind the request to a subject and an operation once per host lookup.
+/// This deliberately has no task records. It cannot grant authority, and
+/// a new call at commit time must construct it again from live state.
+struct HomeTurnIntent {
+    enum Target { case independent, single, page, population, unresolved }
+    enum Operation { case explanation, progress, draft, receipt, replies }
+    let request: HomeListIntent
+    let query: HomeOverviewQuery
+    let update: HomeScopeUpdate
+    let target: Target
+    let operation: Operation
+    let writing: HomeWriting
+
+    init(_ text: String, initial: Bool, devices: [(id: UUID, name: String)] = []) {
+        let intent = HomeListIntent(text, devices: devices)
+        request = intent
+        var selection = HomeOverviewQuery(text, initial: initial, parsed: intent)
+        let reply = intent.singleReplyInquiry
+        if reply {
+            selection.focus = .detail
+            selection.replyCheck = false
+        }
+        query = selection
+        update = HomeScopeUpdate(intent, query: selection)
+        let tokens = intent.language
+        let referring = intent.earlierPopulation || tokens.refersToList || tokens.priorReplyGroup
+        writing = HomeWriting(question: intent.subject.body)
+        if intent.asksWithoutSources || intent.isDefinition || intent.explainsProcess ||
+            (intent.independentReason && tokens.text.contains(/为什么|^why\s/)) {
+            operation = .explanation
+            target = .independent
+            return
+        }
+        if reply {
+            operation = .replies
+            target = .single
+            return
+        }
+        if intent.subject.ambiguous { target = .unresolved }
+        else if selection.currentPage || selection.positionPage != nil { target = .page }
+        else if intent.quoted || selection.absolutePosition != nil || !selection.positions.isEmpty {
+            target = .single
+        } else if intent.wholeWorkspace || selection.countOnly && tokens.asksForTotal ||
+                    referring && !intent.singleReference || tokens.exceptionsOnly || selection.focus == .more {
+            target = .population
+        } else if intent.singleReference || intent.currentObjectProgress { target = .single }
+        else if selection.focus == .choose { target = .unresolved }
+        else { target = .independent }
+
+        if writing != .none { operation = .draft }
+        else if selection.replyCheck || tokens.checksReplies { operation = .replies }
+        else if intent.verifiesExternalOutcome { operation = .receipt }
+        else { operation = .progress }
+    }
+}
+
+extension HomeListIntent {
+    /// A quotation can be the text to translate. An explicit request to
+    /// leave the current item out of a general explanation also overrides
+    /// an existing notification binding. Neither use needs prior evidence.
+    var asksWithoutSources: Bool {
+        let line = language.text
+        if quoted && !subject.ambiguous &&
+            line.wholeMatch(of: /(?:please\s+)?translate(?:\s+(?:this|the following|this sentence))?(?:\s+(?:to|into)\s+[\p{L}-]+)?|(?:请|帮我|请帮我)?翻译(?:一下|下)?(?:成\p{Han}{1,6})?/) != nil { return true }
+        let detached = line.contains(/\b(?:ignore|skip|disregard|without (?:using|referring to)|not about)\s+(?:(?:the|this|that|my|current|specific|actual)\s+){1,3}(?:item|task|reminder|notification|event|approval|case|example)\b|(?:忽略|不(?:用|要)?(?:看|管|提|结合|考虑|针对|参考|讨论)|先别(?:管|看|提))[^，。！？]{0,8}(?:提醒|这条|这件|任务|事项|日程|审批|通知|例子)/)
+        return detached && line.contains(/\b(?:generally|in general|general (?:rule|principle|process|explanation)|how|why|explain)\b|一般|原理|规则|通常|为什么|怎么|解释/)
+    }
+
+    /// Only a closed question about the assistant's answer is a
+    /// single-task status check. Strip the predicate with the same
+    /// parser as a batch reply query. Unknown qualifiers stay unbound.
+    var singleReplyInquiry: Bool {
+        guard !quoted, !subject.ambiguous, !originVerb, !language.waitingForUser,
+              !language.refersToList, !language.priorReplyGroup, !language.exceptionsOnly,
+              !language.wantsComparison, !language.unsupportedFilter,
+              language.replyPredicate, !language.checksReplies,
+              language.words.contains("assistant") || language.text.contains("助手"),
+              HomeWriting(question: language.text) == .none else { return false }
+        let rest = language.replyPopulation.text
+            .replacing(/\b(?:it|yet|already|now|responded|replied|answered)\b|这项|那项|没/, with: " ")
+            .replacing(/\bcheck\s+(?:the|that)\s+[\p{L}\p{N}-]+\s+again\b/, with: " ")
+        return Self.containsOnlyPredicates(rest)
+    }
+
+    /// A noun being defined names a concept, not a workspace task.
+    var isDefinition: Bool {
+        let line = language.text
+        // Two quoted words in a definitional comparison are concepts,
+        // not a request to open two named tasks. Do not generalize this
+        // to a question about the status of a particular task.
+        if subject.ambiguous && line.wholeMatch(of: /does\s+["“‘][\p{L} -]+["”’]\s+mean\s+["“‘][\p{L} -]+["”’]?/) != nil {
+            return true
+        }
+        guard !subject.ambiguous, !language.refersToList, !language.refersToObject,
+              !line.contains(/我的|工作区|刚才|为什么|\b(?:my|workspace|earlier|why)\b/) else { return false }
+        if quoted {
+            if line.wholeMatch(of: /(?:(?:please|could you|can you)\s+)?(?:explain|define|clarify)\s+(?:(?:the|this)\s+)?(?:term|word|phrase|concept)/) != nil { return true }
+            return line.wholeMatch(of: /(?:what does|what is the meaning of)\s*(?:the (?:term|word|phrase))?\s*(?:mean)?/) != nil ||
+                line.contains(/^(?:请|帮我)?(?:解释|说明)?\s*(?:一下)?\s*(?:这个|这|一)?(?:词|术语|词语|概念)?(?:的)?(?:意思|含义|是什么意思|是什么含义|指什么|(?:是)?(?:什么|啥)意思|怎么(?:解释|理解))$/)
+        }
+        if language.words.isDisjoint(with: ["it", "this", "that"]), line.wholeMatch(of: /what does [\p{L}-]+ mean/) != nil { return true }
+        return line.wholeMatch(of: /(?:what does (?:the )?(?:term|word|phrase) [\p{L} -]+ mean|(?:please )?define (?:the )?(?:term|word|phrase) [\p{L} -]+)/) != nil ||
+            line.wholeMatch(of: /[\p{Han}]{1,10}(?:这个|这|一)(?:词|概念|术语)(?:的)?(?:是什么意思|指什么|是什么含义)/) != nil
+    }
+
+    /// Discard only entire courtesy clauses, never an unrecognized
+    /// restriction attached to a source or a project. Preserve punctuation
+    /// within the body and the user's original question.
+    static func scopedBody(_ input: String) -> String {
+        guard input.contains(where: { ",，。;；?？!！—、".contains($0) }) else { return input }
+        let clauses = input.split { ",，。;；?？!！—、".contains($0) }
+        guard clauses.count > 1 else { return input }
+        let remaining = clauses.filter { part in
+            let clause = part.trimmingCharacters(in: .whitespaces)
+            return clause.wholeMatch(of: /(?:(?:can|could|would) you )?(?:please )?(?:check|confirm|tell me|verify)(?: for me)?|please|thank(?:s| you)(?: very much)?|(?:请|麻烦|烦请)?(?:帮我)?(?:看|查|核对|确认)(?:一?下)?|谢谢(?:你)?|请问|麻烦了/) == nil
+        }
+        return remaining.isEmpty || remaining.count == clauses.count ? input : remaining.joined(separator: ", ")
+    }
+
+    /// Parse the governed noun, never an arbitrary substring of the user's
+    /// question. "on" without an origin verb is not an originating device.
+    var sourceArgument: String? {
+        guard !originClause.blocked else { return nil }
+        let text = language.text
+        guard !language.unsupportedFilter, !groupsByOrigin, !language.allDevices, !language.negatesStatus,
+              !text.contains(/\b(?:project|area|since|between|before|after|yesterday|tomorrow)\b|项目|领域|昨天|明天|以来/) else { return nil }
+        if let name = originClause.name { return name }
+        if let match = text.wholeMatch(of: /(?:only )?from (.+?) instead/) {
+            return HomeOverviewQuery.key(String(match.1))
+        }
+        // End the noun phrase at the governing predicate, not the end of
+        // the sentence. Unparsed restrictions outside it still need to be
+        // accounted for by the complete query, even for quoted titles.
+        let source = text.firstMatch(of: /\b(?:i\s+)?(?:started|start|submitted|launched|created|initiated)\s+(?:on|from)\s+(?:my\s+)?/) ??
+            text.firstMatch(of: /\bfrom\s+(?!(?:(?:the|this|that|my|your|our|last|previous|earlier)\s+)*(?:tasks?|jobs?|set|group|batch|list|assistant|workspace|chat|conversation)\b)(?:my\s+)?/)
+        if let source {
+            let tail = text[source.range.upperBound...]
+            let boundary = tail.firstMatch(of: /\s+(?:am|is|are|was|were|have|has|had|do|does|did|received?|get|got|been|progressing|answered|which|that|who)\b|[,;.!?]/)
+            let name = HomeOverviewQuery.key(String(tail[..<(boundary?.range.lowerBound ?? tail.endIndex)]))
+            if !name.isEmpty { return name }
+        }
+        if let match = text.firstMatch(of: /(?:从|来自|由)\s*([^，,。、]+?)\s*上?\s*(?:发起|提交|创建)(?:的|[，,、]|$)/) {
+            return HomeOverviewQuery.key(String(match.1))
+        }
+        if let match = text.firstMatch(of: /(?:^|[，,、\s]|换成|改为|改成|那|从|由|来自)([^，,。、\s]+?)\s*上?\s*(?:发起|提交|创建)(?:的|[，,、]|$)/) {
+            return HomeOverviewQuery.key(String(match.1))
+        }
+        return nil
+    }
+
+    /// An origin attached to a quantified task subject starts its own
+    /// search. A phrase such as “among those” still refers to the old set.
+    var explicitOriginGroup: Bool {
+        guard !quoted, !groupsByOrigin, !language.unsupportedFilter,
+              !language.text.contains(/\b(?:among|within|of those|of them|of these|previous|earlier|above)\b|其中|之中|前面|原清单|刚才|上一/) else { return false }
+        let line = language.text
+        let plural = line.contains(/\b(?:tasks|jobs|entries|items|every task|each task|all|group|batch|set)\b|(?:全[部体]|所有|每[项个条件]|[一这那]?[批组些])(?:的)?(?:任务|事项)?/)
+        return plural && (originVerb || localDevice || sourceArgument != nil)
+    }
+
+    var combinesDevices: Bool {
+        let text = language.text
+        return (language.allDevices && !groupsByOrigin) ||
+            text.contains(/\b(?:across|counting|including|on|from)\s+(?:both|all)\s+(?:macs|computers|devices)\b/) ||
+            text.contains(/(?:两|二|所有|全部|各)(?:个|台)?(?:设备|电脑)(?:一起|合并|合计|都)|(?:不用|不再|不要|不)(?:按|区)?分设备/)
+    }
+
+    /// Only strip a source quantifier. Every other qualifier must
+    /// still be parsed as part of the task predicate or left unresolved.
+    var withoutDeviceQuantifier: String {
+        language.text
+            .replacing(/\b(?:(?:across|counting|including|on|from)\s+)?(?:both|all|every)\s+(?:macs?|computers?|devices?)\b(?:\s+together\b)?/, with: " ")
+            .replacing(/(?:两|二|所有|全部|各)(?:个|台)?(?:设备|电脑)(?:一起算|一起|合并|合计|都)?|(?:不用|不再|不要|不)(?:按|区)?分设备了?/, with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+    }
+
+    /// A bounded, self-contained workspace overview can be preceded by
+    /// conversational context. Never treat a free-standing "from" in
+    /// that background as a task source.
+    var workspaceOverview: Bool {
+        guard !quoted, language.workspace, language.states.isEmpty,
+              !language.unsupportedFilter, !language.replyPredicate, !originVerb else { return false }
+        let parts = language.text.split(whereSeparator: { "。.!！,，".contains($0) })
+        guard let last = parts.last, parts.count <= 2 else { return false }
+        if parts.count > 1 {
+            let first = HomeWorkspaceLanguage(String(parts[0]))
+            guard !first.workspace, first.states.isEmpty,
+                  first.text.contains(/^(?:i(?:['’]ve|['’]m| have| am| was)\b|我?(?:刚|忙|才))/),
+                  !first.text.contains(/项目|领域|工作|设备|时间|昨天|今天|\b(?:device|project|area|today|yesterday|since|only)\b/) else { return false }
+        }
+        var body = last.trimmingCharacters(in: .whitespaces)
+        let clause = HomeWorkspaceLanguage(body)
+        guard clause.words.contains("workspace") || body.contains("工作区"),
+              !clause.words.isDisjoint(with: ["jobs", "tasks"]) || body.contains("任务"),
+              !clause.words.isDisjoint(with: ["doing", "progress", "progressing", "coming"]) ||
+                body.contains(/进度|进展|情况/) else { return false }
+        // Once the subject and question type are known, consume only
+        // grammatical words. An unknown modifier remains a restriction.
+        if body.contains("工作区") {
+            for token in ["工作区", "这些", "哪一步", "哪儿", "哪里", "到", "里", "中", "内"] + HomeOverviewQuery.chineseGrammar {
+                body = body.replacingOccurrences(of: token, with: " ")
+            }
+        }
+        let syntax = HomeOverviewQuery.grammar.union(HomeWorkspaceLanguage.scopeTokens)
+            .union(["this", "coming", "along", "jobs"])
+        return body.split { !$0.isLetter && !$0.isNumber }.allSatisfy { syntax.contains(String($0)) }
+    }
+
+    /// A navigation verb can carry a separate “what else?” clause.
+    /// Every clause must still be navigation, never an extra predicate.
+    var continuesListing: Bool {
+        let clauses = language.text.split(whereSeparator: { ",，.。;；".contains($0) })
+        guard clauses.count > 1 else { return false }
+        return clauses.allSatisfy { clause in
+            let part = clause.trimmingCharacters(in: .whitespaces)
+            return HomeWorkspaceLanguage(part).continuation ||
+                part.wholeMatch(of: /(?:继续|接着|往下)(?:说|讲|看|列)|go on|keep going/) != nil
+        }
+    }
+
+    /// A qualifier in “the … task I asked about” can only validate
+    /// the previous selection. It cannot open a new title search.
+    var referenceQualifier: String? {
+        if singleReplyInquiry,
+           let match = language.text.firstMatch(of: /\bcheck\s+(?:the|that)\s+([\p{L}\p{N}-]+)\s+again\b/) {
+            return String(match.1)
+        }
+        guard !quoted, !language.unsupportedFilter, !originVerb, !language.refersToList,
+              !language.negatesStatus, !language.replyPredicate else { return nil }
+        let line = language.text
+        if let match = line.firstMatch(of: /\b(?:the|that) ([\p{L}\p{N}-]+) (?:task|job) i (?:asked|told) (?:you )?about$/) {
+            return String(match.1)
+        }
+        if let match = line.firstMatch(of: /(?:刚才|上次|之前)(?:问|提)(?:你)?(?:过)?的(\p{Han}{2,10})(?:那|这)(?:一)?[项件条]/) {
+            return String(match.1)
+        }
+        return nil
+    }
+
+    func verifiesReference(_ page: HomeOverviewPage) -> Bool {
+        guard let name = referenceQualifier else { return true }
+        guard page.rows.count == 1, let title = page.rows.first?.task?.title else { return false }
+        if name.first?.isASCII == true {
+            return HomeOverviewQuery.key(title).split(separator: " ").contains(Substring(name))
+        }
+        return title.localizedCaseInsensitiveContains(name)
+    }
+
+    var currentObjectProgress: Bool {
+        guard !quoted, !language.unsupportedFilter, !language.replyPredicate, !originVerb, !groupsByOrigin else { return false }
+        if referenceQualifier != nil { return true }
+        let line = language.text
+        return line.wholeMatch(of: /(?:它|这(?:一)?[个份项条]|那(?:一)?[个份项条])(?:现在|目前|后来|最后|的)*(?:进度|进展|情况)?(?:怎样|怎么样|如何|到哪了)了?/) != nil ||
+            line.wholeMatch(of: /how(?:['’]s| is) (?:it|that one|this one) (?:going|doing|progressing)(?: now)?/) != nil ||
+            line.contains(/\b(?:the|that) (?:task|job|one) i (?:asked|told|spoke) (?:about|of)\b/) &&
+            !line.contains(/\b(?:from|device|project|area|yesterday)\b/)
+    }
+}

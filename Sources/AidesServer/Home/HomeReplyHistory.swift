@@ -1,6 +1,7 @@
 import AidesCore
 import AidesExecution
 import Foundation
+import Synchronization
 
 #if DEBUG
 extension HomeReplyHistory {
@@ -19,6 +20,12 @@ extension HomeReplyHistory {
 /// Decide what can be sacrificed before dispatch. A reference to earlier
 /// context is conservative. It cannot make a workspace source optional.
 enum HomeReplyHistory {
+    private static let topicHeadings = [
+        "new topic", "new question", "unrelated question", "change of subject",
+        "switch topics", "on a different topic", "on another subject",
+        "换个话题", "另一个问题", "新问题", "不接着上面", "换个问题"
+    ]
+
     /// A user may explicitly set an old subject aside in a separate
     /// clause. Exclude that clause from the next subject, not from the
     /// recorded user question. An instruction to skip one filter inside
@@ -27,15 +34,14 @@ enum HomeReplyHistory {
         let text = question.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let split = text.firstIndex(where: { "，,。.;；:：\n".contains($0) }) else { return nil }
         let first = text[..<split].lowercased()
-        guard first.wholeMatch(of: /(?:先)?(?:不用|不看|不接着|不讨论|不提|放下|撇开)(?:刚才|上面|之前|前面|原来|上次)的?(?:任务|清单|话题|问题|内容|对话)|(?:set aside|leave aside|forget) (?:the )?(?:last|previous|earlier) (?:topic|question|tasks?|list)/) != nil else { return nil }
+        guard topicHeadings.contains(first) || first.wholeMatch(of: /(?:先)?(?:不用|不看|不接着|不讨论|不提|放下|撇开)(?:刚才|上面|之前|前面|原来|上次)的?(?:任务|清单|话题|问题|内容|对话)|(?:set aside|leave aside|forget) (?:the )?(?:last|previous|earlier) (?:topic|question|tasks?|list)/) != nil else { return nil }
         let next = text[text.index(after: split)...].trimmingCharacters(in: .whitespacesAndNewlines)
         return next.isEmpty ? nil : next
     }
 
     static func freshTopic(_ question: String) -> Bool {
         let line = question.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return ["new topic", "new question", "unrelated question", "change of subject",
-                "换个话题", "另一个问题", "新问题", "不接着上面", "换个问题"].contains(where: line.hasPrefix) ||
+        return topicHeadings.contains(where: line.hasPrefix) ||
             afterTopicBoundary(question) != nil
     }
 
@@ -71,11 +77,20 @@ enum HomeReplyHistory {
     /// nil requires clarification. An empty set permits ordinary recency
     /// trimming. Otherwise preserve the entire group, in transcript order.
     static func required(_ question: String, users: [String], positions: [Int]? = nil, incomplete: Bool = false) -> Set<Int>? {
-        if freshTopic(question) { return [] }
+        assess(question, users: users, positions: positions, incomplete: incomplete).required
+    }
+
+    static func assess(_ question: String, users: [String], positions: [Int]? = nil,
+                       incomplete: Bool = false) -> (required: Set<Int>?, missing: HomeHistoryEvidence.Source?, position: Int?) {
+        if freshTopic(question) { return ([], nil, nil) }
         let order = positions ?? Array(users.indices)
-        guard order.count == users.count, order.allSatisfy({ $0 >= 0 }), order == Set(order).sorted() else { return nil }
-        return HomeHistoryEvidence(question, users: users, order: order,
-                                   incomplete: incomplete || order != Array(users.indices)).required()
+        guard order.count == users.count, order.allSatisfy({ $0 >= 0 }), order == Set(order).sorted() else {
+            return (nil, .missingContext, nil)
+        }
+        var evidence = HomeHistoryEvidence(question, users: users, order: order,
+                                           incomplete: incomplete || order != Array(users.indices))
+        let required = evidence.required()
+        return (required, evidence.missing, evidence.missingPosition)
     }
 
     /// Leave compact context in place for the real tokenizer's next fit.
@@ -132,5 +147,41 @@ enum HomeReplyHistory {
             throw ModelExecutionError.inputLimit
         }
         return reduced
+    }
+}
+
+
+extension HomeReplyHistory {
+    /// Owned by one immutable reply plan. Constructing a new plan for
+    /// authorization checks does not search its history. An unrelated
+    /// request can never consult this result.
+    final class Inspection: Sendable {
+        typealias Result = (required: Set<Int>?, missing: HomeHistoryEvidence.Source?, position: Int?)
+        let positions: [Int]
+        let question: String
+        let users: [String]
+        private let incomplete: Bool
+        private let decision = Mutex<Result?>(nil)
+
+        init(question: String, conversation: HomeAgentConversation, indices: [Int]) {
+            self.question = question
+            // A pin interrupts general history even on an old ledger.
+            let cut = indices.lastIndex { index in
+                let turn = conversation.turns[index]
+                return turn.tasks != nil || turn.itemVersions != nil
+            }
+            positions = cut.map { Array(indices.dropFirst($0 + 1)) } ?? indices
+            users = positions.map { conversation.turns[$0].question }
+            incomplete = positions.count < conversation.turns.count
+        }
+
+        var result: Result {
+            decision.withLock { saved in
+                if let saved { return saved }
+                let value = HomeReplyHistory.assess(question, users: users, positions: positions, incomplete: incomplete)
+                saved = value
+                return value
+            }
+        }
     }
 }

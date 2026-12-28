@@ -104,6 +104,9 @@ enum HomeReplay {
         // Diagnostics are enum cases and counters only. Do not emit
         // names, device identities, private text or raw filter terms.
         let operation: String
+        let scopeUpdate: String
+        let requestedTarget: String
+        let requestedOperation: String
         let resultScope: String
         let statusFilterCount: Int
         let replyCount: Int?
@@ -130,6 +133,7 @@ enum HomeReplay {
         // matches or device aliases, including for unsuccessful queries.
         private static func diagnostic(_ reply: HomeReplyPlan, query: HomeOverviewQuery, anchor: Anchor) -> Clarification? {
             let page = reply.page
+            if page.pendingOrigin?.awaitingRole != nil { return .roleUnresolved }
             if page.unresolvedDevice { return .deviceNotMatched }
             switch page.issue {
             case .changed: return .scopeChanged
@@ -141,7 +145,7 @@ enum HomeReplay {
             if query.exact, page.totalMatches == 0 { return .nameNotMatched }
             if page.focus == .change { return .unsupportedAction }
             guard page.focus == .choose || page.issue == .uncertainFilter else { return nil }
-            let intent = HomeListIntent(reply.question)
+            let intent = reply.requested.request
             let language = intent.language
             if intent.subject.ambiguous { return .nameAmbiguous }
             if language.negatesStatus || language.unsupportedFilter && !language.states.isEmpty {
@@ -151,7 +155,11 @@ enum HomeReplay {
                 return .unsupportedTime
             }
             if intent.asksForExternalProof || language.awaitedActor == .other { return .unsupportedAction }
-            if query.deviceRole != nil || intent.amendsOrigin { return .roleUnresolved }
+            if query.conflictingDeviceRoles || intent.topicClarification != nil { return .roleUnresolved }
+            if intent.originClause.blocked { return .uncertainFilter }
+            if reply.requested.target == .single, query.positions.isEmpty, query.absolutePosition == nil,
+               !language.exceptionsOnly && !language.refersToList { return .chooseSubject }
+            if query.deviceRole != nil || intent.amendsOrigin { return .noVerifiedScope }
             if anchor == .none && (language.refersToList || language.exceptionsOnly ||
                 query.focus == .more || query.requiresList || query.absolutePosition != nil) { return .noVerifiedScope }
             if page.issue == .uncertainFilter || !query.terms.isEmpty || language.unsupportedFilter {
@@ -161,7 +169,10 @@ enum HomeReplay {
         }
 
         init(_ reply: HomeReplyPlan, state: ServerState) {
-            let query = HomeOverviewQuery(reply.question, initial: reply.conversation.turns.isEmpty)
+            let query = reply.requested.query
+            scopeUpdate = String(describing: reply.requested.update)
+            requestedTarget = String(describing: reply.requested.target)
+            requestedOperation = String(describing: reply.requested.operation)
             let prior = state.homeAgent?.conversations.first {
                 $0.value.id == reply.conversation.id && $0.owner == reply.device
             }

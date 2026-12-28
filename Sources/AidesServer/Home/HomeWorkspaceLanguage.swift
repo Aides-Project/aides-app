@@ -46,6 +46,26 @@ struct HomeWorkspaceLanguage {
                 body.append(character)
             }
         }
+        // A concrete noun phrase can designate the title without
+        // quotation marks. Bind only a delimited phrase, not leftover
+        // constraints from an inventory question. The regular authorized
+        // search still has to verify the complete title.
+        if start == nil, label == nil {
+            let text = body.lowercased()
+            if let phrase = text.firstMatch(of: /\bthe\s+([\p{L}\p{N}-]+(?:\s+[\p{L}\p{N}-]+){0,5}?)\s+(?:task|job)\b/),
+               text[phrase.range.upperBound...].contains(/^\s*(?:$|[,.?!;]|(?:for|from|on|to|with|itself|assigned|targeted|submitted|is|has|was|still)\b)/),
+               !text.contains(/\b(?:means?|translate|define|explain the (?:term|word))\b/) {
+                let noun = String(phrase.1)
+                let language = Self(noun)
+                if !language.workspace, language.states.isEmpty, !language.replyPredicate, !language.refersToList,
+                   !language.negatesStatus, !language.unsupportedFilter,
+                   language.words.isDisjoint(with: ["another", "next", "previous", "current", "latter", "former", "other", "same", "assigned", "original"]),
+                   !HomeListIntent.containsOnlyPredicates(noun),
+                   HomeOverviewQuery.ordinals(in: noun, comparing: false)?.isEmpty == true {
+                    return (text.replacingCharacters(in: phrase.1.startIndex..<phrase.1.endIndex, with: " "), noun, false)
+                }
+            }
+        }
         return (body, label, start != nil)
     }
 
@@ -133,6 +153,8 @@ struct HomeWorkspaceLanguage {
         return residual.split { !$0.isLetter && !$0.isNumber }.allSatisfy { grammar.contains(String($0)) }
     }
 
+    var attentionQuery: HomeAttentionQuery? { HomeAttentionQuery(self) }
+
     enum AwaitedActor { case user, assistant, other }
 
     /// Identify the person being waited on. A first-person subject and
@@ -143,6 +165,9 @@ struct HomeWorkspaceLanguage {
         if text.contains(/\b(?:waiting (?:for|on)|awaiting)\s+(?:(?:an?|the|my|our) )?(?:assistant|aides|you)(?:['’]s)?\b|等(?:待)?(?:(?:我的?|你的?)?(?:助手|aides)|你的?(?:回复|答复|回答))/) {
             return .assistant
         }
+        // 的 can attach the relative clause to its task noun. It does
+        // not make an arbitrary possessive (my colleague) the user.
+        if text.contains(/等(?:待)?我的(?:任务|事项|审批|待办)/) { return .user }
         if text.contains(/\b(?:waiting (?:for|on)|awaiting|needs?)\s+(?:me|the user|(?:my|your) (?:input|approval|response|reply|answer|decision))\b|等(?:待)?(?:用户|我(?:的)?(?:回复|答复|回答|审批|确认|处理|输入|操作|决定|来|一下|[，？。 ]|$))/) {
             return .user
         }
@@ -181,13 +206,21 @@ struct HomeWorkspaceLanguage {
     var waitingForReply: Bool {
         guard !waitingForUser, replyPredicate else { return false }
         if awaitedActor == .assistant { return true }
-        return mentions("等", "未", "没", "缺", "await", "waiting", "pending", "missing", "without") ||
+        // A sentence-final yes/no alternative does not assert a missing
+        // reply. Keep a negation in front of the predicate intact.
+        let predicate = text.replacing(/了没(?:有)?$/, with: "")
+        return predicate.contains(/没/) || mentions("等", "未", "缺", "await", "waiting", "pending", "missing", "without") ||
             !words.isDisjoint(with: ["unanswered", "no"])
     }
 
     var checksReplies: Bool {
         if exceptionsOnly { return true }
         guard !waitingForUser, replyPredicate else { return false }
+        // A plural definite subject in a yes/no question asks whether
+        // the group has replies, even without an explicit quantifier.
+        if workspace && text.contains(/^(?:have|did|were|are|do)\s+(?:the|my|our|your)\s+(?:tasks|jobs|entries|items)\b/) {
+            return true
+        }
         return priorReplyGroup || waitingForReply || !words.isDisjoint(with: ["these", "those", "they"]) ||
             (words.contains("assistant") && !words.isDisjoint(with: ["which", "who", "entries", "items", "ones"])) ||
             !words.isDisjoint(with: ["all", "every", "each", "exceptions", "missing", "without", "unanswered"]) ||
