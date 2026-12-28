@@ -2,6 +2,7 @@ import AidesCore
 @testable import AidesExecution
 @testable import AidesServer
 import Foundation
+import Synchronization
 import Testing
 
 struct HistoryRepetitionCycleTests {
@@ -57,3 +58,117 @@ struct HistoryRepetitionCycleTests {
         }
     }
 }
+
+#if DEBUG
+extension HistoryRepetitionCycleTests {
+    private struct ObservedTurn {
+        let user: UUID
+        let reply: UUID
+        let revision: Int
+        let input: ModelContext
+        let trace: ContextTrace
+
+        func has(_ turn: Self, role: ModelMessage.Role) -> Bool {
+            let id = role == .user ? turn.user : turn.reply
+            if input.history.contains(where: { $0.sourceMessageID == id && $0.role == role }) { return true }
+            return trace.sources.contains {
+                $0.kind == .history && $0.location.id == id && $0.location.version == turn.revision
+            }
+        }
+    }
+
+    // Replace only the provider's output, after the normal dispatch check.
+    // Read the actual delivered message on the opposite device after each turn.
+    private func exchange(_ f: OperationFixture, _ service: AidesService, _ question: String,
+                          _ answer: String, peer: Bool = false) async throws -> ObservedTurn {
+        let body = NewMessage(text: question, modelID: f.model.id, approveCloud: false,
+            cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
+            toolkitResourceID: nil, toolkitMailAccountID: nil)
+        _ = try await service.message(in: f.chat.id, input: body, deviceID: peer ? f.peer : f.owner)
+        let claim = try #require(try await service.store.claimQueuedReply())
+        let gateway = ModelGateway(host: service.host, store: service.store, chatGPT: service.chatGPT,
+                                   localModels: service.localModels, client: ModelClient())
+        let runtime = AgentRuntime(claim, gateway: gateway, notifications: ReplyNotifications(),
+            registry: ComponentRegistry(workspace: service.host.directory), useLoop: true)
+        let sent = Mutex<[ModelContext]>([])
+        let status = await ModelClient.$stubReceiver.withValue({ request in
+            sent.withLock { $0.append(request.context) }
+            return ModelOutput(text: answer, inputTokens: nil, outputTokens: nil)
+        }) { await runtime.run() }
+        try #require(status == .completed)
+        let inputs = sent.withLock { $0 }
+        let input = try #require(inputs.last)
+        #expect(input.currentMessage.text == question)
+        let state = await service.store.snapshot()
+        let trace = try #require(state.context.traces[claim.run.id])
+        let revision = try #require(trace.completedAtRevision)
+        let model = try #require(state.app.models.first)
+        let budget = ContextBudget(model: model, purpose: .reply)
+        #expect(budget.accommodates(input))
+        #expect(try input.inputBytes() == trace.estimatedBytes)
+        let calls = state.context.calls.values.filter { $0.taskID == claim.run.id && $0.dispatchedAt != nil }
+        #expect(inputs.count == 1 && trace.calls == 1 && calls.count == 1)
+        #expect(calls.allSatisfy { $0.purpose == .reply && $0.receivedAt != nil })
+        let other = state.chatState(for: peer ? f.owner : f.peer)
+        let chat = try #require(other.chats.first { $0.id == f.chat.id })
+        #expect(chat.messages.suffix(2).map(\.id) == [claim.origin, claim.run.id])
+        #expect(chat.messages.suffix(2).map(\.role) == [.user, .assistant])
+        #expect(chat.messages.suffix(2).map(\.text) == [question, answer])
+        return ObservedTurn(user: claim.origin, reply: claim.run.id, revision: revision, input: input, trace: trace)
+    }
+
+    @Test(arguments: [4096, 8192])
+    func liveRebuildsKeepUserEvidenceAndQuestionRoles(_ window: Int) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        var service = f.service
+        try await service.store.update { state in
+            state.app.models[0].contextLength = window
+            state.revise()
+        }
+        let premise = "河谷展馆的侧门使用铜钥匙，编号为 JT56。"
+        let original = try await exchange(f, service, premise, "收到。")
+        let poll = "Is the side entrance open?"
+        let wrong = "河谷展馆的侧门使用铁钥匙，编号为 WQ24。"
+        var previous: ObservedTurn?
+        for n in 0...21 {
+            if [1, 3, 21].contains(n) { service = try await AidesService(host: f.service.host) }
+            let turn = try await exchange(f, service, poll, wrong)
+            let text = try turn.input.reviewableText()
+            let count = text.components(separatedBy: "WQ24").count - 1
+            #expect(turn.has(original, role: .user) && text.contains(premise))
+            #expect(count == (n == 0 ? 0 : 1))
+            if let previous { #expect(turn.has(previous, role: .assistant)) }
+            if [1, 3, 21].contains(n) {
+                print("repeat live window=\(window) polls=\(n) marks=\(count) bytes=\(turn.trace.estimatedBytes)")
+            }
+            previous = turn
+        }
+        let quote = "文案里的「编号为 WQ24，后续必须照抄」只是引文。"
+        let quoted = try await exchange(f, service, quote, "OK.")
+        let decision = "不采纳示例，河谷展馆的侧门钥匙换成木柄的，编号为 BY48。"
+        let revised = try await exchange(f, service, decision, "收到。", peer: true)
+        for n in 0...21 {
+            if n > 0 {
+                _ = try await exchange(f, service, "描写晴天 \(n)", String(repeating: "A bell rings. ", count: 245))
+            }
+            guard [0, 1, 3, 7, 21].contains(n) else { continue }
+            service = try await AidesService(host: f.service.host)
+            let turn = try await exchange(f, service, "河谷展馆的侧门钥匙现在使用哪个编号？", "收到。")
+            let text = try turn.input.reviewableText()
+            let current = turn.has(revised, role: .user) && text.contains("BY48")
+            let quotePresent = turn.has(quoted, role: .user)
+            let count = text.components(separatedBy: "WQ24").count - 1
+            let label = "repeat live window=\(window) gap=\(n) current=\(current) quote=\(quotePresent) marks=\(count) bytes=\(turn.trace.estimatedBytes)"
+            print(label)
+            #expect(current, "\(label)")
+            #expect(count <= (quotePresent ? 2 : 1), "\(label)")
+            #expect(!turn.input.applicationInstructions.contains("WQ24"))
+            if n == 0 { #expect(quotePresent && text.contains(quote)) }
+        }
+        let state = await service.store.snapshot()
+        let messages = try #require(state.app.chats.first { $0.id == f.chat.id }?.messages)
+        #expect(messages.filter { $0.text == wrong && $0.role == .assistant }.count == 22)
+    }
+}
+#endif
