@@ -45,6 +45,13 @@ extension ServerState {
         reply.handoffID = handoff?.id
         reply.handoffDigest = try handoff?.digest()
         if let selection = input.selection {
+            // A legacy choice can only belong to its already accepted task.
+            // No ingress (including handoffs) can create or consume one.
+            if let use = selection.preferredName {
+                guard let choice = context.nameChoices[use.ticket], choice.reference == use,
+                      choice.acceptedTask == replyID, use.device == deviceID,
+                      use.workspace == workspaceID, use.chat == id else { throw Abort(.gone) }
+            }
             try validateSelection(selection, chat: app.chats[index], model: model)
         }
         var request = ContextRequest(

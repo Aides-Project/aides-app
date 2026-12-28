@@ -20,11 +20,11 @@ struct AboutMeOutboundTests {
         let id = try #require(base.workspaceID)
         let route = try #require(ChatModelRoute(f.model, in: base.app))
         let selected = try await service.store.update { state in
-            try state.editAboutMe(.init(workspace: id, field: .preferredName, revision: 0,
+            try state.seedLegacyDetail(.init(workspace: id, field: .preferredName, revision: 0,
                                         action: .set(Self.name)), device: f.owner)
             try state.editAboutMe(.init(workspace: id, field: .scheduleTimeZone, revision: 0,
                                         action: .set(Self.zone)), device: f.owner)
-            let preview = try state.previewPreferredName(.init(workspace: id, draft: .init(f.chat), model: route), device: f.peer)
+            let preview = try state.seedLegacyChoice(.init(workspace: id, draft: .init(f.chat), model: route), device: f.peer)
             var choice = TurnSelection(revision: state.contextRevision ?? 0)
             choice.modelID = route.modelID
             choice.preferenceRevision = state.app.settings.preferenceRevision
@@ -35,7 +35,7 @@ struct AboutMeOutboundTests {
         let input = NewMessage(text: task ?? ("Draft my introduction " + Self.draft), modelID: route.modelID, approveCloud: false,
             cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil, toolkitResourceID: nil,
             toolkitMailAccountID: nil, selection: selected, expectedRoute: route, requestID: UUID())
-        _ = try await service.message(in: f.chat.id, input: input, deviceID: f.peer, preferredNameRoute: true)
+        try await service.seedAcceptedName(in: f.chat.id, input: input, deviceID: f.peer)
     }
 
     // Test the actual paired input, not the semantic quality of a generated answer.
@@ -137,7 +137,7 @@ struct AboutMeOutboundTests {
                 } else if interruption != .unavailable {
                     let edit = AboutMeEdit(workspace: space, field: .preferredName, revision: 1,
                         action: interruption == .clear ? .clear : .set("NewPrivateValue"))
-                    try await service.store.update { try $0.editAboutMe(edit, device: f.owner) }
+                    try await service.store.update { try $0.seedLegacyDetail(edit, device: f.owner) }
                 }
                 let gateway = ModelGateway(host: service.host, store: service.store, chatGPT: service.chatGPT,
                     localModels: service.localModels, client: ModelClient())

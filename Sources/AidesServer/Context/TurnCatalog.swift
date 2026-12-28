@@ -403,7 +403,7 @@ func registerTurnRoutes(_ api: RoutesBuilder, service: AidesService) {
         let issues = state.unavailableAccountTools(in: catalog.scope)
         let locale = draft.locale == "zh-Hans" ? "zh-Hans" : "en"
         let widgets = state.analysisWidgetOptions(in: catalog.scope, locale: locale)
-        var options = ContextOptions(revision: catalog.scope.revision, items: catalog.options(),
+        let options = ContextOptions(revision: catalog.scope.revision, items: catalog.options(),
                                        unavailableAccounts: issues.isEmpty ? nil : issues,
                                        supportsDocumentAnalysis: true,
                                        supportsWorkspaceSearch: state.workspaceSourceKey?.count == 32,
@@ -411,7 +411,6 @@ func registerTurnRoutes(_ api: RoutesBuilder, service: AidesService) {
                                        analysisWidgets: widgets,
                                        analysisWorkerLimit: analysisWorkerLimit(project: catalog.scope.projectID),
                                        supportsSelectedOnly: true, supportsMessageOnly: true)
-        options.supportsPreferredName = true
         return try json(options)
     }
     api.post("context", "preview", ":id", ":revision") { request in

@@ -69,7 +69,9 @@ struct AboutMeGatewayTests {
     }
 
     typealias LocalSetup = (OperationFixture) async throws -> (ModelProfile, ModelGateway)
-    func evaluate(_ row: Row, using setup: LocalSetup? = nil,
+    // Not part of Row. Offline input cannot request the test-only old-host state.
+    enum LegacyFixture { case none, saved, accepted }
+    func evaluate(_ row: Row, legacy: LegacyFixture = .none, using setup: LocalSetup? = nil,
                   privateFinal: ((String) throws -> Void)? = nil) async throws -> Receipt {
         guard ["draft","hostOnly"].contains(row.kind), ["zh-Hans","en"].contains(row.language),
               ["cloudReply","localReply"].contains(row.route),
@@ -122,7 +124,12 @@ struct AboutMeGatewayTests {
         for (index, write) in row.profileWrites.enumerated() {
             let edit = AboutMeEdit(workspace: workspace, field: .preferredName, revision: index,
                                    action: write.map(AboutMeEdit.Action.set) ?? .clear)
-            do { try await s.store.update { try $0.editAboutMe(edit, device: f.owner) } }
+            do {
+                try await s.store.update { state in
+                    if legacy == .none { try state.editAboutMe(edit, device: f.owner) }
+                    else { try state.seedLegacyDetail(edit, device: f.owner) }
+                }
+            }
             catch {
                 out.invalidWrite = index + 1
                 out.phase = "write"
@@ -131,7 +138,7 @@ struct AboutMeGatewayTests {
             }
             if row.selectedRevision == index + 1 {
                 let preview = try await s.store.update { state in
-                    try state.previewPreferredName(.init(workspace: workspace, draft: .init(f.chat), model: local),
+                    try state.seedLegacyChoice(.init(workspace: workspace, draft: .init(f.chat), model: local),
                                                    device: f.peer)
                 }
                 guard let use = preview.use else {
@@ -166,7 +173,11 @@ struct AboutMeGatewayTests {
             cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
             toolkitResourceID: nil, toolkitMailAccountID: nil, selection: selection, expectedRoute: route, requestID: UUID())
         do {
-            _ = try await s.message(in: f.chat.id, input: input, deviceID: f.peer, preferredNameRoute: selection != nil)
+            if legacy == .accepted {
+                try await s.seedAcceptedName(in: f.chat.id, input: input, deviceID: f.peer)
+            } else {
+                _ = try await s.message(in: f.chat.id, input: input, deviceID: f.peer, preferredNameRoute: selection != nil)
+            }
             out.accepted = true
         } catch {
             out.phase = "admission"
@@ -265,8 +276,16 @@ struct AboutMeGatewayTests {
         try output.write(to: URL(fileURLWithPath: dest), options: .withoutOverwriting)
     }
 
+    @Test func offlineInputCannotOptIntoLegacyAdmission() async throws {
+        let row = Row(id: "new", kind: "hostOnly", language: "en", userText: "Draft.",
+                      profileWrites: ["Orchid"], selectedRevision: 1, replayUsedSelection: true, route: "localReply")
+        let denied = try await evaluate(row)
+        #expect(denied.invalidWrite == 1 && !denied.accepted)
+        #expect(denied.checkpoints["write"] == Checkpoint(tasks: 0, queued: 0, dispatched: 0, localCalls: 0, cloudCalls: 0))
+    }
+
     @Test func selectedAndRevokedWithPositiveControls() async throws {
-        for mode in ["selected","changed","same","clear","ordinary","cloud","switched"] {
+        for mode in ["accepted","selected","changed","same","clear","ordinary","cloud","switched"] {
             let writes: [String?] = switch mode {
             case "changed": ["Orchid", "Amber"]
             case "same": ["Orchid", "Orchid"]
@@ -276,8 +295,8 @@ struct AboutMeGatewayTests {
             let receipt = try await evaluate(Row(id: "a", kind: "draft", language: "en",
                 userText: "Draft an introduction.", profileWrites: writes,
                 selectedRevision: ["ordinary","cloud"].contains(mode) ? nil : 1, replayUsedSelection: true,
-                route: ["cloud","switched"].contains(mode) ? "cloudReply" : "localReply"))
-            if mode == "selected" {
+                route: ["cloud","switched"].contains(mode) ? "cloudReply" : "localReply"), legacy: mode == "accepted" ? .accepted : .saved)
+            if mode == "accepted" {
                 #expect(receipt.completed && receipt.noAdditionalContext && receipt.restricted)
                 #expect(receipt.localCalls == 1 && receipt.cloudCalls == 0 && receipt.selectedNameBlocks == 1)
                 #expect(receipt.duplicateCreatedTask == false && receipt.reissuedAccepted == false)

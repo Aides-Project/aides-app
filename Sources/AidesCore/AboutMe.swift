@@ -36,6 +36,22 @@ package struct AboutMe: Codable, Sendable {
     }
 }
 
+/// The time zone page can offer management of a legacy value without
+/// requesting the value itself. This DTO is never persisted.
+package struct WorkspacePreferences: Codable, Sendable {
+    package let workspace: UUID
+    package let scheduleTimeZone: AboutMeValue
+    package let preferredNameRevision: Int
+    package let hasSavedName: Bool
+
+    package init(_ settings: AboutMe) {
+        workspace = settings.workspace
+        scheduleTimeZone = settings.scheduleTimeZone
+        preferredNameRevision = settings.preferredName.revision
+        hasSavedName = settings.preferredName.value != nil
+    }
+}
+
 package struct AboutMeEdit: Codable, Sendable {
     package enum Action: Codable, Sendable { case set(String), clear }
     package let workspace: UUID

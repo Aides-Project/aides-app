@@ -20,7 +20,7 @@ struct AboutMeMLXTests {
             userText: "Introduce me.", profileWrites: ["Aspen"], selectedRevision: 1,
             replayUsedSelection: false, route: "localReply")
         var privateAnswers = [String]()
-        let receipt = try await AboutMeGatewayTests().evaluate(row, using: { f in
+        let receipt = try await AboutMeGatewayTests().evaluate(row, legacy: .accepted, using: { f in
             let store = f.service.store
             let library = try await ReviewTestLibrary(root: f.root, store: store)
             let model = try #require(await store.snapshot().app.models.first { $0.kind == .mlx && $0.canRun })

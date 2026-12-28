@@ -34,6 +34,8 @@ python3 -B scripts/continuity-eval/score-plans.py "$OUT/plan-mlx.json" --key "$K
 
 ## 关于我 · 合成起草
 
+当前版本已停用称呼的新填和选用。下述流程保留用于核查旧版行为。当前主机收到非空 `profileWrites` 时，首笔新填应在 `write` 阶段被拒绝，不生成草稿。重放输入不能开启旧版授权。旧记录恢复、已受理请求回执和历史隔离使用 `AboutMeRouteTests`、`AboutMeOutboundTests` 和 `IntegratedStorageTests` 验证。
+
 使用同一份合成 JSONL 输入。CPU 入口为 `scripts/test-about-me.sh 输入.jsonl 输出.jsonl`，仅使用调试构建的进程内接收器。模型版在预留时段运行以下命令。
 
 CPU 脚本在检测到已有 MLX 调试模块时自动复用独立的 `.build/about-me-cpu`。首次切换需单独编译，离线环境可用 `AIDES_SWIFT_CACHE` 指向隔离准备好的 Swift 包缓存。原有 MLX 产物不会被移动或清除。

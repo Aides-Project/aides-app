@@ -12,7 +12,7 @@ struct AboutMeTests {
         let name = AboutMeEdit(workspace: workspace, field: .preferredName, revision: 0, action: .set("  Orchid-兰  "))
         let time = AboutMeEdit(workspace: workspace, field: .scheduleTimeZone, revision: 0, action: .set("Asia/Tokyo"))
         #expect(throws: (any Error).self) { try state.editAboutMe(name, device: UUID()) }
-        try state.editAboutMe(name, device: f.owner)
+        try state.seedLegacyDetail(name, device: f.owner)
         try state.editAboutMe(time, device: f.peer)
         let prefs = try state.aboutMe(workspace: workspace, device: f.peer)
         #expect(prefs.preferredName.value == "Orchid-兰")
@@ -47,14 +47,14 @@ struct AboutMeTests {
         initial.tokenOwners = ["synthetic": owner.id]
         #expect(!initial.containsUserData(ignoringLocalDevice: owner.id))
         let edit = AboutMeEdit(workspace: id, field: .preferredName, revision: 0, action: .set("Lily"))
-        try initial.editAboutMe(edit, device: owner.id)
+        try initial.seedLegacyDetail(edit, device: owner.id)
         let oldRows = try initial.workspaceRows()
         _ = try StateStore(directory: root, defaultState: initial)
         #expect(HostWorkspace(directory: root).containsUserData(ignoringLocalDevice: owner.id))
         var live = try #require(try StateStore<ServerState>.readExisting(directory: root))
         #expect(try live.aboutMe(workspace: id, device: owner.id).preferredName.value == "Lily")
         try live.editAboutMe(.init(workspace: id, field: .preferredName, revision: 1, action: .clear), device: owner.id)
-        try live.editAboutMe(.init(workspace: id, field: .preferredName, revision: 2, action: .set("Lily")), device: owner.id)
+        try live.seedLegacyDetail(.init(workspace: id, field: .preferredName, revision: 2, action: .set("Lily")), device: owner.id)
         #expect(throws: (any Error).self) { try live.editAboutMe(edit, device: owner.id) }
         let snapshot = try live.workspaceSnapshot()
         let key = "aboutMe:" + id.uuidString

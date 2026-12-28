@@ -14,12 +14,12 @@ struct AboutMeHistoryTests {
         let id = try #require(base.workspaceID)
         let route = try #require(ChatModelRoute(f.model, in: base.app))
         try await store.update { state in
-            try state.editAboutMe(.init(workspace: id, field: .preferredName, revision: 0, action: .set("Fern")), device: f.owner)
+            try state.seedLegacyDetail(.init(workspace: id, field: .preferredName, revision: 0, action: .set("Fern")), device: f.owner)
         }
         _ = try await chat.reply("Here is an old draft.", answer: "Older alternative QNX")
         for index in [1, 2] {
             let selection = try await store.update { state in
-                let preview = try state.previewPreferredName(.init(workspace: id, draft: .init(f.chat), model: route), device: f.peer)
+                let preview = try state.seedLegacyChoice(.init(workspace: id, draft: .init(f.chat), model: route), device: f.peer)
                 var value = TurnSelection(revision: state.contextRevision ?? 0)
                 value.modelID = f.model.id
                 value.preferenceRevision = state.app.settings.preferenceRevision
@@ -29,7 +29,7 @@ struct AboutMeHistoryTests {
             let input = NewMessage(text: "Draft my introduction \(index) Zephyr.", modelID: f.model.id, approveCloud: false,
                 cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil, toolkitResourceID: nil,
                 toolkitMailAccountID: nil, selection: selection, expectedRoute: route, requestID: UUID())
-            _ = try await f.service.message(in: f.chat.id, input: input, deviceID: f.peer, preferredNameRoute: true)
+            try await f.service.seedAcceptedName(in: f.chat.id, input: input, deviceID: f.peer)
             let claim = try #require(try await store.claimQueuedReply())
             let current = await store.snapshot()
             #expect(current.context.traces[claim.run.id]?.restricted == true)
@@ -61,8 +61,8 @@ struct AboutMeHistoryTests {
         let route = try #require(ChatModelRoute(f.model, in: base.app))
         let draft = Chat(title: "New Chat", role: .task)
         let selection = try await store.update { state in
-            try state.editAboutMe(.init(workspace: id, field: .preferredName, revision: 0, action: .set("Fern")), device: f.peer)
-            let preview = try state.previewPreferredName(.init(workspace: id, draft: .init(draft), model: route), device: f.peer)
+            try state.seedLegacyDetail(.init(workspace: id, field: .preferredName, revision: 0, action: .set("Fern")), device: f.peer)
+            let preview = try state.seedLegacyChoice(.init(workspace: id, draft: .init(draft), model: route), device: f.peer)
             var value = TurnSelection(revision: state.contextRevision ?? 0)
             value.modelID = f.model.id
             value.preferenceRevision = state.app.settings.preferenceRevision
@@ -74,7 +74,7 @@ struct AboutMeHistoryTests {
         let input = NewMessage(text: "My private opening line", modelID: f.model.id, approveCloud: false,
             cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil, toolkitResourceID: nil,
             toolkitMailAccountID: nil, selection: selection, expectedRoute: route, requestID: UUID())
-        _ = try await f.service.message(in: draft.id, input: input, deviceID: f.peer, preferredNameRoute: true)
+        try await f.service.seedAcceptedName(in: draft.id, input: input, deviceID: f.peer)
         let live = await store.snapshot()
         let chat = try #require(live.app.chats.first { $0.id == draft.id })
         #expect(chat.title == "New Chat" && chat.awaitsAutomaticTitle != true)

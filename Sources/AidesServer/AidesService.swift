@@ -313,6 +313,11 @@ struct AidesService: Sendable {
                 return latest.chatState(for: deviceID)
             }
         }
+        // Keep the dedicated route for lost acknowledgements only. Never
+        // reinterpret an old ticket as a new ordinary or message-only turn.
+        guard !preferredNameRoute else {
+            throw Abort(.gone, reason: "Preferred names are no longer available for new replies.")
+        }
         let labels = attachments.map(\.label)
         let messageID = input.requestID.map { ChatSubmission.messageID(device: deviceID, chat: id, request: $0) } ?? UUID()
         let original = Message(text, role: .user, attachments: labels.isEmpty ? nil : labels, id: messageID)
@@ -393,12 +398,6 @@ struct AidesService: Sendable {
                 throw Abort(.conflict, reason: "Select the attachments again before sending another message.")
             }
             let scope = try state.resolve(state.app.chats[index])
-            if let use = input.selection?.preferredName {
-                try state.consumePreferredName(use, device: deviceID, chat: state.app.chats[index], model: model, task: replyID)
-                if state.app.chats[index].messages.isEmpty {
-                    state.app.chats[index].disableAutomaticTitle()
-                }
-            }
             let message = try snapshots.attach(to: original, scope: scope, state: &state)
             state.app.chats[index].messages.append(message)
             if input.modelID != nil { state.app.chats[index].modelID = model.id }
