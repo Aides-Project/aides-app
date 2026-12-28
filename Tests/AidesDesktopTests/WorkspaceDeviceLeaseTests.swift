@@ -75,8 +75,8 @@ private final class LeaseTransport: URLProtocol, @unchecked Sendable {
 @MainActor
 private final class LeaseServer {
     let device = UUID()
-    let workspace = UUID()
-    let generation = UUID()
+    let workspace: UUID
+    let generation: UUID
     private let ticket = UUID()
     private let lease = UUID()
     private let expiry = Date.now.addingTimeInterval(45)
@@ -90,7 +90,26 @@ private final class LeaseServer {
     var artworkIndex: ComponentJSON?
     var home: HomeAgentSnapshot?
     var homeReads = 0
+    var bootstrapReads = 0
     private var pending: SyncBootstrap?
+
+    init(workspace: UUID = UUID(), generation: UUID = UUID()) {
+        self.workspace = workspace
+        self.generation = generation
+    }
+
+    func advance(to revision: Int, invalidate: Bool = false) throws {
+        let poll = try #require(changes)
+        let url = try #require(poll.request.url)
+        let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+        #expect(query?.first { $0.name == "after" }?.value == baseline(revision - 1).cursor.token)
+        let next = baseline(revision)
+        let commit = SyncCommit(position: next.cursor.position, previousRevision: revision - 1, revision: revision,
+                                events: [], patches: [], invalidate: invalidate)
+        if invalidate { pending = next }
+        changes = nil
+        try poll.respond(SyncPage(cursor: next.cursor, revision: revision, hasMore: false, reset: false, commits: [commit]))
+    }
 
     func baseline(_ revision: Int, generation: UUID? = nil, workspace: UUID? = nil) -> SyncBootstrap {
         var state = AppState()
@@ -114,6 +133,8 @@ private final class LeaseServer {
             #expect(changes == nil, "Only one changes poll should be live")
             changes = connection
         case "/api/v1/sync/bootstrap":
+            #expect(connection.request.httpMethod == "GET")
+            bootstrapReads += 1
             try connection.respond(try #require(pending))
             pending = nil
         case "/api/v1/home":
@@ -268,6 +289,73 @@ struct WorkspaceDeviceLeaseTests {
             try poll.respond(["reason": "revoked"], status: 401)
             try await waitFor { !workspace.isConnected }
             #expect(workspace.home.snapshot == nil && !workspace.home.supported)
+        }
+    }
+
+    @Test func homeChangesReachBothLiveSubscriptionsWithoutWorkspaceBootstrapGETs() async throws {
+        let id = UUID(), generation = UUID()
+        let peers = (0..<2).map { _ in LeaseServer(workspace: id, generation: generation) }
+        let clients = peers.map { _ in Workspace() }
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [LeaseTransport.self]
+        let session = URLSession(configuration: config)
+        defer {
+            for (workspace, peer) in zip(clients, peers) {
+                workspace.stopTestPeer()
+                peer.delayed?.resume()
+                LeaseTransport.peers[peer.device] = nil
+            }
+            session.invalidateAndCancel()
+        }
+        func ready(_ revision: Int) -> Bool {
+            zip(clients, peers).allSatisfy { workspace, peer in
+                workspace.state.revision == revision && workspace.home.snapshot?.revision == revision &&
+                    peer.changes != nil && peer.delayed != nil
+            }
+        }
+        try await ServerClient.$testSession.withValue(session) {
+            var item = HomeAgentItem(id: "source", version: "v1", kind: .waiting)
+            for (workspace, peer) in zip(clients, peers) {
+                peer.home = HomeAgentSnapshot(workspaceID: id, revision: 5)
+                peer.home?.items = [item]
+                LeaseTransport.peers[peer.device] = peer
+                workspace.testingAppleRegistry = peer.registry
+                try workspace.activateTestPeer(peer.baseline(5), device: peer.device)
+            }
+            try await waitFor { ready(5) }
+            var ask = HomeAgentAction(workspaceID: id, action: .ask, item: item)
+            ask.conversationID = UUID()
+            ask.question = "Why now?"
+            _ = try await clients[0].home.perform(ask)
+            peers[1].home = HomeAgentSnapshot(workspaceID: id, revision: 6)
+            peers[1].home?.items = [item]
+            for peer in peers { try peer.advance(to: 6) }
+            try await waitFor { ready(6) }
+            #expect(peers.map(\.homeReads) == [1, 2])
+            #expect(clients[0].home.snapshot?.conversations.count == 1)
+            #expect(clients[1].home.snapshot?.conversations.isEmpty == true)
+
+            item.isRead = true
+            for peer in peers {
+                let previous = try #require(peer.home)
+                peer.home = HomeAgentSnapshot(workspaceID: id, revision: 7)
+                peer.home?.conversations = previous.conversations
+                peer.home?.items = [item]
+                try peer.advance(to: 7)
+            }
+            try await waitFor { ready(7) }
+            #expect(peers.map(\.homeReads) == [2, 3])
+            #expect(peers.map(\.bootstrapReads) == [0, 0])
+            #expect(clients.allSatisfy { $0.home.snapshot?.items.first?.isRead == true })
+
+            // A real business invalidation must still reconnect both clients.
+            for peer in peers {
+                peer.home = HomeAgentSnapshot(workspaceID: id, revision: 8)
+                try peer.advance(to: 8, invalidate: true)
+            }
+            try await waitFor { ready(8) }
+            #expect(peers.map(\.bootstrapReads) == [1, 1])
+            #expect(clients.allSatisfy { $0.home.snapshot?.items.isEmpty == true })
         }
     }
 
