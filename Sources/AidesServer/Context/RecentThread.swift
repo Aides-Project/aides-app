@@ -517,6 +517,23 @@ extension TaskContext {
         let identifiers = topic.identifiers
         let words = Set(topic.searchTerms)
         guard identifiers.count <= 1, words.count >= 3 else { return }
+        // Only consider an unambiguous, repeated proper name in the
+        // middle of a sentence. "Harbor East" is not "Harbor". This
+        // affects priority only, never access or the truth of a claim.
+        func singleName(in text: String) -> String? {
+            var name: String?
+            for match in text.matches(of: /\b\p{Lu}[\p{L}\p{M}-]+(?:[ \t]+\p{Lu}[\p{L}\p{M}-]+)*\b/) {
+                guard match.range.lowerBound != text.startIndex,
+                      let before = text[..<match.range.lowerBound].last(where: { !$0.isWhitespace }),
+                      !".!?".contains(before) else { continue }
+                let token = match.output.lowercased()
+                guard token.count >= 4, words.contains(token),
+                      name == nil || name == token else { return nil }
+                name = token
+            }
+            return name
+        }
+        let name = identifiers.isEmpty ? singleName(in: question) : nil
         // Each admission needs an independent match. A shared code or
         // general verb alone is not a field or subject.
         func sufficient(_ hits: Set<String>) -> Bool {
@@ -525,7 +542,8 @@ extension TaskContext {
             // A common field can belong to several subjects. Two ordinary
             // words alone cannot bind the owner of that field across gaps.
             return detail.count >= 3 ||
-                (!identifiers.isEmpty && detail.lazy.filter { $0.count >= 4 }.prefix(2).count == 2)
+                ((!identifiers.isEmpty || name.map(detail.contains) == true) &&
+                 detail.lazy.filter { $0.count >= 4 }.prefix(2).count == 2)
         }
         var shared = words
         var anchors = [Int]()
@@ -555,6 +573,8 @@ extension TaskContext {
             guard overlap.count >= 2, sufficient(words.intersection(overlap)),
                   RecallPolicy.direct(user.text) == user.text,
                   HistoryQuery(user.text).identifiers == identifiers else { continue }
+            if let name, overlap.contains(name), overlap.count == 2,
+               singleName(in: user.text) != name { continue }
             let common = shared.intersection(overlap)
             // No chain by transitivity. All members, including the initial
             // condition, must still share the same anchors with the question.
@@ -564,6 +584,9 @@ extension TaskContext {
         }
         guard anchors.count >= (topic.hasIdentifier ? 2 : 3),
               let newest = anchors.first, let oldest = anchors.last, newest - oldest >= anchors.count else { return }
+        if identifiers.isEmpty, shared.count == 2 {
+            guard let name, anchors.allSatisfy({ singleName(in: turns[$0][0].text) == name }) else { return }
+        }
         // Keep a directly adopted proposal with its actual user response.
         // Do not extend an older excerpt to a missing or unchecked answer.
         for i in anchors where turns.indices.contains(i + 1) {
