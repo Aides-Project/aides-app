@@ -30,7 +30,7 @@ package enum FileAction: String, Codable, Sendable, CaseIterable {
         // conjunction bounded; don't skip over a request to a second person.
         let joined = #"(?:[\p{Han}&&[^请你您]]{1,4}并(?:且)?)?"#
         let location = #"(?:在\#(part){1,16}?)?"#
-        let speaker = #"(?:^\s*|是)我(?:们)?(?:刚刚?|[上昨前去]个?[天日周月年])?\#(location)"#
+        let speaker = #"(?:^\s*|是)我(?:们)?(?:刚[才刚]?|已(?:经)?|[昨前]天|上个?[周月]|去年)?\#(location)"#
         let aspect = #"(?=保存(?:[好完]?[了过]|的|[到在为成]\#(part){1,24}了))"#
         let status = #"(?:^|[：:]|显示\#(part){0,16}?)\s*(?=保存(?:成功|完成)\s*$)"#
         let prefix = #"已(?:经)?\#(object)\#(joined)"#

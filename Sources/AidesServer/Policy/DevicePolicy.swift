@@ -110,14 +110,26 @@ extension Policy {
         if action == .organize || action == .save, !cloud, matches.isEmpty, !host, !here,
            request.selection == nil, request.projectWork == nil, request.handoffDigest == nil,
            request.sensitiveReply == nil, state.pendingChatAttachments?[request.taskID] == nil,
-           q.range(of: #"文件|文档|目录|桌面|磁盘|硬盘|下载|电脑|设备|路径|[/\\]|\.[a-z0-9]{1,12}\b|\b(?:files?|folders?|director(?:y|ies)|documents?|desktop|downloads?|drive|disk|device|computer|mac|pc)\b"#,
+           q.range(of: #"桌面|磁盘|硬盘|下载|电脑|设备|路径|[/\\]|\.[a-z0-9]{1,12}\b|\b(?:desktop|downloads?|drive|disk|device|computer|mac|pc)\b"#,
                    options: .regularExpression) == nil {
-            if action == .organize {
+            let document = #"文件|文档|目录|\b(?:files?|folders?|director(?:y|ies)|documents?)\b"#
+            let mentionsDocument = q.range(of: document, options: .regularExpression) != nil
+            if action == .organize, !mentionsDocument {
                 let other = q.replacingOccurrences(of: "整理", with: " ").replacingOccurrences(of: "organize", with: " ")
                 if FileAction.intent(other) == nil { action = nil }
-            } else if FileAction.onlyReportsCompletedSave(q) {
-                action = nil
-            } else {
+            } else if action == .save, FileAction.onlyReportsCompletedSave(q) {
+                // A catalog in a separate completed statement need not be
+                // the object of the save. Require a full sentence boundary
+                // and no action in that statement. Paths stay global above.
+                let done = #"^\s*(?:[\p{Han}&&[^请你您]]{1,24}已[\p{Han}&&[^请你您]]{1,16}|(?:the|my|our) [a-z ]{1,40} (?:was|were|has been|have been) [a-z]+ed)\s*$"#
+                if !mentionsDocument || q.split(whereSeparator: { "。.\n".contains($0) }).allSatisfy({ sentence in
+                    let s = String(sentence)
+                    return s.range(of: document, options: .regularExpression) == nil ||
+                        (FileAction.intent(s) == nil && s.range(of: done, options: .regularExpression) != nil)
+                }) {
+                    action = nil
+                }
+            } else if !mentionsDocument {
                 // A single attributed quotation at the end can describe
                 // a notice. Never remove an action outside the quotation
                 // or infer that the described operation actually happened.
