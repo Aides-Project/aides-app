@@ -11,6 +11,7 @@ struct HomeAgentPage: View {
     @Environment(\.desktopTypography) private var type
     @Environment(\.appearsActive) private var active
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.chatMessageNavigation) private var chatNavigation
     @ViewState private var focus = ChatComposerFocus()
     @ViewState private var mounted = false
@@ -157,6 +158,17 @@ struct HomeAgentPage: View {
                 .scrollPosition(checking ? .constant(reading.scroll.wrappedValue) : reading.scroll)
                 .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y > 2 } action: { _, below in
                     readingBelowTop = below
+                }
+                .mask {
+                    // The last item rests above the fade thanks to the 24 pt bottom inset.
+                    VStack(spacing: 0) {
+                        Color.black
+                        if shortWindow && !reduceTransparency && !palette.increased {
+                            LinearGradient(colors: [.black, .black.opacity(0.08), .clear],
+                                           startPoint: .top, endPoint: .bottom)
+                                .frame(height: 24)
+                        }
+                    }
                 }
             }
             if let failure = reading.failure {
