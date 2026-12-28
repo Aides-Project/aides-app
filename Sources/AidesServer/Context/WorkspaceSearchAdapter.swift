@@ -162,17 +162,8 @@ struct WorkspaceReadBasis: Codable, Sendable {
         for adapter in WorkspaceAdapters.all {
             if let selectedKinds, adapter.kinds.isDisjoint(with: selectedKinds) { continue }
             if !recall && (adapter.kinds.contains(.memory) || adapter.kinds.contains(.message)) { continue }
-            var frozen = !automaticDocuments && adapter is DocumentWorkspaceAdapter
+            let frozen = !automaticDocuments && adapter is DocumentWorkspaceAdapter
                 ? WorkspaceFileGrant.frozen(in:state) : try adapter.freeze(in: state)
-            if selectedKinds == nil, adapter.kinds.contains(.message), state.disabledMemory?.isEmpty == false {
-                for chat in state.app.chats where frozen["chat/\(chat.id)"] != nil {
-                    guard let owner = try? state.resolve(chat),
-                          owner.path.allSatisfy({ state.disabledMemory?.contains($0) != true }) else {
-                        frozen["chat/\(chat.id)"] = nil
-                        continue
-                    }
-                }
-            }
             entries[Self.name(adapter)] = frozen
         }
         grants = entries

@@ -72,13 +72,28 @@ struct MemoryWorkspaceAdapter: WorkspaceSearchAdapter {
         return true
     }
 
+    private struct AutomaticGrant: Encodable {
+        let path: [ContextScope]
+        let epochs: [UUID?]
+    }
+
+    // Only the original path matters. Old path-only grants remain valid
+    // until the first change to one of its automatic-memory settings.
+    private func automaticStamp(_ path: [ContextScope], in state: ServerState) throws -> String? {
+        if let disabled = state.disabledMemory, !disabled.isDisjoint(with: path) { return nil }
+        guard let epochs = state.automaticEpochs, path.contains(where: { epochs[$0] != nil }) else {
+            return try TaskBasis.fingerprint(path)
+        }
+        return try TaskBasis.fingerprint(AutomaticGrant(path: path, epochs: path.map { epochs[$0] }))
+    }
+
     // Messages are append-only. Completion revisions are assigned by the
     // host, so admission need not load, hash or persist every conversation.
     func freeze(in state: ServerState) throws -> [String: String] {
         var grants = ["cutoff": String(state.app.revision)]
         for chat in state.app.chats where chat.archivedAt == nil {
             guard let scope = try? state.resolve(chat) else { continue }
-            grants["chat/\(chat.id)"] = try TaskBasis.fingerprint(scope.path)
+            grants["chat/\(chat.id)"] = try automaticStamp(scope.path, in: state)
         }
         for note in state.context.notes.values where note.availableForRead(through: state.app.revision) {
             guard let owner = Owner(note.scope, state: state) else { continue }
@@ -104,7 +119,7 @@ struct MemoryWorkspaceAdapter: WorkspaceSearchAdapter {
             guard source.version <= cutoff, let id = source.chat, let expected = frozen["chat/\(id)"] else { return false }
             let scope = ResolvedScope(workspaceID: source.workspace, areaID: source.area, projectID: source.project,
                                       chatID: id, revision: 0)
-            return expected == (try? TaskBasis.fingerprint(scope.path))
+            return expected == (try? automaticStamp(scope.path, in: state))
         default: return false
         }
     }
@@ -116,12 +131,6 @@ struct MemoryWorkspaceAdapter: WorkspaceSearchAdapter {
               request.deviceID == access.device, allows(source, frozen: frozen, in: access.state) else { return false }
         if source.kind == .memory {
             return (access.state.context.notes[source.id]?.revision ?? .max) <= request.cutoff
-        }
-        if source.kind == .message, let id = source.chat, access.state.disabledMemory?.isEmpty == false,
-           request.selection?.workspaceSources?.contains(source) != true {
-            let origin = ResolvedScope(workspaceID:source.workspace,areaID:source.area,projectID:source.project,
-                                       chatID:id,revision:0)
-            guard origin.path.allSatisfy({ access.state.disabledMemory?.contains($0) != true }) else { return false }
         }
         return source.version <= request.cutoff
     }
