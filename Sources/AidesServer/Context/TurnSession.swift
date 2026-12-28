@@ -365,8 +365,13 @@ struct ReadConditions: Sendable {
         // The preceding instruction must name the full label. A shorter
         // mention now may corroborate an explicit binding, never select it.
         let title = name.lowercased()
-        let topic = title.wholeMatch(of: /([a-z]{3,}) [a-z]+/).map { String($0.1) } ?? title
-        let target = #"(?<![\w-])"# + NSRegularExpression.escapedPattern(for: topic) + #"(?![\w-]|\s+\d)"#
+        let full = NSRegularExpression.escapedPattern(for: title)
+        let alias = title.wholeMatch(of: /([a-z]{3,}) [a-z]+/).map {
+            // Require a complete name boundary. Do not interpret the first
+            // word of a different compound name as the selected list.
+            #"|\#($0.1)(?=$|[.,，。]|\s+(?:using|with|for|according to)\s+|的)"#
+        } ?? ""
+        let target = #"(?<![\w-])(?:\#(full)(?![\w-]|\s+\d)\#(alias))"#
         guard question.range(of: target, options: .regularExpression) != nil else { return false }
         var body = text.lowercased().trimmingCharacters(in: .whitespaces.union(CharacterSet(charactersIn: ".。")))
             .replacingOccurrences(of: correction, with: "", options: .regularExpression)
@@ -579,6 +584,7 @@ struct TurnSession: Sendable {
     // that the user's remaining goals, methods or sources are satisfied.
     private var pageReceipt: (fingerprint: String, count: Int, limit: Int, partial: Bool)?
     private(set) var completedPageCount: Int?
+    private var incompletePageCount: Int?
     private var advertised = Set<String>()
     private let suffix: String
     private let actionSuffix: String
@@ -607,6 +613,7 @@ struct TurnSession: Sendable {
         try current.validateDevices(in: state)
         if current.sequence > 0, var combined = conditions {
             completedPageCount = nil
+            incompletePageCount = nil
             for item in current.entries {
                 let additional = ReadConditions(item.text, operations: catalog.operations)
                 combined.forbidden = combined.forbidden || additional.forbidden
@@ -891,6 +898,7 @@ struct TurnSession: Sendable {
     // recovery. Never infer it from a count of bindings or a model claim.
     private mutating func checkFirstPage() throws {
         completedPageCount = nil
+        incompletePageCount = nil
         guard local, let cap = conditions?.rowCeiling, let last = checked.last,
               last.operation == .read_operation, last.outcome == .hit, let target = last.target,
               last.points.count == 1, let point = last.points.first, !last.automatic,
@@ -928,14 +936,22 @@ struct TurnSession: Sendable {
         } else if !prior.isEmpty { return }
         let selected = action.explicit && selection?.approved == [target.id] &&
             (catalog.operations.count == 1 || conditions?.scope == [target.id]) && catalog.resources.isEmpty
-        let first = Lookup(op: .read_operation, handle: nil, query: nil, filter: nil, input: .object(["limit": .int(cap)]))
-        guard try Read.key(first, target: target) == last.fingerprint,
-              let data = try? JSONDecoder().decode(CJ.self, from: Data(items[index].text.utf8)),
+        guard let data = try? JSONDecoder().decode(CJ.self, from: Data(items[index].text.utf8)),
               data["revision"]?.intValue == revision, let total = data["total"]?.intValue,
-              let count = data["items"]?.arrayValue?.count, count > 0, count == min(total, cap),
+              let count = data["items"]?.arrayValue?.count, count > 0, count <= min(total, cap),
               ReadConditions.firstPageGoal(question, action: action, method: method?.entry.name,
                                            selected: selected, returned: count) == cap
         else { return }
+        // A smaller, valid first-page read proves only its own rows. It
+        // cannot discharge a larger explicit request, even after a restart.
+        let short = count < min(total, cap)
+        let first = Lookup(op: .read_operation, handle: nil, query: nil, filter: nil,
+                           input: .object(["limit": .int(short ? count : cap)]))
+        guard try Read.key(first, target: target) == last.fingerprint else { return }
+        if short {
+            incompletePageCount = count
+            return
+        }
         items[index].required = true
         completedPageCount = count
     }
@@ -1286,6 +1302,9 @@ struct TurnSession: Sendable {
     }
 
     var readConstraint: String? {
+        if let count = incompletePageCount, let cap = conditions?.rowCeiling {
+            return "Only \(count) of the requested first \(cap) rows were verified. Report the gap if it remains."
+        }
         if let count = completedPageCount, let cap = conditions?.rowCeiling {
             // The planning menu does not accompany the final reply. Only
             // attest to an explicit choice when the obligatory page matches
@@ -1724,7 +1743,7 @@ struct TurnSession: Sendable {
     }
 
     var missingCount: Int {
-        let gap = planningIncomplete || pendingPage ||
+        let gap = planningIncomplete || pendingPage || incompletePageCount != nil ||
             ((calls > 0 || !checked.isEmpty || !consulted.isEmpty) && verifiedCount == 0)
         return analysisGaps + max(gaps.count, gap ? 1 : 0)
     }
