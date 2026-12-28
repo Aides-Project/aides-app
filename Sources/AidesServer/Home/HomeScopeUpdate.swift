@@ -36,10 +36,10 @@ struct HomeTurnIntent {
     enum Target { case independent, single, page, population, unresolved }
     enum Operation { case explanation, progress, draft, receipt, replies }
     let request: HomeListIntent
-    let query: HomeOverviewQuery
-    let update: HomeScopeUpdate
-    let target: Target
-    let operation: Operation
+    private(set) var query: HomeOverviewQuery
+    private(set) var update: HomeScopeUpdate
+    private(set) var target: Target
+    private(set) var operation: Operation
     let writing: HomeWriting
 
     init(_ text: String, initial: Bool, devices: [(id: UUID, name: String)] = []) {
@@ -83,9 +83,80 @@ struct HomeTurnIntent {
         else if intent.verifiesExternalOutcome { operation = .receipt }
         else { operation = .progress }
     }
+
+    /// A single selection can supply an omitted subject, never a missing
+    /// receipt. Reuse the ordinary detail lookup to revalidate its pins.
+    func resolvingFollowUp(in conversation: HomeAgentConversation, question: String) -> Self {
+        let last = conversation.turns.last
+        let count = max(last?.tasks?.count ?? 0, last?.itemVersions?.count ?? 0)
+        guard conversation.itemVersion != nil || count == 1,
+              writing == .none, !request.asksWithoutSources, !request.isDefinition else { return self }
+        var turn = self
+        if HomeReplyHistory.freshTopic(question) {
+            if query.focus == .general {
+                turn.operation = .explanation
+                turn.target = .independent
+                turn.update = .independent
+            }
+            return turn
+        }
+        let language = request.language
+        guard !request.quoted, !request.subject.ambiguous, !request.originVerb, !request.localDevice,
+              !request.originClause.blocked, request.originClause.name == nil, query.deviceRole == nil,
+              !query.conflictingDeviceRoles, !request.containsTargetRestriction, query.relation == nil,
+              !query.currentPage, query.positions.isEmpty, query.absolutePosition == nil,
+              !request.wholeWorkspace, !request.earlierPopulation, !language.priorReplyGroup,
+              !language.wantsComparison, !language.exceptionsOnly, query.focus != .change else { return self }
+        if request.asksAboutCurrentTiming {
+            turn.operation = .progress
+        } else if operation == .explanation {
+            return self
+        } else if request.checksDeliveryEvidence {
+            turn.operation = .receipt
+        } else if request.checksSelectedReply {
+            turn.operation = .replies
+        } else { return self }
+        turn.target = .single
+        turn.update = .keep
+        turn.query.focus = turn.operation == .receipt ? .general : .detail
+        turn.query.replyCheck = false
+        return turn
+    }
 }
 
 extension HomeListIntent {
+    /// "Now" is the subject of the question, or qualifies a decision
+    /// about the selected case. A time adverb alone is insufficient.
+    fileprivate var asksAboutCurrentTiming: Bool {
+        let line = language.text
+        guard line.contains(/为什么|\bwhy\b/) else { return false }
+        if line.contains(/为什么(?:偏偏|是|要|非得)*现在|^why (?:is )?(?:right )?now\b/) {
+            return line.hasSuffix("现在") || line.contains(/\bnow\b|提醒|处理|确认|决定|介入|紧急|需要我/)
+        }
+        return line.contains(/\b(?:now|timing|urgent)\b|现在|此时|时机|紧急/) &&
+            (singleReference || line.contains(/\b(?:it|this|my|me|attention|reminder)\b|提醒我|我(?:要|得)|需要我/))
+    }
+
+    fileprivate var checksDeliveryEvidence: Bool {
+        let line = language.text
+        let proof = line.contains(/\b(?:proof|evidence|receipt|confirmation)\b|回执|凭证|证明|证据/)
+        let result = line.contains(/\b(?:delivery|execution|recipient|received|sent)\b|交付|执行|对方|签收|收到/)
+        return proof && (result || asksForExternalProof || line.contains(/\breceipt\b|回执/)) ||
+            asksForExternalProof && !language.replyPredicate
+    }
+
+    /// Check only a closed reply predicate. Any outstanding noun can
+    /// name another person, task or device and must not be discarded.
+    fileprivate var checksSelectedReply: Bool {
+        guard language.replyPredicate, !language.waitingForUser,
+              !language.unsupportedFilter, !language.asksForTotal,
+              language.words.isDisjoint(with: ["they", "all", "every", "each", "tasks", "jobs"]),
+              !language.text.contains(/哪些|全部|每[个项条]|都/) else { return false }
+        let rest = language.replyPopulation.text
+            .replacing(/\b(?:it|yet|already|now|responded|replied|answered)\b|(?:助手|你)?回了|这项|那项|没/, with: " ")
+        return Self.containsOnlyPredicates(rest)
+    }
+
     /// A quotation can be the text to translate. An explicit request to
     /// leave the current item out of a general explanation also overrides
     /// an existing notification binding. Neither use needs prior evidence.
