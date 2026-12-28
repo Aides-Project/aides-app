@@ -47,11 +47,15 @@ struct HomeStorageTests {
         let link = try #require(before.homeEventLinks?[f.target.task])
         try #require(before.homeAgent?.conversations.first?.value.id == question.conversationID)
         if let binary = ProcessInfo.processInfo.environment["AIDES_HOME_LEGACY_HOST"] {
+            // The previous host correctly rejects a /var or /tmp symlink
+            // before trying SQLite. Give it the physical private test path.
+            let path = try #require(realpath(f.service.host.directory.path, nil))
+            defer { free(path) }
             let old = Process()
             old.executableURL = URL(fileURLWithPath: binary).standardizedFileURL
             old.arguments = ["workspace-identity", "inspect"]
             old.environment = ["PATH": "/usr/bin:/bin", "TMPDIR": root.path, "HOME": root.path,
-                "CFFIXED_USER_HOME": root.path, "AIDES_DATA_DIR": f.service.host.directory.path,
+                "CFFIXED_USER_HOME": root.path, "AIDES_DATA_DIR": String(cString: path),
                 "AIDES_MODEL_CACHE_DIR": root.appending(path: "weights").path]
             let output = Pipe()
             old.standardError = output
