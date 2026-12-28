@@ -335,7 +335,7 @@ struct MemoryHierarchyWindowTests {
             elements().contains { node in
                 let label = node.accessibilityLabel?() ?? ""
                 let title = node.accessibilityTitle?() ?? ""
-                let value = (node.accessibilityValue?() as? String) ?? ""
+                let value = ((node as? NSAccessibilityProtocol)?.accessibilityValue() as? String) ?? ""
                 return [label, title, value].contains { $0.contains(text) }
             }
         }
