@@ -15,6 +15,8 @@ struct ReadConditions: Sendable {
     var scope: Set<UUID>?
     private var namedList: UUID?
     var rowCeiling: Int?
+    enum Continuation { case pair, total }
+    private(set) var continuation: Continuation?
     // A complete single-list command, resolved against the live offers.
     // The page still needs a checked operation, matching version and rows.
     private(set) var addressedPage: SourceLocation?
@@ -79,6 +81,22 @@ struct ReadConditions: Sendable {
         if method && TaskContext.recalls(text) { prior = true }
 
         restrictPage(text, operations: operations)
+        if rowCeiling != nil, text == raw, raw.utf8.count <= 2048, !conditional, !prior, !matches(noRead),
+           !matches(#"\b(?:first|if|unless|until)\b|前[0-9一二三四五六七八九十两]|若|如果"#),
+           recordTitle == nil, operations.filter(Self.pagedList).count == 1 {
+            let direct = text.lowercased()
+            let sizes = Self.pageCounts(direct)
+            if sizes.count == 1, let count = sizes.first, count.1 > 0 {
+                var body = direct
+                body.replaceSubrange(count.0, with: "#")
+                if body.contains(/\b(?:both|two) pages\b|两页/),
+                   body.contains(/# per page\b|每页\s*(?:读[取]?|查[看]?|取)?\s*#/) {
+                    continuation = .pair
+                } else if body.contains(/# in total\b|\bat most #|总共\s*#|(?:总计|合计|最多)\s*#/) {
+                    continuation = .total
+                }
+            }
+        }
 
         // A positive clause can narrow a veto to a separate named binding.
         // Never infer a grant or disambiguate accounts from their names.
@@ -676,6 +694,7 @@ struct ReadConditions: Sendable {
     }
 
     mutating func narrowPages(to additional: Self) {
+        if additional.rowCeiling != nil { continuation = nil }
         if let limit = additional.rowCeiling { rowCeiling = min(rowCeiling ?? limit, limit) }
         guard !additional.requestedPages.isEmpty else { return }
         if requestedPages.isEmpty {
@@ -690,7 +709,7 @@ struct ReadConditions: Sendable {
         }
     }
 
-    func permitsPage(_ action: ComponentContextRead, input: CJ?) -> Bool {
+    func permitsPage(_ action: ComponentContextRead, input: CJ?, next: (offset: Int, limit: Int)? = nil) -> Bool {
         guard Self.pagedList(action) else { return true }
         if let recordTitle, !recordTitle.matches(input) { return false }
         let cap = pageLimit(action.location)
@@ -698,7 +717,10 @@ struct ReadConditions: Sendable {
         guard cap != nil || branch != nil else { return !needsCount }
         guard let size = input?["limit"]?.intValue, size > 0,
               size <= (cap ?? size), branch == nil || size == branch else { return false }
-        return input?["offset"] == nil || input?["offset"] == .int(0)
+        if input?["offset"] == nil || input?["offset"] == .int(0) { return true }
+        guard let next, input?["offset"] == .int(next.offset), size <= next.limit,
+              input?.objectValue?.count == 2 else { return false }
+        return true
     }
 
     // Once method prerequisites have been met, the same named ceiling
@@ -835,6 +857,7 @@ struct TurnSession: Sendable {
     private var pageReceipt: (fingerprint: String, count: Int, limit: Int, partial: Bool, hasNext: Bool)?
     private(set) var completedPageCount: Int?
     private var incompletePageCount: Int?
+    private var nextPage: (target: SourceLocation, offset: Int, limit: Int)?
     private var verifiedPages = Set<SourceLocation>()
     private var advertised = Set<String>()
     private let suffix: String
@@ -871,7 +894,9 @@ struct TurnSession: Sendable {
                 combined.narrow(to: additional, readOnly: current.readOnly)
             }
             let narrowed = combined.scope != conditions?.scope
-            narrowedPage = narrowedPage || combined.rowCeiling != conditions?.rowCeiling ||
+            if combined.continuation == nil { nextPage = nil }
+            narrowedPage = narrowedPage || combined.continuation != conditions?.continuation ||
+                combined.rowCeiling != conditions?.rowCeiling ||
                 combined.requestedPages != conditions?.requestedPages
             conditions = combined
             let excluded = try checked.filter { try withdraws($0) }
@@ -910,7 +935,8 @@ struct TurnSession: Sendable {
                 let added = ReadConditions(item.text, operations: operations)
                 let previous = combined
                 combined.narrow(to: added, readOnly: updates.readOnly)
-                let changed = combined.rowCeiling != previous.rowCeiling ||
+                let changed = combined.continuation != previous.continuation ||
+                    combined.rowCeiling != previous.rowCeiling ||
                     combined.requestedPages != previous.requestedPages
                 if try reads.contains(where: { try combined.withdraws($0, operations: operations, checkPage: changed) }) {
                     throw ApprovalExpired(StorageError("The approved sources or connection changed. Review your selection and send a new message."))
@@ -1180,6 +1206,7 @@ struct TurnSession: Sendable {
     private mutating func checkFirstPage() throws {
         completedPageCount = nil
         incompletePageCount = nil
+        nextPage = nil
         verifiedPages.removeAll()
         if local, let conditions, conditions.requestedPages.count > 1 {
             for (target, goal) in conditions.requestedPages {
@@ -1192,6 +1219,22 @@ struct TurnSession: Sendable {
                 items[page.index].required = true
             }
             return
+        }
+        // Continue once, from a single verified unfiltered prefix. The
+        // requested stride is not a total. A total can only be spent once.
+        if local, let mode = conditions?.continuation, let cap = conditions?.rowCeiling,
+           conditions?.methodPages.requiresChoice != true, request.steering.sequence == 0,
+           let first = checked.last, let source = first.target, first.operation == .read_operation,
+           checked.lazy.filter({ $0.operation == .read_operation }).count == 1,
+           let op = try? catalog.operation(source), ReadConditions.pagedList(op), !op.privateTurn,
+           op.descriptor["input"]?["properties"]?["offset"]?["type"] == .string("integer"),
+           let revision = op.revision, let page = try verifiedPrefix(source, revision: revision, cap: cap),
+           page.count < page.total {
+            let remaining = mode == .pair ? cap : cap - page.count
+            if remaining > 0, mode != .pair || page.count == cap {
+                nextPage = (source, page.count, remaining)
+                items[page.index].required = true
+            }
         }
         let branch = conditions?.methodPages.selected
         guard local, let cap = conditions?.rowCeiling ?? branch,
@@ -2145,6 +2188,7 @@ struct TurnSession: Sendable {
     // Selected documents are evidence about those documents, not a receipt
     // for a separate, explicitly requested first page.
     var pendingPage: Bool {
+        if nextPage != nil { return true }
         guard local, (calls > 0 || (request.lookupCount ?? 0) > 0),
               let conditions, !conditions.forbidden, let limit = conditions.rowCeiling, limit > 0 else { return false }
         if conditions.requestedPages.count > 1 {
@@ -2161,6 +2205,11 @@ struct TurnSession: Sendable {
         let gap = planningIncomplete || pendingPage || incompletePageCount != nil ||
             ((calls > 0 || !checked.isEmpty || !consulted.isEmpty) && verifiedCount == 0)
         return analysisGaps + max(gaps.count, gap ? 1 : 0)
+    }
+
+    private func permitsPage(_ op: ComponentContextRead, input: CJ?) -> Bool {
+        let next = nextPage.flatMap { $0.target == op.location ? ($0.offset, $0.limit) : nil }
+        return conditions?.permitsPage(op, input: input, next: next) != false
     }
 
     private func resolve(_ op: Lookup) throws -> SourceLocation? {
@@ -2182,7 +2231,7 @@ struct TurnSession: Sendable {
         case .read_operation, .describe_operation, .invoke_operation:
             guard componentStore != nil, let action = catalog.operations.first(where:{ $0.handle + actionSuffix == handle }) else { throw invalid }
             if op.op != .describe_operation, let conditions,
-               conditions.blocks(action) || !conditions.permitsPage(action, input: op.input) { throw invalid }
+               conditions.blocks(action) || !permitsPage(action, input: op.input) { throw invalid }
             if op.op == .read_operation && action.mutatingAction { throw invalid }
             return action.location
         case .search_skills:
@@ -2449,7 +2498,7 @@ struct TurnSession: Sendable {
                                         advertisedFiles: FilePlanning = .init()) async throws -> Read {
         guard let componentStore else { throw LookupFailure.invalidResponse }
         let operation = try access.catalog.operation(target)
-        guard conditions?.blocks(operation) != true, conditions?.permitsPage(operation, input: input) != false
+        guard conditions?.blocks(operation) != true, permitsPage(operation, input: input)
         else { throw LookupFailure.invalidResponse }
         guard operation.dependency == (try catalog.operation(target)).dependency else {
             throw StorageError("Component data changed.")
@@ -2725,6 +2774,7 @@ struct TurnSession: Sendable {
            let id = read.input?["id"]?.text, direct.contains(id.lowercased()) {
             return multiple
         }
+        if nextPage?.target == action.location { return true }
         return ReadConditions.pagedList(action) && conditions?.rowCeiling == nil &&
             action.descriptor["input"]?["properties"]?["offset"]?["type"] == .string("integer") &&
             pageReceipt?.fingerprint == checked.last?.fingerprint &&

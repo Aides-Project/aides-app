@@ -13,6 +13,7 @@ extension AgentScaleTests {
     }
 
     @Test(arguments: [("Read one row per page.", true), ("每页读取一条记录。", true),
+                      ("Show two rows in total.", true), ("Read at most two rows.", true),
                       ("Read one row.", false), ("Read one row per page. At most one row in total.", false),
                       ("Read the first 1 row.", false)])
     func pageSizeAndTotal(_ sizing: String, _ proceed: Bool) async throws {
