@@ -98,7 +98,15 @@ extension TurnSession {
                 // derived user originals, and complete recent pairs.
                 func inside(_ id: UUID) -> Bool { history.order[id].map(key.range.contains) == true }
                 candidates.removeAll { $0.kind == .history && !inside($0.source.id) }
-                recent.removeAll { $0.sourceMessageID.map(inside) != true }
+                if !gap, key.range.upperBound == Int.max, key.originals.isEmpty {
+                    retained = TaskContext.scopedWithdrawal(question, boundary: key.range.lowerBound,
+                        in: history, recent: Set(recent.compactMap(\.sourceMessageID)))
+                }
+                let linked = retained.union(retained.compactMap { history.localPairs[$0]?.reply })
+                recent.removeAll { message in
+                    guard let id = message.sourceMessageID else { return true }
+                    return !inside(id) && !linked.contains(id)
+                }
             }
             if direct, !gap { history.removeRepetitions(from: &recent, question: question) }
             let ranked = candidates.filter { $0.kind == .history }.map { $0.source.id }
@@ -167,7 +175,7 @@ extension TurnSession {
                     task.retainDecisions(question, in: history, recent: recentIDs, ranked: ranked)
                     if key == nil { task.retainLaterDecision(question, in: history, recent: recentIDs) }
                 }
-                retained = task.retained
+                retained.formUnion(task.retained)
                 dependencies.decisionGroup = task.decisionGroup
                 if !gap, recent.count >= 4, task.quotes.isEmpty, ranked.isEmpty {
                     let compact = task.compactEvidence(question, in: history, recent: recentIDs, dated: dated)

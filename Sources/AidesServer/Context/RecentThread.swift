@@ -87,11 +87,38 @@ extension TaskContext {
         })
     }
 
+    // A single-field retraction may start a segment just because the verb
+    // comes first. Within the already authorized local suffix, identify the
+    // two prerequisites of that exact retraction. Never reopen the segment.
+    static func scopedWithdrawal(_ question: String, boundary: Int,
+                                 in history: ChatHistory, recent: Set<UUID>) -> Set<UUID> {
+        let turns = history.taskTurns
+        guard !history.previousUnavailable, question.utf8.count <= 512,
+              let last = turns.firstIndex(where: { history.order[$0[0].id] == boundary }),
+              last >= turns.startIndex + 2 else { return [] }
+        let text = turns[last][0].text
+        guard text.utf8.count <= 240,
+              text.wholeMatch(of: /(?:请?撤回[\p{L}\d -]{2,48}的(?:更正|修改|例外)|revoke the (?:change|exception) for [\p{L}\d -]{3,80})[.。]?/.ignoresCase()) != nil,
+              !text.contains(/任务|所有|全部|清除|忘记|话题|如果|假设|\b(?:all|everything|task|if|unless|and|or)\b/.ignoresCase()) else { return [] }
+        let query = recentSubject(question)
+        guard query.identifiers.count == 1 else { return [] }
+        let previous = turns[..<last].suffix(8)
+        let roots = previous.indices.filter { i in
+            let user = turns[i][0]
+            return user.text.utf8.count <= 512 && query.identifierSupport(in: user.text) != nil
+        }
+        guard roots.count == 1, let first = roots.first, !startsScope(turns[first][0].text),
+              let middle = sharedDetail(query, in: history, recent: recent, from: first, to: last,
+                                        scopedRetraction: true) else { return [] }
+        return [turns[first][0].id, middle, turns[last][0].id]
+    }
+
     /// Two already selected originals can straddle a condition. Give its
     /// pair the same fitting priority only when it repeats both the subject
     /// and a distinct detail of the later statement. Never infer its effect.
     private static func sharedDetail(_ query: HistoryQuery, in history: ChatHistory,
-                                     recent: Set<UUID>, from first: Int, to last: Int) -> UUID? {
+                                     recent: Set<UUID>, from first: Int, to last: Int,
+                                     scopedRetraction: Bool = false) -> UUID? {
         let turns = history.taskTurns
         guard (2...8).contains(last - first), !history.previousUnavailable else { return nil }
         func original(_ i: Int) -> Message? {
@@ -116,7 +143,8 @@ extension TaskContext {
         for i in (first + 1)...last {
             let user = turns[i][0]
             guard let previous = history.order[turns[i - 1][1].id],
-                  history.order[user.id] == previous + 1, !startsScope(user.text) else { return nil }
+                  history.order[user.id] == previous + 1,
+                  (scopedRetraction && i == last) || !startsScope(user.text) else { return nil }
             guard i < last, original(i) != nil else { continue }
             let words = HistoryQuery(user.text)
             guard words.identifiers.isSubset(of: root.identifiers), topic.isSubset(of: words.searchTerms),
