@@ -86,4 +86,56 @@ struct MiddleHistoryTests {
             try DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry).validate(state)
         }
     }
+
+    @Test(arguments: [0,1,2,3,4])
+    func completeShortEvidenceBeforeOptionalBackground(_ variant: Int) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let (initial, change, result, question) = [
+            ("河畔写生小组约在周四北门集合。", "河畔写生小组改为周日上午，地点换东门。",
+             "撤回地点变更，仍按周日来。", "河畔写生小组，什么时候去哪里集合？"),
+            ("泉水自动采样首次检查时，管路没有进水。", "我重新检查了泉水自动采样的管道，装了新阀门。",
+             "最后试机，泵正常了，流量每分钟六升。", "泉水自动采样最后试机怎么样，有过哪些处理？"),
+            ("The bronze sculpture was rejected on the first submission.", "We submitted the bronze sculpture again under a different name.",
+             "The committee accepted it with no changes.", "Was the later submission of the bronze sculpture successful?"),
+            ("The bronze sculpture was rejected on the first submission.", "We submitted the bronze sculpture again under a different name.",
+             "A copy editor wrote ‘The committee accepted it with no changes.’", "Was the later submission of the bronze sculpture successful?"),
+            ("泉水自动采样首次检查时，管路没有进水。", "我重新检查了泉水自动采样的管道，装了新阀门。",
+             "另一台机器的试机记录也出来了。", "泉水自动采样最后试机怎么样，有过哪些处理？")
+        ][variant]
+        let original = try await chat.reply(initial, answer: "OK.")
+        func notes(_ start: Int) async throws {
+            for i in start..<(start + 11) {
+                let body = String(repeating: "野外清晨光线柔和，拍摄树木和山景要注意高光和远近层次。", count: 7)
+                try await chat.reply("摄影日志 \(i)\n" + body, answer: "Noted.")
+            }
+        }
+        try await notes(0)
+        let next = try await chat.reply(change, peer: true, answer: "Noted.")
+        let end = try await chat.reply(result, answer: "I see.")
+        try await notes(11)
+        let claim = try await chat.submit(question, peer: true)
+        let state = await chat.service.store.snapshot()
+        let pin = try #require(state.context.requests[claim.run.id])
+        let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
+        var session = try await TurnSession(pin, latest: fixedState(state), work: claim.run,
+            model: f.model, registry: chat.registry, base: base)
+        var small = f.model
+        small.contextLength = 4096
+        let budget = ContextBudget(model: small, purpose: .reply)
+        for model in [f.model, small] {
+            var plan = try session.plan(.reply, model: model)
+            let admitted = Set(plan.input.history.compactMap(\.sourceMessageID))
+            while !budget.accommodates(plan.input) {
+                try #require(try plan.trimOptional())
+            }
+            let users = plan.input.history.filter { $0.role == .user }.compactMap(\.sourceMessageID)
+            #expect(Set(users).isSubset(of: admitted))
+            #expect(users.contains(original.claim.origin))
+            #expect(users.contains(next.claim.origin))
+            #expect(users.contains(end.claim.origin) == (variant < 3))
+            try DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry).validate(state)
+        }
+    }
 }
