@@ -192,7 +192,7 @@ struct MemoryHierarchyWindowTests {
                                                    prefs: preferences, theme: theme, narrow: narrow, zh: zh,
                                                    folder: folder, screen: screen)
                             } catch {
-                                Issue.record(error, "Scope capture failed for \(screen), narrow=\(narrow), zh=\(zh)")
+                                Issue.record("Scope capture failed for \(screen), narrow=\(narrow), zh=\(zh) (\(type(of: error)))")
                             }
                         }
                         continue
@@ -299,8 +299,17 @@ struct MemoryHierarchyWindowTests {
         func press(_ id: String, location: Testing.SourceLocation = #_sourceLocation) async throws {
             try await settle({ control(id) != nil }, sourceLocation: location)
             let pressed = elements().contains { node in
-                node.accessibilityIdentifier?() == id && node.accessibilityPerformPress?() == true
+                guard node.accessibilityIdentifier?() == id else { return false }
+                if let toggle = node as? NSSwitch {
+                    // AppKit can report false after delivering a switch action.
+                    // Press once and verify the resulting view and selection.
+                    guard toggle.isEnabled, toggle.state == .off else { return false }
+                    _ = toggle.accessibilityPerformPress()
+                    return true
+                }
+                return node.accessibilityPerformPress?() == true
             }
+            if !pressed { try capture(screen + "-unpressed") }
             try #require(pressed, sourceLocation: location)
         }
         if screen == "cloud" || screen == "sources" {
@@ -351,8 +360,8 @@ struct MemoryHierarchyWindowTests {
         if !screen.isEmpty {
             try await settle { control("memory-paused-parent") != nil }
             try await press("memory-inherited")
-            try await settle { containsText(zh ? "每段不超过三句话。" : "Keep paragraphs under three sentences.") }
-            #expect(containsText(zh ? "保留全部图注。" : "Keep all captions."))
+            try await settle { named(zh ? "每段不超过三句话。" : "Keep paragraphs under three sentences.") != nil }
+            #expect(named(zh ? "保留全部图注。" : "Keep all captions.") != nil)
             try capture(screen)
             return
         }
