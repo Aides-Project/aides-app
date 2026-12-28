@@ -121,20 +121,20 @@ struct HomeOverviewFilterTests {
         _ = try await ask("Show task “Draw”", on: f.service, as: f.owner, conversation: named)
         let across = try await ask("Has every entry from Tablet received an assistant reply?",
                                    on: f.service, as: f.owner, conversation: named)
-        #expect(across.tasks?.map(\.chatID) == [b] && across.answer.contains("have replies"))
+        #expect(across.tasks?.map(\.chatID) == [b] && across.answer.contains("no confirmed reply"))
         let nextGap = try await ask("Only the exceptions", on: f.service, as: f.owner, conversation: named)
         #expect(nextGap.tasks?.map(\.chatID) == [b])
         let thread = UUID()
         _ = try await ask("List all tasks", on: f.service, as: f.owner, conversation: thread)
         let subset = try await ask("Which of those from Tablet are waiting for an assistant reply?",
                                    on: f.service, as: f.owner, conversation: thread)
-        #expect(subset.tasks?.map(\.chatID) == [b] && subset.answer.contains("have replies"))
+        #expect(subset.tasks?.map(\.chatID) == [b] && subset.answer.contains("no confirmed reply"))
         let author = try await ask("Did each entry receive an answer from the assistant?",
                                    on: f.service, as: f.owner, conversation: thread)
-        #expect(author.tasks?.map(\.chatID) == [b] && author.answer.contains("have replies"))
+        #expect(author.tasks?.map(\.chatID) == [b] && author.answer.contains("no confirmed reply"))
         let other = try await ask("Have those from Tablet South received replies?",
                                   on: f.service, as: f.owner, conversation: thread)
-        #expect(other.tasks?.isEmpty != false && !other.answer.contains("have replies"))
+        #expect(other.tasks?.isEmpty != false && !other.answer.contains("no confirmed reply"))
     }
 
     @Test func verifiedCalendarLinkHasBothInstantsAndElapsedTimeOnlyForItsAudience() async throws {
