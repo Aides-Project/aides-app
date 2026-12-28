@@ -185,3 +185,30 @@ struct IntegratedStorageTests {
         }
     }
 }
+
+extension IntegratedStorageTests {
+    @Test(arguments: [false, true])
+    func legacyWriterCannotDropRevocationOfAnActualCopy(_ repeated: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let first = try await chat.reply("The workshop uses badge KH78.", answer: "Noted.")
+        let last = try await chat.reply("What badge is in use?", peer: true,
+                                        answer: repeated ? "The badge is KH78." : "No badge was specified.")
+        let task = last.claim.run.id
+        let current = await f.service.store.snapshot()
+        #expect(current.context.requests[task]?.echoOrigins == (repeated ? [first.claim.run.id] : nil))
+        #expect(current.context.taskStorage.required == repeated)
+        try legacyInspection(f, reason: repeated ? "Update Aides" : nil)
+        let fresh = try await AidesService(host: f.service.host)
+        let state = await fresh.store.snapshot()
+        #expect(state.context.taskStorage.required == repeated)
+        #expect(state.permitsEcho(task))
+        try await fresh.store.update { snapshot in
+            try snapshot.editMemory(.init(snapshot.contextRevision ?? 0, .exclude(first.claim.origin, true)), device: f.owner)
+        }
+        let restarted = try await AidesService(host: fresh.host)
+        let after = await restarted.store.snapshot()
+        #expect(after.permitsEcho(task) == !repeated)
+    }
+}
