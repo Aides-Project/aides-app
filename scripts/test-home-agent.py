@@ -84,7 +84,32 @@ def exercise(server, installed=None):
     require(follow["conversations"][0]["turns"][-1].get("tasks") == [ref], "Follow-up lost its source")
     action(a, "delete", conversationID=conversation)
     require(len(a.state()["threads"][0]["messages"]) == 2, "Deleting a Home reply mutated regular chat")
+    expected_history = a.request("GET", "/home")["conversations"]
+    scope = dict(chat={"_0": chat["id"]})
+
+    def automatic(client, target, enabled):
+        revision = client.request("GET", "/context/memory")["revision"]
+        client.post("/context/memory", dict(revision=revision, change=dict(automatic={"_0": target, "_1": enabled})))
+
+    automatic(b, scope, False)
+    automatic(a, {"global": {}}, False)
+    automatic(a, {"global": {}}, True)
+    server.stop()
+    server.start()
+    require(not a.request("GET", "/home")["conversations"], "A parent setting overrode the paused chat")
+    a.post("/home/action", check, status=409)
+    a.post("/home/action", dict(workspaceID=workspace, action="ask", conversationID=status_id,
+                                question="What about the first one?"), status=409)
+    require(len(a.state()["threads"][0]["messages"]) == 2, "Pausing a Home source erased its original")
+    automatic(b, scope, True)
+    require(a.request("GET", "/home")["conversations"] == expected_history, "Pausing erased private Home history")
+    require(not b.request("GET", "/home")["conversations"], "Resuming transferred private Home history")
+    action(a, "openTask", conversationID=status_id, task=ref)
+    print("PASS paired source pause, nested settings, restart, blocked follow-up and authorized recovery")
+
+    automatic(b, {"global": {}}, False)
     a.post(f'/chats/{chat["id"]}/archive', {})
+    automatic(b, {"global": {}}, True)
     a.post("/home/action", check, status=409)
     require(not a.request("GET", "/home")["conversations"], "Archived chat leaked through Home")
     print("PASS live task status, authorized jump, bilingual follow-up and immediate source withdrawal")
