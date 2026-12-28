@@ -631,10 +631,22 @@ struct TurnSession: Sendable {
         }
         if needsLookup {
             exposeOperations(for: question)
-            let methods = catalog.skills.filter { !$0.binding.manual && !loaded.contains($0.binding.id) }
-            for skill in methods.sorted(by: { rank($0.entry.searchable) > rank($1.entry.searchable) }).prefix(methods.count > 12 ? 6 : 12) {
-                expose(skill)
+            var methods = catalog.skills.filter { !$0.binding.manual && !loaded.contains($0.binding.id) }
+                .sorted { rank($0.entry.searchable) > rank($1.entry.searchable) }
+            let cap = methods.count > 12 ? 6 : 12
+            // A directory search would leave too few steps to load a method,
+            // open its appendix and read. Reserve one existing slot for the
+            // unique requested method. Only a model proposal may load it.
+            if local, methods.count > cap, request.basis?.lookupScope?.permitsMethod != false,
+               case .load(let id) = readBarrier,
+               let index = methods.firstIndex(where: { $0.binding.id == id }), index >= cap {
+                let name = NSRegularExpression.escapedPattern(for: methods[index].entry.name)
+                let use = #"^\s*(?:请|please\s+)?\#(Self.methodUse)\#(name)(?=$|[\s.,!?;:。！？，；：])"#
+                if RecallPolicy.direct(question).range(of: use, options: [.regularExpression, .caseInsensitive]) != nil {
+                    methods.swapAt(cap - 1, index)
+                }
             }
+            for skill in methods.prefix(cap) { expose(skill) }
             for doc in catalog.resources.sorted(by: { rank($0.document.name) > rank($1.document.name) }).prefix(12) {
                 expose(doc)
             }
@@ -826,12 +838,13 @@ struct TurnSession: Sendable {
         return available.intersection(selected.lazy.filter { $0.kind == .reference }.map(\.source.id)).count < 2
     }
 
+    private static let methodUse = #"(?:使?用|按|遵循|依照|\b(?:use|using|follow|apply)\b)\s*(?:the\s+)?(?:(?:技能|方法|\bskill\b)\s*)?"#
+
     private func namedLibraryMethod(_ direct: String) -> TurnCatalog.Skill? {
         guard request.basis?.lookupScope?.permitsMethod != false else { return nil }
-        let apply = #"(?:用|按|遵循|依照|\b(?:use|using|follow|apply)\b)\s*(?:the\s+)?(?:(?:技能|方法|\bskill\b)\s*)?"#
         let named = catalog.skills.filter { skill in
             let id = NSRegularExpression.escapedPattern(for:skill.entry.id)
-            return direct.range(of:apply + "(?<![a-z0-9_-])" + id + "(?![a-z0-9_-])",
+            return direct.range(of:Self.methodUse + "(?<![a-z0-9_-])" + id + "(?![a-z0-9_-])",
                                 options:[.regularExpression,.caseInsensitive]) != nil
         }
         return named.count == 1 && named.first?.binding.manual == false ? named.first : nil
