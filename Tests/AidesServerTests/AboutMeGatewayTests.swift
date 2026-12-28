@@ -32,10 +32,12 @@ struct AboutMeGatewayTests {
         var invalidWrite: Int?
         var restricted = false
         var phase = "initial"
-        let mode = "isolated-receiver"
+        var mode = "isolated-receiver"
+        var reply: String?  // Only the explicitly enabled, offline MLX run.
     }
 
-    func evaluate(_ row: Row) async throws -> Receipt {
+    typealias LocalSetup = (OperationFixture) async throws -> (ModelProfile, ModelGateway)
+    func evaluate(_ row: Row, using setup: LocalSetup? = nil) async throws -> Receipt {
         guard ["draft","hostOnly"].contains(row.kind), ["zh-Hans","en"].contains(row.language),
               ["cloudReply","localReply"].contains(row.route),
               row.selectedRevision.map({ $0 > 0 && $0 <= row.profileWrites.count }) ?? true
@@ -44,9 +46,11 @@ struct AboutMeGatewayTests {
         defer { f.cleanup() }
         var out = Receipt(id: row.id)
         let s = f.service
+        let actual = row.kind == "draft" && row.route == "localReply" ? try await setup?(f) : nil
+        if actual != nil { out.mode = "offline-mlx" }
         let base = await s.store.snapshot()
         let workspace = try #require(base.workspaceID)
-        let local = try #require(ChatModelRoute(f.model, in: base.app))
+        let local = try #require(ChatModelRoute(actual?.0 ?? f.model, in: base.app))
         var selection: TurnSelection?
         for (index, write) in row.profileWrites.enumerated() {
             let edit = AboutMeEdit(workspace: workspace, field: .preferredName, revision: index,
@@ -100,7 +104,7 @@ struct AboutMeGatewayTests {
             ], "usage": ["input_tokens": 18, "output_tokens": 2]]
             return HTTPPayload(statusCode: 200, body: try JSONSerialization.data(withJSONObject: stub))
         }, exchangeLines: { _, _ in throw ModelExecutionError.unavailable })
-        let gateway = ModelGateway(host: s.host, store: s.store, chatGPT: s.chatGPT, localModels: s.localModels, client: client)
+        let gateway = actual?.1 ?? ModelGateway(host: s.host, store: s.store, chatGPT: s.chatGPT, localModels: s.localModels, client: client)
         let runtime = AgentRuntime(claim, gateway: gateway, notifications: ReplyNotifications(),
             registry: ComponentRegistry(workspace: s.host.directory), useLoop: true)
         let status = await ModelClient.$stubReceiver.withValue({ request in
@@ -121,6 +125,16 @@ struct AboutMeGatewayTests {
         }
         let done = await s.store.snapshot()
         out.restricted = done.context.traces[claim.run.id]?.restricted == true
+        if let actual {
+            let calls = done.context.calls.values.filter { $0.taskID == claim.run.id && $0.dispatchedAt != nil }
+            guard calls.allSatisfy({ $0.modelID == actual.0.id }) else {
+                throw StorageError("Unexpected model in local evaluation.")
+            }
+            out.localCalls = calls.count
+            out.reply = done.app.chats.first(where: { $0.id == f.chat.id })?.messages.first(where: {
+                $0.id == claim.run.id && $0.role == .assistant
+            })?.text
+        }
         if row.replayUsedSelection, selection != nil {
             _ = try await s.message(in: f.chat.id, input: input, deviceID: f.peer, preferredNameRoute: true)
             out.duplicateCreatedTask = await s.store.snapshot().runs.count != done.runs.count
