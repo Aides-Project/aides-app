@@ -76,17 +76,28 @@ struct ActiveConstraintTests {
         try await verify(chat, ask, ids: ids, originals: [original, offer, limit], claim: claim, sameEvent: sameEvent)
     }
 
-    @Test(arguments: [false, true], [false, true])
-    func namedExhibitKeepsTheConditionBetweenTwoHits(_ english: Bool, _ permit: Bool) async throws {
+    enum Exhibit: CaseIterable { case allowed, forbidden, differentObject, quote, differentCondition }
+
+    @Test(arguments: [false, true], Exhibit.allCases)
+    func namedExhibitKeepsTheConditionBetweenTwoHits(_ english: Bool, _ example: Exhibit) async throws {
+        let permit = example == .allowed
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let chat = ContinuityConversation(fixture: f)
         let rule = english
             ? "Exhibit AZ34. We \(permit ? "may" : "must not") unlock the east case during a tour."
             : "展览 AZ34，参观时\(permit ? "允许" : "禁止")开东区展柜。"
-        let change = english
+        var change = english
             ? "Allow the east case for the volunteer group only."
             : "东区展柜这次只让志愿者组开。"
+        switch example {
+        case .allowed, .forbidden: break
+        case .differentObject: change = "GX75. " + change
+        case .quote: change = "Proofread “\(change)”"
+        case .differentCondition: change = english
+            ? "The east case has an automatic light."
+            : "东区展柜配有自动灯。"
+        }
         let withdrawn = english
             ? "Withdraw that exception for volunteers at the east case."
             : "我撤回志愿者组开东区展柜的例外。"
@@ -105,11 +116,12 @@ struct ActiveConstraintTests {
                                  answer: i.isMultiple(of: 5) ? claim : "The view from the bridge includes a small ship.")
         }
         try await verify(chat, ask, ids: [first.claim.origin, second.claim.origin, third.claim.origin],
-                         originals: [rule, change, withdrawn], claim: claim)
+                         originals: [rule, change, withdrawn], claim: claim,
+                         skipMiddle: example != .allowed && example != .forbidden)
     }
 
     private func verify(_ chat: ContinuityConversation, _ question: String, ids required: [UUID],
-                        originals: [String], claim: String, sameEvent: Bool = true) async throws {
+                        originals: [String], claim: String, sameEvent: Bool = true, skipMiddle: Bool = false) async throws {
         let fixture = chat.fixture
         let final = try await chat.submit(question, peer: true)
         let state = await chat.service.store.snapshot()
@@ -139,7 +151,9 @@ struct ActiveConstraintTests {
                 message.role == .user && message.sourceMessageID.map(required.contains) == true
             }
             let offsets = required.indices.filter { ids.contains(required[$0]) }
-            if sameEvent || stage != "8K" {
+            if skipMiddle, stage != "8K" {
+                #expect(delivered.map(\.text) == [originals[0], originals[2]], "\(stage) retained \(offsets)")
+            } else if !skipMiddle, sameEvent || stage != "8K" {
                 let expected = sameEvent ? originals : [originals[0]]
                 #expect(delivered.map(\.text) == expected,
                         "\(stage) retained \(offsets), assistant assertions \(history.filter { $0.text == claim }.count)")
@@ -147,9 +161,9 @@ struct ActiveConstraintTests {
             #expect(plan.verifiedIDs.isEmpty && plan.dependencies.lookup.isEmpty && plan.trace.calls == 1)
             let policy = DispatchPolicy(claim: final, model: fixture.model, plan: plan, registry: chat.registry)
             try policy.validate(state)
-            if ids.contains(required[2]) {
+            for id in required where ids.contains(id) {
                 var hidden = state
-                try hidden.editMemory(.init(hidden.contextRevision ?? 0, .exclude(required[2], true)), device: fixture.owner)
+                try hidden.editMemory(.init(hidden.contextRevision ?? 0, .exclude(id, true)), device: fixture.owner)
                 #expect(throws: ApprovalExpired.self) { try policy.validate(hidden) }
             }
         }

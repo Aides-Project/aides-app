@@ -67,6 +67,10 @@ extension TaskContext {
                 selected.insert(missing)
                 return
             }
+            if let middle = sharedDetail(subject, in: history, recent: recent, from: slots[0], to: slots[1]) {
+                selected.insert(middle)
+                return
+            }
             guard slots[0] + 1 < slots[1],
                   let tail = linkedThread(subject, in: history, recent: recent,
                                           selected: [turns[slots[1]][0].id], earlier: false),
@@ -74,6 +78,56 @@ extension TaskContext {
             let bytes = (turns[slots[0]] + tail.flatMap { $0 }).reduce(0) { $0 + $1.text.utf8.count }
             if bytes <= budget { selected.formUnion(tail.map { $0[0].id }) }
         }
+    }
+
+    private static func stems(_ line: String) -> Set<String> {
+        Set(HistoryQuery(line).searchTerms.compactMap { word in
+            let stem = word.replacing(/(?:ing|ed|s)$/, with: "")
+            return stem.count >= 4 ? stem : nil
+        })
+    }
+
+    /// Two already selected originals can straddle a condition. Give its
+    /// pair the same fitting priority only when it repeats both the subject
+    /// and a distinct detail of the later statement. Never infer its effect.
+    private static func sharedDetail(_ query: HistoryQuery, in history: ChatHistory,
+                                     recent: Set<UUID>, from first: Int, to last: Int) -> UUID? {
+        let turns = history.taskTurns
+        guard (2...8).contains(last - first), !history.previousUnavailable else { return nil }
+        func original(_ i: Int) -> Message? {
+            let user = turns[i][0], answer = turns[i][1]
+            guard recent.contains(user.id), recent.contains(answer.id),
+                  let grant = history.localPairs[user.id], grant.reply == answer.id, !grant.derived,
+                  grant.updatedUserText == nil, grant.updatedAssistantText == nil,
+                  !history.restrictedIDs.contains(answer.id), !history.restrictedIDs.contains(user.id),
+                  user.text.utf8.count <= 512, answer.text.utf8.count <= 768,
+                  !user.text.contains(/[?？]/), RecallPolicy.direct(user.text) == user.text else { return nil }
+            return user
+        }
+        guard let start = original(first), let end = original(last) else { return nil }
+        let root = HistoryQuery(start.text), later = HistoryQuery(end.text)
+        guard root.identifiers == query.identifiers, later.identifiers.isSubset(of: root.identifiers) else { return nil }
+        let topic = Set(query.searchTerms).intersection(root.searchTerms).intersection(later.searchTerms)
+            .subtracting(query.identifiers)
+        guard topic.count >= 3 || topic.filter({ $0.count >= 4 }).count >= 2 else { return nil }
+        let details = Set(later.searchTerms).subtracting(root.searchTerms).subtracting(query.searchTerms)
+        let links = stems(end.text).subtracting(stems(start.text))
+        var match: Int?
+        for i in (first + 1)...last {
+            let user = turns[i][0]
+            guard let previous = history.order[turns[i - 1][1].id],
+                  history.order[user.id] == previous + 1, !startsScope(user.text) else { return nil }
+            guard i < last, original(i) != nil else { continue }
+            let words = HistoryQuery(user.text)
+            guard words.identifiers.isSubset(of: root.identifiers), topic.isSubset(of: words.searchTerms),
+                  details.intersection(words.searchTerms).count >= 2 ||
+                    !links.isDisjoint(with: stems(user.text)) else { continue }
+            guard match == nil else { return nil }
+            match = i
+        }
+        guard let match else { return nil }
+        let bytes = [first, match, last].flatMap { turns[$0] }.reduce(0) { $0 + $1.text.utf8.count }
+        return bytes <= budget ? turns[match][0].id : nil
     }
 
     /// A matching assistant claim cannot stand in for the user's later
@@ -364,13 +418,6 @@ extension TaskContext {
                     // Two replies in a different language can still share
                     // a term, including an inflected stem, with each other.
                     let a = turns[root + 1][0].text, b = turns[root + 2][0].text
-                    func stems(_ line: String) -> Set<String> {
-                        let words = HistoryQuery(line).searchTerms
-                        return Set(words.compactMap { word in
-                            let stem = word.replacing(/(?:ing|ed|s)$/, with: "")
-                            return stem.count >= 4 ? stem : nil
-                        })
-                    }
                     let initial = anchor[0].text
                     let left = stems(a), right = stems(b)
                     let overlaps = !left.isDisjoint(with: right)
