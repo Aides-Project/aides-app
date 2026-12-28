@@ -192,6 +192,7 @@ struct AgentScaleTests {
             #"{"requests":[{"op":"read_operation","handle":"\#(handle)","input":{"limit":\#(count)}}]}"#
         }
         #expect(turn.readConstraint?.contains("at most \(cap)") == true)
+        #expect(turn.readConstraint?.contains("Earlier user limit verified") == false)
         _ = try await turn.evaluate(read(1), latest: live)
         _ = try turn.plan(.lookup, model: f.model)
         await #expect(throws: LookupFailure.self) { try await turn.evaluate(read(cap + 1), latest: live) }
@@ -236,6 +237,7 @@ struct AgentScaleTests {
             registry: chat.registry, base: base, componentStore: store, componentHost: f.service.host)
         let prompt = try turn.plan(.lookup, model: f.model).input.reviewableText()
         #expect(!prompt.contains(previous) && !prompt.contains("I would take seven"))
+        #expect(!prompt.contains("Earlier user limit verified"))
         if limit == 0 {
             #expect(turn.readConstraint?.contains("unavailable") == true)
             #expect(!turn.offers.contains { $0.op == "read_operation" })
@@ -244,7 +246,9 @@ struct AgentScaleTests {
         try #require(turn.readConstraint?.contains("supplement") == true)
         _ = try await turn.evaluate(#"{"requests":[{"op":"read_resource","handle":"a1"}]}"#, latest: live)
         let plan = try turn.plan(.lookup, model: f.model)
-        #expect(try !plan.input.reviewableText().contains(previous))
+        let request = try plan.input.reviewableText()
+        #expect(!request.contains(previous) && !request.contains("I would take seven"))
+        #expect(request.contains("Earlier user limit verified"))
         #expect(turn.readConstraint?.contains("at most \(limit)") == true)
         var resumed = try await TurnSession(pin, latest: live, work: claim.run, model: f.model,
             registry: chat.registry, base: base, recovering: true, componentStore: store, componentHost: f.service.host)
