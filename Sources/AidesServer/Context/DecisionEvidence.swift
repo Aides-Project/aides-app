@@ -201,6 +201,12 @@ extension TaskContext {
         _ = subject.score(RecallPolicy.direct(request.text), matches: &asked)
         let theme = Set(asked).intersection(subject.searchTerms)
         guard subject.strongTopic(in: theme) else { return }
+        // A question can repeat the subject as its opening clause and
+        // then ask about an earlier proposal. The verb in that second
+        // clause need not recur in the later user correction.
+        let heading = question.prefix { !"，,：:".contains($0) }
+        let named = heading.endIndex < question.endIndex && request.text.hasPrefix(heading) &&
+            subject.strongTopic(in: HistoryQuery(String(heading)).searchTerms)
 
         var extra = Set<UUID>()
         for i in turns.suffix(Self.nearbyTurns).indices.reversed() where i > root + 1 {
@@ -209,7 +215,8 @@ extension TaskContext {
                   edit.text.utf8.count <= 512, !edit.text.contains(/[?？]/) else { continue }
             var hits = [String]()
             _ = subject.score(edit.text, matches: &hits)
-            guard theme.isSubset(of: hits), RecallPolicy.direct(edit.text) == edit.text else { continue }
+            guard theme.isSubset(of: hits) || (named && edit.text.hasPrefix(heading)),
+                  RecallPolicy.direct(edit.text) == edit.text else { continue }
             // A later mention can be the withdrawal itself, or a
             // recollection. Keep it beside the most recent complete pair.
             if extra.isEmpty { extra.insert(edit.id) }
