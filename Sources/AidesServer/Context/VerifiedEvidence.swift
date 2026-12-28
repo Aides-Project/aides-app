@@ -33,14 +33,18 @@ struct VerifiedEvidence: Codable, Sendable {
         /// The two requests have distinct receipt identities. Both prove a
         /// plain prefix; a predicate, projection or sort cannot stand in for it.
         func isFirstPage(limit: Int) throws -> Bool {
+            try isPage(offset: 0, limit: limit)
+        }
+
+        func isPage(offset: Int, limit: Int) throws -> Bool {
             guard operation == .read_operation, let target else { return false }
             var fields: [String: CJ] = ["limit": .int(limit)]
             func matches() throws -> Bool {
                 let lookup = Lookup(op: operation, handle: nil, query: nil, filter: nil, input: .object(fields))
                 return try Self.key(lookup, target: target) == fingerprint
             }
-            if try matches() { return true }
-            fields["offset"] = .int(0)
+            if offset == 0, try matches() { return true }
+            fields["offset"] = .int(offset)
             return try matches()
         }
 
