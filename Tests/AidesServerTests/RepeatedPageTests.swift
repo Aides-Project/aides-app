@@ -69,6 +69,7 @@ extension AgentScaleTests {
         let proof = try turn.evidence()
         var resumed = try await TurnSession(pin, latest: live, work: claim.run, model: f.model,
             registry: chat.registry, base: base, recovering: true, componentStore: store)
+        var invalidated = resumed
         try await resumed.restore(proof, latest: live)
         #expect(resumed.completedPageCount == turn.completedPageCount)
         #expect(resumed.missingCount == end.missing && resumed.readConstraint == turn.readConstraint)
@@ -86,7 +87,7 @@ extension AgentScaleTests {
         var stale = await live()
         let dataset = try #require(stale.components.settings[id]?["dataset"]?.uuid)
         stale.components.datasets[dataset]?.revision += 1
-        await #expect(throws: (any Error).self) { try await resumed.restore(proof, latest: fixedState(stale)) }
+        await #expect(throws: (any Error).self) { try await invalidated.restore(proof, latest: fixedState(stale)) }
     }
 
     @Test(arguments: [
