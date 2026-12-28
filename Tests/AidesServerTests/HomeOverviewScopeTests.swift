@@ -206,3 +206,35 @@ extension HomeOverviewScopeTests {
         #expect(HomeOverviewQuery("我的第一条消息是什么？").focus == .general)
     }
 }
+
+extension HomeOverviewScopeTests {
+    @Test func legacyAggregateWithoutMembershipKeepsOnlyVerifiableLinks() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        _ = try await queue(10, in: f)
+        var state = await f.service.store.snapshot()
+        let id = UUID()
+        let first = try plan("Which tasks are queued?", in: state, by: f.owner, id: id)
+        try #require(first.tasks.count == 8 && first.page.totalMatches == 10)
+        try first.save("There are 10 verified matches. This page shows 8.\nOriginal page", in: &state, now: .now)
+        let second = try plan("What about the first one?", in: state, by: f.owner, id: id)
+        try second.save("First displayed task", in: &state, now: .now)
+        // Simulate a pre-membership ledger at the Codable boundary.
+        let data = try AppJSON.encoder().encode(state.homeAgent)
+        var object = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        var records = try #require(object["conversations"] as? [[String: Any]])
+        records[0].removeValue(forKey: "totals")
+        object["conversations"] = records
+        let legacy = try AppJSON.decoder().decode(HomeAgentLedger.self, from: JSONSerialization.data(withJSONObject: object))
+        try #require(legacy.conversations.first?.totals == nil)
+        state.homeAgent = legacy
+        state.reconcileHome(now: .now, force: true)
+        let result = try #require(state.homeSnapshot(for: f.owner, now: .now).conversations.first)
+        #expect(!result.turns[0].answer.contains("10") && result.turns[0].tasks == first.tasks)
+        #expect(result.turns[1].answer == "First displayed task")
+        let updated = try AppJSON.encoder().encode(state.homeAgent)
+        let restored = try AppJSON.decoder().decode(HomeAgentLedger.self, from: updated)
+        #expect(restored.conversations.first?.totals?.isEmpty == true)
+        #expect(restored.conversations.first?.value == result)
+    }
+}

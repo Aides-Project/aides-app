@@ -34,8 +34,33 @@ extension HomeAgentLedger.Conversation {
         offsets.merge(page.aggregateTasks) { _, latest in latest }
         var aggregate = totals?[scope.digest] ?? HomeAggregate(tasks: Set(page.aggregateTasks.keys))
         aggregate.turns[value.turns.count] = chinese
-        if totals == nil { totals = [:] }
         totals?[scope.digest] = aggregate
+    }
+}
+
+extension HomeAgentLedger.Conversation {
+    /// Pre-membership histories contain only the displayed citations. The
+    /// missing members cannot be reconstructed from today's permissions.
+    /// Retire only host-formatted summaries, keeping questions and live
+    /// links. Non-aggregate and general turns retain their original text.
+    mutating func retireUnverifiedTotals() {
+        guard totals == nil else { return }
+        totals = [:]
+        var legacy = HomeAggregate(tasks: [])
+        for (index, turn) in value.turns.enumerated() {
+            let header = turn.answer.prefix { $0 != "\n" }
+            let chinese = header.hasPrefix("当前可核实的匹配项共") || header.hasPrefix("可核实的 ") ||
+                header.hasPrefix("提问时可核实的")
+            let english = ["There are ", "There is ", "Of ", "All ", "At query time, all "].contains(where: header.hasPrefix) &&
+                header.contains("verified")
+            guard chinese || english else { continue }
+            let query = HomeOverviewQuery(turn.question)
+            let count = max(turn.tasks?.count ?? 0, turn.itemVersions?.count ?? 0)
+            guard count == HomeOverviewPage.limit || query.replyCheck || query.distribution ||
+                  query.focus == .more || header.contains("本页") || header.contains("This page shows") else { continue }
+            legacy.turns[index] = chinese
+        }
+        legacy.withdraw(from: &value)
     }
 }
 
@@ -44,7 +69,11 @@ extension ServerState {
     /// projects suppressed turns. It never runs a workspace search, examines
     /// the other pages or interprets their messages.
     mutating func reconcileHomeAggregates() {
-        guard let records = homeAgent?.conversations, records.contains(where: { $0.totals != nil }) else { return }
+        guard let initial = homeAgent?.conversations else { return }
+        for i in initial.indices where initial[i].totals == nil {
+            homeAgent?.conversations[i].retireUnverifiedTotals()
+        }
+        guard let records = homeAgent?.conversations, records.contains(where: { $0.totals?.isEmpty == false }) else { return }
         if let ledger = homeAgent { restoreHomeOverviewOffsets(in: ledger) }
         var chats: [UUID: Int] = [:]
         for index in app.chats.indices { chats[app.chats[index].id] = index }
@@ -67,8 +96,9 @@ extension ServerState {
         }
 
         for (index, record) in records.enumerated() {
-            guard let totals = record.totals else { continue }
+            guard let totals = record.totals, !totals.isEmpty else { continue }
             var checked = record
+            var modified = false
             for (digest, aggregate) in totals {
                 var hidden = false
                 var revoked = false
@@ -78,14 +108,15 @@ extension ServerState {
                     if status == .paused { hidden = true }
                 }
                 if revoked {
+                    modified = true
                     aggregate.withdraw(from: &checked.value)
                     checked.totals?[digest] = nil
                 } else if hidden != aggregate.paused {
+                    modified = true
                     checked.totals?[digest]?.paused = hidden
                 }
             }
-            if checked.totals?.isEmpty == true { checked.totals = nil }
-            if checked != record { homeAgent?.conversations[index] = checked }
+            if modified { homeAgent?.conversations[index] = checked }
         }
     }
 }

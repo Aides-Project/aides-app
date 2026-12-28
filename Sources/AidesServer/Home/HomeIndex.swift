@@ -37,7 +37,7 @@ struct HomeAgentLedger: Codable, Equatable, Sendable {
         var taskAccess: [String: String]?
         // The cursor holds no labels, text or permission to read. Separate
         // membership checks invalidate aggregate-only conclusions.
-        var totals: [String: HomeAggregate]?
+        var totals: [String: HomeAggregate]? = [:]
         var overviewScope: HomeOverviewScope?
         var overviewCursor: HomeOverviewCursor?
     }
