@@ -29,7 +29,7 @@ struct SubscriptionBudgetTests {
             models: { _ in try Self.catalog(fields()) },
             refresh: { _, _ in throw ModelExecutionError.unavailable },
             revoke: { _, _ in })
-        let host = try Host(environment: ["AIDES_DATA_DIR": root.path,
+        let host = try Host(environment: ["AIDES_DATA_DIR": root.appending(path: "workspace").path,
                                           "AIDES_MODEL_CACHE_DIR": root.appending(path: "cache").path])
         let service = try await AidesService(host: host, chatGPTProvider: provider, cloudCatalog: { _, _ in
             [.init(id: "gpt-example", name: "Shared model")]
