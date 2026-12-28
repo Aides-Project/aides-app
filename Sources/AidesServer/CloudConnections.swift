@@ -104,8 +104,8 @@ extension AidesService {
         let method = connection.method
         let keys = before.keyFiles(for: connection)
         let refreshed: [CloudModel]?
-        if method == .chatGPTSubscription {
-            _ = try await chatGPT.validateConnection(id)
+        let subscription = method == .chatGPTSubscription ? try await chatGPT.validateConnection(id) : nil
+        if subscription != nil {
             refreshed = nil
         } else if let keyID = keys.shared {
             refreshed = try await discover(method, key: host.apiKey(for: keyID))
@@ -129,7 +129,11 @@ extension AidesService {
                   current.credentialRevision == connection.credentialRevision else {
                 throw Abort(.conflict, reason: "The connection changed. Refresh the list and try again.")
             }
-            if let refreshed {
+            if let subscription {
+                state.app.models.removeAll { $0.connectionID == id }
+                state.app.models += subscription
+                state.app.cloudConnections?[index].modelCount = subscription.count
+            } else if let refreshed {
                 state.app.replaceCatalog(refreshed, connection: current)
                 state.app.cloudConnections?[index].modelCount = refreshed.count
             }

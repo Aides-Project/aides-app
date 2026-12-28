@@ -269,12 +269,13 @@ actor ChatGPTConnection {
         return failures[deviceID]
     }
 
-    func validateConnection(_ id: UUID) async throws {
+    func validateConnection(_ id: UUID) async throws -> [ModelProfile] {
         let token = try await accessToken(for: id)
         let models = try await provider.models(token)
         guard !models.isEmpty else {
             throw Abort(.unprocessableEntity, reason: "No supported text models are available for this connection.")
         }
+        return Self.profiles(models, connection: id)
     }
 
     private func stableSnapshot() async throws -> ServerState {
@@ -387,27 +388,21 @@ actor ChatGPTConnection {
             try state.requirePairedDevice(deviceID)
             try pending?.check(state)
             try expected?.validate(state.app.cloudConnections?.first { $0.method == .chatGPTSubscription })
-            var seen: Set<String> = []
+            let models = Self.profiles(catalog, connection: profile.id)
             state.app.models.removeAll { $0.kind == .chatGPT }
-            for model in catalog where seen.insert(model.slug).inserted {
-                state.app.models.append(ModelProfile(
-                    id: Self.modelID(connection: profile.id, slug: model.slug), name: model.displayName,
-                    kind: .chatGPT, endpoint: ChatGPTPlan.resource, model: model.slug,
-                    hasCredential: true, connectionID: profile.id
-                ))
-            }
+            state.app.models += models
             let account = profile.email ?? "Connected"
             state.app.chatGPTAccount = account
             var connections = state.app.cloudConnections ?? []
             if let index = connections.firstIndex(where: { $0.method == .chatGPTSubscription }) {
                 connections[index].account = account
-                connections[index].modelCount = seen.count
+                connections[index].modelCount = models.count
                 if pending != nil {
                     connections[index].credentialRevision = (connections[index].credentialRevision ?? 0) + 1
                 }
             } else {
                 connections.append(CloudConnection(
-                    id: profile.id, method: .chatGPTSubscription, modelCount: seen.count,
+                    id: profile.id, method: .chatGPTSubscription, modelCount: models.count,
                     account: account, credentialRevision: 1
                 ))
             }
@@ -415,6 +410,26 @@ actor ChatGPTConnection {
             state.revise()
             return state.chatState(for: deviceID)
         }
+    }
+
+    private static func profiles(_ catalog: [ChatGPTPlan.CatalogModel], connection: UUID) -> [ModelProfile] {
+        var indices = [String: Int]()
+        var result = [ModelProfile]()
+        for row in catalog {
+            if let index = indices[row.slug] {
+                // Conflicting duplicates cannot grant a larger window.
+                let prior = result[index].contextLength
+                if prior != row.contextLength {
+                    result[index].contextLength = min(32_768, prior ?? 32_768, row.contextLength ?? 32_768)
+                }
+                continue
+            }
+            indices[row.slug] = result.count
+            result.append(ModelProfile(id: modelID(connection: connection, slug: row.slug), name: row.displayName,
+                kind: .chatGPT, endpoint: ChatGPTPlan.resource, model: row.slug,
+                hasCredential: true, connectionID: connection, contextLength: row.contextLength))
+        }
+        return result
     }
 
     // Preserve selections and queued work even if a model temporarily leaves the account catalog.

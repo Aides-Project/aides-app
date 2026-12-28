@@ -56,7 +56,38 @@ public enum ChatGPTPlan {
         public let displayName: String
         let visibility: String
 
-        enum CodingKeys: String, CodingKey { case slug, displayName = "display_name", visibility }
+        // Optional account-specific metadata. Never infer a window from a
+        // slug, an override ceiling, or an unrelated provider's model list.
+        package let contextLength: Int?
+
+        enum CodingKeys: String, CodingKey {
+            case slug, displayName = "display_name", visibility
+            case window = "context_window", maximum = "max_context_window"
+            case percent = "effective_context_window_percent"
+        }
+
+        public init(from decoder: Decoder) throws {
+            let row = try decoder.container(keyedBy: CodingKeys.self)
+            slug = try row.decode(String.self, forKey: .slug)
+            displayName = try row.decode(String.self, forKey: .displayName)
+            visibility = try row.decode(String.self, forKey: .visibility)
+            guard let window = try? row.decode(Int.self, forKey: .window), window > 0 else {
+                contextLength = nil
+                return
+            }
+            // A malformed optional constraint must not enable expansion or
+            // raise a smaller confirmed window. Keep the model selectable.
+            var bound = min(window, 131_072)
+            if row.contains(.maximum), try !row.decodeNil(forKey: .maximum) {
+                let maximum = (try? row.decode(Int.self, forKey: .maximum)) ?? 0
+                bound = min(bound, maximum > 0 ? maximum : 32_768)
+            }
+            if row.contains(.percent), try !row.decodeNil(forKey: .percent) {
+                let percent = (try? row.decode(Int.self, forKey: .percent)) ?? 0
+                bound = (1...100).contains(percent) ? bound * percent / 100 : min(bound, 32_768)
+            }
+            contextLength = bound
+        }
     }
 
     private struct Catalog: Decodable { let models: [CatalogModel] }
