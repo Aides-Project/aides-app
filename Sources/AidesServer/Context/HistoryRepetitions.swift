@@ -142,7 +142,14 @@ extension ChatHistory {
                 // times or polarities. Keep qualifiers on both sides of
                 // the value as well as the whole subject, excluding only
                 // a stand-alone attribution and the connective.
+                // A shared identifier in the heading cannot collapse
+                // independent findings in the rest of either answer.
                 let prefix = reply[..<key.startIndex].lowercased()
+                let suffix = reply[key.endIndex...]
+                let boundary: (Character) -> Bool = { $0.isNewline || ".。!！?？;；".contains($0) }
+                guard !prefix.contains(where: boundary),
+                      suffix.drop(while: { !boundary($0) }).allSatisfy({ $0.isWhitespace || $0.isPunctuation })
+                else { return nil }
                 let clauses = prefix.split { $0.isNewline || ".。!！?？;；:：,，".contains($0) }
                 for clause in clauses {
                     let words = overlap(String(clause)).intersection(shared)
@@ -246,9 +253,14 @@ extension ChatHistory {
                 let poll = Self.reportQuestion(text, repeatedPromptReply: answer.text)
                 if prior[0].text == text {
                     if poll { omitted.formUnion(prior.map(\.id)) }
-                } else if prior[1].text != answer.text,
-                          !poll || !Self.reportQuestion(prior[0].text, repeatedPromptReply: prior[1].text) {
-                    omitted.formUnion(prior.map(\.id))
+                } else {
+                    let previousPoll = Self.reportQuestion(prior[0].text, repeatedPromptReply: prior[1].text)
+                    // A verbatim aside on two different advice questions
+                    // is still one unsupported claim. Identical answers
+                    // to checks with distinct premises remain independent.
+                    if prior[1].text == answer.text ? (!poll && !previousPoll) : (!poll || !previousPoll) {
+                        omitted.formUnion(prior.map(\.id))
+                    }
                 }
             }
             lastReport = (key, i)

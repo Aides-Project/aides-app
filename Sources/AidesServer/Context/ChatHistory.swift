@@ -633,7 +633,8 @@ struct ChatHistory {
     private func canGroupReports(_ query: String) -> Bool {
         query.utf8.count <= 2048 && UUID(uuidString: query) == nil &&
             !(query.utf8.count == 10 && query.contains("-")) && !TaskContext.historical(query) &&
-            !TaskContext.recalls(query) && !TaskContext.dated(query)
+            !TaskContext.recalls(query) && !TaskContext.dated(query) &&
+            !query.contains(/(?:每次|逐次|每一条).{0,6}(?:回[复答]|答复)|(?i:\b(?:each|every) (?:reply|answer|response|report)\b)/)
     }
 
     func lowerPriorityEchoes(for question: String) -> Set<UUID> {
