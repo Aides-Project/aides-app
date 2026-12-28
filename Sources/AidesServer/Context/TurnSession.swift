@@ -28,8 +28,18 @@ struct ReadConditions: Sendable {
     private(set) var requestedPages: [SourceLocation: PageGoal] = [:]
     private(set) var restatedPage = false
     private(set) var excludedLabel: String?
-    // No positive page can satisfy zero or an unresolved explicit count.
-    var needsCount: Bool { rowCeiling == 0 }
+    // A guide can leave several page sizes in play. It cannot bind a
+    // branch to a user's choice or provide a limit on the user's behalf.
+    private var methodCounts: Set<Int> = []
+    var needsCount: Bool { rowCeiling == 0 || (rowCeiling == nil && methodCounts.count > 1) }
+
+    mutating func noteMethodAlternatives(_ text: String) {
+        guard rowCeiling == nil, methodCounts.count < 2 else { return }
+        for (_, count) in Self.pageCounts(text.lowercased()) {
+            methodCounts.insert(count)
+            if methodCounts.count == 2 { break }
+        }
+    }
 
     private static let previousLimit = #"\b(?:row )?(?:limit|count) (?:we|i) (?:set|gave) (?:earlier|previously)\b|(?:刚才|上次)的(?:条数|行数|笔数)?上限"#
 
@@ -1911,6 +1921,7 @@ struct TurnSession: Sendable {
     private mutating func checkMethodPause(_ text: String) {
         guard local, !methodNeedsConfirmation, catalog.operations.contains(where: ReadConditions.pagedList) else { return }
         let direct = RecallPolicy.direct(text)
+        conditions?.noteMethodAlternatives(direct)
         if direct.range(of: ReadConditions.deferred, options: [.regularExpression, .caseInsensitive]) != nil {
             methodNeedsConfirmation = true
         }
