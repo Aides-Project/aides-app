@@ -16,7 +16,8 @@ struct HomeListIntent {
         // The responder is not the task's originating device. Keep a
         // separate device qualifier if the sentence contains both.
         if parsed.label == nil && HomeWorkspaceLanguage(raw).replyPredicate {
-            let author = #"\bfrom (?:the |an? )?assistant\b"#
+            raw = HomeReplyPopulation.normalizingInitiator(in: raw)
+            let author = #"\bfrom (?:(?:the |an? |my )?assistant|you|aides)\b"#
             let remainder = raw.replacingOccurrences(of: author, with: " ", options: .regularExpression)
             raw = HomeWorkspaceLanguage(remainder).replyPredicate ? remainder :
                 raw.replacingOccurrences(of: author, with: "assistant", options: .regularExpression)
@@ -294,6 +295,28 @@ extension ServerState {
 extension HomeListIntent {
     /// Apply state constraints to the population, not to the answer
     /// noun ("completed responses") or a separate question about delivery.
+    /// A generic quantifier by itself cannot turn another subject
+    /// (e.g. projects or customers) into the previous task list.
+    var unresolvedPopulation: Bool {
+        guard language.checksReplies, !language.waitingForReply else { return false }
+        let predicate = language.replyPopulation.text
+        let tokens = predicate.split { !$0.isLetter && !$0.isNumber }.map(String.init)
+        let known = HomeOverviewQuery.grammar.union(HomeWorkspaceLanguage.scopeTokens).union([
+            "entries", "entry", "set", "group", "batch", "those", "them", "each", "above", "previous",
+            "earlier", "original", "selection", "everyone", "collection", "everybody", "anything",
+            "something", "everything", "single", "already", "there", "yet", "only", "now"])
+        var quantified = false
+        for token in tokens {
+            if ["all", "every", "each", "both", "those", "these"].contains(token) {
+                quantified = true
+            } else if quantified {
+                if !known.contains(token) { return true }
+                if !["of", "the", "single", "our", "my", "your", "their"].contains(token) { quantified = false }
+            }
+        }
+        return false
+    }
+
     var replyStates: Set<WorkStatus> { replyClause.states }
 
     var firstClause: String { String(language.text.prefix { !"?!.;。！？；".contains($0) }) }
@@ -309,9 +332,12 @@ extension HomeListIntent {
     /// be accounted for in full. Never lose a project or a name while
     /// converting the state predicate to a filter on a saved search.
     var closedStateClause: Bool {
+        // The implicit verb branch of statusFollowUp already consumes
+        // the entire sentence. It never returns a partial parse.
+        if language.states.isEmpty { return true }
         var rest = language.text
         if rest.contains(where: { !$0.isASCII }) {
-            for token in ["刚才", "上述", "其中", "这批", "那批", "这组", "那组", "这些", "那些", "它们", "上一份", "上面", "清单", "列表", "里面", "里", "中"] + HomeOverviewQuery.chineseGrammar {
+            for token in ["刚才", "上述", "其中", "这批", "那批", "这组", "那组", "这些", "那些", "它们", "上一份", "上面", "清单", "列表", "里面", "里", "中", "谁", "那"] + HomeOverviewQuery.chineseGrammar {
                 rest = rest.replacingOccurrences(of: token, with: " ")
             }
         }
@@ -430,8 +456,8 @@ enum HomeCoverageIntent {
         if intent.singleReference && !group || query.distribution || query.relation != nil ||
             query.deviceRole == .execution || query.deviceRole == .target || intent.localDevice ||
             intent.originVerb { return nil }
-        if query.recent || intent.replyClause.negatesStatus ||
-            any("project", "area", "yesterday", "today", "since", "between", "except", "excluding", "named", "titled") ||
+        if query.recent || intent.replyClause.negatesStatus || intent.unresolvedPopulation ||
+            any("project", "projects", "area", "areas", "yesterday", "today", "since", "between", "except", "excluding", "named", "titled") ||
             contains("项目", "领域", "昨天", "今天", "最近", "排除", "除了", "名为", "标题") { return .clarify }
         if query.deviceRole == .origin || t.contains("from ") {
             // “From” may qualify the answer's author or previous list.

@@ -53,6 +53,11 @@ struct HomeOverviewQuery {
         func has(_ phrases: String...) -> Bool { phrases.contains { text.contains($0) } }
         let language = HomeWorkspaceLanguage(text)
         let writing = HomeWriting(question: text) == .compose
+        let actor = language.awaitedActor
+        if !exact, actor == .other, language.workspace || language.refersToList || language.replyPredicate {
+            focus = .choose
+            return
+        }
         let draftFollowUp = has("about it", "about them", "for this one", "针对这", "关于这") ||
             (writing && has("these", "those", "them", "the list", "above", "这些", "这几", "它们", "上述", "以上", "这份列表"))
         let workspaceDraft = writing && has("task", "job", "workspace", "approval", "pending decision", "工作区", "任务", "待办", "审批")
@@ -220,7 +225,8 @@ struct HomeOverviewQuery {
         }
         let inclusive = intent.allStates
         statuses = inclusive ? [] : (replyCheck ? intent.replyStates : language.states)
-        let attention = has("automation", "connection", "自动化", "连接", "attention", "waiting", "pending", "approval", "blocked",
+        let attention = actor == .user || (actor == nil && has("waiting")) ||
+            has("automation", "connection", "自动化", "连接", "attention", "pending", "approval", "blocked",
                             "intervene", "needs me", "need me", "my input", "priority", "prioriti",
                             "do next", "待办", "待处理", "等我", "等待我", "要我", "待我", "需要处理", "需处理", "等待中", "需要我", "介入", "审批", "阻塞", "我来处理", "我处理", "需要我来",
                             "卡住", "先做", "先看", "先处理", "优先", "该做什么")
@@ -450,6 +456,11 @@ extension ServerState {
         // A coverage check changes what to report, not which subjects
         // are permitted. Never upgrade a failed parse to the prior list.
         if query.focus == .choose { return .init(.choose) }
+        if !intent.quoted, intent.language.awaitedActor == .other,
+           intent.language.replyPredicate || intent.language.workspace || intent.language.refersToList ||
+           (conversation.turns.last?.tasks != nil && !HomeReplyHistory.freshTopic(question)) {
+            return .init(.choose)
+        }
         var baseSearch: Int?
         var addedFilter: Int?
         var statusFilter: Int?
@@ -579,7 +590,8 @@ extension ServerState {
         var offset = 0
         var refreshedSearch: Int? = baseSearch
         if rechecking || refresh {
-            let group = coverage == nil ? nil : record?.previousList
+            let referringToList = whole && requestedCount && (intent.earlierPopulation || intent.language.refersToList)
+            let group = coverage != nil || referringToList ? record?.previousList : nil
             guard let cursor = group?.cursor ?? saved, let scope = group?.scope ?? record?.overviewScope,
                   conversation.turns.indices.contains(cursor.search), cursor.shown >= 0 else { return .init(.choose) }
             guard let search = originalHomeSearch(cursor, in: conversation, device: device) else { return .init(.choose) }

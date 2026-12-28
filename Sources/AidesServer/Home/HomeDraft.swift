@@ -8,6 +8,14 @@ enum HomeWriting: Sendable {
 
     init(question: String) {
         let text = question.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+        // Reporting who should write back is a status question. Keep
+        // explicit imperative drafting requests intact.
+        if text.contains("write"), HomeWorkspaceLanguage(text).awaitedActor != nil,
+           text.contains(/\b(?:to|will|can|could|should) write back\b/),
+           !text.hasPrefix("write ") {
+            self = .none
+            return
+        }
         let edits = [
             "shorter", "shorten it", "more concise", "make it clearer", "more formal", "less formal",
             "more polite", "rephrase it", "rewrite it", "translate it", "make it warmer", "make that",

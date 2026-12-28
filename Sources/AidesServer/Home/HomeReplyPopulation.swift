@@ -8,6 +8,18 @@ struct HomeReplyPopulation {
     let count: Int?
     let invalidCount: Bool
 
+    /// An initiation verb may describe how the whole list was
+    /// created. Only a device argument narrows it to one origin.
+    /// Preserve explicit labels, including any unfamiliar qualifiers.
+    static func normalizingInitiator(in line: String) -> String {
+        var value = line
+        let anyDevice = #"\b(?:(?:from|on|across|by|using)\s+)?(?:all|both|any|each|every|different|multiple|various)(?: of)?(?: the| my| our| paired| available| connected)* devices?\b|(?:来自|从|由|在)?(?:所有|全部|各|不同|多)(?:台|个)?(?:已配对的?|配对的?)?设备(?:上)?"#
+        let owner = #"\b(?:i|we)(?: have| had|['’]ve)? (?:initiated|launched|started|created|submitted|sent|requested)(?!\s+(?:on|from|using|by|via)\b)|(?:我|我们)(?:之前|刚才|曾经|已经)?(?:发起|提交|创建|发出)(?:过|了)?的"#
+        value = value.replacingOccurrences(of: anyDevice, with: " all devices ", options: .regularExpression)
+        value = value.replacingOccurrences(of: owner, with: " ", options: .regularExpression)
+        return value
+    }
+
     init(_ language: HomeWorkspaceLanguage) {
         var selector = ""
         var found: Int?
@@ -58,6 +70,7 @@ struct HomeReplyPopulation {
     // Keep any unrecognized subject words intact. The regular search
     // must still resolve an entire device name and prove all qualifiers.
     private static let predicates = [
+        #"\b(?:am i |are we |i(?:['’]m| am) |we(?:['’]re| are) )?(?:still )?waiting (?:for|on) (?:you|aides|(?:the |my )?assistant) to (?:write back|respond|reply|answer)\b"#,
         #"\b(?:the )?assistant (?:has )?(?:answered|replied|responded)(?: to| on)?\b"#,
         #"\b(?:still )?(?:waiting (?:on|for)|awaiting|pending)\s+(?:the |an? )?(?:assistant['’]?s?(?: to)?)?\b"#,
         #"\b(?:(?:receive[ds]?|get|got|have|has|generated?|produced?|missing|without)\s+)?(?:a |an |their |no |the )?(?:assistant(?:['’]s)?\s+)?(?:repl(?:y|ies)|responses?|answers?|answered|messages?|respond)(?: by the assistant)?\b"#,
@@ -80,14 +93,14 @@ extension HomeWorkspaceLanguage {
         guard !workspace, !negatesStatus else { return false }
         if exceptionsOnly { return true }
         let tokens = Self.scopeTokens.union(HomeOverviewQuery.grammar).union([
-            "delivery", "delivered", "prove", "proof", "external", "action", "actions", "really",
+            "delivery", "delivered", "prove", "proof", "verify", "we", "external", "action", "actions", "really",
             "actually", "mean", "means", "alone", "went", "through", "requests", "request", "ran",
             "that", "whether", "exception", "exceptions", "them", "if", "missing", "anything",
             "gaps", "ones", "some", "outstanding", "us", "only", "about", "give", "as", "well"])
         let predicate = text.range(of: #"\b(?:delivery|delivered|executed|prove|proof|external|mean|missing|exceptions?|gaps|outstanding)\b|(?:实际|执行|送达|办完|办结|漏|缺|例外|证明)"#, options: .regularExpression)
         guard predicate != nil else { return false }
         let rest = text.replacingOccurrences(
-            of: #"(?:操作|能否|是否|如果|有没|有没有|已经|说明|证明|意味|代表|确实|实际|执行|送达|办完|办结|外部|成功|遗漏|缺少|例外|没有|需要|只|给出|列出来|告诉我|有|缺|的|也|能|都|了|吗|就|这|话|请|几|哪|个|列|出|说)"#,
+            of: #"(?:操作|能否|是否|如果|有没|有没有|已经|说明|证明|意味|代表|表示|确实|实际|执行|送达|办完|办结|外部|成功|遗漏|缺少|例外|没有|需要|只|给出|列出来|告诉我|有|缺|的|也|能|都|了|吗|就|这|话|请|几|哪|个|列|出|说)"#,
             with: " ", options: .regularExpression)
         return rest.split { !$0.isLetter && !$0.isNumber }.allSatisfy { tokens.contains(String($0)) }
     }

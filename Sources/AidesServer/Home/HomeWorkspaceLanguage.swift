@@ -133,10 +133,31 @@ struct HomeWorkspaceLanguage {
         return residual.split { !$0.isLetter && !$0.isNumber }.allSatisfy { grammar.contains(String($0)) }
     }
 
-    var waitingForUser: Bool {
-        mentions("等我", "等用户", "等待我", "等待用户", "waiting for me", "waiting on me",
-                 "waiting for my", "awaiting my", "waiting for the user", "waiting for your input")
+    enum AwaitedActor { case user, assistant, other }
+
+    /// Identify the person being waited on. A first-person subject and
+    /// a first-person object have opposite roles. A possessive alone
+    /// ("my …") cannot distinguish the user from a third party.
+    var awaitedActor: AwaitedActor? {
+        guard mentions("wait", "等", "need") else { return nil }
+        if text.contains(/\b(?:waiting (?:for|on)|awaiting)\s+(?:(?:an?|the|my|our) )?(?:assistant|aides|you)\b|等(?:待)?(?:我的?|你(?:的)?)?(?:助手|aides)/) {
+            return .assistant
+        }
+        if text.contains(/\b(?:waiting (?:for|on)|awaiting|needs?)\s+(?:me|the user|(?:my|your) (?:input|approval|response|reply|answer|decision))\b|等(?:待)?(?:用户|我(?:的)?(?:回复|答复|回答|审批|确认|处理|输入|操作|决定|来|一下|[，？。 ]|$))/) {
+            return .user
+        }
+        if text.contains(/\b(?:waiting (?:for|on)|awaiting)\s+(?:(?:an?|the) )?(?:response|repl(?:y|ies)|answer)s?\b/) {
+            if text.contains(/\b(?:reply|response|answer)\s+from\s+(?!(?:(?:the|an?) )?(?:assistant|aides|you)\b)/) { return .other }
+            return .assistant
+        }
+        if text.contains(/等(?:待)?(?:到)?(?:了)?(?:回复|答复|回答)|\bwaiting to hear back\b/) { return .assistant }
+        if text.contains(/\b(?:waiting (?:for|on)|awaiting)\s+(?!approval\b|input\b)|等(?:待)?(?:我|他|她|[^\s，。？!]{1,12}(?:回复|答复|回答))/) {
+            return .other
+        }
+        return nil
     }
+
+    var waitingForUser: Bool { awaitedActor == .user }
 
     /// The actor matters: a task waiting for a person is an inbox item.
     /// Waiting for the assistant calls for a check of reply records.
@@ -149,6 +170,7 @@ struct HomeWorkspaceLanguage {
               words.isDisjoint(with: ["them", "they", "those", "these", "ones", "received", "missing", "without", "awaiting"]))) {
             return false
         }
+        if awaitedActor == .assistant { return true }
         if mentions("回复", "答复", "回应", "回答", "作答", "回音") ||
             !words.isDisjoint(with: ["replied", "reply", "replies", "response", "responses", "answered",
                                      "answer", "answers", "respond", "responded", "unanswered"]) { return true }
@@ -158,6 +180,7 @@ struct HomeWorkspaceLanguage {
 
     var waitingForReply: Bool {
         guard !waitingForUser, replyPredicate else { return false }
+        if awaitedActor == .assistant { return true }
         return mentions("等", "未", "没", "缺", "await", "waiting", "pending", "missing", "without") ||
             !words.isDisjoint(with: ["unanswered", "no"])
     }
@@ -192,7 +215,22 @@ struct HomeWorkspaceLanguage {
             mentions("清单", "列表", "上次", "刚才", "原来", "之前", "previous", "same", "this list", "the list")
     }
 
+    /// A count with no named object can only refer to a verified
+    /// selection. Independent arithmetic or a new noun fails this
+    /// closed grammar and cannot borrow the last page.
+    var countOfSelection: Bool {
+        guard words.contains("many") || words.contains("count") || words.contains("total"),
+              !words.isDisjoint(with: ["list", "set", "group", "there", "overall", "altogether", "total", "them"]) else {
+            return false
+        }
+        let grammar: Set<String> = ["how", "many", "what", "s", "is", "are", "were", "there", "in", "on", "of", "the",
+            "whole", "entire", "original", "previous", "earlier", "current", "that", "this", "above", "list", "set", "group",
+            "all", "them", "overall", "altogether", "total", "count", "please", "items", "entries", "across", "pages"]
+        return words.isSubset(of: grammar)
+    }
+
     var asksForTotal: Bool {
+        if countOfSelection { return true }
         guard !workspace && !mentions("of the ", "minutes", "hours") else { return false }
         return mentions("总共", "总数", "一共有", "一共几", "共多少", "合计", "加起来", "the total", "in total", "altogether") &&
             (refersToList || mentions("多少", "几项", "几条", "几个", "总数", "the total", "how many"))

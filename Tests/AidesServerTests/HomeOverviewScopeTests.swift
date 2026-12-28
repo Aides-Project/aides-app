@@ -70,6 +70,12 @@ struct HomeOverviewScopeTests {
             #expect(stable.page.totalMatches == 9)
         }
         _ = try await queue(1, in: f)
+        let next = try plan("Next page", in: state, by: f.owner, id: id)
+        try next.save("continued", in: &state, now: .now)
+        for count in ["How many in that entire list?", "What is the overall total?"] {
+            let tally = try plan(count, in: state, by: f.owner, id: id)
+            #expect(tally.page.totalMatches == 9 && tally.page.countOnly && !tally.supportsGeneration)
+        }
         var changed = await f.service.store.snapshot()
         changed.homeAgent = state.homeAgent
         for text in filters {
@@ -137,6 +143,33 @@ struct HomeOverviewScopeTests {
             #expect(!broad.supportsGeneration && broad.page.totalMatches == 17)
             let missing = try plan("Draft an update on the task “No such parcel”", in: state, by: f.owner, id: UUID())
             #expect(!missing.supportsGeneration && !missing.answer(interpretation: "fiction").isDraft)
+        }
+    }
+
+    @Test func waitingRequiresAnActorAndAnOriginRequiresADeviceSubject() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        _ = try await queue(2, in: f)
+        var state = await f.service.store.snapshot()
+        let id = UUID()
+        let first = try plan("List all tasks", in: state, by: f.owner, id: id)
+        try first.save("list", in: &state, now: .now)
+        for text in ["Which jobs are waiting for me to respond?", "Which are awaiting my reply?", "哪些任务还在等我处理？"] {
+            let mine = try plan(text, in: state, by: f.owner, id: id)
+            #expect(mine.page.focus == .review && mine.page.replyCount == nil && mine.writing == .none, "\(text)")
+        }
+        for text in ["Are any jobs waiting for you to write back?", "Which are awaiting an assistant reply?",
+                     "哪些还在等我的助手回复？", "Do all the tasks I submitted have replies?",
+                     "Have all tasks submitted across both devices received answers?", "我发起的全部任务都收到回答了吗？"] {
+            let result = try plan(text, in: state, by: f.owner, id: id)
+            #expect(result.page.totalMatches == 2 && result.page.replyCount == 0, "\(text)")
+            #expect(result.writing == .none && !result.supportsGeneration)
+        }
+        for text in ["Did all projects on both devices receive replies?", "Did every customer get a reply?",
+                     "Are any tasks awaiting a vendor reply?", "Who is waiting for my colleague to respond?",
+                     "哪些任务在等我的同事回复？"] {
+            let external = try plan(text, in: state, by: f.owner, id: id)
+            #expect(external.page.focus == .choose && external.tasks.isEmpty && !external.supportsGeneration, "\(text)")
         }
     }
 
