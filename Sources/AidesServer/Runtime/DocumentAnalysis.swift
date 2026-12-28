@@ -187,7 +187,7 @@ extension TurnPreparation {
         let workers = try ids.enumerated().map {
             try DocumentWorker(document: $0.element, ordinal: $0.offset + 1, turn: turn, model: model, locate: locate)
         }
-        var review = locate ? try DocumentReview(owner: claim.owner, model: model, jobs: workers.map(\.job)) : nil
+        var review = locate ? try DocumentReview(owner: claim.owner, model: model.id, jobs: workers.map(\.job)) : nil
         // Validate all scopes before any dispatch and after each result.
         // Required documents are read once through OperationGateway.selection.
         let initial = try turn.plan(.reply, model: model, operationObservation: observation)
