@@ -10,6 +10,7 @@ import UniformTypeIdentifiers
 #if canImport(MLX)
 import enum MLXLMCommon.Generation
 import enum MLXLMCommon.GenerateStopReason
+import enum MLXLMCommon.QwenReasoningProtocol
 
 private func finishLocalStream(
     _ reason: GenerateStopReason?, chunk: String? = nil, strict: Bool = false, draft: LocalReplyDraft? = nil
@@ -106,7 +107,24 @@ private func finishLocalStream(
     for input in [request(strict: true), request(direct: true)] {
         try input.validate()
         #expect(MLXRuntime.templateOptions(for: input)?["enable_thinking"] as? Bool == false)
+        #if canImport(MLX)
+        #expect(try MLXRuntime.answerBudget(input, limit: 2048, reasoning: QwenReasoningProtocol.qwen35) == nil)
+        #endif
     }
+    #if canImport(MLX)
+    let chat = request()
+    for limit in [256, 1024, 2048] {
+        let budget = try #require(MLXRuntime.answerBudget(chat, limit: limit, reasoning: QwenReasoningProtocol.qwen35))
+        #expect(budget.minimumAnswerTokenCount == limit / 4)
+        #expect(budget.maximumTokenCount > limit / 2)
+        #expect(budget.maximumTokenCount + budget.minimumAnswerTokenCount < limit)
+        #expect(budget.transitionOverride == nil)
+    }
+    #expect(try MLXRuntime.answerBudget(chat, limit: 128, reasoning: QwenReasoningProtocol.qwen35) == nil)
+    #expect(try MLXRuntime.answerBudget(chat, limit: 2048, reasoning: QwenReasoningProtocol.tagged) == nil)
+    #expect(try MLXRuntime.answerBudget(chat, limit: 2048, reasoning: QwenReasoningProtocol.qwen3) == nil)
+    #expect(try MLXRuntime.answerBudget(chat, limit: 2048, reasoning: nil) == nil)
+    #endif
     #expect(!request(direct: true).requiresCompleteOutput)
     #expect(MLXRuntime.templateOptions(for: request()) == nil)
     let invalid = ModelRequest(provider: .openAI, endpoint: endpoint, model: "test", context: context,
