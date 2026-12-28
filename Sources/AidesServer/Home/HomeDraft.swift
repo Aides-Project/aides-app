@@ -1,6 +1,31 @@
 import AidesCore
 import Foundation
 
+extension HomeTurnIntent {
+    /// Only the free-answer and writing paths can turn an interpretation into
+    /// prose. Neither has a receipt for what another party did.
+    func needsOutcomeEvidence(for page: HomeOverviewPage) -> Bool {
+        guard page.completeForModel, page.focus == .general || writing != .none,
+              operation != .explanation, !request.subject.ambiguous else { return false }
+        let line = request.language.text
+        let result = request.verifiesExternalOutcome || request.checksDeliveryEvidence ||
+            line.contains(/\b(?:signed for|acknowledge[d]?|accepted|approved|rejected|received)\b|签收|已读|收到/)
+        if writing != .none {
+            // Checking before composing differs from drafting a question
+            // about receipt. A quoted passage is already outside the body.
+            return result && (line.contains(/^(?:please |first )?(?:verify|check|confirm)\b|^请?(?:先|帮我)?(?:核实|确认|查明)/) ||
+                line.contains(/\bonly (?:if|after|once)\b|只有|(?:确认|核实).{1,32}后再/))
+        }
+        guard !request.independentScenario, !request.language.replyPredicate,
+              line.contains(/\b(?:my|our|recipient|client|customer|they)\b|我的|我们|我发|对方|客户|收件人/),
+              line.contains(/^(?:please )?(?:tell me |check |confirm )?(?:who|which|when|did|has|have|was|were|whether)\b|谁|几[点时]|何时|是否|了[没吗]/)
+        else { return false }
+        if result { return true }
+        guard line.contains(/\b(?:message|e?mail|recipient|client|customer)\b|邮件|消息|通知|对方|收件人/) else { return false }
+        return line.contains(/\b(?:read|open(?:ed)?|reach(?:ed)?)\b|[看读](?:过|了)/)
+    }
+}
+
 /// Drafts belong to a single device conversation. The latest draft can
 /// supply wording for an edit, but never evidence for a status question.
 enum HomeWriting: Sendable {
@@ -72,6 +97,10 @@ extension HomeReplyPlan {
     }
 
     func answer(interpretation: String?, capacityExceeded: Bool = false) -> (text: String, isDraft: Bool) {
+        if missingReceipt {
+            return (chinese ? "我无法核实这项结果。请仅贴出对应回执中可公开的部分。" :
+                "I can’t verify that outcome. Please paste only the part of the matching receipt that’s safe to share.", false)
+        }
         if let missingSource {
             let hint: String
             switch missingSource.reason {

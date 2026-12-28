@@ -3,6 +3,35 @@ import AidesExecution
 import Foundation
 import Vapor
 
+private extension HomeListIntent {
+    // nil leaves ordinary routing intact. Only answer one literal time
+    // question about one supplied record. A different subject, another
+    // action or an extra clause needs evidence of its own.
+    func suppliedReceiptCoversQuestion(_ question: String) -> Bool? {
+        guard !subject.ambiguous, !quoted, checksDeliveryEvidence else { return nil }
+        let parts = question.lowercased().split { ".。;；\n?!？！".contains($0) }
+        let scope = /\b(?:according to|based on|from) (?:this|the) receipt\b|(?:按|根据|依据)这份?回执/
+        guard parts.dropFirst().contains(where: { $0.contains(scope) }),
+              let cue = parts[0].firstMatch(of: /^(?:(?:the |this |my )?receipt\s+(?:says|reads|shows)\b|(?:我(?:手里)?的)?回执上?(?:写着|显示|注明))/)
+        else { return nil }
+        let record = String(parts[0][cue.range.upperBound...])
+        let clock = /[0-9]{1,2}:[0-9]{2}/
+        // A single timestamp in a compound statement may belong to a different event.
+        guard parts.count == 2, !language.workspace, !record.contains(/[,，、&并且或]|\b(?:and|or)\b|以及/),
+              record.matches(of: clock).count == 1 else { return false }
+        let query = String(parts[1]).replacing(scope, with: "")
+        let time = /\b(?:when|what time)(?: did| was| is)?\b|几点|什么时间/
+        guard query.matches(of: time).count == 1 else { return false }
+        func terms(_ text: String) -> [Substring] {
+            text.replacing(/\b(?:delivered|arrived?)\b/, with: "delivery")
+                .replacing(/\b(?:the|was|is|at)\b|已(?:经)?/, with: " ")
+                .split { !$0.isLetter && !$0.isNumber }
+        }
+        let required = terms(query.replacing(time, with: " "))
+        return required.count >= 2 && required == terms(record.replacing(clock, with: " "))
+    }
+}
+
 /// A turn can see one bound item or a revalidated page of matching task
 /// metadata. It cannot steer a task or authorize an operation.
 struct HomeReplyPlan: Sendable {
@@ -17,7 +46,9 @@ struct HomeReplyPlan: Sendable {
     let model: ModelProfile?
     let chinese: Bool
     let requested: HomeTurnIntent
-    var standaloneExplanation: Bool { requested.operation == .explanation }
+    private let suppliedReceipt: Bool
+    let missingReceipt: Bool
+    var standaloneExplanation: Bool { suppliedReceipt || requested.operation == .explanation }
     let writing: HomeWriting
     let draft: HomeAgentConversation.Turn?
     let generalIndices: [Int]
@@ -67,8 +98,14 @@ struct HomeReplyPlan: Sendable {
             .resolvingFollowUp(in: conversation, question: question, prior: prior)
         let intent = turn.request
         requested = turn
-        let candidate = state.homeOverviewPage(question: question, snapshot: snapshot, conversation: conversation,
-                                               device: device, now: now, parsed: turn)
+        let coverage = action.itemID == nil && turn.writing == .none ? intent.suppliedReceiptCoversQuestion(question) : nil
+        suppliedReceipt = coverage == true
+        var candidate = coverage != nil ? HomeOverviewPage(.general) :
+            state.homeOverviewPage(question: question, snapshot: snapshot, conversation: conversation,
+                                   device: device, now: now, parsed: turn)
+        var verification = coverage == false || (coverage == nil && turn.needsOutcomeEvidence(for: candidate))
+        missingReceipt = verification && candidate.focus == .general
+        if missingReceipt { candidate = .receiptGuidance() }
         // A short device answer completes the original request, but it
         // cannot revive an earlier draft or initiate a different action.
         // Only the now uniquely confirmed task may supply the evidence.
@@ -78,10 +115,12 @@ struct HomeReplyPlan: Sendable {
            turn.writing == .none {
             let source = conversation.turns[index].question
             let original = state.homeTurn(source, initial: index == 0)
-            writing = original.writing == .compose ? .compose : .none
+            verification = verification || original.needsOutcomeEvidence(for: candidate)
+            writing = !verification && original.writing == .compose ? .compose : .none
             modelQuestion = writing == .compose ? source : question
         } else {
-            writing = candidate.focus == .change || intent.subject.ambiguous || turn.operation == .explanation ? .none : turn.writing
+            writing = verification || candidate.focus == .change || intent.subject.ambiguous ||
+                turn.operation == .explanation ? .none : turn.writing
             modelQuestion = question
         }
         var source = candidate
@@ -103,7 +142,7 @@ struct HomeReplyPlan: Sendable {
         }
         // A title, ordinal or bound notification can identify a task,
         // but the task's status cannot attest to an external side effect.
-        source.needsExternalReceipt = writing == .none && (intent.asksForExternalProof || turn.operation == .receipt) &&
+        source.needsExternalReceipt = writing == .none && (verification || intent.asksForExternalProof || turn.operation == .receipt) &&
             source.issue == nil && source.replyCount == nil && !source.rows.isEmpty && source.focus != .change
         var used: [UUID] = []
         for row in source.rows {
@@ -115,7 +154,7 @@ struct HomeReplyPlan: Sendable {
         sourceEpochs = state.homeSourceEpochs(used).merging(source.scopeEpochs) { _, latest in latest }
         page = source
         draft = material
-        if page.focus == .general, writing == .none, turn.operation != .explanation,
+        if page.focus == .general, writing == .none, !suppliedReceipt, turn.operation != .explanation,
            !HomeReplyHistory.freshTopic(question) {
             inspection = .init(question: question, conversation: conversation, indices: generalIndices)
         } else { inspection = nil }
@@ -162,7 +201,7 @@ struct HomeReplyPlan: Sendable {
                         evidence: page.lines(chinese: chinese, forModel: true), history: modelHistory,
                         historyIndices: writing == .none ? modelHistoryIndices : nil, inspection: inspection,
                         language: action.language ?? "en", drafting: writing != .none,
-                        excludingSources: standaloneExplanation && requested.request.asksWithoutSources) {
+                        excludingSources: suppliedReceipt || (standaloneExplanation && requested.request.asksWithoutSources)) {
                         try await check(store.snapshot(), now: .now)
                     }
                     return response
