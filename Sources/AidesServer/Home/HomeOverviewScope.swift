@@ -94,7 +94,7 @@ struct HomeOverviewScan {
         } else if let absolute {
             if page.rows.isEmpty { page.issue = .unavailable }
             else { page.priorPositions = [absolute] }
-        } else if rechecking && !page.continuation && scope.partial {
+        } else if rechecking && !page.continuation && !page.countOnly && scope.partial {
             page.issue = .narrow
             page.rows = []
             page.hasMore = false

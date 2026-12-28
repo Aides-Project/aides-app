@@ -11,9 +11,11 @@ extension ServerState {
             let versions = turn.itemVersions ?? []
             let tasks = turn.tasks ?? []
             let count = max(versions.count, tasks.count)
-            let needsList = query.compare || !query.positions.isEmpty
-            if count == 1, needsList, HomeOverviewQuery(turn.question).focus == .detail {
-                continue
+            if count == 1, HomeOverviewQuery(turn.question).focus == .detail {
+                // An ordinal can refer back to a list, but a vague comparison
+                // cannot silently promote one page to the entire search.
+                if !query.positions.isEmpty { continue }
+                if query.compare { return .init(.choose) }
             }
             guard count > 0, count <= HomeOverviewPage.limit else { break }
             var positions = query.positions

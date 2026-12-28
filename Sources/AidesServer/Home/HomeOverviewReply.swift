@@ -42,8 +42,8 @@ extension HomeOverviewPage {
                 "The earlier list changed or can no longer be verified. Run the search again before choosing an item."]
         }
         if issue == .narrow {
-            return [zh ? "上次列表分多页展示，单页不足以比较或起草。请指定任务名称或设备，或问“还有哪些？”" :
-                "The earlier list spans multiple pages. Narrow it by task name or device before comparing or drafting, or ask “What else?”"]
+            return [zh ? "请先指定要比较或起草的范围。可以提供任务名称或设备，也可以问“还有哪些？”" :
+                "Please narrow the scope by task name or device before comparing or drafting, or ask “What else?”"]
         }
         if issue == .unavailable {
             return [zh ? "当前列表里找不到这一项。请核对序号或指定任务名称。" :
@@ -62,6 +62,9 @@ extension HomeOverviewPage {
             if unresolvedDevice {
                 return [zh ? "无法唯一确定这台设备。请提供不同的设备别名，或用“这台设备”查询本机发起的任务。"
                     : "I can’t identify a unique device. Use a distinct device alias, or ask about tasks from this device."]
+            }
+            if countOnly && totalMatches == 0 {
+                return [zh ? "当前可核实的匹配项共 0 项。" : "I can verify 0 matches in the current scope."]
             }
             switch relation {
             case .crossArea:

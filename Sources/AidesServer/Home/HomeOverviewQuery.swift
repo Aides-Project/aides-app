@@ -19,6 +19,7 @@ struct HomeOverviewQuery {
     var absolutePosition: Int?
     var countOnly = false
     var wantsPriority = false
+    var implicitDraft = false
     var recent = false
     fileprivate var exact = false
     var relation: Relation?
@@ -45,6 +46,7 @@ struct HomeOverviewQuery {
         let workspaceDraft = writing && has("task", "approval", "pending decision", "任务", "待办", "审批")
         countOnly = has("how many", "total number", "count ", "多少", "几个", "几项", "总数", "数量")
         wantsPriority = has("first", "priority", "urgent", "earliest", "prioriti", "先做", "先看", "先处理", "优先", "最急", "紧急", "最早")
+        implicitDraft = writing && has("summary", "response", "reply", "report", "update", "回复", "报告", "汇总", "摘要", "总结")
         if !draftFollowUp && !workspaceDraft && ["write ", "translate ", "draft ", "rewrite ", "compose ", "写一", "翻译", "帮我写", "起草", "改写"]
             .contains(where: { text.hasPrefix($0) }) {
             focus = .general
@@ -58,9 +60,19 @@ struct HomeOverviewQuery {
             focus = .change
             return
         }
+        if exact && has("“", "‘", "\"", "「", "《") {
+            // A single exact-name filter cannot prove a multi-name request.
+            focus = .choose
+            return
+        }
         if ["还有哪些", "还有什么", "还有吗", "其他呢", "其他的呢", "还有哪些任务", "下一页", "更多", "what else", "more",
             "any others", "show more", "which others", "what about the others", "next page"].contains(text) {
             focus = .more
+            return
+        }
+        if ["how many", "how many are there", "how many in total", "how many of them",
+            "多少", "多少项", "有几项", "一共多少", "一共有多少", "总共几项", "总共多少项"].contains(text) {
+            focus = .detail
             return
         }
         let crossArea = has("跨领域", "跨区域", "不同领域", "多个领域", "跨域", "cross-area", "cross area",
@@ -169,6 +181,7 @@ struct HomeOverviewQuery {
         these they this to underway up was waiting were what which why work working workspace wrapped you approval
         approvals 24 called computer executed submitted target targeting targeted at explain impact recommend step
         many count total number earliest deadline most urgent prioritize automation automations connection connections
+        compare summarize summary match matches
         """.split(whereSeparator: \.isWhitespace).map(String.init))
 
     private static let chineseGrammar = [
@@ -295,6 +308,13 @@ extension ServerState {
                 return .init(query.focus == .change ? .change : .detail, rows: [row(source)])
             }
         }
+        let priorFocus = conversation.turns.last.map { HomeOverviewQuery($0.question).focus }
+        let fromList = priorFocus == .progress || priorFocus == .review || priorFocus == .more
+        if query.focus == .general, fromList, query.implicitDraft {
+            var result = HomeOverviewPage(.choose)
+            result.issue = .narrow
+            return result
+        }
         if query.focus == .general || query.focus == .choose { return .init(query.focus) }
         if query.focus == .change {
             return items.count == 1 ? .init(.change, rows: [row(items[0])]) : .init(.choose)
@@ -302,8 +322,7 @@ extension ServerState {
 
         let absolute = query.absolutePosition
         let continuation = query.focus == .more
-        let priorFocus = conversation.turns.last.map { HomeOverviewQuery($0.question).focus }
-        let fromList = priorFocus == .progress || priorFocus == .review || priorFocus == .more
+        let requestedCount = query.countOnly
         let whole = query.focus == .detail && query.positions.isEmpty && absolute == nil && fromList
         if query.focus == .detail && absolute == nil && !whole {
             guard !conversation.turns.isEmpty else {
@@ -342,7 +361,7 @@ extension ServerState {
         var page = HomeOverviewPage(absolute != nil || whole ? .detail : query.focus)
         page.continuation = continuation
         page.wantsPriority = query.wantsPriority && absolute == nil && !whole
-        page.countOnly = query.countOnly && absolute == nil && !whole
+        page.countOnly = absolute == nil && (whole ? requestedCount : query.countOnly)
         var scan = HomeOverviewScan(absolute: absolute)
         page.relation = query.relation
         page.deviceRole = query.deviceRole
