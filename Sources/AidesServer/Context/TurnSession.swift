@@ -1928,7 +1928,8 @@ struct TurnSession: Sendable {
         advertised = Set(offered.map(\.handle))
         offers = offered.map { .init($0.handle,$0.name,op:$0.operation.rawValue) }
         let reads = offered.filter { $0.operation == .read_operation }
-        simpleLimit = !reads.isEmpty && reads.allSatisfy(\.simpleLimit)
+        // A page size alone cannot satisfy a frozen predicate or order.
+        simpleLimit = conditions?.recordRestriction == nil && !reads.isEmpty && reads.allSatisfy(\.simpleLimit)
         singleList = simpleLimit && available.count == 1 && isSingleList
         return available.filter { !$0.available }.map(\.name)
     }
@@ -2012,6 +2013,15 @@ struct TurnSession: Sendable {
             }
             if received {
                 lines.append("The previous read returned evidence. Do not repeat it. Stop unless a different request is still needed.")
+            }
+            if local, let row = conditions?.recordRestriction, responses.contains("read_operation") {
+                if row.singleID {
+                    lines.append(#"For this read include "ids":["<exact record ID>"] in input."#)
+                } else if row.ordered {
+                    lines.append(#"In input use "sort":"id" and set "descending" to the requested direction (boolean)."#)
+                } else {
+                    lines.append("Match the exact requested title in input using a listed filter or equality condition.")
+                }
             }
             if received && offers.count == 1, responses.contains("read_operation") {
                 lines.append(#"Only for another required input use {"requests":[{"op":"read_operation","handle":"<copy>","input":{}}]} with its listed fields."#)

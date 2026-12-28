@@ -666,6 +666,8 @@ extension BindingAuditTests {
                       ("Find the entry in Cedar desk with title Wild Fern.", true),
                       ("Find the record matching title Wild Fern in Cedar desk.", true),
                       ("在 Cedar desk 中查找标题为 Wild Fern 的记录。", true),
+                      ("请在 Cedar desk 里查看标题为「Wild Fern」的记录。", true),
+                      ("Please look up the entry titled “Wild Fern” in Cedar desk.", true),
                       ("Show the entry titled Wild Fern in Records.", true),
                       ("Show the titles of the first two records from Cedar desk.", false)],
           [false, true])
@@ -1020,6 +1022,11 @@ extension BindingAuditTests {
         let offered = turn.offers.filter { $0.op == "read_operation" }
         let op = try #require(offered.first)
         try #require(offered.count == 1 && op.name.contains("Shelf loans"))
+        // A limit-only read would discard the predicate and always be rejected.
+        if item.row != nil {
+            #expect(!turn.lookupFormat.contains(#""input":{"limit":N}"#))
+            #expect(turn.lookupFormat.contains(#""action":"answer""#))
+        }
         func action(_ extra: String, size: Int = 2) -> String {
             #"{"requests":[{"op":"read_operation","handle":"\#(op.handle)","input":{"limit":\#(size)\#(extra)}}]}"#
         }
@@ -1050,6 +1057,18 @@ extension BindingAuditTests {
 }
 
 extension BindingAuditTests {
+    @Test(arguments: [
+        "Translate “Please look up the entry titled Wild Fern in Cedar desk.”",
+        "翻译「请在 Cedar desk 里查看标题为 Wild Fern 的记录。」"
+    ])
+    func translationDoesNotEvenStartPlanning(_ question: String) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let (turn, claim) = try await prepare(f, question, titles: true, selectors: true)
+        #expect(!turn.needsLookup && turn.offers.isEmpty)
+        #expect((await f.service.store.snapshot()).agentReceipts(claim.run.id).isEmpty)
+    }
+
     @Test(arguments: [
         "Translate this example: Check the entry titled “Wild Fern” in Cedar desk.",
         "Read the item titled Wild Fern or Orchid in Cedar desk.",
