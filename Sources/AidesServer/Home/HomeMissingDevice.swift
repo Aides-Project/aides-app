@@ -1,0 +1,110 @@
+import AidesCore
+import Foundation
+
+/// A single hole in a user's request. The remaining filters have to
+/// describe a valid, bounded query in their own right. No partially
+/// understood query may be run to obtain candidates.
+struct HomeMissingDevice {
+    let role: HomeOverviewQuery.DeviceRole
+    let base: HomeOverviewQuery
+
+    func matches(_ prior: HomeSearchRestrictions?, in state: ServerState, caller: UUID) -> Bool {
+        guard let prior else { return base.deviceRole == nil && base.assignedTarget == nil }
+        return prior == HomeSearchRestrictions(query: base, selected: base.resolveDevice(in: state, caller: caller))
+    }
+
+    func waiting(for index: Int, in state: ServerState, caller: UUID) -> HomeOverviewPage {
+        var page = HomeOverviewPage(.progress)
+        page.unresolvedDevice = true
+        page.pendingLookup = index
+        page.deviceRole = role
+        page.namedLookup = base.exact
+        page.restrictions = HomeSearchRestrictions(query: base, selected: base.resolveDevice(in: state, caller: caller))
+        if base.statuses.count == 1 { page.status = base.statuses.first }
+        return page
+    }
+
+    func applying(_ answer: HomeOverviewQuery.Participant, in state: ServerState, caller: UUID) -> HomeOverviewQuery? {
+        var result = base
+        var supplied = base
+        supplied.assignedTarget = nil
+        supplied.deviceRole = role
+        supplied.participant = answer
+        guard let id = supplied.resolveDevice(in: state, caller: caller),
+              (try? state.requirePairedDevice(id)) != nil else { return nil }
+        switch role {
+        case .origin:
+            guard base.deviceRole == nil || base.deviceRole == .target else { return nil }
+            result.deviceRole = .origin
+            result.participant = answer
+        case .target:
+            guard base.assignedTarget == nil else { return nil }
+            result.assignedTarget = id
+            if result.deviceRole == nil { result.deviceRole = .target }
+        case .execution: return nil
+        }
+        return result
+    }
+}
+
+extension ServerState {
+    func homeMissingDevice(_ text: String, initial: Bool, caller: UUID) -> HomeMissingDevice? {
+        homeMissingDevice(in: homeTurn(text, initial: initial), caller: caller)
+    }
+
+    func homeMissingDevice(in turn: HomeTurnIntent, caller: UUID) -> HomeMissingDevice? {
+        let request = turn.request
+        let query = turn.query
+        guard turn.writing == .none, turn.operation == .progress,
+              !request.subject.ambiguous, !request.originClause.blocked,
+              !request.language.negatesStatus, !request.language.unsupportedFilter,
+              !request.earlierPopulation, !request.groupsByOrigin,
+              !request.language.refersToList, !request.language.exceptionsOnly,
+              query.positions.isEmpty, query.absolutePosition == nil, !query.currentPage,
+              !request.asksForExternalProof, query.deviceRole != nil || query.conflictingDeviceRoles,
+              query.resolveDevice(in: self, caller: caller) == nil else { return nil }
+        if var base = turn.replacingOrigin(with: .caller) {
+            base.deviceRole = nil
+            base.participant = nil
+            return .init(role: .origin, base: base)
+        }
+        let body = request.subject.body.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+        guard !body.contains(/\b(?:not|or|nor|except|since|between|yesterday|today|tomorrow|before|after|last|without|projects?|areas?)\b|不含|排除|不是|并非|或者|还是|项目|领域|昨天|明天|以来|上周|下周/),
+              request.quoted || !request.language.states.isEmpty || request.language.workspace else { return nil }
+        // Use the same slot boundaries for a missing first argument, a
+        // corrected short answer and the rechecked query after a restart.
+        let initiator = /\b(?:from|(?:started|initiated|start|submitted|created)\s+(?:on|by))\s+(.{1,64}?)(?=\s+(?:(?:and|that|which|were|was|is|are|have|has|assigned|targeted|with)\b)|[,;.?!]|$)|(?:由|从|来自|只看|只查|^)\s*([^、，,。！？；;]{1,48}?)\s*(?:上?(?:发起|提交|创建)(?:的|[，,、]|$))|(?:来自|发起(?:端|设备)(?:为|是))\s*([^、，,。！？；;]{1,48}?)的/
+        let target = /\b(?:assigned to|targeted at|target device(?: is| was)?)\s+(.{1,64}?)(?=\s+(?:and|that|which|were|was|is|are|have|has|from)\b|[,;.?!]|$)|(?:执行目标|目标(?:设备|端)?|分配给)\s*(?:为|是)?\s*([^、，,。！？；;]{1,48}?)(?:的|[，,、]|$)/
+        var slots: [(HomeOverviewQuery.DeviceRole, Range<String.Index>, String)] = []
+        if let cue = body.firstMatch(of: target), let term = cue.1 ?? cue.2 {
+            slots.append((.target, cue.range, String(term)))
+        }
+        if let cue = body.firstMatch(of: initiator), let term = cue.1 ?? cue.2 ?? cue.3 {
+            slots.append((.origin, cue.range, String(term)))
+        }
+        for (role, range, phrase) in slots {
+            let key = HomeOverviewQuery.key(phrase)
+            guard !key.isEmpty, !app.devices.contains(where: { homeOverviewDeviceName($0.id).map(HomeOverviewQuery.key) == key }) else { continue }
+            var rest = body.replacingCharacters(in: range, with: " ")
+            rest = rest.replacing(/这一项|那一项|这项|任务里|任务中/, with: " ")
+            // A detached clause cannot silently consume the state, title
+            // or a second role. Prove the other role independently.
+            let other = homeTurn(rest, initial: true)
+            let otherRole = other.query.deviceRole
+            if otherRole != nil {
+                guard otherRole == (role == .origin ? .target : .origin),
+                      other.query.resolveDevice(in: self, caller: caller) != nil,
+                      other.query.terms.isEmpty, !other.query.conflictingDeviceRoles else { continue }
+            } else if other.query.conflictingDeviceRoles || !HomeListIntent.containsOnlyPredicates(rest) { continue }
+            guard request.language.states == other.request.language.states,
+                  !phrase.contains(/\b(?:queued|failed|completed|running|from|on|origin|target)\b|排队|完成|失败|目标|发起|正在/) else { continue }
+            var base = other.query
+            base.focus = .progress
+            base.countOnly = query.countOnly || other.query.countOnly
+            if let label = request.subject.label { base.exact = true; base.terms = [label] }
+            guard base.exact || base.terms.isEmpty, !base.replyCheck, base.relation == nil else { continue }
+            return .init(role: role, base: base)
+        }
+        return nil
+    }
+}

@@ -52,7 +52,7 @@ struct HomeWorkspaceLanguage {
         // search still has to verify the complete title.
         if start == nil, label == nil {
             let text = body.lowercased()
-            if let phrase = text.firstMatch(of: /\bthe\s+([\p{L}\p{N}-]+(?:\s+[\p{L}\p{N}-]+){0,5}?)\s+(?:task|job)\b/),
+            if let phrase = text.firstMatch(of: /\bthe\s+((?!the\b)[\p{L}\p{N}-]+(?:\s+(?!the\b)[\p{L}\p{N}-]+){0,5}?)\s+(?:task|job)\b/),
                text[phrase.range.upperBound...].contains(/^\s*(?:$|[,.?!;]|(?:for|from|on|to|with|itself|assigned|targeted|submitted|is|has|was|still)\b)/),
                !text.contains(/\b(?:means?|translate|define|explain the (?:term|word))\b/) {
                 let noun = String(phrase.1)

@@ -445,7 +445,7 @@ extension ServerState {
         guard conversation.turns.indices.contains(cursor.search) else { return nil }
         let initial = homeTurn(conversation.turns[cursor.search].question, initial: cursor.search == 0)
         var base = initial.query
-        guard base.focus == .review || base.focus == .progress else { return nil }
+        guard base.focus == .review || base.focus == .progress || (base.conflictingDeviceRoles && cursor.originFilter != nil) else { return nil }
         guard let restrictions = cursor.restrictions else {
             // A legacy cursor with successive amendments might have lost
             // a filter. A new explicit search is needed to disambiguate it.
@@ -473,7 +473,8 @@ extension ServerState {
                 guard role == .origin || role == .target else { return nil }
                 base.deviceRole = role
                 base.participant = answer
-            } else if let supplied = answer, let amended = initial.replacingOrigin(with: supplied) {
+            } else if let supplied = answer, let slot = homeMissingDevice(in: initial, caller: device),
+                      let amended = slot.applying(supplied, in: self, caller: device) {
                 base = amended
             } else if let amended = narrowingHomeSearch(base, by: amendment, device: device,
                                                          answer: answer, parsed: turn) {

@@ -59,6 +59,10 @@ extension HomeOverviewPage {
                 return [zh ? "你指发起端还是目标设备？只需回复“发起端”或“目标设备”。" :
                     "Did you submit the tasks from that device or assign them to it? Reply “origin” or “target”."]
             }
+            if pendingLookup != nil, deviceRole == .target {
+                return [zh ? "任务的目标设备是哪台？只需回复完整设备名，我会保留其余条件。" :
+                    "Which device was assigned the work? Reply with its full name. I’ll keep the other filters."]
+            }
             if pendingLookup != nil && status == .queued {
                 return [zh ? "这些排队任务从哪台设备发起？只需回复完整设备名。" :
                     "Which device did you submit the queued tasks from? Just reply with its full name."]

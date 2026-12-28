@@ -534,6 +534,10 @@ extension ServerState {
             return row
         }
         if turn.operation == .explanation { return .init(.general) }
+        if conversation.itemVersion == nil, query.conflictingDeviceRoles,
+           let missing = homeMissingDevice(in: turn, caller: device) {
+            return missing.waiting(for: conversation.turns.count, in: self, caller: device)
+        }
         if intent.originClause.blocked || query.conflictingDeviceRoles ||
             (intent.assignedTarget != nil && query.deviceRole != (intent.originClause.name == nil ? .target : .origin)) { return .init(.choose) }
         let bound = conversation.itemVersion
@@ -623,14 +627,11 @@ extension ServerState {
         if let lookup = record?.pendingLookup,
            supplied != nil || intent.deviceAnswerOnly || intent.language.exceptionsOnly ||
            intent.language.continuation || intent.language.countOfSelection && !intent.language.workspace {
-            guard let supplied, conversation.turns.indices.contains(lookup),
-                  let completed = homeTurn(conversation.turns[lookup].question, initial: lookup == 0)
-                    .replacingOrigin(with: supplied) else {
-                var waiting = HomeOverviewPage(.choose)
-                waiting.unresolvedDevice = true
-                waiting.deviceRole = .origin
-                waiting.pendingLookup = lookup
-                return waiting
+            guard conversation.turns.indices.contains(lookup),
+                  let missing = homeMissingDevice(conversation.turns[lookup].question, initial: lookup == 0, caller: device),
+                  missing.matches(record?.pendingRestrictions, in: self, caller: device) else { return .init(.choose) }
+            guard let supplied, let completed = missing.applying(supplied, in: self, caller: device) else {
+                return missing.waiting(for: lookup, in: self, caller: device)
             }
             query = completed
             baseSearch = lookup
@@ -901,8 +902,9 @@ extension ServerState {
         let selected = query.resolveDevice(in: self, caller: device)
         if query.deviceRole != nil && selected == nil {
             page.unresolvedDevice = true
-            if !rechecking, parent == nil, baseSearch == nil, turn.replacingOrigin(with: .caller) != nil {
-                page.pendingLookup = conversation.turns.count
+            if !rechecking, parent == nil, baseSearch == nil, bound == nil,
+               let missing = homeMissingDevice(in: turn, caller: device) {
+                return missing.waiting(for: conversation.turns.count, in: self, caller: device)
             }
             return page
         }

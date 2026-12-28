@@ -267,6 +267,7 @@ extension HomeAgentLedger.Conversation {
         let index = value.turns.count
         pendingOrigin = page.pendingOrigin
         pendingLookup = page.pendingOrigin == nil ? page.pendingLookup : nil
+        pendingRestrictions = pendingLookup == nil ? nil : page.restrictions
         if page.unresolvedDevice || page.issue == .uncertainFilter {
             overviewCursor = nil
             overviewScope = nil
