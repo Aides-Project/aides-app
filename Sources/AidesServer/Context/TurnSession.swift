@@ -45,7 +45,13 @@ struct ReadConditions: Sendable {
         // A positive clause can narrow a veto to a separate named binding.
         // Never infer a grant or disambiguate accounts from their names.
         let veto = matches(noRead)
-        guard veto || matches(#"\bonly\b|[只仅](?:读|查|看)"#) else { return }
+        let exclusive = veto || matches(#"\bonly\b|[只仅](?:读|查|看)"#)
+        let command = #"\b(?:check|read|inspect|open|show|fetch|access)\b|[读查看]|打开|访问"#
+        let quoted = text != raw && !operations.isEmpty
+        let page = rowCeiling != nil && matches(#"\bfirst\b|前"#)
+        let alternatives = operations.contains { $0.explicit && Self.pagedList($0) } &&
+            operations.contains { !$0.explicit && Self.pagedList($0) } && matches(command)
+        guard exclusive || quoted || page || alternatives else { return }
         guard raw.utf8.count <= 2048, let clauses = Self.bindingClauses(raw), clauses.count <= 32 else {
             forbidden = veto || !operations.isEmpty
             return
@@ -63,13 +69,25 @@ struct ReadConditions: Sendable {
             } else { bindings[id] = op }
         }
         let labels = Dictionary(grouping: bindings.values) { $0.component.trimmingCharacters(in: .whitespaces).lowercased() }
+        // A request inside a quotation is data. It cannot supply the
+        // instruction or scope for a read, even on an approved account.
+        func asksToRead(_ clause: String) -> Bool {
+            clause.range(of: command, options: .regularExpression) != nil
+        }
+        let quotedRead = quoted && clauses.contains { _, literals in
+            literals.contains { literal in
+                literal.isEmpty || asksToRead(literal) || labels.keys.contains { !$0.isEmpty && literal.contains($0) }
+            }
+        }
+        guard exclusive || page || alternatives || quotedRead else { return }
+        let selectedIDs = Set(bindings.values.filter(\.explicit).map { $0.binding.id })
         let heads = Dictionary(grouping: labels.keys) { $0.split(separator: " ").first ?? "" }
         var allowed = Set<UUID>(), excludedIDs = Set<UUID>()
-        let start = #"(?:(?<![\w-])|(?:[只仅]|\#(negative))(?:查[看阅询]?|读取?|看|打开|访问))"#
+        let start = #"(?:(?<![\w-])|(?:[只仅请]|\#(negative)|^\s*)(?:查[看阅询]?|读取?|看|打开|访问))"#
         let end = #"(?:(?![\w-]|\s+\d)|(?=的?(?:前|最多|至多)?[零一二两三四五六七八九十百千万几0-9]+(?:行|条|笔|项记录)))"#
         for (body, quotations) in clauses {
             let excluded = body.range(of: noRead, options: .regularExpression) != nil
-            guard excluded || body.contains(/\b(?:check|read|inspect|open|show|fetch|access)\b|[读查看]|打开|访问/) else { continue }
+            guard excluded || asksToRead(body) || (page && !Self.pageCounts(body).isEmpty) else { continue }
             // A quoted argument can only match one whole, granted label.
             // Its contents never enter the command or quantity parser.
             guard quotations.allSatisfy({ labels[$0] != nil }) else { forbidden = true; return }
@@ -99,11 +117,11 @@ struct ReadConditions: Sendable {
                 let candidates = sources.count == 1 ? sources : sources.filter(\.explicit)
                 guard candidates.count == 1, let source = candidates.first else { forbidden = true; return }
                 allowed.insert(source.binding.id)
-            } else if !bindings.isEmpty, body.contains(/\bonly\s+\S|\b(?:read|check|inspect|open|show|fetch|access)\s+\S.*\bonly\b|[只仅](?:读|查|看)\s*\S/) {
+            } else if !bindings.isEmpty, body.contains(/\bonly\s+\S|\b(?:read|check|inspect|open|show|fetch|access)\s+\S.*\bonly\b|[只仅](?:读|查|看)\s*\S/) ||
+                        (page && body.contains(/\b(?:of|from|in)\s+\S/)) {
                 // A missing name must not resolve to whichever account is
                 // available. An omitted name can refer to a sole selection.
-                let selected = bindings.values.filter(\.explicit)
-                guard selected.count == 1, let choice = selected.first else { forbidden = true; return }
+                guard selectedIDs.count == 1, let choice = selectedIDs.first else { forbidden = true; return }
                 let unnamed = body.contains(/\bselected\b|所选|选中/) ||
                     Self.pageCounts(body).contains { range, limit in
                         guard body[range.upperBound...].contains(/^\s*(?:only|记录|样本)?\s*$/) else { return false }
@@ -112,15 +130,19 @@ struct ReadConditions: Sendable {
                         // A complete, bounded list command has no missing account
                         // name. Do not apply this to a different tool or subject.
                         return limit > 0 && lead.wholeMatch(of: /\s*(?:(?:please )?(?:only )?(?:read|check|inspect)(?: only)? (?:at most|up to|limited to)\s+|请?[只仅](?:查[看阅]?|读取?|看)\s*(?:至多|最多)\s*)/) != nil &&
-                            operations.contains { $0.binding.id == choice.binding.id && Self.pagedList($0) }
+                            operations.contains { $0.binding.id == choice && Self.pagedList($0) }
                     }
                 guard unnamed else { forbidden = true; return }
-                allowed.insert(choice.binding.id)
+                allowed.insert(choice)
             }
         }
         allowed.subtract(excludedIDs)
-        if !allowed.isEmpty { scope = allowed }
-        else if veto { forbidden = true }
+        if !allowed.isEmpty {
+            // A name can narrow the selection, never switch it to another
+            // enabled source. A contradictory request needs a fresh choice.
+            guard selectedIDs.isEmpty || allowed.isSubset(of: selectedIDs) else { forbidden = true; return }
+            scope = allowed
+        } else if veto || quotedRead { forbidden = true }
     }
 
     // Keep the same quotation boundaries as direct(). A slot is only
