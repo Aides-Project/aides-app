@@ -23,7 +23,10 @@ struct TurnOmission {
             with: "\n", options: .regularExpression)
         let address = #"(?:第\s*[0-9一二两三四五六七八九十百零〇、和及至到第\s-]+|上一?|前一)(?:轮|回合|条消息)|\b(?:turns?|exchanges?|messages?)\s*(?:number\s*)?#?\s*\d+|\b(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|last|previous|\d+(?:st|nd|rd|th))\s+(?:turn|exchange|message)\b"#
         let names = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth"]
-        let veto = #"(?:忽略|跳过|排除|略过|撇开|不(?:用|采纳|计入|考虑|参考|引用|看|算|使用)|(?:请勿|不要|禁止|别)(?:再)?(?:用|看|读(?:取)?|引用|参考|采纳|考虑|使用|依据|根据|计入|包含|发(?:送|给)|转发|传给|把(?=.{1,64}(?:发给|发送|转发|传给|传入|给模型)))|\b(?:ignore|exclude|omit|skip|disregard|without|leave out|(?:do not|don['’]t|never) (?:use|read|include|send|forward|share|pass along|rely on|refer to|consider|count|cite|look at))\b)"#
+        let forwarding = #"(?:转发|转给|发给|发送|传给|传入|传至|传递|上传|外发|传(?!播))"#
+        let veto = #"(?:忽略|跳过|排除|略过|撇开|不(?:用|采纳|计入|考虑|参考|引用|看|算|使用|\#(forwarding))"# +
+            #"|(?:请勿|不要|禁止|别)(?:再)?(?:用|看|读(?:取)?|引用|参考|采纳|考虑|使用|依据|根据|计入|包含|\#(forwarding)|把(?=.{1,64}\#(forwarding)))"# +
+            #"|\b(?:ignore|exclude|omit|skip|disregard|without|leave out|(?:do not|don['’]t|never) (?:use|read|include|send|forward|share|pass along|rely on|refer to|consider|count|cite|look at))\b)"#
         for piece in clauses.split(whereSeparator: { "。.!！?？;；\n".contains($0) }) {
             let clause = String(piece)
             let targets: String
@@ -31,7 +34,7 @@ struct TurnOmission {
                 let object = String(clause[denial.upperBound...])
                 // Only a literal topic modifying the exchange is an address.
                 // A topic is never an instruction to search other sources.
-                if let match = object.firstMatch(of: /^\s*(?:(?:the |that |an? )?(?:turn|exchange|message) (?:about|containing|on) (?:the |an? )?(.+)|关于(.+?)的(?:那|这)?一?(?:轮|条消息|回合))\s*$/) {
+                if let match = object.wholeMatch(of: /\s*(?:(?:the |that |an? )?(?:turn|exchange|message) (?:about|containing|on) (?:the |an? )?(.+)|关于(.+?)的(?:那|这)?一?(?:轮|条消息|回合))\s*/) {
                     let literal = String(match.1 ?? match.2 ?? "").trimmingCharacters(in:.whitespaces)
                     if topic != nil || literal.count < 2 || literal.utf8.count > 160 { ambiguous = true }
                     else { topic = literal }
@@ -99,11 +102,13 @@ struct TurnOmission {
             guard let history else { return nil }
             let pattern = NSRegularExpression.escapedPattern(for: topic)
             let match = topic.contains(/\p{Han}/) ? pattern : #"\b"# + pattern + #"\b"#
+            guard let expression = try? NSRegularExpression(pattern: match, options: .caseInsensitive) else { return nil }
             // Require a unique, replayable user original. No matches or
             // multiple matches need a narrower instruction, not a guess.
             for item in messages where item.role == .user && history.order[item.id] != nil &&
                 !history.restrictedIDs.contains(item.id) && history.localPairs[item.id]?.updatedUserText == nil {
-                guard item.text.range(of: match, options:[.regularExpression, .caseInsensitive]) != nil else { continue }
+                let range = NSRange(item.text.startIndex..., in: item.text)
+                guard expression.firstMatch(in:item.text, range:range) != nil else { continue }
                 guard omitted.isEmpty else { return nil }
                 omitted.insert(item.id)
             }
