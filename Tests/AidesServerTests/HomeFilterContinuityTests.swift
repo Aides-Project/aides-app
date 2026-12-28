@@ -77,6 +77,20 @@ struct HomeFilterContinuityTests {
         #expect(steps[7].plan?.totalMatches == 0)
     }
 
+    @Test(arguments: [false, true])
+    func replacingAnExclusionNeedsAnExplicitEdit(_ chinese: Bool) async throws {
+        let edit = chinese ? "改为排除分配给 Studio 的任务。" : "Instead, exclude tasks assigned to Studio."
+        let second = chinese ? "还要排除失败的任务。" : "Also exclude failed tasks."
+        let steps = try await story(["List failed tasks from Studio", "Exclude tasks assigned to MacBook",
+                                     edit, "", "How many in total?", second, "", "How many in total?"])
+        try check(steps[2], ["Orchid"], edit)
+        #expect(steps[4].plan?.totalMatches == 1)
+        for index in [5, 7] {
+            let plan = try #require(steps[index].plan)
+            #expect(!plan.permitsGeneration && plan.shown == 0 && plan.totalMatches == nil)
+        }
+    }
+
     @Test func losingTheExcludedDeviceDoesNotRecoverAPreviousLargerList() async throws {
         let input = """
         {"id":"unpair","fixture":"tasks","tasks":[
