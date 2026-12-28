@@ -84,11 +84,13 @@ extension ServerState {
 
     /// Check original identities, grants and deletion markers, without
     /// resolving any text, steering contents, labels or operation payloads.
-    func homeRetainedRun(_ id: UUID) -> Run? {
+    func homeRetainedRun(_ id: UUID, chatIndex: Int? = nil) -> Run? {
         guard let offset = homeRunOffset(id), let request = context.requests[id] else { return nil }
         let run = runs[offset]
-        guard let chat = app.chats.first(where: { $0.id == run.chatID }),
-              homeFactGrant(run, in: chat) != nil,
+        guard let offset = chatIndex ?? app.chats.firstIndex(where: { $0.id == run.chatID }),
+              app.chats.indices.contains(offset), app.chats[offset].id == run.chatID else { return nil }
+        let chat = app.chats[offset]
+        guard homeFactGrant(run, in: chat) != nil,
               let index = chat.messages.firstIndex(where: { $0.id == run.inputMessageID }),
               chat.messages[index].role == .user, chat.messages[index].privateReplyExpiry == nil,
               chat.messages[index].notificationKind == nil, chat.messages[index].attachments?.isEmpty != false

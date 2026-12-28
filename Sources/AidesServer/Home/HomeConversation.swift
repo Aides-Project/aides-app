@@ -155,7 +155,8 @@ struct HomeReplyPlan: Sendable {
             turn.itemVersions = items
             record.sources.formUnion(versions)
         }
-        record.remember(page)
+        record.rememberAggregate(page, chinese: chinese, offsets: &state.context.homeRunOffsets)
+        record.remember(page, question: question)
         record.lastWasDraft = isDraft ? true : nil
         record.generalTail = nil
         if page.focus == .general, writing == .none, let generated, generated.text.trimmingCharacters(in: .whitespacesAndNewlines) == answer {

@@ -8,6 +8,9 @@ extension ServerState {
         guard context.homeRunOffsets.isEmpty else { return }
         var needed = Set<UUID>()
         for record in ledger.conversations {
+            if let totals = record.totals {
+                for aggregate in totals.values { needed.formUnion(aggregate.tasks) }
+            }
             for turn in record.value.turns {
                 for pin in turn.tasks ?? [] { needed.insert(pin.taskID) }
             }
@@ -75,8 +78,11 @@ extension HomeAgentLedger.Conversation {
     /// Apply updates only to the transient copy. Replaying or reopening this
     /// conversation must not acknowledge an update or edit the old answer.
     func projecting(_ current: [UUID: HomeOverviewTask]) -> HomeAgentConversation {
-        guard !current.isEmpty else { return value }
         var result = value
+        if let totals {
+            for aggregate in totals.values where aggregate.paused { aggregate.withdraw(from: &result) }
+        }
+        guard !current.isEmpty else { return result }
         for index in result.turns.indices {
             guard let pins = value.turns[index].tasks else { continue }
             var changed = Set<UUID>()

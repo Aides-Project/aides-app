@@ -6,6 +6,11 @@ import Testing
 struct HomeWorkspaceLanguageTests {
     @Test func scopesAreSeparateFromNamesAndTense() {
         let samples: [(String, Set<WorkStatus>)] = [
+            ("Show all tasks in my workspace, across all statuses.", []),
+            ("List every task, not just those waiting for me.", []),
+            ("List all tasks from this workspace.", []),
+            ("All workspace tasks, page 1 please.", []),
+            ("想看所有任务，无论是什么状态。", []),
             ("麻烦帮我把整个工作区里的所有任务列出来，谢谢。", []),
             ("请给我一份任务汇总，失败的也包括在内。", []),
             ("Could you list all workspace tasks, including failed ones, please?", []),
@@ -33,6 +38,10 @@ struct HomeWorkspaceLanguageTests {
             let expected = text.hasPrefix("the") ? 2 : (text.hasPrefix("第") ? 11 : 9)
             #expect(query.absolutePosition == expected)
         }
+        #expect(HomeOverviewQuery("Compare items one and two on this page.").positions == [0, 1])
+        #expect(HomeOverviewQuery("Compare entries 3 and 5 on page 2").positions == [2, 4])
+        #expect(HomeOverviewQuery("Compare entries 3 and 15 on page 2").focus == .choose)
+        #expect(HomeOverviewQuery("Go back to the second entry on the very first page. What is its status?").absolutePosition == 1)
         #expect(HomeOverviewQuery("What is on page 3?").focus == .choose)
         #expect(HomeOverviewQuery("the ninth task on the first page").focus == .choose)
     }
@@ -62,6 +71,11 @@ struct HomeWorkspaceLanguageTests {
         for question in ["Compare tasks 'A' and 'B'", "列出名为“鹿的任务", "Which tasks are called ''?"] {
             #expect(HomeOverviewQuery(question).focus == .choose)
         }
+        let distribution = HomeOverviewQuery("How many completed tasks were submitted by each device?")
+        #expect(distribution.distribution && distribution.statuses == [.completed])
+        #expect(HomeOverviewQuery("Show all alpine tasks").focus == .choose)
+        #expect(HomeOverviewQuery("“Statuses”").terms == ["Statuses"])
+        #expect(HomeOverviewQuery("现在是 09:05。演播室有两项需要验收。只有灯光验收了，录音还没验。能开工吗？接下来先做什么？").focus == .general)
         #expect(HomeOverviewQuery("请替我列出已完成的任务").focus == .progress)
         #expect(HomeOverviewQuery("请替我批准这个任务").focus == .change)
         #expect(HomeOverviewQuery("List every task, including items waiting for approval").focus == .progress)

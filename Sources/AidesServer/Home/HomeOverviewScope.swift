@@ -63,6 +63,25 @@ extension HomeOverviewQuery {
                      "ninth", "tenth", "eleventh", "twelfth", "thirteenth", "fourteenth",
                      "fifteenth", "sixteenth", "seventeenth", "eighteenth", "nineteenth", "twentieth"]
         let words = line.split { !$0.isLetter && !$0.isNumber }
+        // Cardinal pairs are positions only when explicitly attached
+        // to a row noun. Never compare an entire page on a failed parse.
+        if comparing, result.isEmpty,
+           let i = words.firstIndex(where: { ["items", "entries", "rows", "positions", "results"].contains($0) }),
+           i + 3 < words.count, ["and", "versus", "vs"].contains(words[i + 2]) {
+            let a = words[i + 1], b = words[i + 3]
+            if !names.contains(String(a)), !names.contains(String(b)) {
+                let number = NumberFormatter()
+                number.locale = Locale(identifier: "en_US")
+                number.numberStyle = .spellOut
+                func position(_ token: Substring) -> Int? {
+                    (1...HomeOverviewPage.limit).first { String($0) == token || number.string(from: NSNumber(value: $0)) == String(token) }
+                }
+                guard let left = position(a), let right = position(b), left != right,
+                      !words.dropFirst(i + 4).contains(where: { position($0) != nil || names.contains(String($0)) })
+                else { return nil }
+                return [left, right]
+            }
+        }
         for (index, word) in words.enumerated() {
             let digits = word.prefix(while: \.isNumber)
             if !digits.isEmpty, ["st", "nd", "rd", "th"].contains(word.dropFirst(digits.count)) {
@@ -82,7 +101,7 @@ extension HomeOverviewQuery {
             // A compound ordinal must not become its final component. Ask
             // for digits rather than guessing the value of a longer phrase.
             let preceding = words[..<index].suffix(2)
-            if preceding.contains(where: { $0.hasSuffix("ty") || $0 == "hundred" || $0 == "thousand" }) { return nil }
+            if preceding.contains(where: { ["twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety", "hundred", "thousand"].contains($0) }) { return nil }
             if rank >= HomeOverviewPage.limit || comparing || words.count == 1 ||
                 (index + 1 < words.count && ["one", "item", "task", "entry", "result", "job", "row"].contains(words[index + 1])) ||
                 (index == 1 && words.count == 2 && words.first == "the") {
@@ -110,6 +129,7 @@ struct HomeOverviewScan {
     let absolute: Int?
     private let start: Int
     private var matches = 0
+    private var originIDs: [String: UUID] = [:]
     private var keys: [String] = []
     private var firstDue: Date?
     private var tied = false
@@ -122,10 +142,21 @@ struct HomeOverviewScan {
     mutating func add(_ row: HomeOverviewRow, to page: inout HomeOverviewPage, in state: ServerState) {
         let item = row.item
         let reference = row.task?.reference
+        if let item { page.aggregateItems.insert(item.version) }
+        else if let task = row.task { page.aggregateTasks[task.reference.taskID] = task.offset }
         let key = [item?.version ?? "", reference?.version ?? "", row.task?.authorization ?? ""]
         if state.automaticEpochs?.isEmpty == false, let task = reference?.taskID ?? item?.taskID {
             let related = item.flatMap { state.homeAgent?.entries[$0.version]?.hold?.related } ?? []
             page.scopeEpochs.merge(state.homeSourceEpochs([task] + related)) { _, latest in latest }
+        }
+        if page.origins != nil {
+            if let name = row.task?.origin, let task = reference?.taskID, let id = state.context.requests[task]?.deviceID,
+               (originIDs[name] == nil || originIDs[name] == id), (originIDs[name] != nil || originIDs.count < HomeOverviewPage.limit) {
+                originIDs[name] = id
+                page.origins?[name, default: 0] += 1
+            } else {
+                page.issue = .narrow
+            }
         }
         if let deadline = item?.homeDecisionDeadline {
             if deadline == firstDue { tied = true }
@@ -192,11 +223,19 @@ struct HomeOverviewCursor: Codable, Equatable, Sendable {
     var page: Int
     var shown: Int
     var exceptions: Bool
+    var originFilter: Int?
 }
 
 extension HomeAgentLedger.Conversation {
-    mutating func remember(_ page: HomeOverviewPage) {
+    mutating func remember(_ page: HomeOverviewPage, question: String) {
         let index = value.turns.count
+        let subject = HomeWorkspaceLanguage.subject(question)
+        if !page.continuation && (subject.ambiguous || subject.label != nil) {
+            // Explicitly switching subjects ends the old selection, even
+            // when a missing or ambiguous name cannot start a new search.
+            overviewCursor = nil
+            overviewScope = nil
+        }
         if page.continuation {
             guard page.issue == nil, !page.rows.isEmpty, var cursor = overviewCursor else { return }
             cursor.page = index
@@ -206,10 +245,10 @@ extension HomeAgentLedger.Conversation {
             let original = page.refreshedSearch ?? index
             overviewScope = page.scope
             overviewCursor = page.scope.map { _ in
-                HomeOverviewCursor(search: original, page: index, shown: page.rows.count, exceptions: page.replyCount != nil)
+                HomeOverviewCursor(search: original, page: index, shown: page.rows.count, exceptions: page.replyCount != nil, originFilter: page.originFilter)
             }
         } else if page.replyCount != nil, page.issue == nil, let saved = overviewCursor {
-            overviewCursor = HomeOverviewCursor(search: saved.search, page: index, shown: page.rows.count, exceptions: true)
+            overviewCursor = HomeOverviewCursor(search: saved.search, page: index, shown: page.rows.count, exceptions: true, originFilter: saved.originFilter)
         }
     }
 }
