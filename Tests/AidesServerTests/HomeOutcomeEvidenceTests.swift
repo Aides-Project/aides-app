@@ -133,6 +133,26 @@ struct HomeOutcomeEvidenceTests {
         }
     }
 
+    @Test func oneTimeCannotVerifyTwoClausesWithTheSameWords() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let state = await f.service.store.snapshot()
+        for question in [
+            "回执写着09:15甲方已签收，乙方已付款。按这份回执，甲方已签收，乙方几点付款？",
+            "回执显示甲方09:15已签收并且乙方已付款。根据这份回执，甲方已签收并且乙方几点付款？",
+            "The receipt says the parcel was delivered at 09:15 and the form was signed. According to this receipt, when was the parcel delivered and the form signed?"
+        ] {
+            needsProof(try ask(question, f, state))
+        }
+        for question in [
+            "回执显示甲方 14:50 已签收。根据这份回执，甲方几点签收？",
+            "The receipt shows the parcel was delivered at 14:50. According to this receipt, when was the parcel delivered?"
+        ] {
+            let plan = try ask(question, f, state)
+            #expect(plan.supportsGeneration && plan.modelHistory.isEmpty && plan.page.rows.isEmpty, "\(question)")
+        }
+    }
+
     #if DEBUG
     @Test func identifyingTheDeviceDoesNotVerifyTheConditionForWriting() async throws {
         let story = """
