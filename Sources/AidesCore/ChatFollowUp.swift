@@ -33,6 +33,7 @@ package struct ChatFollowUpRequest: Codable, Sendable, Equatable {
     package let cloudPreferenceRevision: Int?
     /// As for a new message, a queued edit must match the policy the sender saw.
     package let expectedApproval: UUID?
+    package var homeTask: HomeTaskContinuation?
 
     package init(workspaceID: UUID, chatID: UUID, taskID: UUID, originMessageID: UUID,
                  attemptID: UUID?, requestID: UUID, mode: ChatFollowUpMode, text: String,

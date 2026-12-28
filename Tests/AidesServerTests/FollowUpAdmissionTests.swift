@@ -20,6 +20,60 @@ private extension ContinuityConversation {
 }
 
 struct FollowUpAdmissionTests {
+    @Test(arguments: ["steer", "queue", "changed", "deleted", "ended"])
+    func homeCitationBindsOnlyTheReviewedRunningTurn(_ change: String) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let active = try await chat.submit("Prepare a draft.", peer: true)
+        var ask = HomeAgentAction(workspaceID: active.owner.workspaceID, action: .ask)
+        ask.question = "Which tasks are running?"
+        ask.language = "en"
+        ask.conversationID = UUID()
+        let snapshot = try await f.service.homeAction(ask, device: f.owner)
+        let home = try #require(snapshot.continuations?.first)
+        #expect(home.task.taskID == active.run.id && home.attemptID == active.owner.attemptID)
+        #expect(home.viewer == f.owner && home.origin == f.peer)
+        #expect(try await f.service.homeSnapshot(f.peer).continuations == nil)
+        var open = HomeAgentAction(workspaceID: active.owner.workspaceID, action: .openTask)
+        open.conversationID = home.conversationID
+        open.task = home.task
+        _ = try await f.service.homeAction(open, device: f.owner)
+        let unchanged = await f.service.store.snapshot()
+        #expect(unchanged.runs.count == 1 && unchanged.chatState(for: f.owner).chatFollowUps.isEmpty)
+        let mode: ChatFollowUpMode = change == "queue" ? .queue : .steer
+        var request = try await chat.addition(active, mode, "Only use the outline.")
+        request.homeTask = home
+        let wire = try JSONEncoder().encode(request)
+        #expect(!String(decoding: wire, as: UTF8.self).contains("Which tasks are running?"))
+        let ready = try JSONDecoder().decode(ChatFollowUpRequest.self, from: wire)
+        await #expect(throws: (any Error).self) { try await chat.submit(ready, peer: true) }
+        if change == "deleted" {
+            var remove = HomeAgentAction(workspaceID: active.owner.workspaceID, action: .delete)
+            remove.conversationID = home.conversationID
+            _ = try await f.service.homeAction(remove, device: f.owner)
+        } else if change == "changed" {
+            let replacement = try await chat.addition(active, .steer, "Use sections A and B.")
+            _ = try await chat.submit(replacement, peer: true)
+        } else if change == "ended" {
+            _ = try await f.service.cancelTask(active.run.id, deviceID: f.peer)
+        } else {
+            let received = try await chat.submit(ready)
+            let again = try await chat.submit(ready)
+            #expect(received.revision == again.revision && again.chatFollowUps.count == 1)
+            let receipt = try #require(again.chatFollowUps.first)
+            #expect(receipt.taskID == active.run.id && receipt.mode == mode && receipt.text == ready.text)
+            #expect(receipt.status == (mode == .queue ? .queued : .received))
+            #expect(again.tasks.count == (mode == .queue ? 2 : 1))
+            return
+        }
+        let before = await f.service.store.snapshot()
+        await #expect(throws: (any Error).self) { try await chat.submit(ready) }
+        let after = await f.service.store.snapshot()
+        #expect(after.app.revision == before.app.revision && after.runs.count == before.runs.count)
+        #expect(after.chatState(for: f.owner).chatFollowUps == before.chatState(for: f.owner).chatFollowUps)
+    }
+
     @Test func simultaneousDeliveryPreservesOneReceiptPerSenderAndAttempt() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
