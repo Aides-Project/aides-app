@@ -103,12 +103,18 @@ struct ReadConditions: Sendable {
                 // A missing name must not resolve to whichever account is
                 // available. An omitted name can refer to a sole selection.
                 let selected = bindings.values.filter(\.explicit)
+                guard selected.count == 1, let choice = selected.first else { forbidden = true; return }
                 let unnamed = body.contains(/\bselected\b|所选|选中/) ||
-                    Self.pageCounts(body).contains { range, _ in
-                        body[..<range.lowerBound].contains(/(?:\b(?:read|check|inspect)(?: only)?(?: the)?(?: first)?\s+|[查读看]前?)$/) &&
-                        body[range.upperBound...].contains(/^\s*(?:only|记录|样本)?\s*$/)
+                    Self.pageCounts(body).contains { range, limit in
+                        guard body[range.upperBound...].contains(/^\s*(?:only|记录|样本)?\s*$/) else { return false }
+                        let lead = body[..<range.lowerBound]
+                        if lead.contains(/(?:\b(?:read|check|inspect)(?: only)?(?: the)?(?: first)?\s+|[查读看]前?)$/) { return true }
+                        // A complete, bounded list command has no missing account
+                        // name. Do not apply this to a different tool or subject.
+                        return limit > 0 && lead.wholeMatch(of: /\s*(?:(?:please )?(?:only )?(?:read|check|inspect)(?: only)? (?:at most|up to|limited to)\s+|请?[只仅](?:查[看阅]?|读取?|看)\s*(?:至多|最多)\s*)/) != nil &&
+                            operations.contains { $0.binding.id == choice.binding.id && Self.pagedList($0) }
                     }
-                guard selected.count == 1, let choice = selected.first, unnamed else { forbidden = true; return }
+                guard unnamed else { forbidden = true; return }
                 allowed.insert(choice.binding.id)
             }
         }
