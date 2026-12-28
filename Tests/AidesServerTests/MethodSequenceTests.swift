@@ -5,6 +5,7 @@ import Testing
 extension AgentScaleTests {
     @Test(arguments: [
         ("Review the sample. Inspect Catalog 0.", "Catalog 0", true),
+        ("Review the sample. Check Catalog 1.", "Catalog 1", true),
         ("Check Catalog 1.", "Catalog 1", true),
         ("Inspect Catalog 0. Inspect Catalog 1.", "Catalog 1", false)
     ])
@@ -31,7 +32,8 @@ extension AgentScaleTests {
         let handle = try #require(turn.offers.first { $0.handle.hasPrefix(chosen.handle + "-") }?.handle)
         let alternative = turn.offers.first { $0.handle.hasPrefix(other.handle + "-") }
         #expect((alternative == nil) == single)
-        #expect(turn.offers.contains { $0.op == "load_skill" })
+        let offersGuide = turn.offers.contains { $0.op == "load_skill" }
+        #expect(offersGuide == question.hasPrefix("Review the sample."))
         #expect(!turn.items.contains { $0.kind == .skill })
         func page(_ handle: String) -> String {
             #"{"requests":[{"op":"read_operation","handle":"\#(handle)","input":{"limit":2}}]}"#
