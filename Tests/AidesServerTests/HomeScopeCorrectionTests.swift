@@ -119,6 +119,9 @@ struct HomeScopeCorrectionTests {
         configuration.settings = s.settings
         var outdated = good
         outdated.scopeEdit = .init(revision: initial.revision, turn: 0, origin: initial.origin, target: initial.target)
+        outdated.scopeEdit?.devicesVersion = initial.devicesVersion
+        var oldClient = good
+        oldClient.scopeEdit?.devicesVersion = nil
         var spoof = good
         spoof.scopeEdit?.origin = .device(UUID())
         var unresolved = good
@@ -127,7 +130,7 @@ struct HomeScopeCorrectionTests {
         erase.scopeEdit = initial
         var legacy = good
         legacy.scopeEdit = nil
-        for attempt in [mixed, bound, configuration, outdated, spoof, unresolved, erase, legacy] {
+        for attempt in [mixed, bound, configuration, outdated, oldClient, spoof, unresolved, erase, legacy] {
             await #expect(throws: (any Error).self) { try await f.service.homeAction(attempt, device: f.owner) }
         }
         let unchanged = try await f.service.homeSnapshot(f.owner)
@@ -167,7 +170,10 @@ extension HomeScopeCorrectionTests {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         try await nameDevices(f)
-        let before = try await f.service.homeSnapshot(f.owner)
+        let id = UUID()
+        let before = try await pending(f, in: id, question: "List queued tasks from North Pier")
+        let old = try request(before, id: id, origin: .device(f.peer), target: .unrestricted)
+        let offered = try #require(old.scopeEdit?.devicesVersion)
         let board = try await f.service.deviceCall(.init(.poll, workspace: before.workspaceID), device: f.peer).board
         let prior = try #require(board.aliases?.first { $0.id == f.peer })
         var rename = DeviceCall(.setAlias, workspace: before.workspaceID)
@@ -179,5 +185,12 @@ extension HomeScopeCorrectionTests {
         #expect(alias.revision != prior.revision && alias.value == "Harbor")
         let after = try await f.service.homeSnapshot(f.owner)
         #expect(before.revision == after.revision)
+        let refreshed = try #require(after.scopeCorrections?[id]?.initial.devicesVersion)
+        #expect(offered != refreshed)
+        await #expect(throws: (any Error).self) { try await f.service.homeAction(old, device: f.owner) }
+        let retry = try request(after, id: id, origin: .device(f.peer), target: .unrestricted)
+        let saved = try await f.service.homeAction(retry, device: f.owner)
+        #expect(saved.conversations.first?.turns.count == 3)
+        #expect(saved.conversations.first?.turns.last?.question.contains("Harbor") == true)
     }
 }

@@ -6,7 +6,7 @@ extension HomeScopeCorrection {
     /// in the next turn without guessing from the answer or the row count.
     package func question(for edit: Edit, chinese: Bool) -> String? {
         guard edit.turn == initial.turn, edit.revision == initial.revision,
-              edit.origin != .pending, edit.target != .pending,
+              edit.devicesVersion == initial.devicesVersion, edit.origin != .pending, edit.target != .pending,
               statuses.count <= 1, title != nil || !statuses.isEmpty else { return nil }
         let state: String
         switch statuses.first {

@@ -110,6 +110,9 @@ package struct HomeScopeCorrection: Codable, Equatable, Sendable {
     package struct Edit: Codable, Equatable, Sendable {
         package let revision: Int
         package let turn: Int
+        // Device aliases have their own revision. Echo this host-provided
+        // version of the visible choices even if the workspace is unchanged.
+        package var devicesVersion: String?
         package var origin: Choice
         package var target: Choice
         package init(revision: Int, turn: Int, origin: Choice, target: Choice) {
