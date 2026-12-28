@@ -42,5 +42,59 @@ struct AboutMeRuleTests {
             #expect(second == nil && rule.spent == 1)
         }
     }
+    @Test func pairedSchedulePreviewStorageAndReceiptsAgreeAcrossSeasons() async throws {
+        let f = try await AutomationAuthorizationTests.Fixture()
+        defer { f.dispose() }
+        let state = await f.service.store.snapshot()
+        let id = try #require(state.workspaceID)
+        let format = ISO8601DateFormatter()
+        for (start, day, zone, offset) in [
+            ("2027-01-04", "2027-01-06", "Asia/Tokyo", 0),
+            ("2027-01-04", "2027-01-06", "America/Los_Angeles", 17),
+            ("2027-07-05", "2027-07-07", "Asia/Tokyo", 0),
+            ("2027-07-05", "2027-07-07", "America/Los_Angeles", 16)
+        ] {
+            var live = state
+            let now = try #require(format.date(from: start + "T12:00:00Z"))
+            let midnight = try #require(format.date(from: day + "T00:00:00Z"))
+            let at = midnight.addingTimeInterval(Double(offset * 3600))
+            let due = Int(at.timeIntervalSince1970)
+            var request = f.request
+            request["trigger"] = .string("schedule")
+            request["schedule"] = .string("09:00")
+            request["timeZone"] = .string(zone)
+            request["weekday"] = .int(4)
+            request["budget"] = .int(2)
+            request["workspaceID"] = .id(id)
+            if zone == "Asia/Tokyo" {
+                try live.editAboutMe(.init(workspace: id, field: .scheduleTimeZone, revision: 0, action: .set(zone)),
+                                     device: f.manager.id)
+                request["scheduleZoneRevision"] = .int(1)
+            }
+            try live.editAutomation(.object(request), device: f.creator.id, now: now)
+            let ruleID = try #require(live.components.rules.keys.first)
+            let original = try #require(live.components.rules[ruleID])
+            #expect(original["scheduleZoneRevision"] == nil && original["next"] == .int(due))
+            if zone == "Asia/Tokyo" {
+                try live.editAboutMe(.init(workspace: id, field: .scheduleTimeZone, revision: 1, action: .clear),
+                                     device: f.host.id)
+            }
+            let accepted = try #require(live.components.rules[ruleID])
+            #expect(accepted == original)
+            for device in [f.host.id, f.creator.id, f.manager.id] {
+                #expect(live.automationProjection(accepted, device: device)?["nextTrigger"] == .int(due))
+            }
+            let claimed = try #require(try live.claimAutomation(ruleID, now: at))
+            let event = try #require(claimed.current)
+            let clock = try ComponentClock.context(at: at, zone: claimed.timeZone, locale: "en")
+            #expect(clock["today"] == .string(day) && clock["timeZone"] == .string(zone))
+            #expect(clock["preferredName"] == nil && clock["scheduleZoneRevision"] == nil)
+            try live.finishAutomation(ruleID, event: event, result: .object([:]), now: at)
+            let raw = try #require(live.components.rules[ruleID])
+            let result = try #require(live.automationProjection(raw, device: f.creator.id))
+            #expect(result["recentRuns"]?.list.first == .object(["started": .int(due), "status": .string("completed")]))
+            #expect(result["nextTrigger"] == .int(due + 7 * 86400))
+        }
+    }
 }
 #endif
