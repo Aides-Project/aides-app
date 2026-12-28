@@ -179,9 +179,10 @@ struct HomeObservation: Sendable {
         let result: HomeAssessment?
         do {
             result = try await assess()
-        } catch MLXRuntimeError.contextExceeded, ModelExecutionError.inputLimit {
-            // The template exhausted all allowed windows, or the input itself
-            // exceeded the fixed limit. A timer cannot change either constraint.
+        } catch MLXRuntimeError.contextExceeded, ModelExecutionError.inputLimit, ModelExecutionError.outputLimit {
+            // Greedy observation over the same records and weights cannot
+            // repair a truncated result by retrying on a timer. A different
+            // source version, model or effective capacity can be reassessed.
             result = nil
         }
         try Task.checkCancellation()

@@ -177,6 +177,21 @@ struct HomeSchedulerTests {
         #expect(HomeObservation.next(in: fresh, model: work.model, now: .now, excluding: []) != nil)
     }
 
+    @Test func aTruncatedGreedyDecisionNeverReplaysOnTheNextTimer() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let store = f.service.store
+        let work = try await queuedComparison(f)
+        let revision = await store.snapshot().app.revision
+        try await work.perform(in: store) { throw ModelExecutionError.outputLimit }
+        let restored = try #require(try StateStore<ServerState>.readExisting(directory: f.service.host.directory))
+        let entry = try #require(restored.homeAgent?.entries[work.item.version])
+        #expect(!entry.suggested && entry.capacityFailure != nil && entry.assessedBy == nil)
+        #expect(restored.app.revision == revision)
+        #expect(HomeObservation.next(in: restored, model: work.model, now: Date.now.addingTimeInterval(901),
+                                     excluding: []) == nil)
+    }
+
     @Test func changingAnUnusedPartOfTheModelWindowDoesNotReloadIt() {
         var model = ModelProfile(name: "Local", kind: .mlx, endpoint: "", model: "fixture",
                                  downloadAvailable: true, contextLength: 2_048)
