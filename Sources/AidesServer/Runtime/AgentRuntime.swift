@@ -122,7 +122,15 @@ actor AgentRuntime {
                 } catch is SteeringChanged { /* Process the new request below. */ }
             }
         }
-        let privateTurn = snapshot.context.mail[claim.run.id] != nil
+        // A preview is readable by paired devices without reopening its
+        // sources. Hold revocable document replies for the final live check.
+        let privateTurn = snapshot.context.mail[claim.run.id] != nil || initial.dependencies.uses.contains { use in
+            switch use {
+            case .document(_, _, let access): access != .directory
+            case .workspace(let source): source.kind == .document || source.kind == .file
+            default: false
+            }
+        }
         while true {
             try Task.checkCancellation()
             let pin = await gateway.store.snapshot().context.requests[claim.run.id]
