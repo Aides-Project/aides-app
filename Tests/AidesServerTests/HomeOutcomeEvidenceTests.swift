@@ -115,4 +115,18 @@ struct HomeOutcomeEvidenceTests {
             #expect(plan.modelQuestion == q && plan.answer(interpretation: "09:15").text == "09:15", "\(q)")
         }
     }
+
+    @Test func aSuppliedReceiptCannotCoverASecondPersonOrAction() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let state = await f.service.store.snapshot()
+        for q in [
+            "The receipt says Luna signed at 09:15. When did Max sign according to this receipt?",
+            "The receipt says the box was delivered at 09:15. According to this receipt, when was the box sent?",
+            "回执写着甲方 09:15 已签收。按这份回执，乙方几点签收？",
+            "回执写着甲方 09:15 已签收。按这份回执，甲方几点签收？另外乙方付款了吗？"
+        ] {
+            needsProof(try ask(q, f, state))
+        }
+    }
 }
