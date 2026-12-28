@@ -13,6 +13,8 @@ struct ReadConditions: Sendable {
     var readOnly = false
     var scope: Set<UUID>?
     var rowCeiling: Int?
+    // No positive page can satisfy zero or an unresolved explicit count.
+    var needsCount: Bool { rowCeiling == 0 }
 
     private static let previousLimit = #"\b(?:row )?(?:limit|count) (?:we|i) (?:set|gave) (?:earlier|previously)\b|(?:刚才|上次)的(?:条数|行数|笔数)?上限"#
 
@@ -112,16 +114,20 @@ struct ReadConditions: Sendable {
     private static func pageCounts(_ text: String) -> [(Range<String.Index>, Int)] {
         // The cap can occur anywhere in the user's message. Bound the
         // candidate tokens, not the message (or the position of the cap).
-        let sizes = text.matches(of: /\b([a-z]{1,12}|[0-9]{1,18})\s+(rows?|records?|samples?|entry|entries|transactions?)\b|([0-9]{1,18}|[一二两三四五六七八九十]{1,3})\s*(?:[行条笔]|项记录)/)
+        let sizes = text.matches(of: /\b(?:(?:first|at most|up to|limited to)\s+([a-z0-9-]{1,20}(?:\s+[a-z-]{1,16}){0,2}?)|([a-z-]{1,20}|[0-9]{1,18}))\s+(rows?|records?|samples?|entry|entries|transactions?)\b|([0-9]{1,18}|[零一二两三四五六七八九十百千万几多余]{1,10})\s*(?:[行条笔]|项记录)/)
         return sizes.compactMap { match in
             // A business quantity alone need not describe the page size.
-            if match.2?.hasPrefix("transaction") == true,
-               !text[..<match.range.lowerBound].suffix(32).contains(/\b(?:(?:read|inspect)(?: only)?|first|limited to|at most)\s+$/) {
+            if match.3?.hasPrefix("transaction") == true, match.1 == nil,
+               !text[..<match.range.lowerBound].suffix(32).contains(/\b(?:read|inspect)(?: only)?\s+$/) {
                 return nil
             }
-            guard let token = match.1 ?? match.3,
-                  let limit = Int(token) ?? smallCounts[String(token)] else { return nil }
-            return (match.range, limit)
+            guard let token = match.1 ?? match.2 ?? match.4 else { return nil }
+            let limit = Int(token) ?? smallCounts[token.replacingOccurrences(of: " ", with: "-")]
+            // An ordinary adjective in "the latest records" is not a count.
+            // Explicit but unrepresentable bounds must not default to 100.
+            guard limit != nil || match.1 != nil || match.4 != nil || token.first?.isNumber == true else { return nil }
+            let cap = limit.flatMap { (1...500).contains($0) ? $0 : nil } ?? 0
+            return (token.startIndex..<match.range.upperBound, cap)
         }
     }
 
@@ -147,7 +153,7 @@ struct ReadConditions: Sendable {
         var body = text.lowercased().trimmingCharacters(in: .whitespaces.union(CharacterSet(charactersIn: ".。")))
             .replacingOccurrences(of: correction, with: "", options: .regularExpression)
         let counts = pageCounts(body)
-        guard counts.count == 1 else { return false }
+        guard counts.count == 1, counts[0].1 > 0 else { return false }
         body.replaceSubrange(counts[0].0, with: "#")
         let label = NSRegularExpression.escapedPattern(for: title)
         let en = #"^(?:only (?:read|inspect)|(?:read|inspect) (?:up to|at most)) # (?:of|from) (?:the )?\#(label)$"#
@@ -164,7 +170,7 @@ struct ReadConditions: Sendable {
               action.component.wholeMatch(of: /[\p{L}\p{N} _-]{1,80}/) != nil else { return nil }
         var text = request.lowercased().trimmingCharacters(in: .whitespaces.union(CharacterSet(charactersIn: ".。")))
         let counts = pageCounts(text)
-        guard counts.count == 1 else { return nil }
+        guard counts.count == 1, counts[0].1 > 0 else { return nil }
         text.replaceSubrange(counts[0].0, with: "#")
         let label = NSRegularExpression.escapedPattern(for: action.component.lowercased())
         if let method, method.wholeMatch(of: /[\p{L}\p{N} _-]{1,80}/) == nil { return nil }
@@ -188,7 +194,7 @@ struct ReadConditions: Sendable {
             let formatter = NumberFormatter()
             formatter.locale = Locale(identifier: language)
             formatter.numberStyle = .spellOut
-            for n in 0...10 {
+            for n in 0...99 {
                 if let word = formatter.string(from: NSNumber(value: n)) { values[word] = n }
             }
         }
@@ -928,6 +934,7 @@ struct TurnSession: Sendable {
     private var readBarrier: ReadBarrier {
         guard let conditions else { return .ready }
         if conditions.forbidden { return .denied }
+        if conditions.needsCount { return .missing }
         if conditions.prior && priorDecision(in: consulted) == nil { return .missing }
         guard conditions.method || selection?.skill != nil else { return .ready }
         guard let skill = requestedMethod else { return .missing }
@@ -962,6 +969,9 @@ struct TurnSession: Sendable {
         case .ready: return conditions?.rowCeiling.map { "For the requested list use a first page with limit at most \($0)." }
         case .denied: return "The user forbids lookup. No read is permitted. Do not claim a prerequisite was checked."
         case .missing:
+            if conditions?.needsCount == true {
+                return "Ask for an exact first-page count between 1 and 500 before reading. Do not use a default."
+            }
             let missing = conditions?.prior == true && priorDecision(in: consulted) == nil
                 ? "the earlier user decision" : "the requested method or its required reference"
             return "A prerequisite for this read is unavailable. Stop and ask for \(missing). Never guess or use a default."
