@@ -11,6 +11,8 @@ import UniformTypeIdentifiers
 import enum MLXLMCommon.Generation
 import enum MLXLMCommon.GenerateStopReason
 import enum MLXLMCommon.QwenReasoningProtocol
+import struct MLXLMCommon.ReasoningEventEmitter
+import Synchronization
 
 private func finishLocalStream(
     _ reason: GenerateStopReason?, chunk: String? = nil, strict: Bool = false, draft: LocalReplyDraft? = nil,
@@ -51,6 +53,47 @@ private func finishLocalStream(
     }
     let result = try await finishLocalStream(.length, chunk: "partial")
     #expect(result.text == "partial" && result.inputTokens == 31 && result.outputTokens == 19)
+}
+
+@Test func primedPreviewWaitsForTheModelsBoundary() async throws {
+    let context = ModelContext(applicationInstructions: "Fixture", currentMessage: .init(role: .user, text: "Status"))
+    var request = ModelRequest(provider: .mlx, endpoint: URL(fileURLWithPath: "/"), model: "fixture",
+                               context: context, maxOutputTokens: 2048)
+    request.recordsLocalFailureUsage = true
+    for closed in [false, true] {
+        let preview = Mutex("")
+        let events = AsyncStream<Generation> { stream in
+            var emitter = ReasoningEventEmitter(config: QwenReasoningProtocol.qwen35, primedInside: true)
+            func send(_ segments: [ReasoningEventEmitter.Segment]) {
+                for segment in segments {
+                    switch segment {
+                    case .reasoning(let part): stream.yield(.reasoning(part))
+                    case .response(let part): stream.yield(.chunk(part))
+                    }
+                }
+            }
+            // Go past the old forced transition with entirely synthetic data.
+            for _ in 0..<1600 { send(emitter.process("z")) }
+            if closed {
+                send(emitter.process("</thi"))
+                send(emitter.process("nk>"))
+                send(emitter.process("OK"))
+            }
+            send(emitter.finalize())
+            stream.yield(.info(.init(promptTokenCount: 22, generationTokenCount: closed ? 1602 : 2048,
+                                      promptTime: 0, generationTime: 0, stopReason: closed ? .stop : .length)))
+            stream.finish()
+        }
+        do {
+            let result = try await MLXRuntime.consume(events, worker: Task {}, request: request, promptTokens: 22) { chunk in
+                preview.withLock { $0 += chunk }
+            }
+            #expect(closed && result.text == "OK")
+        } catch let receipt as StoppedLocalDraft {
+            #expect(!closed && receipt.reachedLimit && receipt.outputTokens == 2048)
+        }
+        #expect(preview.withLock { $0 } == (closed ? "OK" : ""))
+    }
 }
 
 @Test func ordinaryHostedRepliesRequireAnActualEnd() async throws {
@@ -132,24 +175,7 @@ private func finishLocalStream(
     for input in [request(strict: true), request(direct: true)] {
         try input.validate()
         #expect(MLXRuntime.templateOptions(for: input)?["enable_thinking"] as? Bool == false)
-        #if canImport(MLX)
-        #expect(try MLXRuntime.answerBudget(input, limit: 2048, reasoning: QwenReasoningProtocol.qwen35) == nil)
-        #endif
     }
-    #if canImport(MLX)
-    let chat = request()
-    for limit in [256, 1024, 2048] {
-        let budget = try #require(try MLXRuntime.answerBudget(chat, limit: limit, reasoning: QwenReasoningProtocol.qwen35))
-        #expect(budget.minimumAnswerTokenCount == limit / 4)
-        #expect(budget.maximumTokenCount > limit / 2)
-        #expect(budget.maximumTokenCount + budget.minimumAnswerTokenCount < limit)
-        #expect(budget.transitionOverride == nil)
-    }
-    #expect(try MLXRuntime.answerBudget(chat, limit: 128, reasoning: QwenReasoningProtocol.qwen35) == nil)
-    #expect(try MLXRuntime.answerBudget(chat, limit: 2048, reasoning: QwenReasoningProtocol.tagged) == nil)
-    #expect(try MLXRuntime.answerBudget(chat, limit: 2048, reasoning: QwenReasoningProtocol.qwen3) == nil)
-    #expect(try MLXRuntime.answerBudget(chat, limit: 2048, reasoning: nil) == nil)
-    #endif
     #expect(!request(direct: true).requiresCompleteOutput)
     #expect(MLXRuntime.templateOptions(for: request()) == nil)
     let invalid = ModelRequest(provider: .openAI, endpoint: endpoint, model: "test", context: context,

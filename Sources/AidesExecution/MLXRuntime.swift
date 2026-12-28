@@ -322,25 +322,14 @@ public actor MLXRuntime {
                     configuration.eosTokenIds.insert(id)
                 }
             }
-            var components = GenerationComponents()
-            if promptPrimesReasoning, let reasoning = configuration.reasoningConfig,
-               let reserve = try Self.answerBudget(request, limit: outputLimit, reasoning: reasoning) {
-                do {
-                    let bounded = try components.applyingThinkingBudget(reserve, reasoning: reasoning,
-                                                                       tokenizer: tokenizer)
-                    try bounded.validate(parameters: parameters)
-                    components = bounded
-                } catch is ThinkingBudgetError {
-                    // An unsupported tokenizer boundary must keep its original
-                    // template and token limit. Never guess a closing sequence.
-                }
-            }
+            // A forced end delimiter can route unfinished reasoning into
+            // the preview even when generation later stops normally. Only
+            // the template or the model may cross that boundary.
             try await beforeInference()
             #if DEBUG
             MLXCompetitionEvent.report?(.prefill(promptTokens))
             #endif
-            let iterator = try TokenIterator(input: input, model: context.model, parameters: parameters,
-                                             components: components)
+            let iterator = try TokenIterator(input: input, model: context.model, parameters: parameters)
             let (events, worker) = generateTask(
                 promptTokenCount: promptTokens, modelConfiguration: configuration,
                 tokenizer: context.tokenizer, iterator: iterator, reasoningPrimedInside: promptPrimesReasoning
@@ -351,18 +340,6 @@ public actor MLXRuntime {
             return try await Self.consume(events, worker: worker, request: request,
                                           promptTokens: promptTokens, onText: onText)
         }
-    }
-
-    /// Reserve space inside the existing limit, only when the model itself
-    /// declares a safe immediate exit. The library validates the tokenized
-    /// delimiter and any partial UTF-8 scalar against the spare 12 tokens.
-    nonisolated static func answerBudget(_ request: ModelRequest, limit: Int,
-                                          reasoning: ReasoningConfig?) throws -> ThinkingBudgetConfiguration? {
-        guard limit >= 256, reasoning?.budgetTransition == .immediate,
-              !request.requiresCompleteOutput, !request.prefersDirectLocalResponse,
-              request.localCanvasHeader == nil else { return nil }
-        let answer = limit / 4
-        return try .init(maximumTokenCount: limit - answer - 12, minimumAnswerTokenCount: answer)
     }
 
     nonisolated static func consume(
