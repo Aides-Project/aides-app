@@ -296,6 +296,13 @@ extension DecisionEvidenceTests {
         #expect(source.location.position == "task/pair")
         let parents = try #require(plan.trace.localHistory)
         #expect(Set(parents.keys) == [design.claim.run.id, accepted.claim.run.id])
+        var fitted = plan
+        while try fitted.trimOptional() {
+            let hasProposal = fitted.trace.sources.contains { $0.location.id == design.claim.run.id }
+            #expect(fitted.input.history.contains { $0.sourceMessageID == accepted.claim.origin } == hasProposal)
+            #expect(fitted.trace.localHistory == (hasProposal ? parents : nil))
+        }
+        #expect(!fitted.trace.restricted)
         let marker = "Decision summary AW36."
         try await chat.complete(claim, plan, answer: marker)
         if exclude {
