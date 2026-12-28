@@ -33,12 +33,16 @@ private final class AboutMeTransport: URLProtocol, @unchecked Sendable {
         do {
             guard let url = request.url, url.host == "127.0.0.1", url.port == 53843 else { throw ServerError.invalidResponse }
             let token = request.value(forHTTPHeaderField: "Authorization")
+            // The paired workspace has two read-only long polls. Keep both open until teardown.
+            if token == "Bearer find-zh", request.httpMethod == "GET",
+               ["/api/v1/sync/changes", "/api/v1/reply-preview"].contains(url.path) { return }
             let old = token?.hasPrefix("Bearer old") == true && url.path.hasSuffix("/preferences")
             let response = try #require(HTTPURLResponse(url: url, statusCode: token == "Bearer legacy" || old ? 404 : 200,
                                                         httpVersion: nil, headerFields: nil))
             let data: Data
             if url.path.hasSuffix("/schedule-zone") {
-                data = try AppJSON.encoder().encode(AboutMeValue("Asia/Tokyo", revision: 1))
+                let saved = token == "Bearer find-zh" ? Self.zone.withLock { $0 } : AboutMeValue("Asia/Tokyo", revision: 1)
+                data = try AppJSON.encoder().encode(saved)
             } else if url.path.hasSuffix("/preferred-name") {
                 try #require(request.httpMethod == "GET")
                 Self.nameReads.withLock { $0 += 1 }
@@ -60,10 +64,13 @@ private final class AboutMeTransport: URLProtocol, @unchecked Sendable {
                     if token != "Bearer populated" { throw URLError(.networkConnectionLost) }
                     data = try AppJSON.encoder().encode(cleared)
                 case .set(let zone):
-                    try #require(token == "Bearer blank" && edit.field == .scheduleTimeZone && edit.revision == 0)
-                    try #require(zone == "Asia/Kolkata")
-                    Self.zone.withLock { $0 = AboutMeValue(zone, revision: 1) }
-                    throw URLError(.networkConnectionLost)
+                    try #require(edit.field == .scheduleTimeZone && edit.revision == 0)
+                    try #require((token == "Bearer blank" && zone == "Asia/Kolkata")
+                        || (token == "Bearer find-zh" && zone == "Asia/Tokyo"))
+                    let saved = AboutMeValue(zone, revision: 1)
+                    Self.zone.withLock { $0 = saved }
+                    if token == "Bearer blank" { throw URLError(.networkConnectionLost) }
+                    data = try AppJSON.encoder().encode(saved)
                 }
             } else if url.path.hasSuffix("/preferences") {
                 var value = AboutMe(workspace: Self.workspace)
@@ -74,7 +81,7 @@ private final class AboutMeTransport: URLProtocol, @unchecked Sendable {
                 }
                 data = try AppJSON.encoder().encode(WorkspacePreferences(value))
             } else {
-                Self.writes.withLock { $0 += 1 }
+                Issue.record("Unexpected synthetic request: \(request.httpMethod ?? "?") \(url.lastPathComponent)")
                 throw ServerError.invalidResponse
             }
             client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
@@ -103,7 +110,7 @@ private final class AboutMeTransport: URLProtocol, @unchecked Sendable {
             NSApplication.shared.finishLaunching()
         }
         try await DesktopLocalization.$shared.withValue(locale) {
-            for mode in ["blank","blank-zh","populated","populated-zh","legacy","old","old-empty-zh",
+            for mode in ["find-zh","blank","blank-zh","populated","populated-zh","legacy","old","old-empty-zh",
                          "populated-lost-zh","populated-present","old-lost","offline","offline-zh",
                          "sources","cloud","clock","changed","cleared","cleared-zh"] {
                 AboutMeTransport.writes.withLock { $0 = 0 }
@@ -117,7 +124,8 @@ private final class AboutMeTransport: URLProtocol, @unchecked Sendable {
                 }
                 AboutMeTransport.nameReads.withLock { $0 = 0 }
                 let zh = mode.hasSuffix("-zh") || mode == "sources"
-                let narrow = zh
+                let search = mode == "find-zh"
+                let narrow = zh && !search
                 locale.language = zh ? .simplifiedChinese : .english
                 let prefsDomain = UserDefaults.argumentDomain
                 let defaults = UserDefaults.standard
@@ -126,9 +134,20 @@ private final class AboutMeTransport: URLProtocol, @unchecked Sendable {
                 arguments["aides.language"] = locale.language.rawValue
                 defaults.setVolatileDomain(arguments, forName: prefsDomain)
                 defer { defaults.setVolatileDomain(saved, forName: prefsDomain) }
-                let workspace = Workspace(preview: true)
-                try #require(workspace.isPreview)
-                if !mode.hasPrefix("offline") {
+                let workspace = Workspace(preview: !search)
+                defer { if search { workspace.stopTestPeer() } }
+                if search {
+                    workspace.testingAppleRegistry = { AppleServiceRegistry([]) }
+                    try ServerClient.$testSession.withValue(session) {
+                        let peer = try ServerClient(endpoint: ServerEndpoint("https://127.0.0.1:53843"),
+                            credential: .init(token: mode, deviceID: AboutMeTransport.device))
+                        let initial = SyncBootstrap(state: AppState(), cursor: .init(workspaceID: AboutMeTransport.workspace,
+                            generation: UUID(), position: 0), progress: [])
+                        try workspace.activateLoopbackPeer(initial, using: peer, local: false)
+                        workspace.files.stop()
+                    }
+                    try #require(!workspace.isPreview && ChatSession(workspace) != nil)
+                } else if !mode.hasPrefix("offline") {
                     let peer = try ServerClient.$testSession.withValue(session) {
                         ServerClient(endpoint: try ServerEndpoint("http://127.0.0.1:53843"),
                                      credential: .init(token: mode, deviceID: AboutMeTransport.device), requests: ConnectionRequests(revoked: {}))
@@ -137,7 +156,9 @@ private final class AboutMeTransport: URLProtocol, @unchecked Sendable {
                 } else { workspace.connectionError = "Offline" }
                 let clock = ClockProbe()
                 let root: AnyView
-                if ["sources","cloud"].contains(mode) {
+                if search {
+                    root = AnyView(SearchFixture(workspace: workspace))
+                } else if ["sources","cloud"].contains(mode) {
                     let model = try #require(workspace.state.chatModels.first { $0.kind.isLocal == (mode != "cloud") })
                     var chat = Chat(title: "Workshop", role: .task, id: AboutMeTransport.chat)
                     chat.modelID = model.id
@@ -157,7 +178,7 @@ private final class AboutMeTransport: URLProtocol, @unchecked Sendable {
                     })
                 }
                 let type = DesktopTypography(ui: narrow ? 20 : 15)
-                let size = CGSize(width: narrow ? 390 : 740, height: narrow ? 860 : 710)
+                let size = search ? CGSize(width: 1160, height: 780) : CGSize(width: narrow ? 390 : 740, height: narrow ? 860 : 710)
                 @MainActor func hosted(_ content: AnyView) -> AnyView {
                     AnyView(content.frame(width: size.width, height: size.height)
                     .background(DesktopTheme.sunlitIsle.palette(dark: narrow).surface.color)
@@ -212,6 +233,18 @@ private final class AboutMeTransport: URLProtocol, @unchecked Sendable {
                                  "Expected an accessible button: \(id)")
                     try await settle()
                 }
+                @MainActor func chooseZone(_ zone: String) async throws {
+                    try await press("about-edit-scheduleTimeZone")
+                    _ = try control("zone-select")
+                    try capture("editing-" + mode)
+                    try await press("zone-select")
+                    let panel = try #require(window.childWindows?.first { $0 is DesktopPickerPanel })
+                    let rows = try #require(panel.contentView?.accessibilityChildren() as? [DesktopPickerButton])
+                    let choice = try #require(rows.first { $0.accessibilityLabel() == zone })
+                    try #require(choice.accessibilityPerformPress())
+                    try await settle()
+                    try #require(control("about-save").isAccessibilityEnabled?() == true)
+                }
                 try capture(mode)
                 #expect(find("about-name-input") == nil && find("about-edit-preferredName") == nil)
                 #expect(find("name-review") == nil && find("name-local-draft") == nil)
@@ -221,22 +254,54 @@ private final class AboutMeTransport: URLProtocol, @unchecked Sendable {
                                   (node.accessibilityValue?() as Any?) as? String].compactMap { $0 }
                     #expect(labels.contains(expected))
                 }
+                if search {
+                    _ = try control("settings-search")
+                    try #require(find("about-edit-scheduleTimeZone") == nil)
+                    @MainActor func editable(_ node: NSView) -> NSTextField? {
+                        if let field = node as? NSTextField, field.isEditable { return field }
+                        for child in node.subviews {
+                            if let field = editable(child) { return field }
+                        }
+                        return nil
+                    }
+                    let field = try #require(editable(view))
+                    try #require(window.makeFirstResponder(field))
+                    let editor = try #require(field.currentEditor() as? NSTextView)
+                    let term = "工作区默认时区"
+                    editor.insertText(term, replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+                    try await settle()
+                    try #require(editor.string == term && find("settings-pane-general") == nil)
+                    try capture("search-result")
+                    try await press("settings-pane-" + SettingsPane.aboutMe.rawValue)
+                    try #require(find("about-view-name") == nil)
+                    try await chooseZone("Asia/Tokyo")
+                    try await press("about-save")
+                    try #require(AboutMeTransport.zone.withLock { $0 } == AboutMeValue("Asia/Tokyo", revision: 1))
+                    try #require(find("about-save") == nil)
+                    _ = try control("about-edit-scheduleTimeZone")
+                    try capture("search-saved")
+                    // The new editor must load the same host value the settings page just saved.
+                    view.rootView = hosted(AnyView(ClockFixture(workspace: workspace, probe: clock).id(UUID())))
+                    try await settle()
+                    try capture("search-clock")
+                }
                 if mode == "sources" || mode == "cloud" {
                     _ = try control("chat-context-use-once")
                     #expect(workspace.turnSelections.isEmpty)
-                } else if mode == "clock" {
+                } else if mode == "clock" || search {
+                    let prefix = search ? "search-" : ""
                     _ = try control("schedule-civil-time")
                     try clock.verify(zone: "Asia/Tokyo", revision: 1, next: "2027-01-06T00:00:00Z")
                     try await press("schedule-device-zone")
                     try clock.verify(zone: "America/Los_Angeles", revision: nil, next: "2027-01-06T17:00:00Z")
-                    try capture("clock-override")
+                    try capture(prefix + "clock-override")
                     let fresh = ClockProbe()
                     view.rootView = hosted(AnyView(ClockFixture(workspace: workspace, probe: fresh).id(UUID())))
                     try await settle()
                     _ = try control("schedule-civil-time")
                     try fresh.verify(zone: "Asia/Tokyo", revision: 1, next: "2027-01-06T00:00:00Z")
                     try clock.verify(zone: "America/Los_Angeles", revision: nil, next: "2027-01-06T17:00:00Z")
-                    try capture("clock-next")
+                    try capture(prefix + "clock-next")
                 } else if mode == "old-empty-zh" {
                     #expect(AboutMeTransport.nameReads.withLock { $0 } == 0)
                     try await press("about-view-name")
@@ -313,16 +378,7 @@ private final class AboutMeTransport: URLProtocol, @unchecked Sendable {
                     try capture("after-clear-" + mode)
                 } else if mode.hasPrefix("blank") {
                     #expect(find("about-view-name") == nil && AboutMeTransport.nameReads.withLock { $0 } == 0)
-                    try await press("about-edit-scheduleTimeZone")
-                    _ = try control("zone-select")
-                    try capture("editing-" + mode)
-                    try await press("zone-select")
-                    let panel = try #require(window.childWindows?.first { $0 is DesktopPickerPanel })
-                    let rows = try #require(panel.contentView?.accessibilityChildren() as? [DesktopPickerButton])
-                    let choice = try #require(rows.first { $0.accessibilityLabel() == "Asia/Kolkata" })
-                    try #require(choice.accessibilityPerformPress())
-                    try await settle()
-                    try #require(control("about-save").isAccessibilityEnabled?() == true)
+                    try await chooseZone("Asia/Kolkata")
                     if zh {
                         AboutMeTransport.zone.withLock { $0 = .init("Asia/Kolkata", revision: 1) }
                         workspace.state.revision += 1
@@ -346,10 +402,24 @@ private final class AboutMeTransport: URLProtocol, @unchecked Sendable {
                     _ = try control("about-saved-name")
                     _ = try control("about-clear-name")
                 }
-                #expect(AboutMeTransport.writes.withLock { $0 } == ((mode == "blank" || clearLocally) ? 1 : 0))
+                #expect(AboutMeTransport.writes.withLock { $0 } == ((mode == "blank" || clearLocally || search) ? 1 : 0))
+                if search { #expect(AboutMeTransport.nameReads.withLock { $0 } == 0) }
             }
         }
     }
+    private struct SearchFixture: View {
+        let workspace: Workspace
+        @State private var pane = SettingsPane.general
+        var body: some View {
+            SettingsOverlay(workspace: workspace, updates: DesktopUpdates(), pane: $pane,
+                lease: WorkspaceRouteLease(workspace), screen: CGSize(width: 1280, height: 900),
+                localModels: LocalModelLibrary(), setupDeparture: .constant(nil)) { _ in
+                Issue.record("Settings exited before the time zone was saved")
+            }
+            .buttonStyle(.desktopFlat)
+        }
+    }
+
     @MainActor @Observable fileprivate final class ClockProbe {
         let anchor = ISO8601DateFormatter().date(from: "2027-01-05T12:00:00Z")!
         var draft: ScheduleDraft = {
