@@ -1,5 +1,6 @@
 #if DEBUG
 import AidesCore
+import AidesExecution
 import Foundation
 import Testing
 @testable import AidesServer
@@ -95,6 +96,45 @@ struct AboutMeRuleTests {
             #expect(result["recentRuns"]?.list.first == .object(["started": .int(due), "status": .string("completed")]))
             #expect(result["nextTrigger"] == .int(due + 7 * 86400))
         }
+    }
+    @Test(arguments: ["2027-01-06", "2027-07-07"])
+    func hostExecutesLocalDatasetAtTokyoMidnightUTC(_ day: String) async throws {
+        let f = try await AutomationAuthorizationTests.Fixture()
+        defer { f.dispose() }
+        let tick = try #require(ISO8601DateFormatter().date(from: day + "T00:00:00Z"))
+        let service = f.service
+        let runtime = ModelGateway(host: service.host, store: service.store, chatGPT: service.chatGPT,
+                                   localModels: service.localModels, client: ModelClient())
+        let id = try await service.store.update { state in
+            try state.editAboutMe(.init(workspace: f.workspace, field: .scheduleTimeZone, revision: 0,
+                                        action: .set("Asia/Tokyo")), device: f.manager.id)
+            let profile = try state.aboutMe(workspace: f.workspace, device: f.creator.id)
+            var request = f.request
+            request["trigger"] = .string("schedule")
+            request["schedule"] = .string("09:00")
+            request["weekday"] = .int(4)
+            request["timeZone"] = .string(try #require(profile.scheduleTimeZone.value))
+            request["scheduleZoneRevision"] = .int(profile.scheduleTimeZone.revision)
+            try state.editAutomation(.object(request), device: f.creator.id, now: tick.addingTimeInterval(-3600))
+            let id = try #require(state.components.rules.keys.first)
+            try state.editAboutMe(.init(workspace: f.workspace, field: .scheduleTimeZone, revision: 1,
+                                        action: .set("UTC")), device: f.manager.id)
+            return id
+        }
+        try await service.automationTick(gateway: runtime, now: tick.addingTimeInterval(-1))
+        #expect(await service.store.snapshot().components.rules[id]?["spent"] == .int(0))
+        try await service.automationTick(gateway: runtime, now: tick)
+        try await service.automationTick(gateway: runtime, now: tick.addingTimeInterval(1))
+        let final = await service.store.snapshot()
+        let raw = try #require(final.components.rules[id])
+        #expect(raw["executor"] == .id(f.host.id) && raw["spent"] == .int(1))
+        #expect(raw["modelCalls"] == .int(0) && raw["timeZone"] == .string("Asia/Tokyo"))
+        let value = try #require(raw["result"])
+        #expect(String(decoding: try JSONEncoder().encode(value), as: UTF8.self).contains("Only on target"))
+        let due = Int(tick.timeIntervalSince1970)
+        let actual = try #require(final.automationProjection(raw, device: f.manager.id))
+        #expect(actual["recentRuns"]?.list == [.object(["started": .int(due), "status": .string("completed")])])
+        #expect(actual["nextTrigger"] == .int(due + 604800))
     }
 }
 #endif
