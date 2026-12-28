@@ -1216,8 +1216,23 @@ struct TurnSession: Sendable {
         completedPageCount = best.count
     }
 
+    // Only the exact, independently verified pages of a closed request
+    // can finish together. No unrelated reads, other goals or open gaps.
+    var requestedPagesComplete: Bool {
+        guard !verifiedPages.isEmpty, let conditions, conditions.requestedPages.count > 1,
+              verifiedPages == Set(conditions.requestedPages.keys),
+              request.steering.sequence == 0, request.projectWork == nil, !conditions.method,
+              selection?.skill == nil, selection?.reference == nil, selection?.record == nil,
+              selection?.documents.isEmpty != false, base.attachments.isEmpty, !usedWorkspace,
+              missingCount == 0 else { return false }
+        return checked.allSatisfy { read in
+            read.operation == .read_operation && read.target.map(verifiedPages.contains) == true
+        }
+    }
+
     var needsLookup: Bool {
-        guard request.basis?.blocksDiscovery != true, !request.steering.noLookup, completedPageCount == nil else { return false }
+        guard request.basis?.blocksDiscovery != true, !request.steering.noLookup,
+              completedPageCount == nil, !requestedPagesComplete else { return false }
         // The user scoped a dashboard to one selected summary. Even a
         // local model must not auto-discover additional data for it.
         if selection?.canvasSummary != nil || selection?.analysisDocuments != nil ||

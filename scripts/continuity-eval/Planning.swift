@@ -489,6 +489,7 @@ struct OfflinePlanningProbe {
             if let stop = sample.hostStop ?? sample.unavailable { sample.ending = stop }
             else if sample.steps.last?.status == "answer" { sample.ending = "answer" }
             else if turn.completedPageCount != nil { sample.ending = "pageComplete" }
+            else if turn.requestedPagesComplete { sample.ending = "pagesComplete" }
             else if let last = sample.steps.last, !last.accepted { sample.ending = "failed" }
             else if loop.finished { sample.ending = "hostFinished" }
             else if !LookupLimits.permitsCall(after: turn.calls) { sample.ending = "callLimit" }
