@@ -28,17 +28,9 @@ struct ReadConditions: Sendable {
     private(set) var requestedPages: [SourceLocation: PageGoal] = [:]
     private(set) var restatedPage = false
     private(set) var excludedLabel: String?
-    // A guide can leave several page sizes in play. It cannot bind a
-    // branch to a user's choice or provide a limit on the user's behalf.
-    private var methodCounts: Set<Int> = []
-    var needsCount: Bool { rowCeiling == 0 || (rowCeiling == nil && methodCounts.count > 1) }
-
-    mutating func noteMethodAlternatives(_ text: String) {
-        guard rowCeiling == nil, methodCounts.count < 2 else { return }
-        for (_, count) in Self.pageCounts(text.lowercased()) {
-            methodCounts.insert(count)
-            if methodCounts.count == 2 { break }
-        }
+    var methodPages = MethodPages()
+    var needsCount: Bool {
+        rowCeiling == 0 || (rowCeiling == nil && methodPages.requiresChoice && methodPages.selected == nil)
     }
 
     private static let previousLimit = #"\b(?:row )?(?:limit|count) (?:we|i) (?:set|gave) (?:earlier|previously)\b|(?:刚才|上次)的(?:条数|行数|笔数)?上限"#
@@ -519,7 +511,7 @@ struct ReadConditions: Sendable {
         return clause.wholeMatch(of: /(?:please )?(?:(?:format|write) (?:the |your )?(?:answer|response|reply) (?:in|as) #|(?:the |your )?(?:answer|response|reply) (?:should have|in) #|use # for (?:the |your )?(?:answer|response|reply))/) != nil
     }
 
-    private static func pageCounts(_ text: String) -> [(Range<String.Index>, Int)] {
+    static func pageCounts(_ text: String) -> [(Range<String.Index>, Int)] {
         // The cap can occur anywhere in the user's message. Bound the
         // candidate tokens, not the message (or the position of the cap).
         let sizes = text.matches(of: /\b(?:(?:first|at most|up to|limited to)\s+([a-z0-9-]{1,20}(?:\s+[a-z-]{1,16}){0,2}?)|([a-z-]{1,20}|[0-9]{1,18}))\s+(rows?|records?|samples?|entry|entries|transactions?)\b|([0-9]{1,18}|[零一二两三四五六七八九十百千万几]{1,10}[多余]?)\s*(?:[行条笔]|项记录)/)
@@ -618,7 +610,7 @@ struct ReadConditions: Sendable {
         return PageGoal(count: counts[0].1, exact: text.contains(/\bexactly #/))
     }
 
-    private static let smallCounts: [String: Int] = {
+    static let smallCounts: [String: Int] = {
         var values = [String: Int]()
         for language in ["en", "zh_Hans"] {
             let formatter = NumberFormatter()
@@ -675,8 +667,12 @@ struct ReadConditions: Sendable {
     }
 
     func permitsPage(_ action: ComponentContextRead, input: CJ?) -> Bool {
-        guard let rowCeiling = pageLimit(action.location), Self.pagedList(action) else { return true }
-        guard let size = input?["limit"]?.intValue, size > 0, size <= rowCeiling else { return false }
+        guard Self.pagedList(action) else { return true }
+        let cap = pageLimit(action.location)
+        let branch = methodPages.selected
+        guard cap != nil || branch != nil else { return !needsCount }
+        guard let size = input?["limit"]?.intValue, size > 0,
+              size <= (cap ?? size), branch == nil || size == branch else { return false }
         return input?["offset"] == nil || input?["offset"] == .int(0)
     }
 
@@ -1529,6 +1525,9 @@ struct TurnSession: Sendable {
     private mutating func restrictPriorPage(in uses: Set<SourceUse>) {
         if conditions?.prior == true, let text = priorDecision(in: uses) {
             conditions?.restrictPage(RecallPolicy.direct(text), operations: catalog.operations)
+            if let skill = selection?.skill, requestedMethod?.binding.id == skill {
+                conditions?.methodPages.bind(text, to: skill)
+            }
         }
     }
 
@@ -1951,10 +1950,10 @@ struct TurnSession: Sendable {
 
     // A hold is a veto only. Never turn a procedure's text into a grant,
     // an account choice, a default count or evidence of user approval.
-    private mutating func checkMethodPause(_ text: String) {
+    private mutating func checkMethodPause(_ text: String, from skill: TurnCatalog.Skill, supplement: Bool) {
         guard local, !methodNeedsConfirmation, catalog.operations.contains(where: ReadConditions.pagedList) else { return }
         let direct = RecallPolicy.direct(text)
-        conditions?.noteMethodAlternatives(direct)
+        conditions?.methodPages.observe(direct, from: skill.binding.id, supplement: supplement)
         if direct.range(of: ReadConditions.deferred, options: [.regularExpression, .caseInsensitive]) != nil {
             methodNeedsConfirmation = true
         }
@@ -1976,7 +1975,7 @@ struct TurnSession: Sendable {
                 conditions = limits
             }
         }
-        checkMethodPause(text)
+        checkMethodPause(text, from: skill, supplement: false)
         if local, request.basis?.blocksDiscovery != true {
             for name in skill.supplementNames {
                 let key = "a" + String(supplements.count + 1) + suffix
@@ -2183,7 +2182,7 @@ struct TurnSession: Sendable {
     private mutating func accept(_ skill: TurnCatalog.Skill, name: String, target: SourceLocation,
                                  using grant: borrowing ComponentRead) throws -> Point {
         let text = try grant.method()
-        checkMethodPause(text)
+        checkMethodPause(text, from: skill, supplement: true)
         add(.reference, .init(skill.binding.id, version: skill.binding.version, position: name),
             skill.entry.name + " · " + name, text, use: skill.use(.supplement(name)))
         consulted.insert(skill.use(.supplement(name)))
@@ -2776,7 +2775,14 @@ extension TurnSession {
                 }
             }
             if read.operation == .read_operation {
-                guard !restored.methodNeedsConfirmation, !restored.methodNeedsTarget else { throw CheckpointError() }
+                guard !restored.methodNeedsConfirmation, !restored.methodNeedsTarget,
+                      restored.conditions?.needsCount != true else { throw CheckpointError() }
+                if let target = read.target, let count = restored.conditions?.methodPages.selected,
+                   ReadConditions.pagedList(try catalog.operation(target)) {
+                    let page = Lookup(op: .read_operation, handle: nil, query: nil, filter: nil,
+                                      input: .object(["limit": .int(count)]))
+                    guard try VerifiedEvidence.Read.key(page, target: target) == read.fingerprint else { throw CheckpointError() }
+                }
                 // Old snapshots could contain a valid list receipt without
                 // the requested procedure. A directory entry, a future read
                 // or an unverified dependency cannot restore that prerequisite.
