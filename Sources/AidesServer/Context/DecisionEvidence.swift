@@ -195,12 +195,14 @@ extension TaskContext {
         guard let root = anchors.max(), root + 2 < turns.endIndex,
               let request = history.original(forSelectedReply: turns[root][1].id) else { return }
         let subject = Self.recentSubject(question)
-        var asked = [String](), offered = [String]()
+        // A brief assistant answer may leave out the object's name.
+        // It cannot narrow the subject named by both user requests.
+        var asked = [String]()
         _ = subject.score(RecallPolicy.direct(request.text), matches: &asked)
-        _ = subject.score(RecallPolicy.direct(turns[root][1].text), matches: &offered)
-        let theme = Set(asked).intersection(offered).intersection(subject.searchTerms)
+        let theme = Set(asked).intersection(subject.searchTerms)
         guard subject.strongTopic(in: theme) else { return }
 
+        var extra = Set<UUID>()
         for i in turns.suffix(Self.nearbyTurns).indices.reversed() where i > root + 1 {
             let edit = turns[i][0], answer = turns[i][1]
             guard recent.contains(edit.id), recent.contains(answer.id),
@@ -208,21 +210,22 @@ extension TaskContext {
             var hits = [String]()
             _ = subject.score(edit.text, matches: &hits)
             guard theme.isSubset(of: hits), RecallPolicy.direct(edit.text) == edit.text else { continue }
-            var extra: Set<UUID> = [edit.id]
-            if turns.indices.contains(i + 1) {
-                let reply = turns[i + 1][0]
-                if Self.revisitsEdit(edit.text, reply.text) || DecisionResponse(reply.text) != nil {
-                    guard recent.contains(reply.id), Self.adjacentResponse(answer, reply: reply, allowingRollback: true),
-                          let index = history.order[answer.id], history.order[reply.id] == index + 1 else { return }
-                    extra.insert(reply.id)
-                }
-            }
-            retained.formUnion(extra)
-            if !recent.contains(request.id) {
-                decisionGroup.formUnion([request.id, turns[root][1].id, turns[root + 1][0].id])
-                decisionGroup.formUnion(extra)
-            }
-            return
+            // A later mention can be the withdrawal itself, or a
+            // recollection. Keep it beside the most recent complete pair.
+            if extra.isEmpty { extra.insert(edit.id) }
+            guard turns.indices.contains(i + 1) else { continue }
+            let reply = turns[i + 1][0]
+            guard Self.revisitsEdit(edit.text, reply.text) || DecisionResponse(reply.text) != nil else { continue }
+            guard recent.contains(reply.id), Self.adjacentResponse(answer, reply: reply, allowingRollback: true),
+                  let index = history.order[answer.id], history.order[reply.id] == index + 1 else { return }
+            extra.formUnion([edit.id, reply.id])
+            break
+        }
+        guard !extra.isEmpty else { return }
+        retained.formUnion(extra)
+        if !recent.contains(request.id) {
+            decisionGroup.formUnion([request.id, turns[root][1].id, turns[root + 1][0].id])
+            decisionGroup.formUnion(extra)
         }
     }
 
