@@ -313,6 +313,16 @@ enum LookupScope: String, Codable, Sendable {
             if let stop = clause.range(of:veto,options:.regularExpression) {
                 let object = String(clause[stop.upperBound...].prefix(60))
                 if !has(RecallPolicy.vetoText(clause),veto) { continue }
+                // “Read A but never read B” has a separate literal object.
+                // Keep the veto intact for pronouns and general prohibitions.
+                // TaskBasis still requires distinct, uniquely resolved titles.
+                if limitedToNames {
+                    let lead = String(clause[..<stop.lowerBound])
+                    if has(lead,lookup), has(lead,#"(?:\bbut|但是?)\s*$"#),
+                       has(String(clause[stop.upperBound...]), #"^\#(lookup)\s*[\p{L}\p{N}_-]+\.[a-z][a-z0-9]{0,9}\.?\s*$"#) {
+                        read = true
+                    }
+                }
                 // “If you have no record…” requires a verified premise. It
                 // does not prohibit a search. Retain any independent veto.
                 if clause[stop].trimmingCharacters(in:.whitespaces) == "no",
