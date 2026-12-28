@@ -35,6 +35,7 @@ struct HomeOverviewQuery {
     var relation: Relation?
     var deviceRole: DeviceRole?
     var participant: Participant?
+    var conflictingDeviceRoles = false
 
     init(_ question: String, initial: Bool = false, parsed: HomeListIntent? = nil) {
         let intent = parsed ?? HomeListIntent(question)
@@ -77,6 +78,19 @@ struct HomeOverviewQuery {
         if !draftSelection && !draftFollowUp && !workspaceDraft && !language.refersToList && ["write ", "translate ", "draft ", "rewrite ", "compose ", "写一", "翻译", "帮我写", "起草", "改写"]
             .contains(where: { text.hasPrefix($0) }) {
             focus = .general
+            return
+        }
+        // The current selector represents exactly one device role. Do
+        // not drop a second qualifier, even on an exact title or a bound
+        // approval. A target assignment does not prove actual execution.
+        let allSources = language.allDevices || has("from this workspace", "from the workspace", "from my workspace", "从这个工作区")
+        let origin = !allSources && (has("from ") || intent.originVerb || intent.sourceArgument != nil)
+        let target = has("目标设备", "指定设备", "target device", "targeting", "targeted at", "send to ", "sent to ", "assigned to run on") ||
+            (has("指定") && has("执行", "运行"))
+        let execution = has("executed by", "running on ", "run on ", "executed on ", "assigned to ", "上执行", "上运行", "负责执行")
+        if origin && (target || execution) {
+            conflictingDeviceRoles = true
+            focus = .choose
             return
         }
         retryAdvice = language.asksAboutRetry
@@ -187,13 +201,11 @@ struct HomeOverviewQuery {
         }
         let here = intent.localDevice
         let host = has("主机", "workspace host", "the host")
-        let origin = has("from ") || intent.originVerb || intent.sourceArgument != nil
-        if language.allDevices || has("from this workspace", "from the workspace", "from my workspace", "从这个工作区") { deviceRole = nil }
+        if allSources { deviceRole = nil }
         else if origin { deviceRole = .origin }
-        else if has("目标设备", "指定设备", "target device", "targeting", "targeted at", "send to ", "sent to ", "assigned to run on") || (has("指定") && has("执行", "运行")) { deviceRole = .target }
-        else if host || has("executed by", "running on ", "run on ", "executed on ", "assigned to ", "上执行", "上运行", "负责执行") {
-            deviceRole = .execution
-        } else if here { deviceRole = .origin }
+        else if target { deviceRole = .target }
+        else if host || execution { deviceRole = .execution }
+        else if here { deviceRole = .origin }
         if here && host { focus = .choose; return }
         if deviceRole != nil {
             if here { participant = .caller }
@@ -315,6 +327,9 @@ struct HomeOverviewQuery {
             // Longest-match removal of 列出来 would consume 来 in 列出来自.
             if deviceRole == .origin {
                 rest = rest.replacingOccurrences(of: "来自", with: " 来自 ")
+            }
+            if deviceRole == .target {
+                rest = rest.replacing(/(?:核对)?(?:目标设备|指定设备)(?:为|是)?/, with: " ")
             }
             for phrase in Self.chineseGrammar { rest = rest.replacingOccurrences(of: phrase, with: " ") }
         }
@@ -508,12 +523,20 @@ extension ServerState {
             return row
         }
         if turn.operation == .explanation { return .init(.general) }
+        if query.conflictingDeviceRoles { return .init(.choose) }
         let bound = conversation.itemVersion
         if let bound {
-            guard let source = items.first(where: { $0.version == bound }) else { return .init(.choose) }
+            guard let source = items.first(where: { $0.version == bound }), !intent.subject.ambiguous else { return .init(.choose) }
+            // The binding limits the candidate set. It cannot override a
+            // different subject named in the current turn or lend it a draft.
+            let selected = row(source)
+            if let label = intent.subject.label {
+                guard let title = selected.task?.title,
+                      title.localizedCaseInsensitiveCompare(label) == .orderedSame else { return .init(.choose) }
+            }
             if let predicate = query.attentionQuery, !predicate.accepts(source) { return .init(.choose) }
             if query.relation == nil && query.deviceRole == nil {
-                var detail = HomeOverviewPage(query.focus == .change ? .change : .detail, rows: [row(source)])
+                var detail = HomeOverviewPage(query.focus == .change ? .change : .detail, rows: [selected])
                 detail.retryAdvice = query.retryAdvice
                 return detail
             }

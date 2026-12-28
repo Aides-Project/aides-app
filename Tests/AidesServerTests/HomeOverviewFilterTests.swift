@@ -114,6 +114,16 @@ struct HomeOverviewFilterTests {
             let result = try await ask(question, on: f.service, as: f.owner)
             #expect(result.tasks?.map(\.chatID) == [b], "\(question) → \(result.answer)")
         }
+        for targetName in ["Harbor East", "Harbor"] {
+            for question in ["Show task “Draw” from Harbor targeted at \(targetName).",
+                             "目标设备为 \(targetName)，由 Harbor 发起的「Draw」任务。"] {
+                let result = try await ask(question, on: f.service, as: f.owner)
+                #expect(result.tasks?.isEmpty != false && result.itemVersions == nil, "\(question)")
+                #expect(result.answer.contains("originating device") && result.answer.contains("assigned device"))
+            }
+        }
+        let originOnly = try await ask("Show task “Draw” from Harbor.", on: f.service, as: f.owner)
+        #expect(originOnly.tasks?.map(\.chatID) == [a])
         let target = try await ask("Which queued tasks are targeted at Harbor East?", on: f.service, as: f.owner)
         #expect(target.tasks?.map(\.chatID) == [a])
         for question in ["Which tasks from Harbor West are queued?", "Which tasks from Harbor-East-2 are queued?",

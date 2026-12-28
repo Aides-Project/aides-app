@@ -146,6 +146,14 @@ extension HomeReplyPlan {
         let intent = requested.request
         let query = requested.query
         let language = intent.language
+        if query.conflictingDeviceRoles {
+            return chinese ? "当前一次只能核对一个设备条件。请在问题中只保留发起设备或目标设备。" :
+                "I can check one device filter at a time. Ask about just the originating device or just the assigned device."
+        }
+        if conversation.itemVersion != nil && (intent.quoted || intent.subject.ambiguous) {
+            return chinese ? "这段追问关联原事项，无法核实你点名的任务。请回到主页打开相应任务再问。" :
+                "This conversation is tied to the original item. Open the named task in Home to ask about it."
+        }
         if requested.operation == .receipt || intent.asksForExternalProof {
             return HomeOverviewPage.receiptGuidance().answer(chinese: chinese)
         }

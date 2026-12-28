@@ -155,7 +155,7 @@ enum HomeReplay {
                 return .unsupportedTime
             }
             if intent.asksForExternalProof || language.awaitedActor == .other { return .unsupportedAction }
-            if intent.topicClarification != nil { return .roleUnresolved }
+            if query.conflictingDeviceRoles || intent.topicClarification != nil { return .roleUnresolved }
             if intent.originClause.blocked { return .uncertainFilter }
             if reply.requested.target == .single, query.positions.isEmpty, query.absolutePosition == nil,
                !language.exceptionsOnly && !language.refersToList { return .chooseSubject }
