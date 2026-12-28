@@ -231,7 +231,7 @@ extension HomeAgentLedger.Conversation {
     mutating func remember(_ page: HomeOverviewPage, question: String) {
         let index = value.turns.count
         let subject = HomeWorkspaceLanguage.subject(question)
-        if !page.continuation && (subject.ambiguous || subject.label != nil) {
+        if HomeReplyHistory.freshTopic(question) || (!page.continuation && (subject.ambiguous || subject.label != nil)) {
             // Explicitly switching subjects ends the old selection, even
             // when a missing or ambiguous name cannot start a new search.
             overviewCursor = nil

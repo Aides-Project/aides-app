@@ -99,8 +99,16 @@ struct HomeListIntent {
             "already started", "started yet", "is it running")
     }
 
+    /// A demonstrative with a singular classifier refers to one visible
+    /// object. A plural page is not a substitute for that object.
+    var pointsToEarlierObject: Bool {
+        guard !quoted, !language.refersToList, !language.wantsComparison else { return false }
+        return language.text.range(of: #"(?:刚才?|先前|前面|上面|之前|方才|上回|上次)[^，。？！,?!]{0,10}(?:这|那|该)一?[件项条笔单张个份次](?![些们])"#,
+                                   options: .regularExpression) != nil
+    }
+
     var singleReference: Bool {
-        language.refersToObject || asksAboutStart ||
+        language.refersToObject || pointsToEarlierObject || asksAboutStart ||
             language.text.range(of: #"\b(?:this (?:item|entry)|that one|(?:for|about) it|for (?:this|that) one)\b"#,
                                 options: .regularExpression) != nil || has("它开始", "它已经", "这项", "那项", "这一件", "那一条", "该项", "为它", "给它", "围绕它")
     }

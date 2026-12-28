@@ -75,6 +75,10 @@ struct HomeOverviewQuery {
             focus = .change
             return
         }
+        if language.negatesStatus && !replyCheck {
+            focus = .choose
+            return
+        }
         if subject.ambiguous {
             // A single exact-name filter cannot prove a multi-name request.
             focus = .choose
@@ -421,6 +425,7 @@ extension ServerState {
             }
         }
         let intent = HomeListIntent(question)
+        if intent.language.negatesStatus && !query.replyCheck { return .init(.choose) }
         var baseSearch: Int?
         var addedFilter: Int?
         var statusFilter: Int?

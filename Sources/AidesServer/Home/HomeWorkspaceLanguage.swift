@@ -198,6 +198,16 @@ struct HomeWorkspaceLanguage {
         return (prefix.workspace || explicitAll) && prefix.states.isEmpty
     }
 
+    /// The selector currently supports positive states and inclusive
+    /// inventories. It cannot implement a complement as a positive filter.
+    var negatesStatus: Bool {
+        guard !states.isEmpty, !inclusiveScope else { return false }
+        let english = #"\b(?:not|never|no longer|[a-z]+n['’]t|non[- ])(?:\s+(?:yet|been|currently|already|still|in|the|as|marked))*[\s-]*(?:run(?:ning)?|in progress|underway|active|queue[d]?|done|completed?|finished|failed|scheduled|cancell?ed)\b"#
+        let chinese = #"(?:不|没|未|并非|排除)(?:是|有|在|处于|正在|已经|已|了|进入|被|的|\s)*(?:排队|队列|运行|执行中|进行中|完成|做完|结束|失败|取消|安排)"#
+        return text.range(of: english, options: .regularExpression) != nil ||
+            text.range(of: chinese, options: .regularExpression) != nil
+    }
+
     var states: Set<WorkStatus> {
         var values = Set<WorkStatus>()
         if mentions("queue", "backlog", "排队", "队列", "等待运行", "等待执行", "等待开始", "待执行", "尚未开始", "waiting to run") {

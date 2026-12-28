@@ -14,6 +14,10 @@ extension HomeWorkspaceLanguage {
         func remove(_ pattern: String, replacing: String = " ") {
             line = line.replacingOccurrences(of: pattern, with: replacing, options: .regularExpression)
         }
+        // In an inverted question the speaker is the initiating actor.
+        // An assigned target alone cannot prove the device of origin.
+        remove(#"\b(?:(?:did|do) (?:i|we) (?:start|launch|initiate|submit|create|send)|(?:have |had )?(?:i|we) (?:started|launched|initiated|submitted|created|sent))\s+(?:on|from|using)\b"#,
+               replacing: " initiated from ")
         // A passive perfect such as "we've finished" is a predicate,
         // not an implicit title or the name of a device.
         remove(#"\b(?:we|they|i|you)(?:'ve| have| had)?\s+(?=(?:already )?(?:completed?|finished|done|queued|cancelled)\b)"#)

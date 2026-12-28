@@ -146,6 +146,32 @@ struct HomeOverviewScopeTests {
         #expect(unrelated.supportsGeneration && unrelated.modelHistory.isEmpty)
     }
 
+    @Test func complementsAndTopicBoundariesDoNotReusePositiveRows() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        _ = try await queue(10, in: f)
+        var state = await f.service.store.snapshot()
+        let id = UUID()
+        func save(_ text: String, in value: inout ServerState) throws {
+            let query = try plan(text, in: value, by: f.owner, id: id)
+            try query.save(query.answer(interpretation: nil).text, in: &value, now: .now)
+        }
+        try save("List all tasks", in: &state)
+        for question in ["哪些不是在排队的任务？", "Which of them aren't queued?", "List the tasks that haven't been completed.",
+                         "没有完成的呢？", "刚才提到的那件已经开始了吗？"] {
+            let follow = try plan(question, in: state, by: f.owner, id: id)
+            #expect(follow.tasks.isEmpty && !follow.supportsGeneration && follow.page.totalMatches == nil, "\(question)")
+        }
+        var side = state
+        try save("What is four times seven?", in: &side)
+        #expect(try plan("回到刚才的清单，第二条呢？", in: side, by: f.owner, id: id).tasks.count == 1)
+        try save("New topic. Please write a poem.", in: &state)
+        for question in ["第二条", "Next page", "刚才提到的那笔动起来了没？"] {
+            let cleared = try plan(question, in: state, by: f.owner, id: id)
+            #expect(cleared.tasks.isEmpty && cleared.page.totalMatches == nil && !cleared.supportsGeneration)
+        }
+    }
+
     @Test func hiddenMatchChangesInvalidateTheCountAndEarlierOrdinals() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
