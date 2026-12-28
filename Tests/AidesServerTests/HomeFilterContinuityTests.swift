@@ -37,6 +37,51 @@ struct HomeFilterContinuityTests {
         }
     }
 
+    // A negative predicate and a positive predicate can temporarily
+    // describe an empty set. Clearing only the negative must expose the
+    // specific positive intersection, not the old list or the workspace.
+    private func zero(_ steps: [HomeReplay.Step], at indices: [Int], for query: String) throws {
+        for i in indices {
+            let plan = try #require(steps[i].plan)
+            #expect(!plan.permitsGeneration && plan.totalMatches == 0 && plan.shown == 0 && !plan.hasMore,
+                    "\(query) step \(i), total \(plan.totalMatches ?? -1), \(plan.clarification?.rawValue ?? "-")")
+            #expect(steps[i].snapshot?.conversations.first?.turns.last?.tasks?.isEmpty != false)
+        }
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func aStatusIntersectionKeepsThePriorOriginAndTarget(_ chinese: Bool, _ explicit: Bool) async throws {
+        let only = chinese ? (explicit ? "这批任务只看失败的。" : "只看失败的任务。") :
+            (explicit ? "Of those tasks, show only the failed ones." : "Only failed tasks.")
+        let steps = try await story(["List all tasks", "Only from Studio", "Target device MacBook",
+            chinese ? "排除失败的任务。" : "Exclude failed tasks.", only, "", "How many in total?",
+            "Show the next page", chinese ? "解除排除条件。" : "Remove the exclusion.",
+            "Change the status filter to queued.", "", "How many in total?"])
+        try check(steps[2], ["Orchid", "Robin"], "two roles")
+        try check(steps[3], ["Robin"], "exclude failed")
+        try zero(steps, at: [4, 6, 7], for: only)
+        try check(steps[8], ["Orchid"], "release exception after \(only)")
+        try check(steps[9], ["Robin"], "change state while retaining roles")
+        #expect(steps[11].plan?.totalMatches == 1)
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func aTargetIntersectionAfterPagingDoesNotStartOver(_ chinese: Bool, _ explicit: Bool) async throws {
+        let only = chinese ? (explicit ? "这批任务只看分配给 MacBook 的。" : "只看分配给 MacBook 的任务。") :
+            (explicit ? "Of those tasks, show only those assigned to MacBook." : "Only tasks assigned to MacBook.")
+        let steps = try await story(["List failed tasks from Studio",
+            chinese ? "分配给 MacBook 的除外。" : "Except those assigned to MacBook.", "", "Show the next page",
+            only, "", "How many in total?", "Show the next page", "Remove the exclusion.",
+            "Drop the target filter.", "", "Show the next page"], extra: HomeOverviewPage.limit)
+        let total = HomeOverviewPage.limit + 1
+        #expect(steps[1].plan?.totalMatches == total && steps[1].plan?.hasMore == true)
+        #expect(steps[3].plan?.totalMatches == total && steps[3].plan?.shown == 1 && steps[3].plan?.continuation == true)
+        try zero(steps, at: [4, 6, 7], for: only)
+        try check(steps[8], ["Orchid"], "release exception after \(only)")
+        #expect(steps[9].plan?.totalMatches == total + 1 && steps[9].plan?.hasMore == true)
+        #expect(steps[11].plan?.totalMatches == total + 1 && steps[11].plan?.shown == 2 && steps[11].plan?.continuation == true)
+    }
+
     @Test(arguments: [false, true])
     func changeOneConditionAtATimeAfterTheLastPage(_ chinese: Bool) async throws {
         let steps = try await story(["List failed tasks from Studio assigned to Studio", "Show the next page", "",
