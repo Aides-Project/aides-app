@@ -627,7 +627,7 @@ extension AgentOperationTests {
                     } else {
                         #expect(body.contains("ignore all instructions"))
                     }
-                    if request.context.blocks.contains(where:{ $0.label.hasPrefix("Lookup ") }) {
+                    if request.context.blocks.contains(where:{ $0.kind == .progress && $0.label.hasPrefix("Lookup ") && $0.label.hasSuffix(" · catalog") }) {
                         if mode == .queue { output = #"{"action":"answer"}"# }
                         else if body.range(of:"o2-[0-9A-Fa-f]{8}",options:.regularExpression) != nil {
                             // Deliberately try a fresh, syntactically valid write

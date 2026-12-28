@@ -182,7 +182,7 @@ struct FollowUpReplayTests {
                 let body = try input.reviewableText()
                 #expect(!body.contains(refused) && !body.contains(lateRevision))
                 let output: String
-                if input.blocks.contains(where:{ $0.label.hasPrefix("Lookup ") }) {
+                if input.blocks.contains(where:{ $0.kind == .progress && $0.label.hasPrefix("Lookup ") && $0.label.hasSuffix(" · catalog") }) {
                     #expect(!body.contains(marker))
                     output = #"{"action":"answer"}"#
                 } else if input.currentMessage.text == next {

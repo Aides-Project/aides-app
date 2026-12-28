@@ -47,7 +47,7 @@ struct FollowUpWirePairTests {
                 let body = try input.reviewableText()
                 #expect(!body.contains("DISCARDED-M82"))
                 let result: String
-                if input.blocks.contains(where: { $0.label.hasPrefix("Lookup ") }) {
+                if input.blocks.contains(where: { $0.kind == .progress && $0.label.hasPrefix("Lookup ") && $0.label.hasSuffix(" · catalog") }) {
                     #expect(!body.contains(side) && !body.contains("EU25") && !body.contains("SZ62"))
                     result = #"{"action":"answer"}"#
                 } else if input.currentMessage.text == next {
