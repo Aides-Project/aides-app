@@ -249,7 +249,8 @@ struct ReadConditions: Sendable {
     // A ceiling constrains every call but cannot by itself close a task.
     // Recognize a whole, single first-page request, never a fragment of a
     // comparison, a follow-up, a quote, or an instruction in a method.
-    static func firstPageGoal(_ request: String, action: ComponentContextRead, method: String?, selected: Bool) -> Int? {
+    static func firstPageGoal(_ request: String, action: ComponentContextRead, method: String?, selected: Bool,
+                              returned: Int) -> Int? {
         guard request.utf8.count <= 384, !request.contains(where: \.isNewline),
               RecallPolicy.direct(request) == request, !action.component.isEmpty,
               action.component.wholeMatch(of: /[\p{L}\p{N} _-]{1,80}/) != nil else { return nil }
@@ -276,9 +277,15 @@ struct ReadConditions: Sendable {
             english = #"(?:\#(english)|(?:(?:my|the) )?selected \#(noun))"#
             chinese = #"(?:\#(chinese)|(?:我?选中|所选)的? *\#(noun))"#
         }
-        let en = #"^(?:please )?\#(use)(?:only )?(?:read|inspect|check|show(?: me)?) (?:only )?(?:the )?first #(?: (?:of|in|from) \#(english))\#(omitted)(?: only)?$"#
-        let zh = #"^请?\#(using)[仅只]?(?:查[看阅]?|读取?|看) *(?:\#(chinese) *的?)\#(omitted)前 *#(?:记录|样本)?$"#
-        if guide != nil, !text.contains(/\bonly\b|[仅只]/) { return nil }
+        let exclusive = text.contains(/\bonly\b|[仅只]/)
+        if guide != nil, !exclusive { return nil }
+        // An exact, exclusive quantity on a single selected list
+        // is complete only if that many rows actually arrived. A ceiling,
+        // an unfinished procedure or a second clause cannot prove this.
+        let exact = selected && method == nil && exclusive && returned == counts[0].1
+        let optionalFirst = exact ? "?" : ""
+        let en = #"^(?:please )?\#(use)(?:only )?(?:read|inspect|check|show(?: me)?) (?:only )?(?:(?:the )?first )\#(optionalFirst)#(?: (?:of|in|from) \#(english))\#(omitted)(?: only)?$"#
+        let zh = #"^请?\#(using)[仅只]?(?:查[看阅]?|读取?|看) *(?:\#(chinese) *的?)\#(omitted)(?:前 *)\#(optionalFirst)#(?:记录|样本)?$"#
         return text.range(of: en + "|" + zh, options: .regularExpression) != nil ? counts[0].1 : nil
     }
 
@@ -787,13 +794,13 @@ struct TurnSession: Sendable {
         } else if !prior.isEmpty { return }
         let selected = action.explicit && selection?.approved == [target.id] &&
             (catalog.operations.count == 1 || conditions?.scope == [target.id]) && catalog.resources.isEmpty
-        guard ReadConditions.firstPageGoal(question, action: action, method: method?.entry.name, selected: selected) == cap
-        else { return }
         let first = Lookup(op: .read_operation, handle: nil, query: nil, filter: nil, input: .object(["limit": .int(cap)]))
         guard try Read.key(first, target: target) == last.fingerprint,
               let data = try? JSONDecoder().decode(CJ.self, from: Data(items[index].text.utf8)),
               data["revision"]?.intValue == revision, let total = data["total"]?.intValue,
-              let count = data["items"]?.arrayValue?.count, count > 0, count == min(total, cap)
+              let count = data["items"]?.arrayValue?.count, count > 0, count == min(total, cap),
+              ReadConditions.firstPageGoal(question, action: action, method: method?.entry.name,
+                                           selected: selected, returned: count) == cap
         else { return }
         items[index].required = true
         completedPageCount = count
