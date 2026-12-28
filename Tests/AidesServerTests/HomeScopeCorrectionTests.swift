@@ -194,3 +194,44 @@ extension HomeScopeCorrectionTests {
         #expect(saved.conversations.first?.turns.last?.question.contains("Harbor") == true)
     }
 }
+
+extension HomeScopeCorrectionTests {
+    @Test func assigningOnlyATargetDoesNotAlsoFilterTheOrigin() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        try await nameDevices(f)
+        let remote = try await queue("Remote", in: f, from: f.owner, to: f.peer)
+        let local = try await queue("Local", in: f, from: f.peer, to: f.peer)
+        _ = try await queue("Another", in: f, from: f.peer, to: f.owner)
+        let id = UUID()
+        let snapshot = try await pending(f, in: id, question: "List queued tasks targeted at North Pier")
+        let edit = try request(snapshot, id: id, origin: .unrestricted, target: .device(f.peer), zh: true)
+        let corrected = try await f.service.homeAction(edit, device: f.owner)
+        let shown = try #require(corrected.conversations.first?.turns.last?.tasks)
+        #expect(Set(shown.map(\.chatID)) == [remote, local])
+    }
+
+    @Test func anArchivedConversationOrIrreproducibleFilterNeverOffersAnEdit() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        try await nameDevices(f)
+        for text in ["List tasks from North Pier", "List queued and completed tasks from North Pier",
+                     "Count queued tasks from North Pier", "List recent failed tasks from North Pier"] {
+            let id = UUID()
+            let state = try await pending(f, in: id, question: text)
+            #expect(state.scopeCorrections?[id] == nil, "\(text)")
+        }
+        let id = UUID()
+        let before = try await pending(f, in: id, question: "List queued tasks from North Pier")
+        let prior = try #require(before.scopeCorrections?[id])
+        var archive = HomeAgentAction(workspaceID: before.workspaceID, action: .archive)
+        archive.conversationID = id
+        let after = try await f.service.homeAction(archive, device: f.owner)
+        #expect(after.scopeCorrections?[id] == nil)
+        var attempt = try request(before, id: id, origin: .device(f.peer), target: .unrestricted)
+        attempt.scopeEdit = .init(revision: after.revision, turn: prior.initial.turn,
+                                  origin: .device(f.peer), target: .unrestricted)
+        attempt.scopeEdit?.devicesVersion = prior.initial.devicesVersion
+        await #expect(throws: (any Error).self) { try await f.service.homeAction(attempt, device: f.owner) }
+    }
+}
