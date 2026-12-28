@@ -10,14 +10,15 @@ struct MethodPages: Sendable {
     private var alternatives: [String: Int] = [:]
     private var decision: (UUID, String)?
     private var replacement: Int?
+    private var account: String?
 
     var requiresChoice: Bool { mixed || sizes.count > 1 }
     var selected: Int? {
         guard !mixed, sizes.count > 1 else { return nil }
         if let replacement, alternatives.isEmpty { return replacement }
-        guard let (id, label) = decision, source == id,
-              Set(alternatives.values) == sizes else { return nil }
-        return alternatives[label]
+        guard Set(alternatives.values) == sizes else { return nil }
+        if let (id, label) = decision { return source == id ? alternatives[label] : nil }
+        return account.flatMap { alternatives[$0] }
     }
 
     mutating func bind(_ text: String, to skill: UUID) {
@@ -31,10 +32,14 @@ struct MethodPages: Sendable {
         decision = (skill, body)
     }
 
+    // The host must already have resolved the one eligible list. A guide
+    // cannot choose an account by itself, including by a title prefix.
+    mutating func matchAccount(_ label: String) {
+        account = label.trimmingCharacters(in: .whitespaces).lowercased()
+    }
+
     mutating func observe(_ direct: String, from skill: UUID, supplement: Bool) {
         guard !mixed else { return }
-        if let source, source != skill { mixed = true; return }
-        source = skill
         let text = direct.lowercased()
         var counts = ReadConditions.pageCounts(text)
         for m in text.matches(of: /\blimit\s*[:=]?\s+([0-9]{1,18}|[a-z-]{1,20})\b/) {
@@ -42,6 +47,9 @@ struct MethodPages: Sendable {
                   !counts.contains(where: { $0.0.overlaps(m.range) }) else { continue }
             counts.append((m.1.startIndex..<m.1.endIndex, n))
         }
+        guard !counts.isEmpty else { return }
+        if let source, source != skill { mixed = true; return }
+        source = skill
         let separators = "。！？.!?，,；;\n"
         for (range, n) in counts {
             guard n > 0, n <= 500, alternatives.count < 16 else { mixed = true; return }

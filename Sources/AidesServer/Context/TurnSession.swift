@@ -1954,6 +1954,16 @@ struct TurnSession: Sendable {
         guard local, !methodNeedsConfirmation, catalog.operations.contains(where: ReadConditions.pagedList) else { return }
         let direct = RecallPolicy.direct(text)
         conditions?.methodPages.observe(direct, from: skill.binding.id, supplement: supplement)
+        if conditions?.methodPages.requiresChoice == true, conditions?.prior == false,
+           conditions?.rowCeiling == nil, selection?.skill == skill.binding.id {
+            let lists = catalog.operations.filter(ReadConditions.pagedList)
+            if lists.count == 1, let list = lists.first {
+                let address = ReadConditions(question, operations: lists, methodLists: true)
+                if !address.forbidden, address.scope == [list.binding.id] || (address.scope == nil && list.explicit) {
+                    conditions?.methodPages.matchAccount(list.component)
+                }
+            }
+        }
         if direct.range(of: ReadConditions.deferred, options: [.regularExpression, .caseInsensitive]) != nil {
             methodNeedsConfirmation = true
         }
