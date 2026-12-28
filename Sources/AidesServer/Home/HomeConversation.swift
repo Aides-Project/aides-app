@@ -67,8 +67,10 @@ struct HomeReplyPlan: Sendable {
             .resolvingFollowUp(in: conversation, question: question, prior: prior)
         let intent = turn.request
         requested = turn
-        let candidate = state.homeOverviewPage(question: question, snapshot: snapshot, conversation: conversation,
+        var candidate = state.homeOverviewPage(question: question, snapshot: snapshot, conversation: conversation,
                                                device: device, now: now, parsed: turn)
+        let verification = turn.needsOutcomeEvidence(for: candidate)
+        if verification && candidate.focus == .general { candidate = .receiptGuidance() }
         // A short device answer completes the original request, but it
         // cannot revive an earlier draft or initiate a different action.
         // Only the now uniquely confirmed task may supply the evidence.
@@ -81,7 +83,8 @@ struct HomeReplyPlan: Sendable {
             writing = original.writing == .compose ? .compose : .none
             modelQuestion = writing == .compose ? source : question
         } else {
-            writing = candidate.focus == .change || intent.subject.ambiguous || turn.operation == .explanation ? .none : turn.writing
+            writing = verification || candidate.focus == .change || intent.subject.ambiguous ||
+                turn.operation == .explanation ? .none : turn.writing
             modelQuestion = question
         }
         var source = candidate
@@ -103,7 +106,7 @@ struct HomeReplyPlan: Sendable {
         }
         // A title, ordinal or bound notification can identify a task,
         // but the task's status cannot attest to an external side effect.
-        source.needsExternalReceipt = writing == .none && (intent.asksForExternalProof || turn.operation == .receipt) &&
+        source.needsExternalReceipt = writing == .none && (verification || intent.asksForExternalProof || turn.operation == .receipt) &&
             source.issue == nil && source.replyCount == nil && !source.rows.isEmpty && source.focus != .change
         var used: [UUID] = []
         for row in source.rows {
