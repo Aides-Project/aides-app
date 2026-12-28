@@ -49,7 +49,10 @@ actor AgentRuntime {
             }
             let preparation = TurnPreparation(claim: claim, gateway: gateway, registry: registry,
                                               clock: clock, useLoop: useLoop)
-            if claim.run.handoffID != nil || state.handoff(forTargetTask: claim.run.id) != nil {
+            if request?.usesPreferredName == true {
+                try await reply(model, plan: state.preferredNamePlan(claim, model: model))
+                outcome = .completed
+            } else if claim.run.handoffID != nil || state.handoff(forTargetTask: claim.run.id) != nil {
                 outcome = try await AreaHandoffExecution.run(claim, gateway: gateway, registry: registry)
             } else if let question = state.editInquiryLanguage(claim.run) {
                 // Never send a receipt lookup through a provider, autonomous
@@ -124,7 +127,8 @@ actor AgentRuntime {
         }
         // A preview is readable by paired devices without reopening its
         // sources. Hold revocable document replies for the final live check.
-        let privateTurn = snapshot.context.mail[claim.run.id] != nil || initial.dependencies.uses.contains { use in
+        let privateTurn = snapshot.context.requests[claim.run.id]?.usesPreferredName == true ||
+            snapshot.context.mail[claim.run.id] != nil || initial.dependencies.uses.contains { use in
             switch use {
             case .document(_, _, let access): access != .directory
             case .workspace(let source): source.kind == .document || source.kind == .file

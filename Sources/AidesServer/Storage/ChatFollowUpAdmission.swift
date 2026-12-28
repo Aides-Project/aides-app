@@ -91,7 +91,7 @@ extension ContextRequest {
     /// on receipt. No selection, source or authority is sent to the client.
     /// Device, attempt, consent and operation checks still run on submission.
     func followUpModes(in state: ServerState) -> [ChatFollowUpMode]? {
-        guard let basis, sensitiveReply == nil, handoffDigest == nil, state.context.mail[taskID] == nil,
+        guard !usesPreferredName, let basis, sensitiveReply == nil, handoffDigest == nil, state.context.mail[taskID] == nil,
               selection?.handoffChatID == nil, selection?.canvasRevision == nil, selection?.canvasSummary == nil,
               selection?.analysisDocuments == nil, selection?.reportCanvas == nil, selection?.analysisConnector == nil
         else { return [] }

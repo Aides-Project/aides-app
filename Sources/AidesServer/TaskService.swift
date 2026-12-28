@@ -20,6 +20,7 @@ extension AidesService {
     func resumeTask(_ id: UUID, after sequence: Int? = nil, deviceID: UUID? = nil) async throws -> AppState {
         try await store.checkedUpdate(check: { state, tx in
             if let deviceID { try state.requirePairedDevice(deviceID) }
+            guard state.context.requests[id]?.usesPreferredName != true else { throw Abort(.conflict) }
             let ledger = TaskLedger(tx)
             let summary = try ledger.summary(id)
             guard !state.runs.contains(where: { $0.id == id && ["componentApproval","componentUnknown"].contains($0.error) }) else {
@@ -109,7 +110,7 @@ extension AidesService {
                 throw Abort(.notFound)
             }
             let reply = state.runs[index]
-            guard reply.status == .waiting, reply.authority == .historic,
+            guard state.context.requests[id]?.usesPreferredName != true, reply.status == .waiting, reply.authority == .historic,
                   state.app.models.contains(where: { $0.id == reply.modelID && $0.needsMLXReplacement }),
                   state.app.models.contains(where: { $0.id == modelID && $0.supportsLocalFiles }) else {
                 throw Abort(.conflict, reason: "This reply cannot be rebound to the selected MLX model.")

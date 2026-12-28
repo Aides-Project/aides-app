@@ -122,7 +122,7 @@ extension ServerState {
                 guard let chat = app.chats.first(where: { $0.messages.contains { $0.id == source } }),
                       let message = chat.messages.first(where: { $0.id == source }),
                       try resolve(chat).path.contains(record.scope), record.type != .instruction,
-                      message.privateReplyExpiry == nil, message.handoff == nil,
+                      !preferredNameMessage(source), message.privateReplyExpiry == nil, message.handoff == nil,
                       message.role == .user || (message.role == .assistant && record.scope == .chat(chat.id)
                           && context.traces[source]?.restricted != true)
                 else { throw Abort(.forbidden) }

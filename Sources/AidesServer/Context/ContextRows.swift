@@ -258,6 +258,7 @@ extension ServerState: WorkspaceRowDelta {
         try work.checkAuthority(context.requests[work.id])
         // Pre-migration tasks can use the old message only, never newly granted context.
         guard let request = context.requests[work.id] else { return }
+        if request.usesPreferredName { _ = try selectedName(request, model: model) }
         if request.projectWork != nil { _ = try Policy().current(request, in: self) }
         try requirePairedDevice(request.deviceID)
         guard let chat = app.chats.first(where: { $0.id == work.chatID && $0.archivedAt == nil }),

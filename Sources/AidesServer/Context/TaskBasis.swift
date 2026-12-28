@@ -195,7 +195,7 @@ extension ContextRequest {
                                  timeLimitedMaterial:temporary != nil)
         if temporary != nil, lookup == .standard { lookup = .noDiscovery }
         if temporary != nil, lookup == .noDocuments { lookup = .messageOnly }
-        if selection?.messageOnly == true || intent.suspended { lookup = .messageOnly }
+        if selection?.limitedToMessage == true || intent.suspended { lookup = .messageOnly }
         if intent.supplied, !intent.documents, !intent.methods, selection == nil, lookup == .standard,
            state.pendingChatAttachments?[taskID] == nil { lookup = .messageOnly }
         // Resolve a restrictive request against names only. Never use the
@@ -443,8 +443,8 @@ extension ContextRequest {
     }
 
     func validateFormat() throws {
-        if let selection, selection.messageOnly == true {
-            guard let basis, selection.compatibleWithMessageOnly, selection.revision == scope.revision,
+        if let selection, selection.limitedToMessage {
+            guard let basis, selection.compatibleWithMessageOnly || selection.compatibleWithPreferredName, selection.revision == scope.revision,
                   selection.preferenceRevision == preferenceRevision, basis.lookupScope == .messageOnly,
                   basis.recall == .excluded, basis.notes.isEmpty, basis.bindings.isEmpty, basis.documents.isEmpty,
                   basis.workspaceRead == nil, basis.cloudPreferenceRevision == nil, basis.attachmentDigest == nil,

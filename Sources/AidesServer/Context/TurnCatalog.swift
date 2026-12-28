@@ -239,6 +239,10 @@ private func analysisWorkerLimit(project: UUID?) -> Int {
 extension ServerState {
     func validateSelection(_ selection: TurnSelection, chat: Chat, model: ModelProfile) throws {
         let connection = app.cloudConnection(for: model)
+        if selection.preferredName != nil {
+            guard selection.compatibleWithPreferredName, model.kind.supportsPreferredName,
+                  selection.preferenceRevision == app.settings.preferenceRevision else { throw Abort(.forbidden) }
+        }
         if selection.messageOnly == true {
             guard selection.compatibleWithMessageOnly, selection.preferenceRevision == app.settings.preferenceRevision
             else { throw Abort(.conflict, reason: "Context changed. Review this selection again.") }
@@ -399,14 +403,16 @@ func registerTurnRoutes(_ api: RoutesBuilder, service: AidesService) {
         let issues = state.unavailableAccountTools(in: catalog.scope)
         let locale = draft.locale == "zh-Hans" ? "zh-Hans" : "en"
         let widgets = state.analysisWidgetOptions(in: catalog.scope, locale: locale)
-        return try json(ContextOptions(revision: catalog.scope.revision, items: catalog.options(),
+        var options = ContextOptions(revision: catalog.scope.revision, items: catalog.options(),
                                        unavailableAccounts: issues.isEmpty ? nil : issues,
                                        supportsDocumentAnalysis: true,
                                        supportsWorkspaceSearch: state.workspaceSourceKey?.count == 32,
                                        supportsReportCanvas: ChatProjection.available,
                                        analysisWidgets: widgets,
                                        analysisWorkerLimit: analysisWorkerLimit(project: catalog.scope.projectID),
-                                       supportsSelectedOnly: true, supportsMessageOnly: true))
+                                       supportsSelectedOnly: true, supportsMessageOnly: true)
+        options.supportsPreferredName = true
+        return try json(options)
     }
     api.post("context", "preview", ":id", ":revision") { request in
         let device = try await service.authenticatedDevice(request)

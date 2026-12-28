@@ -27,7 +27,7 @@ actor ReplyFollowUp {
     func schedule(_ claim: ClaimedReply) async {
         let snapshot = await gateway.store.snapshot()
         guard !Task.isCancelled, let index = try? claim.index(in: snapshot, status: .completed),
-              snapshot.runs[index].editInquiry == nil,
+              snapshot.runs[index].editInquiry == nil, snapshot.context.requests[claim.run.id]?.usesPreferredName != true,
               let model = snapshot.app.models.first(where: { $0.id == claim.run.modelID }) else { return }
         if let chat = snapshot.app.chats.first(where: { $0.id == claim.chatID && $0.awaitsAutomaticTitle == true }),
            let first = chat.messages.first(where: { $0.role == .user }), first.id == claim.origin,

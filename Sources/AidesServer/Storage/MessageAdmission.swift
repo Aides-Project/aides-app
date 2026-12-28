@@ -61,7 +61,7 @@ extension ServerState {
         request.projectWork = projectWork
         request.sensitiveReply = input.sensitiveReply
         request.handoffDigest = reply.handoffDigest
-        let messageOnly = input.selection?.messageOnly == true
+        let messageOnly = input.selection?.limitedToMessage == true
         if !messageOnly {
             let turn = try Policy().resolveTurn(request, text:message.text, selected:input.targetDevice, cloud:!model.kind.isLocal,
                                                sender:input.senderDescription, hostInfo:hostInfo, in:self)

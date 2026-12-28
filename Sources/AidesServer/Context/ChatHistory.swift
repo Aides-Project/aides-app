@@ -705,6 +705,7 @@ extension ServerState {
         guard task.chatID == request.scope.chatID, task.status == .completed,
               includesOriginal(task.inputMessageID, through: request.cutoff) else { return false }
         let prior = context.requests[task.id]
+        guard prior?.usesPreferredName != true else { return false }
         let trace = context.traces[task.id]
         guard prior != nil || task.authority == .historic else { return false }
         if let prior {
