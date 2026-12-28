@@ -138,7 +138,8 @@ struct ContextPlan: Sendable {
         let texts = updates.entries.map(\.text)
         plan.input = try input.addingUserUpdates(texts, local: model.kind.isLocal, replying: purpose == .reply)
         plan.plainInput = try plainInput?.addingUserUpdates(texts, local: model.kind.isLocal, replying: purpose == .reply)
-        let budget = ContextBudget(model: model, purpose: dependencies.projectTool == nil ? purpose : .reply)
+        let project = dependencies.projectTool != nil
+        let budget = ContextBudget(model: model, purpose: project ? .reply : purpose, projectProposal: project)
         while !budget.accommodates(plan.input) {
             guard try plan.trimOptional() else {
                 throw StorageError("The updates do not fit this model. Review the task before retrying.")

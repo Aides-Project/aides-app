@@ -9,7 +9,7 @@ struct ContextBudget {
     let local: Bool
     private let optionalLimit: Int
 
-    init(model: ModelProfile, purpose: ContextPurpose) {
+    init(model: ModelProfile, purpose: ContextPurpose, projectProposal: Bool = false) {
         local = model.kind.isLocal
         let standard = purpose.inputLimit(contextLength: model.contextLength, local: local)
         guard model.kind == .chatGPT, model.hasCredential, model.connectionID != nil,
@@ -18,13 +18,13 @@ struct ContextBudget {
             optionalLimit = standard
             return
         }
-        // Responses streaming does not impose a server output cap here.
-        // Leave headroom for reasoning and estimation error in addition to
-        // the normal response and protocol reserves.
+        // The account catalog already accounts for its usable percentage.
+        // Reserve space for the reply and protocol exactly once. A project
+        // proposal uses the same output allowance without receiving more input.
         let window = min(131_072, max(0, confirmed))
-        let usable = max(0, window - window / 10 - purpose.outputLimit - 512)
+        let usable = max(0, window - purpose.outputLimit - 512)
         optionalLimit = min(standard, usable)
-        limit = purpose == .reply ? usable : optionalLimit
+        limit = purpose == .reply && !projectProposal ? usable : optionalLimit
     }
 
     private enum Bucket: Int, CaseIterable {

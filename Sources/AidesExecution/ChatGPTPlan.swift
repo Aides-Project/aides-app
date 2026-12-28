@@ -56,8 +56,8 @@ public enum ChatGPTPlan {
         public let displayName: String
         let visibility: String
 
-        // Optional account-specific metadata. Never infer a window from a
-        // slug, an override ceiling, or an unrelated provider's model list.
+        // Estimated usable window on this account, not the model's native
+        // maximum. An override ceiling alone never enables extra capacity.
         package let contextLength: Int?
 
         enum CodingKeys: String, CodingKey {
@@ -71,22 +71,24 @@ public enum ChatGPTPlan {
             slug = try row.decode(String.self, forKey: .slug)
             displayName = try row.decode(String.self, forKey: .displayName)
             visibility = try row.decode(String.self, forKey: .visibility)
-            guard let window = try? row.decode(Int.self, forKey: .window), window > 0 else {
-                contextLength = nil
-                return
-            }
+            let window = (try? row.decode(Int.self, forKey: .window)) ?? 0
+            let maximum = (try? row.decode(Int.self, forKey: .maximum)) ?? 0
+            guard window > 0 || (1..<32_768).contains(maximum) else { contextLength = nil; return }
             // A malformed optional constraint must not enable expansion or
             // raise a smaller confirmed window. Keep the model selectable.
-            var bound = min(window, 131_072)
+            var bound = min(window > 0 ? window : 32_768, 131_072)
             if row.contains(.maximum), try !row.decodeNil(forKey: .maximum) {
-                let maximum = (try? row.decode(Int.self, forKey: .maximum)) ?? 0
                 bound = min(bound, maximum > 0 ? maximum : 32_768)
             }
+            // Keep the existing allowance through 32K. Reserve ten percent
+            // of growth for reasoning and estimation error, or the account's
+            // larger reserve. Never deduct both margins.
+            var usable = bound - max(0, bound - 32_768) / 10
             if row.contains(.percent), try !row.decodeNil(forKey: .percent) {
                 let percent = (try? row.decode(Int.self, forKey: .percent)) ?? 0
-                bound = (1...100).contains(percent) ? bound * percent / 100 : min(bound, 32_768)
+                usable = min(usable, (1...100).contains(percent) ? bound * percent / 100 : 32_768)
             }
-            contextLength = bound
+            contextLength = usable
         }
     }
 

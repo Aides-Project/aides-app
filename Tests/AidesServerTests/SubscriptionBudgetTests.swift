@@ -72,6 +72,7 @@ struct SubscriptionBudgetTests {
             (#","context_window":65536"# + "\n" + #","context_window":131072"#, 32768),
             (#","context_window":65536"# + "\n" + #","context_window":4096"#, 4096),
             (#","max_context_window":131072"#, nil),
+            (#","max_context_window":16000"#, 16000),
             (#","context_window":"65536""#, nil),
             (#","context_window":true"#, nil),
             (#","context_window":-1"#, nil),
@@ -184,6 +185,7 @@ struct SubscriptionBudgetTests {
         plan.contextLength = 131072
         let expanded = ContextBudget(model: plan, purpose: .reply)
         #expect(ContextBudget(model: plan, purpose: .lookup).limit == lookup.limit)
+        #expect(ContextBudget(model: plan, purpose: .reply, projectProposal: true).limit == standard.limit)
         let input = ModelContext(applicationInstructions: "Answer directly.", currentMessage: .init(role: .user, text: "Summarize."))
         let item = ContextBlock(.reference, citation: "R1", label: "Source", text: String(repeating: "a", count: 70000))
         for budget in [standard, expanded] {

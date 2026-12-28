@@ -139,7 +139,7 @@ extension ProjectToolOffer {
         for var dispatch in options {
             dispatch.checkExit = checkExit
             let input = try dispatch.input(for: pin, message: message, state: state)
-            guard ContextBudget(model: model, purpose: .reply).accommodates(input) else { continue }
+            guard ContextBudget(model: model, purpose: .reply, projectProposal: true).accommodates(input) else { continue }
             var dependencies = PlanDependencies(local: local, scopeRevision: pin.scope.revision,
                                                 taskID: pin.taskID, attemptID: pin.attemptID)
             dependencies.projectTool = dispatch
