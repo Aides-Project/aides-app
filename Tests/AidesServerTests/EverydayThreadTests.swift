@@ -11,6 +11,7 @@ struct EverydayThreadTests {
         case classTrip, birdCount, ceramics, loan, tasting, ferry
         case canoe, garden, studio, dinner, posters
         case paint, printer, ferryDock, signal
+        case key, booth, label, film, canyon
 
         var turns: [(String, String)] {
             switch self {
@@ -69,6 +70,31 @@ struct EverydayThreadTests {
                 ("There are two spots, one above the café and one inside the station.", "Noted."),
                 ("Only the latter allows tape. Bring clips for the former.", "OK.")
             ]
+            case .key: [
+                ("培训室 PX28 的门禁码暂定 DR51，侧门集合。", "我记下了侧门和临时代码。"),
+                ("房东后来把它换成了 KG92，集合地点也挪到北门。", "明白，我会记住这两处调整。"),
+                ("地点这项变更作废，号码还是按更新的。", "好的。")
+            ]
+            case .booth: [
+                ("The puppet fair at Sunnyside library will use the blue booth and a paper sign.", "Got it."),
+                ("We've switched to the round one and a felt sign.", "I will keep those changes together."),
+                ("Revert the sign change only. The round one is final.", "Understood.")
+            ]
+            case .label: [
+                ("遥控车编程赛的小组贴纸上印的队名是海松，底色用米色。", "明白了，队名和底色都收到了。"),
+                ("上周大家碰过面后决定换成深灰底，队名改成远帆。", "两项一起改。"),
+                ("只撤销底色那一项，文字保持最新的。", "好的，保留其余调整。")
+            ]
+            case .film: [
+                ("My student film premiere will be at the old courthouse, initially with a garden reception.", "Got it."),
+                ("今天改了，散场后去北街的露台，开始时间也往后推到七点。", "知道了，时间和地点都变了。"),
+                ("撤回刚才改时间的部分，地点照旧按新的。", "明白了。")
+            ]
+            case .canyon: [
+                ("我请向导安排了榆树峡谷徒步，周四清早从石阶出发。", "好，记下了。"),
+                ("He moved the start to the upper bridge and changed our day to Sunday.", "Thanks for the update."),
+                ("Only the day change was cancelled. The new starting point still stands.", "Got it.")
+            ]
             case .paint: [
                 ("观星营地入口的木门准备刷成灰蓝色。", "了解。"),
                 ("改成松绿色。", "好的。"),
@@ -105,6 +131,11 @@ struct EverydayThreadTests {
             case .studio: "东堤画室练水彩，帮我写个碰面时间地点和工具提醒。"
             case .dinner: "这回靠海小筑的家庭晚餐需要怎么交代忌口和甜点？"
             case .posters: "What should I bring to put up the summer concert posters, and where should I put them?"
+            case .key: "我在做最后一遍出门前核对。请问培训室 PX28 的集合位置和门禁码具体是什么？要按最后的决定回答，无法确认的一项请标明。"
+            case .booth: "Can you remind me which booth and sign I need for the puppet fair at Sunnyside library? I need the final combination after all of my revisions."
+            case .label: "麻烦帮我整理一下，遥控车编程赛的小组贴纸最后应该印成什么样？两项请说清楚。"
+            case .film: "For my student film premiere, where do people meet afterwards and does the later time still apply? Tell me only what I actually settled on."
+            case .canyon: "明天要给朋友发通知，榆树峡谷徒步的出发地点与日期分别怎么写？请各用一句短话，不要凭空补充。"
             case .paint: "观星营地入口的木门最后该刷成什么颜色？"
             case .printer: "Who should print our astronomy book?"
             case .ferryDock: "观星营地最后在哪里集合？"
@@ -232,6 +263,11 @@ extension EverydayThreadTests {
 }
 
 extension EverydayThreadTests {
+    @Test(arguments: [Story.key, .booth, .label, .film, .canyon])
+    func partialReversalWithNaturalFollowUp(_ story: Story) async throws {
+        try await consecutiveFactsStayWithTheirSpeakers(28, story)
+    }
+
     @Test(arguments: [Story.paint, .printer, .ferryDock, .signal])
     func rollbackInsideTheRecentWindow(_ story: Story) async throws {
         try await consecutiveFactsStayWithTheirSpeakers(28, story)
