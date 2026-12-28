@@ -79,7 +79,9 @@ struct ReadConditions: Sendable {
         // Never infer a grant or disambiguate accounts from their names.
         let veto = matches(noRead)
         let exclusive = veto || matches(#"\bonly\b|[只仅](?:读|查|看)"#)
-        let command = #"\b(?:check|read|inspect|open|show|fetch|access)\b|[读查看]|打开|访问"#
+        // A hyphenated modifier such as "read-only" restricts effects.
+        // It cannot authorize a read or supply a second target.
+        let command = #"\b(?:check|read|inspect|open|show|fetch|access)\b(?!-)|[读查看]|打开|访问"#
         let quoted = text != raw && !operations.isEmpty
         let page = rowCeiling != nil && (matches(#"\bfirst\b|前"#) || text.contains(" · "))
         let selectedList = operations.contains { $0.explicit && Self.pagedList($0) }
