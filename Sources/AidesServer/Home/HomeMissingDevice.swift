@@ -276,7 +276,7 @@ extension HomeOriginClause {
     static func unfilledOperand(in text: String) -> (role: HomeOverviewQuery.DeviceRole, text: String)? {
         guard text.localizedCaseInsensitiveContains("device") || text.localizedCaseInsensitiveContains("computer") ||
                 text.contains("设备") || text.contains("电脑") || text.contains("发起端") else { return nil }
-        let noun = /(?i)\b(?:(?:the |a )?(?:device|computer) (?:I |we )?(?:call|named?|refer to as)\s*[“"「][^”"」\n]{1,64}[”"」]|(?:a|one|the)\s+(?:(?:particular|specific|certain|single)\s+(?:(?:source|originating|target) )?|(?:source|originating|target) )(?:device|computer)\b)|(?:(?:我|我们)?(?:叫作?|称为|叫做)\s*[“"「][^”"」\n]{1,64}[”"」]的那台|其中一台|某一?台)(?:来源|目标)?(?:设备|电脑)|(?:发起(?:设备|端)|目标设备)(?=的)/
+        let noun = /(?i)\b(?:(?:the |a )?(?:device|computer) (?:I |we )?(?:call|named?|refer to as)\s*[“"「][^”"」\n]{1,64}[”"」]|(?:a|one|the)\s+(?:(?:particular|specific|certain|single)\s+(?:(?:source|originating|target) )?|(?:source|originating|target) )(?:device|computer)\b)|(?:(?:我|我们)?(?:叫作?|称为|叫做)\s*[“"「][^”"」\n]{1,64}[”"」]的那台|(?:其中)?一台|某一?台)(?:来源|目标)?(?:设备|电脑)|(?:发起(?:设备|端)|目标设备)(?=的)/
         let descriptions = text.matches(of: noun)
         guard descriptions.count == 1, let description = descriptions.first else { return nil }
         let before = String(text[..<description.range.lowerBound])

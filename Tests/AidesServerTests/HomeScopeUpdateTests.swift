@@ -15,7 +15,9 @@ struct HomeScopeUpdateTests {
           {"op":"restart"},
           {"op":"ask","conversation":"q","text":"Which of the tasks?","inspectPlan":true},
           {"op":"ask","conversation":"q","text":"Studio","inspectPlan":true},
-          {"op":"ask","conversation":"q","text":"New topic. Explain what a river delta is.","inspectPlan":true}
+          {"op":"ask","conversation":"q","text":"New topic. Explain what a river delta is.","inspectPlan":true},
+          {"op":"ask","conversation":"t","text":"List failed tasks assigned to a certain device.","inspectPlan":true},
+          {"op":"ask","conversation":"t","text":"Different question. What causes tides?","inspectPlan":true}
         ]}
         """
         let steps = try await HomeReplay.run(Data(input.utf8)).steps
@@ -26,6 +28,8 @@ struct HomeScopeUpdateTests {
         #expect(steps[4].plan?.totalMatches == 1)
         #expect(steps[4].snapshot?.conversations.first?.turns.last?.answer.contains("Dune") == true)
         #expect(steps[5].plan?.permitsGeneration == true)
+        #expect(steps[6].plan?.pendingDevice == true)
+        #expect(steps[7].plan?.permitsGeneration == true && steps[7].plan?.evidenceCount == 0)
     }
 
     @Test func removingTheOriginForACountDoesNotRemoveTheStatusOrTarget() async throws {
@@ -83,6 +87,7 @@ struct HomeScopeUpdateTests {
             ("List failed tasks from a particular computer.", 1),
             ("分配给某台电脑的失败任务有几项？", 2),
             ("列出从某台设备发起的失败任务。", 1),
+            ("哪些失败任务由一台电脑发起？", 1),
             ("Show the failed task “Stone” from MacBook assigned to a specific computer.", 1)
         ] {
             let input = """

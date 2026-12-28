@@ -8,11 +8,10 @@ enum HomeScopeUpdate {
     case keep, subset, replaceOrigin, removeOrigin, independent
 
     init(_ intent: HomeListIntent, query: HomeOverviewQuery) {
-        if intent.quoted || intent.language.words.contains("workspace") || intent.language.text.contains("工作区") {
-            self = .independent
-        } else if intent.combinesDevices {
+        let workspace = intent.language.words.contains("workspace") || intent.language.text.contains("工作区")
+        if !intent.quoted && intent.combinesDevices && !workspace {
             self = .removeOrigin
-        } else if intent.wholeWorkspace {
+        } else if intent.quoted || intent.wholeWorkspace {
             self = .independent
         } else if intent.language.refersToList || intent.earlierPopulation ||
                     intent.language.text.contains(/其中|之中|里面|\b(?:within|among|of those|of them)\b/) {

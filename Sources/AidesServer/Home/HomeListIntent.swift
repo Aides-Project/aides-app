@@ -234,8 +234,12 @@ struct HomeListIntent {
         if originCorrection != nil || clarifyingDevice != nil || localDevice { return true }
         let body = language.text
         if quoted { return body.isEmpty }
+        // A tentative name may end in a question mark, but a second
+        // sentence or a new question is not part of a device name.
+        let tentativeName = whileWaiting && !body.contains(/[.!?]\s/) &&
+            language.words.isDisjoint(with: ["who", "what", "why", "where", "when", "which", "how"])
         guard !language.workspace, language.states.isEmpty, !language.replyPredicate,
-              whileWaiting || !endsInQuestion, !HomeReplyHistory.freshTopic(body), !independentReason,
+              !endsInQuestion || tentativeName, !HomeReplyHistory.freshTopic(body), !independentReason,
               HomeWriting(question: body) == .none else { return false }
         return !body.isEmpty && body.count <= 80 && body.split(whereSeparator: { $0.isWhitespace }).count <= 5 &&
             body.allSatisfy { $0.isLetter || $0.isNumber || $0.isWhitespace || "-_.'’".contains($0) }
