@@ -165,8 +165,19 @@ public struct LocalImport: Codable, Sendable {
     }
 
     public static let formats = ["pdf","md","txt","swift","py","js","ts","json","csv","c","cpp","h","rs","go"]
+    private static let hex = Array("0123456789abcdef".utf8)
+
     public static func digest(_ data: Data) -> String {
-        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        let digest = SHA256.hash(data: data)
+        var bytes = [UInt8]()
+        bytes.reserveCapacity(2 * SHA256.Digest.byteCount)
+        digest.withUnsafeBytes { buffer in
+            for byte in buffer {
+                bytes.append(hex[Int(byte >> 4)])
+                bytes.append(hex[Int(byte & 15)])
+            }
+        }
+        return String(decoding: bytes, as: UTF8.self)
     }
 
     public func stage(in workspace: URL, id: UUID) throws {
