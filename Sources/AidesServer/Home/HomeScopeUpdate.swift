@@ -135,6 +135,27 @@ struct HomeTurnIntent {
         let previous = conversation.turns.dropLast().last
         let hasContext = selected || count > 0 || cursor != nil ||
             (!ordinary && (previous?.tasks?.isEmpty == false || previous?.itemVersions?.isEmpty == false))
+        // A source question refers to the last check, not necessarily the
+        // last row. A failed delivery check deliberately has no task row.
+        if hasContext, !ordinary, operation != .explanation, !request.quoted, !request.subject.ambiguous,
+           query.focus != .change, !request.containsTargetRestriction, query.deviceRole == nil {
+            let source = prior?.lastWasDraft != true && request.asksForCurrentSource
+            let checked = source ? latest.map { HomeListIntent($0.question) } : nil
+            if request.checksArrival || checked?.checksArrival == true ||
+                checked?.verifiesExternalOutcome == true || checked?.checksDeliveryEvidence == true {
+                turn.operation = .receipt
+                turn.query.focus = .general
+                return turn
+            }
+            if source, count == 1 {
+                turn.operation = checked?.language.replyPredicate == true ? .replies : .progress
+                turn.target = .single
+                turn.update = .keep
+                turn.query.focus = .detail
+                turn.query.replyCheck = false
+                return turn
+            }
+        }
         // Receipt guidance requires no access to the original task. A
         // missing task must not turn verification into free generation.
         if hasContext, operation != .explanation, query.focus == .general,
@@ -184,6 +205,16 @@ struct HomeTurnIntent {
 }
 
 extension HomeListIntent {
+    fileprivate var asksForCurrentSource: Bool {
+        language.text.wholeMatch(of: /(?:what|where)(?:['’]s| is) (?:your|the) (?:source|proof|evidence)|(?:依据|出处|证据|来源)(?:在哪[里儿]?|是什么|呢)?/) != nil
+    }
+
+    fileprivate var checksArrival: Bool {
+        guard !language.workspace, !language.replyPredicate else { return false }
+        return language.text.contains(/\b(?:did|has) (?:it|that|this) (?:get|got|arrive) there$/) ||
+            language.text.contains(/\b(?:did|has) (?:the )?(?:recipient|client|customer) (?:get|got|receive[ds]?) (?:it|this|that)$|(?:收件人|对方|客户).{0,8}[收拿]到(?:过|了)?(?:吗|没|没有)$/)
+    }
+
     /// "Now" is the subject of the question, or qualifies a decision
     /// about the selected case. A time adverb alone is insufficient.
     fileprivate var asksAboutCurrentTiming: Bool {
