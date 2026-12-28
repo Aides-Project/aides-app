@@ -35,6 +35,7 @@ extension TaskContext {
             let theme = terms(anchor[0].text)
             guard theme.count >= 2, keys.isSubset(of: theme) else { continue }
             let original = HistoryQuery(anchor[0].text)
+            let subjectTerms = Set(original.searchTerms)
             var group: Set<UUID> = [anchor[0].id]
             var needsBoth = false
             var bytes = anchor[0].text.utf8.count + anchor[1].text.utf8.count
@@ -48,8 +49,11 @@ extension TaskContext {
                 let shared = theme.intersection(matches)
                 let answers = previous.text.contains(where: { "?？".contains($0) })
                 let direct = amendment(user) || DecisionResponse(user) != nil || hasChoice(user)
-                var overlap = [String]()
-                _ = original.score(user, matches: &overlap)
+                var hits = [String]()
+                _ = original.score(user, matches: &hits)
+                // A shared preposition must not turn one incidental noun
+                // into two independent links. Keep Han word pairs intact.
+                let overlap = subjectTerms.intersection(hits)
                 // Only a corroborated acknowledgement may locate the user
                 // turn in another language. Keep both roles, not a value
                 // inferred from the assistant.
