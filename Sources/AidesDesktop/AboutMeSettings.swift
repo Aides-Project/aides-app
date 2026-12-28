@@ -85,7 +85,7 @@ struct AboutMeSourceSheet: View {
     var body: some View {
         VStack {
             HStack {
-                DesktopSectionHeader(ccText("Saved name", "已存称呼"))
+                DesktopSectionHeader(ccText("Current name setting", "称呼的当前状态"))
                 Spacer()
                 Button(L10n.text("Done")) { exit.request(dismiss) }.buttonStyle(.desktopFlat)
             }.padding(16)
@@ -124,6 +124,14 @@ struct AboutMeSettings: View {
             reset = peer.reset
         }
     }
+    // The acknowledgement can be lost even after the host has cleared the
+    // field. Remember only the originating scope and version, never its value.
+    private struct PendingClear {
+        let owner: Owner
+        let field: AboutMeField
+        let revision: Int
+    }
+    @ViewState private var pendingClear: PendingClear?
     @ViewState private var problem: String?
     @ViewState private var notice: String?
     @ViewState private var saving = false
@@ -184,6 +192,7 @@ struct AboutMeSettings: View {
         .task(id: key) {
             guard let id = key.workspace, key.session != nil else { profile = nil; return }
             do {
+                if pendingClear?.owner != Owner(key) { pendingClear = nil }
                 var next = AboutMe(workspace: id)
                 let client = try workspace.authenticated()
                 let path = ["about-me", id.uuidString]
@@ -205,7 +214,13 @@ struct AboutMeSettings: View {
                         // fetch the full personal record to open the clock.
                         next.scheduleTimeZone = try await client.get(path + ["schedule-zone"])
                         oldHost = true
-                        if let previous = profile, previous.workspace == id {
+                        if pendingClear?.field == .preferredName {
+                            // Only the already confirmed clear authorizes this
+                            // readback on an older host lacking metadata.
+                            let result: AboutMeValue = try await client.get(path + ["preferred-name"])
+                            next.preferredName = AboutMeValue(nil, revision: result.revision)
+                            hasName = result.value != nil
+                        } else if let previous = profile, previous.workspace == id {
                             next.preferredName = previous.preferredName
                         }
                     }
@@ -242,6 +257,23 @@ struct AboutMeSettings: View {
                         }
                     }
                 }
+                if let pending = pendingClear, pending.owner == Owner(key) {
+                    let current = next[pending.field]
+                    let present = pending.field == .preferredName ? hasName : current.value != nil
+                    guard current.revision > pending.revision || (current.revision == pending.revision && present)
+                    else { throw ServerError.invalidResponse }
+                    if present {
+                        notice = ccText("A value is still saved. Review it before clearing again.",
+                                        "当前仍有保存的值，请核对后再决定是否清除。")
+                    } else {
+                        notice = pending.field == .preferredName
+                            ? ccText("The host has no saved name. No need to clear it again.", "主机上已无称呼，无需再次清除。")
+                            : ccText("New schedules now use the creating device’s time zone.",
+                                     "新建任务已使用创建设备的时区。")
+                    }
+                    revealed = nil
+                    pendingClear = nil
+                }
                 awaitingRefresh = false
                 if let clearing, profile?[clearing] != next[clearing] { self.clearing = nil }
                 if revealed?.revision != next.preferredName.revision || oldHost {
@@ -256,7 +288,8 @@ struct AboutMeSettings: View {
                 guard !Task.isCancelled, scope == key, !saving else { return }
                 revealed = nil
                 clearing = nil
-                if draft == nil { notice = nil }
+                if pendingClear != nil { notice = unconfirmedClear }
+                else if draft == nil { notice = nil }
                 if case ServerError.response(let status, _) = error, [404,405].contains(status) { problem = needsHost }
                 else { problem = ccText("Couldn’t read these settings.", "暂时无法读取这些设置。") }
             }
@@ -277,7 +310,11 @@ struct AboutMeSettings: View {
                     notice = ccText("The workspace or device changed. The unsaved edit was discarded.",
                                     "工作区或设备已变更，未保存的修改已丢弃。")
                 }
-            } else { draft = nil; notice = nil }
+            } else {
+                draft = nil
+                if current != nil, pendingClear?.owner != Owner(key) { pendingClear = nil }
+                notice = pendingClear == nil ? nil : unconfirmedClear
+            }
         }
         .alert(clearTitle(clearing ?? .preferredName), isPresented: Binding(
             get: { clearing != nil }, set: { if !$0 { clearing = nil } }), presenting: clearing) { field in
@@ -292,6 +329,11 @@ struct AboutMeSettings: View {
         }
     }
 
+    private var unconfirmedClear: String {
+        ccText("Clear not confirmed. Check the host’s current value. Nothing will be resubmitted.",
+               "清除结果尚未确认，请核对主机当前值。不会自动重复提交。")
+    }
+
     private func clearTitle(_ field: AboutMeField) -> String {
         field == .preferredName ? ccText("Clear saved name", "清除称呼")
             : ccText("Use the creating device’s time zone", "改用新建任务时的设备时区")
@@ -299,17 +341,25 @@ struct AboutMeSettings: View {
 
     private func savedName(_ current: AboutMeValue) -> some View {
         let visible = current.value ?? revealed?.value
+        let checkLegacy = legacyHost && visible == nil
+        let show = checkLegacy ? ccText("Check name setting", "检查称呼设置") : ccText("View saved name", "查看已存称呼")
         return Section {
             VStack(alignment: .leading, spacing: 9) {
-                Text(ccText("This version of Aides won’t send the saved name to a model. Clearing it leaves earlier chats unchanged.",
+                if checkLegacy {
+                    Text(ccText("This older host can’t report whether a name is saved without reading the setting.",
+                                "此主机版本需要读取称呼设置，才能确认是否有已存称呼。"))
+                        .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                } else {
+                    Text(ccText("This version of Aides won’t send the saved name to a model. Clearing it leaves earlier chats unchanged.",
                             "此版本不会再将已存称呼交给模型。清除后，已有对话保持不变。"))
                     .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                }
                 if let visible {
                     Text(verbatim: visible).textSelection(.enabled).accessibilityIdentifier("about-saved-name")
                 }
                 SettingsActions(alignment: .leading) {
                     if usedRevision == nil {
-                        Button(visible == nil ? ccText("View saved name", "查看已存称呼") : ccText("Hide", "隐藏")) {
+                        Button(visible == nil ? show : ccText("Hide", "隐藏")) {
                             if visible == nil { readName() } else { revealed = nil }
                         }.accessibilityIdentifier("about-view-name")
                     }
@@ -319,7 +369,9 @@ struct AboutMeSettings: View {
                     }
                 }.disabled(draft != nil || readingName)
             }
-        } header: { DesktopSectionHeader(ccText("Saved name", "已存称呼")) }
+        } header: {
+            DesktopSectionHeader(checkLegacy ? ccText("Name setting", "称呼设置") : ccText("Saved name", "已存称呼"))
+        }
     }
 
     private func readName() {
@@ -402,6 +454,10 @@ struct AboutMeSettings: View {
                   seen.value != nil, seen.revision == stored.preferredName.revision else { return }
         }
         let edit = AboutMeEdit(workspace: stored.workspace, field: field, revision: stored[field].revision, action: action)
+        if case .clear = action {
+            guard let owner = Owner(scope) else { return }
+            pendingClear = PendingClear(owner: owner, field: field, revision: edit.revision)
+        }
         saving = true
         notice = nil
         Task {
@@ -412,13 +468,20 @@ struct AboutMeSettings: View {
             do {
                 let saved: AboutMeValue = try await workspace.authenticated().post(["about-me", "edit"], body: edit)
                 guard scope.session == session, scope.workspace == stored.workspace else { return }
+                if case .clear = action {
+                    guard saved.revision > edit.revision, saved.value == nil else { throw ServerError.invalidResponse }
+                    pendingClear = nil
+                }
                 if (profile?[field].revision ?? 0) <= saved.revision { profile?[field] = saved }
                 if field == .preferredName { revealed = nil; hasSavedName = false }
                 draft = nil
                 notice = saved.value == nil ? ccText("Cleared", "已清除") : ccText("Saved", "已保存")
             } catch {
                 guard scope.session == session, scope.workspace == stored.workspace else { return }
-                if case ServerError.response(400, _) = error {
+                if case .clear = action {
+                    revealed = nil
+                    notice = unconfirmedClear
+                } else if case ServerError.response(400, _) = error {
                     notice = field == .scheduleTimeZone
                         ? ccText("Choose a valid time zone such as Asia/Tokyo or UTC.",
                                  "请选择有效的时区，如 Asia/Tokyo 或 UTC。")

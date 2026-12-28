@@ -33,7 +33,7 @@ private final class AboutMeTransport: URLProtocol, @unchecked Sendable {
         do {
             guard let url = request.url, url.host == "127.0.0.1", url.port == 53843 else { throw ServerError.invalidResponse }
             let token = request.value(forHTTPHeaderField: "Authorization")
-            let old = token == "Bearer old" && url.path.hasSuffix("/preferences")
+            let old = token?.hasPrefix("Bearer old") == true && url.path.hasSuffix("/preferences")
             let response = try #require(HTTPURLResponse(url: url, statusCode: token == "Bearer legacy" || old ? 404 : 200,
                                                         httpVersion: nil, headerFields: nil))
             let data: Data
@@ -53,9 +53,11 @@ private final class AboutMeTransport: URLProtocol, @unchecked Sendable {
                 Self.writes.withLock { $0 += 1 }
                 switch edit.action {
                 case .clear:
-                    try #require(token == "Bearer populated" && edit.field == .preferredName && edit.revision == 1)
+                    try #require(edit.field == .preferredName && edit.revision == 1)
+                    if token == "Bearer populated-present" { throw URLError(.networkConnectionLost) }
                     let cleared = AboutMeValue(nil, revision: 2)
                     Self.record.withLock { $0 = cleared }
+                    if token != "Bearer populated" { throw URLError(.networkConnectionLost) }
                     data = try AppJSON.encoder().encode(cleared)
                 case .set(let zone):
                     try #require(token == "Bearer blank" && edit.field == .scheduleTimeZone && edit.revision == 0)
@@ -101,13 +103,15 @@ private final class AboutMeTransport: URLProtocol, @unchecked Sendable {
             NSApplication.shared.finishLaunching()
         }
         try await DesktopLocalization.$shared.withValue(locale) {
-            for mode in ["blank","blank-zh","populated","populated-zh","legacy","old","offline","offline-zh",
+            for mode in ["blank","blank-zh","populated","populated-zh","legacy","old","old-empty-zh",
+                         "populated-lost-zh","populated-present","old-lost","offline","offline-zh",
                          "sources","cloud","clock","changed","cleared","cleared-zh"] {
                 AboutMeTransport.writes.withLock { $0 = 0 }
                 AboutMeTransport.zone.withLock { $0 = AboutMeValue() }
                 let populated = mode.hasPrefix("populated")
+                let clearLocally = ["populated","populated-lost-zh","populated-present","old-lost"].contains(mode)
                 AboutMeTransport.record.withLock {
-                    $0 = populated || mode == "old" ? AboutMeValue("Orchid-兰", revision: 1)
+                    $0 = populated || mode == "old" || mode == "old-lost" ? AboutMeValue("Orchid-兰", revision: 1)
                         : mode == "changed" ? AboutMeValue("Juniper", revision: 2)
                         : mode.hasPrefix("cleared") ? AboutMeValue(nil, revision: 2) : AboutMeValue()
                 }
@@ -210,6 +214,12 @@ private final class AboutMeTransport: URLProtocol, @unchecked Sendable {
                 try capture(mode)
                 #expect(find("about-name-input") == nil && find("about-edit-preferredName") == nil)
                 #expect(find("name-review") == nil && find("name-local-draft") == nil)
+                @MainActor func checkNotice(_ expected: String) throws {
+                    let node = try control("about-notice")
+                    let labels = [node.accessibilityLabel?(), node.accessibilityTitle?(),
+                                  (node.accessibilityValue?() as Any?) as? String].compactMap { $0 }
+                    #expect(labels.contains(expected))
+                }
                 if mode == "sources" || mode == "cloud" {
                     _ = try control("chat-context-use-once")
                     #expect(workspace.turnSelections.isEmpty)
@@ -217,7 +227,14 @@ private final class AboutMeTransport: URLProtocol, @unchecked Sendable {
                     _ = try control("schedule-civil-time")
                     try await press("schedule-device-zone")
                     try capture("clock-override")
-                } else if populated || mode == "old" {
+                } else if mode == "old-empty-zh" {
+                    #expect(AboutMeTransport.nameReads.withLock { $0 } == 0)
+                    try await press("about-view-name")
+                    try checkNotice("没有已存称呼。")
+                    #expect(AboutMeTransport.nameReads.withLock { $0 } == 1)
+                    #expect(find("about-saved-name") == nil && find("about-clear-name") == nil)
+                    try capture("checked-empty-zh")
+                } else if populated || mode == "old" || mode == "old-lost" {
                     _ = try control("about-edit-scheduleTimeZone")
                     #expect(AboutMeTransport.nameReads.withLock { $0 } == 0)
                     #expect(find("about-saved-name") == nil && find("about-clear-name") == nil)
@@ -226,12 +243,12 @@ private final class AboutMeTransport: URLProtocol, @unchecked Sendable {
                     _ = try control("about-clear-name")
                     #expect(AboutMeTransport.nameReads.withLock { $0 } == 1)
                     try capture("revealed-" + mode)
-                    if mode == "populated" {
-                        for confirm in [false, true] {
+                    if clearLocally {
+                        for confirm in mode == "populated" ? [false, true] : [true] {
                             try await press("about-clear-name")
                             #expect(AboutMeTransport.writes.withLock { $0 } == 0)
                             let alert = try #require(window.attachedSheet)
-                            let label = confirm ? "Clear saved name" : L10n.text("Cancel")
+                            let label = confirm ? (zh ? "清除称呼" : "Clear saved name") : L10n.text("Cancel")
                             let content = try #require(alert.contentView)
                             content.layoutSubtreeIfNeeded()
                             _ = content.accessibilityHitTest(alert.convertPoint(toScreen: .init(x: 24, y: 24)))
@@ -271,7 +288,17 @@ private final class AboutMeTransport: URLProtocol, @unchecked Sendable {
                     }
                     try await settle()
                     #expect(find("about-saved-name") == nil && find("about-clear-name") == nil)
-                    if populated { #expect(find("about-view-name") == nil) }
+                    if mode == "populated-present" {
+                        try checkNotice("A value is still saved. Review it before clearing again.")
+                        _ = try control("about-view-name")
+                    } else {
+                        if populated { #expect(find("about-view-name") == nil) }
+                        if mode == "populated-lost-zh" { try checkNotice("主机上已无称呼，无需再次清除。") }
+                        if mode == "old-lost" {
+                            try checkNotice("The host has no saved name. No need to clear it again.")
+                            #expect(AboutMeTransport.nameReads.withLock { $0 } == 2)
+                        }
+                    }
                     _ = try control("about-edit-scheduleTimeZone")
                     try capture("after-clear-" + mode)
                 } else if mode.hasPrefix("blank") {
@@ -309,7 +336,7 @@ private final class AboutMeTransport: URLProtocol, @unchecked Sendable {
                     _ = try control("about-saved-name")
                     _ = try control("about-clear-name")
                 }
-                #expect(AboutMeTransport.writes.withLock { $0 } == (["blank","populated"].contains(mode) ? 1 : 0))
+                #expect(AboutMeTransport.writes.withLock { $0 } == ((mode == "blank" || clearLocally) ? 1 : 0))
             }
         }
     }

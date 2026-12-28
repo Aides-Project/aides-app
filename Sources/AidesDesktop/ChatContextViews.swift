@@ -729,7 +729,7 @@ struct UsedContext: View {
                     if let trace, let index {
                         VStack(alignment: .leading, spacing: 8) {
                             if let revision = trace.preferredNameRevision {
-                                Button(ccText("Saved name for this reply", "本次回复使用的称呼")) {
+                                Button(ccText("View current name setting", "查看称呼的当前状态")) {
                                     aboutSource = AboutSource(revision: revision)
                                 }
                                     .desktopLink().accessibilityIdentifier("about-name-source")
