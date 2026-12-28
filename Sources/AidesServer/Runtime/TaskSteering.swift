@@ -183,20 +183,24 @@ extension ServerState {
     /// A crash can leave the task waiting even after a decision or dispatch
     /// was saved. Inspect only that review under the journal lease. Opening
     /// the actual results panel, not a progress question, reconciles it.
-    func editProgress(for entry: RunFollowUp, directory: URL) -> String? {
-        guard entry.display.progress?.phase == .waiting, let question = entry.progressRequest?.question else { return nil }
+    func waitingProjectEdit(for entry: RunFollowUp, directory: URL) -> ProjectEditBatch? {
         let run = entry.display.taskID
-        let zh = question.range(of: #"\p{Han}"#, options: .regularExpression) != nil
-        let check = zh ? "请打开“文件改动”核对。" : " Open File changes to check."
-        let uncertain = (zh ? "目前无法确认修改结果。" : "The edit outcome is unknown.") + check
         let gateway = OperationGateway(registry: ComponentRegistry(workspace: directory))
         guard let scope = try? ProjectEditResultScope(run: run, device: entry.deviceID, state: self, gateway: gateway),
               scope.grant.remoteSelection == nil, let id = try? waitingEditID(run),
               let batch = try? ProjectEditJournal.access(directory: directory, workspace: scope.grant.workspace,
                   create: false, { try $0.progressBatch(id, project: scope.grant.project) }),
-              batch.action == .apply, scope.contains(batch) else { return uncertain }
+              batch.action == .apply, scope.contains(batch),
+              batch.selected != nil || scope.permitsReview(batch, state: self) else { return nil }
+        return batch
+    }
+
+    private func editProgress(_ question: String, batch: ProjectEditBatch?) -> String {
+        let zh = question.range(of: #"\p{Han}"#, options: .regularExpression) != nil
+        let check = zh ? "请打开“文件改动”核对。" : " Open File changes to check."
+        let uncertain = (zh ? "目前无法确认修改结果。" : "The edit outcome is unknown.") + check
+        guard let batch else { return uncertain }
         guard let selected = batch.selected else {
-            guard scope.permitsReview(batch, state: self) else { return uncertain }
             return (zh ? "文件改动正在等待批准。" : "The changes are waiting for approval.") + check
         }
         guard !selected.isEmpty else {
@@ -220,14 +224,16 @@ extension ServerState {
 
     /// Called by admission inside the same transaction that records the
     /// supplement. Do not resume an unknown delivery or an expired grant.
-    mutating func reviewSteering(at index: Int, editAnswer: String?) throws {
+    mutating func reviewSteering(at index: Int, edit: ProjectEditBatch?) throws {
         let run = runs[index]
         guard var request = context.requests[run.id], var latest = request.followUps?.last,
               latest.display.mode == .steer, latest.display.status == .received else { throw ObsoleteAttempt() }
         let pendingApproval = ["ask", "manual", "reviewSuggested", "reviewUnavailable", "componentApproval",
                                "projectEditApproval"].contains(run.error ?? "")
         if let ledger = latest.display.progress, ledger.taskID == run.id, let progress = latest.progressRequest {
-            latest.display.answer = editAnswer ?? ledger.answer(to: progress.question, approval: pendingApproval)
+            latest.display.answer = run.error == "projectEditApproval" && ledger.phase == .waiting
+                ? editProgress(progress.question, batch: edit)
+                : ledger.answer(to: progress.question, approval: pendingApproval)
             if progress.change != nil,
                let user = app.chats.first(where: { $0.id == request.scope.chatID })?.messages.first(where: { $0.id == request.origin }),
                latest.repeatsRequirement(user, in: request) {
@@ -274,6 +280,11 @@ extension ServerState {
         // permitting writes cannot transfer that review to a changed plan.
         guard run.status == .waiting, request.needsNewApproval != true, pendingApproval,
               steering.readOnly || run.error == "projectEditApproval" else { return }
+        // Only an undecided proposal can be superseded. A decision may
+        // already have written to disk before the host lost its response.
+        if run.error == "projectEditApproval" {
+            guard let edit, edit.selected == nil else { return }
+        }
         context.requests[run.id]?.editWaitID = nil
         transitionRun(at: index, to: .queued)
         runs[index].error = nil

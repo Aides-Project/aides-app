@@ -111,7 +111,7 @@ extension StateStore where State == ServerState {
                let decided = batches.first(where: {
                    scope.contains($0) && $0.action == .apply && $0.selected != nil &&
                        $0.plan.id == (try? state.waitingEditID(run))
-               }) {
+               }), scope.run.weeklySave != nil || !decided.plan.items.contains(where: ProjectEditFootprint.unresolved) {
                 try resumeRunEdits(decided)
             } else if previous != batches.map(\.revision) {
                 // Wake other clients through the usual revision journal. No
