@@ -674,6 +674,25 @@ extension TaskContext {
             keep(original)
         }
         guard field == nil else { return }
+        // A short preface can precede a replacement. Only join two
+        // independently matched declarations with ordinary acknowledgments.
+        // Keep the full utterance, not a value inferred from its last clause.
+        if let i = anchors.min(), anchors.contains(i + 2),
+           history.keyed?.framesEdit(window[i][0].id, window[i + 2][0].id) == true {
+            let group = window[i...i + 2]
+            let middle = window[i + 1][0]
+            if group.allSatisfy({ history.localPairs[$0[0].id]?.reportSource != nil &&
+                !recent.contains($0[0].id) && ServerState.isAcknowledgement($0[1].text) }),
+               Self.adjacentResponse(window[i][1], reply: middle),
+               Self.adjacentResponse(window[i + 1][1], reply: window[i + 2][0]),
+               RecallPolicy.direct(middle.text) == middle.text, !HistoryQuery(middle.text).hasIdentifier,
+               !Self.matches(middle.text, #"如果|假设|\b(?:if|unless|when)\b"#),
+               let clause = middle.text.wholeMatch(of: /\p{L}{1,6}[，,]\s*([^，,;；\n]+)/),
+               Self.amendment(String(clause.1)) {
+                retain(group.map { ($0[0], nil) }, in: history, recent: recent)
+                return
+            }
+        }
         // A short repeated reply to unrelated statements with no
         // numbers or matching terms contributes no distinct evidence.
         // Keep answers to questions and menus used by a subsequent choice.

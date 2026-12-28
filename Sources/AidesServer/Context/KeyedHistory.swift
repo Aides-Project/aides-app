@@ -141,6 +141,23 @@ struct KeyedHistory {
 }
 
 extension KeyedHistory {
+    /// Two user statements identify the same object on either side
+    /// of a single short turn. A shared code by itself is insufficient.
+    func framesEdit(_ first: UUID, _ last: UUID) -> Bool {
+        let hits = selected.hits
+        guard query.identifiers.count == 1, hits.count == 2, hits[0].user.id == first,
+              hits[1].user.id == last, hits[1].position == hits[0].position + 4,
+              hits.allSatisfy({ !$0.tentative && RecallPolicy.direct($0.user.text) == $0.user.text })
+        else { return false }
+        var common = Set(query.searchTerms).subtracting(query.identifiers)
+        for hit in hits {
+            var words = [String]()
+            _ = query.score(hit.user.text, matches: &words)
+            common.formIntersection(words)
+        }
+        return common.count >= 2
+    }
+
     /// An omitted subject in an undo can refer only to consecutive direct
     /// edits of the same identifier, never to an arbitrary matching mention.
     func consecutiveVersions(in prior: ArraySlice<[Message]>) -> [Message]? {
