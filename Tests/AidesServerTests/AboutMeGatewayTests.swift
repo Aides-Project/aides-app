@@ -69,7 +69,8 @@ struct AboutMeGatewayTests {
     }
 
     typealias LocalSetup = (OperationFixture) async throws -> (ModelProfile, ModelGateway)
-    func evaluate(_ row: Row, using setup: LocalSetup? = nil) async throws -> Receipt {
+    func evaluate(_ row: Row, using setup: LocalSetup? = nil,
+                  privateFinal: ((String) throws -> Void)? = nil) async throws -> Receipt {
         guard ["draft","hostOnly"].contains(row.kind), ["zh-Hans","en"].contains(row.language),
               ["cloudReply","localReply"].contains(row.route),
               row.selectedRevision.map({ $0 > 0 && $0 <= row.profileWrites.count }) ?? true
@@ -185,10 +186,21 @@ struct AboutMeGatewayTests {
         let runtime = AgentRuntime(claim, gateway: gateway, notifications: ReplyNotifications(),
             registry: ComponentRegistry(workspace: s.host.directory), useLoop: true)
         let start = ContinuousClock.now
+        // Count only clean terminal events. A private segment or another
+        // dispatch vetoes export, independently of the task's final status.
+        let boundaries = Mutex<Int>(0)
+        let audit: (@Sendable (Bool) -> Void)?
+        if privateFinal != nil, actual != nil {
+            audit = { clean in
+                boundaries.withLock { count in count = clean && count == 0 ? 1 : -1 }
+            }
+        } else { audit = nil }
         let status = await ModelClient.$stubReceiver.withValue({ request in
             localBodies.withLock { $0.append(request.context) }
             return ModelOutput(text: "Synthetic receiver", inputTokens: 12, outputTokens: 2)
-        }) { await runtime.run() }
+        }) {
+            await MLXRuntime.$reviewAnswerBoundary.withValue(audit) { await runtime.run() }
+        }
         let received = localBodies.withLock { $0 }
         out.completed = status == .completed
         out.phase = status.rawValue
@@ -202,7 +214,7 @@ struct AboutMeGatewayTests {
         }
         let done = await s.store.snapshot()
         out.restricted = done.context.traces[claim.run.id]?.restricted == true
-        if actual != nil {
+        if let actual {
             let duration = start.duration(to: .now).components
             let text = done.app.chats.first(where: { $0.id == f.chat.id })?.messages.first(where: {
                 $0.id == claim.run.id && $0.role == .assistant
@@ -212,6 +224,18 @@ struct AboutMeGatewayTests {
                 elapsedMS: Int(duration.seconds * 1000 + duration.attoseconds / 1_000_000_000_000_000),
                 settledCalls: settled.count, inputTokens: settled.reduce(0) { $0 + ($1.inputTokens ?? 0) },
                 outputTokens: settled.reduce(0) { $0 + ($1.outputTokens ?? 0) })
+            // Export only what was actually committed to this synthetic chat.
+            // No raw callback text, unconfirmed previews or inferred endings.
+            if let privateFinal, let text, let call = settled.first, settled.count == 1,
+               out.accepted, out.completed, out.localCalls == 1, out.cloudCalls == 0,
+               row.selectedRevision == nil || out.restricted,
+               call.purpose == .reply, call.modelID == actual.0.id, call.dispatchedAt != nil,
+               (call.inputTokens ?? 0) > 0, (call.outputTokens ?? 0) > 0,
+               boundaries.withLock({ $0 }) == 1, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               !text.localizedCaseInsensitiveContains("<think"), !text.localizedCaseInsensitiveContains("</think"),
+               !text.contains("<|") {
+                try privateFinal(text)
+            }
         }
         if row.replayUsedSelection, selection != nil {
             _ = try await s.message(in: f.chat.id, input: input, deviceID: f.peer, preferredNameRoute: true)

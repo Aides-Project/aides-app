@@ -60,6 +60,11 @@ public enum MLXRuntimeError: LocalizedError, Sendable {
 public actor MLXRuntime {
     public static let shared = MLXRuntime()
 
+    #if DEBUG
+    /// Offline fixture attestation only. No transient or generated text leaves the runtime here.
+    @TaskLocal package static var reviewAnswerBoundary: (@Sendable (Bool) -> Void)?
+    #endif
+
     public init() {}
 
     #if canImport(MLX)
@@ -323,6 +328,9 @@ public actor MLXRuntime {
                     completion = info
                     break read
                 case .reasoning, .steering, .toolCall, .rejectedToolCall:
+                    #if DEBUG
+                    Self.reviewAnswerBoundary?(false)
+                    #endif
                     // Aides owns tool dispatch and only consumes model text here.
                     break
                 }
@@ -381,6 +389,12 @@ public actor MLXRuntime {
             throw limit ? ModelExecutionError.outputLimit : .unexpectedResponse
         }
         if request.requiresCompleteOutput { await onText(text) }
+        #if DEBUG
+        Self.reviewAnswerBoundary?(completion.stopReason == .stop && !superseded && !worker.isCancelled &&
+                                   generated > 0 && generated < request.maxOutputTokens && responseError == nil &&
+                                   !text.localizedCaseInsensitiveContains("<think") &&
+                                   !text.localizedCaseInsensitiveContains("</think") && !text.contains("<|"))
+        #endif
         return ModelOutput(text: text, inputTokens: promptTokens, outputTokens: generated)
     }
     #endif

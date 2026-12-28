@@ -46,6 +46,12 @@ python3 -B scripts/continuity-eval/about-me.py --repo "$PWD" --lock "$LOCK" \
 
 模型版仅对 draft 和 localReply 同时成立的行加载 MLX，执行主机的真实消息受理、运行时和本地生成。hostOnly 和 cloudReply 始终使用隔离接收器。不得用真实账户、个人消息、订阅或网络。
 
-offline-mlx 不导出回复正文或模型中间内容。到达运行时的行包含 draft 观测结果。committed 表示主机确实保存了本次助理消息，characters、containsMarker、containsHan、containsLatin、endsSentence 和可选的 containsSelectedName 只用于检查已保存的成稿。elapsedMS 从启动任务运行时计至回读主机状态，含可能的首次模型加载。localCalls 取主机已派发记录，settledCalls、inputTokens、outputTokens 取已结算的调用。失败也可能有真实计量。
+offline-mlx 的计量文件不含回复正文或模型中间内容。到达运行时的行包含 draft 观测结果。committed 表示主机确实保存了本次助理消息，characters、containsMarker、containsHan、containsLatin、endsSentence 和可选的 containsSelectedName 只用于检查已保存的成稿。elapsedMS 从启动任务运行时计至回读主机状态，含可能的首次模型加载。localCalls 取主机已派发记录，settledCalls、inputTokens、outputTokens 取已结算的调用。失败也可能有真实计量。
 
 核对 completed 与 draft.committed，并检查正文非空、无控制分隔符。字数、句末标点和是否使用了所选称呼无法单独证明成稿质量，尤其是用户当次另指定称呼时。selectedNameBlocks 和 noAdditionalContext 仅对 isolated-receiver 的本地接收器有效。报告只使用计数、状态和耗时。
+
+#### 仅限隔离合成验收的成稿核读
+
+需要核对成稿语义时，在上面的命令显式加 `--finals "$PRIVATE/finals.jsonl"`。使用工作树外的私有目录和未占用的文件名。默认关闭。调试工具按 0600 独占新建文件，每行只含 `id` 和 `text`，用唯一的合成输入 id 与计量文件关联，不按行号配对。不要打印、上传或提交成稿。核读完删除私有副本。
+
+仅允许单次本地回复正常结束、实际计量已结算、主机已为本轮保存助手正文的行。导出从主机回读最终消息，不能读预览。出错、撤销、截断、缺少停止证据、控制标记、内部流事件、多次派发、工具、云请求和模拟接收器均无成稿行。即使分段正确，夹有内部流事件的回答也不供导出。缺行不等于没有派发或没有保存，按计量文件核实。
