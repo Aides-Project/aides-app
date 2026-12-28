@@ -245,17 +245,16 @@ extension HomeAgentDesktopTests {
         snapshot.items = [linked, grouped, waiting]
         switch sample {
         case .correctionChinese, .correctionEnglish:
-            let studio = try #require(workspace.state.devices.first)
             var thread = HomeAgentConversation()
-            let question = sample.english ? "Which exports from my laptop to Studio are running?" : "我的笔记本发往 Studio 的导出任务，哪些还在运行？"
+            let question = sample.english ? "Which “Export” tasks from my laptop are queued?" : "从笔记本发起的「导出」任务，哪些还在排队？"
             let answer = sample.english ? "Which device started the export?" : "导出是从哪台设备发起的？"
             thread.turns = Array(repeating: .init(question: question, answer: answer), count: 2)
             snapshot.conversations = [thread]
             snapshot.items = []
             snapshot.scopeCorrections = [thread.id: .init(
-                title: sample.english ? "Export" : "导出", statuses: [.running],
+                title: sample.english ? "Export" : "导出", statuses: [.queued],
                 devices: workspace.state.devices.map { .init(id: $0.id, name: $0.name) },
-                initial: .init(revision: snapshot.revision, turn: 1, origin: .pending, target: .device(studio.id))
+                initial: .init(revision: snapshot.revision, turn: 1, origin: .pending, target: .unrestricted)
             )]
             reading.select(thread)
             reading.draft = sample.english ? "And tomorrow?" : "明天呢？"
@@ -460,7 +459,11 @@ extension HomeAgentDesktopTests {
             #expect(!hasControl("home-agent-scope-origin", in: host))
             for adjusted in [false, true] {
                 var edit = scope.initial
-                if adjusted { edit.origin = .unrestricted }
+                if adjusted {
+                    let studio = try #require(scope.devices.first)
+                    edit.origin = .unrestricted
+                    edit.target = .device(studio.id)
+                }
                 reading.scopeEdit = edit
                 try await Task.sleep(for: .milliseconds(165))
                 host.layoutSubtreeIfNeeded()

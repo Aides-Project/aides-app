@@ -6,7 +6,7 @@ import Testing
 extension HomeAgentDesktopTests {
     @Test @MainActor func scopeAdjustmentBelongsOnlyToTheCurrentLastReply() {
         var thread = HomeAgentConversation()
-        let turn = HomeAgentConversation.Turn(question: "Where are my running exports?", answer: "Confirm the device.")
+        let turn = HomeAgentConversation.Turn(question: "Where are my queued exports?", answer: "Confirm the device.")
         thread.turns = [turn, turn]
         let reading = HomeAgentReading()
         reading.select(thread)
@@ -15,8 +15,8 @@ extension HomeAgentDesktopTests {
         snapshot.conversations = [thread]
         let studio = HomeScopeCorrection.Device(id: UUID(), name: "Studio")
         func correction(_ revision: Int, _ turn: Int) -> HomeScopeCorrection {
-            HomeScopeCorrection(title: "Exports", statuses: [.running], devices: [studio],
-                                initial: .init(revision: revision, turn: turn, origin: .pending, target: .device(studio.id)))
+            HomeScopeCorrection(title: "Exports", statuses: [.queued], devices: [studio, .init(id: UUID(), name: "Laptop")],
+                                initial: .init(revision: revision, turn: turn, origin: .pending, target: .unrestricted))
         }
         #expect(reading.scopeCorrection(in: snapshot) == nil)
         snapshot.scopeCorrections = [thread.id: correction(11, 1)]

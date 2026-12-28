@@ -14,6 +14,7 @@ struct HomeAgentPage: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.chatMessageNavigation) private var chatNavigation
     @ViewState private var focus = ChatComposerFocus()
+    @FocusState private var scopeToggleFocused: Bool
     @ViewState private var mounted = false
     @ViewState private var removing: UUID?
     @ViewState private var order: [String]?
@@ -69,10 +70,22 @@ struct HomeAgentPage: View {
             workspace.home.setVisible(false, window: reading.window)
         }
         .onExitCommand {
-            if reading.expanded != nil { reading.expanded = nil }
+            if reading.scopeEdit != nil {
+                reading.scopeEdit = nil
+                if !focus.isFocused { scopeToggleFocused = true }
+            } else if reading.expanded != nil { reading.expanded = nil }
             else { reading.overview() }
         }
+        .onChange(of: scopeStillCurrent, initial: true) { _, current in
+            if !current { reading.scopeEdit = nil }
+        }
         .accessibilityIdentifier("home-agent-page")
+    }
+
+    private var scopeStillCurrent: Bool {
+        guard let edit = reading.scopeEdit, !checking else { return true }
+        guard let snapshot = workspace.home.snapshot, let scope = reading.scopeCorrection(in: snapshot) else { return false }
+        return scope.initial.turn == edit.turn && scope.initial.revision == edit.revision
     }
 
     /// Keep only the user's own unsent text. A cached source, an old answer
@@ -469,6 +482,12 @@ struct HomeAgentPage: View {
             }
             citations(turn, index: index, in: conversation, snapshot: snapshot)
         }
+        if let scope = reading.scopeCorrection(in: snapshot) {
+            HomeScopeAdjustment(workspace: workspace, reading: reading, workspaceID: snapshot.workspaceID,
+                                conversationID: conversation.id, scope: scope, toggleFocused: $scopeToggleFocused) { edit in
+                requery(edit, conversationID: conversation.id, workspaceID: snapshot.workspaceID)
+            }
+        }
     }
 
     @ViewBuilder private func citations(_ turn: HomeAgentConversation.Turn, index: Int,
@@ -597,7 +616,7 @@ struct HomeAgentPage: View {
         .accessibilityLabel(L10n.text("Ask Home Agent"))
         .help(L10n.text("Ask Home Agent"))
         .accessibilityIdentifier("home-agent-send")
-        .keyboardShortcut(.return, modifiers: .command)
+        .keyboardShortcut(reading.scopeEdit == nil || focus.isFocused ? KeyboardShortcut(.return, modifiers: .command) : nil)
         .disabled(!allowed)
     }
 }
@@ -675,6 +694,39 @@ private extension HomeAgentPage {
                 accepted(fresh)
             } catch {
                 if session == lease { reading.failure = HomeAgentCopy.failure(error) }
+            }
+        }
+    }
+
+    /// Retrying a device filter is a new turn, never a send from the editor.
+    /// Leave its text, selection and first responder untouched even on success.
+    func requery(_ edit: HomeScopeCorrection.Edit, conversationID: UUID, workspaceID: UUID) {
+        guard mounted, !covered, !checking, !sending, focus.field?.hasMarkedText() != true,
+              reading.scopeEdit == edit, reading.target.conversation == conversationID,
+              workspace.home.canRequery(edit, conversationID: conversationID, workspaceID: workspaceID) else { return }
+        let lease = session
+        let language = DesktopLocalization.shared.language.resolved == .simplifiedChinese ? "zh" : "en"
+        reading.sending = true
+        reading.failure = nil
+        Task {
+            defer { reading.sending = false }
+            @MainActor func stillReading() -> Bool {
+                mounted && !covered && session == lease && reading.target.conversation == conversationID &&
+                    !reading.history && !reading.managing && workspace.home.snapshot?.workspaceID == workspaceID
+            }
+            guard stillReading(), reading.scopeEdit == edit else { return }
+            do {
+                _ = try await workspace.home.requery(edit, conversationID: conversationID,
+                                                     workspaceID: workspaceID, language: language)
+                guard stillReading() else { return }
+                reading.scopeEdit = nil
+                reading.scroll.wrappedValue.scrollTo(edge: .bottom)
+            } catch is CancellationError {
+                return
+            } catch {
+                if stillReading(), reading.scopeEdit == edit {
+                    reading.failure = HomeAgentCopy.failure(error, asking: true)
+                }
             }
         }
     }

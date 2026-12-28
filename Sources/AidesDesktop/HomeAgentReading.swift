@@ -27,6 +27,9 @@ final class HomeAgentReading {
     var failure: String?
     var lastSnoozed: Reference?
     var sending = false
+    /// Keep only device IDs. Always resolve titles and device names from
+    /// the authorized projection of the current conversation.
+    var scopeEdit: HomeScopeCorrection.Edit?
     private enum Section: Hashable {
         case main(Target), history, management
     }
@@ -74,6 +77,7 @@ final class HomeAgentReading {
 
     func overview() {
         target = Target()
+        scopeEdit = nil
         history = false
         managing = false
         failure = nil
@@ -111,6 +115,11 @@ final class HomeAgentReading {
     func valid(in snapshot: HomeAgentSnapshot) -> Bool {
         if target.source != nil, item(in: snapshot) == nil { return false }
         return target.conversation == nil || conversation(in: snapshot) != nil
+    }
+
+    func scopeCorrection(in snapshot: HomeAgentSnapshot) -> HomeScopeCorrection? {
+        guard target.source == nil, !history, !managing, let id = target.conversation else { return nil }
+        return snapshot.activeCorrection(id)
     }
 
     func question(in snapshot: HomeAgentSnapshot) -> HomeAgentAction? {
