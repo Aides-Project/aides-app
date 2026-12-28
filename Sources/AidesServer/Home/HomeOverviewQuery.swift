@@ -51,7 +51,7 @@ struct HomeOverviewQuery {
             terms = [name]
             exact = true
         }
-        if initial, intent.assignedTarget == nil, !exact, !subject.ambiguous, let base = intent.language.initialInventory {
+        if initial, intent.assignedTarget == nil, intent.originClause.name == nil, !exact, !subject.ambiguous, let base = intent.language.initialInventory {
             let selection = Self(base)
             if selection.focus == .progress && selection.statuses == intent.language.states && selection.terms.isEmpty {
                 self = selection
@@ -89,7 +89,7 @@ struct HomeOverviewQuery {
         // A verified assignment has already been separated from the origin.
         // Reject unbound additional roles. Assignment cannot prove execution.
         let allSources = language.allDevices || has("from this workspace", "from the workspace", "from my workspace", "从这个工作区")
-        let origin = !allSources && (has("from ") || intent.originVerb || intent.sourceArgument != nil)
+        let origin = intent.originClause.name != nil || !allSources && (has("from ") || intent.originVerb || intent.sourceArgument != nil)
         let target = has("目标设备", "指定设备", "target device", "targeting", "targeted at", "send to ", "sent to ", "assigned to run on") ||
             (has("指定") && has("执行", "运行"))
         let execution = has("executed by", "running on ", "run on ", "executed on ", "assigned to ", "上执行", "上运行", "负责执行")

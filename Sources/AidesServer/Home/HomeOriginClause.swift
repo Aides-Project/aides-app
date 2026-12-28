@@ -76,7 +76,9 @@ struct HomeOriginClause {
         blocked = joint || remaining.contains(/\b(?:or|nor)\s+[\p{L}-]+\s*(?:\?|$)|(?:来自|发起|提交)[^，。！？]{0,20}(?:还是|或者)/) &&
             HomeWorkspaceLanguage(remaining).states.isEmpty
         name = key
-        predicate = HomeWorkspaceLanguage(key).states.isEmpty ? text : remaining
+        // An exact device name is a noun, never a time or status
+        // predicate. Keep the key for ID resolution on every replay.
+        predicate = remaining
     }
 }
 
@@ -90,6 +92,37 @@ extension HomeOriginClause {
         case resolved(HomeOriginClause, UUID)
     }
 
+    /// Use the very same marker for a known assignment and for a
+    /// missing argument. "To run on" is part of the operator, never
+    /// part of the user's proposed device name.
+    static var targetPrefix: Regex<Substring> {
+        /\b(?:targeted at|assigned to(?: run on)?|targeting|target(?: device)?(?: is| was)?|to run on|sent to)\s+(?:the\s+)?|(?:执行目标|目标(?:设备|端)?|指定设备|分配给|指定|交给)\s*(?:为|是)?\s*/
+    }
+
+    struct Argument {
+        let role: HomeOverviewQuery.DeviceRole
+        let range: Range<String.Index>
+        let value: String
+    }
+
+    static func arguments(_ body: String) -> [Argument] {
+        var result: [Argument] = []
+        if let cue = body.firstMatch(of: targetPrefix) {
+            let tail = body[cue.range.upperBound...]
+            let boundary = tail.firstMatch(of: /\s+(?:and|that|which|were|was|is|are|have|has|from)\b|[,;.?!，。；、！？]|的/)
+            let end = boundary?.range.lowerBound ?? body.endIndex
+            let argument = String(tail[..<end])
+            if (1...64).contains(argument.count) {
+                result.append(.init(role: .target, range: cue.range.lowerBound..<end, value: argument))
+            }
+        }
+        let initiator = /\b(?:from|(?:started|initiated|start|submitted|created)\s+(?:on|by))\s+(.{1,64}?)(?=\s+(?:(?:and|that|which|were|was|is|are|have|has|assigned|targeted|with)\b)|[,;.?!]|$)|(?:由|从|来自|只看|只查|^)\s*([^、，,。！？；;]{1,48}?)\s*(?:上?(?:发起|提交|创建)(?:的|[，,、]|$))|(?:来自|发起(?:端|设备)(?:为|是))\s*([^、，,。！？；;]{1,48}?)的/
+        if let cue = body.firstMatch(of: initiator), let term = cue.1 ?? cue.2 ?? cue.3 {
+            result.append(.init(role: .origin, range: cue.range, value: String(term)))
+        }
+        return result
+    }
+
     /// Bind a target on either side of its name. A shared subject
     /// ("X as origin and target") contributes two independent constraints.
     /// Strip only the governed clause. Unconsumed names and unsupported
@@ -100,7 +133,7 @@ extension HomeOriginClause {
         let sites = text.matches(of: location)
         guard targetCue || !sites.isEmpty else { return nil }
         let hasOrigin = text.contains(/\b(?:from|submitted|started|launched|origin(?:ated|ating)?)\b|发起|提交|来自/)
-        let prefix = /\b(?:targeted at|assigned to(?: run on)?|targeting|target(?: device)?(?: is| was)?|to run on|sent to)\s+(?:the\s+)?|(?:执行目标|目标(?:设备|端)?|指定设备|分配给|指定|交给)\s*(?:为|是)?\s*/
+        let prefix = Self.targetPrefix
         let suffix = /^\s*(?:(?:as|is|was)\s+(?:(?:the|their|its)\s+)?target(?: device)?\b|(?:是|为)(?:执行)?目标(?:设备)?)/
         let shared = /^\s*(?:(?:as|is|was)\s+(?:both\s+)?(?:the\s+)?(?:origin and (?:the )?target|target and (?:the )?origin)\b|in both roles\b|(?:既是|同时是|是)(?:发起端|发起设备)(?:也是|和|又是)(?:执行目标|目标设备))/
         let markers = text.matches(of: prefix) + sites

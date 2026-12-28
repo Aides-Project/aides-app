@@ -336,8 +336,18 @@ extension ServerState {
     /// Match a short answer only when the caller has a pending question.
     /// Do not resolve partial aliases, a second filter or a changed topic.
     func homeDeviceAnswer(_ intent: HomeListIntent, caller: UUID) -> HomeOverviewQuery.Participant? {
-        guard !HomeReplyHistory.freshTopic(intent.language.text),
-              !intent.language.unsupportedFilter, !intent.language.continuation else { return nil }
+        guard !HomeReplyHistory.freshTopic(intent.language.text) else { return nil }
+        // While answering a device question, a complete paired alias
+        // takes precedence over interpreting any of its words as filters.
+        let raw = intent.subject.body.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !intent.quoted, !raw.isEmpty, !intent.subject.ambiguous {
+            let names = app.devices.filter { device in
+                (try? requirePairedDevice(device.id)) != nil &&
+                    homeOverviewDeviceName(device.id)?.localizedCaseInsensitiveCompare(raw) == .orderedSame
+            }
+            if names.count == 1 { return .named(HomeOverviewQuery.key(raw)) }
+        }
+        guard !intent.language.unsupportedFilter, !intent.language.continuation else { return nil }
         if intent.localDevice, intent.language.states.isEmpty, intent.language.text.wholeMatch(of: /(?:这台(?:设备|电脑)?|本机|this (?:mac|device|computer))/) != nil {
             return .caller
         }

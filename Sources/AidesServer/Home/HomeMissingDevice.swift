@@ -73,16 +73,10 @@ extension ServerState {
               request.quoted || !request.language.states.isEmpty || request.language.workspace else { return nil }
         // Use the same slot boundaries for a missing first argument, a
         // corrected short answer and the rechecked query after a restart.
-        let initiator = /\b(?:from|(?:started|initiated|start|submitted|created)\s+(?:on|by))\s+(.{1,64}?)(?=\s+(?:(?:and|that|which|were|was|is|are|have|has|assigned|targeted|with)\b)|[,;.?!]|$)|(?:由|从|来自|只看|只查|^)\s*([^、，,。！？；;]{1,48}?)\s*(?:上?(?:发起|提交|创建)(?:的|[，,、]|$))|(?:来自|发起(?:端|设备)(?:为|是))\s*([^、，,。！？；;]{1,48}?)的/
-        let target = /\b(?:assigned to|targeted at|target device(?: is| was)?)\s+(.{1,64}?)(?=\s+(?:and|that|which|were|was|is|are|have|has|from)\b|[,;.?!]|$)|(?:执行目标|目标(?:设备|端)?|分配给)\s*(?:为|是)?\s*([^、，,。！？；;]{1,48}?)(?:的|[，,、]|$)/
-        var slots: [(HomeOverviewQuery.DeviceRole, Range<String.Index>, String)] = []
-        if let cue = body.firstMatch(of: target), let term = cue.1 ?? cue.2 {
-            slots.append((.target, cue.range, String(term)))
-        }
-        if let cue = body.firstMatch(of: initiator), let term = cue.1 ?? cue.2 ?? cue.3 {
-            slots.append((.origin, cue.range, String(term)))
-        }
-        for (role, range, phrase) in slots {
+        for argument in HomeOriginClause.arguments(body) {
+            let role = argument.role
+            let phrase = argument.value
+            let range = argument.range
             let key = HomeOverviewQuery.key(phrase)
             guard !key.isEmpty, !app.devices.contains(where: { homeOverviewDeviceName($0.id).map(HomeOverviewQuery.key) == key }) else { continue }
             var rest = body.replacingCharacters(in: range, with: " ")
