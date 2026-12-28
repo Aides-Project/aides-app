@@ -192,6 +192,92 @@ struct HomeSchedulerTests {
                                      excluding: []) == nil)
     }
 
+    @Test func secondTimeoutStopsTheSameQueueAcrossRestartsWithoutInvalidatingClients() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let store = f.service.store
+        let work = try await queuedComparison(f)
+        let start = try await f.service.bootstrap(deviceID: f.peer)
+        await #expect(throws: HomeInferenceError.timeout) {
+            try await work.perform(in: store) { throw HomeInferenceError.timeout }
+        }
+        let once = try #require(try StateStore<ServerState>.readExisting(directory: f.service.host.directory))
+        let version = work.item.version
+        #expect(once.homeAgent?.entries[version]?.firstTimeout?.matches(work.model) == true)
+        #expect(once.homeAgent?.entries[version]?.capacityFailure == nil)
+        let retry = try #require(HomeObservation.next(in: once, model: work.model, now: .now, excluding: []))
+        try await retry.perform(in: store) { throw HomeInferenceError.timeout }
+        let twice = try #require(try StateStore<ServerState>.readExisting(directory: f.service.host.directory))
+        let entry = try #require(twice.homeAgent?.entries[version])
+        #expect(entry.firstTimeout == nil && entry.capacityFailure?.matches(work.model) == true)
+        #expect(entry.assessedBy == nil && !entry.suggested)
+        let later = Date.now.addingTimeInterval(86_400)
+        #expect(HomeObservation.next(in: twice, model: work.model, now: later, excluding: []) == nil)
+        let page = try await f.service.changes(after: start.cursor, deviceID: f.peer, timeout: .zero)
+        #expect(!page.reset && page.commits.isEmpty && page.cursor.position == start.cursor.position)
+        #expect(twice.app.revision == start.state.revision)
+
+        var changed = twice
+        let index = try #require(changed.app.models.firstIndex { $0.id == work.model.id })
+        changed.app.models[index].contextLength = 1_024
+        let larger = changed.app.models[index]
+        #expect(HomeObservation.next(in: changed, model: larger, now: .now, excluding: []) != nil)
+        let clear = HomeAgentAction(workspaceID: start.cursor.workspaceID, action: .clear)
+        _ = try await f.service.homeAction(clear, device: f.owner)
+        let cleared = await store.snapshot()
+        #expect(HomeObservation.next(in: cleared, model: work.model, now: .now, excluding: []) != nil)
+    }
+
+    @Test func transientFailuresNeverSpendTheTimeoutRetryAndSuccessClearsIt() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let store = f.service.store
+        let work = try await queuedComparison(f)
+        let failures: [any Error] = [HomeInferenceError.unavailable, MLXRuntimeError.modelInUse,
+                                     MLXRuntimeError.missingModel, MLXRuntimeError.insufficientMemory, CancellationError()]
+        for failure in failures {
+            await #expect(throws: (any Error).self) { try await work.perform(in: store) { throw failure } }
+        }
+        let before = await store.snapshot()
+        #expect(before.homeAgent?.entries[work.item.version]?.firstTimeout == nil)
+        await #expect(throws: HomeInferenceError.timeout) {
+            try await work.perform(in: store) { throw HomeInferenceError.timeout }
+        }
+        let pending = await store.snapshot()
+        let retry = try #require(HomeObservation.next(in: pending, model: work.model, now: .now, excluding: []))
+        try await retry.perform(in: store) {
+            HomeAssessment(reason: .conflict, references: ["E1", "E2"], inputTokens: 200, outputTokens: 4, window: 512)
+        }
+        let after = await store.snapshot()
+        let entry = try #require(after.homeAgent?.entries[work.item.version])
+        #expect(entry.firstTimeout == nil && entry.capacityFailure == nil)
+        #expect(entry.suggested && entry.assessedBy == work.model.id)
+        #expect(after.app.revision == before.app.revision + 1)
+    }
+
+    @Test func lateTimeoutCannotRecordFailureAfterSourceAccessIsRevoked() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let store = f.service.store
+        let work = try await queuedComparison(f)
+        let chat = f.chat.id
+        await #expect(throws: HomeInferenceError.timeout) {
+            try await work.perform(in: store) { throw HomeInferenceError.timeout }
+        }
+        await #expect(throws: CancellationError.self) {
+            try await work.perform(in: store) {
+                try await store.update { state in
+                    state.disabledMemory = [.chat(chat)]
+                    state.revise()
+                }
+                throw HomeInferenceError.timeout
+            }
+        }
+        let revoked = await store.snapshot()
+        #expect(!work.valid(in: revoked, now: .now))
+        #expect(revoked.homeAgent?.entries[work.item.version]?.capacityFailure == nil)
+    }
+
     @Test func changingAnUnusedPartOfTheModelWindowDoesNotReloadIt() {
         var model = ModelProfile(name: "Local", kind: .mlx, endpoint: "", model: "fixture",
                                  downloadAvailable: true, contextLength: 2_048)
