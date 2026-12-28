@@ -159,7 +159,7 @@ struct HomeOutcomeEvidenceTests {
         let draft = initial.answer(interpretation: "The assistant has replied.")
         try #require(draft.isDraft)
         try initial.save(draft.text, in: &state, now: .now, isDraft: true)
-        for question in ["请按现有回复改写得更委婉。", "Rewrite it more formally."] {
+        for question in ["请按现有回复改写得更委婉。", "Rewrite it more formally.", "Make the previous draft shorter."] {
             let edit = try ask(question, f, state, thread: thread)
             #expect(edit.supportsGeneration && edit.draft?.answer == draft.text && edit.tasks == initial.tasks, "\(question)")
         }
