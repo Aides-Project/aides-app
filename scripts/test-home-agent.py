@@ -62,7 +62,52 @@ def check_answers(a, b, workspace, model):
     print("PASS synthetic answers, source identity, authorized lookup and paired withdrawal")
 
 
-def exercise(server, installed=None, answers=False):
+def check_history(server, a, b, workspace, source):
+    """Send synthetic questions only. Never import answers or seed a ledger."""
+    prompts = json.loads(source.read_text(encoding="utf-8"))
+    require(isinstance(prompts, list) and len(prompts) == 6 and
+            all(isinstance(q, str) and 1 <= len(q) <= 4096 for q in prompts),
+            "Expected six synthetic questions, up to 4096 characters each")
+    thread = str(uuid.uuid4())
+    before = a.state()
+    observed = []
+
+    def submit(name, question):
+        start = time.monotonic()
+        query = dict(workspaceID=workspace, action="ask", question=question, language="en", conversationID=thread)
+        result = a.request("POST", "/home/action", query, timeout=105)
+        elapsed = round((time.monotonic() - start) * 1000)
+        turns = next(row for row in result["conversations"] if row["id"].lower() == thread)["turns"]
+        require(len(turns) == len(observed) + 1 and turns[:-1] == observed, "A prior Home turn changed")
+        latest = turns[-1]
+        observed.append(latest)
+        require(not latest.get("tasks") and not latest.get("itemVersions"), "Unexpected workspace evidence")
+        require(not b.request("GET", "/home")["conversations"], "History crossed devices")
+        print("HISTORY", json.dumps(dict(step=name, elapsedMS=elapsed, omitted=latest.get("omittedHistory", False),
+                                            replyChars=len(latest["answer"]))), flush=True)
+        return latest["answer"]
+
+    for index, question in enumerate(prompts, start=1):
+        answer = submit("input-" + str(index), question)
+        require(answer.strip() and "local model" not in answer.lower(), "A long question fell back")
+    server.stop()
+    server.start()
+    independent = submit("independent", "What is 14 plus 26? Reply with the number only.")
+    require("40" in independent, "Short independent question lost after long history")
+    require(any(turn.get("omittedHistory") for turn in observed), "History never exceeded capacity")
+    follow = submit("follow", "Add ten to your previous answer. Reply with the number only.")
+    require("50" in follow, "Current reply lost after fitting")
+    earliest = submit("first", "What was my first question?")
+    require("earlier context" in earliest, "Unretained premise treated as current")
+    new = submit("fresh", "New topic: What is eight times seven? Reply with only the number.")
+    require("56" in new and not observed[-1].get("omittedHistory"), "New topic retained old context")
+    after = a.state()
+    require(after["threads"] == before["threads"] and after["tasks"] == before["tasks"],
+            "Private history test changed ordinary work")
+    print("PASS six live Home turns, restart, fit disclosure, last reply, missing premise and new topic")
+
+
+def exercise(server, installed=None, answers=False, history=None):
     invitation = server.invite()
     anon = server.start()
     anon.request("GET", "/home", status=401)
@@ -194,6 +239,8 @@ def exercise(server, installed=None, answers=False):
                 "Local Home created or changed ordinary work")
         print("PASS unsent draft revision preserves a detail from the preceding turn")
         print("PASS installed local Home model, private multi-turn context and no extra ordinary task")
+        if history:
+            check_history(server, a, b, workspace, history)
         if answers:
             check_answers(a, b, workspace, model)
     b.request("DELETE", "/devices/" + owner["deviceID"])
@@ -208,8 +255,11 @@ if __name__ == "__main__":
     parser.add_argument("--model")
     parser.add_argument("--lock", type=Path)
     parser.add_argument("--check-answers", action="store_true", help="Print synthetic answers and end-to-end latency")
+    parser.add_argument("--check-history", type=Path, help="JSON array of six long synthetic questions for a live fit test")
     args = parser.parse_args()
-    if args.check_answers and not args.model:
+    if args.check_history and (not args.check_history.is_file() or args.check_history.stat().st_size > 200000):
+        parser.error("Use a small JSON file of synthetic questions.")
+    if (args.check_answers or args.check_history) and not args.model:
         parser.error("Answer evaluation requires an installed local model.")
     if any([args.models, args.model, args.lock]) and not all([args.models, args.model, args.lock]):
         parser.error("Supply --models, --model and --lock together.")
@@ -230,7 +280,7 @@ if __name__ == "__main__":
                 fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
                 print("MLX acquired", datetime.datetime.now().astimezone().isoformat(), flush=True)
                 try:
-                    exercise(server, args.model, args.check_answers)
+                    exercise(server, args.model, args.check_answers, args.check_history)
                 finally:
                     server.stop()
             print("MLX released", datetime.datetime.now().astimezone().isoformat(), flush=True)
