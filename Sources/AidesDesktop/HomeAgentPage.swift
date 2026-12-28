@@ -433,7 +433,7 @@ struct HomeAgentPage: View {
                 .textSelection(.enabled)
             if let changed = turn.updatedTaskIDs, !changed.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(L10n.text("Some tasks have changed. The answer below reflects their earlier status."))
+                    Text(L10n.text("Task status has changed."))
                         .desktopUIFont(.callout, weight: .medium)
                         .foregroundStyle(palette.secondary.color)
                         .fixedSize(horizontal: false, vertical: true)
@@ -443,11 +443,19 @@ struct HomeAgentPage: View {
                     }
                 }
             }
-            Text(verbatim: turn.answer)
-                .desktopContentFont()
-                .lineSpacing(ChatReadingMetrics.extraLineSpacing(font: .systemFont(ofSize: metrics.bodySize),
-                                                                target: metrics.bodyLineHeight))
-                .textSelection(.enabled)
+            VStack(alignment: .leading, spacing: 4) {
+                if turn.updatedTaskIDs?.isEmpty == false {
+                    Text(L10n.text("Earlier reply"))
+                        .desktopUIFont(.callout, weight: .semibold)
+                        .foregroundStyle(palette.secondary.color)
+                        .accessibilityIdentifier("home-agent-earlier-reply")
+                }
+                Text(verbatim: turn.answer)
+                    .desktopContentFont()
+                    .lineSpacing(ChatReadingMetrics.extraLineSpacing(font: .systemFont(ofSize: metrics.bodySize),
+                                                                    target: metrics.bodyLineHeight))
+                    .textSelection(.enabled)
+            }
             citations(turn, index: index, in: conversation, snapshot: snapshot)
         }
     }
@@ -481,7 +489,8 @@ struct HomeAgentPage: View {
             Button {
                 openCitation(task, in: conversation, turn: turn)
             } label: {
-                let title = updated ? L10n.text("View current task · \(chatTitle(chat))") : L10n.text("Open task in \(chatTitle(chat))")
+                let title = updated ? L10n.text("View the current status of “\(chatTitle(chat))”")
+                    : L10n.text("Open task in \(chatTitle(chat))")
                 Label(title, systemImage: "arrow.up.right")
                     .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
