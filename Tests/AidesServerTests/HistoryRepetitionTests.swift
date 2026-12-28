@@ -307,6 +307,41 @@ extension HistoryRepetitionTests {
         let sent = current.plan.input.history.compactMap(\.sourceMessageID)
         #expect(sent.suffix(4) == [first.claim.origin, first.claim.run.id, second.claim.origin, second.claim.run.id])
     }
+
+    @Test(arguments: [
+        "Can you undo the last change?", "能否帮我撤销上次修改？",
+        "Would you move the marker one place to the left?", "再帮我把标记往左移一格好吗？"
+    ])
+    func repeatedRequestsInQuestionFormAreIndependent(_ request: String) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        try await chat.reply("Place the marker on the third line.", answer: "Noted.")
+        let first = try await chat.reply(request, answer: "OK.")
+        let second = try await chat.reply(request, answer: "OK.")
+        let claim = try await chat.submit("Where is the marker now?", peer: true)
+        let plan = try await chat.plan(claim)
+        for fitted in [plan, try fit(plan, model: f.model)] {
+            let sent = fitted.input.history.compactMap(\.sourceMessageID)
+            #expect(sent.suffix(4) == [first.claim.origin, first.claim.run.id, second.claim.origin, second.claim.run.id])
+        }
+    }
+
+    @Test func repeatedActionWithAnIdenticalReportIsNotAStatusPoll() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let request = "Could you decrease the sample size by half?"
+        let report = "I decreased the sample size by half."
+        let first = try await chat.reply(request, answer: report)
+        try await chat.reply("Is the door open?", answer: "Yes.")
+        let second = try await chat.reply(request, answer: report)
+        let result = try await chat.reply("What is the sample size now?", peer: true)
+        let ids = result.plan.input.history.compactMap(\.sourceMessageID)
+        for action in [first, second] {
+            #expect(ids.contains(action.claim.origin) && ids.contains(action.claim.run.id))
+        }
+    }
 }
 
 extension HistoryRepetitionTests {
