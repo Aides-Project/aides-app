@@ -57,7 +57,11 @@ struct LocalRefinement: Sendable {
               !value.hasSuffix("?"), !value.hasSuffix("？"),
               value.dropLast().range(of:#"[。！？!?\n]|\.\s"#, options:.regularExpression) == nil else { return false }
         let before = text.dropLast(value.count).trimmingCharacters(in: .whitespacesAndNewlines)
-        return before.last.map { ".!?。！？".contains($0) } ?? true
+        guard let last = before.last else { return true }
+        if ".!?。！？".contains(last) { return true }
+        // In English the previous sentence can end inside its closing quote.
+        return "”’」』\"'".contains(last) && before.dropLast().last.map { ".!?。！？".contains($0) } == true &&
+            RecallPolicy.direct(before) != before
     }
 
     func apply(_ response: String, to state: inout ServerState) {
