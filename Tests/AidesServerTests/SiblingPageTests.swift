@@ -4,7 +4,7 @@ import Testing
 @testable import AidesServer
 
 extension AgentScaleTests {
-    enum SiblingPage: CaseIterable, Sendable { case arrivals, returns, shortTitle, mixedCounts }
+    enum SiblingPage: CaseIterable, Sendable { case arrivals, returns, shortTitle, mixedCounts, wrongCount, partial, unknown }
 
     // One selected connector, two independent collections. A second connector
     // shares the package, operation IDs and first word of the account label.
@@ -67,7 +67,9 @@ extension AgentScaleTests {
         let display = "Harbor East · Parcel " + target
         let initial = mode == .shortTitle ? "Parcel " + target : display
         var ask = "Read the first two rows of \(initial)."
-        if mode == .mixedCounts { ask += " Read the first five rows of Harbor East · Parcel returns." }
+        if mode == .unknown { ask = "Read the first two rows of Harbor East · Parcel disputes." }
+        let multiple = [SiblingPage.mixedCounts, .wrongCount, .partial].contains(mode)
+        if multiple { ask += " Read the first five rows of Harbor East · Parcel returns." }
         let claim = try await chat.submit(ask, peer: true, selection: selection)
         let state = await latest()
         let pin = try #require(state.context.requests[claim.run.id])
@@ -79,10 +81,12 @@ extension AgentScaleTests {
         let single = mode == .arrivals || mode == .returns
         guard case .request = try turn.prepareLookup(model: f.model) else {
             print("SIBLING_PAGE mode=\(mode) no_proposal=true")
-            if single { Issue.record("Expected the operation named by its complete menu title") }
+            if single || multiple { Issue.record("Expected the operation named by its complete menu title") }
             return
         }
         let eligible = turn.offers.filter { $0.op == "read_operation" }
+        try #require(single || multiple)
+        #expect(eligible.count == (single ? 1 : 2))
         #expect(!eligible.contains { $0.name.hasPrefix("Harbor West ·") })
         let handle = try #require(eligible.first { $0.name.hasPrefix(display + " [") }?.handle)
         func page(_ handle: String, _ limit: Int) -> String {
@@ -96,6 +100,14 @@ extension AgentScaleTests {
                               input: .object(["limit": .int(limit)]))
             return try VerifiedEvidence.Read.key(read, target: action.location)
         }
+        if mode == .wrongCount {
+            do {
+                _ = try await turn.evaluate(page(handle, 5), latest: latest)
+                Issue.record("A larger count on the other operation cannot raise this limit")
+            } catch is LookupFailure {}
+            #expect((await latest()).agentReceipts(claim.run.id).isEmpty)
+            return
+        }
         let observed = try await turn.evaluate(page(handle, 2), latest: latest)
         let rows = (await latest()).agentReceipts(claim.run.id).map(\.1)
         let firstKey = try expectedKey(target, 2)
@@ -108,24 +120,29 @@ extension AgentScaleTests {
         if single {
             #expect(!turn.pendingPage && observed.missing == 0)
             #expect(reply.coverage.missing == 0 && !wire.contains("Lookup incomplete."))
-        } else if mode == .mixedCounts {
+        } else if multiple {
+            #expect(turn.pendingPage && observed.missing > 0)
             guard case .request = try turn.prepareLookup(model: f.model),
                   let second = turn.offers.first(where: { $0.name.hasPrefix("Harbor East · Parcel returns [") }) else {
-                print("SIBLING_PAGE mixed_second=unavailable")
+                Issue.record("The second list is still outstanding")
                 return
             }
             do {
-                let next = try await turn.evaluate(page(second.handle, 5), latest: latest)
+                let size = mode == .partial ? 2 : 5
+                let next = try await turn.evaluate(page(second.handle, size), latest: latest)
                 let secondRows = (await latest()).agentReceipts(claim.run.id).map(\.1)
-                let secondKey = try expectedKey("returns", 5)
+                let secondKey = try expectedKey("returns", size)
                 #expect(secondRows.count == 2 && secondRows.allSatisfy { $0["binding"]?.uuid == selected })
                 #expect(Set(secondRows.compactMap { $0["actionKey"]?.text }) == [firstKey, secondKey])
                 let sent = try turn.plan(.reply, model: f.model).input.reviewableText()
-                #expect(sent.contains("East-returns-5") && !sent.contains("East-returns-6"))
+                #expect(sent.contains("East-returns-2") && !sent.contains("East-returns-6"))
+                #expect(sent.contains("East-returns-5") == (size == 5))
+                #expect(turn.pendingPage == (size < 5))
+                #expect((next.missing > 0) == (size < 5))
                 print("SIBLING_PAGE mixed_second=permitted missing=\(next.missing)")
             } catch is LookupFailure {
                 #expect((await latest()).agentReceipts(claim.run.id).count == 1)
-                print("SIBLING_PAGE mixed_second=blocked")
+                Issue.record("A separate explicit limit was blocked")
             }
         }
     }

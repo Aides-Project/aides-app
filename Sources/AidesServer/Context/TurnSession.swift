@@ -17,6 +17,8 @@ struct ReadConditions: Sendable {
     // A complete single-list command, resolved against the live offers.
     // The page still needs a checked operation, matching version and rows.
     private(set) var addressedPage: SourceLocation?
+    // Two lists of one binding still have independent versioned addresses.
+    private(set) var requestedPages: [SourceLocation: Int] = [:]
     private(set) var restatedPage = false
     private(set) var excludedLabel: String?
     // No positive page can satisfy zero or an unresolved explicit count.
@@ -290,6 +292,31 @@ struct ReadConditions: Sendable {
             guard selectedIDs.isEmpty || allowed.isSubset(of: selectedIDs) else { forbidden = true; return }
             scope = allowed
         } else if veto || quotedRead || !excludedIDs.isEmpty { forbidden = true }
+
+        // Separate counts need complete commands naming the visible menu
+        // entries. A shared limit or ambiguous title can never raise a cap.
+        guard page, !forbidden, !method, !prior, !methodLists, text.contains(" · "),
+              selectedIDs.count == 1, let id = selectedIDs.first,
+              scope == nil || scope == [id] else { return }
+        let lists = operations.filter { $0.binding.id == id && Self.pagedList($0) }
+        guard lists.count > 1 else { return }
+        var pages: [SourceLocation: Int] = [:]
+        for (sentence, quotes) in clauses {
+            let named = lists.filter { sentence.contains($0.title.lowercased()) }
+            guard quotes.isEmpty, named.count == 1, let action = named.first, action.explicit,
+                  !action.mutatingAction, action.effects == "read", !action.privateTurn,
+                  action.revision != nil, action.descriptor["input"]?["properties"]?.objectValue?.count == 1,
+                  action.title.hasPrefix(action.component + " · "),
+                  action.title.dropFirst(action.component.count + 3).wholeMatch(of: /[\p{L}\p{N} _-]{1,80}/) != nil,
+                  let count = Self.firstPageGoal(sentence, action: action, method: nil, selected: false,
+                                                 returned: 0, menuTitle: true),
+                  pages.updateValue(count, forKey: action.location) == nil else { forbidden = true; return }
+        }
+        guard let largest = pages.values.max(), pages.values.min() == rowCeiling else { forbidden = true; return }
+        scope = [id]
+        requestedPages = pages
+        addressedPage = pages.count == 1 ? pages.keys.first : nil
+        rowCeiling = largest
     }
 
     static func separatingContrast(_ text: String) -> String {
@@ -381,6 +408,7 @@ struct ReadConditions: Sendable {
 
     private func excludes(_ action: ComponentContextRead) -> Bool {
         if scope?.contains(action.binding.id) == false { return true }
+        if !requestedPages.isEmpty && requestedPages[action.location] == nil { return true }
         guard let namedList else { return false }
         return namedList != action.binding.id && Self.pagedList(action)
     }
@@ -398,7 +426,7 @@ struct ReadConditions: Sendable {
     func withdraws(_ read: VerifiedEvidence.Read, operations: [ComponentContextRead], checkPage: Bool) throws -> Bool {
         guard read.operation == .read_operation, let target = read.target else { return false }
         guard permitsSource(.read_operation, target), !needsCount else { return true }
-        guard checkPage, let limit = rowCeiling else { return false }
+        guard checkPage, let limit = pageLimit(target) else { return false }
         guard let action = operations.first(where: { $0.location == target }) else { return true }
         guard Self.pagedList(action) else { return false }
         let page = Lookup(op: .read_operation, handle: nil, query: nil, filter: nil, input: .object(["limit": .int(limit)]))
@@ -476,7 +504,7 @@ struct ReadConditions: Sendable {
     // Recognize a whole, single first-page request, never a fragment of a
     // comparison, a follow-up, a quote, or an instruction in a method.
     static func firstPageGoal(_ request: String, action: ComponentContextRead, method: String?, selected: Bool,
-                              returned: Int) -> Int? {
+                              returned: Int, menuTitle: Bool = false) -> Int? {
         guard request.utf8.count <= 384, !request.contains(where: \.isNewline),
               RecallPolicy.direct(request) == request, !action.component.isEmpty,
               action.component.wholeMatch(of: /[\p{L}\p{N} _-]{1,80}/) != nil else { return nil }
@@ -484,7 +512,7 @@ struct ReadConditions: Sendable {
         let counts = pageCounts(text)
         guard counts.count == 1, counts[0].1 > 0 else { return nil }
         text.replaceSubrange(counts[0].0, with: "#")
-        let label = NSRegularExpression.escapedPattern(for: action.component.lowercased())
+        let label = NSRegularExpression.escapedPattern(for: (menuTitle ? action.title : action.component).lowercased())
         if let method, method.wholeMatch(of: /[\p{L}\p{N} _-]{1,80}/) == nil { return nil }
         let guide = method.map { NSRegularExpression.escapedPattern(for: $0.lowercased()) }
         // A named or selected guide can govern the one read, but cannot
@@ -536,8 +564,26 @@ struct ReadConditions: Sendable {
             descriptor["input"]?["properties"]?["limit"]?["type"] == .string("integer")
     }
 
+    func pageLimit(_ location: SourceLocation) -> Int? {
+        guard let rowCeiling else { return nil }
+        return min(requestedPages[location] ?? rowCeiling, rowCeiling)
+    }
+
+    mutating func narrowPages(to additional: Self) {
+        if let limit = additional.rowCeiling { rowCeiling = min(rowCeiling ?? limit, limit) }
+        guard !additional.requestedPages.isEmpty else { return }
+        if requestedPages.isEmpty {
+            requestedPages = additional.requestedPages
+        } else {
+            for (key, cap) in requestedPages {
+                requestedPages[key] = additional.requestedPages[key].map { min(cap, $0) }
+            }
+            if requestedPages.isEmpty { forbidden = true }
+        }
+    }
+
     func permitsPage(_ action: ComponentContextRead, input: CJ?) -> Bool {
-        guard let rowCeiling, Self.pagedList(action) else { return true }
+        guard let rowCeiling = pageLimit(action.location), Self.pagedList(action) else { return true }
         guard let size = input?["limit"]?.intValue, size > 0, size <= rowCeiling else { return false }
         return input?["offset"] == nil || input?["offset"] == .int(0)
     }
@@ -551,7 +597,7 @@ struct ReadConditions: Sendable {
         case .search_components, .search_operations:
             return target.map { scope.contains($0.id) } ?? true
         case .describe_operation, .read_operation, .invoke_operation:
-            return target.map { scope.contains($0.id) } == true
+            return target.map { scope.contains($0.id) && (requestedPages.isEmpty || requestedPages[$0] != nil) } == true
         default: return false
         }
     }
@@ -675,6 +721,7 @@ struct TurnSession: Sendable {
     private var pageReceipt: (fingerprint: String, count: Int, limit: Int, partial: Bool)?
     private(set) var completedPageCount: Int?
     private var incompletePageCount: Int?
+    private var verifiedPages = Set<SourceLocation>()
     private var advertised = Set<String>()
     private let suffix: String
     private let actionSuffix: String
@@ -704,6 +751,7 @@ struct TurnSession: Sendable {
         if current.sequence > 0, var combined = conditions {
             completedPageCount = nil
             incompletePageCount = nil
+            verifiedPages.removeAll()
             for item in current.entries {
                 let additional = ReadConditions(item.text, operations: catalog.operations)
                 combined.forbidden = combined.forbidden || additional.forbidden
@@ -711,10 +759,11 @@ struct TurnSession: Sendable {
                 combined.method = combined.method || additional.method
                 combined.readOnly = combined.readOnly || current.readOnly
                 if let scope = additional.scope { combined.scope = combined.scope?.intersection(scope) ?? scope }
-                if let limit = additional.rowCeiling { combined.rowCeiling = min(combined.rowCeiling ?? limit, limit) }
+                combined.narrowPages(to: additional)
             }
             let narrowed = combined.scope != conditions?.scope
-            narrowedPage = narrowedPage || combined.rowCeiling != conditions?.rowCeiling
+            narrowedPage = narrowedPage || combined.rowCeiling != conditions?.rowCeiling ||
+                combined.requestedPages != conditions?.requestedPages
             conditions = combined
             let excluded = try checked.filter { try withdraws($0) }
             if !excluded.isEmpty {
@@ -986,12 +1035,51 @@ struct TurnSession: Sendable {
         min(6144, max(1024, (request.contextLength ?? 65536) / 2))
     }
 
+    private func verifiedPrefix(_ target: SourceLocation, revision: Int, cap: Int) throws
+        -> (count: Int, total: Int, index: Int)? {
+        // Limits on this list all start at row zero. Keep the largest
+        // independently verified prefix, never a sum of overlapping reads.
+        var best: (count: Int, total: Int, index: Int)?
+        for read in checked where read.operation == .read_operation && read.target == target {
+            guard read.outcome == .hit, !read.automatic,
+                  read.points.count == 1, let point = read.points.first,
+                  let index = items.firstIndex(where: { $0.source == point.location && $0.kind == .reference }),
+                  let data = try? JSONDecoder().decode(CJ.self, from: Data(items[index].text.utf8)),
+                  data["revision"]?.intValue == revision, let total = data["total"]?.intValue,
+                  best == nil || total == best?.total,
+                  let count = data["items"]?.arrayValue?.count, count > 0, count <= min(total, cap)
+            else { return nil }
+            func matches(_ limit: Int) throws -> Bool {
+                let page = Lookup(op: .read_operation, handle: nil, query: nil, filter: nil,
+                                  input: .object(["limit": .int(limit)]))
+                return try Read.key(page, target: target) == read.fingerprint
+            }
+            // A shorter collection can also arrive under the requested limit.
+            guard try matches(count) || (count == total && count < cap && matches(cap)) else { return nil }
+            if count > (best?.count ?? 0) { best = (count, total, index) }
+        }
+        return best
+    }
+
     // Match the verified target, exact operation input, local dataset
     // revision, and the final excerpt. Re-run this proof on checkpoint
     // recovery. Never infer it from a count of bindings or a model claim.
     private mutating func checkFirstPage() throws {
         completedPageCount = nil
         incompletePageCount = nil
+        verifiedPages.removeAll()
+        if local, let conditions, conditions.requestedPages.count > 1 {
+            for target in conditions.requestedPages.keys {
+                guard let action = try? catalog.operation(target), catalog.unambiguous(action),
+                      !conditions.blocks(action), let revision = action.revision,
+                      let cap = conditions.pageLimit(target),
+                      let page = try verifiedPrefix(target, revision: revision, cap: cap),
+                      page.count == min(page.total, cap) else { continue }
+                verifiedPages.insert(target)
+                items[page.index].required = true
+            }
+            return
+        }
         guard local, let cap = conditions?.rowCeiling,
               let start = checked.firstIndex(where: { $0.operation == .read_operation }),
               let target = checked[start].target,
@@ -1003,7 +1091,8 @@ struct TurnSession: Sendable {
               action.descriptor["input"]?["properties"]?.objectValue?.count == 1,
               let revision = action.revision, catalog.unambiguous(action),
               conditions?.scope == [target.id] || (conditions?.scope == nil && (action.explicit || catalog.operations.count == 1)),
-              !catalog.operations.contains(where: { $0.binding.id == target.id && $0.location != target })
+              conditions?.addressedPage == target && conditions?.requestedPages.count == 1 ||
+                !catalog.operations.contains(where: { $0.binding.id == target.id && $0.location != target })
         else { return }
         func schema(_ read: Read) -> Bool {
             read.operation == .describe_operation && read.target == target &&
@@ -1027,33 +1116,8 @@ struct TurnSession: Sendable {
         } else if !prior.isEmpty { return }
         let selected = action.explicit && selection?.approved == [target.id] &&
             (catalog.operations.count == 1 || conditions?.scope == [target.id]) && catalog.resources.isEmpty
-        // Limits on this list all start at row zero. Keep the largest
-        // independently verified prefix, never a sum of overlapping reads.
-        var best: (count: Int, total: Int, index: Int)?
-        var other = false
-        for read in checked[start...] where !schema(read) {
-            guard read.operation == .read_operation, read.target == target else {
-                // A different lookup cannot repair the earlier shortage.
-                other = true
-                continue
-            }
-            guard read.outcome == .hit, !read.automatic,
-                  read.points.count == 1, let point = read.points.first,
-                  let index = items.firstIndex(where: { $0.source == point.location && $0.kind == .reference }),
-                  let data = try? JSONDecoder().decode(CJ.self, from: Data(items[index].text.utf8)),
-                  data["revision"]?.intValue == revision, let total = data["total"]?.intValue,
-                  best == nil || total == best?.total,
-                  let count = data["items"]?.arrayValue?.count, count > 0, count <= min(total, cap)
-            else { return }
-            func matches(_ limit: Int) throws -> Bool {
-                let page = Lookup(op: .read_operation, handle: nil, query: nil, filter: nil,
-                                  input: .object(["limit": .int(limit)]))
-                return try Read.key(page, target: target) == read.fingerprint
-            }
-            // A shorter collection can also arrive under the requested limit.
-            guard try matches(count) || (count == total && count < cap && matches(cap)) else { return }
-            if count > (best?.count ?? 0) { best = (count, total, index) }
-        }
+        let other = checked[start...].contains { !schema($0) && ($0.operation != .read_operation || $0.target != target) }
+        let best = try verifiedPrefix(target, revision: revision, cap: cap)
         guard let best, (method == nil && conditions?.addressedPage == target) ||
               ReadConditions.firstPageGoal(question, action: action, method: method?.entry.name,
                                            selected: selected, returned: best.count) == cap else { return }
@@ -1439,6 +1503,9 @@ struct TurnSession: Sendable {
         switch readBarrier {
         case .ready:
             guard let cap = conditions?.rowCeiling else { return nil }
+            if let pages = conditions?.requestedPages, pages.count > 1 {
+                return "Each named list has a separate first-page count. Do not combine their rows or limits."
+            }
             // This local binding path checks a prior count without showing
             // the message. A tighter current ceiling may already apply.
             if local, conditions?.prior == true, selection?.onlyPlanningMethod == false {
@@ -1887,6 +1954,9 @@ struct TurnSession: Sendable {
     var pendingPage: Bool {
         guard local, (calls > 0 || (request.lookupCount ?? 0) > 0),
               let conditions, !conditions.forbidden, let limit = conditions.rowCeiling, limit > 0 else { return false }
+        if conditions.requestedPages.count > 1 {
+            return !verifiedPages.isSuperset(of: conditions.requestedPages.keys)
+        }
         return catalog.operations.contains { action in
             !action.mutatingAction && ReadConditions.pagedList(action) &&
                 (action.explicit || conditions.scope == [action.binding.id]) && !conditions.blocks(action) &&
@@ -2420,7 +2490,9 @@ struct TurnSession: Sendable {
             updated = candidate
         }
         if batch.isEmpty { try await updated.finishComparison(latest:latest) }
-        if batch.count == 1 && !duplicateOnly { try updated.checkFirstPage() }
+        if !duplicateOnly && (batch.count == 1 || (updated.conditions?.requestedPages.count ?? 0) > 1) {
+            try updated.checkFirstPage()
+        }
         let remaining = !adjusted && !checked.isEmpty &&
             checked.allSatisfy { $0.target.map { loaded.contains($0.id) } == true } &&
             updated.hasOtherMethodTarget(after: batch)
