@@ -10,6 +10,7 @@ struct LookupIntent {
     var supplied = false
     var filenames = Set<String>()
     var unsplitNames = Set<String>()
+    private(set) var excluded = Set<String>()
     var conflictingNames = false
     var suspended = false
     var namedMethod: String?
@@ -56,7 +57,7 @@ struct LookupIntent {
             clauses = clauses.replacingOccurrences(of:marker + #"(?=\s*(?:then\b|然后|接着))"#,
                                                     with:marker + "；",options:.regularExpression)
         }
-        var listing = false, excluded = Set<String>()
+        var listing = false
         var replacing = false
         for value in clauses.split(whereSeparator:{ "。！？,，;；!?\n".contains($0) }) {
             let marked = String(value).trimmingCharacters(in:.whitespaces)
@@ -150,12 +151,7 @@ struct LookupIntent {
         if comparison != .named, suspended || !excluded.isEmpty || has(clauses,Self.negative) { comparison = .named }
         // A demonstrative can still be fused to an excluded title. Treat
         // an overlapping denial as uncertainty, never as a positive match.
-        conflictingNames = filenames.count > LookupLimits.prefetchReads || filenames.contains { name in
-            excluded.contains { denied in
-                denied == name || name.hasSuffix(" " + denied) ||
-                    (denied.hasSuffix(name) && denied.dropLast(name.count).last?.isASCII == false)
-            }
-        }
+        conflictingNames = filenames.count > LookupLimits.prefetchReads || filenames.contains(where:excludes)
         if quoted, !unsplitNames.isEmpty {
             // A quoted title is one literal address. Never open two shorter
             // titles when the user quoted a single unavailable compound name.
@@ -164,6 +160,13 @@ struct LookupIntent {
         }
         filenames.subtract(excluded)
         if !excluded.isEmpty && filenames.isEmpty { documents = false; methods = false }
+    }
+
+    func excludes(_ name: String) -> Bool {
+        excluded.contains { denied in
+            denied == name || name.hasSuffix(" " + denied) ||
+                (denied.hasSuffix(name) && denied.dropLast(name.count).last?.isASCII == false)
+        }
     }
 
     private struct Addresses {
