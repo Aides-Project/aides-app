@@ -22,6 +22,13 @@ struct CompactLocalReplyTests {
         }
         for ask in ["如果船班晚点，备选路线能否赶上？", "If both passes expire, which route remains?",
                     "Compute 41 × 31.", "12 除以 3 是多少？", "What can we do? Explain the alternatives.",
+                    "写一下5月11日和5月18日隔了几天。", "写一条消息，7月5日的时刻需换算成当地时间。",
+                    "Write a reminder for May 25, converting 14:30 UTC to Tokyo time.",
+                    "Write a report comparing November 1 with November 9.",
+                    "Write about the difference between 13:20 and 19:10.", "写一下10点30分提前半小时的结果。",
+                    "Write an email for May 21 if booth Z3 is available.",
+                    "写一封信，7月6日改到7月8日。", "Write a note for June 3 but remove room 402.",
+                    "写个通知，删除6月9日的姓名。", "根据“6月19日到场”写一份通知。",
                     "Test these conditions.\nA: ...\nB: ...", String(repeating: "long composition ", count: 24)] {
             #expect(!plan(ask).prefersDirectLocalResponse(for: variant))
         }
@@ -29,14 +36,18 @@ struct CompactLocalReplyTests {
         #expect(!ContextPlan(purpose: .reply, input: changed, trace: .init()).prefersDirectLocalResponse(for: variant))
     }
 
-    @Test(arguments: [OperationReviewerModel.qwen4B, .qwen9B])
-    func shortTextThroughTheHost(_ variant: OperationReviewerModel) async throws {
+    @Test(arguments: [OperationReviewerModel.qwen4B, .qwen9B], [
+        "用两句话给晨练小组写一封感谢信。",
+        "署名小涟，写一条通知，请大家于7月16日下午在展台集合。",
+        "Draft a welcome note for 15 November at booth G24.",
+        "Write an invitation for June 7 at 12:10, room 136."
+    ])
+    func shortTextThroughTheHost(_ variant: OperationReviewerModel, _ text: String) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let store = f.service.store
         let library = try await ReviewTestLibrary(root: f.root, store: store)
         let model = try #require(await store.snapshot().app.models.first { $0.model == variant.rawValue && $0.canRun })
-        let text = "用两句话给晨练小组写一封感谢信。"
         let send = NewMessage(text: text, modelID: model.id, approveCloud: false,
             cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
             toolkitResourceID: nil, toolkitMailAccountID: nil, requestID: UUID())
