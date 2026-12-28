@@ -40,6 +40,25 @@ struct ReadConditions: Sendable {
 
     fileprivate static let deferred = #"\b(?:(?:if|when|after|until|once) (?:(?:I|we) (?:approve|confirm)|approved|confirmed)|(?:wait for|after) my (?:approval|confirmation))\b|(?:等|经)?我(?:同意|批准|确认)(?:之?后|再)|(?:若|如果|待)(?:获|得到|我)?(?:批准|确认)[后再，,。]"#
 
+    // A prohibition on repeating a read is not a withdrawal of its
+    // already delivered results. Require an explicit reuse instruction;
+    // a new source, predicate, or any other clause goes through normal checks.
+    static func reuseOnly(_ direct: String) -> Bool {
+        guard direct.utf8.count <= 384 else { return false }
+        let parts = direct.lowercased().split { "，,。.!！;；\n".contains($0) }
+        guard (1...2).contains(parts.count) else { return false }
+        var reuse = false
+        for part in parts {
+            let body = part.trimmingCharacters(in: .whitespaces)
+            if body.wholeMatch(of: /(?:please )?(?:only use|use only) (?:the )?(?:rows|records|results) (?:already|just) (?:returned|retrieved)|请?[只仅]用(?:刚才)?已(?:查到|返回|取得)的(?:结果|记录)/) != nil {
+                reuse = true
+            } else if body.wholeMatch(of: /(?:please )?(?:do not|don['’]t) (?:read|fetch|check) again|(?:请勿|不要|不|别)再(?:查[询看]?|读取?)/) == nil {
+                return false
+            }
+        }
+        return reuse
+    }
+
     init(_ raw: String, operations: [ComponentContextRead], singleList: Bool = false,
          methodLists: Bool = false, revising: Bool = false) {
         let text = RecallPolicy.direct(raw)
@@ -51,6 +70,7 @@ struct ReadConditions: Sendable {
         forbidden = matches(#"\bno tools?\b"#) || matches(negative + #"(?:run\b|execute\b|(?:use|call|invoke|using|calling)\s+(?:(?:any|the)\s+)?tools?\b|执行|运行|(?:使用|调用)(?:任何)?工具)"#)
         // A later message-only instruction withdraws existing pages too.
         // A ban on future lookups alone need not discard a delivered read.
+        if revising, raw == text, Self.reuseOnly(text) { readOnly = true; return }
         if revising, LookupScope(text) == .messageOnly { forbidden = true; return }
         recordRestriction = RecordRestriction(raw, direct: text, operations: operations)
         if recordRestriction?.resolved == false { forbidden = true }

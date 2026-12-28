@@ -846,6 +846,11 @@ extension BindingAuditTests {
         ("Keep the answer short.", true),
         ("Use the results you already have. Keep the same filters.", true),
         ("Use only the rows already returned. Do not read again.", true),
+        ("Don't check again. Only use the results just retrieved.", true),
+        ("Use only the records already returned. Ignore these records and use only this message.", false),
+        ("Use only the rows already returned. Do not use Cedar desk.", false),
+        ("不要再查，只用已返回的记录。", true),
+        ("只用已返回的记录。不要用 Cedar desk。", false),
         ("Continue with the original result only.", true),
         ("只用刚才已查到的结果，不再读取。", true),
         ("Use only this message. Ignore the previous results.", false),
@@ -869,6 +874,9 @@ extension BindingAuditTests {
         try await f.sendFollowUp(to: claim, mode: .steer, message)
         let update = try turn.syncSteering(in: await latest())
         try #require(!update.entries.isEmpty)
+        if keep, ReadConditions.reuseOnly(message) {
+            #expect(update.noLookup && !turn.needsLookup)
+        }
         if keep {
             try original.validate(update)
         } else {
