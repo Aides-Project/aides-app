@@ -33,25 +33,32 @@ extension HomeReplyPlan {
         }
     }
 
-    var modelHistory: [(question: String, answer: String)] {
-        if let draft { return [(draft.question, draft.answer)] }
+    var modelHistoryIndices: [Int] {
         guard page.focus == .general, writing == .none, !HomeReplyHistory.freshTopic(question) else { return [] }
-        var history: [(String, String)] = []
-        for turn in conversation.turns.suffix(generalTail).reversed() {
+        var history: [Int] = []
+        for index in generalIndices.reversed() {
+            let turn = conversation.turns[index]
             guard turn.tasks == nil, turn.itemVersions == nil,
                   HomeWriting(question: turn.question) == .none,
                   HomeOverviewQuery(turn.question).focus == .general else { break }
-            history.insert((turn.question, turn.answer), at: 0)
+            history.insert(index, at: 0)
         }
         return history
     }
 
+    var modelHistory: [(question: String, answer: String)] {
+        if let draft { return [(draft.question, draft.answer)] }
+        return modelHistoryIndices.map { index in
+            let turn = conversation.turns[index]
+            return (turn.question, turn.answer)
+        }
+    }
+
     var missingPrior: Bool {
         guard page.focus == .general, writing != .revise else { return false }
-        if HomeReplyHistory.requiresPriorEvenIfEmpty(question) && modelHistory.isEmpty { return true }
-        guard writing == .none, !conversation.turns.isEmpty, HomeReplyHistory.dependsOnEarlierTurns(question) else { return false }
-        return modelHistory.isEmpty || (generalTail < conversation.turns.count &&
-            HomeReplyHistory.needsWholeThread(question))
+        if writing != .none { return HomeReplyHistory.requiresPriorEvenIfEmpty(question) && modelHistory.isEmpty }
+        let users = modelHistory.map(\.question)
+        return HomeReplyHistory.required(question, users: users, incomplete: users.count < conversation.turns.count) == nil
     }
 
     func answer(interpretation: String?, capacityExceeded: Bool = false) -> (text: String, isDraft: Bool) {
@@ -60,6 +67,10 @@ extension HomeReplyPlan {
                 "I can’t verify the earlier context you mean. Please include the relevant condition or wording here.", false)
         }
         if capacityExceeded {
+            if page.focus == .general, !modelHistory.isEmpty, writing == .none {
+                return (chinese ? "本地模型无法完整容纳所需前文。请把相关原话和后续更正一起贴到本轮。" :
+                    "The local model can’t fit the required context. Please include the original wording and any corrections here.", false)
+            }
             let facts = page.rows.isEmpty ? "" : page.answer(chinese: chinese) + "\n\n"
             let reason = chinese ? "本地模型无法完整容纳所需资料。请缩小范围或选定一项后重试。" :
                 "The local model can’t fit all required facts. Please narrow the request or select one item."

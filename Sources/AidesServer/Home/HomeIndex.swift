@@ -32,6 +32,9 @@ struct HomeAgentLedger: Codable, Equatable, Sendable {
         // Unknown legacy responses, status rows and local fallbacks cannot
         // become active model history by reopening this conversation.
         var generalTail: Int?
+        // Up to six actual turn positions when a fit skipped a middle pair.
+        // Older hosts may use only the uninterrupted suffix above.
+        var generalIndices: [Int]?
         // Server-only authorization fingerprints keyed by the version shown
         // when the answer was saved. No historical source bodies are copied.
         var taskAccess: [String: String]?
