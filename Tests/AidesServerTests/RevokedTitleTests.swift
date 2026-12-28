@@ -1,0 +1,125 @@
+import AidesCore
+@testable import AidesExecution
+import Foundation
+import Testing
+@testable import AidesServer
+
+struct RevokedTitleTests {
+    private let marker = "RavenIcicle"
+    private let destination = Chat(title: "Other project", role: .task)
+
+    private func localGateway(_ service: AidesService) -> ModelGateway {
+        let client = ModelClient(exchange: { _ in throw ModelExecutionError.unavailable },
+                                 exchangeLines: { _, _ in throw ModelExecutionError.unavailable })
+        return ModelGateway(host: service.host, store: service.store, chatGPT: service.chatGPT,
+                            localModels: service.localModels, client: client)
+    }
+
+    private func opening(_ f: OperationFixture) async throws -> UUID {
+        let chat = ContinuityConversation(fixture: f)
+        try await f.service.store.update { state in
+            state.app.chats = [
+                Chat(title: "New Chat", role: .task, projectID: f.project.id, areaID: f.chat.areaID,
+                     id: f.chat.id, awaitsAutomaticTitle: true), destination
+            ]
+            state.revise()
+        }
+        let first = try await chat.reply("\(marker) for the winter market.", answer: "Noted.")
+        let titles = ReplyFollowUp(gateway: localGateway(f.service), registry: chat.registry)
+        await titles.schedule(first.claim)
+        for _ in 0..<200 {
+            if await f.service.store.snapshot().app.chats[0].awaitsAutomaticTitle != true { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        await titles.stop()
+        let state = await f.service.store.snapshot()
+        try #require(state.app.chats[0].title.contains(marker))
+        try #require(state.context.calls.values.contains {
+            $0.purpose == .title && $0.taskID == first.claim.run.id && $0.receivedAt != nil
+        })
+        return first.claim.origin
+    }
+
+    @Test(arguments: ["visible", "exclude", "forget", "rename", "independent"])
+    func lookupOfLaterMessageAfterRestart(_ mode: String) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let origin = try await opening(f)
+        try await f.service.store.update { state in
+            if mode == "rename" {
+                // Model a manual replacement, as in CloudProjectionBoundaryTests.
+                var replacement = Chat(title: "My own notebook", role: .task, projectID: f.project.id,
+                                       areaID: f.chat.areaID, id: f.chat.id)
+                replacement.messages = state.app.chats[0].messages
+                replacement.modelID = state.app.chats[0].modelID
+                state.app.chats[0] = replacement
+            }
+            if mode == "forget" {
+                let note = ContextNote(scope: .chat(f.chat.id), value: marker, source: origin)
+                try state.editMemory(.init(state.memorySettings.revision, .save(note)), device: f.peer)
+                try state.editMemory(.init(state.memorySettings.revision, .forget(note.id)), device: f.peer)
+            } else if mode != "visible" {
+                try state.editMemory(.init(state.memorySettings.revision, .exclude(origin, true)), device: f.peer)
+            }
+        }
+        let text = "Glassfin opens at noon." + (mode == "independent" ? " New name: \(marker)." : "")
+        let second = try await ContinuityConversation(fixture: f).reply(text, answer: "OK.")
+        let service = try await AidesService(host: f.service.host)
+        let registry = ComponentRegistry(workspace: service.host.directory)
+        let gateway = OperationGateway(registry: registry)
+        let draft = OptionsRequest(destination)
+        let page = WorkspaceCaller.page(device: f.peer, draft: draft)
+        let snapshot = await service.store.snapshot()
+        let title = try #require(snapshot.app.chats.first { $0.id == f.chat.id }?.title)
+        if mode == "rename" { #expect(title == "My own notebook") }
+        else { #expect(title.contains(marker)) }
+        let search = WorkspaceSearchRequest(workspace: try #require(snapshot.workspaceID), draft: draft,
+                                            query: "Glassfin", kind: .message)
+        let hits = try await gateway.searchWorkspace(search, caller: page, in: snapshot)
+        let hit = try #require(hits.hits.first { $0.source.id == second.claim.origin })
+        #expect(hit.title.contains(marker) == (mode == "visible"))
+        #expect(hit.excerpt == text)
+        #expect(try await gateway.readWorkspace(hit.source, caller: page, in: snapshot) == text)
+
+        let message = NewMessage(text: "Find Glassfin in the workspace.", modelID: f.model.id, approveCloud: false,
+            cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil, toolkitResourceID: nil,
+            toolkitMailAccountID: nil, selection: nil)
+        _ = try await service.message(in: destination.id, input: message, deviceID: f.peer)
+        let claim = try #require(try await service.store.claimQueuedReply())
+        let state = await service.store.snapshot()
+        let pin = try #require(state.context.requests[claim.run.id])
+        let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
+        var turn = try await TurnSession(pin, latest: fixedState(state), work: claim.run, model: f.model,
+                                         registry: registry, base: base)
+        _ = try turn.plan(.lookup, model: f.model)
+        _ = try await turn.evaluate(#"{"requests":[{"op":"search_workspace","query":"Glassfin"}]}"#,
+                                    latest: fixedState(state))
+        let directory = try turn.plan(.lookup, model: f.model).input.reviewableText()
+        #expect(directory.contains("Glassfin opens"))
+        #expect(directory.contains(marker) == (mode == "visible" || mode == "independent"))
+        let handle = try #require(directory.firstMatch(of: /w[0-9a-f]{12}/)?.output)
+        let op = #"{"requests":[{"op":"read_workspace","handle":"\#(handle)"}]}"#
+        let read = try await turn.evaluate(op, latest: fixedState(state))
+        try #require(read.verified == 1)
+        let plan = try turn.plan(.reply, model: f.model)
+        let body = try plan.input.reviewableText()
+        #expect(body.contains(text) && body.contains(marker) == (mode == "independent"))
+        let policy = DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: registry)
+        let result = try await localGateway(service).invoke(policy)
+        try await service.store.update { current in
+            try policy.validate(current, verifyFiles: false)
+            try current.completeReply(claim, model: f.model, result: result, trace: plan.trace, history: plan.input.history)
+        }
+        let end = await service.store.snapshot()
+        let trace = try gateway.trace(claim.run.id, device: f.owner, in: end)
+        let cite = try #require(trace.sources.first { $0.location.workspaceSource == hit.source })
+        #expect(!cite.label.contains(marker))
+        guard case let .workspace(source, draft) = try gateway.resolveCitation(claim.run.id, key: cite.id,
+                                                                               device: f.owner, in: end) else {
+            Issue.record("Missing reference to the second message.")
+            return
+        }
+        let reopened = try await gateway.readWorkspace(source, caller: .page(device: f.owner, draft: draft), in: end)
+        #expect(reopened == text)
+    }
+}
