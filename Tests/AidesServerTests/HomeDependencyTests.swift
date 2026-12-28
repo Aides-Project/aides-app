@@ -118,6 +118,21 @@ struct HomeDependencyTests {
         #expect(live.runs.count == before.runs.count && live.components.receipts == before.components.receipts)
         #expect(!work.valid(in: live, now: now))
         try live.applyHomeAction(stale, device: f.creator.id, now: now)
+        for chatID in [record.sourceChatID, record.targetChatID] {
+            var paused = live
+            paused.disabledMemory = [.chat(chatID)]
+            paused.reconcileHome(now: now, force: true)
+            #expect(paused.homeCandidates(for: f.creator.id, now: now).isEmpty)
+            #expect(paused.homeAgent?.entries[candidate.version]?.read == true)
+            var revoked = paused
+            revoked.context.forgotten[record.targetMessageID] = true
+            revoked.reconcileHome(now: now, force: true)
+            #expect(revoked.homeAgent?.entries[candidate.version] == nil)
+            paused.disabledMemory = nil
+            paused.reconcileHome(now: now, force: true)
+            let restored = try paused.homeSnapshot(for: f.creator.id, now: now)
+            #expect(restored.items.contains { $0.kind == .dependency && $0.isRead })
+        }
         live.homeAgent?.settings.suggestions = false
         #expect(throws: (any Error).self) { try live.applyHomeAction(stale, device: f.creator.id, now: now) }
         for race in 0..<5 {
@@ -204,6 +219,13 @@ struct HomeDependencyTests {
         var hidden = waiting
         hidden.disabledMemory = [.chat(head.chatID)]
         #expect(hidden.homeBlockedQueueCount(head, for: f.owner) == 0)
+        let item = try #require(waiting.homeCandidates(for: f.owner, now: .now).first { $0.taskID == head.id })
+        hidden.homeAgent?.entries[item.version]?.read = true
+        hidden.reconcileHome(now: .now, force: true)
+        #expect(hidden.homeAgent?.entries[item.version]?.read == true)
+        hidden.context.forgotten[next.id] = true
+        hidden.reconcileHome(now: .now, force: true)
+        #expect(hidden.homeAgent?.entries[item.version] == nil)
         var unlinked = waiting
         let child = try #require(first.queuedTaskID)
         unlinked.context.requests[child]?.queuedAfter = UUID()
