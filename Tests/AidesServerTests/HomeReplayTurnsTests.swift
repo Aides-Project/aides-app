@@ -179,3 +179,51 @@ extension HomeReplayTests {
     }
 }
 #endif
+
+#if DEBUG
+extension HomeReplayTests {
+    @Test func followUpsRecheckTheWholeListOrOneSelectedTaskWithoutGuessingOrRetrying() async throws {
+        let queue = (1...10).map { #"{"id":"q\#($0)","title":"Scene \#($0)"}"# }.joined(separator: ",")
+        let story = #"""
+        {"id":"referents","fixture":"tasks","tasks":[
+          {"id":"peer","device":"peer","title":"插图","status":"failed"},
+          {"id":"local","title":"插图","status":"completed"},
+          {"id":"other","title":"Posters","status":"completed"},\#(queue)
+        ],"events":[
+          {"op":"ask","conversation":"group","text":"请列出整个工作区的任务","language":"zh","inspectPlan":true},
+          {"op":"ask","conversation":"group","text":"继续列完刚才的清单。","language":"zh","inspectPlan":true},
+          {"op":"ask","conversation":"group","text":"还有吗？","language":"zh","inspectPlan":true},
+          {"op":"restart"},
+          {"op":"ask","conversation":"group","text":"这一组是不是都已经有回复了？指出例外。","language":"zh","inspectPlan":true},
+          {"op":"ask","conversation":"group","text":"What else?","inspectPlan":true},
+          {"op":"ask","conversation":"group","text":"What is four times nine?","inspectPlan":true},
+          {"op":"ask","conversation":"group","text":"New topic: tell me about leaves.","inspectPlan":true},
+          {"op":"ask","conversation":"one","text":"来自 MacBook 的“插图”目前怎样？","language":"zh","inspectPlan":true},
+          {"op":"ask","conversation":"one","text":"它适合重试吗？先不要执行。","language":"zh","inspectPlan":true},
+          {"op":"ask","conversation":"one","text":"Is it safe to retry this one? Do not run anything.","inspectPlan":true},
+          {"op":"ask","conversation":"one","text":"换个问题，十二除以三是多少？","language":"zh","inspectPlan":true}
+        ]}
+        """#
+        let steps = try await HomeReplay.run(Data(story.utf8)).steps
+        #expect(steps.allSatisfy { $0.status == 200 && $0.runs == 13 && $0.calls == 2 })
+        #expect(steps[0].plan?.shown == 8 && steps[1].plan?.shown == 5 && steps[2].plan?.shown == 0)
+        let summary = try #require(steps[4].snapshot?.conversations.first?.turns.last)
+        #expect(summary.answer.contains("13") && summary.answer.contains("11") && !summary.answer.contains("Posters"))
+        let second = try #require(steps[5].snapshot?.conversations.first?.turns.last)
+        #expect(Set(((summary.tasks ?? []) + (second.tasks ?? [])).map(\.taskID)).count == 11)
+        #expect(steps[4].plan?.totalMatches == 13 && steps[4].plan?.shown == 8 && steps[5].plan?.shown == 3)
+        for index in [0, 1, 2, 4, 5, 8, 9, 10] {
+            #expect(steps[index].plan?.permitsGeneration == false, "Unsafe answer at step \(index)")
+        }
+        let source = try #require(steps[8].snapshot?.conversations.first?.turns.last?.tasks)
+        #expect(source.count == 1)
+        for index in [9, 10] {
+            #expect(steps[index].snapshot?.conversations.first?.turns.last?.tasks == source)
+        }
+        for index in [6, 7, 11] {
+            #expect(steps[index].plan?.permitsGeneration == true)
+            #expect(steps[index].plan?.evidenceCount == 0 && steps[index].plan?.historyCount == 0)
+        }
+    }
+}
+#endif
