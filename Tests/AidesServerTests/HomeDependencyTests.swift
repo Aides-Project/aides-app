@@ -6,7 +6,8 @@ import Testing
 struct HomeDependencyTests {
     /// Exercise the actual agent request, owner approval and operation commit.
     /// A delivered message or a human approval alone cannot stand in for a result.
-    @Test func pauseReceiptIsRecheckedOnReadAndRestart() async throws {
+    @Test(arguments: [false, true])
+    func pauseReceiptIsRecheckedOnReadAndRestart(_ localOnly: Bool) async throws {
         let f = try await AutomationAuthorizationTests.Fixture()
         defer { f.dispose() }
         let service = f.service, store = service.store
@@ -15,6 +16,8 @@ struct HomeDependencyTests {
         let area = Area(name: "旅行", icon: .airplane, sortOrder: 1)
         let chat = Chat(title: "Travel plans", role: .task, areaID: area.id)
         let rule = try await store.update { state in
+            let index = try #require(state.bindings?.firstIndex { $0.id == f.binding.id })
+            state.bindings?[index].eligible = !localOnly
             var payload = f.request
             payload["name"] = .string("每日提醒")
             try state.editAutomation(.object(payload), device: f.host.id)
@@ -38,6 +41,30 @@ struct HomeDependencyTests {
         try #require(await AreaHandoffExecution.run(target, gateway: gateway, registry: registry) == .waiting)
         let waiting = await store.snapshot()
         #expect(waiting.homeDependencyFacts(for: f.creator.id, now: .now).isEmpty)
+        let handoff = try #require(waiting.handoffs?.records.values.first)
+        let pending = try #require(waiting.runs.first { $0.id == target.run.id })
+        let shared = waiting.homeSharedFacts(now: .now)
+        try #require(handoff.proposal.source.localOnly == localOnly)
+        #expect(!shared.contains { $0.taskID == pending.id })
+        let owner = waiting.homeFacts(for: f.creator.id, now: .now, shared: shared)
+        let approval = try #require(owner.first { $0.taskID == pending.id })
+        #expect(approval.kind == .approval && approval.receiptID == handoff.receipt)
+        let reviewed = waiting.homeTask(pending, for: f.manager.id, now: .now)
+        #expect(reviewed == (localOnly ? nil : approval))
+        let other = waiting.homeFacts(for: f.manager.id, now: .now, shared: shared)
+        #expect(other == (localOnly ? [] : owner))
+        let projected = try waiting.homeSnapshot(for: f.manager.id, now: .now)
+        #expect(projected.items.map(\.taskID) == (localOnly ? [] : [pending.id]))
+        for id in [handoff.sourceChatID, handoff.targetChatID] {
+            var hidden = waiting
+            hidden.disabledMemory = [.chat(id)]
+            #expect(hidden.homeFacts(for: f.creator.id, now: .now).isEmpty)
+        }
+        var forgotten = waiting
+        forgotten.context.forgotten[handoff.sourceMessageID] = true
+        #expect(forgotten.homeFacts(for: f.creator.id, now: .now).isEmpty)
+
+        // The ordinary operation view has its own explicit review path.
         let details = try await service.operationDetails(target.run.id, device: f.manager.id)
         let review = try #require(details.componentReview)
         let decision = OperationDecision(id: try review.identifier("operationID"), fingerprint: try review.field("digest"),
@@ -130,6 +157,8 @@ struct HomeDependencyTests {
             settings["expires"] = .int(Int(now.timeIntervalSince1970) + 120)
             state.components.settings[f.binding.id] = .object(settings)
         })
+        #expect(removed { $0.disabledMemory = [.chat(record.sourceChatID)] })
+        #expect(removed { $0.disabledMemory = [.chat(record.targetChatID)] })
         #expect(removed { $0.context.forgotten[record.sourceMessageID] = true })
         #expect(removed { $0.context.forgotten[record.targetMessageID] = true })
         #expect(removed { $0.app.chats.removeAll { $0.id == record.targetChatID } })
@@ -172,6 +201,9 @@ struct HomeDependencyTests {
         #expect(head.status == .waiting && waiting.claimableReply == nil)
         #expect(waiting.homeBlockedQueueCount(head, for: f.owner) == 2)
         #expect(waiting.homeBlockedQueueCount(head, for: UUID()) == 0)
+        var hidden = waiting
+        hidden.disabledMemory = [.chat(head.chatID)]
+        #expect(hidden.homeBlockedQueueCount(head, for: f.owner) == 0)
         var unlinked = waiting
         let child = try #require(first.queuedTaskID)
         unlinked.context.requests[child]?.queuedAfter = UUID()

@@ -56,6 +56,49 @@ struct HomeFactsTests {
         #expect(state.homeFacts(for: device, now: .now).isEmpty)
     }
 
+    @Test(arguments: [true, false])
+    func turnScopedEvidenceCannotBecomeAHomeWait(_ selectSource: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        var choice: TurnSelection?
+        if selectSource {
+            let area = Area(name: "Study", icon: .book, sortOrder: 1)
+            let note = ContextNote(scope: .area(area.id), type: .fact, topic: "Travel", value: "Travel notes")
+            try await f.service.store.update { state in
+                state.app.areas.append(area)
+                try state.editMemory(.init(state.contextRevision ?? 0, .save(note)), device: f.owner)
+            }
+            let state = await f.service.store.snapshot()
+            let draft = OptionsRequest(f.chat)
+            let query = WorkspaceSearchRequest(workspace: try #require(state.workspaceID),
+                                               draft: draft, query: "Travel", kind: .memory)
+            let page = try await OperationGateway(registry: chat.registry).searchWorkspace(
+                query, caller: .page(device: f.owner, draft: draft), in: state)
+            choice = TurnSelection(revision: state.contextRevision ?? 0)
+            choice?.modelID = f.model.id
+            choice?.workspaceSources = [try #require(page.hits.first?.source)]
+        }
+        let question = selectSource ? "Review this note." : "Answer based solely on this prompt. What is our meeting code?"
+        let claim = try await chat.submit(question, selection: choice)
+        try await f.service.store.update {
+            try $0.stopReply(claim, status: .waiting, reason: "Needs input")
+        }
+        let state = await f.service.store.snapshot()
+        let waiting = try #require(state.runs.first { $0.id == claim.run.id })
+        let pin = try #require(state.context.requests[waiting.id])
+        #expect(waiting.status == .waiting && pin.selection?.messageOnly != true)
+        if selectSource {
+            #expect(pin.selection?.workspaceSources?.count == 1 && pin.basis?.isolated == false)
+        } else {
+            #expect(pin.basis?.isolated == true)
+        }
+        _ = try waiting.acceptedInput(in: #require(state.app.chats.first), request: pin)
+        #expect(state.homeSharedFacts(now: .now).isEmpty)
+        #expect(state.homeTask(waiting, for: f.owner, now: .now) == nil)
+        #expect(state.homeFacts(for: f.peer, now: .now).isEmpty)
+    }
+
     @Test func componentDecisionRechecksPermissionExpiryAndLiveAttempt() async throws {
         let f = try await ActionFixture(cloud: false)
         defer { f.base.cleanup() }
@@ -72,6 +115,14 @@ struct HomeFactsTests {
         let expiry = try #require(item.expiresAt)
         #expect(waiting.homeFacts(for: f.base.owner, now: expiry).isEmpty)
         var changed = waiting
+        let run = try #require(waiting.runs.first { $0.id == f.claim.run.id })
+        for scope in f.request.scope.path {
+            changed.disabledMemory = [scope]
+            #expect(changed.homeTask(run, for: f.base.owner, now: now) == nil)
+            #expect(changed.homeSharedFacts(now: now).isEmpty)
+            #expect(changed.homeFacts(for: f.base.peer, now: now).isEmpty)
+        }
+        changed = waiting
         changed.context.requests[f.claim.run.id]?.attemptID = UUID()
         #expect(changed.homeFacts(for: f.base.owner, now: now).isEmpty)
         changed = waiting
