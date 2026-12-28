@@ -383,7 +383,7 @@ extension ContextRequest {
             let workspaceRead = try WorkspaceReadBasis(in: state, scope: scope, local: local,
                 cloudLookup: work.approvedCloud && selection?.lookup == true, recall: !recall.excludesHistory,
                 selectedKinds: exclusive || !lookup.canDiscover ? Set(sources.map(\.kind)) : nil,
-                automaticDocuments:allowDocuments || sources.contains(where:{ $0.kind == .document }))
+                selectedSources: sources, automaticDocuments:allowDocuments || sources.contains(where:{ $0.kind == .document }))
             basis?.workspaceRead = workspaceRead
         }
         for source in selection?.workspaceSources ?? [] {

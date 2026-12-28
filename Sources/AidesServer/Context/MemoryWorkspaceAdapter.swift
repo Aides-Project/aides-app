@@ -72,6 +72,10 @@ struct MemoryWorkspaceAdapter: WorkspaceSearchAdapter {
         return true
     }
 
+    // Distinct from a chat-wide grant. The signed locator includes its
+    // exact role, version and ID, unlike the digest shared by a pair.
+    static func selectedKey(_ source: WorkspaceSource) -> String { "chat/selected/\(source.id)" }
+
     private struct AutomaticGrant: Encodable {
         let path: [ContextScope]
         let epochs: [UUID?]
@@ -116,7 +120,10 @@ struct MemoryWorkspaceAdapter: WorkspaceSearchAdapter {
                   let expected = frozen["note/\(source.id)"] else { return false }
             return expected == source.fingerprint
         case .message:
-            guard source.version <= cutoff, let id = source.chat, let expected = frozen["chat/\(id)"] else { return false }
+            guard source.version <= cutoff, let id = source.chat else { return false }
+            if !source.signature.isEmpty, let selected = frozen[Self.selectedKey(source)],
+               selected == (try? TaskBasis.fingerprint(source)) { return true }
+            guard let expected = frozen["chat/\(id)"] else { return false }
             let scope = ResolvedScope(workspaceID: source.workspace, areaID: source.area, projectID: source.project,
                                       chatID: id, revision: 0)
             return expected == (try? automaticStamp(scope.path, in: state))
@@ -260,7 +267,8 @@ struct MemoryWorkspaceAdapter: WorkspaceSearchAdapter {
         }
         for chat in state.app.chats where chat.archivedAt == nil {
             guard let scope = try? state.resolve(chat) else { continue }
-            let messages = access.includes(.message, area: scope.areaID)
+            let messages = access.includes(.message, area: scope.areaID) &&
+                (access.request == nil || access.frozen?["chat/\(chat.id)"] != nil)
             guard messages || !linked.isEmpty else { continue }
             for index in chat.messages.indices.dropLast() where chat.messages[index].role == .user {
                 try Task.checkCancellation()

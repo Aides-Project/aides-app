@@ -157,13 +157,19 @@ struct WorkspaceReadBasis: Codable, Sendable {
     }
 
     init(in state: ServerState, scope: ResolvedScope? = nil, local: Bool = true, cloudLookup: Bool = false,
-         recall: Bool = true, selectedKinds: Set<WorkspaceSourceKind>? = nil, automaticDocuments: Bool = true) throws {
+         recall: Bool = true, selectedKinds: Set<WorkspaceSourceKind>? = nil,
+         selectedSources: [WorkspaceSource] = [], automaticDocuments: Bool = true) throws {
         var entries: [String: [String: String]] = [:]
         for adapter in WorkspaceAdapters.all {
             if let selectedKinds, adapter.kinds.isDisjoint(with: selectedKinds) { continue }
             if !recall && (adapter.kinds.contains(.memory) || adapter.kinds.contains(.message)) { continue }
-            let frozen = !automaticDocuments && adapter is DocumentWorkspaceAdapter
+            var frozen = !automaticDocuments && adapter is DocumentWorkspaceAdapter
                 ? WorkspaceFileGrant.frozen(in:state) : try adapter.freeze(in: state)
+            if adapter.kinds.contains(.message) {
+                for source in selectedSources where source.kind == .message && !source.signature.isEmpty {
+                    frozen[MemoryWorkspaceAdapter.selectedKey(source)] = try TaskBasis.fingerprint(source)
+                }
+            }
             entries[Self.name(adapter)] = frozen
         }
         grants = entries
