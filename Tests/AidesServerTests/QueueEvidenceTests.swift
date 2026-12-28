@@ -12,11 +12,12 @@ struct QueueEvidenceTests {
     enum Scenario: String, CaseIterable, Sendable {
         case dependent, dependentEN, readableParent, timingOnly, supplied, search, question, creative, quoted
         case readableSibling, restart, revoked, amended, negated, quotedZH, conditional, inline, timingEN, creativeEN
+        case searchable
 
         var request: String {
             switch self {
             case .dependent, .readableParent: "请把上一项任务给出的结论和那次的原始读数核对一遍。"
-            case .dependentEN, .amended: "Verify the previous task’s findings against its measurements."
+            case .dependentEN, .amended, .searchable: "Verify the previous task’s findings against its measurements."
             case .timingOnly: "请在原任务交付后再核对摘要。"
             case .supplied: "原任务结束后核对以下结论与读数。结论写的是三小时，原始读数是五小时。"
             case .search: "Check the previous task’s findings against my saved packing decision. Search my saved notes."
@@ -49,8 +50,12 @@ struct QueueEvidenceTests {
         defer { f.cleanup() }
         let store = f.service.store
         let readable = scenario == .readableParent
-        if scenario == .search {
-            let note = ContextNote(scope: .chat(f.chat.id), type: .fact, topic: "Packing", value: "Wrap individually.")
+        if scenario == .search || scenario == .searchable {
+            // Use the same comparison as the empty-authority case, changing
+            // only the independently saved evidence available at enqueue.
+            let note = ContextNote(scope: .chat(f.chat.id), type: .fact,
+                topic: scenario == .search ? "Packing" : "Measurements",
+                value: scenario == .search ? "Wrap individually." : "Calibrated measurements for XR19 were 17 and 18.")
             try await store.update { state in
                 try state.editMemory(.init(state.contextRevision ?? 0, .save(note)), device: f.owner)
             }
@@ -110,7 +115,7 @@ struct QueueEvidenceTests {
         let history = ChatHistory(before, chat: chat, before: index, work: child.run, local: true)
         let eligible = (history.earlier + history.recent).contains { $0.id == parent.run.id }
         #expect(eligible == readable)
-        if scenario == .search {
+        if scenario == .search || scenario == .searchable {
             let base = try ChatContextPreparation.prepare(work: child.run, model: f.model, snapshot: before)
             var probe = try await TurnSession(pin, latest: fixedState(before), work: child.run, model: f.model,
                 registry: registry, base: base, componentStore: store, componentHost: f.service.host)
