@@ -201,3 +201,23 @@ extension HistoryRepetitionCycleTests {
         #expect(check.plan.input.history.contains { $0.role == .assistant && $0.text == other })
     }
 }
+
+extension HistoryRepetitionCycleTests {
+    @Test(arguments: [
+        ["上午陶艺展的展柜用 RD26。", "下午陶艺展的展柜用 RD26。"],
+        ["陶艺展的展柜用 RD26 作底漆。", "陶艺展的展柜用 RD26 作面漆。"],
+        ["北厅陶艺展的展柜用 RD26。", "南厅陶艺展的展柜用 RD26。"]
+    ])
+    func distinctClaimsAroundTheSameIdentifier(_ pair: [String]) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        try await chat.reply("我把陶艺展的展柜编号定为 PX48。", answer: "收到。")
+        let first = try await chat.reply("怎么摆放桌椅？", answer: pair[0])
+        let next = try await chat.reply("有必要准备胶带吗？", answer: pair[1])
+        let check = try await chat.reply("陶艺展的展柜有什么安排？", peer: true)
+        let sent = check.plan.input.history.compactMap(\.sourceMessageID)
+        #expect(sent.contains(first.claim.run.id))
+        #expect(sent.contains(next.claim.run.id))
+    }
+}
