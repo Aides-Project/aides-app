@@ -202,7 +202,7 @@ extension HomeAgentDesktopTests {
             workspace.state.devices = [studio, laptop]
             workspace.deviceID = laptop.id
             workspace.files.board.host = studio.id
-            #expect(HomeAgentCopy.hostName(in: workspace) == "Studio")
+            #expect(HomeAgentCopy.hostName(in: workspace) == (sample.english ? "Studio (another Mac)" : "Studio（另一台 Mac）"))
         }
         let area = Area(name: sample.english ? "Studio" : "工作", icon: .paintbrush, sortOrder: 0)
         let chat = Chat(title: sample.english ? "Review slides for the design presentation" : "答辩演示稿导出", role: .task, areaID: area.id)

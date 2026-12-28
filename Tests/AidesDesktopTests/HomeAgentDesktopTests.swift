@@ -15,11 +15,29 @@ struct HomeAgentDesktopTests {
         workspace.state.devices = [desktop, laptop]
         #expect(HomeAgentCopy.hostName(in: workspace) == L10n.text("Unknown"))
         workspace.files.board.host = desktop.id
-        #expect(HomeAgentCopy.hostName(in: workspace) == "Studio")
+        #expect(HomeAgentCopy.hostName(in: workspace) == L10n.text("\(desktop.name) (another Mac)"))
+        workspace.files.board.host = laptop.id
+        #expect(HomeAgentCopy.hostName(in: workspace) == L10n.text("This Mac"))
+        workspace.files.board.host = desktop.id
         workspace.state.devices = [laptop]
         #expect(HomeAgentCopy.hostName(in: workspace) == L10n.text("Unknown"))
     }
     #endif
+
+    @Test func savedReviewPreferenceDoesNotImplyModelAvailabilityOrAnActiveReview() {
+        var snapshot = HomeAgentSnapshot(workspaceID: UUID(), revision: 1)
+        snapshot.settings.suggestions = true
+        snapshot.settings.pausedUntil = .distantFuture
+        #expect(HomeAgentCopy.reviewStatus(snapshot) == L10n.text("Preference saved. Model review needs a model on the host."))
+        snapshot.modelAvailable = true
+        #expect(HomeAgentCopy.reviewStatus(snapshot) == L10n.text("Preference saved. Model review is paused."))
+        snapshot.settings.pausedUntil = nil
+        #expect(HomeAgentCopy.reviewStatus(snapshot) == nil)
+        snapshot.settings.enabled = false
+        #expect(HomeAgentCopy.reviewStatus(snapshot) == L10n.text("Preference saved. Home Agent is off."))
+        snapshot.settings.suggestions = false
+        #expect(HomeAgentCopy.reviewStatus(snapshot) == nil)
+    }
 
     @Test func homeSidebarCountsOnlyUnreadItemsInTheInbox() {
         var snapshot = HomeAgentSnapshot(workspaceID: UUID(), revision: 1)
