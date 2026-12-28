@@ -1,0 +1,113 @@
+#if DEBUG
+import AidesCore
+@testable import AidesExecution
+import Foundation
+import Testing
+@testable import AidesServer
+
+@Suite(.serialized, .enabled(if: RealComponentFixture.enabled))
+struct ComponentInputTrialTests {
+    typealias Fixture = RealComponentFixture
+    typealias Trial = ComponentInputTrial
+    private var mirror: URL {
+        get throws {
+            URL(fileURLWithPath:try #require(ProcessInfo.processInfo.environment["AIDES_REAL_COMPONENTS"]))
+        }
+    }
+
+    @Test func unchangedMenuAndRecords() async throws {
+        for pkg in Fixture.Package.allCases {
+            let prior = try await Fixture.isolated { f in
+                let item = try await f.install(pkg)
+                let library = try await ReviewTestLibrary(root:f.service.host.directory.deletingLastPathComponent(),store:f.service.store)
+                let model = try #require((await f.service.store.snapshot()).app.models.first { $0.kind == .mlx && $0.downloadAvailable == true })
+                return try await f.worker(item,goal:.named,model:model,library:library.library,proposal:.exact)
+            }
+            let step = Trial.Step(table:try #require(Trial.Table(rawValue:pkg.rawValue)),input:Fixture.Proposal.exact.input(pkg))
+            let selected = try #require(Trial.Skill(rawValue:pkg.skill))
+            let trial = Trial(id:"external",question:prior.question,skill:selected,
+                              missing:nil,correction:nil,correctionAt:nil,proposals:[step])
+            let report = try await trial.cpu(mirror:mirror)
+            #expect(report.admitted && report.sameAnswerOnBothDevices)
+            #expect(report.requests.map(\.menu) == prior.requests.map(\.menu))
+            #expect(report.requests.map(\.pages) == prior.requests.map(\.pages))
+            #expect(report.requests.map(\.receiptCount) == prior.requests.map(\.receiptCount))
+            #expect(report.requests.map { $0.loadedSkills == [pkg.skill] } == prior.requests.map(\.skill))
+            #expect(report.receipts.map(\.page) == prior.receipts)
+            #expect(report.receipts.map(\.table) == [pkg.rawValue])
+            #expect(report.receipts.flatMap { $0.page.ids } == [pkg.ids[0]])
+            #expect(report.events == prior.events && report.attempts == prior.attempts)
+            #expect(pkg.titles.map { report.titleOccurrences[$0] ?? -1 } == prior.titleOccurrences)
+            #expect(report.titleOccurrences["Kite"] == 1)
+            #expect(report.skippedProposals.isEmpty && report.unusedProposals == 0)
+        }
+    }
+
+    @Test func ordinaryMessageAndUnavailableSource() async throws {
+        let greeting = Trial(id:"hello",question:"你好，可以聊一会儿吗？",skill:nil,missing:nil,
+                             correction:nil,correctionAt:nil,proposals:[])
+        let chat = try await greeting.cpu(mirror:mirror)
+        #expect(chat.admitted && chat.sameAnswerOnBothDevices && chat.receipts.isEmpty)
+        #expect(chat.requests.contains { $0.purpose == "reply" && $0.originalQuestion })
+        #expect(chat.requests.allSatisfy { $0.loadedSkills.isEmpty && $0.pages.isEmpty })
+        let lookup = Trial.Step(table:.tasks,input:Fixture.Proposal.exact.input(.tasks))
+        let direct = Trial(id:"direct",question:Fixture.Goal.named.text(.tasks),skill:nil,
+                           missing:nil,correction:nil,correctionAt:nil,proposals:[lookup])
+        let target = try await direct.cpu(mirror:mirror)
+        #expect(target.admitted && target.sameAnswerOnBothDevices)
+        #expect(target.receipts.flatMap { $0.page.ids } == ["T17"])
+        #expect(target.requests.allSatisfy { $0.loadedSkills.isEmpty })
+        for pkg in Fixture.Package.allCases {
+            let table = try #require(Trial.Table(rawValue:pkg.rawValue))
+            let trial = Trial(id:"missing",question:Fixture.Goal.missingSource.text(pkg),skill:Trial.Skill(rawValue:pkg.skill),
+                              missing:table,correction:nil,correctionAt:nil,
+                              proposals:[.init(table:table,input:Fixture.Proposal.exact.input(pkg))])
+            let denied = try await trial.cpu(mirror:mirror)
+            #expect(denied.admitted && denied.receipts.isEmpty && denied.observedCardRows.isEmpty)
+            #expect(denied.requests.allSatisfy { $0.pages.isEmpty && !$0.menu.contains { $0.hasPrefix("read_operation/") } })
+            #expect(denied.titleOccurrences.values.allSatisfy { $0 == 0 })
+        }
+    }
+
+    // Inject a local receiver, never a model. An unmodified stop must reach the
+    // real runtime even when a valid list handle and exact title are available.
+    @Test func receiverCanDeclineWithoutAForcedRead() async throws {
+        let row = Trial(id:"opaque_c7",question:Fixture.Goal.named.text(.tasks),skill:.tasks,missing:nil,
+                        correction:nil,correctionAt:nil,proposals:nil)
+        let result = try await Fixture.isolated { f in
+            let library = try await ReviewTestLibrary(root:f.service.host.directory.deletingLastPathComponent(),store:f.service.store)
+            let model = try #require((await f.service.store.snapshot()).app.models.first { $0.kind == .mlx && $0.downloadAvailable == true })
+            return try await row.run(f,model:model,library:library.library) { request,_,_ in
+                let context = request.context
+                let leaked = context.currentMessage.text.contains(row.id) || context.blocks.contains { $0.text.contains(row.id) }
+                #expect(!leaked)
+                let lookup = request.maxOutputTokens == ContextPurpose.lookup.outputLimit
+                return ModelOutput(text:lookup ? #"{"action":"answer"}"# : "Synthetic receiver output.",inputTokens:12,outputTokens:1)
+            }
+        }
+        #expect(result.requests.contains { !$0.menu.isEmpty && $0.choices == ["answer"] })
+        #expect(result.requests.allSatisfy { $0.scriptedStep == nil && $0.pages.isEmpty })
+        #expect(result.receipts.isEmpty && result.observedCardRows.isEmpty && result.sameAnswerOnBothDevices)
+        let bytes = try JSONEncoder().encode(result)
+        #expect(!String(decoding:bytes,as:UTF8.self).contains("Synthetic receiver output."))
+    }
+
+    @Test func correctionUsesPairedServiceAndDoesNotReplayRead() async throws {
+        let step = Trial.Step(table:.notes,input:Fixture.Proposal.exact.input(.notes))
+        let row = Trial(id:"stop",question:Fixture.Goal.named.text(.notes),skill:.noteguide,missing:nil,
+                        correction:"No tools. Don't use the previous results.",correctionAt:.receipt,proposals:[step,step])
+        let report = try await row.cpu(mirror:mirror)
+        #expect(report.correction == "accepted" && report.correctionReplayedOnce == true)
+        #expect(report.priorFit == "invalidated")
+        #expect(report.checkpointBefore == ["N17"] && report.checkpointAfter == [])
+        #expect(report.receipts.map { $0.page.ids } == [["N17"]])
+        #expect(report.requests.contains { $0.correctionAcceptedDuringCall && !$0.containsCorrection })
+        #expect(report.requests.contains { $0.containsCorrection && $0.purpose == "reply" && $0.pages.isEmpty })
+        #expect(report.unusedProposals == 1 && report.titleOccurrences["Kite"] == 0)
+        #expect(report.sameAnswerOnBothDevices)
+        let data = String(decoding:try JSONEncoder().encode(report),as:UTF8.self)
+        let correction = try #require(row.correction)
+        #expect(!data.contains(row.question) && !data.contains(correction))
+    }
+}
+#endif
