@@ -1203,6 +1203,30 @@ struct TurnSession: Sendable {
                            options: [.regularExpression, .caseInsensitive]) == nil)
     }
 
+    enum LookupPreparation {
+        case request(ContextPlan)
+        case denied, missingPrerequisite
+    }
+
+    // Only the projected barrier can prove that every nonempty batch
+    // would be refused. Projection itself can reveal an earlier choice
+    // or a required appendix. An empty menu can still allow searches.
+    mutating func prepareLookup(model: ModelProfile) throws -> LookupPreparation {
+        var staged = self
+        let proposal = try staged.plan(.lookup, model: model)
+        let barrier = staged.readBarrier
+        switch barrier {
+        case .ready, .load, .supplement:
+            self = staged
+            return .request(proposal)
+        case .denied, .missing:
+            // Do not retain speculative handles, consultation or a call
+            // against this attempt. There is no proposal to retry.
+            planningIncomplete = true
+            return barrier == .denied ? .denied : .missingPrerequisite
+        }
+    }
+
     var lookupFormat: String {
         let responses = Set(offers.map(\.op))
         let raw = "One raw JSON object. No Markdown, extra fields or reply text."

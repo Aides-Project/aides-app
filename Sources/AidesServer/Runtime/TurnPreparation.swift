@@ -251,7 +251,11 @@ struct TurnPreparation: Sendable {
                 pin.sensitiveReply == nil && !staged.catalog.operations.contains(where: \.mutatingAction)
             let plan: ContextPlan
             do {
-                plan = try staged.plan(.lookup, model: model).incorporating(steering, model: model)
+                guard case let .request(proposal) = try staged.prepareLookup(model: model) else {
+                    turn = staged
+                    break planning
+                }
+                plan = try proposal.incorporating(steering, model: model)
             } catch ModelExecutionError.inputLimit where readOnly {
                 try Task.checkCancellation()
                 turn.planningIncomplete = true

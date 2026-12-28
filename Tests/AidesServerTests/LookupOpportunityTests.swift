@@ -69,6 +69,29 @@ extension AgentScaleTests {
             blocked = false
             #expect(probe.offers.isEmpty && wire.contains("search_memory(query)"))
         }
+        if scenario == .load || scenario == .missingChoice {
+            if scenario == .load {
+                let handle = try #require(probe.offers.first { $0.op == "load_skill" }?.handle)
+                _ = try await probe.evaluate(#"{"requests":[{"op":"load_skill","handle":"\#(handle)"}]}"#,
+                                             latest: fixedState(state))
+            }
+            let live = fixedState(state)
+            var resumed = try await TurnSession(pin, latest: live, work: claim.run, model: f.model,
+                registry: chat.registry, base: base, recovering: true, componentStore: store, componentHost: f.service.host)
+            try await resumed.restore(probe.evidence(), latest: live)
+            let previousReads = resumed.reads
+            let previousUses = resumed.consulted
+            switch try resumed.prepareLookup(model: f.model) {
+            case .request:
+                #expect(scenario == .load && resumed.calls == 1)
+                #expect(resumed.offers.contains { $0.op == "read_resource" })
+            case .missingPrerequisite:
+                #expect(scenario == .missingChoice && resumed.calls == 0)
+                #expect(resumed.consulted == previousUses && resumed.planningIncomplete)
+            case .denied: Issue.record("A missing decision must not be recorded as a prohibition.")
+            }
+            #expect(resumed.reads == previousReads && resumed.verifiedCount == 0)
+        }
         let gateway = ModelGateway(host: f.service.host, store: store, chatGPT: f.service.chatGPT,
                                    localModels: f.service.localModels, client: ModelClient())
         let preparation = TurnPreparation(claim: claim, gateway: gateway, registry: chat.registry,
@@ -76,7 +99,10 @@ extension AgentScaleTests {
         let final = try await preparation.prepare(f.model, state: state)
         let end = await store.snapshot()
         let calls = end.consumedLookups(for: claim.run.id)
-        #expect(calls == (blocked ? 0 : 1))
+        // The deterministic client loads an offered guide on the first
+        // step, then gets a separate opportunity to open its appendix.
+        let expected = blocked ? 0 : scenario == .load ? 2 : 1
+        #expect(calls == expected)
         #expect(preparation.lookupUsage(in: end).calls == calls)
         #expect(final.trace.calls == calls + 1)
         #expect(end.agentReceipts(claim.run.id).isEmpty)
