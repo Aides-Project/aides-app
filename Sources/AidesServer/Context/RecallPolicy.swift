@@ -257,9 +257,9 @@ struct LookupIntent {
               original.contains(where: { "“‘「『《\"'\u{60}".contains($0) }),
               let quotes = try? NSRegularExpression(pattern:RecallPolicy.quotePattern) else { return false }
         let text = original.lowercased()
-        let pair = quotes.matches(in:text,range:NSRange(text.startIndex...,in:text)).compactMap { Range($0.range,in:text) }
+        let ranges = quotes.matches(in:text,range:NSRange(text.startIndex...,in:text)).compactMap { Range($0.range,in:text) }
         if eligible, original.utf8.count <= 512, excluded.isEmpty, !conflictingNames,
-           let command = independentRead(in:text, quotes:pair),
+           let command = independentRead(in:text, quotes:ranges),
            let title = Self.literalTitle(command, needsCommand:true),
            RecallPolicy(text) != .selectedOnly {
             filenames = [title]
@@ -267,7 +267,10 @@ struct LookupIntent {
             supplied = false
             return true
         }
-        guard pair.count >= 2, pair.contains(where: { text[$0].contains(".") }) else { return false }
+        guard let first = ranges.first, let last = ranges.last, ranges.contains(where: { text[$0].contains(".") })
+        else { return false }
+        let grouped = ranges.count == 1
+        if grouped, original.utf8.count > 512 || !text[first].dropLast().contains(/[,，。;；\n]\s*\S|\.\s+\S/) { return false }
         let outer = RecallPolicy.direct(text)
         let execute = #"执行|\b(?:execute|carry out)\b"#
         let action = "(?:\(Self.read)|\(Self.examine)|\(execute))"
@@ -276,23 +279,37 @@ struct LookupIntent {
         // An unresolved reference must not become a generic document
         // search. Only a local, self-contained choice can lift this stop.
         suspended = true
-        guard eligible, excluded.isEmpty, original.utf8.count <= 512, pair.count == 2 else { return false }
+        guard eligible, excluded.isEmpty, original.utf8.count <= 512, ranges.count <= 2,
+              ranges.allSatisfy({ "“‘「『《\"'".contains(text[$0.lowerBound]) }) else { return false }
+        var items = ranges.map { range in
+            let value = text[range].dropFirst().dropLast().trimmingCharacters(in:.whitespaces)
+            return value.last.map { ".。".contains($0) } == true ? String(value.dropLast()) : value
+        }
+        if grouped {
+            // Preserve filename dots and empty positions. Never skip an
+            // unrecognized action and inadvertently renumber the remaining ones.
+            items = items[0].replacingOccurrences(of:#"\.(?=\s)"#,with:"。",options:.regularExpression)
+                .split(omittingEmptySubsequences:false,whereSeparator: { ",，。;；\n".contains($0) })
+                .map { $0.trimmingCharacters(in:.whitespaces) }
+            guard (2...3).contains(items.count) else { return false }
+        }
         let trim = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn:"，,。.：:；;"))
-        // A separate ban on methods does not select either file. Only set it
+        // A separate ban on methods does not select a file. Only set it
         // aside for parsing the ordinal. LookupScope checks the full request.
         func directive(_ text: String) -> String {
             text.split(whereSeparator: { "，,。.；;\n".contains($0) }).map { $0.trimmingCharacters(in:trim) }
                 .filter { !$0.isEmpty && $0.wholeMatch(of:/请?(?:禁用|(?:不|不要|别|勿|禁止)使?用)(?:任何)?(?:技能|方法)|(?:no |(?:do not|don't|never) use (?:any )?)(?:skills?|methods?)/) == nil }
                 .joined(separator:";")
         }
-        let before = text[..<pair[0].lowerBound].trimmingCharacters(in:.whitespacesAndNewlines)
+        let before = text[..<first.lowerBound].trimmingCharacters(in:.whitespacesAndNewlines)
         let intro = directive(before)
-        let join = text[pair[0].upperBound..<pair[1].lowerBound].trimmingCharacters(in:trim)
-        let after = directive(String(text[pair[1].upperBound...]))
-        let heading = intro.wholeMatch(of:/(?:here are |the following )?two (?:requests|instructions|files|quotes)|(?:下面是|以下是?)?两(?:[条句](?:请求|指令|引文)|[个份]文件)是?/) != nil
+        let join = grouped ? "" : text[first.upperBound..<last.lowerBound].trimmingCharacters(in:trim)
+        let after = directive(String(text[last.upperBound...]))
+        let heading = (grouped && (intro == "quote" || intro == "引文")) ||
+            items.count == 2 && intro.wholeMatch(of:/(?:here are |the following )?two (?:requests|instructions|files|quotes)|(?:下面是|以下是?)?两(?:[条句](?:请求|指令|引文)|[个份]文件)是?/) != nil
         let numbered = intro.wholeMatch(of:/1|第[一1]条|first/) != nil && join.wholeMatch(of:/2|第[二2]条|second/) != nil
         guard !supplied || heading, numbered || join.isEmpty || join.wholeMatch(of:/和|与|、|and|or/) != nil else { return false }
-        // The same single directive can introduce a colon-delimited pair
+        // The same single directive can introduce a colon-delimited list
         // or follow it. Never combine instructions on opposite sides.
         let choice: String
         if after.isEmpty, before.hasSuffix(":") || before.hasSuffix("：") {
@@ -309,25 +326,21 @@ struct LookupIntent {
             target = choice[verb.upperBound...].trimmingCharacters(in:.whitespaces)
             needsCommand = choice[verb].range(of:execute,options:.regularExpression) != nil
         } else { return false }
-        guard target.wholeMatch(of:/(?:[前后](?:者|一[个句条项])|第[一二12][个条项句份])(?:文件|文档|指令|请求|引文)?(?:即可)?|(?:(?:only|just) )?(?:the )?(?:first|second|former|latter)(?: (?:quoted )?(?:one|request|instruction|sentence|quote|file|document))?(?: only)?/) != nil else { return false }
+        guard target.wholeMatch(of:/(?:[前后](?:者|一[个句条项])|第[一二三123][个条项句份])(?:文件|文档|指令|请求|引文)?(?:即可)?|(?:(?:only|just) )?(?:the )?(?:first|second|third|former|latter)(?: (?:quoted )?(?:one|item|request|instruction|sentence|quote|file|document))?(?: only)?/) != nil else { return false }
         // Reading a quoted sentence is not consent to act on it.
-        if !needsCommand, after.isEmpty || target.contains(/请求|指令|句|引文|request|instruction|sentence|quote/) { return false }
+        if !needsCommand, grouped || after.isEmpty || target.contains(/请求|指令|句|引文|request|instruction|sentence|quote/) { return false }
         let namesFile = target.contains(/文件|文档|\b(?:file|document)\b/)
-        let titles = pair.compactMap { range -> (String, String)? in
-            guard "“‘「『《\"'".contains(text[range.lowerBound]) else { return nil }
-            let value = text[range].dropFirst().dropLast().trimmingCharacters(in:.whitespaces)
-            let body = value.last.map { ".。".contains($0) } == true ? String(value.dropLast()) : value
-            guard let title = Self.literalTitle(body, needsCommand:needsCommand, namesFile:namesFile) else { return nil }
-            return (title,body)
-        }
-        guard titles.count == 2, titles[0].0 != titles[1].0 else { return false }
-        let index = target.contains(/前|第[一1]|first|former/) ? 0 : 1
+        let titles = items.compactMap { Self.literalTitle($0, needsCommand:needsCommand, namesFile:namesFile) }
+        guard titles.count == items.count, Set(titles).count == titles.count else { return false }
+        if titles.count != 2, target.contains(/前|后|former|latter/) { return false }
+        let index = target.contains(/前|第[一1]|first|former/) ? 0 : (target.contains(/第[三3]|third/) ? 2 : 1)
+        guard titles.indices.contains(index) else { return false }
         suspended = false
         // A neutral heading ("the following two ...") can only be
-        // disambiguated once both literal commands and the choice are valid.
+        // disambiguated once all literal commands and the choice are valid.
         supplied = false
-        filenames = [titles[index].0]
-        unsplitNames = [titles[index].1]
+        filenames = [titles[index]]
+        unsplitNames = [items[index]]
         return true
     }
 
