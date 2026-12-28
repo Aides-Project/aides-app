@@ -183,7 +183,7 @@ struct HomeReplyPlan: Sendable {
             record.sources.formUnion(versions)
         }
         record.rememberAggregate(page, chinese: chinese, offsets: &state.context.homeRunOffsets)
-        record.remember(page, question: question)
+        record.remember(page, question: question, independentText: standaloneExplanation)
         record.lastWasDraft = isDraft ? true : nil
         record.generalTail = nil
         record.generalIndices = nil

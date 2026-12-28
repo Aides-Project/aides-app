@@ -380,7 +380,7 @@ extension HomeReplyHistoryTests {
     @Test func aSuccessfulIndependentAnswerOwnsItsReferencesUntilAnExplicitReturn() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
-        for name in ["Brush", "Palette"] {
+        for name in ["Brush", "Palette", "Easel"] {
             let chat = UUID()
             _ = try await f.service.createChat(.init(title: name, role: .task, projectID: nil, areaID: nil, id: chat),
                                            deviceID: f.owner)
@@ -401,7 +401,7 @@ extension HomeReplyHistoryTests {
         }
         try await f.service.store.update { state in
             let initial = try plan("List the queued tasks", state)
-            #expect(initial.tasks.count == 2)
+            #expect(initial.tasks.count == 3)
             try initial.save(initial.answer(interpretation: nil).text, in: &state, now: .now)
             let request = try plan("Suggest two names for a park.", state)
             #expect(request.supportsGeneration && request.tasks.isEmpty)
@@ -409,19 +409,31 @@ extension HomeReplyHistoryTests {
             let output = HomeInference.Answer(output: ModelOutput(text: answer, inputTokens: 21, outputTokens: 8), retained: 0, omitted: 0)
             try request.save(answer, in: &state, now: .now, generated: output)
         }
-        var state = try #require(try StateStore<ServerState>.readExisting(directory: f.service.host.directory))
-        for phrase in ["The second one", "第二个", "Second item", "第2条"] {
+        let state = try #require(try StateStore<ServerState>.readExisting(directory: f.service.host.directory))
+        for phrase in ["The second one", "第二个", "Second item", "第2条", "How many in total?", "一共多少项？"] {
             let next = try plan(phrase, state)
-            #expect(next.tasks.isEmpty && next.items.isEmpty, "\(phrase)")
+            #expect(next.tasks.isEmpty && next.items.isEmpty && next.page.totalMatches == nil, "\(phrase)")
         }
+        let ordinaryCount = try plan("How many in total?", state)
+        #expect(ordinaryCount.modelHistory.map(\.answer) == ["1. Lake View\n2. Oak Green"])
         let back = try plan("Back to the earlier task list, how many in total?", state)
-        #expect(back.page.totalMatches == 2)
+        #expect(back.page.totalMatches == 3)
         let definition = try plan("What does “archive” mean?", state)
         #expect(definition.supportsGeneration && definition.modelHistory.isEmpty)
         let answer = "It means to store something for later."
         let reply = HomeInference.Answer(output: ModelOutput(text: answer, inputTokens: 17, outputTokens: 9), retained: 0, omitted: 0)
-        try definition.save(answer, in: &state, now: .now, generated: reply)
-        let repeatAnswer = try plan("Repeat your last response verbatim.", state)
+        try await f.service.store.update { current in
+            let currentPlan = try plan("What does “archive” mean?", current)
+            try currentPlan.save(answer, in: &current, now: .now, generated: reply)
+        }
+        let reopened = try #require(try StateStore<ServerState>.readExisting(directory: f.service.host.directory))
+        for line in ["Back to the earlier task list, how many in total?", "回到刚才清单，一共几项？"] {
+            let returned = try plan(line, reopened)
+            #expect(returned.page.totalMatches == 3 && returned.modelHistory.isEmpty, "\(line)")
+        }
+        let bare = try plan("How many in total?", reopened)
+        #expect(bare.tasks.isEmpty && bare.page.totalMatches == nil)
+        let repeatAnswer = try plan("Repeat your last response verbatim.", reopened)
         #expect(repeatAnswer.supportsGeneration && repeatAnswer.modelHistory.map(\.answer) == [answer])
     }
 
@@ -549,5 +561,50 @@ extension HomeReplyHistoryTests {
                 print("HomePlanTrend kind=\(kind) bodyBytes=\(body.utf8.count) turns=\(depth) warmup=1 n=3 medianMS=\(columns)")
             }
         }
+    }
+}
+
+
+extension HomeReplyHistoryTests {
+    @Test func aUsedHistoryDecisionCannotAuthorizeALateCommit() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let workspace = try await f.service.homeSnapshot(f.owner).workspaceID
+        let thread = UUID()
+        var action = HomeAgentAction(workspaceID: workspace, action: .ask)
+        action.conversationID = thread
+        action.language = "en"
+        action.question = "What does “glossary” mean?"
+        var saved = await f.service.store.snapshot()
+        let first = try HomeReplyPlan(action, in: saved, device: f.owner, now: .now)
+        let definition = "A list of terms."
+        let reply = HomeInference.Answer(output: ModelOutput(text: definition, inputTokens: 26, outputTokens: 5), retained: 0, omitted: 0)
+        try first.save(definition, in: &saved, now: .now, generated: reply)
+        action.question = "Repeat your last response verbatim."
+        let active = try HomeReplyPlan(action, in: saved, device: f.owner, now: .now)
+        try #require(active.supportsGeneration && active.modelHistory.count == 1)
+        let inspection = try #require(active.inspection)
+        #expect(inspection.result.required != nil && inspection.positions == [0])
+        let output = HomeInference.Answer(output: reply.output, retained: 1, omitted: 0)
+        for change in 0..<5 {
+            var invalid = saved
+            switch change {
+            case 0: invalid.app.devices.removeAll { $0.id == f.owner }
+            case 1: invalid.homeAgent?.settings.enabled = false
+            case 2: invalid.homeAgent?.conversations[0].value.archived = true
+            case 3: invalid.homeAgent?.conversations[0].value.turns[0] = .init(question: "Another question", answer: "Different")
+            default: invalid.homeAgent?.conversations.removeAll()
+            }
+            let before = invalid.homeAgent?.conversations.first?.value
+            #expect(throws: (any Error).self) { try active.save(definition, in: &invalid, now: .now, generated: output) }
+            #expect(invalid.homeAgent?.conversations.first?.value == before)
+        }
+        #expect(throws: (any Error).self) { try HomeReplyPlan(action, in: saved, device: f.peer, now: .now) }
+        action.question = "New topic. What is an index?"
+        let fresh = try HomeReplyPlan(action, in: saved, device: f.owner, now: .now)
+        #expect(fresh.modelHistory.isEmpty)
+        saved.revise()
+        try active.save(definition, in: &saved, now: .now, generated: output)
+        #expect(saved.homeAgent?.conversations.first?.value.turns.count == 2)
     }
 }

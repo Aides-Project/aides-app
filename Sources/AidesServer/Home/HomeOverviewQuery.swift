@@ -563,9 +563,10 @@ extension ServerState {
         // Keep the verified cursor for an explicit return, never attach
         // that cursor to a bare ordinal in this other conversation.
         let general = (record?.generalTail ?? 0) > 0 || record?.generalIndices?.isEmpty == false
-        let scoped = intent.language.workspace || intent.quoted || intent.language.refersToList ||
-            intent.language.priorReplyGroup || intent.earlierPopulation
-        if general, !scoped, !query.positions.isEmpty || query.absolutePosition != nil {
+        if general, !intent.language.workspace, !intent.quoted, !intent.resumesInventory,
+           query.deviceRole == nil, !query.replyCheck, query.relation == nil,
+           !query.positions.isEmpty || query.absolutePosition != nil || query.countOnly ||
+               intent.language.asksForTotal || query.focus == .more {
             return .init(.general)
         }
         let saved = record?.overviewCursor

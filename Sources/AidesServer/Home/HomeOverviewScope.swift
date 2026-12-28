@@ -263,7 +263,7 @@ struct HomeOverviewCursor: Codable, Equatable, Sendable {
 }
 
 extension HomeAgentLedger.Conversation {
-    mutating func remember(_ page: HomeOverviewPage, question: String) {
+    mutating func remember(_ page: HomeOverviewPage, question: String, independentText: Bool = false) {
         let index = value.turns.count
         pendingOrigin = page.pendingOrigin
         pendingLookup = page.pendingOrigin == nil ? page.pendingLookup : nil
@@ -273,6 +273,9 @@ extension HomeAgentLedger.Conversation {
             previousList = nil
             return
         }
+        // A term in a definition or translation is not a new task
+        // selection. Keep the old scope for an explicit, rechecked return.
+        if independentText, page.focus == .general, !HomeReplyHistory.freshTopic(question) { return }
         let subject = HomeWorkspaceLanguage.subject(question)
         let single = subject.label != nil && !subject.ambiguous && page.totalMatches == 1 && page.issue == nil
         let choosing = page.namedLookup && page.issue == .ambiguous

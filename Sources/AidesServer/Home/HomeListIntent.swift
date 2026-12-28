@@ -19,16 +19,7 @@ struct HomeListIntent {
         let parsed = HomeWorkspaceLanguage.subject(HomeReplyHistory.afterTopicBoundary(question) ?? question)
         subject = parsed
         var raw = parsed.body.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
-        // A return names the earlier list, without supplying a new title
-        // or changing its filters. Preserve the actual requested operation.
-        let revisit = /^(?:(?:go\s+)?back to (?:the |our )?(?:previous |earlier |last )?(?:task|job) list|回到(?:刚才|之前|上次|前面)?的?任务(?:清单|列表))[\s,，。.:：]+/
-        if !parsed.ambiguous, parsed.label == nil, let prefix = raw.firstMatch(of: revisit) {
-            let rest = String(raw[prefix.range.upperBound...])
-            let follow = HomeWorkspaceLanguage(rest)
-            if follow.asksForTotal || follow.continuation || follow.countOfSelection {
-                raw = rest
-            }
-        }
+        if !parsed.ambiguous, parsed.label == nil, let request = Self.returnedRequest(raw) { raw = request }
         if !parsed.ambiguous { raw = Self.scopedBody(raw) }
         let assignment = devices.isEmpty ? nil : HomeOriginClause.assignment(raw, devices: devices)
         switch assignment {
@@ -73,6 +64,24 @@ struct HomeListIntent {
         let inventory = parsed.label == nil ? HomeWorkspaceLanguage(raw).outputInventory : nil
         language = HomeWorkspaceLanguage(parsed.label == nil ? HomeWorkspaceLanguage.selection(inventory ?? raw) : raw)
         quoted = parsed.label != nil
+    }
+
+    /// Preserve the explicit return even when the remaining operation
+    /// has the same wording as a bare follow-up to an ordinary answer.
+    var resumesInventory: Bool {
+        guard !quoted, !subject.ambiguous else { return false }
+        return Self.returnedRequest(subject.body.lowercased()
+            .trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))) != nil
+    }
+
+    private static func returnedRequest(_ text: String) -> String? {
+        let revisit = /^(?:(?:go\s+)?back to (?:the |our )?(?:previous |earlier |last )?(?:task |job )?list|回到(?:刚才|之前|上次|前面)?的?(?:任务)?(?:清单|列表))[\s,，。.:：]+/
+        guard let prefix = text.firstMatch(of: revisit) else { return nil }
+        let rest = String(text[prefix.range.upperBound...])
+        let follow = HomeWorkspaceLanguage(rest)
+        guard follow.asksForTotal || follow.continuation ||
+                HomeOverviewQuery.ordinals(in: rest, comparing: false)?.isEmpty == false else { return nil }
+        return rest
     }
 
     private func has(_ phrases: String...) -> Bool {
