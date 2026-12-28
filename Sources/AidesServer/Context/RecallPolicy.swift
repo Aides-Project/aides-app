@@ -320,20 +320,15 @@ struct LookupIntent {
         let after = directive(String(text[last.upperBound...]))
         let heading = (grouped && (intro == "quote" || intro == "引文")) ||
             items.count == 2 && intro.wholeMatch(of:/(?:here are |the following )?two (?:requests|instructions|files|quotes)|(?:下面是|以下是?)?两(?:[条句](?:请求|指令|引文)|[个份]文件)是?/) != nil
-        // An attribution can introduce two quoted read requests. It is
-        // never itself an instruction, and cannot override an input limit.
-        let attributed = items.count == 2 && !supplied &&
-            (intro.wholeMatch(of:/(?:i have |here are |the following )?(?:these )?two (?:quoted )?(?:requests|instructions|lines|sentences)(?: from my notes)?/) != nil ||
-             intro.wholeMatch(of:/(?:我摘录了|以下是|下面是)?这?两(?:句话?|条(?:指令|请求|引文))(?:分别)?(?:是)?/) != nil)
         let numbered = intro.wholeMatch(of:/1|第[一1]条|first/) != nil && join.wholeMatch(of:/2|第[二2]条|second/) != nil
         guard !supplied || heading, numbered || join.isEmpty || join.wholeMatch(of:/和|与|、|and|or/) != nil else { return false }
         // The same single directive can introduce a colon-delimited list
         // or follow it. Never combine instructions on opposite sides.
         let choice: String
-        if after.isEmpty, before.hasSuffix(":") || before.hasSuffix("：") {
+        let listFollows = before.hasSuffix(":") || before.hasSuffix("：")
+        if after.isEmpty, listFollows {
             choice = intro
         } else {
-            guard intro.isEmpty || heading || numbered || attributed else { return false }
             choice = after
         }
         let target: String, needsCommand: Bool
@@ -345,7 +340,17 @@ struct LookupIntent {
             needsCommand = choice[verb].range(of:execute,options:.regularExpression) != nil
         } else { return false }
         guard target.wholeMatch(of:/(?:[前后](?:者|一[个句条项])|第[一二三123][个条项句份])(?:文件|文档|指令|请求|引文)?(?:即可)?|(?:(?:only|just) )?(?:the )?(?:first|second|third|former|latter)(?: (?:quoted )?(?:one|item|request|instruction|sentence|quote|file|document))?(?: only)?/) != nil else { return false }
-        if attributed, !heading, !needsCommand { return false }
+        // A descriptive preface cannot supply an action. Only an independent
+        // execution directive *after* the closed list can select one of its
+        // literal reads. Reject other instructions, constraints and conditions.
+        if !after.isEmpty, !intro.isEmpty, !heading, !numbered {
+            guard listFollows, needsCommand, items.count == 2,
+                  intro.wholeMatch(of: /[\p{L}\p{N} \t-]{1,96}/) != nil,
+                  !intro.contains(/\b(?:if|unless|when|whether|only|suppose|imagine)\b|若|如果|假[设如]|假定|仅|只/),
+                  intro.range(of: Self.negative + "|" + LookupScope.transform + "|^" + Self.lead + action,
+                              options: .regularExpression) == nil,
+                  LookupScope(intro) == .standard else { return false }
+        }
         // Reading a quoted sentence is not consent to act on it.
         if !needsCommand, after.isEmpty || target.contains(/请求|指令|句|引文|request|instruction|sentence|quote/) { return false }
         let namesFile = target.contains(/文件|文档|\b(?:file|document)\b/)
@@ -617,7 +622,7 @@ enum LookupScope: String, Codable, Sendable {
 
     private static let veto = #"(?:禁[止用]|不(?:允许|要|可|准|得|使用|用|调用|必|希望|需要|是让)|没有让|请勿|(?<!分)别|无需|\b(?:do not|don['’]t|never|without|no)\b)\s*"#
     private static let supplied = #"(?:当前|这|本|下|以[下上])(?:一?段|一?条|一?句|一?行)?(?:文字|文本|段落|内容|消息|话|记录)|本段|\b(?:this|these|current|following|below) (?:message|information|facts?|passage|text|line)|\b(?:text|passage|line) (?:below|above|i (?:am )?past)"#
-    private static let transform = #"润色|译|解释|改写|原文|\b(?:rewrite|summarize|edit|translate|rephrase|quote)\b"#
+    fileprivate static let transform = #"润色|译|解释|改写|原文|\b(?:rewrite|summarize|edit|translate|rephrase|quote)\b"#
 
     /// A quoted title can identify an earlier passage. Require that source
     /// in the directive itself, never in a quotation or a pasted payload.
