@@ -2427,13 +2427,14 @@ private extension TurnSession {
         let handle = "w" + UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12).lowercased()
         workspaceHandles[handle] = source
         let label = workspaceLabel(source, in: state)
-        // Discovery may disclose an ordinary title to a cloud planner, never
-        // a preview. Only read_workspace can promote a hit to model evidence.
+        // Message titles belong to the whole chat, possibly a local-only
+        // first turn. Only the handle and area/type label may identify the
+        // message to a cloud planner until read_workspace opens its text.
         var line = label
         if let hit {
             if local {
                 line += " " + Self.bounded(hit.title, bytes: 96) + " " + Self.bounded(hit.excerpt, bytes: 160)
-            } else if !source.localOnly, CloudBoundary.classify(hit.title) == .ordinary,
+            } else if source.kind != .message, !source.localOnly, CloudBoundary.classify(hit.title) == .ordinary,
                       let title = hit.title.split(whereSeparator: \.isNewline).first {
                 line += " " + Self.bounded(String(title), bytes: 64)
             }
