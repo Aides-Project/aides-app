@@ -30,7 +30,7 @@ struct PlannerFailureTests {
             try state.bind(connector)
             return try ["North-48", "Lake-36", "Unselected-72"].map { word in
                 let bytes = Data(word.utf8)
-                let doc = LibraryDocument(binding: connector.id, name: word + ".md", digest: LocalImport.digest(bytes), version: 1)
+                let doc = LibraryDocument(binding: connector.id, name: String(word.prefix { $0 != "-" }) + ".md", digest: LocalImport.digest(bytes), version: 1)
                 try LocalImport.makeDirectory(registry.file(doc.id).deletingLastPathComponent())
                 try bytes.write(to: registry.file(doc.id))
                 if state.documents == nil { state.documents = [] }
@@ -75,6 +75,7 @@ struct PlannerFailureTests {
                 }
                 #expect(n == 2)
                 #expect(request.context.blocks.contains { $0.kind == .progress && $0.label == "Lookup status" })
+                #expect(!wire.contains("No matching evidence found."))
                 #expect(wire.contains("North-48") == selected && wire.contains("Lake-36") == selected)
                 return ModelOutput(text: "The list could not be checked.", inputTokens: 16, outputTokens: 6)
             })
