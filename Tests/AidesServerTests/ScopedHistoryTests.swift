@@ -119,3 +119,42 @@ extension ScopedHistoryTests {
         #expect(try later.plan.input.reviewableText().contains("ZB74"))
     }
 }
+
+extension ScopedHistoryTests {
+    enum Limited: String, CaseIterable {
+        case send = "Do not send the second exchange to the model. Which orchard and lane did we settle on?"
+        case isolate = "不要把第2轮对话发给模型。果园和车道怎么安排？"
+        case named = "Exclude the turn about aquamarine ink. Which orchard did we choose?"
+        case namedChinese = "请跳过关于蓝紫色油墨的那一轮。果园定在哪里？"
+        case ambiguous = "Don't use the exchange about the lane. Which orchard did we choose?"
+        case absent = "Skip the exchange about a woodcut. What else did we agree?"
+        case quoted = "Translate “Do not send the second exchange to the model.” Then give the plan."
+        case comparison = "The second exchange describes an old proposal. What has changed?"
+        case correction = "Keep the lane from turn 2, but use charcoal instead of ink."
+        case withdrawn = "先不要执行第二轮提到的计划。先说明当时的提案。"
+    }
+
+    @Test(arguments: Limited.allCases)
+    func oneInseparableExchangeDoesNotSuppressAnIndependentFact(_ trial: Limited) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let first = try await chat.reply("The orchard is near the red lane.", answer:"OK.")
+        let mixed = try await chat.reply("Use aquamarine ink 蓝紫色油墨. Keep lane 21. Private detail PV48.", answer:"PV48.")
+        let copy = try await chat.reply("Repeat it.", peer:true, answer:"PV48.")
+        let independent = try await chat.reply("At the other site PV48 means copper.",answer:"OK.")
+        let ask = try await chat.submit(trial.rawValue, peer:true)
+        let plan = try await chat.plan(ask)
+        let ids = Set(plan.input.history.compactMap(\.sourceMessageID)).union(plan.trace.sources.map(\.location.id))
+        let uncertain = trial == .ambiguous || trial == .absent
+        let blocked = uncertain || [.send,.isolate,.named,.namedChinese].contains(trial)
+        #expect(ids.contains(first.claim.origin) == !uncertain)
+        #expect(ids.contains(independent.claim.origin) == !uncertain)
+        for id in [mixed.claim.origin,mixed.claim.run.id,copy.claim.origin,copy.claim.run.id] {
+            #expect(ids.contains(id) == !blocked)
+        }
+        #expect(plan.input.applicationInstructions.contains("clarify which exchange") == uncertain)
+        if blocked { #expect(try !plan.input.reviewableText().contains("Private detail")) }
+        try await chat.complete(ask,plan,answer:"OK.")
+    }
+}
