@@ -61,7 +61,7 @@ struct HomeInferenceBenchmarkTests {
         #expect(try String(contentsOf: file, encoding: .utf8) == "first")
     }
 
-    @Test func fixedLongModesRejectMissingWindowsAndAmbiguousInputs() throws {
+    @Test func fixedLongModesStayDistinctFromProductionRepliesAndRejectAmbiguousInputs() throws {
         let cases = try HomeInferenceBenchmark.cases(Data("""
         {"id":"pair","evidence":["A","B"],"window":16384}
         {"id":"pair","evidence":["A","B"],"window":32768}
@@ -77,7 +77,7 @@ struct HomeInferenceBenchmarkTests {
             #""window":8192,"mode":"reply""#,
             #""window":16384,"mode":"queuedCorrection","question":"Why?""#,
             #""window":32768,"mode":"reply","question":"Why?","requiredEvidence":[1]"#,
-            #""mode":"reply","question":"Why?""#,
+            #""mode":"reply","question":" ""#,
             #""mode":"queuedCorrection""#
         ] {
             let json = #"{"id":"pair","evidence":["A","B"],\#(fields)}"#
@@ -126,7 +126,8 @@ struct HomeInferenceBenchmarkTests {
                 requests.withLock { $0.append(request) }
                 MLXCompetitionEvent.report?(.visible)
                 return ModelOutput(text: request.homePurpose == .conversation ? "Synthetic result" : "No",
-                                   inputTokens: location.contextLength == 16_384 ? 9_000 : 17_000, outputTokens: 4)
+                                   inputTokens: location.contextLength == 8_192 ? 500 :
+                                     location.contextLength == 16_384 ? 9_000 : 17_000, outputTokens: 4)
             })
         let inference = HomeInference(library: library, client: client, allowsBackground: { true })
         let first = String(repeating: "task notes ", count: 6_400) + "Last row"
@@ -165,6 +166,13 @@ struct HomeInferenceBenchmarkTests {
         #expect(submitted[2].context.history.map(\.text) == ["Earlier?", "Pending."])
         #expect(submitted[2].homePurpose == .conversation && submitted[2].context.localOnly)
         #expect(submitted[2].localModel?.contextLength == 32_768)
+
+        let production = try await run(["mode": "reply", "question": "Review the blocked tasks.",
+                                        "evidence": ["Task one", "Task two"]], profile: model)
+        #expect(production.requestedWindow == nil && production.attemptedWindows == [8_192])
+        #expect(production.dispatches == 1 && production.inputTokens == 500)
+        let excluded = try await run(["mode": "reply", "question": "Which one?"], profile: model)
+        #expect(excluded.dispatches == 0 && excluded.error != nil)
 
         var small = model
         small.contextLength = 8_192

@@ -39,6 +39,11 @@ struct HomeQueuedCorrectionTests {
         let multiple = HomeQueuedCorrection(version: "", original: rows,
             queued: "Correction: review Shelf 111 and Shelf 182 together.")
         #expect(multiple.evidence[0].hasSuffix(rows))
+        let long = HomeQueuedCorrection(version: "", original: rows,
+            queued: "Correction: reduce Shelf 111 to 35 boxes. Apply this check to the attached list.\n" +
+                (500...650).map { "Location \($0) requires inspection." }.joined(separator: "\n"))
+        #expect(long.evidence[0].hasSuffix(rows))
+        #expect(long.evidence[1].hasSuffix(long.queued))
     }
 
     @Test(arguments: ["correction", "newTask", "peer"])
