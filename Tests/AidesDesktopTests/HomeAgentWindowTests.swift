@@ -172,12 +172,12 @@ extension HomeAgentDesktopTests {
         case overview, englishDark, compact, compactEnglish, quiet, noModel, paused, off, details, later, conversation, settings
         case settingsEnglish, compactInterrupted, compactWithdrawn, compactUpdatedTask
         case offline, withdrawn, cited, dependency, queue, editing, history, historyChinese, many, interrupted
-        case compactKeyboard
+        case compactKeyboard, queuedMessage, compactQueuedMessage
         case updatedTask
         var settingsPane: Bool { self == .settings || self == .settingsEnglish }
         var english: Bool { compact && self != .compact || [.englishDark, .noModel, .off, .later, .editing, .history, .dependency, .settingsEnglish].contains(self) }
         var dark: Bool { [.englishDark, .compactEnglish, .quiet, .details, .later, .withdrawn, .history, .queue, .settingsEnglish, .compactWithdrawn, .compactKeyboard].contains(self) }
-        var compact: Bool { [.compact, .compactEnglish, .compactInterrupted, .compactWithdrawn, .compactUpdatedTask, .compactKeyboard].contains(self) }
+        var compact: Bool { [.compact, .compactEnglish, .compactInterrupted, .compactWithdrawn, .compactUpdatedTask, .compactKeyboard, .compactQueuedMessage].contains(self) }
         var sourceWithdrawn: Bool { self == .withdrawn || self == .compactWithdrawn }
         var theme: DesktopTheme {
             switch self {
@@ -257,6 +257,19 @@ extension HomeAgentDesktopTests {
             snapshot.items = []
         case .interrupted, .compactInterrupted:
             waiting.interrupted = true
+            snapshot.items = [waiting]
+            reading.expanded = .init(waiting)
+        case .queuedMessage, .compactQueuedMessage:
+            let first = Message("Prepare a weekly summary", role: .user)
+            let pending = Message("Use the latest confirmed figures", role: .user)
+            workspace.state.chats[0].messages = [first, pending]
+            var head = RunSummary(title: home.title, chatID: home.id, inputMessageID: first.id)
+            head.status = .waiting
+            workspace.state.tasks = [head, RunSummary(title: home.title, chatID: home.id, inputMessageID: pending.id)]
+            waiting.taskID = head.id
+            waiting.queuedMessageID = pending.id
+            waiting.blockedCount = 1
+            #expect(waiting.queuedSource(in: workspace.state) == pending.id)
             snapshot.items = [waiting]
             reading.expanded = .init(waiting)
         case .queue:
