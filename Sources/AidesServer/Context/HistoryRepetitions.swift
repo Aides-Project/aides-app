@@ -67,9 +67,21 @@ extension ChatHistory {
 
         // Require a direct user statement about the same subject. One
         // common word or a matching code alone cannot identify an echo.
-        struct Claim: Equatable {
+        struct Claim {
             let value: Substring
-            var qualification: [String] = []
+            var subject: String = ""
+            var relation: String = ""
+            var lead: String = ""
+            var tail: String = ""
+
+            // The later answer may elaborate an earlier bare claim. Do not
+            // discard a qualifier that the new wording no longer contains.
+            func covers(_ old: Claim) -> Bool {
+                guard value == old.value, subject == old.subject, relation == old.relation else { return false }
+                if lead == old.lead && tail == old.tail { return true }
+                return old.lead.isEmpty && old.tail.isEmpty && !subject.isEmpty &&
+                    !(lead + " " + tail).contains(/不|未|无|别|否|禁止|\b(?:not|never|no|without)\b/)
+            }
         }
 
         func payload(_ reply: String, after original: String) -> Claim? {
@@ -90,12 +102,13 @@ extension ChatHistory {
                     let ranges = words.compactMap { clause.range(of: $0) }
                     guard let start = ranges.map(\.lowerBound).min(), let end = ranges.map(\.upperBound).max() else { continue }
                     let lead = clause[..<start].trimmingCharacters(in: .whitespaces)
-                    let source = lead.wholeMatch(of: /建议|\p{Han}{1,8}摘要指出/) != nil ? "" : lead
+                    let source = lead.wholeMatch(of: /the|an?|建议|\p{Han}{1,8}摘要指出/) != nil ? "" : lead
                     let tail = reply[key.endIndex...].prefix { !$0.isNewline && !".。!！?？;；:：,，".contains($0) }
                     var detail = prefix[end...].trimmingCharacters(in: .whitespaces)
                     if detail.wholeMatch(of: /是|定为|用|is/) != nil { detail = "" }
                     else if detail.hasPrefix("仍然") { detail.removeFirst(2) }
-                    return Claim(value: key, qualification: [source, String(clause[start..<end]), detail, String(tail)])
+                    return Claim(value: key, subject: String(clause[start..<end]), relation: detail,
+                                 lead: source, tail: tail.trimmingCharacters(in: .whitespaces))
                 }
                 return nil
             }
@@ -152,7 +165,7 @@ extension ChatHistory {
                 lastReport = nil
                 continue
             }
-            if let previous = lastReport, previous.value == key,
+            if let previous = lastReport, key.covers(previous.value),
                taskTurns[previous.index][0].text != text || Self.reportQuestion(text, repeatedPromptReply: answer.text) {
                 omitted.formUnion(taskTurns[previous.index].map(\.id))
             }
