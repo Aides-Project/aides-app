@@ -203,7 +203,8 @@ enum HomeReplay {
                 case "propose", "deny", "noise", "link", "move", "moveOther", "cancelEvent",
                      "revokeCalendar", "fail", "recover", "failOther", "recoverOther":
                     step.taskStatus = try await host.change(event, on: service, device: device, now: now)
-                case "startTask", "completeTask", "waitTask", "failTask", "resumeTask", "cancelTask", "excludeTask":
+                case "startTask", "completeTask", "waitTask", "failTask", "resumeTask", "cancelTask",
+                     "excludeTask", "pauseTaskSource", "archiveTaskChat":
                     guard let task else { throw Invalid.input }
                     try await HomeReplayTasks.change(event.op, task: task, on: service, device: device, value: event.value)
                 default:

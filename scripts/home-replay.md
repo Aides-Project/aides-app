@@ -55,6 +55,8 @@ Initial `status` defaults to `queued`. The fixture first submits completed, fail
 | `startTask` | Claim the next eligible task through the serial reply queue. An occupied worker or a different next task gives 409. |
 | `waitTask`, `failTask`, `completeTask` | Simulate a worker result for the running task. Completion commits a fixed mock reply and one call receipt. No model runs. The event device must still be paired and selects the observation view. |
 | `resumeTask`, `cancelTask` | Retry an interrupted reply or cancel work through the selected device's task service. |
+| `pauseTaskSource` | Pause automatic memory for the selected task’s chat. The source disappears from Home. `"value":false` resumes that scope and rechecks surviving grants and history. |
+| `archiveTaskChat` | Archive the selected task’s chat through the ordinary chat service. This permanently retires dependent Home answers even during a pause. |
 | `excludeTask` | Exclude the original user message from context using the selected device's memory controls. `"value":false` reopens admission for future requests. It cannot restore revoked history or the old task's original admission. |
 
 The `updated` example asks about two jobs, commits one reply, reopens the workspace and asks about the second row. Compare the owner's `taskVersion` across the first and fourth steps with `turns[0].tasks[].version`. The original answer stays intact and `updatedTaskIDs` identifies the changed row. Excluding its source then removes the dependent conversation. The `device-filter`, `worker` and `bound` examples deliberately include rejected requests.

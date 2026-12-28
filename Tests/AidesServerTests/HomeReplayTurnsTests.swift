@@ -5,6 +5,27 @@ import Testing
 @testable import AidesServer
 
 extension HomeReplayTests {
+    @Test func pairedSourcePauseCanResumeOnlyUntilTheOriginalChatIsArchived() async throws {
+        let story = #"""
+        {"id":"pause","fixture":"tasks","tasks":[{"id":"finished","title":"Outline","status":"completed"}],"events":[
+          {"op":"ask","conversation":"mine","text":"Which tasks completed?"},
+          {"op":"pauseTaskSource","task":"finished","device":"peer"},
+          {"op":"restart"},{"op":"ask","conversation":"mine","text":"What about the first one?"},
+          {"op":"pauseTaskSource","task":"finished","value":false},{"op":"snapshot"},
+          {"op":"pauseTaskSource","task":"finished"},{"op":"archiveTaskChat","task":"finished","device":"peer"},
+          {"op":"pauseTaskSource","task":"finished","value":false},{"op":"snapshot"}
+        ]}
+        """#
+        let steps = try await HomeReplay.run(Data(story.utf8)).steps
+        let first = try #require(steps[0].snapshot?.conversations.first)
+        #expect(first.turns.first?.tasks?.count == 1)
+        #expect(steps[1].taskStatus == nil && steps[3].status == 409)
+        #expect(steps[4].taskStatus == .completed)
+        #expect(steps[5].snapshot?.conversations == [first])
+        #expect(steps[7].status == 200 && steps[8].status == 200)
+        #expect(steps[9].snapshot?.conversations.isEmpty == true)
+    }
+
     @Test func handlesStayInOneStoryAndDoNotGrantAccessToAnotherDevice() async throws {
         let story = #"""
         {"id":"bound","fixture":"approval","events":[

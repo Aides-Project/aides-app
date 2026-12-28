@@ -75,6 +75,16 @@ enum HomeReplayTasks {
         switch op {
         case "cancelTask": _ = try await service.cancelTask(task, deviceID: device)
         case "resumeTask": _ = try await service.resumeTask(task, deviceID: device)
+        case "archiveTaskChat":
+            let state = await service.store.snapshot()
+            guard let index = state.homeRunOffset(task) else { throw Invalid.fixture }
+            _ = try await service.archive(id: state.runs[index].chatID, report: nil, deviceID: device)
+        case "pauseTaskSource":
+            try await service.store.update { state in
+                guard let index = state.homeRunOffset(task) else { throw Invalid.fixture }
+                let scope = ContextScope.chat(state.runs[index].chatID)
+                try state.editMemory(.init(state.contextRevision ?? 0, .automatic(scope, !(value ?? true))), device: device)
+            }
         case "excludeTask":
             try await service.store.update { state in
                 guard let offset = state.homeRunOffset(task) else { throw Invalid.fixture }
