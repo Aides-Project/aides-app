@@ -24,12 +24,17 @@ package enum FileAction: String, Codable, Sendable, CaseIterable {
     /// never evidence that a device wrote anything. Mask just the reported
     /// occurrence so a second action anywhere still requires review.
     package static func onlyReportsCompletedSave(_ text: String) -> Bool {
-        let part = #"[^请，。！？；：\n,.!?;:]"#
+        let part = #"[^请你您，。！？；：\n,.!?;:]"#
         let object = #"(?:[把将]\#(part){1,40}?)?"#
-        let speaker = #"^\s*我(?:们)?(?:刚刚?)?(?:在\#(part){1,16}?)?"#
-        let aspect = #"(?=保存(?:[好完]?[了过]|[到在为成]\#(part){1,24}了))"#
+        // Completion can apply to coordinated verbs. Keep the subject and
+        // conjunction bounded; don't skip over a request to a second person.
+        let joined = #"(?:[\p{Han}&&[^请你您]]{1,4}并(?:且)?)?"#
+        let location = #"(?:在\#(part){1,16}?)?"#
+        let speaker = #"(?:^\s*|是)我(?:们)?(?:刚刚?|[上昨前去]个?[天日周月年])?\#(location)"#
+        let aspect = #"(?=保存(?:[好完]?[了过]|的|[到在为成]\#(part){1,24}了))"#
         let status = #"(?:^|[：:]|显示\#(part){0,16}?)\s*(?=保存(?:成功|完成)\s*$)"#
-        let completed = #"(已(?:经)?\#(object)|\#(speaker)\#(object)\#(aspect)|\#(status))保存"#
+        let prefix = #"已(?:经)?\#(object)\#(joined)"#
+        let completed = #"(\#(prefix)|\#(speaker)\#(object)\#(joined)\#(aspect)|\#(status))保存"#
         let noun = #"\b(the |a )save (?=(?:succeeded|was successful)\b)"#
         var reported = false
         for clause in text.split(whereSeparator: { "，。；\n,.;".contains($0) }) {

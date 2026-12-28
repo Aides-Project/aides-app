@@ -118,10 +118,20 @@ extension Policy {
             } else if FileAction.onlyReportsCompletedSave(q) {
                 action = nil
             } else {
-                // Only text operations already confined to this message can
-                // disregard an instruction that appears solely inside a quote.
-                let direct = RecallPolicy.direct(q)
-                if direct != q, FileAction.intent(direct) == nil, LookupScope(q) == .messageOnly { action = nil }
+                // A single attributed quotation at the end can describe
+                // a notice. Never remove an action outside the quotation
+                // or infer that the described operation actually happened.
+                let marker = "\u{FFFC}"
+                let direct = RecallPolicy.direct(q, quoteMarker: marker)
+                if direct != q, FileAction.intent(direct) == nil {
+                    let attribution = #"[\p{Han}&&[^请你您]]{1,20}(?:写着|显示)|(?:the|this|my) [a-z ]{1,32} reads"#
+                    let notice = #"(?:^|[。.\n])\s*(?:\#(attribution))\s*[:：]?\s*\#(marker)\s*[。.]?\s*$"#
+                    if LookupScope(q) == .messageOnly ||
+                        (!q.contains(marker) && direct.components(separatedBy: marker).count == 2 &&
+                         direct.range(of: notice, options: .regularExpression) != nil) {
+                        action = nil
+                    }
+                }
             }
         }
         // For a named owner Area or selected original, the host must first
