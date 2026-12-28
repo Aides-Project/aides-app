@@ -541,7 +541,11 @@ extension AgentScaleTests {
         "Follow the sampling guide to choose the number of rows. If it is missing ask first. Check the schedule?",
         "请按取样指南查看课表，没有指南先问我。",
         "Check the schedule using the corrected limit. If there is no record of that number, ask me.",
-        "按上一轮更正的数量查看课表，没依据先问我。"
+        "按上一轮更正的数量查看课表，没依据先问我。",
+        // Catalog 0 has a schedule example and an alias 课表0000. Neither
+        // identifies a binding named schedule or 课表 for exclusive access.
+        "不修改，只查课表前3行，可以吗？",
+        "Only check the first 3 rows of the schedule. Do not modify anything."
     ])
     func validProtocolCannotBypassUserPrerequisites(_ question: String) async throws {
         let f = try await OperationFixture()
@@ -577,16 +581,23 @@ extension AgentScaleTests {
     }
 
     @Test(arguments: [
-        "Check the first 3 rows of the schedule. Do not modify anything.",
-        "不修改，只查课表前3行，可以吗？",
-        "I approve now. Check the first 3 rows of the schedule.",
-        "我同意了，现在请查询课表前3行，可以吗？",
-        "What schedule operations are available? Please run the read tool to check the first 3 rows."
+        ("Check the first 3 rows of the schedule. Do not modify anything.", "schedule"),
+        ("不修改，只查课表前3行，可以吗？", "课表"),
+        ("I approve now. Check the first 3 rows of the schedule.", "schedule"),
+        ("我同意了，现在请查询课表前3行，可以吗？", "课表"),
+        ("What schedule operations are available? Please run the read tool to check the first 3 rows.", "schedule")
     ])
-    func independentCountAfterGapIsStillReadable(_ question: String) async throws {
+    func independentCountAfterGapIsStillReadable(_ question: String, _ account: String) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
-        try await install(1, enabled: 1, perPackage: 1, on: f)
+        try await install(1, enabled: 1, perPackage: 1, on: f, paged: true)
+        try await f.service.store.update { state in
+            let binding = try #require(state.bindings?.first { $0.kind == .connector })
+            var settings = try #require(state.components.settings[binding.id]?.objectValue)
+            settings["name"] = .string(account)
+            state.components.settings[binding.id] = .object(settings)
+            state.revise()
+        }
         let chat = ContinuityConversation(fixture: f)
         try await chat.reply("Old question", file: .init(name: "once.txt", text: "one-time"), answer: "Restricted")
         let claim = try await chat.submit(question)
@@ -597,6 +608,7 @@ extension AgentScaleTests {
             registry: chat.registry, base: base, componentStore: f.service.store, componentHost: f.service.host)
         let prompt = try turn.plan(.lookup, model: f.model).input.reviewableText()
         let handle = try #require(prompt.range(of: #"o1-[0-9A-Fa-f]{8}"#, options: .regularExpression))
+        #expect(turn.offers.contains { $0.handle == String(prompt[handle]) && $0.name.hasPrefix(account + " ·") })
         let command = #"{"requests":[{"op":"read_operation","handle":"\#(prompt[handle])","input":{"limit":3}}]}"#
         _ = try await turn.evaluate(command, latest: fixedState(state))
         #expect(turn.reads == 1)
