@@ -27,7 +27,9 @@ extension TaskContext {
             guard let anchor = history.localPairs[id], anchor.reply != id,
                   anchor.slot < turns.endIndex - Self.nearbyTurns,
                   let thread = Self.linkedThread(subject, in: history, recent: recent, selected: [id], earlier: true),
-                  thread.count == 3, thread.contains(where: { !ranked.contains($0[0].id) }) else { continue }
+                  let next = thread.dropFirst().first,
+                  thread.count == 3 || DecisionResponse(next[0].text) != nil,
+                  thread.contains(where: { !ranked.contains($0[0].id) }) else { continue }
             var group = [(Message, DecisionRelation?)]()
             for index in thread.indices {
                 let user = thread[index][0]
@@ -53,11 +55,13 @@ extension TaskContext {
             return Set(hits)
         }
         func eligible(_ pair: [Message]) -> Bool {
-            guard recent.contains(pair[0].id) != earlier, recent.contains(pair[1].id) != earlier,
-                  let grant = history.localPairs[pair[0].id], grant.reply == pair[1].id,
+            guard let grant = history.localPairs[pair[0].id], grant.reply == pair[1].id,
                   !grant.derived, !history.restrictedIDs.contains(grant.reply),
                   pair[0].text.utf8.count <= 512, pair[1].text.utf8.count <= 768 else { return false }
-            if earlier, history.original(forSelectedReply: pair[1].id)?.id != pair[0].id { return false }
+            if earlier {
+                guard !recent.contains(pair[0].id), !recent.contains(pair[1].id),
+                      history.original(forSelectedReply: pair[1].id)?.id == pair[0].id else { return false }
+            } else if !recent.contains(pair[0].id) || !recent.contains(pair[1].id) { return false }
             return !startsScope(pair[0].text) && RecallPolicy.direct(pair[0].text) == pair[0].text
         }
         // A selected acknowledgement can end a short thread. Check at
@@ -108,9 +112,19 @@ extension TaskContext {
                         let named = HistoryQuery(user).identifiers
                         guard named.isEmpty || !named.isDisjoint(with: keys) else { break }
                     }
-                    let reference = user.lowercased().contains(/我[们俩]|[他她它]|[这那]\p{Han}|\b(?:he|she|they|it|we|them|these|those|this|that)\b/)
                     let fields = matches.subtracting(theme)
-                    guard answers || sideDetail || reference || fields.count >= 2 else { break }
+                    if !answers, !sideDetail, fields.count < 2 {
+                        let line = user.lowercased()
+                        let pointer = line.contains(/[这那]\p{Han}|\b(?:these|those|this|that)\b/)
+                        if !pointer {
+                            guard line.contains(/我[们俩]|[他她它]|\b(?:he|she|they|it|we|them)\b/) else { break }
+                            // A personal pronoun alone cannot link a new
+                            // story to an old decision. For the third turn,
+                            // require a question to which the preceding
+                            // statement could have supplied the referent.
+                            if earlier, i > root + 1, !anchor[1].text.contains(where: { "?？".contains($0) }) { break }
+                        }
+                    }
                     needsBoth = true
                 }
                 group.insert(pair[0].id)

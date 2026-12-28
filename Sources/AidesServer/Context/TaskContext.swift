@@ -408,8 +408,8 @@ extension TaskContext {
               !Self.continues(question), !Self.startsScope(question) else { return }
         let subject = HistoryQuery(String(question.prefix { !"?？".contains($0) }))
         guard subject.searchTerms.count >= 2, !subject.hasIdentifier else { return }
-        if !ranked.isEmpty, !Self.historical(question), !Self.hasChoice(question),
-           question.contains(where: { "?？".contains($0) }) {
+        if !ranked.isEmpty, question.contains(where: { "?？".contains($0) }),
+           !Self.historical(question), !Self.hasChoice(question) {
             retainEarlierThread(subject, in: history, recent: recent, ranked: ranked)
         }
         let occupied = Set(quotes.map(\.original.id)).union(suppressed).union(retained)
