@@ -69,3 +69,33 @@ struct ProseHistoryRepetitionTests {
         #expect(sent.contains(next.claim.origin) && sent.contains(next.claim.run.id))
     }
 }
+
+extension ProseHistoryRepetitionTests {
+    @Test func repeatedAsidesCannotTakeEverySlotInAutomaticSearch() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let first = try await chat.reply("I inspected the orchard kiln. The hinge snapped.", answer: "Noted.")
+        let aside = "The orchard kiln door stayed shut during firing."
+        var replies = [UUID]()
+        for n in 0..<10 {
+            let entry = "Tide journal, day \(n). " + String(repeating: "A tern passed a buoy, then a seal dived. ", count: 16)
+            let sent = try await chat.reply(entry, answer: aside)
+            replies.append(sent.claim.run.id)
+        }
+        for n in 0..<6 {
+            try await chat.reply("背景描写 \(n)", answer: String(repeating: "A green umbrella. ", count: 250))
+        }
+        let query = "What happened to the orchard kiln door during firing?"
+        let claim = try await chat.submit(query, peer: true)
+        let state = await chat.service.store.snapshot()
+        let thread = try #require(state.app.chats.first { $0.id == f.chat.id })
+        let index = try #require(thread.messages.firstIndex { $0.id == claim.origin })
+        let history = ChatHistory(state, chat: thread, before: index, work: claim.run, local: true)
+        let hits = history.search(query, automatic: true).map(\.id)
+        #expect(hits.contains(first.claim.origin))
+        let latest = try #require(replies.last)
+        #expect(hits.contains(latest))
+        for id in replies { #expect(history.search(id.uuidString).first?.id == id) }
+    }
+}
