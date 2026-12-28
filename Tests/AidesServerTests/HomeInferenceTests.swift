@@ -260,6 +260,25 @@ struct HomeInferenceTests {
         #expect(request.context.blocks.map(\.text) == Self.facts)
     }
 
+    @Test func detailedQuestionsAndDraftsKeepTheirPromptAndFullAllowance() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let test = try await Fixture(root: root)
+        let body = String(repeating: "A complete sentence. ", count: 100)
+        let engine = test.inference { ModelOutput(text: body, inputTokens: 315, outputTokens: 600) }
+        let questions = ["Compare all five options in detail.", "把草稿扩写为五个完整段落。"]
+        for (index, question) in questions.enumerated() {
+            let answer = try await engine.reply(model: test.model, question: question, evidence: Self.facts,
+                                                language: index == 0 ? "en" : "zh", drafting: index == 1) {}
+            #expect(answer.text == body)
+        }
+        let requests = test.calls.withLock { $0 }
+        #expect(requests.count == 2 && requests.map { $0.context.currentMessage.text } == questions)
+        #expect(requests.allSatisfy { $0.maxOutputTokens == 1_024 && $0.requiresCompleteOutput })
+        #expect(requests[0].context.applicationInstructions != requests[1].context.applicationInstructions)
+        #expect(requests.allSatisfy { $0.context.localOnly && $0.context.blocks.map(\.text) == Self.facts })
+    }
+
     @Test func dispatchIsRevalidatedAndAnAlreadyStartedCallIsNeverRetried() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

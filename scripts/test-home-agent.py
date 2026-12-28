@@ -3,6 +3,8 @@
 import argparse
 import datetime
 import fcntl
+import json
+import time
 import runpy
 import tempfile
 import uuid
@@ -12,7 +14,55 @@ fixtures = runpy.run_path(str(Path(__file__).with_name("test-server.py")))
 Client, Server, require = (fixtures[key] for key in ("Client", "IsolatedServer", "require"))
 
 
-def exercise(server, installed=None):
+def check_answers(a, b, workspace, model):
+    """Record only synthetic answer text and latency, never device or task tokens."""
+    def ask(thread, name, prompt, language="en"):
+        query = dict(workspaceID=workspace, action="ask", question=prompt,
+                     language=language, conversationID=thread)
+        start = time.monotonic()
+        result = a.request("POST", "/home/action", query, timeout=105)
+        ms = round((time.monotonic() - start) * 1000)
+        turn = next(row for row in result["conversations"] if row["id"].lower() == thread.lower())["turns"][-1]
+        text = turn["answer"]
+        require(text.strip() and "<think" not in text.lower() and "</think" not in text.lower(),
+                "Unusable Home answer")
+        print("SYNTHETIC", json.dumps(dict(name=name, elapsedMS=ms, answer=text, sources=len(turn.get("tasks", []))),
+                                      ensure_ascii=False), flush=True)
+        require(not b.request("GET", "/home")["conversations"], "Home answers crossed devices")
+        return turn
+
+    # One explicitly provided scenario, then a correction in the same private thread.
+    private = str(uuid.uuid4())
+    ask(private, "before", "现在是 09:05。西厅的麦克风已经验收。东厅必须场地和麦克风两项均验收后才能开放。"
+        "东厅场地已验收，但麦克风还没收到检测结果。现在能开放东厅吗？接下来先做什么？", "zh")
+    ask(private, "after", "更正，09:10 东厅麦克风也已验收通过，其他条件不变。现在东厅能开放了吗？", "zh")
+    ask(str(uuid.uuid4()), "detail", "Describe four different ways to organize a bookshelf. "
+        "Give one numbered line for each, with an advantage and disadvantage.")
+
+    # Create two real task receipts. Check source identity after interpretation
+    # and fail closed after archiving the referenced chat on the other device.
+    for title in ["Lantern layout", "Maple index"]:
+        chat = next(c for c in a.post("/chats", dict(title=title, role="task"))["threads"] if c["title"] == title)
+        a.post(f'/chats/{chat["id"]}/messages', dict(text="Prepare " + title, modelID=model))
+        fixtures["wait_for_reply"](a, chat["id"], "Test model received: Prepare " + title)
+    work = a.state()
+    thread = str(uuid.uuid4())
+    first = ask(thread, "list", "Which tasks just finished?")
+    require(len(first.get("tasks", [])) == 2, "Expected two current sources")
+    ref = first["tasks"][1]
+    latest = ask(thread, "detail-source", "What should I do about the second one?")
+    require(latest.get("tasks") == [ref], "The second source changed across turns")
+    check = dict(workspaceID=workspace, action="openTask", conversationID=thread, task=ref)
+    a.post("/home/action", check)
+    require(a.state()["tasks"] == work["tasks"], "Home changed the original tasks")
+    b.post(f'/chats/{ref["chatID"]}/archive', {})
+    a.post("/home/action", check, status=409)
+    require(all(row["id"].lower() != thread for row in a.request("GET", "/home")["conversations"]),
+            "The archived source remained visible in an earlier answer")
+    print("PASS synthetic answers, source identity, authorized lookup and paired withdrawal")
+
+
+def exercise(server, installed=None, answers=False):
     invitation = server.invite()
     anon = server.start()
     anon.request("GET", "/home", status=401)
@@ -144,6 +194,8 @@ def exercise(server, installed=None):
                 "Local Home created or changed ordinary work")
         print("PASS unsent draft revision preserves a detail from the preceding turn")
         print("PASS installed local Home model, private multi-turn context and no extra ordinary task")
+        if answers:
+            check_answers(a, b, workspace, model)
     b.request("DELETE", "/devices/" + owner["deviceID"])
     a.request("GET", "/home", status=401)
     print("PASS independent ordinary chat, deletion boundary and membership revocation")
@@ -155,7 +207,10 @@ if __name__ == "__main__":
     parser.add_argument("--models", type=Path)
     parser.add_argument("--model")
     parser.add_argument("--lock", type=Path)
+    parser.add_argument("--check-answers", action="store_true", help="Print synthetic answers and end-to-end latency")
     args = parser.parse_args()
+    if args.check_answers and not args.model:
+        parser.error("Answer evaluation requires an installed local model.")
     if any([args.models, args.model, args.lock]) and not all([args.models, args.model, args.lock]):
         parser.error("Supply --models, --model and --lock together.")
     if args.model and (not args.model.isascii() or not args.model.replace("-", "").replace(".", "").isalnum()):
@@ -175,7 +230,7 @@ if __name__ == "__main__":
                 fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
                 print("MLX acquired", datetime.datetime.now().astimezone().isoformat(), flush=True)
                 try:
-                    exercise(server, args.model)
+                    exercise(server, args.model, args.check_answers)
                 finally:
                     server.stop()
             print("MLX released", datetime.datetime.now().astimezone().isoformat(), flush=True)
