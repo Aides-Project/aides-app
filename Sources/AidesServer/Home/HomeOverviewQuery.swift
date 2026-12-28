@@ -206,7 +206,7 @@ struct HomeOverviewQuery {
         }
         let oneReference = intent.singleReference && !intent.wholeWorkspace &&
             (!intent.asksAboutStart || !language.workspace || language.refersToObject)
-        if !exact && (retryAdvice || oneReference || (replyCheck && !language.workspace)) {
+        if !exact && (retryAdvice || oneReference || (replyCheck && (!language.workspace || language.priorReplyGroup))) {
             focus = .detail
             return
         }
@@ -460,7 +460,9 @@ extension ServerState {
         let comparing = query.compare
         let retry = query.retryAdvice
         var exceptions = query.replyCheck
-        let whole = !query.currentPage && !intent.singleReference && query.focus == .detail && query.positions.isEmpty && absolute == nil && (fromList || exceptions || query.countOnly)
+        let groupCheck = exceptions && intent.language.priorReplyGroup
+        let whole = !query.currentPage && (groupCheck || !intent.singleReference) &&
+            query.focus == .detail && query.positions.isEmpty && absolute == nil && (fromList || exceptions || query.countOnly)
         if query.focus == .detail && absolute == nil && !whole {
             guard !conversation.turns.isEmpty else {
                 if !query.requiresList, !query.countOnly, query.positions.isEmpty, items.count == 1 { return .init(.detail, rows: [row(items[0])]) }

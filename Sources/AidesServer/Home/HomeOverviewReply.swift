@@ -76,8 +76,8 @@ extension HomeOverviewPage {
                 return [zh ? "提问时可核实的 \(total) 项任务都已生成回复。外部操作是否完成，请查看原任务回执。" :
                     "At query time, all \(total) verified tasks had replies. Check the original receipts for external actions."]
             }
-            lines.append(zh ? "提问时可核实的 \(total) 项任务中，\(replyCount) 项已生成回复，\(missing) 项还没有。以下仅列未生成回复的任务。" :
-                "Of \(total) tasks verified at query time, \(replyCount) have replies and \(missing) do not. Only tasks without a reply are listed below.")
+            lines.append(zh ? "提问时可核实的 \(total) 项任务中，\(replyCount) 项已生成回复，\(missing) 项还没有。外部操作请核对原任务回执。以下仅列未生成回复的任务。" :
+                "Of \(total) tasks verified at query time, \(replyCount) have replies and \(missing) do not. Verify external actions in the original receipts. Only tasks without a reply are listed below.")
         }
         if rows.isEmpty {
             if continuation && totalMatches == 0 {

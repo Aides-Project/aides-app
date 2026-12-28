@@ -21,7 +21,8 @@ extension HomeWorkspaceLanguage {
         remove(#"\b(?:did\s+)?(?:we|they|i|you|them)\s+complete\b"#, replacing: " completed ")
         remove(#"\b(?:page by page|one page at a time|(?:starting |beginning )(?:with |from )(?:the )?most recent(?: first)?)\b"#)
         remove(#"\btasks'\s+"#, replacing: " tasks ")
-        if !question.checksReplies {
+        let predicate = HomeWorkspaceLanguage(String(original.prefix { !"?!.;".contains($0) }))
+        if !predicate.checksReplies {
             remove(#"\bgot (?:a |their )?repl(?:y|ies)\b"#, replacing: " completed ")
         }
         let parts = line.split(whereSeparator: { "?!;.".contains($0) })

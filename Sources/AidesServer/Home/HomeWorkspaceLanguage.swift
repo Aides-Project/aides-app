@@ -70,14 +70,17 @@ struct HomeWorkspaceLanguage {
     /// Keep qualifiers intact for normal device, name and scope checks.
     var outputInventory: String? {
         guard mentions("回复", "答复", "回应", "repl", "response", "answer"),
-              !refersToList, !refersToObject, !unsupportedFilter,
+              !priorReplyGroup, !refersToObject, !unsupportedFilter,
               !mentions("任务", "待办", "例外", "还没", "未", "不", "没有", "缺", "之前", "刚才", "上次", "改写", "翻译", "原文"),
               words.isDisjoint(with: ["tasks", "task", "job", "jobs", "not", "t", "never", "no", "missing",
                   "exceptions", "previous", "above", "those", "these", "them", "first", "last", "external"]),
               HomeWriting(question: text) == .none else { return nil }
 
         if mentions("回复", "答复", "回应") {
-            guard mentions("列", "显示", "查看", "所有", "全部", "每条", "有哪些", "多少", "几条") else { return nil }
+            // Quantifying a noun ("所有已生成的回复") selects records.
+            // A universal predicate ("是否都已生成回复") checks coverage.
+            guard !mentions("都", "是否", "是不是", "吗", "了没", "整组", "一组", "如果", "哪些没"),
+                  mentions("列", "显示", "查看", "所有", "全部", "每条", "有哪些", "多少", "几条") else { return nil }
             let pattern = #"(?:已经|已)?(?:生成|完成|结束)(?:了)?的?(?:回复|答复|回应)"#
             guard text.range(of: pattern, options: .regularExpression) != nil else { return nil }
             return text.replacingOccurrences(of: pattern, with: "已完成任务", options: .regularExpression)
@@ -97,18 +100,32 @@ struct HomeWorkspaceLanguage {
         return text.replacingOccurrences(of: pattern, with: "completed tasks", options: .regularExpression)
     }
 
+    var priorReplyGroup: Bool {
+        refersToList || mentions("这组", "那组", "整组", "其中", "这份", "刚才列", "前面列", "这一批",
+                                 "in the list", "on the list", "of the list", "the whole set", "the entire group", "previous list")
+    }
+
     var checksReplies: Bool {
         guard mentions("回复", "答复", "回应", "replied", "reply", "replies", "response", "answered") else { return false }
-        return !words.isDisjoint(with: ["all", "every", "exceptions"]) ||
-            mentions("每个", "全部", "都", "一组", "例外", "哪些还", "哪些没",
-                     "which ones", "any missing", "any without", "still missing")
+        return priorReplyGroup || !words.isDisjoint(with: ["all", "every", "each", "exceptions", "missing", "without", "unanswered"]) ||
+            mentions("每个", "全部", "都", "一组", "例外", "还没", "哪些没", "未生成", "哪些未",
+                     "which ones", "no reply", "no response", "no replies")
     }
 
     /// A number modifying "all tasks" is an assertion to verify. Never
     /// treat it as a title, a row number or an authorized population size.
     var replyPopulation: (text: String, count: Int?) {
-        var subject = text.replacingOccurrences(of: #"\b(?:receive[ds]?|get|got|have|has)\s+(?:a |an |their )?(?:repl(?:y|ies)|responses?)\b"#,
-                                                with: " ", options: .regularExpression)
+        var subject = text
+        // Discard only the reply predicate and exception-display clause.
+        // Unknown qualifiers still have to pass normal scope resolution.
+        for pattern in [
+            #"\b(?:(?:receive[ds]?|get|got|have|has|generated?|produced?|missing|without)\s+)?(?:a |an |their |no )?(?:repl(?:y|ies)|responses?|answered)\b"#,
+            #"\b(?:list|show|find|name)\s+(?:any |the )?exceptions?\b"#,
+            #"(?:还没|没有|尚未|是否|已|已经|有|未|都|还|生成|了)*(?:回复|答复|回应)"#,
+            #"(?:列出|找出|有)?例外"#
+        ] {
+            subject = subject.replacingOccurrences(of: pattern, with: " ", options: .regularExpression)
+        }
         guard let range = subject.range(of: #"\ball\s+[0-9]+\s+(?:tasks|jobs)\b"#, options: .regularExpression),
               let number = Int(subject[range].filter(\.isNumber)), number > 0 else { return (subject, nil) }
         subject.replaceSubrange(range, with: "all tasks")

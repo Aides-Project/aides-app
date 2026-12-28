@@ -87,6 +87,29 @@ struct HomeOverviewScopeTests {
         }
     }
 
+    @Test func groupCoverageReusesTheVerifiedPopulationInsteadOfFindingOnlyPositiveReplies() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        _ = try await queue(11, in: f)
+        var state = await f.service.store.snapshot()
+        let id = UUID()
+        let list = try plan("Which tasks are queued?", in: state, by: f.owner, id: id)
+        try list.save(list.answer(interpretation: nil).text, in: &state, now: .now)
+        for question in ["全都生成回复了吗？没有的话请列出。", "这组任务是否全部已生成回复？",
+                         "Has each one produced a reply? List the exceptions.", "How many of those have been answered?",
+                         "刚才那些里有几条还没回复？", "Does every entry in the list have a generated response? Was it delivered?"] {
+            let answer = try plan(question, in: state, by: f.owner, id: id)
+            #expect(answer.page.replyCount == 0 && answer.page.totalMatches == 11, "\(question)")
+            #expect(answer.tasks.count == 8 && !answer.supportsGeneration)
+            let peer = try plan(question, in: state, by: f.peer, id: UUID())
+            #expect(peer.tasks.isEmpty && peer.page.totalMatches == nil && !peer.supportsGeneration)
+        }
+        for question in ["整个工作区的任务都已经生成回复了吗？", "Have all tasks received replies? List the exceptions."] {
+            let answer = try plan(question, in: state, by: f.peer, id: UUID())
+            #expect(answer.page.totalMatches == 11 && answer.page.replyCount == 0, "\(question)")
+        }
+    }
+
     @Test func requestedSizeCannotSubstituteForARecheckedReplyPopulation() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
