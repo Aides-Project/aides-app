@@ -83,7 +83,10 @@ struct ReadConditions: Sendable {
         // It cannot authorize a read or supply a second target.
         let command = #"\b(?:check|read|inspect|open|show|fetch|access)\b(?!-)|[读查看]|打开|访问"#
         let quoted = text != raw && !operations.isEmpty
-        let page = rowCeiling != nil && (matches(#"\bfirst\b|前"#) || text.contains(" · "))
+        let menu = text.contains(" · ") && operations.contains {
+            Self.pagedList($0) && text.localizedCaseInsensitiveContains($0.component + " · ")
+        }
+        let page = rowCeiling != nil && (matches(#"\bfirst\b|前"#) || menu)
         let selectedList = operations.contains { $0.explicit && Self.pagedList($0) }
         // Picking a list is not a request to execute a quotation. Look
         // for an independent instruction outside it before inspecting names.
@@ -98,7 +101,7 @@ struct ReadConditions: Sendable {
         }
         let alternatives = selectedList && (rowCeiling != nil || matches(command)) &&
             operations.contains { !$0.explicit && Self.pagedList($0) }
-        guard exclusive || quoted || page || alternatives || methodLists || stop else { return }
+        guard exclusive || quoted || page || menu || alternatives || methodLists || stop else { return }
         guard raw.utf8.count <= 2048, let clauses = Self.bindingClauses(raw), clauses.count <= 32 else {
             forbidden = veto || !operations.isEmpty
             return
@@ -139,7 +142,7 @@ struct ReadConditions: Sendable {
                     literal.split { !$0.isASCII || !$0.isLetter }.contains { $0.count >= 3 && heads[$0] != nil }
             }
         }
-        guard exclusive || page || alternatives || quotedRead || needsDirectAction || methodLists || stop else { return }
+        guard exclusive || page || menu || alternatives || quotedRead || needsDirectAction || methodLists || stop else { return }
         let selectedIDs = Set(bindings.values.filter(\.explicit).map { $0.binding.id })
         let pinnedList = selectedList && selectedIDs.count == 1 &&
             operations.allSatisfy { !$0.explicit || Self.pagedList($0) }
@@ -330,11 +333,12 @@ struct ReadConditions: Sendable {
 
         // Separate counts need complete commands naming the visible menu
         // entries. A shared limit or ambiguous title can never raise a cap.
+        guard !forbidden, menu else { return }
         let choices = scope ?? selectedIDs
-        guard !forbidden, text.contains(" · "),
-              choices.count == 1, let id = choices.first else { return }
+        guard choices.count == 1, let id = choices.first else { forbidden = true; return }
+        // The directory already excludes unauthorized operations. Even
+        // its last visible list must match the user's entire address.
         let lists = operations.filter { $0.binding.id == id && Self.pagedList($0) }
-        guard lists.count > 1 else { return }
         // A prerequisite never makes every table of this account eligible.
         // Leave unresolved addresses closed even after loading a guide.
         guard page, !prior, !methodLists, !method || (methodID != nil && clauses.count == 1)
