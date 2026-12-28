@@ -4,6 +4,32 @@ import Testing
 @testable import AidesDesktop
 
 struct HomeAgentDesktopTests {
+    @Test @MainActor func queuedMessageNavigationRequiresALiveWaitingParentAndTheExactQueuedInput() {
+        var state = AppState()
+        var chat = Chat(title: "Notice", role: .task)
+        let parent = Message("Start", role: .user)
+        let follow = Message("Additional information", role: .user)
+        chat.messages = [parent, follow]
+        state.chats = [chat]
+        var run = RunSummary(title: "Parent", chatID: chat.id, inputMessageID: parent.id)
+        run.status = .waiting
+        let queued = RunSummary(title: "Follow-up", chatID: chat.id, inputMessageID: follow.id)
+        state.tasks = [run, queued]
+        var item = HomeAgentItem(id: "local", version: "one", kind: .waiting)
+        item.taskID = run.id
+        item.chatID = chat.id
+        item.queuedMessageID = follow.id
+        #expect(item.queuedSource(in: state) == follow.id)
+        state.tasks[1].status = .completed
+        #expect(item.queuedSource(in: state) == nil)
+        state.tasks[1] = queued
+        state.tasks[0].status = .completed
+        #expect(item.queuedSource(in: state) == nil)
+        state.tasks[0] = run
+        state.chats[0].messages = [parent]
+        #expect(item.queuedSource(in: state) == nil)
+    }
+
     @Test @MainActor func localInterruptionKeepsTheQuestionAndDoesNotBlameTheNetwork() {
         let busy = HomeAgentCopy.failure(ServerError.response(status: 429, message: "private"), asking: true)
         let timeout = HomeAgentCopy.failure(ServerError.response(status: 504, message: "private"), asking: true)
