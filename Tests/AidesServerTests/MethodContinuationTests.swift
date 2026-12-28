@@ -107,3 +107,74 @@ extension AgentScaleTests {
         }
     }
 }
+
+extension AgentScaleTests {
+    enum MethodAccess: CaseIterable, Sendable { case automatic, manual, disabled, duplicate }
+
+    @Test(arguments: MethodAccess.allCases)
+    func namedMethodBeforeDirectoryCutoff(_ access: MethodAccess) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        try await install(1, enabled: 1, perPackage: 1, on: f, guidance: "Inspect a single record.", paged: true)
+        let chat = ContinuityConversation(fixture: f)
+        let store = f.service.store
+        let ask = "Use the Reading guide. Inspect the first row of Catalog 0."
+        try await store.update { state in
+            var requested = try #require(state.bindings?.first { $0.kind == .skill })
+            requested.manual = access == .manual
+            requested.enabled = access != .disabled
+            try state.bind(requested)
+            // Twelve unrelated methods have stronger textual overlap. A
+            // directory search would leave only two decisions for three reads.
+            var files = [String: Data]()
+            let methods = (1...12).map { i in
+                let name = access == .duplicate && i == 1 ? "Reading guide" : "Alternate \(i)"
+                let path = "skills/extra\(i)/SKILL.md"
+                files[path] = Data("---\nname: \(name)\ndescription: \(ask)\n---\nWrong package.".utf8)
+                return #"{"id":"extra\#(i)","entry":"\#(path)"}"#
+            }
+            let manifest = """
+            {"id":"crowded","name":"Other guides","schemaVersion":1,"minAidesVersion":"0.7.0","version":"1.0.0",
+             "skills":[\(methods.joined(separator:","))]}
+            """
+            files["component.json"] = Data(manifest.utf8)
+            try chat.registry.install(LocalImport(source: "extras", files: files), state: &state)
+            let pack = try #require(state.installed?.values.first { $0.manifest.id == "crowded" })
+            state.components.areaMembers?[requested.area, default: []].append(pack.storageKey)
+            for i in 1...12 {
+                try state.bind(.init(area: requested.area, component: pack.storageKey, kind: .skill, entry: "extra\(i)"))
+            }
+            state.revise()
+        }
+        let claim = try await chat.submit(ask, peer: true)
+        let latest: @Sendable () async -> ServerState = { await store.snapshot() }
+        let state = await latest()
+        let pin = try #require(state.context.requests[claim.run.id])
+        let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
+        var turn = try await TurnSession(pin, latest: latest, work: claim.run, model: f.model,
+            registry: chat.registry, base: base, componentStore: store)
+        let first = try turn.plan(.lookup, model: f.model).input.reviewableText()
+        #expect(!first.contains("Inspect a single record.") && !first.contains("Wrong package."))
+        #expect(turn.reads == 0)
+        if access != .automatic {
+            #expect(turn.offers.isEmpty)
+            let blocked = #"{"requests":[{"op":"load_skill","handle":"s1"}]}"#
+            await #expect(throws: LookupFailure.self) { try await turn.evaluate(blocked, latest: latest) }
+            #expect(turn.reads == 0)
+            return
+        }
+        let target = try #require(turn.catalog.skills.first { $0.entry.id == "guide" })
+        try #require(turn.catalog.skills.count == 13 && turn.offers.count == 1)
+        #expect(turn.offers.first?.handle == target.handle)
+        for op in ["load_skill", "read_resource", "read_operation"] {
+            if op != "load_skill" { _ = try turn.plan(.lookup, model: f.model) }
+            let handle = try #require(turn.offers.first { $0.op == op }?.handle)
+            let input = op == "read_operation" ? #","input":{"limit":1}"# : ""
+            let proposal = #"{"requests":[{"op":"\#(op)","handle":"\#(handle)"\#(input)}]}"#
+            _ = try await turn.evaluate(proposal, latest: latest)
+        }
+        #expect(turn.calls == 3 && !turn.needsLookup)
+        #expect((await latest()).agentReceipts(claim.run.id).count == 1)
+        #expect(try turn.plan(.reply, model: f.model).input.reviewableText().contains("sample"))
+    }
+}
