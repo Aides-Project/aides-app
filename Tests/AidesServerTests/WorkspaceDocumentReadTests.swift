@@ -1,12 +1,13 @@
 import AidesCore
 import Foundation
 import Testing
+import struct Vapor.Abort
 @testable import AidesServer
 
 struct WorkspaceDocumentReadTests {
     private func fixture(_ root: URL, text: String = "Synthetic airline invoice", outbound: Bool = false,
-                         reference: Bool = true) throws -> (LookupFixture, ServerState, LibraryDocument) {
-        let fixture = try LookupFixture(root, contents: text)
+                         reference: Bool = true, question: String = "Review the fixture") throws -> (LookupFixture, ServerState, LibraryDocument) {
+        let fixture = try LookupFixture(root, question: question, contents: text)
         var state = fixture.state
         let reader = fixture.first.binding
         let index = try #require(state.bindings?.firstIndex { $0.id == reader })
@@ -24,6 +25,35 @@ struct WorkspaceDocumentReadTests {
             "dataset": .id(collection.id), "permissions": .array(grants.map(CJ.string))
         ])])])
         return (fixture, state, document)
+    }
+
+    @Test(arguments:[false,true],[false,true])
+    func selectedSearchResultHonorsTheSameVeto(_ only: Bool, _ matches: Bool) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let question = matches ? "Do not use Standard.md." : "Do not use Index.md. Summarize the selected file."
+        let (f,state,doc) = try fixture(root,question:question)
+        let draft = OptionsRequest(state.app.chats[0])
+        let search = WorkspaceSearchRequest(workspace:try #require(state.workspaceID),draft:draft,query:"invoice",kind:.document)
+        let hit = try await OperationGateway(registry:f.registry).searchWorkspace(search,
+            caller:.page(device:f.pin.deviceID,draft:draft),in:state)
+        let source = try #require(hit.hits.first?.source)
+        try #require(source.id == doc.id)
+        var pin = f.pin
+        pin.basis = nil
+        pin.basisVersion = nil
+        var choice = TurnSelection(revision:0)
+        choice.modelID = f.model.id
+        choice.workspaceSources = [source]
+        if only { choice.selectedOnly = true }
+        pin.selection = choice
+        if matches {
+            #expect(throws:Abort.self) { try pin.freeze(work:f.work, model:f.model, in:state) }
+        } else {
+            try pin.freeze(work:f.work, model:f.model, in:state)
+            try pin.validateFormat()
+            try state.validateWorkspaceSource(source, for:pin)
+        }
     }
 
     @Test func homeAndOtherAreaUseTheImportedVersionOnly() async throws {
