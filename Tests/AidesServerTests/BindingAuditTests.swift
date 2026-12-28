@@ -877,10 +877,13 @@ extension BindingAuditTests {
         var turn = seed
         _ = try turn.prepareLookup(model: f.model)
         if let offer = turn.offers.first(where: { $0.op == "read_operation" }) {
-            let request = #"{"requests":[{"op":"read_operation","handle":"\#(offer.handle)","input":{"limit":2}}]}"#
             let store = f.service.store
-            await #expect(throws: LookupFailure.self) {
-                try await turn.evaluate(request, latest: { await store.snapshot() })
+            for suffix in ["", #","sort":"id","descending":true"#] {
+                var test = turn
+                let request = #"{"requests":[{"op":"read_operation","handle":"\#(offer.handle)","input":{"limit":2\#(suffix)}}]}"#
+                await #expect(throws: LookupFailure.self) {
+                    try await test.evaluate(request, latest: { await store.snapshot() })
+                }
             }
         }
         #expect((await f.service.store.snapshot()).agentReceipts(claim.run.id).isEmpty)
