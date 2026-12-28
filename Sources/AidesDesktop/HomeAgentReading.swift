@@ -177,7 +177,13 @@ extension HomeAgentItem {
         let deadline = HomeAgentCopy.when(expiresAt)
         if let chatID, let title = state.chats.first(where: { $0.id == chatID && $0.archivedAt == nil })?.title.trimmed,
            !title.isEmpty {
+            if expiresWithApproval != true {
+                return withQueue(L10n.text("An action in “\(title)” awaits approval. This reminder ends at \(deadline)."))
+            }
             return withQueue(L10n.text("An action in “\(title)” needs approval by \(deadline)."))
+        }
+        if expiresWithApproval != true {
+            return withQueue(L10n.text("Approval is pending. This reminder ends at \(deadline)."))
         }
         return withQueue(L10n.text("Approval is pending and expires at \(deadline)."))
     }

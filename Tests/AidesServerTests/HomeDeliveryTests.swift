@@ -48,6 +48,7 @@ struct HomeDeliveryTests {
         try await moveEvent(f, on: f.service, to: initial, zone: "UTC")
         let first = try #require(try await f.service.homeSnapshot(f.owner).items.first)
         try #require(first.kind == .meeting && first.eventDate == initial)
+        #expect((first.expiresWithApproval == true) == narrower)
         if opened {
             let open = HomeAgentAction(workspaceID: f.target.workspace, action: .open, item: first)
             _ = try await f.service.homeAction(open, device: f.owner)
@@ -58,6 +59,7 @@ struct HomeDeliveryTests {
         try await moveEvent(f, on: f.service, to: moved, zone: "UTC")
         let next = try #require(try await f.service.homeSnapshot(f.peer).items.first)
         try #require(next.kind == .meeting && next.eventDate == moved)
+        #expect(next.expiresWithApproval != true)
         #expect(next.id == first.id && next.version != first.version && !next.isRead)
         #expect(next.previousEventDate == first.previousEventDate)
         let oldDeadline = try #require(first.expiresAt)
@@ -68,6 +70,38 @@ struct HomeDeliveryTests {
         let claim = HomeAgentAction(workspaceID: f.target.workspace, action: .claim, item: next)
         #expect(try await f.service.homeClaim(claim, device: f.peer).granted == mayInterrupt)
         #expect(await f.service.store.snapshot().homeAgent?.claims.count == (mayInterrupt ? 1 : 0))
+    }
+
+    @Test(arguments: [false, true])
+    func approvalCanOutliveAHomeReminder(_ grantEndsFirst: Bool) async throws {
+        let f = try await HomeLinksTests.Fixture()
+        defer { f.approval.base.cleanup() }
+        let first = try #require(try await f.service.homeSnapshot(f.owner).items.first)
+        try #require(first.kind == .approval && first.expiresWithApproval == true)
+        let minute = Date(timeIntervalSince1970: floor(Date.now.timeIntervalSince1970 / 60) * 60)
+        let cutoff = minute.addingTimeInterval(120)
+        if grantEndsFirst {
+            try await f.service.store.update { state in
+                var grant = try #require(state.components.settings[f.binding]?.objectValue)
+                grant["expires"] = .int(Int(cutoff.timeIntervalSince1970))
+                state.components.settings[f.binding] = .object(grant)
+                state.revise()
+            }
+        }
+        let review = try await f.service.operationDetails(f.target.task, device: f.owner)
+        let target = try #require(review.homeEvent)
+        let page = try await f.service.homeEvents(.init(target: target, query: "Presentation"), device: f.owner)
+        let selected = try #require(page.events.first { $0.startsAt == f.selected.startsAt })
+        _ = try await f.service.linkHomeEvent(.init(target: target, change: .link(selected.source)), device: f.owner)
+        let start = grantEndsFirst ? minute.addingTimeInterval(240) : cutoff
+        try await moveEvent(f, on: f.service, to: start, zone: "UTC")
+        let item = try #require(try await f.service.homeSnapshot(f.owner).items.first)
+        #expect(item.kind == .meeting && item.eventDate == start && item.expiresAt == cutoff)
+        #expect(item.expiresWithApproval != true)
+        let later = try await f.service.homeSnapshot(f.peer, now: cutoff.addingTimeInterval(1))
+        let remaining = try #require(later.items.first)
+        #expect(remaining.kind == .approval && remaining.receiptID == first.receiptID)
+        #expect(remaining.expiresAt == first.expiresAt && remaining.expiresWithApproval == true)
     }
 
     @Test func unreadMovesAndRestartKeepTheAcknowledgedWindow() async throws {

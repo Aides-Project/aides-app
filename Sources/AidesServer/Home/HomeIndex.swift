@@ -159,7 +159,7 @@ extension ServerState {
             context.homePageReviews = ids.filter { id in
                 guard let row = components.receipts[id], row["status"] == .string("waiting"),
                       let stamp = row["timestamp"]?.intValue else { return false }
-                return Double(stamp) + OperationLimits.approvalLifetime > now.timeIntervalSince1970
+                return Self.homeApprovalDeadline(issuedAt: stamp) > now
             }
         }
         if homeAgent?.workspace != workspaceID { homeAgent = nil }
@@ -310,6 +310,11 @@ extension ServerState {
             }
             item.interrupted = source.interrupted ? true : nil
             item.expiresAt = source.expiresAt
+            if source.kind == .approval || source.kind == .meeting, let receipt = source.receiptID,
+               let stamp = components.receipts[receipt]?["timestamp"]?.intValue,
+               source.expiresAt == Self.homeApprovalDeadline(issuedAt: stamp) {
+                item.expiresWithApproval = true
+            }
             item.eventDate = source.eventDate
             item.previousEventDate = source.previousEventDate
             let entry = ledger.entries[source.version]

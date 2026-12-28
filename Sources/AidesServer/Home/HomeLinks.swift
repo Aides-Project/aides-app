@@ -74,7 +74,7 @@ struct HomeEventLink: Codable, Sendable {
         receipt = target.receipt
         self.attempt = attempt
         digest = target.digest
-        expires = Date(timeIntervalSince1970: Double(timestamp) + OperationLimits.approvalLifetime)
+        expires = ServerState.homeApprovalDeadline(issuedAt: timestamp)
         dataset = set.id
         self.binding = binding
         self.generation = generation
