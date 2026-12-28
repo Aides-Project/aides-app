@@ -82,6 +82,7 @@ extension ServerState {
     private func presentationEligible(_ claim: ClaimedReply, _ plan: ContextPlan) -> Bool {
         let id = claim.run.id
         return plan.purpose == .reply && !plan.dependencies.mail && context.mail[id] == nil &&
+            context.requests[id]?.usesPreferredName != true &&
             matchesReplyPhotos(claim, plan) && !Task.isCancelled
     }
 

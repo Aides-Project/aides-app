@@ -117,6 +117,11 @@ func registerAboutMeRoutes(_ api: RoutesBuilder, service: AidesService) {
         guard request.parameters.get("workspace", as: UUID.self) == peer.workspace else { throw Abort(.conflict) }
         return try await json(service.store.snapshot().aboutMe(workspace: peer.workspace, device: peer.device))
     }
+    api.get("about-me", ":workspace", "preferred-name") { request in
+        let peer = try await service.authenticatedSession(request)
+        guard request.parameters.get("workspace", as: UUID.self) == peer.workspace else { throw Abort(.conflict) }
+        return try await json(service.store.snapshot().aboutMe(workspace: peer.workspace, device: peer.device).preferredName)
+    }
     api.get("about-me", ":workspace", "schedule-zone") { request in
         let peer = try await service.authenticatedSession(request)
         guard request.parameters.get("workspace", as: UUID.self) == peer.workspace else { throw Abort(.conflict) }

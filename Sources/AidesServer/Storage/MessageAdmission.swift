@@ -100,6 +100,13 @@ extension ServerState {
         }
         _ = try RecordEvidence.shared.read(request,state:self,local:model.kind.isLocal,claim:true)
         context.requests[reply.id] = request
+        if request.usesPreferredName {
+            // Restrictions must already be visible to Home and search while
+            // queued, on interruption, and even if there is never an answer.
+            var fence = ContextTrace()
+            fence.restricted = true
+            context.traces[reply.id] = fence
+        }
         context.replyRevision = app.revision + 1
     }
 }
