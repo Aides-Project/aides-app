@@ -34,12 +34,12 @@ struct DocumentAnalysisTests {
     enum Scenario: CaseIterable {
         case complete, local, partial, timeout, cancel, revoke, retry, exhausted, ordinary
         case failedProvider, cancelSecond, solo, triple
-        case localDirect, localSpoof, localChanged, localCancel, localLimit, localWindow, localEmpty, localRevokeReply
+        case localDirect, localSpoof, localChanged, localCancel, localLimit, localWindow, localEmpty, localRevokeReply, localPreflight
 
         var localModel: Bool {
             switch self {
             case .local, .localDirect, .localSpoof, .localChanged, .localCancel, .localLimit,
-                 .localWindow, .localEmpty, .localRevokeReply: true
+                 .localWindow, .localEmpty, .localRevokeReply, .localPreflight: true
             default: false
             }
         }
@@ -60,6 +60,12 @@ struct DocumentAnalysisTests {
         let library: LocalModelLibrary
         if scenario.localModel {
             library = try await ReviewTestLibrary(root: root, store: service.store).library
+            if scenario == .localPreflight {
+                try await service.store.update { state in
+                    let i = try #require(state.app.models.firstIndex { $0.kind == .mlx && $0.canRun })
+                    state.app.models[i].contextLength = 4096
+                }
+            }
             model = try #require(await service.store.snapshot().app.models.first { $0.kind == .mlx && $0.canRun })
         } else {
             let connection = try await service.saveCloudKey(.init(apiKey: "fixture-key", replace: false),
@@ -81,7 +87,8 @@ struct DocumentAnalysisTests {
                                              kind: .connector, entry: "documents")
             connector.eligible = true
             try state.bind(connector)
-            let details = scenario.localModel ? ["OnlyFirst": "\nGate: West", "OnlySecond": "\n\nGate: East"] : [:]
+            let extra = scenario == .localPreflight ? "\n" + String(repeating: "xxxxx", count: 1600) : ""
+            let details = scenario.localModel ? ["OnlyFirst": "\nGate: West", "OnlySecond": "\n\nGate: East" + extra] : [:]
             let docs = try ["OnlyFirst", "OnlySecond", "unit,count\nThird,9", "NeverSelected"].map { content in
                 let bytes = Data((content + (details[content] ?? "")).utf8)
                 let name = content.contains("Third") ? "data.csv" : content + ".md"
@@ -159,7 +166,7 @@ struct DocumentAnalysisTests {
             let wire = try request.context.reviewableText()
             let n = bodies.withLock { list in list.append(wire); return list.count }
             #expect(!wire.contains("NeverSelected"))
-            let worker = n < 3 && scenario != .localDirect
+            let worker = request.context.applicationInstructions.hasPrefix("You are a read-only document analyst.")
             if worker {
                 #expect(request.context.history.isEmpty && request.context.attachments.isEmpty)
                 #expect(request.context.preference == nil && request.context.userUpdates.isEmpty)
@@ -261,6 +268,22 @@ struct DocumentAnalysisTests {
                 #expect(!requests[2].contains("Gate:") && !requests[2].contains("Document review"))
                 #expect(after.app.chats.first?.messages.filter { $0.role == .assistant }.count == 1)
                 return
+            }
+            let lookups = result.context.calls.values.filter {
+                $0.taskID == claim.run.id && $0.purpose == .lookup && $0.dispatchedAt != nil
+            }
+            if scenario == .localPreflight || scenario == .localWindow {
+                // A size estimate may decline a worker before handing it off.
+                // A failure from an already-dispatched transport still costs a call.
+                let count = scenario == .localPreflight ? 1 : 2
+                #expect(lookups.count == count && lookups.filter { $0.receivedAt != nil }.count == 1)
+                #expect(result.consumedLookups(for: claim.run.id) == count)
+                if scenario == .localPreflight {
+                    try #require(first == .completed && sent.count == 2)
+                    #expect(summary.workers?.map(\.stage) == [.completed, .failed] && summary.missing == 1)
+                    #expect(sent[1].contains("Gate: West") && sent[1].contains("Gate: East"))
+                    return
+                }
             }
             let direct = scenario == .localDirect
             let secondFailed = scenario == .localSpoof || scenario == .localLimit || scenario == .localWindow
