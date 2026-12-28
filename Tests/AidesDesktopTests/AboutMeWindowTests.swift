@@ -15,6 +15,20 @@ private final class AboutMeTransport: URLProtocol, @unchecked Sendable {
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func stopLoading() {}
+    private func body() throws -> Data {
+        if let data = request.httpBody { return data }
+        guard let stream = request.httpBodyStream else { throw ServerError.invalidResponse }
+        stream.open()
+        defer { stream.close() }
+        var data = Data(), buffer = [UInt8](repeating:0,count:1024)
+        while data.count < 8192 {
+            let n = stream.read(&buffer,maxLength:1024)
+            if n == 0 { return data }
+            guard n > 0 else { break }
+            data.append(contentsOf:buffer.prefix(n))
+        }
+        throw ServerError.invalidResponse
+    }
     override func startLoading() {
         do {
             guard let url = request.url, url.host == "127.0.0.1", url.port == 53843 else { throw ServerError.invalidResponse }
@@ -33,10 +47,22 @@ private final class AboutMeTransport: URLProtocol, @unchecked Sendable {
                 var options = ContextOptions(revision: 0, items: [], supportsMessageOnly: true)
                 options.supportsPreferredName = true // older host
                 data = try AppJSON.encoder().encode(options)
-            } else if url.path.hasSuffix("/about-me/edit"), token == "Bearer blank" {
+            } else if url.path.hasSuffix("/about-me/edit") {
+                let edit = try AppJSON.decoder().decode(AboutMeEdit.self, from: body())
+                try #require(edit.workspace == Self.workspace)
                 Self.writes.withLock { $0 += 1 }
-                Self.zone.withLock { $0 = AboutMeValue("Asia/Kolkata", revision: 1) }
-                throw URLError(.networkConnectionLost)
+                switch edit.action {
+                case .clear:
+                    try #require(token == "Bearer populated" && edit.field == .preferredName && edit.revision == 1)
+                    let cleared = AboutMeValue(nil, revision: 2)
+                    Self.record.withLock { $0 = cleared }
+                    data = try AppJSON.encoder().encode(cleared)
+                case .set(let zone):
+                    try #require(token == "Bearer blank" && edit.field == .scheduleTimeZone && edit.revision == 0)
+                    try #require(zone == "Asia/Kolkata")
+                    Self.zone.withLock { $0 = AboutMeValue(zone, revision: 1) }
+                    throw URLError(.networkConnectionLost)
+                }
             } else if url.path.hasSuffix("/preferences") {
                 var value = AboutMe(workspace: Self.workspace)
                 value.scheduleTimeZone = Self.zone.withLock { $0 }
@@ -200,9 +226,49 @@ private final class AboutMeTransport: URLProtocol, @unchecked Sendable {
                     _ = try control("about-clear-name")
                     #expect(AboutMeTransport.nameReads.withLock { $0 } == 1)
                     try capture("revealed-" + mode)
-                    // Clear on a second device while the current view is open.
-                    AboutMeTransport.record.withLock { $0 = AboutMeValue(nil, revision: 2) }
-                    workspace.state.revision += 1
+                    if mode == "populated" {
+                        for confirm in [false, true] {
+                            try await press("about-clear-name")
+                            #expect(AboutMeTransport.writes.withLock { $0 } == 0)
+                            let alert = try #require(window.attachedSheet)
+                            let label = confirm ? "Clear saved name" : L10n.text("Cancel")
+                            let content = try #require(alert.contentView)
+                            content.layoutSubtreeIfNeeded()
+                            _ = content.accessibilityHitTest(alert.convertPoint(toScreen: .init(x: 24, y: 24)))
+                            if !confirm, let bitmap = content.bitmapImageRepForCachingDisplay(in: content.bounds) {
+                                content.cacheDisplay(in: content.bounds, to: bitmap)
+                                try bitmap.representation(using: .png, properties: [:])?.write(to: output.appending(path: "clear-confirm.png"))
+                            }
+                            var pending: [AnyObject] = [alert, content]
+                            var seen = Set<ObjectIdentifier>()
+                            var labels = [String]()
+                            var pressed = false
+                            while let node = pending.popLast(), seen.count < 500 {
+                                guard seen.insert(ObjectIdentifier(node)).inserted else { continue }
+                                if let button = node as? NSButton, button.title == label, button.isEnabled {
+                                    button.performClick(nil)
+                                    pressed = true
+                                    break
+                                }
+                                let caption = [node.accessibilityLabel?(), node.accessibilityTitle?(),
+                                               (node.accessibilityValue?() as Any?) as? String].compactMap { $0 }
+                                labels.append(contentsOf: caption)
+                                if caption.contains(label), node.accessibilityPerformPress?() == true { pressed = true; break }
+                                if let view = node as? NSView { pending += view.subviews }
+                                pending += (node.accessibilityChildren?() ?? []).map { $0 as AnyObject }
+                            }
+                            try #require(pressed, "Could not press \(label) in synthetic sheet \(labels)")
+                            try await settle()
+                            if !confirm {
+                                #expect(AboutMeTransport.writes.withLock { $0 } == 0)
+                                _ = try control("about-saved-name")
+                            }
+                        }
+                    } else {
+                        // Clear on a second device while the current view is open.
+                        AboutMeTransport.record.withLock { $0 = AboutMeValue(nil, revision: 2) }
+                        workspace.state.revision += 1
+                    }
                     try await settle()
                     #expect(find("about-saved-name") == nil && find("about-clear-name") == nil)
                     if populated { #expect(find("about-view-name") == nil) }
@@ -243,7 +309,7 @@ private final class AboutMeTransport: URLProtocol, @unchecked Sendable {
                     _ = try control("about-saved-name")
                     _ = try control("about-clear-name")
                 }
-                #expect(AboutMeTransport.writes.withLock { $0 } == (mode == "blank" ? 1 : 0))
+                #expect(AboutMeTransport.writes.withLock { $0 } == (["blank","populated"].contains(mode) ? 1 : 0))
             }
         }
     }

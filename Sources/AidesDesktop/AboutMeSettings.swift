@@ -293,8 +293,8 @@ struct AboutMeSettings: View {
     }
 
     private func clearTitle(_ field: AboutMeField) -> String {
-        field == .preferredName ? ccText("Clear preferred name", "清除称呼")
-            : ccText("Use the creating device’s time zone", "恢复为创建时的设备时区")
+        field == .preferredName ? ccText("Clear saved name", "清除称呼")
+            : ccText("Use the creating device’s time zone", "改用新建任务时的设备时区")
     }
 
     private func savedName(_ current: AboutMeValue) -> some View {

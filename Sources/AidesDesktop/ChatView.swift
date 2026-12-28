@@ -485,7 +485,7 @@ struct ChatView: View {
                 }.desktopUIFont(.caption)
             }
             if workspace.hasRetiredName(in: chat.id) {
-                NameDraftWarning(workspace: workspace, draft: chat.id)
+                NameDraftWarning(workspace: workspace, draft: chat.id, model: changedRoute || route == nil ? nil : selectedModel)
             } else if workspace.turnSelections[chat.id] != nil || sources.mention != nil ||
                 documentRequest.wrappedValue?.chatID == chat.id {
                 ChatTurnBar(workspace: workspace, chat: chat, target: turnTarget, sources: sources,
