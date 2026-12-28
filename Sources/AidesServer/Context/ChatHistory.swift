@@ -738,7 +738,7 @@ extension ServerState {
                   task.cloudCredentialRevision == request.credentialRevision,
                   prior.connectionID == connection else { return false }
             if let basis = prior.basis {
-                guard basis.approvedCloud, basis.target == request.basis?.target,
+                guard basis.approvedCloud, basis.target.sameHistoryRecipient(as: request.basis?.target),
                       basis.method == request.basis?.method else { return false }
             }
         }

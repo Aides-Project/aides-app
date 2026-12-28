@@ -27,7 +27,7 @@ struct ClaimedReply: Sendable {
               state.app.settings.reviewModelID == reviewModelID,
               let chat = state.app.chats.first(where: { $0.id == chatID && $0.archivedAt == nil }),
               chat.messages.contains(where: run.matches),
-              let current = state.app.models.first(where: { $0.id == model.id }),
+              let current = state.replyProfile(for: task),
               TaskBasis.Model(current) == TaskBasis.Model(model), state.app.canUse(current, interactively: true),
               task.cloudCredentialRevision == run.cloudCredentialRevision,
               task.cloudPreferenceRevision == run.cloudPreferenceRevision,

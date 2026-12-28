@@ -80,7 +80,7 @@ extension AidesService {
                   state.app.chats.contains(where: { $0.id == reply.chatID && $0.archivedAt == nil }) else {
                 throw Abort(.conflict, reason: "Only interrupted replies in active chats can be retried.")
             }
-            guard let model = state.app.models.first(where: { $0.id == reply.modelID }),
+            guard let model = state.replyProfile(for: reply),
                   state.app.canUse(model, interactively: true) else {
                 if state.app.models.contains(where: { $0.id == reply.modelID && $0.needsMLXReplacement }) {
                     throw Abort(.conflict, reason: LocalModelMigration.required)

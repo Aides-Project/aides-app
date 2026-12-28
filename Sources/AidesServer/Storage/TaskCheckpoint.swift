@@ -124,7 +124,7 @@ extension StateStore where State == ServerState {
                   let pin = state.context.requests[id], pin.taskID == id, pin.origin == claim.origin,
                   let chat = state.app.chats.first(where: { $0.id == claim.chatID && $0.archivedAt == nil }),
                   pin.accepts(try state.resolve(chat)), pin.needsNewApproval != true,
-                  let model = state.app.models.first(where: { $0.id == task.modelID }),
+                  let model = state.replyProfile(for: task),
                   let basis = pin.basis, basis.target == .init(model), task.approvedCloud == basis.approvedCloud,
                   pin.connectionID == state.app.cloudConnection(for: model)?.id,
                   pin.credentialRevision == state.app.cloudConnection(for: model)?.credentialRevision,

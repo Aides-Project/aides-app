@@ -37,7 +37,7 @@ actor AgentRuntime {
         do {
             try Task.checkCancellation()
             var state = await gateway.store.snapshot()
-            guard let model = state.app.models.first(where: { $0.id == claim.run.modelID }),
+            guard let model = state.replyProfile(for: claim.run),
                   state.app.canUse(model, interactively: true) else { throw ModelExecutionError.unavailable }
             do { try claim.validate(in: state, model: model) }
             catch let error as StorageError { throw ApprovalExpired(error) }

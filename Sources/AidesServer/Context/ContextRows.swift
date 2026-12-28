@@ -255,6 +255,20 @@ extension ServerState: WorkspaceRowDelta {
                              chatID: chat.id, revision: contextRevision ?? 0)
     }
 
+    /// Refreshing a ChatGPT catalog may discover more room. Keep the
+    /// submitted budget for this attempt and its recovery. A smaller live
+    /// allowance still fails the existing exact target check. All identity
+    /// and credential fields come from the live catalog.
+    func replyProfile(for work: Run) -> ModelProfile? {
+        guard var live = app.models.first(where: { $0.id == work.modelID }) else { return nil }
+        if live.kind == .chatGPT, let pin = context.requests[work.id],
+           pin.basis?.method == .chatGPTSubscription, pin.connectionID == live.connectionID,
+           (live.contextLength ?? 32_768) >= (pin.contextLength ?? 32_768) {
+            live.contextLength = pin.contextLength
+        }
+        return live
+    }
+
     func validateRequest(_ work: Run, model: ModelProfile) throws {
         try work.checkAuthority(context.requests[work.id])
         // Pre-migration tasks can use the old message only, never newly granted context.
@@ -274,7 +288,7 @@ extension ServerState: WorkspaceRowDelta {
         }
         guard let basis = request.basis else { return }
         guard basis.target == .init(model),
-              let current = app.models.first(where: { $0.id == model.id }),
+              let current = replyProfile(for: work),
               basis.target == .init(current), app.canUse(current, interactively: true),
               basis.method == app.cloudConnection(for: current)?.method,
               basis.reviewer == app.models.first(where: { $0.id == request.reviewModelID }).map(TaskBasis.Model.init),

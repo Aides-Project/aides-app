@@ -138,7 +138,7 @@ private extension ServerState {
               progress.matchesFollowUpTarget(input.attemptID), progress.status == runs[index].status,
               progress.phase != .resumed || pin.pendingFollowUpAttemptID != nil,
               let chat = app.chats.firstIndex(where: { $0.id == input.chatID && $0.archivedAt == nil }),
-              let model = app.models.first(where: { $0.id == input.expectedRoute.modelID }),
+              let model = replyProfile(for: runs[index]), model.id == input.expectedRoute.modelID,
               (app.chats[chat].modelID ?? app.settings.defaultModelID) == model.id,
               input.expectedRoute.available(in:app), pin.modelID == model.id,
               let basis = pin.basis, basis.target == TaskBasis.Model(model),

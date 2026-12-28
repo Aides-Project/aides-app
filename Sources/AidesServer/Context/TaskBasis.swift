@@ -19,7 +19,7 @@ struct TaskBasis: Codable, Sendable {
         let identifier: String
         let endpoint: String
         let connection: UUID?
-        let window: Int?
+        private(set) var window: Int?
 
         init(_ profile: ModelProfile) {
             id = profile.id
@@ -28,6 +28,14 @@ struct TaskBasis: Codable, Sendable {
             endpoint = profile.endpoint
             connection = profile.connectionID
             window = profile.contextLength
+        }
+
+        /// Only for already completed same-chat history. A capacity change
+        /// is not a new recipient. Dispatch still compares the whole target.
+        func sameHistoryRecipient(as other: Self?) -> Bool {
+            guard var other else { return false }
+            if provider == .chatGPT, connection != nil { other.window = window }
+            return self == other
         }
     }
 
