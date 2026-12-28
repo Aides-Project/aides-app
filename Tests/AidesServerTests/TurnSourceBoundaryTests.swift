@@ -10,6 +10,7 @@ struct TurnSourceBoundaryTests {
     enum Source: Sendable { case message, attachment, noHistory, ordinary, comparison }
 
     @Test(arguments: [("Do not use Brief.md.",false), ("请不要使用 Brief.md。",false),
+                      ("Read the selection this turn only. Actually, do not read “Brief.md”.",false),
                       ("Open Brief.md. Actually, do not use Brief.md.",false),
                       ("Long veto at end",false), ("Long quote at start",true),
                       ("Summarize Brief.md. Do not use Index.md.",true),
