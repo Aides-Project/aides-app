@@ -196,7 +196,8 @@ struct HomeReplyPlan: Sendable {
         }
         record.value.turns.append(turn)
         ledger.conversations.insert(record, at: 0)
-        if let version = action.version { ledger.entries[version]?.read = true }
+        // Only the client's explicit read/open acknowledges an item.
+        // Referencing a version for evidence is not a reading receipt.
         state.homeAgent = ledger
         state.revise()
     }
