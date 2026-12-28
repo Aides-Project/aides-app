@@ -61,6 +61,11 @@ public enum MLXRuntimeError: LocalizedError, Sendable {
 public actor MLXRuntime {
     public static let shared = MLXRuntime()
 
+    #if DEBUG
+    /// Offline fixture attestation only. No transient or generated text leaves the runtime here.
+    @TaskLocal package static var reviewAnswerBoundary: (@Sendable (Bool) -> Void)?
+    #endif
+
     public init() {}
 
     #if canImport(MLX)
@@ -376,7 +381,9 @@ public actor MLXRuntime {
                         #endif
                     }
                     text += chunk
-                    if !superseded { await onText(chunk) }
+                    // Strict requests are atomic. A chunk isn't proof of a
+                    // complete reply and may straddle a protocol boundary.
+                    if !superseded && !request.requiresCompleteOutput { await onText(chunk) }
                 case .info(let info):
                     completion = info
                     #if DEBUG
@@ -388,6 +395,9 @@ public actor MLXRuntime {
                     #endif
                     break read
                 case .reasoning, .steering, .toolCall, .rejectedToolCall:
+                    #if DEBUG
+                    Self.reviewAnswerBoundary?(false)
+                    #endif
                     // Aides owns tool dispatch and only consumes model text here.
                     break
                 }
@@ -435,7 +445,12 @@ public actor MLXRuntime {
         let limit = responseError == .outputLimit ||
             (completion.stopReason == .length && (!hasContent || request.requiresCompleteOutput ||
                 (hosted && !request.allowsPresentationFallback)))
-        if Task.isCancelled || completion.stopReason == .cancelled || limit || !hasContent {
+        // Only the model's response channel is eligible for a final answer.
+        // Reject ambiguous framing as a whole, never recover a suffix by
+        // trimming hidden text or accepting an interrupted draft.
+        let invalidFinal = request.requiresCompleteOutput &&
+            (completion.stopReason != .stop || text.contains("<think>") || text.contains("</think>"))
+        if Task.isCancelled || completion.stopReason == .cancelled || limit || !hasContent || invalidFinal {
             let retired = superseded && completion.stopReason == .cancelled
             let stoppedDraft = request.localDraft != nil && (limit || retired) && !Task.isCancelled
             if request.recordsLocalFailureUsage || stoppedDraft {
@@ -444,6 +459,13 @@ public actor MLXRuntime {
             try Task.checkCancellation()
             throw limit ? ModelExecutionError.outputLimit : .unexpectedResponse
         }
+        if request.requiresCompleteOutput { await onText(text) }
+        #if DEBUG
+        Self.reviewAnswerBoundary?(completion.stopReason == .stop && !superseded && !worker.isCancelled &&
+                                   generated > 0 && generated < request.maxOutputTokens && responseError == nil &&
+                                   !text.localizedCaseInsensitiveContains("<think") &&
+                                   !text.localizedCaseInsensitiveContains("</think") && !text.contains("<|"))
+        #endif
         return ModelOutput(text: text, inputTokens: promptTokens, outputTokens: generated)
     }
     #endif
