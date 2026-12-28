@@ -77,13 +77,21 @@ struct SteeringSnapshot: Sendable, Equatable {
 
     private static func changesReport(_ text: String, report: String) -> Bool {
         guard text.lowercased().contains(".md") else { return false }
-        let direct = RecallPolicy.direct(text, preservingNames: true)
+        let marker = "\u{fffc}"
+        let marked = !text.contains(marker)
+        let direct = RecallPolicy.direct(text, preservingNames: true, quoteMarker: marked ? marker : " ")
         // A proposed destination need not itself be a legal project name.
         // Ignore another name only in a separate, unambiguous reference
         // clause accompanying an explicit instruction to keep this target.
         let clauses = direct.replacingOccurrences(of: #"\.(?=\s|$)"#, with: "\n", options: .regularExpression)
             .components(separatedBy: CharacterSet(charactersIn: "。；;，,\n"))
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .compactMap { value -> String? in
+                // A quoted, unspaced example may resemble a filename.
+                let clause = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                if marked, clause.hasSuffix(marker),
+                   clause.dropLast().wholeMatch(of: #/(?:例句|引文|示例|example|quote)\s*(?:是|[：:])\s*[\p{L}\p{N}_-]+\.md\s*/#.ignoresCase()) != nil { return nil }
+                return marked ? clause.replacingOccurrences(of: marker, with: " ").trimmingCharacters(in: .whitespaces) : clause
+            }
         func keepsReport(_ clause: String) -> Bool {
             guard let command = clause.prefixMatch(of: #/(?:keep\s+(?:the name\s+)?|(?:请)?保留\s*)/#.ignoresCase()) else { return false }
             return clause[command.range.upperBound...] == report
@@ -91,7 +99,7 @@ struct SteeringSnapshot: Sendable, Equatable {
         let keep = clauses.contains(where: keepsReport)
         for clause in clauses where !keepsReport(clause) {
             if keep, clause.wholeMatch(of: #/(?:refer\s+to\s+|(?:请)?参考\s*)[\p{L}\p{N}_-]+\.md/#.ignoresCase()) != nil { continue }
-            if clause.matches(of: #/[\p{L}\p{N}_-]+\.[mM][dD](?![A-Za-z0-9_-])/#)
+            if clause.matches(of: #/[\p{L}\p{N}_./\\-]+\.[mM][dD](?![A-Za-z0-9_-])/#)
                 .contains(where: { $0.output != report }) { return true }
         }
         return false
