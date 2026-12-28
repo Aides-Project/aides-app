@@ -340,7 +340,7 @@ struct SettingsOverlay: View {
         case .models, .permissions:
             modelPage.id(history.visit.model)
         case .memory: MemorySettingsView(workspace: workspace)
-        case .aboutMe: AboutMeSettings(workspace: workspace) { leave(.pane($0)) }
+        case .aboutMe: AboutMeSettings(workspace: workspace)
         case .server: ServerDeviceSettingsView(workspace: workspace)
         case .devices: ServerDeviceSettingsView(workspace: workspace, devicesOnly: true)
         case .accounts:
@@ -421,7 +421,7 @@ enum SettingsGroup: CaseIterable {
 enum SettingsPane: String, CaseIterable {
     case general, appearance, models, homeAgent, usage, memory, permissions, aboutMe, server, devices, accounts, archivedChats, application
 
-    var title: String { self == .aboutMe ? ccText("About me", "关于我") : L10n.lookup(titleKey) }
+    var title: String { self == .aboutMe ? ccText("Time zone & preferences", "时区与偏好") : L10n.lookup(titleKey) }
 
     func matches(_ search: String) -> Bool {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -458,7 +458,7 @@ enum SettingsPane: String, CaseIterable {
             return ["Operation reviewer", "Cloud request review", "Local review model"].contains(where: matchesKey)
         case .aboutMe:
             return ["About me", "关于我", "Preferred name", "我的称呼", "姓名", "昵称", "Time zone for new schedules",
-                    "新建定时任务的默认时区"].contains { $0.localizedCaseInsensitiveContains(query) }
+                    "新建定时任务的默认时区", "时区与偏好", "Schedule time zone", "Saved name", "已存称呼"].contains { $0.localizedCaseInsensitiveContains(query) }
         case .server:
             return ["Server address", "Pair with a Server", "Saved on this Mac", "Create local workspace"]
                 .contains(where: matchesKey)
@@ -497,7 +497,7 @@ enum SettingsPane: String, CaseIterable {
         case .usage: "Usage & Billing"
         case .memory: "Memory & Instructions"
         case .permissions: "Permissions"
-        case .aboutMe: "About me"
+        case .aboutMe: "Time zone & preferences"
         case .server: "Server"
         case .devices: "Devices"
         case .accounts: "Accounts"
@@ -514,7 +514,7 @@ enum SettingsPane: String, CaseIterable {
         case .homeAgent: "house"
         case .permissions: "hand.raised"
         case .memory: "brain"
-        case .aboutMe: "person.text.rectangle"
+        case .aboutMe: "clock"
         case .server: "server.rack"
         case .devices: "desktopcomputer"
         case .accounts: "person.crop.circle"

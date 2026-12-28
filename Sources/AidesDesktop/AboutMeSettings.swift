@@ -85,7 +85,7 @@ struct AboutMeSourceSheet: View {
     var body: some View {
         VStack {
             HStack {
-                DesktopSectionHeader(ccText("About me", "关于我"))
+                DesktopSectionHeader(ccText("Saved name", "已存称呼"))
                 Spacer()
                 Button(L10n.text("Done")) { exit.request(dismiss) }.buttonStyle(.desktopFlat)
             }.padding(16)
@@ -100,7 +100,10 @@ struct AboutMeSourceSheet: View {
 struct AboutMeSettings: View {
     let workspace: Workspace
     var usedRevision: Int?
-    var navigate: ((SettingsPane) -> Void)?
+    @ViewState private var hasSavedName = false
+    @ViewState private var revealed: AboutMeValue?
+    @ViewState private var readingName = false
+    @ViewState private var legacyHost = false
     @ViewState private var profile: AboutMe?
     @ViewState private var draft: AboutMeDraft?
     @ViewState private var draftOwner: Owner?
@@ -126,7 +129,6 @@ struct AboutMeSettings: View {
     @ViewState private var saving = false
     @ViewState private var clearing: AboutMeField?
     @ViewState private var retry = 0
-    @FocusState private var focused: Bool
     private struct Scope: Equatable {
         let session: ChatSession?
         let workspace: UUID?
@@ -138,16 +140,14 @@ struct AboutMeSettings: View {
               revision: workspace.state.revision, attempt: retry)
     }
     private var needsHost: String {
-        ccText("Update the workspace host to use About me.", "请更新工作区主机以使用「关于我」。")
+        ccText("Update the workspace host to manage these settings.", "请更新工作区主机以管理这些设置。")
     }
 
     var body: some View {
         let key = scope
         Form {
-            Section {
-                Text(ccText("Optional. Saved on this workspace’s host. Paired devices can view and edit these details.",
-                            "选填。保存在此工作区的主机上，已配对的设备可以查看和修改。"))
-                if let notice { Text(notice).foregroundStyle(DesktopSecondary()).accessibilityIdentifier("about-notice") }
+            if let notice {
+                Text(notice).foregroundStyle(DesktopSecondary()).accessibilityIdentifier("about-notice")
             }
             if key.session == nil {
                 Text(ccText("Reconnect to the workspace host. This page will refresh automatically.", "请连接工作区主机。连接后此页会自动刷新。"))
@@ -173,18 +173,8 @@ struct AboutMeSettings: View {
                                     "此称呼仅在那次回复中提供给主机的本地模型。"))
                     }
                 }
-                field(.preferredName, profile.preferredName)
-                if usedRevision == nil { field(.scheduleTimeZone, profile.scheduleTimeZone) }
-                if let navigate {
-                    Section {
-                        Text(ccText("Manage remembered facts and standing instructions separately. Your account name and email signature won’t change.",
-                                    "记忆和常驻指令单独管理。这里的设置不会更改账户姓名或邮件署名。"))
-                        SettingsActions(alignment: .leading) {
-                            Button(L10n.text("Memory & Instructions")) { navigate(.memory) }
-                            Button(L10n.text("Global reply preference")) { navigate(.models) }
-                        }
-                    }
-                }
+                if usedRevision == nil { scheduleField(profile.scheduleTimeZone) }
+                if hasSavedName || legacyHost { savedName(profile.preferredName) }
             } else { ProgressView().controlSize(.small) }
         }
         .formStyle(.desktopSettings)
@@ -194,12 +184,32 @@ struct AboutMeSettings: View {
         .task(id: key) {
             guard let id = key.workspace, key.session != nil else { profile = nil; return }
             do {
-                let next: AboutMe
+                var next = AboutMe(workspace: id)
+                let client = try workspace.authenticated()
+                let path = ["about-me", id.uuidString]
+                var hasName = false
+                var oldHost = false
                 if usedRevision != nil {
-                    var nameOnly = AboutMe(workspace: id)
-                    nameOnly.preferredName = try await workspace.authenticated().get(["about-me", id.uuidString, "preferred-name"])
-                    next = nameOnly
-                } else { next = try await workspace.authenticated().get(["about-me", id.uuidString]) }
+                    // Opening a historical source is an explicit read.
+                    next.preferredName = try await client.get(path + ["preferred-name"])
+                    hasName = next.preferredName.value != nil
+                } else {
+                    do {
+                        let result: WorkspacePreferences = try await client.get(path + ["preferences"])
+                        guard result.workspace == id else { throw ServerError.invalidResponse }
+                        next.scheduleTimeZone = result.scheduleTimeZone
+                        next.preferredName = AboutMeValue(nil, revision: result.preferredNameRevision)
+                        hasName = result.hasSavedName
+                    } catch ServerError.response(let code, _) where [404, 405].contains(code) {
+                        // Older hosts have only field-specific reads. Do not
+                        // fetch the full personal record to open the clock.
+                        next.scheduleTimeZone = try await client.get(path + ["schedule-zone"])
+                        oldHost = true
+                        if let previous = profile, previous.workspace == id {
+                            next.preferredName = previous.preferredName
+                        }
+                    }
+                }
                 guard !Task.isCancelled, scope == key, !saving else { return }
                 guard next.workspace == id else { throw ServerError.invalidResponse }
                 if let profile, profile.workspace == id {
@@ -234,10 +244,18 @@ struct AboutMeSettings: View {
                 }
                 awaitingRefresh = false
                 if let clearing, profile?[clearing] != next[clearing] { self.clearing = nil }
+                if revealed?.revision != next.preferredName.revision || oldHost {
+                    revealed = nil
+                    if clearing == .preferredName { clearing = nil }
+                }
+                legacyHost = oldHost
+                hasSavedName = hasName
                 profile = next
                 problem = nil
             } catch {
                 guard !Task.isCancelled, scope == key, !saving else { return }
+                revealed = nil
+                clearing = nil
                 if draft == nil { notice = nil }
                 if case ServerError.response(let status, _) = error, [404,405].contains(status) { problem = needsHost }
                 else { problem = ccText("Couldn’t read these settings.", "暂时无法读取这些设置。") }
@@ -245,6 +263,9 @@ struct AboutMeSettings: View {
         }
         .onChange(of: key.session) { _, current in
             profile = nil
+            revealed = nil
+            hasSavedName = false
+            legacyHost = false
             clearing = nil
             problem = nil
             if draft?.changed == true {
@@ -276,28 +297,64 @@ struct AboutMeSettings: View {
             : ccText("Use the creating device’s time zone", "恢复为创建时的设备时区")
     }
 
-    private func field(_ field: AboutMeField, _ current: AboutMeValue) -> some View {
-        let isName = field == .preferredName
-        let title = isName ? ccText("Preferred name", "我的称呼") : ccText("Time zone for new schedules", "新建定时任务的默认时区")
+    private func savedName(_ current: AboutMeValue) -> some View {
+        let visible = current.value ?? revealed?.value
         return Section {
             VStack(alignment: .leading, spacing: 9) {
-                Text(ccText(isName ? "In chat, open “Context for next message” and choose “Preferred name for a local draft”. Only the host’s local model receives it for that reply."
-                                    : "Choose a different time zone for any new schedule. Existing rules won’t change.",
-                            isName ? "在聊天中打开「下一条消息的上下文」，选「用我的称呼在本地起草」。仅供主机上的本地模型回复一次。"
-                                   : "可为单条定时任务另选时区。更改默认值不影响已有规则。"))
+                Text(ccText("This version of Aides won’t send the saved name to a model. Clearing it leaves earlier chats unchanged.",
+                            "此版本不会再将已存称呼交给模型。清除后，已有对话保持不变。"))
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                if let visible {
+                    Text(verbatim: visible).textSelection(.enabled).accessibilityIdentifier("about-saved-name")
+                }
+                SettingsActions(alignment: .leading) {
+                    if usedRevision == nil {
+                        Button(visible == nil ? ccText("View saved name", "查看已存称呼") : ccText("Hide", "隐藏")) {
+                            if visible == nil { readName() } else { revealed = nil }
+                        }.accessibilityIdentifier("about-view-name")
+                    }
+                    if visible != nil {
+                        Button(clearTitle(.preferredName)) { clearing = .preferredName }
+                            .desktopLink().accessibilityIdentifier("about-clear-name")
+                    }
+                }.disabled(draft != nil || readingName)
+            }
+        } header: { DesktopSectionHeader(ccText("Saved name", "已存称呼")) }
+    }
+
+    private func readName() {
+        let key = scope
+        guard let id = key.workspace, key.session != nil, !readingName, !saving else { return }
+        readingName = true
+        Task {
+            defer { readingName = false }
+            do {
+                let saved: AboutMeValue = try await workspace.authenticated().get(["about-me", id.uuidString, "preferred-name"])
+                guard scope == key, profile?.workspace == id else { return }
+                guard legacyHost || profile?.preferredName.revision == saved.revision else {
+                    retry += 1
+                    return
+                }
+                if legacyHost { profile?.preferredName = AboutMeValue(nil, revision: saved.revision) }
+                revealed = saved
+                notice = saved.value == nil ? ccText("No saved name.", "没有已存称呼。") : nil
+            } catch {
+                guard scope == key else { return }
+                notice = ccText("Couldn’t read the saved name.", "暂时无法读取已存称呼。")
+            }
+        }
+    }
+
+    private func scheduleField(_ current: AboutMeValue) -> some View {
+        let field = AboutMeField.scheduleTimeZone
+        let title = ccText("Time zone for new schedules", "新建定时任务的默认时区")
+        return Section {
+            VStack(alignment: .leading, spacing: 9) {
+                Text(ccText("Applies across this workspace. You can choose a different time zone for each new schedule. Existing rules stay unchanged.",
+                            "此设置适用于整个工作区。新建任务时可单独更改时区，已有规则不受影响。"))
                     .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 if let active = draft, active.field == field {
-                    let value = Binding(get: { draft?.value ?? "" }, set: { draft?.value = $0 })
-                    if isName {
-                        TextField(ccText("Up to 40 characters, including a letter", "最多 40 个字符，含汉字或字母"), text: value)
-                            .desktopInput(.name).focused($focused).onAppear { focused = true }
-                            .accessibilityIdentifier("about-name-input")
-                        if !active.value.isEmpty && !active.valid {
-                            Text(ccText("Enter 1–40 characters, including at least one letter.",
-                                        "请输入 1 至 40 个字符，至少含一个汉字或字母。"))
-                                .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
-                        }
-                    } else { ScheduleZoneChoice(selected: active.value) { draft?.value = $0 } }
+                    ScheduleZoneChoice(selected: active.value) { draft?.value = $0 }
                     if current != active.base {
                         Text(ccText("The saved value changed. Compare it with your draft.", "保存的值已变化，请与草稿核对。")).foregroundStyle(DesktopWarning())
                         if let latest = current.value { Text(verbatim: latest) }
@@ -317,8 +374,7 @@ struct AboutMeSettings: View {
                         }
                     }
                 } else {
-                    Text(verbatim: current.value ?? (isName ? ccText("Not set", "未设置")
-                            : ccText("Use the device’s time zone at creation", "使用创建时的设备时区")))
+                    Text(verbatim: current.value ?? ccText("Use the device’s time zone at creation", "使用创建时的设备时区"))
                         .textSelection(.enabled)
                     SettingsActions(alignment: .leading) {
                         Button {
@@ -341,6 +397,10 @@ struct AboutMeSettings: View {
         guard !saving, !awaitingRefresh, problem == nil, let session = scope.session,
               let stored = profile, stored.workspace == scope.workspace, draft == nil || draftOwner == Owner(scope),
               draft == nil || (draft?.field == field && draft?.base == stored[field]) else { return }
+        if field == .preferredName {
+            guard case .clear = action, let seen = revealed ?? (usedRevision != nil ? stored.preferredName : nil),
+                  seen.value != nil, seen.revision == stored.preferredName.revision else { return }
+        }
         let edit = AboutMeEdit(workspace: stored.workspace, field: field, revision: stored[field].revision, action: action)
         saving = true
         notice = nil
@@ -353,6 +413,7 @@ struct AboutMeSettings: View {
                 let saved: AboutMeValue = try await workspace.authenticated().post(["about-me", "edit"], body: edit)
                 guard scope.session == session, scope.workspace == stored.workspace else { return }
                 if (profile?[field].revision ?? 0) <= saved.revision { profile?[field] = saved }
+                if field == .preferredName { revealed = nil; hasSavedName = false }
                 draft = nil
                 notice = saved.value == nil ? ccText("Cleared", "已清除") : ccText("Saved", "已保存")
             } catch {
@@ -361,8 +422,7 @@ struct AboutMeSettings: View {
                     notice = field == .scheduleTimeZone
                         ? ccText("Choose a valid time zone such as Asia/Tokyo or UTC.",
                                  "请选择有效的时区，如 Asia/Tokyo 或 UTC。")
-                        : ccText("Use a short name without line breaks or credentials.",
-                                 "请使用简短的称呼，不含换行或凭据。")
+                        : ccText("Check the saved name before clearing it.", "清除前请核对已存称呼。")
                 } else {
                     notice = ccText("Save not confirmed. Check the latest value before retrying.", "尚未确认保存。请核对最新值后再试。")
                 }

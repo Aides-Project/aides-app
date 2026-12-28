@@ -9,7 +9,8 @@ import Testing
 private final class AboutMeTransport: URLProtocol, @unchecked Sendable {
     static let record = Mutex(AboutMeValue())
     static let writes = Mutex(0)
-    static let readUnavailable = Mutex(false)
+    static let zone = Mutex(AboutMeValue())
+    static let nameReads = Mutex(0)
     static let device = UUID(), workspace = UUID(), chat = UUID()
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -18,45 +19,35 @@ private final class AboutMeTransport: URLProtocol, @unchecked Sendable {
         do {
             guard let url = request.url, url.host == "127.0.0.1", url.port == 53843 else { throw ServerError.invalidResponse }
             let token = request.value(forHTTPHeaderField: "Authorization")
-            let editable = ["Bearer blank", "Bearer same-zh", "Bearer unreadable"].contains(token ?? "")
-            let response = try #require(HTTPURLResponse(url: url, statusCode: token == "Bearer legacy" ? 404 : 200,
+            let old = token == "Bearer old" && url.path.hasSuffix("/preferences")
+            let response = try #require(HTTPURLResponse(url: url, statusCode: token == "Bearer legacy" || old ? 404 : 200,
                                                         httpVersion: nil, headerFields: nil))
             let data: Data
-            if url.path.hasSuffix("/about-me/edit"), editable {
-                // A real write with a lost acknowledgement. The client must
-                // read again, never submit a second time by itself.
-                Self.writes.withLock { $0 += 1 }
-                Self.record.withLock { $0 = AboutMeValue("Aurora", revision: 1) }
-                Self.readUnavailable.withLock { $0 = token == "Bearer unreadable" }
-                throw URLError(.networkConnectionLost)
-            } else if url.path.hasSuffix("/schedule-zone") {
-                guard token == "Bearer clock" else { throw ServerError.invalidResponse }
+            if url.path.hasSuffix("/schedule-zone") {
                 data = try AppJSON.encoder().encode(AboutMeValue("Asia/Tokyo", revision: 1))
-            } else if url.path.hasSuffix("/about-me/preferred-name") {
-                if token == "Bearer failed" { throw ServerError.invalidResponse }
-                let use = PreferredNameUse(workspace: Self.workspace, device: Self.device,
-                                           chat: Self.chat, revision: 1, ticket: UUID())
-                let preview = token == "Bearer empty" ? PreferredNamePreview(name: nil, use: nil)
-                    : PreferredNamePreview(name: "Orchid-兰", use: use)
-                data = try AppJSON.encoder().encode(preview)
             } else if url.path.hasSuffix("/preferred-name") {
-                data = try AppJSON.encoder().encode(AboutMeValue(token == "Bearer cleared" ? nil : "Juniper", revision: 2))
+                try #require(request.httpMethod == "GET")
+                Self.nameReads.withLock { $0 += 1 }
+                data = try AppJSON.encoder().encode(Self.record.withLock { $0 })
             } else if url.path.hasSuffix("/context/options") {
                 var options = ContextOptions(revision: 0, items: [], supportsMessageOnly: true)
-                options.supportsPreferredName = true
+                options.supportsPreferredName = true // older host
                 data = try AppJSON.encoder().encode(options)
-            } else {
-                let id = try #require(UUID(uuidString: url.lastPathComponent))
-                var value = AboutMe(workspace: id)
-                if editable {
-                    if Self.readUnavailable.withLock({ $0 }) { throw URLError(.notConnectedToInternet) }
-                    value.preferredName = Self.record.withLock { $0 }
-                }
-                if token == "Bearer populated" {
-                    value.preferredName = .init("Orchid-兰", revision: 1)
+            } else if url.path.hasSuffix("/about-me/edit"), token == "Bearer blank" {
+                Self.writes.withLock { $0 += 1 }
+                Self.zone.withLock { $0 = AboutMeValue("Asia/Kolkata", revision: 1) }
+                throw URLError(.networkConnectionLost)
+            } else if url.path.hasSuffix("/preferences") {
+                var value = AboutMe(workspace: Self.workspace)
+                value.scheduleTimeZone = Self.zone.withLock { $0 }
+                value.preferredName = Self.record.withLock { $0 }
+                if value.preferredName.revision > 0 {
                     value.scheduleTimeZone = .init("Asia/Tokyo", revision: 1)
                 }
-                data = try AppJSON.encoder().encode(value)
+                data = try AppJSON.encoder().encode(WorkspacePreferences(value))
+            } else {
+                Self.writes.withLock { $0 += 1 }
+                throw ServerError.invalidResponse
             }
             client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
             client?.urlProtocol(self, didLoad: data)
@@ -84,12 +75,19 @@ private final class AboutMeTransport: URLProtocol, @unchecked Sendable {
             NSApplication.shared.finishLaunching()
         }
         try await DesktopLocalization.$shared.withValue(locale) {
-            for mode in ["blank","same-zh","unreadable","populated","legacy","offline","sources","cloud","clock","empty","failed","changed","cleared"] {
+            for mode in ["blank","blank-zh","populated","populated-zh","legacy","old","offline","offline-zh",
+                         "sources","cloud","clock","changed","cleared","cleared-zh"] {
                 AboutMeTransport.writes.withLock { $0 = 0 }
-                AboutMeTransport.record.withLock { $0 = AboutMeValue() }
-                AboutMeTransport.readUnavailable.withLock { $0 = false }
-                let zh = ["populated","offline","sources","same-zh"].contains(mode)
-                let narrow = mode == "populated" || mode == "same-zh"
+                AboutMeTransport.zone.withLock { $0 = AboutMeValue() }
+                let populated = mode.hasPrefix("populated")
+                AboutMeTransport.record.withLock {
+                    $0 = populated || mode == "old" ? AboutMeValue("Orchid-兰", revision: 1)
+                        : mode == "changed" ? AboutMeValue("Juniper", revision: 2)
+                        : mode.hasPrefix("cleared") ? AboutMeValue(nil, revision: 2) : AboutMeValue()
+                }
+                AboutMeTransport.nameReads.withLock { $0 = 0 }
+                let zh = mode.hasSuffix("-zh") || mode == "sources"
+                let narrow = zh
                 locale.language = zh ? .simplifiedChinese : .english
                 let prefsDomain = UserDefaults.argumentDomain
                 let defaults = UserDefaults.standard
@@ -100,7 +98,7 @@ private final class AboutMeTransport: URLProtocol, @unchecked Sendable {
                 defer { defaults.setVolatileDomain(saved, forName: prefsDomain) }
                 let workspace = Workspace(preview: true)
                 try #require(workspace.isPreview)
-                if mode != "offline" {
+                if !mode.hasPrefix("offline") {
                     let peer = try ServerClient.$testSession.withValue(session) {
                         ServerClient(endpoint: try ServerEndpoint("http://127.0.0.1:53843"),
                                      credential: .init(token: mode, deviceID: AboutMeTransport.device), requests: ConnectionRequests(revoked: {}))
@@ -108,7 +106,7 @@ private final class AboutMeTransport: URLProtocol, @unchecked Sendable {
                     workspace.previewPeer(peer, cursor: .init(workspaceID: AboutMeTransport.workspace, generation: UUID(), position: 0))
                 } else { workspace.connectionError = "Offline" }
                 let root: AnyView
-                if ["sources","cloud","empty","failed"].contains(mode) {
+                if ["sources","cloud"].contains(mode) {
                     let model = try #require(workspace.state.chatModels.first { $0.kind.isLocal == (mode != "cloud") })
                     var chat = Chat(title: "Workshop", role: .task, id: AboutMeTransport.chat)
                     chat.modelID = model.id
@@ -116,7 +114,7 @@ private final class AboutMeTransport: URLProtocol, @unchecked Sendable {
                     let target = try #require(ChatTurnTarget(workspace, chat: chat, model: model))
                     workspace.chatRoutesSeen[chat.id] = target.route
                     root = AnyView(ChatContextPicker(workspace: workspace, chat: chat, model: model, target: target, consume: { _ in }))
-                } else if mode == "changed" || mode == "cleared" {
+                } else if mode == "changed" || mode.hasPrefix("cleared") {
                     root = AnyView(AboutMeSourceSheet(workspace: workspace, revision: 1))
                 } else if mode == "clock" {
                     root = AnyView(ClockFixture(workspace: workspace))
@@ -124,7 +122,7 @@ private final class AboutMeTransport: URLProtocol, @unchecked Sendable {
                     root = AnyView(VStack(alignment: .leading) {
                         DesktopSectionHeader(SettingsPane.aboutMe.title).padding(16)
                         Divider()
-                        AboutMeSettings(workspace: workspace) { _ in }
+                        AboutMeSettings(workspace: workspace)
                     })
                 }
                 let type = DesktopTypography(ui: narrow ? 20 : 15)
@@ -173,12 +171,6 @@ private final class AboutMeTransport: URLProtocol, @unchecked Sendable {
                 @MainActor func control(_ id: String) throws -> AnyObject {
                     try #require(find(id), "Missing control: \(id)")
                 }
-                @MainActor func checkNotice(_ expected: String) throws {
-                    let element = try control("about-notice")
-                    let labels = [element.accessibilityLabel?(), element.accessibilityTitle?(),
-                                  (element.accessibilityValue?() as Any?) as? String].compactMap { $0 }
-                    #expect(labels.contains(expected))
-                }
                 @MainActor func settle() async throws {
                     try await Task.sleep(for: .milliseconds(380))
                     view.layoutSubtreeIfNeeded()
@@ -189,98 +181,69 @@ private final class AboutMeTransport: URLProtocol, @unchecked Sendable {
                                  "Expected an accessible button: \(id)")
                     try await settle()
                 }
-                @MainActor func enter() throws {
-                    let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
-                        windowNumber: window.windowNumber, context: nil, characters: "\r",
-                        charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
-                    window.sendEvent(event)
-                }
                 try capture(mode)
-                if mode == "sources" {
-                    try await press("name-review")
-                    try capture("selected")
-                    try await press("chat-context-use-once")
-                    #expect(workspace.nameDrafts.contains(AboutMeTransport.chat))
-                } else if mode == "empty" || mode == "failed" {
-                    try await press("name-review")
-                    try enter()
-                    try await settle()
-                    let confirm = try control("chat-context-use-once")
-                    #expect(confirm.isAccessibilityEnabled?() == false && workspace.turnSelections.isEmpty)
-                    try capture(mode)
+                #expect(find("about-name-input") == nil && find("about-edit-preferredName") == nil)
+                #expect(find("name-review") == nil && find("name-local-draft") == nil)
+                if mode == "sources" || mode == "cloud" {
+                    _ = try control("chat-context-use-once")
+                    #expect(workspace.turnSelections.isEmpty)
                 } else if mode == "clock" {
                     _ = try control("schedule-civil-time")
-                } else if ["blank","same-zh","unreadable"].contains(mode) {
-                    try await press("about-edit-preferredName")
-                    if mode == "blank" { try capture("editing") }
-                    @MainActor func inputs(in node: NSView) -> [NSTextField] {
-                        if let field = node as? NSTextField, field.isEditable { return [field] }
-                        return node.subviews.flatMap { inputs(in: $0) }
-                    }
-                    @MainActor func typeName(_ value: String) async throws {
-                        let field = try #require(inputs(in: view).first)
-                        try #require(window.makeFirstResponder(field))
-                        let editor = try #require(field.currentEditor() as? NSTextView)
-                        editor.insertText(value, replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
-                        try await settle()
-                    }
-                    try await typeName("Aurora")
-                    let save = try control("about-save")
-                    try #require(save.isAccessibilityEnabled?() == true)
+                    try await press("schedule-device-zone")
+                    try capture("clock-override")
+                } else if populated || mode == "old" {
+                    _ = try control("about-edit-scheduleTimeZone")
+                    #expect(AboutMeTransport.nameReads.withLock { $0 } == 0)
+                    #expect(find("about-saved-name") == nil && find("about-clear-name") == nil)
+                    try await press("about-view-name")
+                    _ = try control("about-saved-name")
+                    _ = try control("about-clear-name")
+                    #expect(AboutMeTransport.nameReads.withLock { $0 } == 1)
+                    try capture("revealed-" + mode)
+                    // Clear on a second device while the current view is open.
+                    AboutMeTransport.record.withLock { $0 = AboutMeValue(nil, revision: 2) }
+                    workspace.state.revision += 1
+                    try await settle()
+                    #expect(find("about-saved-name") == nil && find("about-clear-name") == nil)
+                    if populated { #expect(find("about-view-name") == nil) }
+                    _ = try control("about-edit-scheduleTimeZone")
+                    try capture("after-clear-" + mode)
+                } else if mode.hasPrefix("blank") {
+                    #expect(find("about-view-name") == nil && AboutMeTransport.nameReads.withLock { $0 } == 0)
+                    try await press("about-edit-scheduleTimeZone")
+                    _ = try control("zone-select")
+                    try capture("editing-" + mode)
+                    try await press("zone-select")
+                    let panel = try #require(window.childWindows?.first { $0 is DesktopPickerPanel })
+                    let rows = try #require(panel.contentView?.accessibilityChildren() as? [DesktopPickerButton])
+                    let choice = try #require(rows.first { $0.accessibilityLabel() == "Asia/Kolkata" })
+                    try #require(choice.accessibilityPerformPress())
+                    try await settle()
+                    try #require(control("about-save").isAccessibilityEnabled?() == true)
                     if zh {
-                        // A second device can reach the same value without this editor ever saving.
-                        AboutMeTransport.record.withLock { $0 = .init("Aurora", revision: 1) }
+                        AboutMeTransport.zone.withLock { $0 = .init("Asia/Kolkata", revision: 1) }
                         workspace.state.revision += 1
-                        try await settle()
-                        try checkNotice("当前值已一致，无需再次保存。")
-                        #expect(inputs(in: view).isEmpty && find("about-keep-draft") == nil)
-                        try capture("matched-zh")
-                        AboutMeTransport.record.withLock { $0 = .init("Birch", revision: 2) }
-                        workspace.state.revision += 1
-                        try await settle()
-                        #expect(find("about-notice") == nil)
-                        #expect(AboutMeTransport.writes.withLock { $0 } == 0)
-                        continue
-                    }
-                    if mode == "blank" {
+                    } else {
                         workspace.connectionError = "Offline"
                         try await settle()
                         try capture("interrupted")
                         workspace.connectionError = nil
                         try await settle()
-                        let restored = try #require(inputs(in: view).first)
-                        #expect(restored.stringValue == "Aurora")
+                        try #require(control("about-save").isAccessibilityEnabled?() == true)
                         try capture("restored")
+                        try await press("about-save")
                     }
-                    try await press("about-save")
-                    if mode == "unreadable" {
-                        try capture("unconfirmed")
-                        try checkNotice("Save not confirmed. Check the latest value before retrying.")
-                        #expect(AboutMeTransport.writes.withLock { $0 } == 1)
-                        AboutMeTransport.readUnavailable.withLock { $0 = false }
-                        try await press("about-read-retry")
-                    }
-                    try checkNotice("Your draft matches the value on the host. No need to save again.")
-                    try capture(mode == "blank" ? "matched" : "matched-retry")
-                    #expect(inputs(in: view).isEmpty, "Matching host readback should close the editor.")
-                    #expect(find("about-keep-draft") == nil && find("about-save") == nil)
-                    #expect(AboutMeTransport.writes.withLock { $0 } == 1)
-                    if mode == "unreadable" { continue }
-                    try await press("about-edit-preferredName")
-                    try await typeName("Dawn")
-                    AboutMeTransport.record.withLock { $0 = .init("Briar", revision: 2) }
-                    workspace.state.revision += 1
                     try await settle()
-                    try capture("conflict")
-                    try await press("about-keep-draft")
-                    #expect(inputs(in: view).first?.stringValue == "Dawn")
-                    AboutMeTransport.record.withLock { $0 = .init(nil, revision: 3) }
-                    workspace.state.revision += 1
-                    try await settle()
-                    try capture("deleted")
-                    #expect(inputs(in: view).isEmpty)
-                    #expect(AboutMeTransport.writes.withLock { $0 } == 1)
+                    _ = try control("about-notice")
+                    #expect(find("about-save") == nil && find("about-keep-draft") == nil)
+                    try capture("matched-" + mode)
+                } else if mode.hasPrefix("cleared") {
+                    #expect(find("about-clear-name") == nil && find("about-view-name") == nil)
+                } else if mode == "changed" {
+                    _ = try control("about-saved-name")
+                    _ = try control("about-clear-name")
                 }
+                #expect(AboutMeTransport.writes.withLock { $0 } == (mode == "blank" ? 1 : 0))
             }
         }
     }
@@ -296,7 +259,9 @@ private final class AboutMeTransport: URLProtocol, @unchecked Sendable {
                 Section {
                     ScheduleEditorClock(workspace: workspace, device: TimeZone(identifier: "America/Los_Angeles")!, draft: $draft)
                     if let next = draft.preview(weekday: 4), let zone = draft.zoneID {
-                        let _ = #expect(zone == "Asia/Tokyo" && draft.sourceRevision == 1 && draft.hhmm == "09:00")
+                        let _ = #expect(draft.hhmm == "09:00")
+                        let _ = #expect(zone == "Asia/Tokyo" ? draft.sourceRevision == 1 :
+                            zone == "America/Los_Angeles" && draft.sourceRevision == nil)
                         SettingsDetail("First run if enabled now", value: AutomationPresentation.timestamp(
                             Int(next.timeIntervalSince1970), zone: zone, local: TimeZone(identifier: "America/Los_Angeles")!))
                     }
