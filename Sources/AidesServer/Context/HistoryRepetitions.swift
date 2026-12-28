@@ -16,12 +16,23 @@ extension ChatHistory {
         }
     }
 
-    // Even byte-identical instructions (for example two rollbacks) can
-    // carry separate decisions. Only consider single-question exchanges.
-    static func reportQuestion(_ text: String) -> Bool {
-        text.utf8.count <= 240 && (text.last == "?" || text.last == "？") &&
-            !text.dropLast().contains(where: { ".。!！?？:：\n".contains($0) }) &&
-            RecallPolicy.direct(text) == text && !TaskContext.startsScope(text)
+    // Polite requests may end in '?' too. Require a single direct
+    // information or advice question before comparing repeated claims.
+    static func reportQuestion(_ text: String, repeatedPromptReply: String? = nil) -> Bool {
+        guard text.utf8.count <= 240, text.last == "?" || text.last == "？",
+              !text.dropLast().contains(where: { ".。!！?？:：,，;；\n".contains($0) }) else { return false }
+        let query = text.lowercased()
+        let observation = query.contains(/^(?:did|does|has|have|is|are|was|were) (?:the|an?|this|that|my|our|there)\b/)
+            || query.contains(/(?:如何|怎么样|了吗)[?？]$/)
+        if let reply = repeatedPromptReply {
+            // Exact repetition alone has no user-provided claim to compare.
+            // Keep it unless this is a status poll with a substantive report.
+            guard observation, reply.utf8.count <= 768, HistoryQuery(reply).searchTerms.count >= 2 else { return false }
+        } else if !observation {
+            guard query.contains(/^(?:how|what|why|which|where|who|when|should (?:i|we))\b/)
+                || query.contains(/怎么|多少|哪|几|(?:有|要).+吗[?？]$/) else { return false }
+        }
+        return RecallPolicy.direct(text) == text && !TaskContext.startsScope(text)
     }
 
     /// An assistant may repeat an unsupported statement while answering
@@ -91,7 +102,7 @@ extension ChatHistory {
             let text = user.text
             // A statement, new condition, quote or changed scope ends the
             // group. Never discard user decisions between repeated claims.
-            guard Self.reportQuestion(text), !numbered(text) else {
+            guard answer.text.utf8.count <= 768, Self.reportQuestion(text), !numbered(text) else {
                 lastReport = nil
                 lastQuestion = nil
                 anchor = text.utf8.count <= 512 && !text.contains(where: { "?？".contains($0) }) ? text : nil
@@ -102,15 +113,11 @@ extension ChatHistory {
             if query.score(text) > 0 {
                 if let previous = lastQuestion,
                    taskTurns[previous][0].text.utf8.elementsEqual(text.utf8),
-                   taskTurns[previous][1].text.utf8.elementsEqual(answer.text.utf8) {
+                   taskTurns[previous][1].text.utf8.elementsEqual(answer.text.utf8),
+                   Self.reportQuestion(text, repeatedPromptReply: answer.text) {
                     omitted.formUnion(taskTurns[previous].map(\.id))
                 }
                 lastQuestion = i
-                lastReport = nil
-                continue
-            }
-            guard answer.text.utf8.count <= 768 else {
-                lastQuestion = nil
                 lastReport = nil
                 continue
             }
@@ -120,7 +127,8 @@ extension ChatHistory {
                 lastReport = nil
                 continue
             }
-            if let previous = lastReport, previous.value == key {
+            if let previous = lastReport, previous.value == key,
+               taskTurns[previous.index][0].text != text || Self.reportQuestion(text, repeatedPromptReply: answer.text) {
                 omitted.formUnion(taskTurns[previous.index].map(\.id))
             }
             lastReport = (key, i)
