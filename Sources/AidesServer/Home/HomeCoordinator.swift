@@ -185,14 +185,14 @@ struct HomeObservation: Sendable {
             result = nil
         }
         try Task.checkCancellation()
+        if let result {
+            try await store.commitHomeObservation(self, result: result)
+            return
+        }
         try await store.update { state in
             try Task.checkCancellation()
-            if let result {
-                try commit(result, in: &state, now: .now)
-            } else {
-                guard valid(in: state, now: .now) else { throw CancellationError() }
-                state.homeAgent?.entries[item.version]?.capacityFailure = Capacity(model, comparison: hasComparison)
-            }
+            guard valid(in: state, now: .now) else { throw CancellationError() }
+            state.homeAgent?.entries[item.version]?.capacityFailure = Capacity(model, comparison: hasComparison)
         }
     }
 
@@ -223,11 +223,7 @@ struct HomeObservation: Sendable {
 extension AidesService {
     func homeTick(now: Date) async throws {
         guard let due = await store.snapshot().homeAgent?.nextCheck, due <= now else { return }
-        try await store.update { state in
-            guard let due = state.homeAgent?.nextCheck, due <= now else { return }
-            state.revise()
-            state.reconcileHome(now: now, force: true)
-        }
+        try await store.commitHomeTick(now: now)
     }
 }
 

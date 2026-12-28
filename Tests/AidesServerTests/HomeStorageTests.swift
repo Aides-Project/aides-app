@@ -48,7 +48,7 @@ struct HomeStorageTests {
         try #require(before.homeAgent?.conversations.first?.value.id == question.conversationID)
         if let binary = ProcessInfo.processInfo.environment["AIDES_HOME_LEGACY_HOST"] {
             let old = Process()
-            old.executableURL = URL(fileURLWithPath: binary)
+            old.executableURL = URL(fileURLWithPath: binary).standardizedFileURL
             old.arguments = ["workspace-identity", "inspect"]
             old.environment = ["PATH": "/usr/bin:/bin", "TMPDIR": root.path, "HOME": root.path,
                 "CFFIXED_USER_HOME": root.path, "AIDES_DATA_DIR": f.service.host.directory.path,
@@ -58,7 +58,8 @@ struct HomeStorageTests {
             try old.run()
             old.waitUntilExit()
             let reason = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-            #expect(old.terminationStatus != 0 && reason.contains("Update Aides"))
+            #expect(old.terminationStatus != 0)
+            #expect(reason.contains("Update Aides"), "Prior host inspection: \(reason.prefix(200))")
         }
         let restarted = try await AidesService(host: f.service.host)
         let after = await restarted.store.snapshot()
