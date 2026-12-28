@@ -1,0 +1,131 @@
+import AidesCore
+import Foundation
+import Testing
+@testable import AidesServer
+
+struct HomeOverviewFilterTests {
+    private func ask(_ question: String, on service: AidesService, as device: UUID, zh: Bool = false,
+                     conversation: UUID = UUID(), item: HomeAgentItem? = nil) async throws -> HomeAgentConversation.Turn {
+        let snapshot = try await service.homeSnapshot(device)
+        var action = HomeAgentAction(workspaceID: snapshot.workspaceID, action: .ask, item: item)
+        action.conversationID = conversation
+        action.question = question
+        action.language = zh ? "zh" : "en"
+        let result = try await service.homeAction(action, device: device)
+        return try #require(result.conversations.first { $0.id == conversation }?.turns.last)
+    }
+
+    private func submit(_ name: String, in f: OperationFixture, by device: UUID, target: UUID? = nil) async throws -> UUID {
+        let chat = UUID()
+        _ = try await f.service.createChat(.init(title: name, role: .task, projectID: nil, areaID: nil, id: chat),
+                                           deviceID: device)
+        let input = NewMessage(text: "Private body A589", modelID: f.model.id, approveCloud: false,
+                               cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
+                               toolkitResourceID: nil, toolkitMailAccountID: nil, targetDevice: target)
+        _ = try await f.service.message(in: chat, input: input, deviceID: device)
+        return chat
+    }
+
+    @Test func deviceIdentityIsSeparateFromTitleAndHost() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        try await f.service.store.update { state in
+            var board = state.devices ?? DeviceBoard()
+            board.host = f.owner
+            var host = DeviceProfile(f.owner, alias: "Studio", enabled: false)
+            host.verifiedHost = true
+            board.profiles = [host, DeviceProfile(f.peer, alias: "MacBook", enabled: false)]
+            board.aliases = [DeviceAlias(f.owner, value: "Studio"), DeviceAlias(f.peer, value: "MacBook")]
+            state.devices = board
+            state.revise()
+        }
+        let remote = try await submit("演示稿", in: f, by: f.peer)
+        let mine = try await submit("演示稿", in: f, by: f.owner, target: f.peer)
+        let other = try await submit("MacBook", in: f, by: f.peer)
+        let here = try await ask("这台设备发起的任务有哪些？", on: f.service, as: f.owner, zh: true)
+        #expect(here.tasks?.map(\.chatID) == [mine])
+        let fromPeer = try await ask("Which tasks started from this device?", on: f.service, as: f.peer)
+        #expect(Set(fromPeer.tasks?.map(\.chatID) ?? []) == [remote, other])
+        for question in ["来自 MacBook 的“演示稿”任务进度", "来自 MacBook 的‘演示稿’任务进度",
+                         "How is the “演示稿” task from MacBook progressing?"] {
+            let result = try await ask(question, on: f.service, as: f.owner)
+            #expect(result.tasks?.map(\.chatID) == [remote])
+            #expect(!result.answer.contains("A589"))
+        }
+        let title = try await ask("Which tasks are called “MacBook”?", on: f.service, as: f.owner)
+        #expect(title.tasks?.map(\.chatID) == [other])
+        let target = try await ask("目标设备是 MacBook 的任务有哪些？", on: f.service, as: f.peer, zh: true)
+        #expect(target.tasks?.map(\.chatID) == [mine])
+        let onHost = try await ask("主机执行的任务有哪些？", on: f.service, as: f.peer, zh: true)
+        #expect(Set(onHost.tasks?.map(\.chatID) ?? []) == [remote, other])
+        let fromHost = try await ask("由主机发起的任务有哪些？", on: f.service, as: f.peer, zh: true)
+        #expect(fromHost.tasks?.map(\.chatID) == [mine])
+        let unknown = try await ask("Tasks from Imaginary", on: f.service, as: f.owner)
+        #expect(unknown.tasks == nil && !unknown.answer.contains("演示稿"))
+
+        try await f.service.store.update { state in
+            state.devices?.aliases = [DeviceAlias(f.owner, value: "MacBook"), DeviceAlias(f.peer, value: "macbook")]
+            state.revise()
+        }
+        let ambiguous = try await ask("来自 MacBook 的任务有哪些？", on: f.service, as: f.owner, zh: true)
+        #expect(ambiguous.tasks == nil && ambiguous.answer.contains("设备") && !ambiguous.answer.contains("演示稿"))
+        let byID = try await ask("Which tasks were initiated by this device?", on: f.service, as: f.owner)
+        #expect(byID.tasks?.map(\.chatID) == [mine])
+    }
+
+    @Test func verifiedCalendarLinkHasBothInstantsAndElapsedTimeOnlyForItsAudience() async throws {
+        let f = try await HomeLinksTests.Fixture(localOnly: true)
+        defer { f.approval.base.cleanup() }
+        let missing = try await ask("有哪些跨领域依赖？", on: f.service, as: f.owner, zh: true)
+        #expect(missing.itemVersions == nil && missing.answer.contains("核实") && !missing.answer.contains("模型"))
+        _ = try await f.service.linkHomeEvent(.init(target: f.target, change: .link(f.selected.source)), device: f.owner)
+        try await f.move("pinned", time: "15:30")
+        let snapshot = try await f.service.homeSnapshot(f.owner)
+        let event = try #require(snapshot.items.first { $0.kind == .meeting })
+        let id = UUID()
+        let links = try await ask("有哪些跨领域依赖？", on: f.service, as: f.owner, zh: true, conversation: id)
+        #expect(links.itemVersions == [event.version] && links.answer.contains("审批"))
+        let delta = try await ask("提前了多久？", on: f.service, as: f.owner, zh: true, conversation: id)
+        #expect(delta.itemVersions == [event.version] && delta.answer.contains("1 小时 30 分钟"))
+        #expect(delta.answer.contains("17:00") && delta.answer.contains("15:30"))
+        let details = try await ask("How much earlier is the event?", on: f.service, as: f.owner, item: event)
+        #expect(details.answer.contains("1 hour 30 minutes") && !details.answer.contains("Presentation"))
+        let peer = try await ask("Which dependencies span multiple areas?", on: f.service, as: f.peer)
+        #expect(peer.itemVersions == nil && peer.answer.contains("verify") && !peer.answer.contains("15:30"))
+        let owner = try await ask("What are the cross-area dependencies?", on: f.service, as: f.owner)
+        #expect(owner.itemVersions == [event.version])
+        try await f.move("pinned", time: "18:00", version: 2)
+        let changed = try await f.service.homeSnapshot(f.owner)
+        #expect(!changed.conversations.contains { $0.id == id })
+        let gone = try await ask("日程提前了多久？", on: f.service, as: f.owner, zh: true)
+        #expect(gone.itemVersions == nil && !gone.answer.contains("15:30"))
+    }
+
+    @Test func twoAutomationsAloneDoNotProveACrossAreaDependency() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let f = try await AccountFixture(root.appending(path: "host"))
+        let account = try await f.connect()
+        for (name, area) in [("First", f.area), ("Second", f.area), ("Third", f.second)] {
+            let (binding, _) = try await f.bind(account, in: area)
+            _ = try await f.manage("automate", ["binding": .id(binding.id), "name": .string(name),
+                "operation": .string("refresh"), "network": .bool(true), "budget": .int(8),
+                "trigger": .string("schedule"), "schedule": .string("14:00"),
+                "input": .object([:]), "timeZone": .string("UTC")], as: f.remote.id)
+        }
+        try await f.service.store.update { state in
+            _ = try state.requireReauthorization(account.id, retired: false)
+            state.revise()
+        }
+        let both = try await ask("有哪些跨领域依赖？", on: f.service, as: f.owner.id, zh: true)
+        #expect(both.itemVersions?.count == 1 && both.answer.contains("Third"))
+        try await f.service.store.update { state in
+            state.components.pausedAreas = [f.second.id]
+            state.revise()
+        }
+        let narrowed = try await ask("有哪些跨领域依赖？", on: f.service, as: f.owner.id, zh: true)
+        #expect(narrowed.itemVersions == nil && !narrowed.answer.contains("First"))
+        let same = try await ask("哪些任务有关联？", on: f.service, as: f.owner.id, zh: true)
+        #expect(same.itemVersions?.count == 1 && same.answer.contains("First") && !same.answer.contains("Third"))
+    }
+}
