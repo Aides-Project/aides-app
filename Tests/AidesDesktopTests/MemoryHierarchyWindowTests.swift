@@ -341,15 +341,20 @@ struct MemoryHierarchyWindowTests {
         }
         if ["cloud", "sources", "stale", "message"].contains(screen) {
             func hasScopeHint(enabled: Bool) -> Bool {
-                let subject = screen == "message"
-                    ? (zh ? "本轮只使用你输入的文字" : "your message text")
-                    : (zh ? "本轮只使用附件和所选文档" : "attachments and selected documents")
-                let prefix = enabled ? (zh ? "本轮只使用" : "This reply uses only") : (zh ? "开启后，" : "When enabled,")
-                return elements().contains { node in
-                    let value = (node as? NSAccessibilityProtocol)?.accessibilityValue() as? String
-                    return [value, node.accessibilityLabel?(), node.accessibilityTitle?()].compactMap { $0 }
-                        .contains { $0.hasPrefix(prefix) && $0.contains(subject) }
+                // SwiftUI's static text can expose AXValue without casting to
+                // NSAccessibilityProtocol. Use the same full lookup as the cloud warning.
+                let hint = switch (screen == "message", enabled) {
+                case (true, false):
+                    L10n.text("When enabled, only your message text is used. This clears other source choices for this turn and skips chat history, memory, preferences, skills and lookups.")
+                case (true, true):
+                    L10n.text("This reply uses only your message text. It skips chat history, memory, preferences, skills and lookups.")
+                case (false, false):
+                    L10n.text("When enabled, this reply uses only attachments and selected documents. It skips history, saved preferences and additional lookups. A selected skill may guide formatting.")
+                case (false, true):
+                    L10n.text("This reply uses only attachments and selected documents. It skips history, saved preferences and additional lookups. A selected skill may guide formatting.")
                 }
+                let prefix = enabled ? (zh ? "本轮只使用" : "This reply uses only") : (zh ? "开启后，" : "When enabled,")
+                return hint.hasPrefix(prefix) && named(hint) != nil
             }
             let file = MemoryWindowTransport.brief.uuidString
             if screen == "message" {
