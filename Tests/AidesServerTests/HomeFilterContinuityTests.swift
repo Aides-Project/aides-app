@@ -83,6 +83,22 @@ struct HomeFilterContinuityTests {
     }
 
     @Test(arguments: [false, true])
+    func anExplicitSubsetCannotReplaceTheAlreadyBoundRole(_ chinese: Bool) async throws {
+        let subset = chinese ? "这批任务只看分配给 Studio 的。" : "Of those tasks, show only those assigned to Studio."
+        let steps = try await story(["List failed tasks from Studio assigned to MacBook", subset, "",
+                                     "How many in total?", "Show the next page"])
+        try check(steps[0], ["Orchid"], "original target")
+        for i in [1, 3, 4] {
+            let plan = try #require(steps[i].plan)
+            // A conjunction of two different positive targets has no
+            // representable selector. A safe clarification is acceptable.
+            #expect(!plan.permitsGeneration && plan.shown == 0 && (plan.totalMatches ?? 0) == 0,
+                    "\(subset) step \(i), total \(plan.totalMatches ?? -1)")
+            #expect(steps[i].snapshot?.conversations.first?.turns.last?.tasks?.isEmpty != false)
+        }
+    }
+
+    @Test(arguments: [false, true])
     func changeOneConditionAtATimeAfterTheLastPage(_ chinese: Bool) async throws {
         let steps = try await story(["List failed tasks from Studio assigned to Studio", "Show the next page", "",
             chinese ? "目标设备为 MacBook。" : "Target device MacBook.",
