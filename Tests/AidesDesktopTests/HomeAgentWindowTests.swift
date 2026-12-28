@@ -170,9 +170,11 @@ extension HomeAgentDesktopTests {
 
     private enum Sample: String, CaseIterable {
         case overview, englishDark, compact, compactEnglish, quiet, noModel, paused, off, details, later, conversation, settings
+        case settingsEnglish
         case offline, withdrawn, cited, dependency, queue, editing, history, historyChinese, many, interrupted, updatedTask
-        var english: Bool { [.englishDark, .compactEnglish, .noModel, .off, .later, .editing, .history, .dependency].contains(self) }
-        var dark: Bool { [.englishDark, .compactEnglish, .quiet, .details, .later, .withdrawn, .history, .queue].contains(self) }
+        var settingsPane: Bool { self == .settings || self == .settingsEnglish }
+        var english: Bool { [.englishDark, .compactEnglish, .noModel, .off, .later, .editing, .history, .dependency, .settingsEnglish].contains(self) }
+        var dark: Bool { [.englishDark, .compactEnglish, .quiet, .details, .later, .withdrawn, .history, .queue, .settingsEnglish].contains(self) }
         var compact: Bool { self == .compact || self == .compactEnglish }
         var theme: DesktopTheme {
             switch self {
@@ -197,7 +199,7 @@ extension HomeAgentDesktopTests {
             workspace.state.areas = [area]
             workspace.state.chats = [home, chat]
         }
-        if sample != .noModel {
+        if sample != .noModel && sample != .settingsEnglish {
             workspace.state.models = [model]
             snapshot.settings.modelID = model.id
             snapshot.modelAvailable = true
@@ -218,9 +220,10 @@ extension HomeAgentDesktopTests {
         snapshot.items = [linked, grouped, waiting]
         switch sample {
         case .quiet: snapshot.items = []
-        case .paused:
+        case .paused, .settingsEnglish:
             snapshot.items = []
             snapshot.settings.pausedUntil = Date.now.addingTimeInterval(3600)
+            if sample == .settingsEnglish { snapshot.settings.muted = [.connection] }
         case .off:
             snapshot.items = []
             snapshot.settings.enabled = false
@@ -295,7 +298,7 @@ extension HomeAgentDesktopTests {
         if sample == .offline { workspace.connectionError = "Offline" }
         let size = sample.compact ? CGSize(width: 820, height: 522) : CGSize(width: 1230, height: 800)
         let scene = WorkspaceView(canvasWorkspace: workspace, updates: DesktopUpdates(), location: .home,
-                                  page: .homeAgent, settings: sample == .settings ? .homeAgent : nil,
+                                  page: .homeAgent, settings: sample.settingsPane ? .homeAgent : nil,
                                   search: false, home: reading)
         let root = scene.frame(width: size.width, height: size.height)
             .desktopWindowStyle().defaultAppStorage(defaults)
@@ -334,11 +337,35 @@ extension HomeAgentDesktopTests {
             #expect(reading.draft == draft)
             if sample == .withdrawn { #expect(reading.question(in: snapshot) == nil) }
         }
-        try #require(!window.isVisible && host.bounds.size == size)
-        let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-        host.cacheDisplay(in: host.bounds, to: rep)
-        let data = try #require(rep.representation(using: .png, properties: [:]))
-        try data.write(to: directory.appending(path: sample.rawValue + ".png"), options: .atomic)
+        func save(_ name: String) throws {
+            try #require(!window.isVisible && host.bounds.size == size)
+            let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: rep)
+            let data = try #require(rep.representation(using: .png, properties: [:]))
+            try data.write(to: directory.appending(path: name + ".png"), options: .atomic)
+        }
+        try save(sample.rawValue)
+        if sample.settingsPane {
+            // The settings sidebar and the underlying Home inbox must stay put.
+            // Only the form has this combination of width and overflowing content.
+            func form(in view: NSView) -> NSScrollView? {
+                if let scroll = view as? NSScrollView, scroll.contentView.bounds.width > 420,
+                   (scroll.documentView?.bounds.height ?? 0) > scroll.contentView.bounds.height + 20 { return scroll }
+                for child in view.subviews {
+                    if let found = form(in: child) { return found }
+                }
+                return nil
+            }
+            let scroll = try #require(form(in: host))
+            let document = try #require(scroll.documentView)
+            let clip = scroll.contentView
+            clip.scroll(to: .init(x: 0, y: document.bounds.maxY - clip.bounds.height))
+            scroll.reflectScrolledClipView(clip)
+            try await Task.sleep(for: .milliseconds(120))
+            host.layoutSubtreeIfNeeded()
+            #expect(clip.bounds.minY > 0 && abs(document.bounds.maxY - clip.bounds.maxY) < 2)
+            try save(sample.rawValue + "Lower")
+        }
     }
 
     @MainActor private func composer(in view: NSView) -> ComposerTextView? {

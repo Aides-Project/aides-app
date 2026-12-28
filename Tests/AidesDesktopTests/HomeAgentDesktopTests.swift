@@ -72,9 +72,25 @@ struct HomeAgentDesktopTests {
         #expect(SettingsPane.homeAgent.requiresConnection)
         #expect(!SettingsPane.homeAgent.isAvailable(connected: false, preview: false, previewHost: false))
         #expect(SettingsPane.homeAgent.entry(connected: false, preview: false, previewHost: false) == .server)
-        for term in ["Home Agent", "主页助手", "主动建议", "Home notifications"] {
+        for term in ["Home Agent", "主页助手", "主动建议", "Home notifications", "Home sources", "主页来源",
+                     "Clear Home data", "清除主页数据", "Show items in Home", "在主页显示事项"] {
             #expect(SettingsPane.allCases.filter { $0.matches(term) } == [.homeAgent])
         }
+    }
+
+    @Test func homeSourceAndModelLinksUseExistingSettingsHistory() throws {
+        func connected(_ pane: SettingsPane) -> Bool {
+            pane.isAvailable(connected: true, preview: false, previewHost: false)
+        }
+        var history = SettingsHistory(entry: .homeAgent)
+        for pane in [SettingsPane.memory, .models] {
+            #expect(history.leave(.pane(pane), available: connected) == true)
+            #expect(history.pane == pane)
+            let back = try #require(history.target(.back, available: connected))
+            #expect(history.leave(back, available: connected) == true)
+            #expect(history.pane == .homeAgent)
+        }
+        #expect(!SettingsPane.memory.isAvailable(connected: true, preview: true, previewHost: false))
     }
 }
 
