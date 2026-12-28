@@ -187,7 +187,8 @@ extension AgentScaleTests {
         ("必须查阅other/details.md。", false),
         ("必须查阅references/other-details.md。", false),
         ("必须查阅../references/details.md。", false),
-        ("必须查阅references/details.md.bak。", false)
+        ("必须查阅references/details.md.bak。", false),
+        ("Read references/details.md.bak.", false)
     ])
     func completeSupplementName(_ instruction: String, _ available: Bool) async throws {
         let f = try await OperationFixture()

@@ -286,6 +286,11 @@ struct AgentScaleTests {
             let unresolved = ReadConditions(text, operations: operations)
             #expect(unresolved.forbidden && !unresolved.permitsSource(.read_operation, one.location))
         }
+        for question in ["Only read up to two records from Missing.", "只查最多两条未选列表。",
+                         "Only inspect two rows of “Catalog 10”."] {
+            let unresolved = ReadConditions(question, operations: [selected])
+            #expect(!unresolved.permitsSource(.read_operation, selected.location))
+        }
         for name in ["Catalog 10", "Catalog 1-X", "MyCatalog 1", "Missing", "“Catalog 1”East", "West“Catalog 1”"] {
             let limit = ReadConditions("Read \(name) only.", operations: [one])
             #expect(limit.forbidden || limit.blocks(one))
@@ -738,6 +743,11 @@ extension AgentScaleTests {
         ("Check the first two rows of Catalog 0.", 2, 1, false, true),
         ("Read the first 5 rows of Catalog 0 only.", 5, 1, false, true),
         ("Only inspect at most two rows of Catalog 0.", 2, 1, false, false),
+        ("Only inspect at most two entries.", 2, 1, false, false),
+        ("Check up to two rows only.", 2, 1, false, false),
+        ("只查看至多两笔记录。", 2, 1, false, false),
+        ("只读最多两项记录。", 2, 1, false, false),
+        ("Use the Reading guide. Only read up to two rows.", 2, 1, true, false),
         ("只看 Catalog 0，最多读两条。", 2, 1, false, false),
         ("Only inspect the first two rows of Catalog 0. Then verify all records.", 2, 1, false, false),
         ("只读 Catalog 0 的前两行，再核对下一页。", 2, 1, false, false),
