@@ -613,9 +613,15 @@ enum LookupScope: String, Codable, Sendable {
         for part in clauses.split(whereSeparator:{ "。！？,，;；!?\n".contains($0) }) {
             guard part.contains(marker) else { continue }
             let clause = part.replacingOccurrences(of:marker,with:" ")
-            guard clause.range(of:prior,options:.regularExpression) != nil,
-                  clause.range(of:transform,options:.regularExpression) != nil,
-                  clause.range(of:veto,options:.regularExpression) == nil else { continue }
+            guard clause.range(of:veto,options:.regularExpression) == nil else { continue }
+            let earlierPassage = clause.range(of:prior,options:.regularExpression) != nil &&
+                clause.range(of:transform,options:.regularExpression) != nil
+            // A translation can be the object of a past choice. The title
+            // alone cannot introduce a request to consult history.
+            let earlierName = clause.contains(/译名|译法|\btranslation\b/) &&
+                !clause.contains(/翻译|译成|改写|\b(?:translate|rewrite|edit)\b/) &&
+                clause.contains(/(?:我们?|你)(?:当时|之前|先前|曾经?|上次)|(?:当时|之前|先前|上次)(?:我们?|你)|\b(?:did (?:we|i|you) (?:choose|use|suggest|pick|agree)|(?:we|i|you) (?:had|previously|originally))\b/)
+            guard earlierPassage || earlierName else { continue }
             // “This passage” can belong to the previous turn. Keep any
             // independent reference to the current input restrictive.
             let source = clause.replacingOccurrences(of:#"的这(?:一?[段句行])(?:文字|文本|内容|话)"#,
@@ -654,8 +660,10 @@ enum LookupScope: String, Codable, Sendable {
         // A request to reason from names alone restricts the whole reply.
         // Merely describing one other name as an example does not.
         let namesOnly = #"(?:只|仅)(?:按|看|用|凭|依据|根据|以|使用)(?:这些|现有的?)?(?:文件|文档)名|\b(?:(?:use|using|from|on) (?:only |solely )?(?:the |these )?file ?names?|file ?names? only)\b"#
-        let quotedTask = !limitedToNames && direct != original && has(text,Self.transform)
-        let past = quotedTask && !hasMaterial ? Self.priorTextClause(in:original) : nil
+        let quoted = !limitedToNames && direct != original
+        let past = quoted && !hasMaterial && (has(text,Self.transform) || text.contains("translation"))
+            ? Self.priorTextClause(in:original) : nil
+        let quotedTask = past != nil || (quoted && has(text,Self.transform))
         var read = false, files = false, methods = false, toolsOff = false
         var vetoedSource = false, excludesOtherDocuments = false
         var clauses = RecallPolicy.lookupClauses(text)
