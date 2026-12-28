@@ -332,3 +332,48 @@ extension EverydayThreadTests {
         if !TaskContext.startsScope(other) { #expect(visible.contains(original.claim.origin)) }
     }
 }
+
+extension EverydayThreadTests {
+    @Test(arguments: [0, 1, 2, 3])
+    func weakMatchesMustNotSplitAnEarlierChange(_ variant: Int) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let story: [String] = variant < 2
+            ? ["影片放映聚会的入口是南台。", "I moved it to the west door.", "撤销上次修改。"]
+            : ["The rehearsal supper is at Lakeside. Doors open at five.",
+               "改为在溪谷，六点进。", "撤回地点变更，时间照旧。"]
+        var ids = [UUID]()
+        for (i, message) in story.enumerated() {
+            let item = try await chat.reply(message, peer: i == 1, answer: "收到。")
+            ids += [item.claim.origin, item.claim.run.id]
+        }
+        try await background(chat, 28)
+        let last = [
+            ("怎么搭配早餐？", "搭配一杯牛奶即可。"),
+            ("同事聚会的饮料准备多少合适？", "要考虑人数。"),
+            ("What does supper mean?", "The last meal of the day."),
+            ("请把这个标题译成英文：乐队排练", "Band rehearsal.")
+        ][variant]
+        try await chat.reply(last.0, answer: last.1)
+        let question = variant < 2 ? "影片放映聚会的入口在哪里？" :
+            "Can you remind me where and when the rehearsal supper is? Please check my updates first."
+        let claim = try await chat.submit(question, peer: true)
+        let state = await chat.service.store.snapshot()
+        let pin = try #require(state.context.requests[claim.run.id])
+        let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
+        var session = try await TurnSession(pin, latest: fixedState(state), work: claim.run,
+            model: f.model, registry: chat.registry, base: base)
+        var small = f.model
+        small.contextLength = 4096
+        var shrunk = try await chat.plan(claim)
+        while !ContextBudget(model: small, purpose: .reply).accommodates(shrunk.input) {
+            try #require(try shrunk.trimOptional())
+        }
+        for plan in [try session.plan(.reply, model: small), shrunk] {
+            let visible = plan.input.history.compactMap { $0.sourceMessageID.flatMap(ids.firstIndex(of:)) }
+            #expect(visible == Array(ids.indices))
+            try DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry).validate(state)
+        }
+    }
+}
