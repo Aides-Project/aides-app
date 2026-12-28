@@ -175,4 +175,45 @@ struct ExcludedEchoTests {
         let current = try await chat.reply("What was the hall name?", answer: "Unknown.")
         #expect(try !current.plan.input.reviewableText().contains(label))
     }
+
+    @Test func copiesRequireAllOriginalsAndCannotBeReopenedFromSearchAfterExclusion() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let first = try await chat.reply("The workshop room is JM620.", answer: "Noted.")
+        let second = try await chat.reply("The lecture room is XR735.", answer: "Understood.")
+        let copy = try await chat.reply("请列出房间。", answer: "Workshop JM620. Lecture XR735.")
+        let repeatCopy = try await chat.reply("Repeat the workshop room.", answer: "Use JM620.")
+        let task = copy.claim.run.id
+        let latest = repeatCopy.claim.run.id
+        let snapshot = await f.service.store.snapshot()
+        let links = try #require(snapshot.context.requests[task]?.echoOrigins)
+        #expect(Set(links) == [first.claim.run.id, second.claim.run.id])
+        #expect(snapshot.context.requests[latest]?.echoOrigins == [task])
+        try #require(snapshot.permitsEcho(latest))
+        for change in 0...4 {
+            var incomplete = snapshot
+            switch change {
+            case 0: incomplete.context.requests[task]?.echoOrigins = nil
+            case 1: incomplete.context.requests[task]?.echoOrigins = [second.claim.run.id]
+            case 2: incomplete.context.requests[task]?.echoDigest = nil
+            case 3: incomplete.context.requests[first.claim.run.id] = nil
+            default: incomplete.context.traces[first.claim.run.id] = nil
+            }
+            #expect(!incomplete.permitsEcho(task))
+            #expect(!incomplete.permitsEcho(latest))
+        }
+        let gateway = OperationGateway(registry: chat.registry)
+        let caller = WorkspaceCaller.page(device: f.peer, draft: OptionsRequest(f.chat))
+        let query = WorkspaceSearchRequest(workspace: try #require(snapshot.workspaceID), draft: OptionsRequest(f.chat),
+                                           query: "JM620", area: nil, kind: .message)
+        let before = try await gateway.searchWorkspace(query, caller: caller, in: snapshot)
+        let previous = try #require(before.hits.first { $0.source.id == latest }?.source)
+        try await exclude(first.claim.origin, in: f)
+        let denied = await f.service.store.snapshot()
+        let after = try await gateway.searchWorkspace(query, caller: caller, in: denied)
+        #expect(!after.hits.contains { $0.excerpt.contains("JM620") })
+        await #expect(throws: (any Error).self) { try await gateway.readWorkspace(previous, caller: caller, in: denied) }
+        #expect(MemoryWorkspaceAdapter.canReference(first.claim.origin, in: denied))
+    }
 }
