@@ -1338,7 +1338,7 @@ struct TurnSession: Sendable {
     private var readBarrier: ReadBarrier {
         guard let conditions else { return .ready }
         if conditions.forbidden || conditions.scope?.isEmpty == true { return .denied }
-        if conditions.needsCount { return .missing }
+        if conditions.needsCount || methodNeedsConfirmation || methodNeedsTarget { return .missing }
         if conditions.prior && priorDecision(in: consulted) == nil { return .missing }
         let skill: TurnCatalog.Skill
         if conditions.method || selection?.skill != nil {
@@ -1381,9 +1381,7 @@ struct TurnSession: Sendable {
                 if !presented.contains(skill.use(.supplement(name))) { pending.insert(handle) }
             }
         }
-        if !pending.isEmpty { return .supplement(pending) }
-        if methodNeedsConfirmation || methodNeedsTarget { return .missing }
-        return .ready
+        return pending.isEmpty ? .ready : .supplement(pending)
     }
 
     var readConstraint: String? {
