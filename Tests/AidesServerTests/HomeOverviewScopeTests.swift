@@ -178,3 +178,25 @@ extension HomeOverviewScopeTests {
         #expect(!tie.firstDeadline && tie.answer(chinese: true).contains("充分依据"))
     }
 }
+
+extension HomeOverviewScopeTests {
+    @Test func positionsRequireACompleteUnambiguousNumberAndNeverAliasTheFirstRow() {
+        for question in ["第一百零一项是哪一项？", "第１０１项", "第101条", "What about the 101st one?"] {
+            let query = HomeOverviewQuery(question)
+            #expect(query.focus == .detail && query.absolutePosition == 100 && query.positions.isEmpty)
+        }
+        for question in ["twenty-first one", "Which is the twenty‑second task?", "one hundred and first item",
+                         "第十一项和第一项", "第3项和第１０项呢？", "第１２.５项", "第十百项", "the 11st one",
+                         "What about the first one and the ninth one?", "What about the 99th and 2nd items?"] {
+            let query = HomeOverviewQuery(question)
+            #expect(query.focus == .choose && query.positions.isEmpty && query.absolutePosition == nil)
+        }
+        #expect(HomeOverviewQuery("第十七项").absolutePosition == 16)
+        #expect(HomeOverviewQuery("比较第２项与第一项").positions == [1, 0])
+        #expect(HomeOverviewQuery("Which tasks have been completed?").terms.isEmpty)
+        #expect(HomeOverviewQuery("Which tasks have already been completed?").terms.isEmpty)
+        #expect(HomeOverviewQuery("Which tasks have been completed for “Fern”?").terms == ["Fern"])
+        #expect(HomeOverviewQuery("How many leaves are in a clover?").focus == .general)
+        #expect(HomeOverviewQuery("我的第一条消息是什么？").focus == .general)
+    }
+}
