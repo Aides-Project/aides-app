@@ -43,6 +43,10 @@ struct AboutMeOutboundTests {
                                    localModels: service.localModels, client: client)
         let runtime = AgentRuntime(claim, gateway: gateway, notifications: ReplyNotifications(),
             registry: ComponentRegistry(workspace: service.host.directory), useLoop: true)
+        let pending = await service.store.snapshot()
+        let waiting = try #require(pending.app.chats.first { $0.id == f.chat.id })
+        #expect(pending.homeFactGrant(claim.run, in: waiting) == nil)
+        #expect(pending.homeFactScope(claim.run, in: waiting) == nil)
         let calls = Mutex(0)
         let result = await ModelClient.$stubReceiver.withValue({ request in
             calls.withLock { $0 += 1 }
@@ -59,6 +63,8 @@ struct AboutMeOutboundTests {
         #expect(calls.withLock { $0 } == 1)
         let done = await service.store.snapshot()
         let chat = try #require(done.app.chats.first { $0.id == f.chat.id })
+        #expect(done.homeFactGrant(claim.run, in: chat) == nil)
+        #expect(done.homeFactScope(claim.run, in: chat) == nil)
         #expect(!chat.title.contains(Self.draft) && !chat.title.contains(Self.name))
         #expect(chat.messages.contains(where: { $0.text.contains(Self.answer) }) == !withdraw)
         #expect((result == .completed) == !withdraw)
@@ -98,7 +104,9 @@ struct AboutMeOutboundTests {
         try service.host.saveAPIKey("sk-fixture-offline-only", for: key)
         _ = try await service.selectChatModel(model.id, in: f.chat.id, deviceID: f.peer)
         let route = try #require(ChatModelRoute(model, in: state.app))
-        for phase in ["followup", "lookup", "typed"] {
+        for phase in ["followup", "lookup", "delegation", "typed"] {
+            let review = phase == "delegation"
+            let documents = review ? try await publicDocuments(f) : []
             let live = await service.store.snapshot()
             var choice = TurnSelection(revision: try #require(live.contextRevision))
             choice.modelID = route.modelID
@@ -108,11 +116,16 @@ struct AboutMeOutboundTests {
             choice.approved = [connector]
             choice.lookup = true
             let lookup = phase == "lookup"
-            let question = lookup ? "Check Catalog 0. Read the first row." :
+            if review {
+                choice.documents = documents
+                choice.analysisDocuments = documents
+                choice.approved = documents
+            }
+            let question = review ? "Review these two selected documents, citing the line from each." : lookup ? "Check Catalog 0. Read the first row." :
                 (phase == "typed" ? "Spell this word: " + Self.name : "Make it shorter. PublicAzure.")
             let input = NewMessage(text: question, modelID: model.id, approveCloud: true, cloudPreferenceRevision: nil,
                 computerObservation: nil, attachments: nil, toolkitResourceID: nil, toolkitMailAccountID: nil,
-                selection: lookup ? choice : nil, expectedRoute: route)
+                selection: (lookup || review) ? choice : nil, expectedRoute: route)
             _ = try await service.message(in: f.chat.id, input: input, deviceID: f.peer)
             let claim = try #require(try await service.store.claimQueuedReply())
             let packets = Mutex<[String]>([])
@@ -126,6 +139,10 @@ struct AboutMeOutboundTests {
                     #expect(!envelope.contains(token), "Restricted value in \(phase) request")
                 }
                 let call = packets.withLock { $0.append(decoded); return $0.count }
+                if review && call <= 2 {
+                    #expect(decoded.contains("PublicAmber") != decoded.contains("PublicPine"))
+                    return decoded.contains("PublicAmber") ? "PublicAmber" : "PublicPine"
+                }
                 if lookup && call == 1 {
                     let handle = try #require(wire.firstMatch(of: /o1-[0-9a-fA-F]{8}/)?.output)
                     return #"{"requests":[{"op":"read_operation","handle":"\#(handle)","input":{"limit":1}}]}"#
@@ -157,11 +174,37 @@ struct AboutMeOutboundTests {
             let result = await runtime.run()
             let sent = packets.withLock { $0 }
             #expect(result == .completed)
-            try #require(sent.count == (lookup ? 3 : 1))
-            if lookup {
+            try #require(sent.count == (lookup || review ? 3 : 1))
+            if review {
+                for word in ["PublicAmber", "PublicPine"] {
+                    #expect(sent.prefix(2).filter { $0.contains(word) }.count == 1)
+                    #expect(sent[2].contains(word))
+                }
+            } else if lookup {
                 #expect(!sent[0].contains("PublicHazelRow"))
                 #expect(sent[1].contains("PublicHazelRow") && sent[2].contains("PublicHazelRow"))
             } else { #expect(sent[0].contains(phase == "typed" ? Self.name : "PublicAzure")) }
+        }
+    }
+    private func publicDocuments(_ f: OperationFixture) async throws -> [UUID] {
+        let registry = ComponentRegistry(workspace: f.service.host.directory)
+        let area = try #require(f.chat.areaID)
+        return try await f.service.store.update { state in
+            try registry.install(LocalImport(at: ComponentTests.library), state: &state)
+            let key = try #require(state.installed?.values.first { $0.manifest.id != "synthetic0" }?.storageKey)
+            var binding = ComponentBinding(area: area, component: key, kind: .connector, entry: "documents")
+            binding.eligible = true
+            try state.bind(binding)
+            let documents = try ["PublicAmber", "PublicPine"].map { word in
+                let bytes = Data(word.utf8)
+                let doc = LibraryDocument(binding: binding.id, name: word + ".md", digest: LocalImport.digest(bytes), version: 1)
+                try LocalImport.makeDirectory(registry.file(doc.id).deletingLastPathComponent())
+                try bytes.write(to: registry.file(doc.id))
+                return doc
+            }
+            state.documents = documents
+            state.revise()
+            return documents.map(\.id)
         }
     }
 }

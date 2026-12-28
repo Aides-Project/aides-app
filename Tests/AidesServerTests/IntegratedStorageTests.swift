@@ -1,0 +1,142 @@
+import AidesCore
+import Darwin
+import Foundation
+import Testing
+@testable import AidesServer
+
+struct IntegratedStorageTests {
+    enum Clear: String, CaseIterable, Sendable { case aboutMe, homeHistory, projectAccess }
+
+    // Inspect the persisted header, not the permission version normalized at open.
+    private func disk(_ service: AidesService, id: UUID, version: Int, cleared: Bool = false) async throws -> Data {
+        struct Header: Decodable { let schemaVersion: Int }
+        let key = "aboutMe:" + id.uuidString
+        let marker = Data("OrchidPrivate".utf8)
+        return try await service.store.inspect { _, tx in
+            let data = try #require(try tx.rows("SELECT payload FROM state WHERE id=1").first)
+            #expect(try AppJSON.decoder().decode(Header.self, from: data).schemaVersion == version)
+            #expect(data.range(of: marker) == nil)
+            let details = try #require(try tx.rows("SELECT payload FROM context_v1 WHERE key=?", [.text(key)]).first)
+            #expect((details.range(of: marker) == nil) == cleared)
+            let other = try tx.rows("SELECT payload FROM context_v1 WHERE key<>?", [.text(key)])
+            #expect(other.allSatisfy { $0.range(of: marker) == nil })
+            return data
+        }
+    }
+
+    // Matches HomeStorageTests. Supply the pre-Home, pre-AboutMe executable explicitly.
+    private func legacyInspection(_ f: OperationFixture, reason: String) throws {
+        guard let binary = ProcessInfo.processInfo.environment["AIDES_HOME_LEGACY_HOST"] else { return }
+        let path = try #require(realpath(f.service.host.directory.path, nil))
+        defer { free(path) }
+        let old = Process()
+        old.executableURL = URL(fileURLWithPath: binary).standardizedFileURL
+        old.arguments = ["workspace-identity", "inspect"]
+        old.environment = ["PATH": "/usr/bin:/bin", "TMPDIR": f.root.path, "HOME": f.root.path,
+            "CFFIXED_USER_HOME": f.root.path, "AIDES_DATA_DIR": String(cString: path),
+            "AIDES_MODEL_CACHE_DIR": f.root.appending(path: "weights").path]
+        old.standardOutput = FileHandle.nullDevice
+        let output = Pipe()
+        old.standardError = output
+        try old.run()
+        let message = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        old.waitUntilExit()
+        #expect(old.terminationStatus != 0)
+        #expect(message.contains(reason), "Prior host inspection: \(message.prefix(200))")
+    }
+
+    @Test(arguments: Clear.allCases)
+    func pairedApprovalAndPausedHomeSurviveIndependentChanges(_ clear: Clear) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let service = f.service
+        let id = try #require(await service.store.snapshot().workspaceID)
+        let name = AboutMeEdit(workspace: id, field: .preferredName, revision: 0, action: .set("OrchidPrivate"))
+        try await service.store.update { try $0.editAboutMe(name, device: f.owner) }
+        _ = try await disk(service, id: id, version: 8)
+        if clear == .aboutMe { try legacyInspection(f, reason: "Unsupported context schema") }
+
+        var ask = HomeAgentAction(workspaceID: id, action: .ask)
+        ask.conversationID = UUID()
+        ask.question = "Are there any pending decisions?"
+        let asked = try await service.homeAction(ask, device: f.owner)
+        var stop = HomeAgentAction(workspaceID: id, action: .settings)
+        stop.settings = asked.settings
+        stop.settings?.enabled = false
+        _ = try await service.homeAction(stop, device: f.owner)
+        _ = try await disk(service, id: id, version: 10)
+
+        let tool = try await ProjectEditToolGatewayTests.Tool(f, prompt: "Create notes.md", mode: .ask)
+        let run = tool.claim.run.id
+        let file = f.folder.appending(path: "notes.md")
+        let command = try tool.edit("notes.md", "Approved text", new: true)
+        await #expect(throws: ApprovalWait.self) { try await tool.execute([command]) }
+        #expect(!FileManager.default.fileExists(atPath: file.path))
+        let pending = try await service.store.routedEditResult(run, device: f.owner).summary
+        let review = try #require(pending.reviews.first)
+        let approve = ProjectEditReviewRequest(revision: pending.revision, id: review.id,
+            fingerprint: review.fingerprint, sequence: review.sequence, selected: review.selected)
+        let receipt = try await service.store.routedEditResult(run, device: f.owner, command: .decide(approve)).summary
+        try #require(receipt.files.map(\.status) == [.verified])
+        let before = await service.store.snapshot()
+        let history = try #require(before.homeAgent?.conversations)
+        try #require(history.count == 1 && history.first?.value.id == ask.conversationID)
+        let data = try await disk(service, id: id, version: 15)
+        if clear == .aboutMe {
+            try legacyInspection(f, reason: "Update Aides")
+            #expect(try await disk(service, id: id, version: 15) == data)
+            let rows = try before.workspaceRows()
+            var damaged = try AppJSON.decoder().decode(ServerState.self, from: data)
+            damaged.homeAgent = nil
+            #expect(throws: StorageError.self) { try damaged.restoreRows(rows) }
+            var missing = try AppJSON.decoder().decode(ServerState.self, from: data)
+            #expect(throws: StorageError.self) { try missing.restoreRows(rows.filter { !$0.key.hasPrefix("aboutMe:") }) }
+        }
+
+        let reopened = try await AidesService(host: service.host)
+        let restored = await reopened.store.snapshot()
+        #expect(restored.schemaVersion == 9 && restored.editRevisions == before.editRevisions)
+        #expect(restored.homeAgent?.settings.enabled == false && restored.homeAgent?.conversations == history)
+        #expect(try await reopened.homeSnapshot(f.owner).conversations.isEmpty)
+        #expect(try restored.aboutMe(workspace: id, device: f.peer).preferredName.value == "OrchidPrivate")
+        let prior = try await reopened.store.routedEditResult(run, device: f.peer).summary
+        #expect(prior.reviews.isEmpty && prior.revision == receipt.revision)
+        #expect(prior.files.map(\.status) == [.verified] && prior.files.first?.operation == review.id)
+        switch clear {
+        case .aboutMe:
+            let erase = AboutMeEdit(workspace: id, field: .preferredName, revision: 1, action: .clear)
+            try await reopened.store.update { try $0.editAboutMe(erase, device: f.peer) }
+        case .homeHistory:
+            _ = try await reopened.homeAction(.init(workspaceID: id, action: .clear), device: f.owner)
+        case .projectAccess:
+            // End the queued reply before removing its grant. Keep the revision tombstone.
+            _ = try await reopened.cancelTask(run, deviceID: f.peer)
+            let previous = try #require(restored.editRevisions?[f.project.id])
+            try await reopened.store.update { state in
+                try state.setProjectEditAccess(project: f.project.id, device: f.peer, target: f.owner,
+                    previous: previous, root: nil, access: nil, workspace: reopened.host.directory)
+                state.revise()
+            }
+        }
+
+        let final = try await AidesService(host: service.host)
+        _ = try await disk(final, id: id, version: clear == .projectAccess ? 11 : 15, cleared: clear == .aboutMe)
+        let state = await final.store.snapshot()
+        let preference = try state.aboutMe(workspace: id, device: f.owner).preferredName
+        #expect(preference.value == (clear == .aboutMe ? nil : "OrchidPrivate"))
+        #expect(preference.revision == (clear == .aboutMe ? 2 : 1))
+        #expect(state.homeAgent?.settings.enabled == false)
+        #expect(state.homeAgent?.conversations == (clear == .homeHistory ? [] : history))
+        #expect(try String(contentsOf: file, encoding: .utf8) == "Approved text")
+        if clear == .projectAccess {
+            #expect(state.editFolders?[f.project.id] == nil)
+            #expect(state.editRevisions?[f.project.id] != nil && state.editRevisions != before.editRevisions)
+            await #expect(throws: (any Error).self) { try await final.store.routedEditResult(run, device: f.owner) }
+        } else {
+            #expect(state.editRevisions == before.editRevisions)
+            let result = try await final.store.routedEditResult(run, device: f.owner).summary
+            #expect(result.revision == receipt.revision && result.reviews.isEmpty)
+            #expect(result.files.map(\.status) == [.verified] && result.files.first?.operation == review.id)
+        }
+    }
+}
