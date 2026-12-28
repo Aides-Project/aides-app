@@ -146,8 +146,10 @@ extension AttachmentHistoryBoundaryTests {
         default: break
         }
         let allowed = trial == .ownWords
-        var blocked = Set([once.claim.origin, once.claim.run.id, original.claim.run.id])
-        if !allowed { blocked.insert(original.claim.origin) }
+        // A user's original is bound to its pair's revision by the reply
+        // ID. Keep that dependency while excluding the reply text itself.
+        var blocked = Set([once.claim.origin, once.claim.run.id])
+        if !allowed { blocked.formUnion([original.claim.origin, original.claim.run.id]) }
         try await check(f, question, required: allowed ? [(original.claim.origin, "JN28")] : [], blocked: blocked,
                         absent: ["RX67", "ZV73", "TM41"] + (allowed ? [] : ["JN28"]), gap: allowed)
     }
