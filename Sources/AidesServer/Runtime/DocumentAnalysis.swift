@@ -225,7 +225,9 @@ extension TurnPreparation {
             if outcome != .matched { turn.analysisGaps += 1 }
             let final = i == workers.count - 1
             if final { turn.analysisGaps += review.uncheckedComparisons.count }
-            try await publish(stage != .completed || (final && turn.analysisGaps > 0) ? .gap : final ? .ready : .verified)
+            // Worker lifecycle and proof coverage are independent. The journal
+            // requires .ready for the last successful read, even with missing evidence.
+            try await publish(stage != .completed ? .gap : final ? .ready : .verified)
         }
         let current = await latest()
         try policy.validate(current)
