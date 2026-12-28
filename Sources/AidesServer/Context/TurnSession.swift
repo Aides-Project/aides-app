@@ -106,7 +106,17 @@ struct ReadConditions: Sendable {
 
         // A positive clause can narrow a veto to a separate named binding.
         // Never infer a grant or disambiguate accounts from their names.
-        let veto = matches(noRead)
+        // "Don't use" may decline a method, not a data source. Only
+        // treat the object as a list when its complete live name matches.
+        let noUse = negative + #"(?:use\s+(?:the\s+)?|(?:使?用)\s*)"#
+        func declinesList(_ clause: String) -> Bool {
+            guard let prefix = clause.range(of: noUse, options: [.regularExpression, .caseInsensitive]) else { return false }
+            let name = clause[prefix.upperBound...].trimmingCharacters(in: .whitespaces)
+            return !name.isEmpty && operations.contains { $0.hasListName(name) }
+        }
+        let veto = matches(noRead) || (matches(noUse) && text.split(whereSeparator: {
+            "，,。.!！？?；;\n".contains($0)
+        }).contains { declinesList(String($0)) })
         let exclusive = veto || matches(#"\bonly\b|[只仅](?:读|查|看)"#)
         // A hyphenated modifier such as "read-only" restricts effects.
         // It cannot authorize a read or supply a second target.
@@ -200,7 +210,7 @@ struct ReadConditions: Sendable {
             let stopping = stop && body.contains(/\b(?:if|unless)\b|若|如果/) &&
                 (body.contains(/\bstop\b|停/) || (index + 1 < clauses.count &&
                     clauses[index + 1].0.wholeMatch(of: /\s*(?:(?:please )?stop|请?停[止下]?)\s*/) != nil))
-            let excluded = body.range(of: noRead, options: .regularExpression) != nil
+            let excluded = body.range(of: noRead, options: .regularExpression) != nil || (veto && declinesList(body))
             if onlyList, excluded, !labels.keys.contains(where: { body.contains($0) }),
                body.range(of: #"^\s*\#(noRead)\s*(?:其他|其它|别的)(?:账户|账号|列表|清单)\s*$"#,
                           options: .regularExpression) != nil {
