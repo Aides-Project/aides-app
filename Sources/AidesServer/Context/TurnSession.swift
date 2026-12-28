@@ -12,6 +12,7 @@ struct ReadConditions: Sendable {
     var method = false
     var readOnly = false
     var scope: Set<UUID>?
+    private var namedList: UUID?
     var rowCeiling: Int?
     private(set) var restatedPage = false
     private(set) var excludedLabel: String?
@@ -355,8 +356,34 @@ struct ReadConditions: Sendable {
         }
     }
 
+    // A direct read can precede an optional method. Use the same address
+    // check as a loaded guide, but only exclude sibling list operations.
+    // A global binding scope here would also hide the guide itself.
+    fileprivate mutating func restrictNamedList(_ text: String, operations: [ComponentContextRead]) {
+        guard scope == nil, !method, !forbidden, operations.count > 1, text.utf8.count <= 2048 else { return }
+        let lists = operations.filter(Self.pagedList)
+        guard let first = lists.first, lists.contains(where: { $0.binding.id != first.binding.id }) else { return }
+        let direct = RecallPolicy.direct(text).lowercased()
+        let mentions = lists.lazy.filter { direct.contains($0.component.lowercased()) }
+        guard !mentions.isEmpty else { return }
+        let address = Self(text, operations: lists, methodLists: true)
+        guard !address.forbidden, let ids = address.scope, ids.count == 1,
+              let id = ids.first, mentions.contains(where: { $0.binding.id == id }) else { return }
+        namedList = id
+    }
+
+    private func excludes(_ action: ComponentContextRead) -> Bool {
+        if scope?.contains(action.binding.id) == false { return true }
+        guard let namedList else { return false }
+        return namedList != action.binding.id && Self.pagedList(action)
+    }
+
+    fileprivate func restrictDirectory(_ matches: inout [ComponentContextRead]) {
+        if scope != nil || namedList != nil { matches.removeAll(where: excludes) }
+    }
+
     func blocks(_ action: ComponentContextRead) -> Bool {
-        (readOnly && action.mutatingAction) || scope?.contains(action.binding.id) == false
+        (readOnly && action.mutatingAction) || excludes(action)
     }
 
     // A checkpoint contains a digest, not the original arguments. Use
@@ -785,6 +812,9 @@ struct TurnSession: Sendable {
             limits?.scope = narrowed
         }
         if request.basis?.lookupScope == .noMethods { limits?.method = false }
+        if local, request.selection?.skill == nil {
+            limits?.restrictNamedList(base.currentMessage.text, operations: access.catalog.operations)
+        }
         conditions = limits
         self.registry = registry
         guard let history = access.history, request.taskID == work.id else { throw StorageError("Missing message.") }
@@ -1148,7 +1178,7 @@ struct TurnSession: Sendable {
         guard componentStore != nil, !usedWorkspace else { return }
         let scope = conditions?.scope
         var ranked = catalog.ranked(query, all: true, binding: scope?.count == 1 ? scope?.first : nil)
-        if let scope { ranked.removeAll { !scope.contains($0.binding.id) } }
+        conditions?.restrictDirectory(&ranked)
         // Preserve the dedicated entry point for selected local file lists.
         if local {
             for item in ranked.filter({ $0.explicit && $0.fileExecution?["action"] == .string("list") }).prefix(3) {
@@ -2040,7 +2070,7 @@ struct TurnSession: Sendable {
             outcome = .directoryOnly
         case .search_components, .search_operations:
             var matches = catalog.ranked(query, binding: target?.id)
-            if let scope = conditions?.scope { matches.removeAll { !scope.contains($0.binding.id) } }
+            conditions?.restrictDirectory(&matches)
             let components = op.op == .search_components
             if components {
                 var seen = Set<UUID>()
@@ -2531,8 +2561,10 @@ extension TurnSession {
                           }) else { throw CheckpointError() }
                 }
             }
-            if read.operation == .read_operation, restored.methodNeedsConfirmation || restored.methodNeedsTarget {
-                throw CheckpointError()
+            if read.operation == .read_operation {
+                guard !restored.methodNeedsConfirmation, !restored.methodNeedsTarget else { throw CheckpointError() }
+                if let target = read.target, let conditions = restored.conditions,
+                   conditions.blocks(try catalog.operation(target)) { throw CheckpointError() }
             }
             if read.operation == .invoke_operation || (read.operation == .read_operation && read.target.map { written.contains($0.id) } == true) {
                 continue
