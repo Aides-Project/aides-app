@@ -44,6 +44,12 @@ struct LocalUsageReceiptTests {
                     events.continuation.yield(.info(.init(promptTokenCount: 53, generationTokenCount: 9,
                         promptTime: 0, generationTime: 0, stopReason: (end == .cancelled || end == .interrupted) ? .cancelled :
                             (end == .truncated || end == .partial ? .length : .stop))))
+                    if end == .partial {
+                        // No second envelope may alter settled usage or content.
+                        events.continuation.yield(.chunk("Late text"))
+                        events.continuation.yield(.info(.init(promptTokenCount: 53, generationTokenCount: 29,
+                            promptTime: 0, generationTime: 0, stopReason: .stop)))
+                    }
                 }
                 if end == .cancelled || end == .unclosed {
                     _ = try await f.service.cancelTask(claim.run.id, deviceID: f.owner)

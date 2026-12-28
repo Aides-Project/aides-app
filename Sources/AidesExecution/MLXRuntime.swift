@@ -267,7 +267,8 @@ public actor MLXRuntime {
     ) async throws -> ModelOutput {
         // Cancelling an AsyncStream iterator closes the stream before MLX
         // can yield its final usage. Cancel the worker, not this joined reader.
-        let cancelled = Mutex(Task.isCancelled)
+        let alreadyCancelled = Task.isCancelled
+        let expiry = Mutex<Task<Void, any Error>?>(nil)
         let reader = Task {
             // Start with precisely the tokens already supplied to the model.
             // Never recognize, repair or wrap a model-generated fragment.
@@ -277,10 +278,10 @@ public actor MLXRuntime {
             var completion: GenerateCompletionInfo?
             var responseError: ModelExecutionError?
             var superseded = false
-            for await event in events {
+            read: for await event in events {
                 switch event {
                 case .chunk(let chunk):
-                    if cancelled.withLock({ $0 }) { continue }
+                    if alreadyCancelled || expiry.withLock({ $0 != nil }) { continue }
                     outputBytes += chunk.utf8.count
                     if outputBytes > 1_048_576 {
                         worker.cancel()
@@ -292,13 +293,14 @@ public actor MLXRuntime {
                     if !superseded { await onText(chunk) }
                 case .info(let info):
                     completion = info
+                    break read
                 case .reasoning, .steering, .toolCall, .rejectedToolCall:
                     // Aides owns tool dispatch and only consumes model text here.
                     break
                 }
                 // Stop just the token loop. Drain the stream for the real
                 // usage receipt and wait for outstanding GPU work below.
-                if !superseded, completion == nil, responseError == nil,
+                if !superseded, responseError == nil,
                    request.localDraft?.isSuperseded == true {
                     superseded = true
                     worker.cancel()
@@ -306,21 +308,26 @@ public actor MLXRuntime {
             }
             return (text, hasContent, completion, responseError, superseded)
         }
-        let (text, hasContent, completion, responseError, superseded) = await withTaskCancellationHandler {
-            // The worker joins its GPU work and normally closes the stream.
-            // Bound only the drain of a cancelled worker with a broken stream.
-            await worker.value
-            if Task.isCancelled || worker.isCancelled {
-                let expiry = Task {
+        // Cancellation can arrive on either side of the worker join. Its
+        // final GPU work must settle, but a broken stream must not keep a
+        // cancelled caller waiting indefinitely for a missing receipt.
+        @Sendable func stopDrainingAfterJoin() {
+            expiry.withLock { timer in
+                guard timer == nil else { return }
+                timer = Task {
+                    await worker.value
                     try await Task.sleep(for: .seconds(1))
                     reader.cancel()
                 }
-                defer { expiry.cancel() }
-                return await reader.value
             }
+        }
+        defer { expiry.withLock { $0 }?.cancel() }
+        let (text, hasContent, completion, responseError, superseded) = await withTaskCancellationHandler {
+            await worker.value
+            if worker.isCancelled { stopDrainingAfterJoin() }
             return await reader.value
         } onCancel: {
-            cancelled.withLock { $0 = true }
+            stopDrainingAfterJoin()
             worker.cancel()
         }
         // A dispatch without a completion is not evidence of token counts.
