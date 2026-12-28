@@ -93,8 +93,28 @@ extension HomeListIntent {
         let line = language.text
         if quoted && !subject.ambiguous &&
             line.wholeMatch(of: /(?:please\s+)?translate(?:\s+(?:this|the following|this sentence))?(?:\s+(?:to|into)\s+[\p{L}-]+)?|(?:请|帮我|请帮我)?翻译(?:一下|下)?(?:成\p{Han}{1,6})?/) != nil { return true }
-        let detached = line.contains(/\b(?:ignore|skip|disregard|without (?:using|referring to)|not about)\s+(?:(?:the|this|that|my|current|specific|actual)\s+){1,3}(?:item|task|reminder|notification|event|approval|case|example)\b|(?:忽略|不(?:用|要)?(?:看|管|提|结合|考虑|针对|参考|讨论)|先别(?:管|看|提))[^，。！？]{0,8}(?:提醒|这条|这件|任务|事项|日程|审批|通知|例子)/)
-        return detached && line.contains(/\b(?:generally|in general|general (?:rule|principle|process|explanation)|how|why|explain)\b|一般|原理|规则|通常|为什么|怎么|解释/)
+        // A complete, exclusive request can remain after a topic boundary
+        // has removed the preceding "leave those tasks aside" clause.
+        // Do not consume a qualifier such as "for this particular task".
+        let general = line.contains(/\b(?:general(?:ly)?|standard|usual|typically)\b|一般|通用|常规|原理|原则|规则|通常/)
+        if general, !quoted, !subject.ambiguous,
+           line.wholeMatch(of: /(?:please )?(?:just|only) (?:explain )?(?:(?:the|a) )?(?:general|usual|standard) (?:rules?|principles?|process|explanation)/) != nil ||
+            line.wholeMatch(of: /请?只(?:想|需要|要|需)?(?:讲|说|问|谈|了解|解释|说明)(?:一?下)?(?:一般|通用|常规)(?:性|的)?(?:原理|原则|规则|流程|做法|情况)/) != nil { return true }
+        guard general || line.contains(/\b(?:how|why|explain)\b|为什么|怎么|如何|解释/) else { return false }
+        // Pair the exclusion with its object in the same clause. A
+        // prohibition on acting ("don't approve") still permits checking
+        // the actual case, as does asking why it ran without approval.
+        return line.split { ",，.。;；!?！？\n".contains($0) }.contains { part in
+            let text = part.trimmingCharacters(in: .whitespaces)
+            let command = text.contains(/^(?:please )?(?:ignore|skip|disregard|exclude|(?:do not|don['’]t) (?:use|refer to|mention|discuss))\s+/) ||
+                text.contains(/^(?:please )?(?:set|setting|leave|leaving|put|putting)\b.{1,48}\b(?:aside|out)\b|^(?:without (?:using|referring to|mentioning)|not about)\s+/) ||
+                text.contains(/^(?:请|先|暂时|这次|我)*(?:忽略|撇开|抛开|排除|放下|(?:别|不(?:用|必|要|想)?)(?:看|管|提|问|谈|说|结合|考虑|针对|参考|引用|讨论|涉及))/)
+            let contrast = general && text.contains(/\b(?:not (?:about )?(?:the|this|that|my)|without (?:using|referring to|mentioning))\b|^(?:我|而)?不是(?:问|说|指|[这那])|无关|放(?:在|到)?一边/)
+            guard command || contrast else { return false }
+            let source = HomeWorkspaceLanguage(text)
+            return source.workspace || source.refersToObject || source.refersToList ||
+                text.contains(/\b(?:this|that|these|those|current|specific|previous|actual|item|reminder|notification|event|approval|case|example)\b|[这那]一?[个件项条]|当前|刚才|具体|提醒|日程|通知|例子/)
+        }
     }
 
     /// Only a closed question about the assistant's answer is a

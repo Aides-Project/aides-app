@@ -63,6 +63,7 @@ struct HomeAdviceEvidenceTests {
                                  exchangeLines: { _, _ in throw CancellationError() },
                                  localGenerate: { request, _, _ in
             #expect(request.context.localOnly && request.context.history.isEmpty && request.context.blocks.isEmpty)
+            #expect(!request.context.applicationInstructions.contains("source rows"))
             return ModelOutput(text: "General guidance", inputTokens: 64, outputTokens: 2)
         })
         let engine = HomeInference(library: library.library, client: client)
@@ -118,7 +119,8 @@ struct HomeAdviceEvidenceTests {
     @Test func excludingAnExampleDiffersFromCheckingTheActualCase() {
         for question in ["为什么这次审批需要我确认？", "先别执行这项任务，解释一下它为什么要我确认。",
                          "Why is this task waiting? Explain the rule that applies to it.",
-                         "Why did this run without my approval?", "What did I say in my previous answer?"] {
+                         "Why did this run without my approval?", "What did I say in my previous answer?",
+                         "为什么忽略了这项任务？", "Why did you ignore this task?"] {
             let turn = HomeTurnIntent(question, initial: false)
             #expect(turn.operation != .explanation, "\(question)")
         }

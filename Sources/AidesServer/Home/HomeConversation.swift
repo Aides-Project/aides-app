@@ -144,7 +144,8 @@ struct HomeReplyPlan: Sendable {
                     let response = try await inference.reply(model: model, question: question,
                         evidence: page.lines(chinese: chinese, forModel: true), history: modelHistory,
                         historyIndices: writing == .none ? modelHistoryIndices : nil, inspection: inspection,
-                        language: action.language ?? "en", drafting: writing != .none) {
+                        language: action.language ?? "en", drafting: writing != .none,
+                        excludingSources: standaloneExplanation && requested.request.asksWithoutSources) {
                         try await check(store.snapshot(), now: .now)
                     }
                     return response
