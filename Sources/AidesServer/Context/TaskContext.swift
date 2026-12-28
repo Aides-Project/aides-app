@@ -551,12 +551,29 @@ extension TaskContext {
             // A named revision can itself start the pair. Do not let it
             // authorize a search behind the withdrawal.
             for i in [end-4, end-2] where i >= 0 {
-                let score = subject.score(recent[i].text)
-                guard !hits.contains(where: { $0.index > end && $0.score >= score }),
+                var theme = [String]()
+                let score = subject.score(recent[i].text, matches: &theme)
+                let later = hits.filter { $0.index > end && $0.score >= score }
+                guard later.count <= 1, later.first.map({ $0.score == score }) ?? true,
                       let thread = linkedThread(subject, in: history, recent: allowed,
                                                 selected: [recent[i].id], earlier: false),
                       thread.first?.first?.id == recent[i].id, thread.last?.first?.id == recent[end].id else { continue }
-                return Set(thread.map { $0[0].id })
+                var group = Set(thread.map { $0[0].id })
+                if let tie = later.first {
+                    // A later note can repeat the title without mentioning
+                    // the changed field. Keep both complete accounts only
+                    // for the same strong subject under the shared reserve.
+                    let next = recent[tie.index], answer = recent[tie.index + 1]
+                    var words = [String]()
+                    _ = subject.score(RecallPolicy.direct(next.text), matches: &words)
+                    guard subject.strongTopic(in: theme), Set(words) == Set(theme),
+                          history.original(forSelectedReply: answer.id)?.id == next.id,
+                          let slot = history.localPairs[recent[end].id]?.slot, history.currentTopic(follows: slot),
+                          thread.joined().reduce(0, { $0 + $1.text.utf8.count }) +
+                            next.text.utf8.count + answer.text.utf8.count <= budget else { continue }
+                    group.insert(next.id)
+                }
+                return group
             }
             return nil
         }

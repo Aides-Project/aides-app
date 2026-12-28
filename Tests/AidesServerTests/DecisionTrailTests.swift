@@ -125,8 +125,8 @@ extension DecisionTrailTests {
         ], retire: reply.claim.origin)
     }
 
-    @Test(arguments: ["风筝巡游的岗亭最终定在哪里？", "风筝巡游的岗亭值守还要注意什么要求？"])
-    func eitherFocusKeepsThePartialWithdrawal(_ question: String) async throws {
+    @Test(arguments: ["风筝巡游的岗亭最终定在哪里？", "风筝巡游的岗亭值守还要注意什么要求？"], [false, true])
+    func eitherFocusKeepsThePartialWithdrawal(_ question: String, _ movedAgain: Bool) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let chat = ContinuityConversation(fixture: f)
@@ -136,8 +136,11 @@ extension DecisionTrailTests {
             let turn = try await chat.reply(line, answer: "好。")
             ids.append(turn.claim.origin)
         }
-        try await chat.reply("风筝巡游的岗亭装好了一块遮阳板。", answer: "知道了。")
+        let note = movedAgain ? "风筝巡游的岗亭改设新街口。" : "风筝巡游的岗亭装好了一块遮阳板。"
+        let latest = try await chat.reply(note, answer: "知道了。")
+        let withdrawal = ids.last
+        if movedAgain && question.contains("哪里") { ids.append(latest.claim.origin) }
         try await fill(chat, archive: false)
-        try await check(chat, ask: question, required: ids, retire: ids.last)
+        try await check(chat, ask: question, required: ids, retire: withdrawal)
     }
 }
