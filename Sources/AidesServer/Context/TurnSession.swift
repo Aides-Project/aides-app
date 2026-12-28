@@ -20,7 +20,9 @@ struct ReadConditions: Sendable {
 
     private static let previousLimit = #"\b(?:row )?(?:limit|count) (?:we|i) (?:set|gave) (?:earlier|previously)\b|(?:刚才|上次)的(?:条数|行数|笔数)?上限"#
 
-    init(_ raw: String, operations: [ComponentContextRead], singleList: Bool = false) {
+    fileprivate static let deferred = #"\b(?:(?:after|until|once) (?:I|we) (?:approve|confirm)|(?:wait for|after) my (?:approval|confirmation))\b|(?:等|经)?我(?:同意|批准|确认)(?:之?后|再)"#
+
+    init(_ raw: String, operations: [ComponentContextRead], singleList: Bool = false, methodLists: Bool = false) {
         let text = RecallPolicy.direct(raw)
         func matches(_ pattern: String) -> Bool {
             text.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil
@@ -30,7 +32,7 @@ struct ReadConditions: Sendable {
         forbidden = matches(#"\bno tools?\b"#) || matches(negative + #"(?:run\b|execute\b|(?:use|call|invoke|using|calling)\s+(?:(?:any|the)\s+)?tools?\b|执行|运行|(?:使用|调用)(?:任何)?工具)"#)
         // A request for a plan or a future decision is not current consent.
         // A later turn still needs the normal grants and approval workflow.
-        let deferred = matches(#"\b(?:(?:after|until|once) (?:I|we) (?:approve|confirm)|(?:wait for|after) my (?:approval|confirmation))\b|(?:等|经)?我(?:同意|批准|确认)(?:之?后|再)"#)
+        let deferred = matches(Self.deferred)
         let planning = matches(#"\b(?:plan only|only (?:a |the )?plan)\b|只(?:要|需|给|提供)(?:计划|方案)"#)
         if forbidden || deferred || planning { forbidden = true; return }
         readOnly = matches(#"\bread[ -]only\b|只读|仅查"#) || matches(negative + #"(?:modify|change|write|修改|更改|写入)"#)
@@ -65,7 +67,7 @@ struct ReadConditions: Sendable {
         }
         let alternatives = selectedList && (rowCeiling != nil || matches(command)) &&
             operations.contains { !$0.explicit && Self.pagedList($0) }
-        guard exclusive || quoted || page || alternatives || stop else { return }
+        guard exclusive || quoted || page || alternatives || methodLists || stop else { return }
         guard raw.utf8.count <= 2048, let clauses = Self.bindingClauses(raw), clauses.count <= 32 else {
             forbidden = veto || !operations.isEmpty
             return
@@ -106,7 +108,7 @@ struct ReadConditions: Sendable {
                     literal.split { !$0.isASCII || !$0.isLetter }.contains { $0.count >= 3 && heads[$0] != nil }
             }
         }
-        guard exclusive || page || alternatives || quotedRead || needsDirectAction || stop else { return }
+        guard exclusive || page || alternatives || quotedRead || needsDirectAction || methodLists || stop else { return }
         let selectedIDs = Set(bindings.values.filter(\.explicit).map { $0.binding.id })
         let pinnedList = selectedList && selectedIDs.count == 1 &&
             operations.allSatisfy { !$0.explicit || Self.pagedList($0) }
@@ -571,6 +573,8 @@ struct TurnSession: Sendable {
     private var displayed = Set<SourceUse>()
     private var presented = Set<SourceUse>()
     private var conditions: ReadConditions?
+    private var methodNeedsTarget = false
+    private var methodNeedsConfirmation = false
     private(set) var consulted = Set<SourceUse>()
     private var provenance = [SourceLocation: SourceUse]()
     private var supplements = [String: (TurnCatalog.Skill, String)]()
@@ -1330,7 +1334,9 @@ struct TurnSession: Sendable {
                 if !presented.contains(skill.use(.supplement(name))) { pending.insert(handle) }
             }
         }
-        return pending.isEmpty ? .ready : .supplement(pending)
+        if !pending.isEmpty { return .supplement(pending) }
+        if methodNeedsConfirmation || methodNeedsTarget { return .missing }
+        return .ready
     }
 
     var readConstraint: String? {
@@ -1358,6 +1364,9 @@ struct TurnSession: Sendable {
             return "For the requested list use a first page with limit at most \(cap)."
         case .denied: return "The user forbids lookup. No read is permitted. Do not claim a prerequisite was checked."
         case .missing:
+            if methodNeedsTarget || methodNeedsConfirmation {
+                return "Stop before reading. Ask the user to confirm the list and current page size. Do not reuse a prior choice."
+            }
             if conditions?.needsCount == true {
                 return "Ask for an exact first-page count between 1 and 500 before reading. Do not use a default."
             }
@@ -1662,8 +1671,33 @@ struct TurnSession: Sendable {
         addSkill(skill, text: text, required: false)
     }
 
+    // A hold is a veto only. Never turn a procedure's text into a grant,
+    // an account choice, a default count or evidence of user approval.
+    private mutating func checkMethodPause(_ text: String) {
+        guard local, !methodNeedsConfirmation, catalog.operations.contains(where: ReadConditions.pagedList) else { return }
+        let direct = RecallPolicy.direct(text)
+        if direct.range(of: ReadConditions.deferred, options: [.regularExpression, .caseInsensitive]) != nil {
+            methodNeedsConfirmation = true
+        }
+    }
+
     private mutating func addSkill(_ skill: TurnCatalog.Skill, text: String, required: Bool) {
         loaded.insert(skill.binding.id)
+        if local, var limits = conditions, limits.scope == nil {
+            // A method can narrow how to read, but cannot pick another
+            // authorized account on the user's behalf. Resolve the address
+            // from the user's words against the actual local list bindings.
+            let lists = catalog.operations.filter(ReadConditions.pagedList)
+            if Set(lists.map { $0.binding.id }).count > 1 {
+                let address = ReadConditions(question, operations: lists, methodLists: true)
+                let selected = Set(lists.filter(\.explicit).map { $0.binding.id })
+                if address.forbidden { limits.forbidden = true }
+                limits.scope = address.scope ?? (selected.count == 1 ? selected : nil)
+                methodNeedsTarget = limits.scope == nil
+                conditions = limits
+            }
+        }
+        checkMethodPause(text)
         if local, request.basis?.blocksDiscovery != true {
             for name in skill.supplementNames {
                 let key = "a" + String(supplements.count + 1) + suffix
@@ -1867,6 +1901,7 @@ struct TurnSession: Sendable {
     private mutating func accept(_ skill: TurnCatalog.Skill, name: String, target: SourceLocation,
                                  using grant: borrowing ComponentRead) throws -> Point {
         let text = try grant.method()
+        checkMethodPause(text)
         add(.reference, .init(skill.binding.id, version: skill.binding.version, position: name),
             skill.entry.name + " · " + name, text, use: skill.use(.supplement(name)))
         consulted.insert(skill.use(.supplement(name)))
@@ -2437,10 +2472,22 @@ extension TurnSession {
             if let conditions = restored.conditions, !conditions.permitsSource(read.operation, read.target) {
                 // Only a method prerequisite recorded under this same request
                 // can precede a scoped operation. Never reopen an unrelated hit.
-                guard !conditions.forbidden, conditions.method || selection?.skill != nil,
-                      let method = requestedMethod,
-                      read.operation == .search_skills || ([.load_skill, .read_resource].contains(read.operation)
-                        && method.binding.id == read.target?.id) else { throw CheckpointError() }
+                guard !conditions.forbidden else { throw CheckpointError() }
+                if conditions.method || selection?.skill != nil {
+                    guard let method = requestedMethod,
+                          read.operation == .search_skills || ([.load_skill, .read_resource].contains(read.operation)
+                            && method.binding.id == read.target?.id) else { throw CheckpointError() }
+                } else {
+                    guard restored.request.steering.sequence == 0, read.operation == .read_resource,
+                          restored.loaded.count == 1, let target = read.target, restored.loaded.contains(target.id),
+                          restored.supplements.values.contains(where: { skill, name in
+                              skill.binding.id == target.id && uses.contains(skill.use(.supplement(name))) &&
+                                  target.position == (try? TaskBasis.fingerprint(name))
+                          }) else { throw CheckpointError() }
+                }
+            }
+            if read.operation == .read_operation, restored.methodNeedsConfirmation || restored.methodNeedsTarget {
+                throw CheckpointError()
             }
             if read.operation == .invoke_operation || (read.operation == .read_operation && read.target.map { written.contains($0.id) } == true) {
                 continue
