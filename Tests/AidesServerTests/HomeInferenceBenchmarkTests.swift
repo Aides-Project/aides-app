@@ -65,13 +65,14 @@ struct HomeInferenceBenchmarkTests {
         let cases = try HomeInferenceBenchmark.cases(Data("""
         {"id":"pair","evidence":["A","B"],"window":16384}
         {"id":"pair","evidence":["A","B"],"window":32768}
+        {"id":"pair","evidence":["A","B"],"window":65536}
         {"id":"pair","mode":"queuedCorrection","evidence":["A","B"],"window":32768}
         {"id":"pair","mode":"reply","question":"Why?","evidence":["A","B"],"window":32768}
         """.utf8))
-        #expect(cases.map(\.policy) == ["fixed", "fixed", "queuedCorrection", "reply"])
+        #expect(cases.map(\.policy) == ["fixed", "fixed", "fixed", "queuedCorrection", "reply"])
         #expect(cases.last?.includeReply != true)
         for fields in [
-            #""window":65536"#,
+            #""window":65535"#,
             #""window":8192,"includeReply":true"#,
             #""window":8192,"mode":"reply""#,
             #""window":16384,"mode":"queuedCorrection","question":"Why?""#,
@@ -113,7 +114,7 @@ struct HomeInferenceBenchmarkTests {
         try config.write(to: folder.appending(path: "config.json"))
         try Data("test".utf8).write(to: folder.appending(path: ".aides-ready"))
         let artifact = LocalModelArtifact(id: "fixture", modelName: "Test", repository: "offline", revision: "test",
-            architecture: "fixture", quantizationBits: 4, acceptsImages: false, contextLength: 32_768, memoryBytes: nil,
+            architecture: "fixture", quantizationBits: 4, acceptsImages: false, contextLength: 65_536, memoryBytes: nil,
             files: [.init("config.json", Int64(config.count), "test")])
         let library = LocalModelLibrary(directory: cache, store: store, artifacts: ["fixture": artifact],
             reviewer: ReviewerResidency(runtime: ReviewTestRuntime()), transfer: { _, _, _, _ in throw CancellationError() })
@@ -124,7 +125,7 @@ struct HomeInferenceBenchmarkTests {
             exchangeLines: { _, _ in throw ModelExecutionError.unavailable }, localGenerate: { request, location, _ in
                 requests.withLock { $0.append(request) }
                 MLXCompetitionEvent.report?(.visible)
-                return ModelOutput(text: request.homePurpose == .conversation ? "Synthetic result" : "QUIET",
+                return ModelOutput(text: request.homePurpose == .conversation ? "Synthetic result" : "No",
                                    inputTokens: location.contextLength == 16_384 ? 9_000 : 17_000, outputTokens: 4)
             })
         let inference = HomeInference(library: library, client: client, allowsBackground: { true })
@@ -182,7 +183,17 @@ struct HomeInferenceBenchmarkTests {
         await #expect(throws: ModelExecutionError.inputLimit) {
             try await inference.reply(model: model, question: first, evidence: [], language: "en") {}
         }
-        #expect(requests.withLock { $0.count } == 4)
+        var large = model
+        large.contextLength = 65_536
+        let list = (1...6500).map { "Record \($0) – version \($0 * 7), link \($0 % 509)" }.joined(separator: "\n")
+        try #require(list.utf8.count > 131_072)
+        let extended = try await run(["window": 65_536, "mode": "reply", "question": "Which changed?",
+                                      "evidence": [list, "A second record"]], profile: large)
+        #expect(extended.window == 65_536 && extended.dispatches == 1)
+        #expect(requests.withLock { $0.last?.context.blocks.first?.text } == list)
+        let over = try await run(["window": 65_536, "evidence": [list + list, "A second record"]], profile: large)
+        #expect(over.error == "inputLimit" && over.dispatches == 0)
+        #expect(requests.withLock { $0.count } == 5)
     }
 }
 #endif

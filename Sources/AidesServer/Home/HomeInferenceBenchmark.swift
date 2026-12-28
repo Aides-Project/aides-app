@@ -11,9 +11,9 @@ enum HomeInferenceBenchmark {
     @TaskLocal static var attempted: (@Sendable (Int) -> Void)?
     @TaskLocal static var dispatched: (@Sendable () -> Void)?
 
-    static let windows = [512, 1_024, 2_048, 4_096, 8_192, 16_384, 32_768]
-    static let fieldBytes = 131_072
-    static let contextBytes = 262_144
+    static let windows = [512, 1_024, 2_048, 4_096, 8_192, 16_384, 32_768, 65_536]
+    static func fieldBytes(for window: Int) -> Int { window == 65_536 ? 393_216 : 131_072 }
+    static func contextBytes(for window: Int) -> Int { window == 65_536 ? 655_360 : 262_144 }
 
     struct Sample: Decodable, Sendable {
         enum Mode: String, Decodable, Sendable { case queuedCorrection, reply }
@@ -63,12 +63,12 @@ enum HomeInferenceBenchmark {
         /// Bound raw fields before materializing the escaped model context.
         /// HomeInference separately limits the complete formatted prompt.
         func validateFixedInput() throws {
-            guard window != nil else { return }
+            guard let window else { return }
             let limit = mode == .reply ? HomeInferencePurpose.conversation : .observation
             guard evidence.count <= limit.evidenceLimit else { throw HomeInferenceError.insufficientEvidence }
             let fields = evidence + [question ?? ""] + (history ?? []).flatMap { [$0.question, $0.answer] }
-            guard fields.allSatisfy({ $0.utf8.count <= fieldBytes }),
-                  fields.reduce(0, { $0 + $1.utf8.count }) <= contextBytes else {
+            guard fields.allSatisfy({ $0.utf8.count <= HomeInferenceBenchmark.fieldBytes(for: window) }),
+                  fields.reduce(0, { $0 + $1.utf8.count }) <= HomeInferenceBenchmark.contextBytes(for: window) else {
                 throw ModelExecutionError.inputLimit
             }
         }

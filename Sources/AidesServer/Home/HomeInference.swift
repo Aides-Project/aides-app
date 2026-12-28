@@ -111,7 +111,7 @@ struct HomeInference: Sendable {
 
     private func fieldLimit(_ standard: Int) -> Int {
         #if DEBUG
-        if benchmarkWindow != nil { return HomeInferenceBenchmark.fieldBytes }
+        if let benchmarkWindow { return HomeInferenceBenchmark.fieldBytes(for: benchmarkWindow) }
         #endif
         return standard
     }
@@ -289,7 +289,7 @@ struct HomeInference: Sendable {
         if let fixed = benchmarkWindow {
             // A smaller model must not be reported as a successful larger arm.
             guard fixed <= capacity else { throw MLXRuntimeError.contextExceeded }
-            return ([fixed], HomeInferenceBenchmark.contextBytes, fixed > 8_192 ? .seconds(180) : timeout)
+            return ([fixed], HomeInferenceBenchmark.contextBytes(for: fixed), fixed > 8_192 ? .seconds(180) : timeout)
         }
         #endif
         return (windows, 65_536, timeout)
