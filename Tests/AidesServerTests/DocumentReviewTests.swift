@@ -28,7 +28,7 @@ struct DocumentReviewTests {
         var review = try DocumentReview(owner: owner, model: model, jobs: [first, second])
         let a = UUID(), b = UUID()
         let calls = [a: receipt(), b: receipt()]
-        #expect(try review.collect(second.id, call: b, note: "时间：下午", calls: calls, items: passages))
+        #expect(try review.collect(second.id, call: b, note: "时间：下午", calls: calls, items: passages) == .matched)
         #expect(throws: ObsoleteAttempt.self) { try review.summary(citations) }
         #expect(throws: ObsoleteAttempt.self) {
             try review.collect(second.id, call: a, note: "地址：一楼", calls: calls, items: passages)
@@ -36,7 +36,7 @@ struct DocumentReviewTests {
         #expect(throws: ObsoleteAttempt.self) {
             try review.collect(first.id, call: b, note: "地址：一楼", calls: calls, items: passages)
         }
-        #expect(try review.collect(first.id, call: a, note: "地址：一楼\n时间：上午", calls: calls, items: passages))
+        #expect(try review.collect(first.id, call: a, note: "地址：一楼\n时间：上午", calls: calls, items: passages) == .matched)
         let text = try review.summary(citations)
         #expect(text.contains("R9 line 3") && text.contains("R9 line 4") && text.contains("R5 line 1"))
         #expect(text.contains("different values"))
@@ -54,8 +54,8 @@ struct DocumentReviewTests {
             let a = UUID(), b = UUID()
             let calls = [a: receipt(), b: receipt()]
             let note = both ? passages[0].text : "Rate: 3"
-            #expect(try review.collect(first.id, call: a, note: note, calls: calls, items: passages))
-            #expect(try review.collect(second.id, call: b, note: "Rate: 3", calls: calls, items: passages))
+            #expect(try review.collect(first.id, call: a, note: note, calls: calls, items: passages) == .matched)
+            #expect(try review.collect(second.id, call: b, note: "Rate: 3", calls: calls, items: passages) == .matched)
             let summary = try review.summary(citations)
             #expect(summary.contains("different values") == both)
         }
@@ -92,7 +92,7 @@ struct DocumentReviewTests {
             var review = try DocumentReview(owner: owner, model: model, jobs: [job, second])
             let call = UUID()
             let accepted = try review.collect(job.id, call: call, note: line, calls: [call: receipt()], items: items)
-            #expect(accepted == (line == "Cost: 1000"))
+            #expect(accepted == (line == "Cost: 1000" ? .matched : .invalid))
         }
     }
 
@@ -118,7 +118,7 @@ struct DocumentReviewTests {
             var review = try DocumentReview(owner: owner, model: model, jobs: [first, second])
             let call = UUID()
             let accepted = try review.collect(first.id, call: call, note: note, calls: [call: receipt()], items: passages)
-            #expect(!accepted)
+            #expect(accepted == .invalid)
         }
     }
 }

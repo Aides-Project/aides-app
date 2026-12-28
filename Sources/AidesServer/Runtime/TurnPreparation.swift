@@ -276,9 +276,10 @@ struct TurnPreparation: Sendable {
                 step += 1
             }
         }
+        var review: DocumentReview?
         if pin.selection?.analysisDocuments != nil {
-            try await analyzeMixed(&turn, model: model, observation: observation, step: &step,
-                                   lookups: &lookups, inputTokens: &inputTokens)
+            review = try await analyzeMixed(&turn, model: model, observation: observation, step: &step,
+                                            lookups: &lookups, inputTokens: &inputTokens)
         }
         let chinese = base.currentMessage.text.range(of: #"\p{Han}"#, options: .regularExpression) != nil
         if let result = edits?.observation ?? pin.editBlock?.message(chinese: chinese) {
@@ -288,8 +289,8 @@ struct TurnPreparation: Sendable {
         }
         let finalState = await latestState()
         turn.recheckTarget(in: finalState)
-        var final = try turn.plan(.reply, model: model, operationObservation: observation,
-                                  privateTurn: finalState.context.mail[claim.run.id] != nil)
+        var final = try reviewedReply(&turn, review: review, model: model, observation: observation,
+                                      privateTurn: finalState.context.mail[claim.run.id] != nil)
         final.trace.inputTokens = inputTokens
         final.trace.calls = lookups + 1
         return final
