@@ -8,6 +8,82 @@ import Testing
 /// Run only in a dedicated test process. No installed app, screen capture,
 /// pairing, notification center, workspace directory or saved credentials.
 extension HomeAgentDesktopTests {
+    @Test(.serialized, .enabled(if: ProcessInfo.processInfo.environment["AIDES_HOME_CONTINUATION_WINDOWS"] == "1"),
+          arguments: [false, true], [false, true])
+    @MainActor func isolatedHomeContinuationAuthorityReadback(_ replaceConnection: Bool, _ accepted: Bool) async throws {
+        let peer = try FollowWindowPeer(cloud: true)
+        defer { peer.close() }
+        let workspace = peer.workspace
+        let reference = HomeAgentTaskReference(chatID: peer.chat.id, taskID: peer.task.id,
+                                               messageID: peer.origin.id, version: "current")
+        let source = HomeTaskContinuation(conversationID: UUID(), task: reference, viewer: peer.device,
+                                          origin: peer.device, attemptID: try #require(peer.task.followUpAttemptID))
+        var snapshot = HomeAgentSnapshot(workspaceID: peer.cursor.workspaceID, revision: 1)
+        snapshot.continuations = [source]
+        workspace.home.preview(snapshot)
+        func resolve() -> ChatFollowUpTarget? {
+            ChatFollowUpTarget.fromHome(reference, conversation: source.conversationID, in: workspace)
+        }
+        let target = try #require(resolve())
+        let session = try #require(ChatSession(workspace))
+        let text = "Only check the dates."
+        let edit = HomeTaskDraft(target)
+        edit.text = text
+        let consent = try #require(ChatFollowUpReview(target: target, mode: .steer, text: text, session: session))
+        peer.loseAcknowledgement = accepted
+        peer.dropBeforeDelivery = !accepted
+        peer.offlineReadback = true
+        try #require(await !workspace.sendFollowUp(text, to: target, mode: .steer, review: consent, homeDraft: edit))
+        let delivery = try #require(workspace.pendingFollowUps[peer.chat.id])
+        try #require(peer.readFailures > 0 && peer.attempts.first?.requestID == delivery.id)
+        let retry = try #require(ChatFollowUpReview(target: target, mode: .steer, text: text, session: session,
+                                                   retryID: delivery.id))
+        if !accepted {
+            // Same task, attempt and text, but another request's receipt.
+            peer.state.chatFollowUps = [ChatFollowUp(id: UUID(), chatID: peer.chat.id, taskID: peer.task.id,
+                originMessageID: peer.origin.id, attemptID: peer.task.followUpAttemptID, mode: .steer,
+                text: text, sequence: 1, status: .received, queuedTaskID: nil)]
+        }
+        if replaceConnection {
+            let model = peer.model
+            let other = CloudConnection(method: .openAIKey, isEnabled: true, modelCount: 1,
+                                        credentialRevision: target.route.credentialRevision)
+            peer.state.cloudConnections = [other]
+            peer.state.models = [ModelProfile(id: model.id, name: model.name, kind: model.kind,
+                endpoint: model.endpoint, model: model.model, hasCredential: true, connectionID: other.id)]
+        } else {
+            // The device can still check its receipt but may no longer follow up on this task.
+            peer.state.tasks[0].followUpModes = []
+        }
+        peer.state.revision += 1
+        peer.offlineReadback = false
+        let confirmed = await workspace.checkFollowUp(delivery)
+        #expect(confirmed == accepted && edit.recovered == accepted)
+        #expect(edit.text == (accepted ? "" : text))
+        #expect(workspace.pendingFollowUps[peer.chat.id]?.id == (accepted ? nil : delivery.id))
+        #expect(!target.current(in: workspace))
+        if replaceConnection {
+            let next = try #require(resolve())
+            #expect(next.route.modelID == target.route.modelID && next.route.model == target.route.model)
+            #expect(next.route.connectionID != target.route.connectionID)
+            #expect(!next.request(UUID(), mode: .steer, text: text, review: consent).approveCloud)
+            #expect(!next.request(delivery.id, mode: .steer, text: text, review: retry).approveCloud)
+            let replacement = HomeTaskDraft(next)
+            replacement.text = text
+            #expect(await !workspace.sendFollowUp(text, to: next, mode: .steer, review: accepted ? consent : retry,
+                                                 retryID: accepted ? nil : delivery.id, homeDraft: replacement))
+            #expect(replacement.text == text)
+        } else {
+            #expect(resolve() == nil)
+        }
+        if !accepted {
+            #expect(await !workspace.sendFollowUp(text, to: target, mode: .steer, review: retry,
+                                                 retryID: delivery.id, homeDraft: edit))
+            #expect(edit.text == text && workspace.pendingFollowUps[peer.chat.id]?.id == delivery.id)
+        }
+        #expect(peer.attempts.count == 1 && peer.initialSubmissions.isEmpty)
+    }
+
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_HOME_CONTINUATION_WINDOWS"] == "1"),
           arguments: ["sender", "second", "edited", "sameTarget"])
     @MainActor func isolatedHomeContinuationRecovery(_ checkout: String) async throws {
