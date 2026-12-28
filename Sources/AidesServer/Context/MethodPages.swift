@@ -34,7 +34,7 @@ struct MethodPages: Sendable {
             .replacingOccurrences(of: ReadConditions.correction, with: "", options: .regularExpression)
             .replacingOccurrences(of: ReadConditions.nominal, with: "", options: .regularExpression)
             .replacingOccurrences(of: #"^to (?:use|choose|take|select) "#, with: "", options: .regularExpression)
-            .replacingOccurrences(of: #"^(?:(?:(?:i|we) )?(?:choose|chose|pick|picked|selected|prefer|switch to|use|take) |(?:我(?:们)?)?(?:现在|最后|最终|就)?(?:选(?:择|定)?|改[成为用]|换成|用|采用))"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"^(?:(?:(?:i|we) )?(?:choose|chose|pick|picked|selected|prefer|switch to|use|take) |(?:我(?:们)?)?(?:现在|最后|最终|就)?(?:选(?:择|定)?|改[成为用]|换成|用|采用|(?:约定|决定)(?:的)?是))"#, with: "", options: .regularExpression)
             .replacingOccurrences(of: #"^the | (?:instead|after all)$"#, with: "", options: .regularExpression)
         decision = (skill, body)
         // The user may include the dimension named in this very request.
@@ -84,6 +84,23 @@ struct MethodPages: Sendable {
         if let source, source != skill { mixed = true; return }
         source = skill
         let separators = "。！？.!?，,；;\n"
+        // A shared verb can govern two complete "count for label"
+        // clauses. Match the entire sentence before removing either count.
+        if counts.count == 2, sizes.isEmpty, counts.allSatisfy({ (1...500).contains($0.1) }) {
+            counts.sort { $0.0.lowerBound < $1.0.lowerBound }
+            let lower = text[..<counts[0].0.lowerBound].lastIndex { separators.contains($0) }
+                .map { text.index(after: $0) } ?? text.startIndex
+            let upper = text[counts[1].0.upperBound...].firstIndex { separators.contains($0) } ?? text.endIndex
+            var sentence = text[lower..<upper]
+            for count in counts.reversed() { sentence.replaceSubrange(count.0, with: "#") }
+            if let pair = sentence.wholeMatch(of: /\s*(?:read|inspect|take|use|check) (?:the first )?# for (?:the )?([a-z0-9][a-z0-9 -]{0,63}) and (?:the first )?# for (?:the )?([a-z0-9][a-z0-9 -]{0,63})\s*/) {
+                let first = String(pair.1), second = String(pair.2)
+                guard first != second else { mixed = true; return }
+                alternatives = [first: counts[0].1, second: counts[1].1]
+                sizes = Set(alternatives.values)
+                return
+            }
+        }
         for (range, n) in counts {
             guard n > 0, n <= 500, alternatives.count < 16 else { mixed = true; return }
             let prefix = text[..<range.lowerBound].suffix(160)
