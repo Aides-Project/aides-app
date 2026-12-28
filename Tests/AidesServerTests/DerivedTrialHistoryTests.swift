@@ -55,6 +55,11 @@ struct DerivedTrialHistoryTests {
         try #require(history.taskTurns.contains { $0.first?.id == id })
         #expect(!history.search(id.uuidString).contains { $0.id == id })
         #expect(history.planningRevision(id) == nil)
+        if probe != .near {
+            let candidates = history.revisionOriginals.map { history.order[$0.id] }
+            #expect(history.revisionOriginals.contains { $0.id == id }, "candidate positions \(candidates)")
+            #expect(session.revisions.contains { $0.id == id }, "revision hit missing at 7, scored \(HistoryQuery(ask).score(user))")
+        }
 
         let normal = try session.plan(.reply, model: f.model)
         var small = f.model
