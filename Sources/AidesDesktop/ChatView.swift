@@ -9,7 +9,8 @@ struct ChatView: View {
     @Binding var draftAttachments: [ChatFileAttachment]
     let composition: Composition?
     var draftDestination: Binding<DraftDestination?>? = nil
-    var homeEdit: ChatFollowUpTarget? = nil
+    var homeDraft: HomeTaskDraft? = nil
+    private var homeEdit: ChatFollowUpTarget? { homeDraft?.target }
     var finishHomeEdit: (Bool) -> Void = { _ in }
     @ViewState private var localDestination: DraftDestination?
     var manageModels: (ChatModelSetup) -> Void = { _ in }
@@ -174,6 +175,9 @@ struct ChatView: View {
             }
         }
         .onAppear { homeChatPosition?.restoreSelection(editor) }
+        .onChange(of: homeDraft?.recovered, initial: true) {
+            if homeDraft?.recovered == true { finishHomeEdit(true) }
+        }
         .onDisappear {
             homeChatPosition?.saveSelection(editor)
             workspace.invalidateName(in: chat.id)
@@ -674,13 +678,15 @@ struct ChatView: View {
 
     private func recovery(for delivery: ChatFollowUpDelivery, target: ChatFollowUpTarget?) -> some View {
         let connected = ChatSession(workspace) != nil
-        let same = delivery.target.homeTask == homeEdit?.homeTask && delivery.matches(draft, in: chat)
+        let owner = delivery.editor === homeDraft
+        let same = owner && (homeDraft == nil || homeDraft?.pending == delivery.id) &&
+            delivery.target.homeTask == homeEdit?.homeTask && delivery.matches(draft, in: chat)
         return VStack(alignment: .leading, spacing: 6) {
             Text(L10n.text("Check the previous follow-up before sending again."))
             HStack(spacing: 12) {
                 Button(L10n.text("Check delivery")) {
                     Task {
-                        if await workspace.checkFollowUp(delivery) {
+                        if await workspace.checkFollowUp(delivery), delivery.target.homeTask == nil {
                             clearAttempt(delivery)
                         }
                     }
@@ -694,11 +700,13 @@ struct ChatView: View {
                     .disabled(!connected)
                     .accessibilityIdentifier("chat-follow-up-retry")
                 }
-                Button(same ? L10n.text("Discard draft") : L10n.text("Dismiss check")) {
-                    if workspace.discardFollowUp(delivery) { clearAttempt(delivery) }
+                if owner {
+                    Button(same ? L10n.text("Discard draft") : L10n.text("Dismiss check")) {
+                        if workspace.discardFollowUp(delivery), same { clearAttempt(delivery) }
+                    }
+                    .help(L10n.text("This does not cancel a message the host already received."))
+                    .accessibilityIdentifier("chat-follow-up-discard")
                 }
-                .help(L10n.text("This does not cancel a message the host already received."))
-                .accessibilityIdentifier("chat-follow-up-discard")
             }
             .disabled(workspace.isWorking)
             .desktopLink()
@@ -979,11 +987,13 @@ struct ChatView: View {
             defer { sendingFollowUp = false }
             guard session == ChatSession(workspace), plainTextOnly else { return }
             var offer: Workspace.FollowUpAlternative?
-            let accepted = await workspace.sendFollowUp(original, to: target, mode: mode, review: review, retryID: retryID) {
+            let accepted = await workspace.sendFollowUp(original, to: target, mode: mode, review: review,
+                                                        retryID: retryID, homeDraft: homeDraft) {
                 offer = $0
             }
             guard draft == original else { return }
             if accepted {
+                guard homeDraft == nil || homeDraft?.pending != nil else { return }
                 draft = ""
                 if homeEdit != nil { finishHomeEdit(true) }
             } else if workspace.pendingFollowUps[chat.id] == nil { rejectedFollowUp = (target, offer) }

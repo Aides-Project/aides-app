@@ -115,6 +115,9 @@ struct ChatFollowUpDelivery: Identifiable {
 
     let target: ChatFollowUpTarget
     let mode: ChatFollowUpMode
+    // A receipt may be checked in a different window. Do not retain
+    // the editor or identify its owner by matching the submitted text.
+    weak var editor: HomeTaskDraft?
     private let attempt: ChatSubmissionAttempt
     var id: UUID { attempt.requestID }
     var device: UUID { attempt.device }

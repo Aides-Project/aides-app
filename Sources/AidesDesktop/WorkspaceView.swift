@@ -801,7 +801,7 @@ struct WorkspaceView: View {
             homeReading.failure = L10n.text("Review the unsent draft or selections in the original chat first.")
             return
         }
-        if homeEdits[id]?.target != target { homeEdits[id] = HomeTaskDraft(target) }
+        if homeEdits[id]?.target != target || homeEdits[id]?.recovered == true { homeEdits[id] = HomeTaskDraft(target) }
         navigate(to: destination)
         selectChat(id)
         chatJump = ChatMessageJump(link: .init(chat: id, message: target.originMessageID))
@@ -1208,7 +1208,7 @@ struct WorkspaceView: View {
             ) : .constant([]),
             composition: composition,
             draftDestination: edit == nil ? Binding(get: { draftDestinations[chat.id] }, set: { draftDestinations[chat.id] = $0 }) : nil,
-            homeEdit: edit?.target,
+            homeDraft: edit,
             finishHomeEdit: { sent in
                 guard let edit, homeEdits[chat.id] === edit else { return }
                 homeEdits[chat.id] = nil

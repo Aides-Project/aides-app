@@ -5,7 +5,17 @@ import SwiftUI
 final class HomeTaskDraft {
     let id = UUID()
     let target: ChatFollowUpTarget
-    var text = ""
+    var text = "" {
+        didSet { if !text.utf8.elementsEqual(oldValue.utf8) { pending = nil } }
+    }
+    var pending: UUID?
+    private(set) var recovered = false
+
+    func recover(_ receipt: ChatFollowUpDelivery) {
+        guard pending == receipt.id, target == receipt.target else { return }
+        text = ""
+        recovered = true
+    }
 
     init(_ target: ChatFollowUpTarget) { self.target = target }
     var binding: Binding<String> { Binding(get: { self.text }, set: { self.text = $0 }) }

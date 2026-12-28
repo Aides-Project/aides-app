@@ -166,6 +166,8 @@ extension HomeAgentDesktopTests {
             try await settle()
             try #require(peer.attempts.count == 1 && peer.state.chatFollowUps.count == 1 && peer.readFailures > 0)
             try #require(workspace.pendingFollowUps[peer.chat.id]?.id == peer.attempts.first?.requestID)
+            #expect(!hasControl("chat-follow-up-retry", in: second))
+            #expect(!hasControl("chat-follow-up-discard", in: second))
             workspace.error = nil
             peer.offlineReadback = false
             let edited = recovery == "edited"
