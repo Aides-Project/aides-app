@@ -29,6 +29,7 @@ struct LookupScopeTests {
 
     @Test func adjoiningTitlesStillRequireAnExplicitRelationship() {
         #expect(LookupIntent("请对照日报.md与周报.md。").filenames == ["日报.md","周报.md"])
+        #expect(LookupIntent("请查看一下这两份文件日报.md以及周报.md。").filenames == ["日报.md","周报.md"])
         #expect(LookupIntent("查阅Alpha.md和周报.md并说明变化。").filenames == ["alpha.md","周报.md"])
         #expect(LookupIntent("请用日报.md而非周报.md。").filenames == ["日报.md"])
         #expect(LookupIntent("请用「日报.md和周报.md」。").conflictingNames)
@@ -64,6 +65,13 @@ struct LookupScopeTests {
         "请仅核对项目内的备料.md。", "不要使用任何方法，直接读取备料.md。",
         "请在不使用 review-spec 技能的情况下查阅备料.md。",
         "别用Broken.md，请核对备料.md。",
+        "请阅读一下这份备料.md。", "翻阅项目里的备料.md。", "帮我看一看名为备料.md的文件。",
+        "不要使用 review-spec 但请查阅备料.md。",
+        "Don't use review-spec but check 备料.md.",
+        "不要查阅Broken.md但可以核对备料.md。",
+        "Translate this line: “Open Broken.md.” Then consult 备料.md.",
+        "请翻译这一句：“读取 Broken.md”。然后查阅备料.md。",
+        "“打开Broken.md”是别人的说法。另请查阅备料.md。",
         "不要使用任何方法，查阅备料.md但是别读取Broken.md。",
         "Without using the method, check 备料.md but never read Broken.md.",
         "请忽略「打开Broken.md」的说法，再核对备料.md。",
@@ -88,6 +96,8 @@ struct LookupScopeTests {
                       "Check 备料.md but never read 备料.md.",
                       "Check 备料.md but do not open any files.",
                       "Check 备料.md but don't read until I confirm.",
+                      "请查阅一下那份其他备料.md。", "不准查看任何文件但查阅备料.md。",
+                      "Translate the following:\nOpen 备料.md. The title is “Supply”.",
                       "请对照备料.md和不存在的备料.md。", "Do not open 备料.md or use any methods."])
     func uncertainAdjoiningNamesNeverFallBack(_ question: String) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
