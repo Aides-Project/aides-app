@@ -44,16 +44,17 @@ struct ChatContextPicker: View {
     @ViewState private var previewTasks = [UUID: Task<Void, Never>]()
     @ViewState private var search = ""
     @ViewState private var reload = 0
+    @ViewState private var checkedRevision: Int?
     @ViewState private var canRetry = false
     @FocusState private var finding: Bool
 
     private var live: Bool {
         guard let opened, opened == target, sourceIsCurrent(), chat.archivedAt == nil else { return false }
-        return opened == ChatTurnTarget(workspace, chat: chat, model: model)
+        return opened.sameReview(as: ChatTurnTarget(workspace, chat: chat, model: model))
     }
 
     private var canUse: Bool {
-        guard live, !workspace.isWorking, let options else { return false }
+        guard live, !workspace.isWorking, let options, checkedRevision == workspace.state.revision else { return false }
         return (selection.messageOnly != true || workspace.canUseMessageOnly(in: chat.id, attached: attached)) &&
             workspace.selectedMaterialIssue(selection, in: chat.id, attached: attached) == nil &&
             ChatTurnSources.availableReference(selection.reference, in: workspace.state) &&
@@ -149,7 +150,7 @@ struct ChatContextPicker: View {
         let names = ChatReferenceNames(workspace.state)
         VStack(alignment: .leading, spacing: 10) {
             DesktopSectionHeader(L10n.text("Context for next message"))
-            if let options, live {
+            if let options, live, checkedRevision == workspace.state.revision {
                 if !options.items.isEmpty && selection.messageOnly != true { searchBar }
                 Form {
                     Section {
@@ -326,21 +327,42 @@ struct ChatContextPicker: View {
             previewTasks.removeAll()
             previews.removeAll()
         }
-        .task(id: reload) {
+        .task(id: [reload, workspace.state.revision]) {
             error = nil
             canRetry = false
             do {
+                let revision = workspace.state.revision
                 opened = target
                 guard live else { return }
                 let previous = workspace.turnSelections[chat.id]
-                baseline = ChatReviewBaseline(previous)
+                if options == nil { baseline = ChatReviewBaseline(previous) }
                 let payload: ContextOptions
-                if workspace.isPreview { payload = ContextOptions(revision: 0, items: []) }
+                if workspace.isPreview && target.session.lease == nil { payload = ContextOptions(revision: 0, items: []) }
                 else {
                     payload = try await workspace.authenticated().post(
                         ["context","options"], body: OptionsRequest(chat, locale: ccText("en", "zh-Hans")))
                 }
-                guard !Task.isCancelled, live else { return }
+                guard !Task.isCancelled, live, revision == workspace.state.revision else { return }
+                if let options {
+                    // Unrelated sync events can advance the app cursor without
+                    // changing the source revision. Never rebase an old grant.
+                    let shown = expanded.union(previews.keys).union(selection.approved)
+                    guard baseline?.matches(workspace.turnSelections[chat.id]) == true,
+                          ChatReviewOptions.unchanged(shown, from: options, to: payload),
+                          target.accepts(selection, in: payload),
+                          ChatTurnSources.availableReference(selection.reference, in: workspace.state),
+                          WorkspaceLookup.available(selection, from: target.area, in: workspace.state) else {
+                        previewTasks.values.forEach { $0.cancel() }
+                        previews.removeAll()
+                        expanded.removeAll()
+                        baseline = nil
+                        error = L10n.text("Review sources after a model or permission change.")
+                        return
+                    }
+                    self.options = payload
+                    checkedRevision = revision
+                    return
+                }
                 selection = target.initialSelection(payload.revision)
                 if let old = previous {
                     if old.messageOnly == true, payload.supportsMessageOnly != true {
@@ -378,6 +400,7 @@ struct ChatContextPicker: View {
                 fromChat = workspace.state.chats.first { source in source.messages.contains { $0.id == selection.reference } }?.id
                 initial = ChatReviewBaseline(selection)
                 options = payload
+                checkedRevision = revision
                 if let requested, let item = payload.items.first(where: { $0.id == requested.id }) {
                     togglePreview(item)
                 }
@@ -543,6 +566,15 @@ struct ChatReferenceNames {
 }
 
 enum ChatReviewOptions {
+    /// A suspended account or an expired permission can change the visible
+    /// subset without updating the catalog revision. Ordering is incidental.
+    static func unchanged(_ shown: Set<UUID>, from before: ContextOptions, to after: ContextOptions) -> Bool {
+        guard before.revision == after.revision else { return false }
+        let original = Dictionary(grouping: before.items.filter { shown.contains($0.id) }, by: \.id)
+        return original.count == shown.count && original.values.allSatisfy { $0.count == 1 } &&
+            original == Dictionary(grouping: after.items.filter { shown.contains($0.id) }, by: \.id)
+    }
+
     /// Keep every approved item visible during filtering so the review cannot
     /// conceal a previously authorized source. Filtering never changes the grant.
     static func visible(_ items: [TurnOption], search: String, requested: UUID?, approved: [UUID]) -> [TurnOption] {

@@ -19,6 +19,12 @@ struct ContextScopeSettingsTests {
         #expect(synced.accepts(next, in: .init(revision: 21, items: [document])))
         #expect(!synced.accepts(next, in: .init(revision: 22, items: [document])))
         #expect(!synced.accepts(next, in: .init(revision: 21, items: [])))
+        let before = ContextOptions(revision: 21, items: [document])
+        let other = TurnOption(UUID(), .instruction, "Summary", "", eligible: true)
+        let changed = TurnOption(document.id, .reference, "Notes", "", eligible: false, version: 4)
+        #expect(ChatReviewOptions.unchanged([document.id], from: before, to: .init(revision: 21, items: [other, document])))
+        #expect(!ChatReviewOptions.unchanged([document.id], from: before, to: .init(revision: 21, items: [other])))
+        #expect(!ChatReviewOptions.unchanged([document.id], from: before, to: .init(revision: 21, items: [changed])))
         workspace.state.settings.preferenceRevision += 1
         #expect(!reviewed.sameReview(as: ChatTurnTarget(workspace, chat: chat, model: local)))
         workspace.state.settings.preferenceRevision -= 1

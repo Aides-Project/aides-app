@@ -167,7 +167,7 @@ extension TurnSelection {
     }
 }
 
-public struct TurnOption: Codable, Sendable, Identifiable {
+public struct TurnOption: Codable, Sendable, Identifiable, Equatable {
     public let id: UUID
     public let kind: ContextKind
     public let label: String

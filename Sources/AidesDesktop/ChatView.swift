@@ -196,7 +196,7 @@ struct ChatView: View {
             MemorySettingsView(workspace: workspace, initial: .chat(chat.id), message: review.message, excerpt: review.excerpt)
         }
         .sheet(item: $contextRequest, onDismiss: editor.restore) { request in
-            if let selectedModel, request.target == turnTarget, chat.archivedAt == nil {
+            if let selectedModel, request.target.sameReview(as: turnTarget), chat.archivedAt == nil {
                 ChatContextPicker(workspace: workspace, chat: chat, model: selectedModel, target: request.target,
                                   reference: request.reference, requested: request.review, consume: editor.consume,
                                   attached: !draftAttachments.isEmpty)

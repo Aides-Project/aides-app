@@ -53,6 +53,14 @@ struct ChatTurnTarget: Equatable {
         preference = workspace.state.settings.preferenceRevision
     }
 
+    /// Only for keeping the picker mounted while it rechecks its catalog.
+    /// Other users (including page offers) still require the full revision.
+    func sameReview(as other: Self?) -> Bool {
+        guard let other else { return false }
+        return session == other.session && workspaceID == other.workspaceID && chatID == other.chatID &&
+            area == other.area && project == other.project && route == other.route && preference == other.preference
+    }
+
     func initialSelection(_ revision: Int) -> TurnSelection {
         var selection = TurnSelection(revision: revision)
         selection.modelID = route.modelID
