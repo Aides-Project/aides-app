@@ -154,6 +154,18 @@ struct ReadConditions: Sendable {
         }
         let labels = Dictionary(grouping: bindings.values) { $0.component.trimmingCharacters(in: .whitespaces).lowercased() }
         let heads = Dictionary(grouping: labels.keys) { $0.split(separator: " ").first ?? "" }
+        // A locative can scope the immediately following bounded verb.
+        // It is not an independent grant. Require the complete connector
+        // label, one readable list and no second action in either clause.
+        if page, !menu, !quoted, !veto, !stop, !conditional, !prior, clauses.count >= 2,
+           let location = clauses[0].0.wholeMatch(of: /\s*在\s*(?:[\p{L}\p{N} _-]{1,64}的\s*)?([\p{L}\p{N} _-]{1,80}?)\s*[里中]\s*/),
+           clauses[1].0.wholeMatch(of: /\s*请?[只仅]?(?:看|查[看阅]?|读取?)\s*前\s*[0-9零一二两三四五六七八九十百千万]+(?:行|条|笔)(?:记录)?\s*/) != nil {
+            let name = location.1.trimmingCharacters(in: .whitespaces)
+            guard let hits = labels[name], hits.count == 1, let source = hits.first,
+                  operations.filter({ $0.binding.id == source.binding.id && Self.pagedList($0) }).count == 1
+            else { forbidden = true; return }
+            scope = [source.binding.id]
+        }
         // A request inside a quotation is data. It cannot supply the
         // instruction or scope for a read, even on an approved account.
         func asksToRead(_ clause: String) -> Bool {
@@ -173,7 +185,7 @@ struct ReadConditions: Sendable {
             page && selectedIDs.isEmpty &&
             operations.count == 1 && Self.pagedList(operations[0]) &&
             operations[0].effects == "read" && !operations[0].mutatingAction
-        var allowed = Set<UUID>(), excludedIDs = Set<UUID>()
+        var allowed = scope ?? Set<UUID>(), excludedIDs = Set<UUID>()
         let start = #"(?:(?<![\w-])|(?:[只仅请]|\#(negative)|^\s*)(?:查[看阅询]?|读取?|看|打开|访问))"#
         let end = #"(?:(?![\w-]|\s+\d)|(?=的?(?:前|最多|至多)?[零一二两三四五六七八九十百千万几0-9]+(?:行|条|笔|项记录)))"#
         for (index, clause) in clauses.enumerated() {
@@ -208,6 +220,7 @@ struct ReadConditions: Sendable {
                 restatedPage = true
                 continue
             }
+            if scope != nil && index <= 1 { continue }
             let instruction = excluded || asksToRead(body) || (page && count)
             guard instruction || stopping || (selectedList && quotations.isEmpty && (exclusive || count)) else { continue }
             // A quoted argument can only match one whole, granted label.
@@ -346,6 +359,7 @@ struct ReadConditions: Sendable {
             }
         }
         if needsDirectAction && (!restatedPage || LookupIntent(raw).supplied) { forbidden = true; return }
+        if let scope, allowed != scope { forbidden = true; return }
         allowed.subtract(excludedIDs)
         if !allowed.isEmpty {
             // A name can narrow the selection, never switch it to another
