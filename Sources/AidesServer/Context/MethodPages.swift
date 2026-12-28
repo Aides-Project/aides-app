@@ -13,6 +13,7 @@ struct MethodPages: Sendable {
     private var account: String?
 
     var requiresChoice: Bool { mixed || sizes.count > 1 }
+    var boundChoice: Bool { replacement == nil && selected != nil }
     var selected: Int? {
         guard !mixed, sizes.count > 1 else { return nil }
         if let replacement, alternatives.isEmpty { return replacement }

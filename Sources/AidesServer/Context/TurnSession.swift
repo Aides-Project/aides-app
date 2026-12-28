@@ -1166,7 +1166,8 @@ struct TurnSession: Sendable {
             }
             return
         }
-        guard local, let cap = conditions?.rowCeiling,
+        let branch = conditions?.methodPages.selected
+        guard local, let cap = conditions?.rowCeiling ?? branch,
               let start = checked.firstIndex(where: { $0.operation == .read_operation }),
               let target = checked[start].target,
               request.steering.sequence == 0, request.projectWork == nil, !usedWorkspace,
@@ -1207,7 +1208,16 @@ struct TurnSession: Sendable {
         let goal = conditions?.requestedPages[target] ?? ReadConditions.firstPageGoal(
             question, action: action, method: method?.entry.name, selected: selected, returned: best.count)
         let addressed = method == nil && conditions?.addressedPage == target
-        guard goal?.count == cap || (goal == nil && addressed) else { return }
+        // A verified branch in a limit-only directory leaves no other
+        // admissible input. The account, method and all required references
+        // have already been checked above. A page is not a claim that the
+        // user's full task succeeded, or that an open search is complete.
+        let solePage = branch == cap && selection?.onlyPlanningMethod == true &&
+            method?.binding.id == selection?.skill && catalog.skills.count == 1 &&
+            !workspaceAvailable && !targetAvailable && catalog.resources.isEmpty &&
+            catalog.operations.count == 1 && action.descriptor["input"]?["properties"]?.objectValue?.count == 1 &&
+            conditions?.rowCeiling == nil && conditions?.methodPages.boundChoice == true
+        guard goal?.count == cap || (goal == nil && (addressed || solePage)) else { return }
         if best.count < (goal?.required(total: best.total) ?? min(best.total, cap)) {
             incompletePageCount = best.count
             return
@@ -1616,7 +1626,7 @@ struct TurnSession: Sendable {
         if let count = incompletePageCount, let cap = conditions?.rowCeiling {
             return "Only \(count) of the requested first \(cap) rows were verified. Report the gap if it remains."
         }
-        if let count = completedPageCount, let cap = conditions?.rowCeiling {
+        if let count = completedPageCount, let cap = conditions?.rowCeiling ?? conditions?.methodPages.selected {
             // The planning menu does not accompany the final reply. Only
             // attest to an explicit choice when the obligatory page matches
             // that exact binding. No labels or handles enter host instructions.
