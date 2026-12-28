@@ -77,6 +77,25 @@ struct DocumentReviewTests {
         }
     }
 
+    @Test func anOverlappingSliceIsNotAWholeLine() throws {
+        let text = String(repeating: "x", count: 1491) + "\nCost: 1000"
+        let bytes = Data(text.utf8)
+        let doc = LibraryDocument(binding: UUID(), name: "ledger.txt", digest: LocalImport.digest(bytes), version: 1)
+        let parts = try Passage.parse(doc, bytes: bytes)
+        try #require(parts.count == 2 && parts[0].text.hasSuffix("Cost: 10"))
+        let job = DocumentReview.Job(id: first.id, document: doc.id, version: doc.version)
+        let items = parts.map { part in
+            ContextItem(kind: .reference, source: part.location, scope: .chat(UUID()), label: "ledger",
+                        text: part.text, required: true)
+        }
+        for line in ["Cost: 10", "Cost: 1000", String(repeating: "x", count: 141)] {
+            var review = try DocumentReview(owner: owner, model: model, jobs: [job, second])
+            let call = UUID()
+            let accepted = try review.collect(job.id, call: call, note: line, calls: [call: receipt()], items: items)
+            #expect(accepted == (line == "Cost: 1000"))
+        }
+    }
+
     @Test func rejectAmbiguousOrUnsupportedClaimAsAWhole() throws {
         let passages = [part(first, "red\nred\ndo not proceed\nnight\nmoon\nstars"), part(second, "proceed")]
         for note in ["red", "proceed", "night\n[done]", "night\nmoon\nstars", "night\nnight"] {
