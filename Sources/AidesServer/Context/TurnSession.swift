@@ -18,7 +18,8 @@ struct ReadConditions: Sendable {
 
     private static let previousLimit = #"\b(?:row )?(?:limit|count) (?:we|i) (?:set|gave) (?:earlier|previously)\b|(?:刚才|上次)的(?:条数|行数|笔数)?上限"#
 
-    init(_ text: String, operations: [ComponentContextRead]) {
+    init(_ raw: String, operations: [ComponentContextRead]) {
+        let text = RecallPolicy.direct(raw)
         func matches(_ pattern: String) -> Bool {
             text.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil
         }
@@ -45,8 +46,10 @@ struct ReadConditions: Sendable {
         // Never infer a grant or disambiguate accounts from their names.
         let veto = matches(noRead)
         guard veto || matches(#"\bonly\b|[只仅](?:读|查|看)"#) else { return }
-        let clauses = text.split(whereSeparator: { "，,。.!！？?；;\n".contains($0) })
-        guard clauses.count <= 32, text.utf8.count <= 2048 else { forbidden = veto || !operations.isEmpty; return }
+        guard raw.utf8.count <= 2048, let clauses = Self.bindingClauses(raw), clauses.count <= 32 else {
+            forbidden = veto || !operations.isEmpty
+            return
+        }
         // Operations of one binding share a scope. Never merge two different
         // sources that reuse an ID, even if only one of their labels matches.
         var bindings = [UUID: ComponentContextRead]()
@@ -62,17 +65,22 @@ struct ReadConditions: Sendable {
         let labels = Dictionary(grouping: bindings.values) { $0.component.trimmingCharacters(in: .whitespaces).lowercased() }
         let heads = Dictionary(grouping: labels.keys) { $0.split(separator: " ").first ?? "" }
         var allowed = Set<UUID>(), excludedIDs = Set<UUID>()
-        for clause in clauses {
-            let body = clause.lowercased()
+        let start = #"(?:(?<![\w-])|(?:[只仅]|\#(negative))(?:查[看阅询]?|读取?|看|打开|访问))"#
+        let end = #"(?:(?![\w-]|\s+\d)|(?=的?(?:前|最多|至多)?[零一二两三四五六七八九十百千万几0-9]+(?:行|条|笔|项记录)))"#
+        for (body, quotations) in clauses {
             let excluded = body.range(of: noRead, options: .regularExpression) != nil
-            guard excluded || body.contains(/\b(?:check|read|inspect|open)\b|[读查看]/) else { continue }
-            var partial = false
+            guard excluded || body.contains(/\b(?:check|read|inspect|open|show|fetch|access)\b|[读查看]|打开|访问/) else { continue }
+            // A quoted argument can only match one whole, granted label.
+            // Its contents never enter the command or quantity parser.
+            guard quotations.allSatisfy({ labels[$0] != nil }) else { forbidden = true; return }
+            var partial = !quotations.isEmpty
             let named = labels.filter { name, sources in
                 guard !name.isEmpty else { return false }
+                if quotations.contains(name) { return true }
                 if body.contains(name) {
                     partial = true
                     let literal = NSRegularExpression.escapedPattern(for: name)
-                    return body.range(of: #"(?<![\w-])"# + literal + #"(?![\w-]|\s+\d)"#, options: .regularExpression) != nil
+                    return body.range(of: start + literal + end, options: .regularExpression) != nil
                 }
                 // A short form can only narrow an explicit choice or exclude a source.
                 guard let head = name.split(separator: " ").first, head.count >= 3,
@@ -86,7 +94,7 @@ struct ReadConditions: Sendable {
             if excluded {
                 if named.isEmpty { forbidden = true; return }
                 excludedIDs.formUnion(named.values.joined().map { $0.binding.id })
-            } else if partial {
+            } else if partial || (bindings.count > 1 && !bindings.values.contains(where: \.explicit)) {
                 guard named.count == 1, let sources = named.values.first else { forbidden = true; return }
                 let candidates = sources.count == 1 ? sources : sources.filter(\.explicit)
                 guard candidates.count == 1, let source = candidates.first else { forbidden = true; return }
@@ -96,6 +104,27 @@ struct ReadConditions: Sendable {
         allowed.subtract(excludedIDs)
         if !allowed.isEmpty { scope = allowed }
         else if veto { forbidden = true }
+    }
+
+    // Keep the same quotation boundaries as direct(). A slot is only
+    // compared with a label in its own clause, never with the whole prompt.
+    private static func bindingClauses(_ text: String) -> [(String, Set<String>)]? {
+        let slot: Unicode.Scalar = "\u{fffc}"
+        guard !text.unicodeScalars.contains(slot), let quotes = try? NSRegularExpression(pattern: RecallPolicy.quotePattern) else { return nil }
+        let range = NSRange(text.startIndex..., in: text)
+        let source = text as NSString
+        var names = quotes.matches(in: text, range: range).map { match -> String in
+            let quote = source.substring(with: match.range)
+            return quote.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix(">") ? "" :
+                String(quote.dropFirst().dropLast()).lowercased()
+        }[...]
+        let direct = quotes.stringByReplacingMatches(in: text, range: range, withTemplate: String(slot))
+        return direct.split(whereSeparator: { "，,。.!！？?；;\n".contains($0) }).map { clause in
+            let count = clause.unicodeScalars.filter { $0 == slot }.count
+            let literals = Set(names.prefix(count))
+            names = names.dropFirst(count)
+            return (clause.lowercased(), literals)
+        }
     }
 
     func blocks(_ action: ComponentContextRead) -> Bool {
@@ -391,7 +420,7 @@ struct TurnSession: Sendable {
         if current.sequence > 0, var combined = conditions {
             completedPageCount = nil
             for item in current.entries {
-                let additional = ReadConditions(item.direct, operations: catalog.operations)
+                let additional = ReadConditions(item.text, operations: catalog.operations)
                 combined.forbidden = combined.forbidden || additional.forbidden
                 combined.prior = combined.prior || additional.prior
                 combined.method = combined.method || additional.method
@@ -490,7 +519,7 @@ struct TurnSession: Sendable {
         let access = try TurnAccess(request, state: state, registry: registry, local: local, discover: discover)
         catalog = access.catalog
         var limits = componentStore != nil && !access.catalog.operations.isEmpty
-            ? ReadConditions(RecallPolicy.direct(base.currentMessage.text), operations: access.catalog.operations) : nil
+            ? ReadConditions(base.currentMessage.text, operations: access.catalog.operations) : nil
         if limits?.prior == true, let binding = request.selection?.pageLimitBinding {
             let narrowed = limits?.scope?.intersection([binding]) ?? [binding]
             limits?.scope = narrowed
@@ -739,7 +768,7 @@ struct TurnSession: Sendable {
                           request.basis?.lookupScope?.named == true) { return true }
         if !catalog.resources.isEmpty, request.basis?.suppressAutomaticDocuments != true,
            LookupIntent(question).documents { return true }
-        let relevant = (available && catalog.operations.contains { rank($0.searchable) > 0 })
+        let relevant = (available && (conditions?.scope?.isEmpty == false || catalog.operations.contains { rank($0.searchable) > 0 }))
             || (available && (conditions?.rowCeiling != nil || conditions?.scope != nil ||
                 question.range(of:#"所选|选中|\bselected\b"#,options:[.caseInsensitive,.regularExpression]) != nil) &&
                 catalog.operations.contains(where: \.explicit) &&

@@ -227,6 +227,8 @@ enum RecallPolicy: String, Codable, Sendable {
 
     fileprivate static let limitAnswer = #"(?:restrict|confine|limit) (?:yourself|(?:the|your) (?:answer|response|reply)) to"#
 
+    static let quotePattern = #"(?m)^\s*>[^\n]*|“[^”]*”|‘[^’]*’|「[^」]*」|『[^』]*』|《[^》]*》|"[^"]*"|(?<![A-Za-z])'(?:[^']|(?<=[A-Za-z])'(?=[A-Za-z]))*'|\x60[^\x60]*\x60"#
+
     /// Keep a method restriction distinct from an independent instruction.
     /// Without the closing condition, a ban can cover both operations.
     fileprivate static func lookupClauses(_ text: String) -> String {
@@ -242,7 +244,7 @@ enum RecallPolicy: String, Codable, Sendable {
     }
 
     static func direct(_ text: String, preservingNames: Bool = false, quoteMarker: String? = nil) -> String {
-        let quotes = #"(?m)^\s*>[^\n]*|“[^”]*”|‘[^’]*’|「[^」]*」|『[^』]*』|《[^》]*》|"[^"]*"|(?<![A-Za-z])'(?:[^']|(?<=[A-Za-z])'(?=[A-Za-z]))*'|\x60[^\x60]*\x60"#
+        let quotes = quotePattern
         guard preservingNames, text.contains(".") else {
             return text.replacingOccurrences(of:quotes,with:" ",options:.regularExpression)
         }
