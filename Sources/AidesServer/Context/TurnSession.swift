@@ -921,7 +921,7 @@ struct TurnSession: Sendable {
     // that the user's remaining goals, methods or sources are satisfied.
     private var pageReceipt: (fingerprint: String, count: Int, limit: Int, partial: Bool, hasNext: Bool)?
     private(set) var completedPageCount: Int?
-    private var incompletePageCount: Int?
+    private var incompletePageCount: (received: Int, requested: Int)?
     private var nextPage: (target: SourceLocation, offset: Int, limit: Int)?
     private var verifiedPages = Set<SourceLocation>()
     private var advertised = Set<String>()
@@ -1244,23 +1244,29 @@ struct TurnSession: Sendable {
         min(6144, max(1024, (request.contextLength ?? 65536) / 2))
     }
 
-    private func verifiedPrefix(_ target: SourceLocation, revision: Int, cap: Int) throws
-        -> (count: Int, total: Int, index: Int)? {
-        // Limits on this list all start at row zero. Keep the largest
-        // independently verified prefix, never a sum of overlapping reads.
-        var best: (count: Int, total: Int, index: Int)?
+    private typealias Page = (count: Int, total: Int, index: Int)
+
+    private func verifiedPage(_ read: Read, revision: Int, cap: Int, offset: Int = 0) throws -> Page? {
+        guard read.outcome == .hit, !read.automatic,
+              read.points.count == 1, let point = read.points.first,
+              let index = items.firstIndex(where: { $0.source == point.location && $0.kind == .reference }),
+              let data = try? JSONDecoder().decode(CJ.self, from: Data(items[index].text.utf8)),
+              data["revision"]?.intValue == revision, let total = data["total"]?.intValue, total > offset,
+              let count = data["items"]?.arrayValue?.count, count > 0, count <= min(total - offset, cap)
+        else { return nil }
+        guard try read.isPage(offset: offset, limit: count) ||
+                (count == total - offset && count < cap && read.isPage(offset: offset, limit: cap))
+        else { return nil }
+        return (count, total, index)
+    }
+
+    private func verifiedPrefix(_ target: SourceLocation, revision: Int, cap: Int) throws -> Page? {
+        // Never add overlapping prefixes.
+        var best: Page?
         for read in checked where read.operation == .read_operation && read.target == target {
-            guard read.outcome == .hit, !read.automatic,
-                  read.points.count == 1, let point = read.points.first,
-                  let index = items.firstIndex(where: { $0.source == point.location && $0.kind == .reference }),
-                  let data = try? JSONDecoder().decode(CJ.self, from: Data(items[index].text.utf8)),
-                  data["revision"]?.intValue == revision, let total = data["total"]?.intValue,
-                  best == nil || total == best?.total,
-                  let count = data["items"]?.arrayValue?.count, count > 0, count <= min(total, cap)
-            else { return nil }
-            // A shorter collection can also arrive under the requested limit.
-            guard try read.isFirstPage(limit: count) || (count == total && count < cap && read.isFirstPage(limit: cap)) else { return nil }
-            if count > (best?.count ?? 0) { best = (count, total, index) }
+            guard let page = try verifiedPage(read, revision: revision, cap: cap),
+                  best == nil || page.total == best?.total else { return nil }
+            if page.count > (best?.count ?? 0) { best = page }
         }
         return best
     }
@@ -1289,16 +1295,35 @@ struct TurnSession: Sendable {
         // requested stride is not a total. A total can only be spent once.
         if local, let mode = conditions?.continuation, let cap = conditions?.rowCeiling,
            conditions?.methodPages.requiresChoice != true, request.steering.sequence == 0,
-           let first = checked.last, let source = first.target, first.operation == .read_operation,
-           checked.lazy.filter({ $0.operation == .read_operation }).count == 1,
+           let first = checked.first(where: { $0.operation == .read_operation }), let source = first.target,
            let op = try? catalog.operation(source), ReadConditions.pagedList(op), !op.privateTurn,
            op.descriptor["input"]?["properties"]?["offset"]?["type"] == .string("integer"),
-           let revision = op.revision, let page = try verifiedPrefix(source, revision: revision, cap: cap),
+           let revision = op.revision, let page = try verifiedPage(first, revision: revision, cap: cap),
            page.count < page.total {
             let remaining = mode == .pair ? cap : cap - page.count
             if remaining > 0, mode != .pair || page.count == cap {
-                nextPage = (source, page.count, remaining)
+                let reads = checked.filter { $0.operation == .read_operation }
                 items[page.index].required = true
+                if reads.count == 1, checked.last?.fingerprint == first.fingerprint {
+                    nextPage = (source, page.count, remaining)
+                } else {
+                    // An adjacent receipt must prove the same table and
+                    // revision. Overlapping page-zero calls never add up.
+                    let needed = page.count + min(remaining, page.total - page.count)
+                    var covered = page.count
+                    for read in reads.dropFirst() where read.target == source {
+                        if let next = try verifiedPage(read, revision: revision, cap: remaining, offset: page.count),
+                           next.total == page.total {
+                            covered = max(covered, page.count + next.count)
+                            items[next.index].required = true
+                        } else if let prefix = try verifiedPage(read, revision: revision, cap: cap),
+                                  prefix.total == page.total, prefix.count > covered {
+                            covered = prefix.count
+                            items[prefix.index].required = true
+                        }
+                    }
+                    if covered < needed { incompletePageCount = (covered, needed) }
+                }
             }
         }
         let branch = conditions?.methodPages.selected
@@ -1343,23 +1368,22 @@ struct TurnSession: Sendable {
         let goal = conditions?.requestedPages[target] ?? ReadConditions.firstPageGoal(
             question, action: action, method: method?.entry.name, selected: selected, returned: best.count)
         let addressed = method == nil && conditions?.addressedPage == target
-        // A verified branch in a limit-only directory leaves no other
-        // admissible input. The account, method and all required references
-        // have already been checked above. A page is not a claim that the
-        // user's full task succeeded, or that an open search is complete.
-        // The scope and same-binding checks above rule out all other
-        // operations in this exact request, even when the catalog is wider.
+        // The branch fixes the requested prefix. verifiedPrefix already
+        // checked that the actual input was limit alone or offset zero.
+        // A cursor is harmless here, unlike a filter, sort or another goal.
+        let properties = action.descriptor["input"]?["properties"]?.objectValue
+        let plainPage = properties?.count == 1 ||
+            (properties?.count == 2 && properties?["offset"]?["type"] == .string("integer"))
         let onlyTarget = catalog.operations.count == 1 || (conditions?.scope == [target.id] &&
             catalog.operations.allSatisfy { $0.location == target || conditions?.blocks($0) == true })
         let solePage = onlyTarget && branch == cap && selection?.onlyPlanningMethod == true &&
             method?.binding.id == selection?.skill && catalog.skills.count == 1 &&
             !targetAvailable && catalog.resources.isEmpty && workspaceDirectory.isEmpty &&
-            action.descriptor["input"]?["properties"]?.objectValue?.count == 1 &&
-            conditions?.rowCeiling == nil && conditions?.methodPages.boundChoice == true &&
+            plainPage && conditions?.rowCeiling == nil && conditions?.methodPages.boundChoice == true &&
             ReadConditions.singleCheck(question, method: method?.entry.name, account: action.component)
         guard goal?.count == cap || (goal == nil && (addressed || solePage)) else { return }
         if best.count < (goal?.required(total: best.total) ?? min(best.total, cap)) {
-            incompletePageCount = best.count
+            incompletePageCount = (best.count, cap)
             return
         }
         guard !other else { return }
@@ -1774,7 +1798,7 @@ struct TurnSession: Sendable {
     }
 
     var readConstraint: String? {
-        if let count = incompletePageCount, let cap = conditions?.rowCeiling {
+        if let (count, cap) = incompletePageCount {
             return "Only \(count) of the requested first \(cap) rows were verified. Report the gap if it remains."
         }
         if let count = completedPageCount, let cap = conditions?.rowCeiling ?? conditions?.methodPages.selected {

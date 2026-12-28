@@ -168,10 +168,26 @@ extension AgentScaleTests {
         (2, 0, "", false), (2, 5, " Then verify another record.", false)
     ])
     func scopedMethodStop(_ accounts: Int, _ total: Int, _ next: String, _ closed: Bool) async throws {
+        try await scopedPage(accounts, total, next, closed, offset: false, filters: false)
+    }
+
+    // An optional page cursor does not make a verified, requested prefix
+    // an open search. Filters and a second independent goal still matter.
+    @Test(arguments: [("implicit", 5), ("zero", 5), ("zero", 1),
+                      ("filterable", 5), ("open", 5), ("empty", 0)])
+    func cursorOnScopedMethod(_ mode: String, _ total: Int) async throws {
+        let open = mode == "open"
+        try await scopedPage(2, total, open ? " Then check every remaining page." : "",
+            mode == "implicit" || mode == "zero", offset: true, filters: mode == "filterable",
+            explicitZero: mode != "implicit")
+    }
+
+    private func scopedPage(_ accounts: Int, _ total: Int, _ next: String, _ closed: Bool,
+                            offset: Bool, filters: Bool, explicitZero: Bool = false) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         try await install(accounts, enabled: accounts, perPackage: 1, on: f,
-                          guidance: "For the late run read 3 rows. For the early run read 5 rows.", paged: true,
+                          guidance: "For the late run read 3 rows. For the early run read 5 rows.", paged: !offset || filters, offset: offset,
                           supplement: "Keep the selected order.")
         let chat = ContinuityConversation(fixture: f)
         let store = f.service.store
@@ -203,10 +219,11 @@ extension AgentScaleTests {
         let actions = turn.offers.filter { $0.op == "read_operation" }
         let offered = try #require(actions.first { $0.name.contains("Catalog 0") })
         #expect(actions.count == 1)
-        let batch = #"{"requests":[{"op":"read_operation","handle":"\#(offered.handle)","input":{"limit":3}}]}"#
+        let args = explicitZero ? #"{"limit":3,"offset":0}"# : #"{"limit":3}"#
+        let batch = #"{"requests":[{"op":"read_operation","handle":"\#(offered.handle)","input":\#(args)}]}"#
         _ = try await turn.evaluate(batch, latest: live)
         let n = turn.completedPageCount
-        print("SCOPED_STOP actions=\(turn.catalog.operations.count) skills=\(turn.catalog.skills.count) accounts=\(accounts) rows=\(total) more=\(!next.isEmpty) complete=\(n != nil) verified=\(turn.verifiedCount) missing=\(turn.missingCount) next=\(turn.needsLookup)")
+        print("SCOPED_STOP cursor=\(offset) zero=\(explicitZero) filterable=\(filters) actions=\(turn.catalog.operations.count) skills=\(turn.catalog.skills.count) accounts=\(accounts) rows=\(total) more=\(!next.isEmpty) complete=\(n != nil) verified=\(turn.verifiedCount) missing=\(turn.missingCount) next=\(turn.needsLookup)")
         #expect(n == (closed ? min(3, total) : nil))
         if total == 0 { #expect(turn.confirmedEmpty && turn.missingCount > 0) }
         if closed {
