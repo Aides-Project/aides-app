@@ -84,4 +84,31 @@ struct StandingEchoTests {
         let input = try ChatContextPreparation.prepare(work: next.run, model: f.model, snapshot: snapshot)
         #expect(!input.history.contains { $0.sourceMessageID == copy.claim.run.id })
     }
+    // The same short value may be the answer with or without a field
+    // label. Neither the source nor the reply has to end at the value.
+    @Test(arguments: [
+        ["记住署名是夏荷。请暂时不印刷。", "请复述。", "夏荷"],
+        ["The dispatch alias is Zoë. No deliveries today.", "Repeat.", "The alias is Zoë."],
+        ["前台的代称为南窗，夜间不用。", "前台的代称是什么？只给名称。", "南窗。"],
+        ["The new driver is Mae, for this week.", "Who is the new driver?", "Mae"],
+        ["展览代称是桥北。", "复述。", "这次展览的代称是桥北。"],
+        ["Please remember the workshop alias is Pia.", "Please repeat that.", "Pia."],
+    ])
+    func copiedFieldIsBoundToTheFittedStatement(_ sample: [String]) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let first = try await chat.reply(sample[0], answer: "Noted.")
+        let second = try await chat.reply(sample[1], peer: true, answer: sample[2])
+        try #require(second.plan.input.history.contains { $0.sourceMessageID == first.claim.origin })
+        let before = await f.service.store.snapshot()
+        #expect(before.context.requests[second.claim.run.id]?.echoOrigins == [first.claim.run.id])
+        try await f.service.store.update { state in
+            try state.editMemory(.init(state.memorySettings.revision, .exclude(first.claim.origin, true)), device: f.peer)
+        }
+        let next = try await chat.submit("Tell me about our earlier conversation.")
+        let after = await f.service.store.snapshot()
+        let input = try ChatContextPreparation.prepare(work: next.run, model: f.model, snapshot: after)
+        #expect(!input.history.contains { $0.sourceMessageID == second.claim.run.id })
+    }
 }
