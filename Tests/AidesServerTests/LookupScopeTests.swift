@@ -40,6 +40,8 @@ struct LookupScopeTests {
     }
 
     @Test(arguments: ["请对照日报.md和周报.md，别用周报.md。",
+                      "打开日报.md，别用这份日报.md。", "请阅读日报.md，禁止使用本项目中的日报.md。",
+                      "先查阅日报.md。算了，别用它了。",
                       "请查阅日报.md，禁止使用日报.md。", "核对日报.md，不能再查日报.md。",
                       "打开日报.md，勿读取日报.md。", "读取日报.md，请别引入日报.md。"])
     func aLaterVetoMustNotBeReadAsPartOfTheFilename(_ question: String) {
@@ -92,6 +94,7 @@ struct LookupScopeTests {
     @Test(arguments: ["查阅其他备料.md。", "请用备料.md或者Broken.md。", "改写‘查阅备料.md’。",
                       "查阅备料.md，别打开备料.md。","请查阅「项目内的备料.md」。",
                       "请对照备料.md和Broken.md，别用备料.md。",
+                      "查看备料.md，别用这份备料.md。", "请打开备料.md，别使用它了。",
                       "核对备料.md，禁止使用备料.md。",
                       "Check 备料.md but never read 备料.md.",
                       "Check 备料.md but do not open any files.",
