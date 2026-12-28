@@ -7,7 +7,7 @@ struct BindingAuditTests {
     private func prepare(_ f: OperationFixture, _ question: String, siblings: Bool = false,
                          reversed: Bool = false, granting only: String? = nil,
                          identical: Bool = false, manual: Bool = false, picked: Bool = false,
-                         secondGuide: Bool = false, titles: Bool = false,
+                         secondGuide: Bool = false, titles: Bool = false, sharedName: Bool = false,
                          guideRule: String = "Read details.md first.",
                          appendix: String = "Reference K-51. Respect the user's limit.") async throws -> (TurnSession, ClaimedReply) {
         let chat = ContinuityConversation(fixture: f)
@@ -19,7 +19,7 @@ struct BindingAuditTests {
             let extra = secondGuide ? #",{"id":"sample-layout","name":"Layout guide","description":"Review the sample.","entry":"skills/sample-layout/SKILL.md"}"# : ""
             let manifest = """
             {"id":"archive","name":"Cedar desk","schemaVersion":1,"minAidesVersion":"0.7.0","version":"1.0.0",
-             "connectors":[{"id":"records","name":"Records","entry":"connector/records.json"}],
+             "connectors":[{"id":"records","name":"\(sharedName ? "Cedar desk" : "Records")","entry":"connector/records.json"}],
              "skills":[{"id":"desk-audit","name":"Batch guide","description":"Check the sample.","entry":"skills/desk-audit/SKILL.md"}\(extra)]}
             """
             let fields = titles ? #","properties":{"title":{"type":"string"}}"# : ""
@@ -725,5 +725,22 @@ extension BindingAuditTests {
             Issue.record("Ambiguous or unavailable source must not offer a substitute")
         }
         #expect(state.agentReceipts(claim.run.id).isEmpty)
+    }
+}
+
+extension BindingAuditTests {
+    @Test(arguments: [("Aides Cedar desk", true, true), ("Aides Cedar desk", false, false),
+                      ("Cloud Cedar desk", true, false), ("Cedar desk", true, true),
+                      ("Cedar desk backup", true, false), ("Aides Records", false, false)])
+    func localListName(_ name: String, _ shared: Bool, _ expected: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let ask = "Check the entry titled Wild Fern in \(name)."
+        let (seed, _) = try await prepare(f, ask, titles: true, sharedName: shared)
+        var turn = seed
+        let stage = try turn.prepareLookup(model: f.model)
+        if case .request = stage {
+            #expect(expected && turn.offers.contains { $0.op == "read_operation" })
+        } else { #expect(!expected) }
     }
 }
