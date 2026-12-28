@@ -134,6 +134,7 @@ struct AboutMeSettings: View {
     @ViewState private var pendingClear: PendingClear?
     @ViewState private var problem: String?
     @ViewState private var notice: String?
+    @ViewState private var nameNotice: String?
     @ViewState private var saving = false
     @ViewState private var clearing: AboutMeField?
     @ViewState private var retry = 0
@@ -257,19 +258,23 @@ struct AboutMeSettings: View {
                         }
                     }
                 }
+                if oldHost || profile?.preferredName.revision != next.preferredName.revision { nameNotice = nil }
                 if let pending = pendingClear, pending.owner == Owner(key) {
                     let current = next[pending.field]
                     let present = pending.field == .preferredName ? hasName : current.value != nil
                     guard current.revision > pending.revision || (current.revision == pending.revision && present)
                     else { throw ServerError.invalidResponse }
-                    if present {
-                        notice = ccText("A value is still saved. Review it before clearing again.",
-                                        "当前仍有保存的值，请核对后再决定是否清除。")
+                    notice = nil
+                    if pending.field == .preferredName {
+                        let message = present
+                            ? ccText("A name is still saved on the workspace host. Review it before clearing again.",
+                                     "工作区主机仍有已存称呼，请核对后再决定是否清除。")
+                            : ccText("The host has no saved name. No need to clear it again.", "主机上已无称呼，无需再次清除。")
+                        if hasName || oldHost { nameNotice = message } else { notice = message }
                     } else {
-                        notice = pending.field == .preferredName
-                            ? ccText("The host has no saved name. No need to clear it again.", "主机上已无称呼，无需再次清除。")
-                            : ccText("New schedules now use the creating device’s time zone.",
-                                     "新建任务已使用创建设备的时区。")
+                        notice = present
+                            ? ccText("A default time zone is still set. Review it before trying again.", "仍设有默认时区，请核对后再试。")
+                            : ccText("New schedules now use the creating device’s time zone.", "新建任务已使用创建设备的时区。")
                     }
                     revealed = nil
                     pendingClear = nil
@@ -298,6 +303,7 @@ struct AboutMeSettings: View {
             profile = nil
             revealed = nil
             hasSavedName = false
+            nameNotice = nil
             legacyHost = false
             clearing = nil
             problem = nil
@@ -342,17 +348,22 @@ struct AboutMeSettings: View {
     private func savedName(_ current: AboutMeValue) -> some View {
         let visible = current.value ?? revealed?.value
         let checkLegacy = legacyHost && visible == nil
-        let show = checkLegacy ? ccText("Check name setting", "检查称呼设置") : ccText("View saved name", "查看已存称呼")
+        let show = checkLegacy
+            ? (nameNotice == nil ? ccText("Check name setting", "检查称呼设置") : ccText("Check again", "重新检查"))
+            : ccText("View saved name", "查看已存称呼")
         return Section {
             VStack(alignment: .leading, spacing: 9) {
-                if checkLegacy {
+                if let nameNotice {
+                    Text(nameNotice).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                        .accessibilityIdentifier("about-name-notice")
+                } else if checkLegacy {
                     Text(ccText("This older host can’t report whether a name is saved without reading the setting.",
                                 "此主机版本需要读取称呼设置，才能确认是否有已存称呼。"))
                         .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 } else {
                     Text(ccText("This version of Aides won’t send the saved name to a model. Clearing it leaves earlier chats unchanged.",
-                            "此版本不会再将已存称呼交给模型。清除后，已有对话保持不变。"))
-                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                                "此版本不会再将已存称呼交给模型。清除后，已有对话保持不变。"))
+                        .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 }
                 if let visible {
                     Text(verbatim: visible).textSelection(.enabled).accessibilityIdentifier("about-saved-name")
@@ -389,10 +400,10 @@ struct AboutMeSettings: View {
                 }
                 if legacyHost { profile?.preferredName = AboutMeValue(nil, revision: saved.revision) }
                 revealed = saved
-                notice = saved.value == nil ? ccText("No saved name.", "没有已存称呼。") : nil
+                nameNotice = saved.value == nil ? ccText("No saved name.", "没有已存称呼。") : nil
             } catch {
                 guard scope == key else { return }
-                notice = ccText("Couldn’t read the saved name.", "暂时无法读取已存称呼。")
+                nameNotice = ccText("Couldn’t read the name setting.", "暂时无法读取称呼设置。")
             }
         }
     }
@@ -473,9 +484,15 @@ struct AboutMeSettings: View {
                     pendingClear = nil
                 }
                 if (profile?[field].revision ?? 0) <= saved.revision { profile?[field] = saved }
-                if field == .preferredName { revealed = nil; hasSavedName = false }
                 draft = nil
-                notice = saved.value == nil ? ccText("Cleared", "已清除") : ccText("Saved", "已保存")
+                if field == .preferredName {
+                    revealed = nil
+                    hasSavedName = false
+                    nameNotice = nil
+                    notice = ccText("Saved name cleared.", "已清除称呼。")
+                } else {
+                    notice = saved.value == nil ? ccText("Default time zone cleared.", "已清除默认时区。") : ccText("Saved", "已保存")
+                }
             } catch {
                 guard scope.session == session, scope.workspace == stored.workspace else { return }
                 if case .clear = action {

@@ -458,7 +458,8 @@ enum SettingsPane: String, CaseIterable {
             return ["Operation reviewer", "Cloud request review", "Local review model"].contains(where: matchesKey)
         case .aboutMe:
             return ["About me", "关于我", "Preferred name", "我的称呼", "姓名", "昵称", "Time zone for new schedules",
-                    "新建定时任务的默认时区", "时区与偏好", "Schedule time zone", "Saved name", "已存称呼"].contains { $0.localizedCaseInsensitiveContains(query) }
+                    "新建定时任务的默认时区", "时区与偏好", "Schedule time zone", "Saved name", "已存称呼",
+                    "工作区默认时区", "Workspace default", "Default time zone"].contains { $0.localizedCaseInsensitiveContains(query) }
         case .server:
             return ["Server address", "Pair with a Server", "Saved on this Mac", "Create local workspace"]
                 .contains(where: matchesKey)

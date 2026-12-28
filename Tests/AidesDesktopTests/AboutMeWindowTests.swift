@@ -135,6 +135,7 @@ private final class AboutMeTransport: URLProtocol, @unchecked Sendable {
                     }
                     workspace.previewPeer(peer, cursor: .init(workspaceID: AboutMeTransport.workspace, generation: UUID(), position: 0))
                 } else { workspace.connectionError = "Offline" }
+                let clock = ClockProbe()
                 let root: AnyView
                 if ["sources","cloud"].contains(mode) {
                     let model = try #require(workspace.state.chatModels.first { $0.kind.isLocal == (mode != "cloud") })
@@ -147,7 +148,7 @@ private final class AboutMeTransport: URLProtocol, @unchecked Sendable {
                 } else if mode == "changed" || mode.hasPrefix("cleared") {
                     root = AnyView(AboutMeSourceSheet(workspace: workspace, revision: 1))
                 } else if mode == "clock" {
-                    root = AnyView(ClockFixture(workspace: workspace))
+                    root = AnyView(ClockFixture(workspace: workspace, probe: clock))
                 } else {
                     root = AnyView(VStack(alignment: .leading) {
                         DesktopSectionHeader(SettingsPane.aboutMe.title).padding(16)
@@ -214,8 +215,8 @@ private final class AboutMeTransport: URLProtocol, @unchecked Sendable {
                 try capture(mode)
                 #expect(find("about-name-input") == nil && find("about-edit-preferredName") == nil)
                 #expect(find("name-review") == nil && find("name-local-draft") == nil)
-                @MainActor func checkNotice(_ expected: String) throws {
-                    let node = try control("about-notice")
+                @MainActor func checkNotice(_ expected: String, inline: Bool = true) throws {
+                    let node = try control(inline ? "about-name-notice" : "about-notice")
                     let labels = [node.accessibilityLabel?(), node.accessibilityTitle?(),
                                   (node.accessibilityValue?() as Any?) as? String].compactMap { $0 }
                     #expect(labels.contains(expected))
@@ -225,8 +226,17 @@ private final class AboutMeTransport: URLProtocol, @unchecked Sendable {
                     #expect(workspace.turnSelections.isEmpty)
                 } else if mode == "clock" {
                     _ = try control("schedule-civil-time")
+                    try clock.verify(zone: "Asia/Tokyo", revision: 1, next: "2027-01-06T00:00:00Z")
                     try await press("schedule-device-zone")
+                    try clock.verify(zone: "America/Los_Angeles", revision: nil, next: "2027-01-06T17:00:00Z")
                     try capture("clock-override")
+                    let fresh = ClockProbe()
+                    view.rootView = hosted(AnyView(ClockFixture(workspace: workspace, probe: fresh).id(UUID())))
+                    try await settle()
+                    _ = try control("schedule-civil-time")
+                    try fresh.verify(zone: "Asia/Tokyo", revision: 1, next: "2027-01-06T00:00:00Z")
+                    try clock.verify(zone: "America/Los_Angeles", revision: nil, next: "2027-01-06T17:00:00Z")
+                    try capture("clock-next")
                 } else if mode == "old-empty-zh" {
                     #expect(AboutMeTransport.nameReads.withLock { $0 } == 0)
                     try await press("about-view-name")
@@ -289,11 +299,11 @@ private final class AboutMeTransport: URLProtocol, @unchecked Sendable {
                     try await settle()
                     #expect(find("about-saved-name") == nil && find("about-clear-name") == nil)
                     if mode == "populated-present" {
-                        try checkNotice("A value is still saved. Review it before clearing again.")
+                        try checkNotice("A name is still saved on the workspace host. Review it before clearing again.")
                         _ = try control("about-view-name")
                     } else {
                         if populated { #expect(find("about-view-name") == nil) }
-                        if mode == "populated-lost-zh" { try checkNotice("主机上已无称呼，无需再次清除。") }
+                        if mode == "populated-lost-zh" { try checkNotice("主机上已无称呼，无需再次清除。", inline: false) }
                         if mode == "old-lost" {
                             try checkNotice("The host has no saved name. No need to clear it again.")
                             #expect(AboutMeTransport.nameReads.withLock { $0 } == 2)
@@ -340,22 +350,31 @@ private final class AboutMeTransport: URLProtocol, @unchecked Sendable {
             }
         }
     }
-    private struct ClockFixture: View {
-        let workspace: Workspace
-        @ViewState var draft: ScheduleDraft = {
+    @MainActor @Observable fileprivate final class ClockProbe {
+        let anchor = ISO8601DateFormatter().date(from: "2027-01-05T12:00:00Z")!
+        var draft: ScheduleDraft = {
             var value = ScheduleDraft()
             value.setTime("09:00")
             return value
         }()
+        func verify(zone: String, revision: Int?, next: String) throws {
+            try #require(draft.ready && draft.zoneID == zone)
+            #expect(draft.sourceRevision == revision && draft.fromProfile == (revision != nil))
+            #expect(draft.hhmm == "09:00")
+            let instant = try #require(draft.preview(weekday: 4, after: anchor))
+            #expect(ISO8601DateFormatter().string(from: instant) == next)
+        }
+    }
+
+    private struct ClockFixture: View {
+        let workspace: Workspace
+        @Bindable var probe: ClockProbe
         var body: some View {
             Form {
                 Section {
-                    ScheduleEditorClock(workspace: workspace, device: TimeZone(identifier: "America/Los_Angeles")!, draft: $draft)
-                    if let next = draft.preview(weekday: 4), let zone = draft.zoneID {
-                        let _ = #expect(draft.hhmm == "09:00")
-                        let _ = #expect(zone == "Asia/Tokyo" ? draft.sourceRevision == 1 :
-                            zone == "America/Los_Angeles" && draft.sourceRevision == nil)
-                        SettingsDetail("First run if enabled now", value: AutomationPresentation.timestamp(
+                    ScheduleEditorClock(workspace: workspace, device: TimeZone(identifier: "America/Los_Angeles")!, draft: $probe.draft)
+                    if let next = probe.draft.preview(weekday: 4, after: probe.anchor), let zone = probe.draft.zoneID {
+                        SettingsDetail("First run after Jan 5, 2027", value: AutomationPresentation.timestamp(
                             Int(next.timeIntervalSince1970), zone: zone, local: TimeZone(identifier: "America/Los_Angeles")!))
                     }
                 } header: { DesktopSectionHeader("Schedule") }
