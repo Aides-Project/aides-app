@@ -23,7 +23,7 @@ enum HomeScopeUpdate {
             self = .independent
         } else if intent.subsetRequest {
             self = .subset
-        } else if intent.changedDevice?.role == .target {
+        } else if intent.changedDevice == .target {
             self = .replaceTarget
         } else if intent.sourceArgument != nil || intent.originCorrection != nil || intent.localDevice ||
                     query.deviceRole == .origin && intent.language.text.contains(/换|改为|改成|\binstead\b/) {

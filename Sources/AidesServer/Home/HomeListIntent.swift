@@ -13,7 +13,7 @@ struct HomeListIntent {
     let originClause: HomeOriginClause
     // Preserve the edited field before assignment consumes its operand.
     // An assignment in a standalone search carries no such operation.
-    let changedDevice: (role: HomeOverviewQuery.DeviceRole, operand: String)?
+    let changedDevice: HomeOverviewQuery.DeviceRole?
 
     let assignedTarget: UUID?
     let invalidAssignment: Bool
@@ -31,7 +31,10 @@ struct HomeListIntent {
         let change = /(?:please )?(?:set|change|switch) (?:the )?(?:target|origin)(?: device)?(?: filter)? to\s+|请?(?:把|将)?(?:目标|发起)(?:设备|端)?(?:改为|改成|换成)\s*/
         if !parsed.ambiguous, parsed.label == nil, let prefix = raw.prefixMatch(of: change) {
             let origin = prefix.output.contains("origin") || prefix.output.contains("发起")
-            changedDevice = (origin ? .origin : .target, String(raw[prefix.range.upperBound...]))
+            changedDevice = origin ? .origin : .target
+            // Reuse normal role binding. Only the operator is canonicalized,
+            // so both the full device name and every qualifier must parse.
+            raw.replaceSubrange(prefix.range, with: origin ? "from " : "assigned to ")
         } else { changedDevice = nil }
         let assignment = devices.isEmpty ? nil : HomeOriginClause.assignment(raw, devices: devices)
         switch assignment {
@@ -201,9 +204,7 @@ struct HomeListIntent {
     var originCorrection: String? {
         guard !quoted, !language.workspace, language.states.isEmpty, !language.replyPredicate,
               !language.unsupportedFilter, !language.continuation else { return nil }
-        if let changedDevice, changedDevice.role == .origin {
-            return HomeOverviewQuery.key(changedDevice.operand)
-        }
+        if changedDevice == .origin, let name = originClause.name { return name }
         // A device can be supplied as a nominal correction or as the
         // subject of a source assertion. Keep its complete argument. An
         // exact unique authorized alias is still required by the host.

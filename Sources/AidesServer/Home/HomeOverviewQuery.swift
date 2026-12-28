@@ -781,6 +781,16 @@ extension ServerState {
             query.focus = .progress
         }
         let awaitingDevice = record?.pendingLookup != nil || record?.pendingOrigin != nil
+        // A replacement must not fall through to an independent inventory
+        // if its name or another clause could not be bound.
+        if let field = intent.changedDevice, !awaitingDevice {
+            guard saved != nil, !general, bound == nil, turn.operation == .progress else { return .unverifiedDevice() }
+            if field == .origin {
+                guard turn.update == .replaceOrigin, intent.originClause.name != nil,
+                      intent.assignedTarget == nil, intent.sourceArgument != nil,
+                      HomeListIntent.containsOnlyPredicates(intent.language.text) else { return .unverifiedDevice() }
+            } else if !changeTarget { return .unverifiedDevice() }
+        }
         let fixedOrigin = turn.writing == .none && turn.operation == .progress ? intent.sameOriginStatus : nil
         let roleAnswer = record?.pendingOrigin?.awaitingRole == nil ? nil : intent.suppliedRole
         if fixedOrigin != nil || roleAnswer != nil { query.focus = .progress }
@@ -984,7 +994,7 @@ extension ServerState {
         let useOrigin = !independentSearch && baseSearch == nil && coverage == nil && !explicitRole && !intent.devicePopulation &&
             (!intent.quoted || awaitingDevice && directAnswer) && !intent.wholeWorkspace && (directAnswer || correction != nil || namedRefinement || intent.amendsOrigin ||
                 referringToHomeOrigin(intent, query: query) ||
-                (update == .replaceOrigin && saved != nil && !intent.language.workspace &&
+                (update == .replaceOrigin && saved != nil && (!intent.language.workspace || intent.changedDevice == .origin) &&
                  (intent.originCorrection != nil || intent.sourceArgument != nil)))
         if useOrigin && query.focus != .more && query.focus != .change && !query.retryAdvice && query.positions.isEmpty && query.absolutePosition == nil {
             let anchor = correction ?? (query.replyCheck ? record?.previousList : nil)

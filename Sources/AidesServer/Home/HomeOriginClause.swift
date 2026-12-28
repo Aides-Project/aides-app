@@ -232,7 +232,7 @@ extension HomeOriginClause {
 
 extension ServerState {
     func homeTurn(_ text: String, initial: Bool) -> HomeTurnIntent {
-        guard text.lowercased().contains(/\b(?:from|start(?:ed)?|launch(?:ed)?|submit(?:ted)?|initiate(?:d)?|created|sent|originating|assigned|both roles|target(?:ed|ing)?|to run on)\b|来自|发起|提交|发出|创建|目标|指定|执行|运行|分配给|交给/) else {
+        guard text.lowercased().contains(/\b(?:from|start(?:ed)?|launch(?:ed)?|submit(?:ted)?|initiate(?:d)?|created|sent|origin(?:ating)?|assigned|both roles|target(?:ed|ing)?|to run on)\b|来自|发起|提交|发出|创建|目标|指定|执行|运行|分配给|交给/) else {
             return HomeTurnIntent(text, initial: initial)
         }
         let paired = app.devices.compactMap { row -> (id: UUID, name: String)? in
