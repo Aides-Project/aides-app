@@ -431,6 +431,18 @@ struct HomeAgentPage: View {
                 .background(palette.bubble.background, in: .rect(cornerRadius: metrics.bubbleRadius))
                 .frame(maxWidth: .infinity, alignment: .trailing)
                 .textSelection(.enabled)
+            if let changed = turn.updatedTaskIDs, !changed.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(L10n.text("Some tasks have changed. The answer below reflects their earlier status."))
+                        .desktopUIFont(.callout, weight: .medium)
+                        .foregroundStyle(palette.secondary.color)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("home-agent-task-updates")
+                    ForEach((turn.tasks ?? []).filter { changed.contains($0.taskID) }) { task in
+                        taskLink(task, updated: true, conversation: conversation.id, turn: index)
+                    }
+                }
+            }
             Text(verbatim: turn.answer)
                 .desktopContentFont()
                 .lineSpacing(ChatReadingMetrics.extraLineSpacing(font: .systemFont(ofSize: metrics.bodySize),
@@ -442,13 +454,6 @@ struct HomeAgentPage: View {
 
     @ViewBuilder private func citations(_ turn: HomeAgentConversation.Turn, index: Int,
                                         in conversation: HomeAgentConversation, snapshot: HomeAgentSnapshot) -> some View {
-        if turn.updatedTaskIDs?.isEmpty == false {
-            Text(L10n.text("This answer reflects the status at the time. Some tasks have changed. Ask for the latest progress."))
-                .desktopUIFont(.callout)
-                .foregroundStyle(palette.secondary.color)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("home-agent-task-updates")
-        }
         let items = turn.citedItems(in: snapshot)
         ForEach(items.filter { $0.version != conversation.itemVersion }) { item in
             Button {
@@ -463,26 +468,29 @@ struct HomeAgentPage: View {
         }
         if let tasks = turn.tasks {
             ForEach(tasks.filter { task in
-                turn.updatedTaskIDs?.contains(task.taskID) == true || !items.contains { $0.taskID == task.taskID }
+                turn.updatedTaskIDs?.contains(task.taskID) != true && !items.contains { $0.taskID == task.taskID }
             }) { task in
-                if let chat = workspace.state.chats.first(where: { $0.id == task.chatID }),
-                   task.link(in: workspace.state) != nil {
-                    Button {
-                        openCitation(task, in: conversation.id, turn: index)
-                    } label: {
-                        let title = turn.updatedTaskIDs?.contains(task.taskID) == true
-                            ? L10n.text("View current task in \(chatTitle(chat))")
-                            : L10n.text("Open task in \(chatTitle(chat))")
-                        Label(title, systemImage: "arrow.up.right")
-                            .multilineTextAlignment(.leading)
-                    }
-                    .desktopLink()
-                    .accessibilityIdentifier("home-agent-task-source")
-                } else {
-                    Text(L10n.text("This item is no longer available."))
-                        .foregroundStyle(palette.secondary.color)
-                }
+                taskLink(task, updated: false, conversation: conversation.id, turn: index)
             }
+        }
+    }
+
+    @ViewBuilder private func taskLink(_ task: HomeAgentTaskReference, updated: Bool, conversation: UUID, turn: Int) -> some View {
+        if let chat = workspace.state.chats.first(where: { $0.id == task.chatID }),
+           task.link(in: workspace.state) != nil {
+            Button {
+                openCitation(task, in: conversation, turn: turn)
+            } label: {
+                let title = updated ? L10n.text("View current task · \(chatTitle(chat))") : L10n.text("Open task in \(chatTitle(chat))")
+                Label(title, systemImage: "arrow.up.right")
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .desktopLink()
+            .accessibilityIdentifier("home-agent-task-source")
+        } else {
+            Text(L10n.text("This item is no longer available."))
+                .foregroundStyle(palette.secondary.color)
         }
     }
 
@@ -507,10 +515,12 @@ struct HomeAgentPage: View {
             if selected {
                 HStack {
                     let object = reading.item(in: snapshot)?.source(in: workspace.state) ?? L10n.text("Home conversation")
-                    Text(current ? L10n.text("Replying to \(object)") : L10n.text("Unsent draft"))
+                    Text(current ? L10n.text("Replying to \(object)") :
+                            checking ? L10n.text("Unsent draft") :
+                            L10n.text("Source unavailable. You can’t send this reply. Your text stays in Drafts in this window."))
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 8)
-                    Button(L10n.text("Exit reply")) { reading.overview() }.desktopLink()
+                    Button(L10n.text("Exit reply")) { reading.overview() }.desktopLink().fixedSize()
                 }
                 .desktopUIFont(.callout)
             }

@@ -25,7 +25,7 @@ struct HomeAgentRow: View {
                     .font(.system(size: primary ? metrics.headingSize(level: 1) : metrics.bodySize, weight: .semibold))
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityAddTraits(.isHeader)
-                if primary || expanded {
+                if primary || expanded || (item.kind == .waiting && item.interrupted == true) {
                     Text(verbatim: impact)
                         .desktopContentFont()
                         .lineSpacing(ChatReadingMetrics.extraLineSpacing(font: .systemFont(ofSize: metrics.bodySize),
