@@ -90,6 +90,20 @@ struct LookupScopeTests {
         #expect(turn.catalog.resources.isEmpty && f.audit.physicalReads.isEmpty)
     }
 
+    @Test func explicitlySelectedManualMethodKeepsOnlyItsNamedFile() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let f = try LookupFixture(root,question:"Use review-spec to check Standard.md.",manual:true,chooseBoth:true)
+        try f.pin.validateFormat()
+        let basis = try #require(f.pin.basis)
+        #expect(Set(basis.documents.keys) == [f.first.id.uuidString])
+        #expect(basis.operationGrants == nil && basis.workspaceRead == nil)
+        var turn = try await f.session()
+        let input = try turn.plan(.reply,model:f.model).input.reviewableText()
+        #expect(input.contains("Offline evidence") && input.contains("Compare the supplied draft"))
+        #expect(!f.audit.physicalReads.contains(f.missing.id))
+    }
+
     @Test(arguments: [
         "请仅核对项目内的备料.md。", "不要使用任何方法，直接读取备料.md。",
         "请核查工作区的 备料.md。", "请先查阅资料库里的 备料.md。",
