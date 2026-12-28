@@ -799,3 +799,22 @@ extension BindingAuditTests {
         #expect((await latest()).agentReceipts(claim.run.id).count == 1)
     }
 }
+
+extension BindingAuditTests {
+    @Test(arguments: [
+        "Check record ID record-loans-3 in Cedar desk Archive.",
+        "Check record ID record-loans-3 in Cedar desk. Do not read it.",
+        "在 Cedar desk 里只查编号 record-loans-3，不要读这个编号。",
+        "在 Cedar desk 里只查编号 record-loans-3，或改为 record-loans-4。",
+        "Show the first two records in Cedar desk Archive by descending ID."
+    ])
+    func unverifiedRecordScope(_ question: String) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let (seed, claim) = try await prepare(f, question, selectors: true)
+        var turn = seed
+        _ = try turn.prepareLookup(model: f.model)
+        #expect(!turn.offers.contains { $0.op == "read_operation" })
+        #expect((await f.service.store.snapshot()).agentReceipts(claim.run.id).isEmpty)
+    }
+}
