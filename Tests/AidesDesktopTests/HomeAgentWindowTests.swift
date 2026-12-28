@@ -170,15 +170,18 @@ extension HomeAgentDesktopTests {
 
     private enum Sample: String, CaseIterable {
         case overview, englishDark, compact, compactEnglish, quiet, noModel, paused, off, details, later, conversation, settings
-        case settingsEnglish
-        case offline, withdrawn, cited, dependency, queue, editing, history, historyChinese, many, interrupted, updatedTask
+        case settingsEnglish, compactInterrupted, compactWithdrawn, compactUpdatedTask
+        case offline, withdrawn, cited, dependency, queue, editing, history, historyChinese, many, interrupted
+        case compactKeyboard
+        case updatedTask
         var settingsPane: Bool { self == .settings || self == .settingsEnglish }
-        var english: Bool { [.englishDark, .compactEnglish, .noModel, .off, .later, .editing, .history, .dependency, .settingsEnglish].contains(self) }
-        var dark: Bool { [.englishDark, .compactEnglish, .quiet, .details, .later, .withdrawn, .history, .queue, .settingsEnglish].contains(self) }
-        var compact: Bool { self == .compact || self == .compactEnglish }
+        var english: Bool { compact && self != .compact || [.englishDark, .noModel, .off, .later, .editing, .history, .dependency, .settingsEnglish].contains(self) }
+        var dark: Bool { [.englishDark, .compactEnglish, .quiet, .details, .later, .withdrawn, .history, .queue, .settingsEnglish, .compactWithdrawn, .compactKeyboard].contains(self) }
+        var compact: Bool { [.compact, .compactEnglish, .compactInterrupted, .compactWithdrawn, .compactUpdatedTask, .compactKeyboard].contains(self) }
+        var sourceWithdrawn: Bool { self == .withdrawn || self == .compactWithdrawn }
         var theme: DesktopTheme {
             switch self {
-            case .compact, .compactEnglish, .later: .study
+            case .compact, .compactEnglish, .compactKeyboard, .later: .study
             case .englishDark, .paused, .noModel, .conversation: .blueprint
             default: .sunlitIsle
             }
@@ -248,11 +251,11 @@ extension HomeAgentDesktopTests {
             reading.managing = true
         case .offline:
             reading.draft = "等主机恢复后，我想再核对一下。"
-        case .withdrawn:
+        case .withdrawn, .compactWithdrawn:
             reading.reply(to: linked, in: snapshot)
         case .editing:
             snapshot.items = []
-        case .interrupted:
+        case .interrupted, .compactInterrupted:
             waiting.interrupted = true
             snapshot.items = [waiting]
             reading.expanded = .init(waiting)
@@ -281,19 +284,20 @@ extension HomeAgentDesktopTests {
                                  answer: sample.english ? "One approval." : "还有一项审批。")]
             snapshot.conversations = [prior]
             snapshot.items = []
-        case .cited, .updatedTask:
-            let message = Message("准备演示材料", role: .user)
+        case .cited, .updatedTask, .compactUpdatedTask:
+            let message = Message(sample.english ? "Prepare slides" : "准备演示材料", role: .user)
             workspace.state.chats[1].messages = [message]
-            let task = RunSummary(title: "制作演示稿", chatID: chat.id, inputMessageID: message.id)
+            let task = RunSummary(title: message.text, chatID: chat.id, inputMessageID: message.id)
             workspace.state.tasks = [task]
             var thread = HomeAgentConversation()
-            var turn = HomeAgentConversation.Turn(question: "还有哪些任务？", answer: "演示稿导出还在等你确认。")
+            var turn = HomeAgentConversation.Turn(question: sample.english ? "What’s pending?" : "还有哪些任务？",
+                                                  answer: sample.english ? "The slides need your approval." : "演示稿导出还在等你确认。")
             turn.tasks = [.init(chatID: chat.id, taskID: task.id, messageID: message.id, version: "queued")]
-            if sample == .updatedTask { turn.updatedTaskIDs = [task.id] }
+            if sample != .cited { turn.updatedTaskIDs = [task.id] }
             thread.turns = [turn]
             snapshot.conversations = [thread]
             reading.select(thread)
-            if sample == .updatedTask { reading.draft = "现在进度如何？" }
+            if sample != .cited { reading.draft = sample.english ? "What changed?" : "现在进度如何？" }
         case .conversation:
             var thread = HomeAgentConversation()
             thread.itemID = linked.id
@@ -324,10 +328,11 @@ extension HomeAgentDesktopTests {
             let editor = try #require(composer(in: host))
             #expect(editor.placeholder == (sample.english ? "Ask about this workspace…" : "询问工作区…"))
         }
-        if sample == .editing || sample == .withdrawn {
+        if sample == .editing || sample.sourceWithdrawn {
             let editor = try #require(composer(in: host))
             try #require(window.makeFirstResponder(editor))
-            let draft = sample == .editing ? "What changed while I was away?" : "这个事项还能等一会儿吗？"
+            let draft = sample == .editing ? "What changed while I was away?" :
+                sample.english ? "Can this wait?" : "这个事项还能等一会儿吗？"
             editor.insertText(draft, replacementRange: .init(location: 0, length: 0))
             let selection = NSRange(location: 2, length: 3)
             editor.setSelectedRange(selection)
@@ -344,8 +349,19 @@ extension HomeAgentDesktopTests {
             #expect(editor.selectedRange() == selection)
             #expect(editor.string == draft)
             #expect(reading.draft == draft)
-            if sample == .withdrawn { #expect(reading.question(in: snapshot) == nil) }
+            if sample.sourceWithdrawn {
+                #expect(reading.question(in: snapshot) == nil)
+                if sample == .compactWithdrawn {
+                    editor.insertText("Could", replacementRange: .init(location: 0, length: 3))
+                    #expect(reading.draft == "Could this wait?")
+                    #expect(reading.question(in: snapshot) == nil)
+                    #expect(reading.savedDrafts == [reading.target])
+                    host.layoutSubtreeIfNeeded()
+                    try await Task.sleep(for: .milliseconds(80))
+                }
+            }
         }
+        if sample == .compactKeyboard { try await tabToNextItem(in: host, window: window) }
         func save(_ name: String) throws {
             try #require(!window.isVisible && host.bounds.size == size)
             let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
@@ -374,6 +390,43 @@ extension HomeAgentDesktopTests {
             host.layoutSubtreeIfNeeded()
             #expect(clip.bounds.minY > 0 && abs(document.bounds.maxY - clip.bounds.maxY) < 2)
             try save(sample.rawValue + "Lower")
+        }
+    }
+
+    /// Move through the actual AppKit key loop, with no global events, system
+    /// preferences, window ordering or simulated screen-reader privileges.
+    @MainActor private func tabToNextItem(in host: NSView, window: NSWindow) async throws {
+        var anchors: [DesktopActionMenuAnchor] = []
+        func find(_ view: NSView) {
+            if let anchor = view as? DesktopActionMenuAnchor,
+               (anchor.enclosingScrollView?.bounds.width ?? 0) > 420 { anchors.append(anchor) }
+            for child in view.subviews { find(child) }
+        }
+        find(host)
+        try #require(anchors.count == 6)
+        let scroll = try #require(anchors.first?.enclosingScrollView)
+        let clip = scroll.contentView
+        anchors.sort {
+            let a = $0.convert($0.bounds, to: nil), b = $1.convert($1.bounds, to: nil)
+            return abs(a.midY - b.midY) > 4 ? a.midY > b.midY : a.midX < b.midX
+        }
+        let start = clip.bounds.minY
+        window.recalculateKeyViewLoop()
+        try #require(window.makeFirstResponder(anchors[1]))
+        for _ in 0..<14 {
+            window.selectNextKeyView(nil)
+            try await Task.sleep(for: .milliseconds(45))
+            host.layoutSubtreeIfNeeded()
+            if window.firstResponder === anchors[2] { break }
+        }
+        #expect(window.firstResponder === anchors[2])
+        try await Task.sleep(for: .milliseconds(300))
+        host.layoutSubtreeIfNeeded()
+        #expect(clip.bounds.minY > start)
+        for button in anchors[2...3] {
+            let frame = button.convert(button.bounds, to: clip)
+            #expect(frame.minY >= clip.bounds.minY && frame.maxY <= clip.bounds.maxY - 23,
+                    "Focused actions \(frame) should stay above the compact reading edge \(clip.bounds)")
         }
     }
 
