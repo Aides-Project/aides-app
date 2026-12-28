@@ -1160,6 +1160,16 @@ extension BindingAuditTests {
         let old = try #require(try turn.plan(.reply, model: f.model).fittedReads)
         try await f.sendFollowUp(to: claim, mode: .steer, change)
         let update = try turn.syncSteering(in: await live())
+        let initial = ReadConditions("Read the title of record-loans-2 from Cedar desk.", operations: seed.catalog.operations)
+        let edit = initial.revision(change, operations: seed.catalog.operations)
+        #expect(!update.noLookup)
+        #expect(edit.replacesKey)
+        #expect(!edit.forbidden)
+        #expect(!edit.method)
+        #expect(edit.methodID == nil)
+        #expect(!edit.prior)
+        #expect(edit.recordRestriction?.singleID == true)
+        #expect(turn.needsReplacementRead)
         #expect(throws: ApprovalExpired.self) { try old.validate(update) }
         var restored = seed
         try await restored.restore(evidence, latest: live)
@@ -1169,6 +1179,7 @@ extension BindingAuditTests {
             #expect(try !plan.input.reviewableText().contains("Wild Fern"))
         }
         _ = try turn.prepareLookup(model: f.model)
+        try #require(turn.offers.contains { $0.op == "read_operation" })
         var stale = turn
         await #expect(throws: LookupFailure.self) { try await stale.evaluate(read(2), latest: live) }
         _ = try await turn.evaluate(read(3), latest: live)
