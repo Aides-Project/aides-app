@@ -6,6 +6,32 @@ import struct Vapor.Abort
 @testable import AidesServer
 
 struct LookupScopeTests {
+    @Test(arguments:[
+        "“阅读 Broken.md。” “读取 Standard.md。”请只读第二个文件。",
+        "“查阅Standard.md”与“查阅Broken.md”。请只核对第一份文档。",
+        "两条指令：“读取Broken.md”和“打开Standard.md”。请只执行第二句。",
+        "两个文件是“Broken.md”和“Standard.md”，请仅读后者。",
+        "Two instructions: ‘Open Broken.md’ and ‘Read Standard.md’. Please only execute the second instruction.",
+        "‘Read Standard.md.’; ‘Open Broken.md.’ Execute the first request only.",
+        "‘Broken.md’ and ‘Standard.md’. Check the latter file only.",
+        "“Read Broken.md” and “Open Standard.md”. Read only the second file."
+    ])
+    func anOuterReadCanBindAUniqueQuotedTitle(_ text:String) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let f = try LookupFixture(root, question:text, manual:false)
+        try f.pin.validateFormat()
+        let basis = try #require(f.pin.basis)
+        #expect(Set(basis.documents.keys) == [f.first.id.uuidString])
+        #expect(Set(basis.bindings.keys) == [f.first.binding.uuidString])
+        #expect(basis.operationGrants == nil && basis.workspaceRead == nil)
+        var turn = try await f.session()
+        try await turn.fallback(latest:fixedState(f.state))
+        let actual = try turn.plan(.reply,model:f.model).input.reviewableText()
+        #expect(actual.contains("Offline evidence"))
+        #expect(!f.audit.physicalReads.contains(f.missing.id))
+    }
+
     @Test(arguments:["本条消息只禁用方法。请查阅 Standard.md 和 Broken.md。",
                      "这条消息仅禁止使用 review-spec 技能，请分别读取 Standard.md 和 Broken.md。",
                      "按本条消息要求别用技能，请直接核对 Standard.md 和 Broken.md。",
@@ -345,6 +371,14 @@ struct LookupScopeTests {
                      "Read the following files: ‘winter/Standard.md’ and ‘Standard.md’.",
                      "Read draft Standard.md.", "Read archive/Standard.md and Standard.md.",
                      "“打开 Broken.md”和“查阅 Standard.md”是例子。",
+                     "“查看Standard.md”和“查看Broken.md”。请只核对第三份文档。",
+                     "“打开Standard.md”和“查看 archive/Broken.md”。请只核对第二份文档。",
+                     "“查看Standard.md”和“查看Broken.md”。请只核对第二份文档，等我确认。",
+                     "“打开Standard.md”和“打开Broken.md及Standard.md”。请只核对第二份文档。",
+                     "“Read Standard.md” and “Read Missing.md”. Please read the second file.",
+                     "“Read Standard.md” and “Read Standard.md”. Please read the second file.",
+                     "“Read Standard.md” and “Read Broken.md”. Check only the second file if I consent.",
+                     "“Read Standard.md” and “Delete Broken.md”. Execute the second request.",
                      "“打开 Broken.md”和“查阅 Standard.md”只执行后一个，等我确认。",
                      "“打开 Broken.md”和“查阅 Standard.md 和其他文件”。只执行后者。",
                      "Translate ‘Read Broken.md’ and ‘Read Standard.md’. Execute only the second one.",
