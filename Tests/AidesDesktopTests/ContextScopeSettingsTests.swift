@@ -5,6 +5,43 @@ import Testing
 
 @MainActor
 struct ContextScopeSettingsTests {
+    @Test func hierarchyFollowsActualOwnerAndNeverBorrowsAnAreaForLegacyProjects() {
+        let area = Area(name: "Print", icon: .book, sortOrder: 0)
+        let other = Area(name: "Print", icon: .book, sortOrder: 1)
+        var project = Project(name: "Print", areaID: area.id)
+        var chat = Chat(title: "Letter", role: .task, projectID: project.id)
+        var state = AppState()
+        state.areas = [area, other]
+        state.projects = [project]
+        state.chats = [chat]
+        let scope = ContextScope.chat(chat.id)
+        #expect(MemoryScopeOptions.parents(of: scope, in: state) == [.project(project.id), .area(area.id), .global])
+        #expect(ContextScope.area(area.id).scopeTitle(in: state) != ContextScope.project(project.id).scopeTitle(in: state))
+        project.areaID = nil
+        state.projects = [project]
+        #expect(MemoryScopeOptions.parents(of: scope, in: state) == [.project(project.id), .global])
+        chat.areaID = other.id
+        state.chats = [chat]
+        #expect(MemoryScopeOptions.parents(of: scope, in: state) == nil)
+        state.areas[0].name = "token=synthetic-only"
+        #expect(!ContextScope.area(area.id).scopeTitle(in: state).contains("synthetic"))
+    }
+
+    @Test func originSummaryCountsOnlyCurrentSavedFactsAndInstructions() {
+        let scope = ContextScope.area(UUID())
+        let fact = ContextNote(scope: scope, value: "Common paper")
+        let instruction = ContextNote(scope: scope, type: .instruction, value: "Use metric")
+        var expired = instruction, old = fact, pending = fact
+        expired.expires = .distantPast
+        old.status = .superseded
+        pending.status = .candidate
+        let notes = [fact, instruction, expired, old, pending, ContextNote(scope: .global, value: "Other")]
+        let summary = MemorySections.current(.init(revision: 1, notes: notes, disabled: [.global]), scope: scope)
+        #expect(summary.saved.map(\.id) == [fact.id])
+        #expect(summary.instructions.map(\.id) == [instruction.id])
+        #expect(summary.candidates.isEmpty)
+    }
+
     @Test func bothPreferenceEditorsCheckTrimmedCharactersAndUTF8Bytes() {
         var draft = SettingsFieldDraft("")
         for valid in [String(repeating: "物", count: 2_000), String(repeating: "🐚", count: 2_000)] {
