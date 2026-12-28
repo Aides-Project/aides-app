@@ -421,7 +421,7 @@ struct WorkspaceView: View {
         switch navigation.page {
         case .chat(let id): scopedChats.first(where: { $0.id == id })
         case .compose(let draft): unsentChats[draft]
-        case nil where navigation.location == .home && !workspace.home.supported: unsentChats[.home]
+        case nil where navigation.location == .home && !offersHome: unsentChats[.home]
         default: nil
         }
     }
@@ -565,7 +565,7 @@ struct WorkspaceView: View {
                             creationSheet = .project(area.id)
                         }.disabled(!canCreate)
                     }
-                    if menuLocation == .home && workspace.home.supported {
+                    if menuLocation == .home && offersHome {
                         Button(L10n.text("Inbox")) {
                             guard lease == routeLease, menuLocation == navigation.location else { return }
                             showHome()
@@ -754,6 +754,11 @@ struct WorkspaceView: View {
         )
     }
 
+    private var offersHome: Bool {
+        navigation.offersHome(supported: workspace.home.supported, reconnecting:
+            workspace.isConnected && workspace.connectionError != nil && !workspace.hasPendingTransition)
+    }
+
     private var hasHomeDraft: Bool {
         guard let chat = unsentChats[.home] else { return false }
         return chat.modelID != nil || !drafts[chat.id, default: ""].isEmpty ||
@@ -765,13 +770,13 @@ struct WorkspaceView: View {
     }
 
     private var homeSidebar: HomeAgentSidebar? {
-        guard navigation.location == .home, workspace.home.supported else { return nil }
+        guard navigation.location == .home, offersHome else { return nil }
         return HomeAgentSidebar(page: navigation.page, unread: homeUnread, open: showHome,
                                 resume: hasHomeDraft ? { showComposer(at: .home) } : nil)
     }
 
     private func showHome() {
-        guard workspace.home.supported else { navigate(to: .home); return }
+        guard offersHome else { navigate(to: .home); return }
         documentRequest = nil
         homeReview.clear()
         homeReading.overview()
@@ -1056,7 +1061,7 @@ struct WorkspaceView: View {
     @ViewBuilder
     private var detailPage: some View {
         if navigation.location == .home,
-           navigation.page == .homeAgent || (navigation.page == nil && (workspace.home.supported || !workspace.isConnected)) {
+           navigation.page == .homeAgent || (navigation.page == nil && (offersHome || !workspace.isConnected)) {
             HomeAgentPage(workspace: workspace, reading: homeReading,
                           covered: showsSettings || showsChatSearch || errorBlocked,
                           settings: { openSettings(.homeAgent) }, open: openHomeSource)
@@ -1177,7 +1182,7 @@ struct WorkspaceView: View {
             documentRequest: $documentRequest, chatJump: $chatJump
         )
         .id(chat.id)
-        .environment(\.homeChatPosition, navigation.location == .home && workspace.home.supported
+        .environment(\.homeChatPosition, navigation.location == .home && offersHome
                      ? homeReading.ordinaryPosition(for: chat.id) : nil)
         .environment(\.selectionContext, chatSelection(chat,destination:destination))
         .frame(maxWidth: .infinity, maxHeight: .infinity)

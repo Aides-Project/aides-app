@@ -41,8 +41,13 @@ struct WorkspaceNavigation {
     private(set) var location = WorkspaceLocation.home
     private(set) var page: WorkspacePage?
     private var lastPage = [WorkspaceLocation: WorkspacePage]()
+    private var offeredHome = false
     var collapsedProjects = Set<UUID>()
     var collapsedPages = Set<UUID>()
+
+    func offersHome(supported: Bool, reconnecting: Bool) -> Bool {
+        supported || (offeredHome && reconnecting)
+    }
 
     /// Explicit Home presses differ from restoring a location during keyboard
     /// navigation. The latter still remembers ordinary chats and composers.
@@ -64,7 +69,9 @@ struct WorkspaceNavigation {
         switch page {
         case let .compose(destination): guard destination.location == location else { return }
         case .chat: break
-        case .homeAgent: guard location == .home else { return }
+        case .homeAgent:
+            guard location == .home else { return }
+            offeredHome = true
         default: guard location != .home else { return }
         }
         lastPage[location] = page
