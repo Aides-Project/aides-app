@@ -422,8 +422,12 @@ struct MemoryHierarchyWindowTests {
                 for _ in 0..<16 {
                     panel.selectNextKeyView(nil)
                     try await Task.sleep(for: .milliseconds(120))
-                    guard let button = control("memory-add"), let frame = button.accessibilityFrame?(),
-                          let view = panel.firstResponder as? NSView else { continue }
+                    guard let button = control("memory-add"), let frame = button.accessibilityFrame?() else { continue }
+                    if button.isAccessibilityFocused?() == true {
+                        reached = true
+                        break
+                    }
+                    guard let view = panel.firstResponder as? NSView else { continue }
                     let focused = view.convert(view.bounds, to: nil)
                     if panel.convertFromScreen(frame).contains(CGPoint(x: focused.midX, y: focused.midY)) {
                         reached = true
@@ -435,6 +439,16 @@ struct MemoryHierarchyWindowTests {
                 #expect(reached)
                 let frame = try #require(control("memory-add")?.accessibilityFrame?())
                 #expect(host.bounds.contains(host.convert(panel.convertFromScreen(frame), from: nil)))
+                if reached {
+                    let space = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
+                        context: nil, characters: " ", charactersIgnoringModifiers: " ", isARepeat: false, keyCode: 49))
+                    panel.sendEvent(space)
+                    try await settle { control("memory-save") != nil }
+                    let cancel = try #require(named(L10n.text("Cancel")))
+                    try #require(cancel.accessibilityPerformPress?() == true)
+                    try await settle { control("memory-add") != nil && control("memory-save") == nil }
+                }
             }
             return
         }

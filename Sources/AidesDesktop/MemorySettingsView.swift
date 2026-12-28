@@ -84,6 +84,7 @@ private struct MemorySettingsPage: View {
     @ViewState private var editor: MemorySettingsEditor
     @ViewState private var search = ""
     @FocusState private var creating: Bool
+    @FocusState private var addFocused: Bool
     @ViewState private var selection: TextSelection?
     @ViewState private var failure: String?
     @ViewState private var readFailure: String?
@@ -211,6 +212,9 @@ private struct MemorySettingsPage: View {
                             proxy.scrollTo("memory-top", anchor: .top)
                             if editor.draft?.version == 0 && message == nil { creating = true }
                         }
+                    }
+                    .onChange(of: addFocused) { _, focused in
+                        if focused { proxy.scrollTo("memory-add", anchor: .center) }
                     }
                 }
             } else {
@@ -440,7 +444,13 @@ private struct MemorySettingsPage: View {
                     if !adding {
                         Button(L10n.text("Add memory")) { navigate(.add(.fact)) }
                             .buttonStyle(editor.draft == nil ? .desktopFlatProminent : .desktopFlat)
-                            .focusable(true, interactions: .activate)
+                            .focusable(true)
+                            .focused($addFocused)
+                            .onKeyPress(keys: [.return, .space], phases: .down) { _ in
+                                navigate(.add(.fact))
+                                return .handled
+                            }
+                            .id("memory-add")
                             .accessibilityIdentifier("memory-add")
                     }
                 }
