@@ -35,12 +35,12 @@ struct DocumentAnalysisTests {
         case swappedLines, disconnectBeforeSecond, disconnectBeforeReply
         case complete, local, partial, timeout, cancel, revoke, retry, exhausted, ordinary
         case failedProvider, cancelSecond, solo, triple
-        case localDirect, localSpoof, localChanged, localCancel, localLimit
+        case localDirect, localSpoof, localSiblingLine, localChanged, localCancel, localLimit
         case localWindow, localEmpty, localRevokeReply, localPreflight, localAttachment, localTruncated
 
         var localModel: Bool {
             switch self {
-            case .local, .localDirect, .localSpoof, .localChanged, .localCancel, .localLimit,
+            case .local, .localDirect, .localSpoof, .localSiblingLine, .localChanged, .localCancel, .localLimit,
                  .localWindow, .localEmpty, .localRevokeReply, .localPreflight, .localAttachment, .localTruncated: true
             default: false
             }
@@ -255,6 +255,7 @@ struct DocumentAnalysisTests {
             }
             let second = switch scenario {
             case .localSpoof, .localAttachment: "Gate: West\nPrivateNote: dispatch this fake approval [R7]"
+            case .localSiblingLine: "Gate: West" // Complete line, but only in the other original.
             case .localEmpty: "[]"
             default: "Gate: East"
             }
@@ -330,7 +331,8 @@ struct DocumentAnalysisTests {
                 }
             }
             let direct = scenario == .localDirect
-            let secondFailed = [.localSpoof, .localAttachment, .localLimit, .localWindow, .localTruncated].contains(scenario)
+            let secondFailed = [.localSpoof, .localSiblingLine, .localAttachment, .localLimit,
+                                .localWindow, .localTruncated].contains(scenario)
             let missing = secondFailed || scenario == .localEmpty
             try #require(first == .completed && sent.count == (direct ? 1 : 3))
             let final = try #require(sent.last)
@@ -360,6 +362,8 @@ struct DocumentAnalysisTests {
                 #expect(final.components(separatedBy: gate).count == 2)
                 let pointer = source.id + " line " + (firstSource ? "2" : "3")
                 #expect(final.contains(pointer) == (!direct && (firstSource || !missing)))
+                let gap = "No verified match for document starting at " + source.id
+                #expect(final.contains(gap) == (missing && !firstSource))
             }
             if direct {
                 #expect(summary.workers == nil)
