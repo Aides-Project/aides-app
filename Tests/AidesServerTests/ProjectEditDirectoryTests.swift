@@ -227,8 +227,8 @@ extension ProjectEditDirectoryTests {
 extension ProjectEditDirectoryTests {
     enum Stop: CaseIterable, Sendable { case beforePlacement, placed, substituted }
 
-    @Test(arguments: Stop.allCases)
-    func journalRecoveryRequiresAnExactPlacedHierarchy(_ stop: Stop) async throws {
+    @Test(arguments: Stop.allCases, [false, true])
+    func journalRecoveryRequiresAnExactPlacedHierarchy(_ stop: Stop, amended: Bool) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let tool = try await ProjectEditToolGatewayTests.Tool(f, prompt: "Create directory reports/day")
@@ -274,6 +274,30 @@ extension ProjectEditDirectoryTests {
         let state = await f.service.store.snapshot()
         #expect(state.runs.last?.status == .waiting)
         #expect(state.context.requests[tool.claim.run.id]?.steering.sequence == 0)
+        if amended {
+            // Simulate a second client changing scope before anyone opens
+            // File changes. Neither that change nor its retry is a receipt.
+            let store = f.service.store, run = tool.claim.run.id
+            let queued = try await f.sendFollowUp(to: tool.claim, mode: .queue, "What files did you change?")
+            _ = try await f.sendFollowUp(to: tool.claim, mode: .steer, "Do not make any more changes.", by: f.owner)
+            let held = await store.snapshot()
+            try #require(held.runs.first { $0.id == run }?.status == .waiting)
+            #expect(held.context.requests[run]?.editWaitID == dispatched.plan.id)
+            #expect(held.runs.first { $0.id == queued.queuedTaskID }?.status == .queued)
+            #expect(try await store.claimQueuedReply() == nil)
+            #expect(try await tool.batch() == dispatched)
+            let result = try await store.routedEditResult(run, device: f.peer).summary
+            let expected: ProjectEditStatus = switch stop {
+            case .beforePlacement: .failed
+            case .placed: .verified
+            case .substituted: .unknown
+            }
+            #expect(result.files.first?.status == expected)
+            let reviewed = await store.snapshot()
+            #expect(reviewed.runs.first { $0.id == run }?.status == (stop == .substituted ? .waiting : .queued))
+            #expect(fm.fileExists(atPath: leaf.path) == (stop != .beforePlacement))
+            return
+        }
         try ProjectEditJournal.access(directory: directory, workspace: grant.workspace, create: false) { journal in
             let records = try gateway.editBatches(project: grant.project, state: state, journal: journal)
             let expected: ProjectEditStatus = switch stop {
