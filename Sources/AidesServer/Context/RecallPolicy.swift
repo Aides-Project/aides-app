@@ -560,6 +560,10 @@ enum LookupScope: String, Codable, Sendable {
             clauses = scoped
         }
         for part in clauses.split(whereSeparator:{ "。！？,，;；!?\n".contains($0) }) {
+            // Every directive below requires at least one letter. Avoid a full
+            // set of pattern matches per numeric cell, without skipping the
+            // surrounding text or limiting how far into the message we look.
+            guard part.unicodeScalars.contains(where: { $0.properties.isAlphabetic }) else { continue }
             let clause = String(part)
             // A time limit alone never grants access. A current denial
             // must still conflict with sending the supplied file.
