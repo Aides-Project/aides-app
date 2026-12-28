@@ -480,7 +480,8 @@ enum LookupScope: String, Codable, Sendable {
             #"(?:只|仅|单凭|限[制定]|\#(RecallPolicy.limitAnswer)|(?:(?:use|read|rely|depend|base \w+) )?(?:only|solely|exclusively|just|on \#(current) alone|\#(current) alone))"#
         let lookup = #"(?:查[询找阅看]?|核对|对照|检索|搜索|打开|读取?|访问|\b(?:look(?:ing)?|search(?:ing)?|check(?:ing)?|verif(?:y|ying)|consult(?:ing)?|open(?:ing)?|read(?:ing)?|pull|inspect|access(?:ing)?)\b)"#
         let use = #"(?:使用|用|调(?:用)?|执行|\b(?:us(?:e|ing)|call(?:ing)?|invok(?:e|ing)|run(?:ning)?)\b)"#
-        let assets = #"(?:资料库|知识库|文件|文档|材料|附件|\b(?:library|files?|documents?|attachments?)\b)"#
+        let copies = #"(?:文件|文档|材料|附件|\b(?:files?|documents?|attachments?)\b)"#
+        let assets = #"(?:资料库|知识库|\blibrary\b|\#(copies))"#
         let method = #"(?:技能|方法|\b(?:skills?|methods?)\b)"#
         let tools = #"(?:工具|组件|\b(?:tools?|components?)\b)"#
         func has(_ s: String, _ pattern: String) -> Bool {
@@ -504,8 +505,8 @@ enum LookupScope: String, Codable, Sendable {
                 let denied = #"(?:忽略|\b(?:ignore|disregard)\b|\#(veto)(?:\#(lookup)|\#(use)|看)?)\s*"#
                 let scope = #"(?:(?:the |any |this |my )?(?:attached |uploaded |selected )?|随附|所附|所选的?|任何|本次上传的)"#
                 let direct = RecallPolicy.vetoText(clause)
-                if has(direct, denied + scope + assets) ||
-                    (timeLimitedMaterial && has(direct, denied + #"(?:[^\n.]{0,20}(?:\#(assets)|所附|随附|\b(?:attached|uploaded)\b)|(?:it|them|this|that|它)[. ]*$)"#)) {
+                let supplied = #"(?:所附|随附|(?:(?:the|this|my) )?(?:attached|uploaded)\b|(?:it|them|this|that|它)[. ]*$)"#
+                if has(direct, denied + scope + copies) || (timeLimitedMaterial && has(direct, denied + supplied)) {
                     self = .messageOnly
                     return
                 }
