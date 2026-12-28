@@ -141,16 +141,9 @@ struct AutomationRule: Codable, Sendable {
     /// Strict matching skips nonexistent local times. Use the first occurrence on a
     /// fall-back day, then exclude that local date when computing the next slot.
     static func nextTime(_ schedule: String, zone: String, weekday: Int?, after: Date) throws -> Int {
-        guard let timeZone = TimeZone(identifier: zone) else { throw Abort(.badRequest) }
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = timeZone
-        var match = DateComponents()
-        match.weekday = weekday
-        match.hour = Int(schedule.prefix(2))
-        match.minute = Int(schedule.suffix(2))
-        match.second = 0
-        guard let date = calendar.nextDate(after: after, matching: match, matchingPolicy: .strict,
-                                           repeatedTimePolicy: .first) else { throw Abort(.badRequest) }
+        guard let timeZone = TimeZone(identifier: zone),
+              let date = ScheduleWallTime.next(schedule, weekday: weekday, zone: timeZone, after: after)
+        else { throw Abort(.badRequest) }
         return Int(date.timeIntervalSince1970)
     }
 
