@@ -103,6 +103,8 @@ struct TurnSourceBoundaryTests {
         "For this turn only, use the attachment. Do not read it next time.",
         "Use the uploaded file only this turn.",
         "Read the attachment for the current turn only.",
+        "This file is for this turn alone. Do not read it in later replies.",
+        "Read the file. Use the attachment only in the current turn.",
         "仅本轮可读这份附件，下轮不要再使用。",
         "本次查阅所附文件，下一轮不要再读。",
         "附件只在本次使用，之后请不要沿用。"
