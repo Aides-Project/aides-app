@@ -501,7 +501,7 @@ enum LookupScope: String, Codable, Sendable {
         // Merely describing one other name as an example does not.
         let namesOnly = #"(?:只|仅)(?:按|看|用|凭|依据|根据|以|使用)(?:这些|现有的?)?(?:文件|文档)名|\b(?:(?:use|using|from|on) (?:only |solely )?(?:the |these )?file ?names?|file ?names? only)\b"#
         var read = false, files = false, methods = false, toolsOff = false
-        var vetoedSource = false
+        var vetoedSource = false, excludesOtherDocuments = false
         let clauses = RecallPolicy.lookupClauses(text)
         for part in clauses.split(whereSeparator:{ "。！？,，;；!?\n".contains($0) }) {
             let clause = String(part)
@@ -555,13 +555,14 @@ enum LookupScope: String, Codable, Sendable {
                 if !has(object,#"记忆|\b(?:memory|memories|notes?)\b"#),
                    has(object,lookup) || (has(object,assets) && has(object,#"其他|其它|别的|\bother\b"#)) ||
                     has(object,#"资料|记录|聊天|\b(?:find|chats?|conversations?|records?)\b"#) { vetoedSource = true }
-                let other = (limitedToNames || hasMaterial) && has(object,#"其他|其它|别的|\bother\b"#)
+                let other = (limitedToNames || hasMaterial) && has(object,assets) &&
+                    has(object,#"其他|其它|别的|\bother\b"#)
                 let library = attachmentsOnly && has(object,#"资料库|知识库|\blibrary\b"#) && !has(object,copies)
                 if has(object,assets) && (has(object,lookup) || has(object,use) || object.hasPrefix("去")) &&
                     !other && !library {
                     files = true
                 }
-                if other || library { vetoedSource = true }
+                if !limitedToNames, other || library { excludesOtherDocuments = true }
                 if has(object,lookup) && has(object,#"(?:任何(?:东西)?|\banything\b)"#) { toolsOff = true }
             } else if has(clause,lookup) || (has(clause,use) && has(clause,"(?:\(assets)|\(method)|\(tools))")) {
                 read = true
@@ -570,6 +571,11 @@ enum LookupScope: String, Codable, Sendable {
         let asksEarlier = has(text,#"(?:这次|本次|这个|本)(?:对话|聊天)|\b(?:in|from) (?:this|our) (?:conversation|chat)\b"#)
         if toolsOff && methods { self = .noToolsOrMethods }
         else if toolsOff { self = .noTools }
+        else if excludesOtherDocuments && !files {
+            // Preserve the explicit selection but never allow a lookup
+            // setting to bring the other files back through discovery.
+            self = methods ? .noToolsOrMethods : .noDiscovery
+        }
         else if !read && vetoedSource && !methods && (selectedMethod || has(text,#"指南|方法|\b(?:guide|method)\b"#)) {
             self = .noTools
         }
