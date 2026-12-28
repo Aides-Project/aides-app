@@ -31,6 +31,21 @@ struct ChatModelPickerTests {
         #expect(cloudOnly.initial(for: nil) == .cloud(.anthropic))
     }
 
+    @Test func chatGPTListsAnEstimatedAllowanceOnlyWhenKnown() throws {
+        var state = AppState()
+        let id = CloudPreviewData.save(.chatGPTSubscription, to: &state)
+        try #require(state.enableCloudConnection(id))
+        let index = try #require(state.models.firstIndex { $0.connectionID == id })
+        state.models[index].contextLength = nil
+        let model = state.models[index].id
+        let unknown = try #require(ChatModelCatalog(state).rows.first { $0.id == model })
+        #expect(unknown.capabilities(in: .english).isEmpty)
+        state.models[index].contextLength = 62_260
+        let known = try #require(ChatModelCatalog(state).rows.first { $0.id == model })
+        #expect(known.capabilities(in: .english).contains("Estimated usable context of 62,260 tokens"))
+        #expect(known.capabilities(in: .simplifiedChinese).contains("估算可用上下文为 62,260 个 token"))
+    }
+
     @Test func modelSeriesUseActiveConnectionAndSearchAcrossGroupsWithoutMutation() throws {
         var state = AppState()
         for method in CloudConnectionMethod.allCases.reversed() {

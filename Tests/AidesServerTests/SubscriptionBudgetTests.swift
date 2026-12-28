@@ -7,8 +7,10 @@ import Testing
 
 struct SubscriptionBudgetTests {
     private static func catalog(_ fields: String) throws -> [ChatGPTPlan.CatalogModel] {
-        let line = #"{"slug":"gpt-example","display_name":"Shared model","visibility":"list"\#(fields)}"#
-        return try JSONDecoder().decode([ChatGPTPlan.CatalogModel].self, from: Data("[\(line)]".utf8))
+        let lines = fields.components(separatedBy: "\n").map {
+            #"{"slug":"gpt-example","display_name":"Shared model","visibility":"list"\#($0)}"#
+        }
+        return try JSONDecoder().decode([ChatGPTPlan.CatalogModel].self, from: Data("[\(lines.joined(separator: ","))]".utf8))
     }
 
     // No socket, credential service or remote catalog. The same model label
@@ -47,7 +49,7 @@ struct SubscriptionBudgetTests {
         let fields = Mutex(#","context_window":65536"#)
         let (service, device, plan) = try await signedIn(root) { fields.withLock { $0 } }
         let id = try #require(plan.connectionID)
-        #expect(plan.contextLength == 65536)
+        #expect(plan.contextLength == 62260)
         fields.withLock { $0 = #","context_window":8192"# }
         let active = try await service.enableCloudConnection(id, deviceID: device)
         let small = try #require(active.chatModels.first { $0.id == plan.id })
@@ -66,7 +68,9 @@ struct SubscriptionBudgetTests {
             (#","context_window":65536,"max_context_window":16384"#, 16384),
             (#","context_window":65536,"effective_context_window_percent":101"#, 32768),
             (#","context_window":4096,"max_context_window":"unknown""#, 4096),
-            (#","context_window":1048576"#, 131072),
+            (#","context_window":1048576"#, 121242),
+            (#","context_window":65536"# + "\n" + #","context_window":131072"#, 32768),
+            (#","context_window":65536"# + "\n" + #","context_window":4096"#, 4096),
             (#","max_context_window":131072"#, nil),
             (#","context_window":"65536""#, nil),
             (#","context_window":true"#, nil),
@@ -79,6 +83,13 @@ struct SubscriptionBudgetTests {
             let model = try #require(refreshed.chatModels.first { $0.id == plan.id })
             #expect(model.contextLength == expected)
             let snapshot = await service.store.snapshot()
+            // A live claim can still send its original small plan on a
+            // larger route, never the current catalog's larger allowance.
+            if (expected ?? 32768) >= 8192 {
+                try claim.validate(in: snapshot, model: small)
+            } else {
+                #expect(throws: StorageError.self) { try claim.validate(in: snapshot, model: small) }
+            }
             #expect(throws: StorageError.self) { try claim.validate(in: snapshot, model: model) }
         }
         let key = try await service.saveCloudKey(.init(apiKey: "demo-key", replace: false),
@@ -93,7 +104,8 @@ struct SubscriptionBudgetTests {
     @Test func largerWindowStillRequiresApprovalAndHonorsSingleMessage() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let (service, device, plan) = try await signedIn(root) { #","context_window":65536"# }
+        let fields = Mutex("")
+        let (service, device, plan) = try await signedIn(root) { fields.withLock { $0 } }
         let peer = try await service.pair(code: service.host.createInvite(), name: "Peer").deviceID
         let id = try #require(plan.connectionID)
         let app = try await service.enableCloudConnection(id, deviceID: device)
@@ -104,7 +116,13 @@ struct SubscriptionBudgetTests {
         let client = ModelClient(exchange: { _ in throw ModelExecutionError.unavailable }, exchangeLines: { request, receive in
             let bytes = try #require(request.httpBody)
             let body = String(decoding: bytes, as: UTF8.self)
-            bodies.withLock { $0.append(body) }
+            let first = bodies.withLock { $0.append(body); return $0.count == 1 }
+            if first {
+                // Capability discovery during the first delivery must not
+                // strand the reply or erase it from the next ordinary turn.
+                fields.withLock { $0 = #","context_window":65536"# }
+                _ = try await service.chatGPT.refreshCatalog(deviceID: device)
+            }
             if body.contains("LIMIT_CASE") {
                 try await receive(Data(#"data: {"type":"response.failed","response":{"status":"failed","error":{"code":"context_length_exceeded"}}}"#.utf8))
             } else {
@@ -120,7 +138,7 @@ struct SubscriptionBudgetTests {
         await #expect(throws: (any Error).self) {
             try await service.message(in: chat.id, input: unapproved, deviceID: peer)
         }
-        for (index, text) in ["Draft a note WR64.", "Shorten that note.", "LIMIT_CASE"].enumerated() {
+        for (index, text) in ["Draft a note WR64.", "Shorten that note.", "LIMIT_CASE", "Do not send QA42."].enumerated() {
             let isolated = index == 2
             let snapshot = await service.store.snapshot()
             var choice = TurnSelection(revision: snapshot.contextRevision ?? 0)
@@ -134,15 +152,20 @@ struct SubscriptionBudgetTests {
                 toolkitResourceID: nil, toolkitMailAccountID: nil, selection: isolated ? choice : nil, expectedRoute: route)
             _ = try await service.message(in: chat.id, input: input, deviceID: index == 0 ? device : peer)
             let claim = try #require(try await service.store.claimQueuedReply())
+            let shrunk = index == 3
+            if index == 1 || shrunk {
+                fields.withLock { $0 = shrunk ? #","context_window":8192"# : #","context_window":65540"# }
+                _ = try await service.chatGPT.refreshCatalog(deviceID: device)
+            }
             let status = await AgentRuntime(claim, gateway: gateway, notifications: ReplyNotifications(),
                 registry: .init(workspace: service.host.directory), useLoop: true).run()
-            #expect(status == (isolated ? .failed : .completed))
+            #expect(status == (shrunk ? .waiting : isolated ? .failed : .completed))
             let end = await service.store.snapshot()
-            #expect(end.context.calls.values.filter { $0.taskID == claim.run.id && $0.dispatchedAt != nil }.count == 1)
+            #expect(end.context.calls.values.filter { $0.taskID == claim.run.id && $0.dispatchedAt != nil }.count == (shrunk ? 0 : 1))
         }
         let wires = bodies.withLock { $0 }
         try #require(wires.count == 3)
-        #expect(!wires.contains { $0.contains("TL96") })
+        #expect(!wires.contains { $0.contains("TL96") || $0.contains("QA42") })
         #expect(wires[1].contains("WR64") && wires[1].contains("ZM74"))
         #expect(wires[2].contains("LIMIT_CASE") && !wires[2].contains("WR64") && !wires[2].contains("ZM74"))
     }
@@ -152,6 +175,12 @@ struct SubscriptionBudgetTests {
             model: "gpt-example", hasCredential: true, connectionID: UUID())
         let standard = ContextBudget(model: plan, purpose: .reply)
         let lookup = ContextBudget(model: plan, purpose: .lookup)
+        plan.contextLength = 32768
+        #expect(ContextBudget(model: plan, purpose: .reply).limit == 30208)
+        plan.contextLength = 8192
+        #expect(ContextBudget(model: plan, purpose: .reply).limit == 5632)
+        plan.contextLength = 49152
+        #expect(ContextBudget(model: plan, purpose: .reply).limit == 46592)
         plan.contextLength = 131072
         let expanded = ContextBudget(model: plan, purpose: .reply)
         #expect(ContextBudget(model: plan, purpose: .lookup).limit == lookup.limit)
