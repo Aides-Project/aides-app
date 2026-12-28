@@ -113,7 +113,7 @@ struct DocumentGrantTests {
                 if n == 3 { return ModelOutput(text: "[]", inputTokens: 10, outputTokens: 1) }
             }
             if !request.requiresCompleteOutput { parent.withLock { $0 = request.context.blocks } }
-            return ModelOutput(text: request.requiresCompleteOutput ? line : "Both open at eight.",
+            return ModelOutput(text: request.requiresCompleteOutput ? line : "Schedule reviewed.",
                                inputTokens: 10, outputTokens: 4)
         })
         let gateway = ModelGateway(host: service.host, store: store, chatGPT: service.chatGPT,
@@ -182,5 +182,42 @@ struct DocumentGrantTests {
         for source in references {
             #expect(try operations.citation(fresh.run.id, key: source.id, device: f.peer, in: state) == line)
         }
+
+        // Start from a real, previously openable A citation. Revoke A and
+        // explicitly send B alone, with no delegated read of the other twin.
+        let a = try #require(references.first { $0.location.id == docs[0].id })
+        let b = docs[1].id
+        func preview(_ id: UUID, in snapshot: ServerState) throws -> String {
+            let current = try operations.options(.init(f.chat), device: f.peer, in: snapshot)
+            return try operations.preview(.init(f.chat), target: id, revision: String(current.scope.revision),
+                                          device: f.peer, in: snapshot)
+        }
+        #expect(try preview(a.location.id, in: state).contains(line))
+        try await changeFirst(false)
+        let current = try operations.options(.init(f.chat), device: f.peer, in: await store.snapshot())
+        var only = TurnSelection(revision: current.scope.revision)
+        only.modelID = model.id
+        only.documents = [b]
+        only.approved = [b]
+        only.selectedOnly = true
+        let request = NewMessage(text: "Read the selected schedule.", modelID: model.id,
+            approveCloud: false, cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
+            toolkitResourceID: nil, toolkitMailAccountID: nil, selection: only)
+        _ = try await service.message(in: f.chat.id, input: request, deviceID: f.peer)
+        let single = try #require(try await store.claimQueuedReply())
+        try #require(await run(single) == .completed)
+        let after = await store.snapshot()
+        let scoped = try operations.trace(single.run.id, device: f.peer, in: after)
+        let remainingRefs = scoped.sources.filter { $0.kind == .reference }
+        try #require(remainingRefs.map(\.location.id) == [b])
+        #expect(scoped.calls == 1 && dispatches.withLock { $0 } == 6)
+        #expect(try operations.citation(single.run.id, key: remainingRefs[0].id, device: f.peer, in: after) == line)
+        #expect(try preview(b, in: after).contains(line))
+        #expect(throws: (any Error).self) { try preview(a.location.id, in: after) }
+        #expect(throws: (any Error).self) {
+            try operations.citation(fresh.run.id, key: a.id, device: f.peer, in: after)
+        }
+        let oldTrace = try operations.trace(fresh.run.id, device: f.peer, in: after)
+        #expect(!oldTrace.sources.contains { $0.location.id == a.location.id })
     }
 }

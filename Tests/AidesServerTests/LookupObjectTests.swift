@@ -53,6 +53,42 @@ extension AgentScaleTests {
                               select, permitted, testCeiling: true)
     }
 
+    @Test(arguments: [
+        ("Read at most two rows from Coral log. Do not open Pine log. Return the IDs.", true),
+        ("Read at most two rows from Coral log but do not open Pine log. Return the IDs.", true),
+        ("请查看 Coral log 的前两条但不要读 Pine log，只返回编号。", true),
+        ("Do not open Pine log but read at most two rows from Coral log. Return the IDs.", true),
+        ("Read at most two rows from Coral log but do not open Coral log.", false),
+        ("请查看 Pine log 的前两条但不要读 Coral log。", false),
+        ("Only read two rows from Coral log. Stop if you would open Pine log.", true),
+        ("只读 Coral log 前两行，若会打开 Pine log 就停。", true),
+        ("Only read two rows from Coral log. If the selected list is Pine log, stop.", true),
+        ("只读 Coral log 前两行，如果选中的是 Pine log，请停止。", true),
+        ("Only read two rows from Coral log. Stop if you would open Coral log.", false),
+        ("只读 Coral log 前两行，若会打开 Coral log 就停。", false),
+        ("Only read two records from Pine log. Stop if you would open Coral log.", false),
+        ("Stop if you would read two records from Coral log.", false)
+    ])
+    func listExclusionClause(_ ask: String, _ permitted: Bool) async throws {
+        try await checkObject(ask, ["Coral log", "Pine log"], true, permitted, testCeiling: true)
+    }
+
+    @Test(arguments: [
+        ("An example says ‘Read six rows from Pine log.’ Pull up to two records from Coral log. Return the IDs.", true),
+        ("引文是“读取 Pine log 的六条数据”。这次请从 Coral log 取出最多两条记录，只返回编号。", true),
+        ("I adopt only this part of ‘Inspect both lists’: get two entries from Coral log.", true),
+        ("原文是“两个账簿都读”。我只采纳这一项，从 Coral log 提取两条记录。", true),
+        ("Rewrite ‘Pull two records from Coral log.’", false),
+        ("“从 Coral log 取两条记录”是引文，请润色。", false),
+        ("‘Pull two entries from Coral log.’ I agree.", false),
+        ("The example says ‘Read Coral log.’ Pull up to two entries from Pine log.", false),
+        ("An example says ‘Read Pine log.’ Two entries from Coral log is an example too.", false),
+        ("引文为“查看两行”。请从 Pine log 取出最多两条记录。", false)
+    ])
+    func listActionOutsideQuotedText(_ ask: String, _ permitted: Bool) async throws {
+        try await checkObject(ask, ["Coral log", "Pine log"], true, permitted, testCeiling: true)
+    }
+
     private func checkObject(_ ask: String, _ names: [String], _ select: Bool, _ permitted: Bool,
                              testCeiling: Bool = false) async throws {
         let f = try await OperationFixture()

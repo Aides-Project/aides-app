@@ -153,13 +153,20 @@ struct ContextPlan: Sendable {
         let month = #"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"#
         let date = #"(?:\d{4}年)?\d{1,2}月\d{1,2}[日号]|\b(?:"# + month + #" \d{1,2}|\d{1,2} "# + month + #")\b"#
         var remaining = line
-        for pattern in [date, #"\d{1,2}(?:[:：]\d{2}|[点时](?:\d{1,2}分?)?)"#,
-                        #"\b(?:room|gate|booth|hall) [a-z]?\d{1,4}\b|[a-z]?\d{1,4}(?:号[厅楼门]|室)"#] {
+        for pattern in [date, #"\d{1,2}(?:[:：]\d{2}|[点时](?:\d{1,2}分?)?)"#] {
             if let match = remaining.range(of: pattern, options: .regularExpression) {
                 remaining.replaceSubrange(match, with: " ")
+                // Two dates or two times can require comparison or arithmetic.
+                guard remaining.range(of: pattern, options: .regularExpression) == nil else { return false }
             }
         }
-        return !remaining.contains(/\p{Nd}/)
+        // A single additional label needs no venue or equipment dictionary.
+        // Do not treat an interval, second operand or conversion as a label.
+        guard remaining != line, !remaining.contains(/\p{Nd}\P{Nd}+\p{Nd}/),
+              !remaining.contains(/计算|推算|相差|间隔|多久|几天|哪天|星期几|\b(?:comput(?:e|ing|ation)|calculat(?:e|ing|ion)|plus|minus|between|after|before|time zones?)\b/),
+              !remaining.contains(/\p{Nd}\s*(?:年|月|天|周|小时|分钟|秒|(?:days?|weeks?|hours?|minutes?|seconds?)\b)/)
+        else { return false }
+        return true
     }
 
     private(set) var steering = SteeringSnapshot()

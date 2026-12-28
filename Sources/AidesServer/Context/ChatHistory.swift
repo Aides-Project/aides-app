@@ -472,7 +472,8 @@ struct ChatHistory {
         if taskTurns.count > TaskContext.nearbyTurns, !previousUnavailable, key == nil, chat.messages.indices.contains(index),
            chat.messages[index].id == work.inputMessageID, chat.messages[index].text.utf8.count <= 512 {
             revisionOriginals = Self.revisionOriginals(in: turns[start...].suffix(256), localPairs: pairs,
-                                                        restricted: restricted, topicStart: topicStart)
+                                                        restricted: restricted, topicStart: topicStart,
+                                                        question: chat.messages[index].text)
             linkedProposal = Self.proposal(for: chat.messages[index].text, originals: revisionOriginals,
                                            turns: uninterrupted, grants: pairs)
         } else {
