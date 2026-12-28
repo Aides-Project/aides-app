@@ -25,7 +25,7 @@ struct AboutMeDraft: Equatable {
 /// the platform picker. Typing a complete identifier must not select it by accident.
 struct ScheduleZoneChoice: View {
     let selected: String
-    let choose: (String) -> Void
+    let choose: @MainActor @Sendable (String) -> Void
     @ViewState private var filter = ""
     private var identifiers: [String] {
         let term = filter.trimmed
