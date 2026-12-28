@@ -388,3 +388,41 @@ extension BindingAuditTests {
         #expect(wire.contains("record-\(other)-2") && !wire.contains("record-\(other)-3") && !wire.contains("record-\(requested)-"))
     }
 }
+
+extension BindingAuditTests {
+    @Test(arguments: ["loans", "holds"], [false, true])
+    func missingSiblingCannotBorrowAnApprovedPage(_ allowed: String, _ unavailableFirst: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let absent = allowed == "loans" ? "holds" : "loans"
+        let small = "Read the first two rows of Cedar desk · Shelf \(allowed)."
+        let large = "Read the first five rows of Cedar desk · Shelf \(absent)."
+        let ask = (unavailableFirst ? [large, small] : [small, large]).joined(separator: " ")
+        let (seed, claim) = try await prepare(f, ask, siblings: true, reversed: unavailableFirst, granting: allowed)
+        let store = f.service.store
+        let live: @Sendable () async -> ServerState = { await store.snapshot() }
+        var turn = seed
+        try #require(turn.catalog.operations.map(\.id) == [allowed])
+
+        // Declining an ambiguous multi-read is safe. If the remaining
+        // page is served, its smaller limit still applies and a gap remains.
+        if case .request = try turn.prepareLookup(model: f.model),
+           let offer = turn.offers.first(where: { $0.op == "read_operation" }) {
+            await #expect(throws: LookupFailure.self) { try await turn.evaluate(page(offer.handle, 5), latest: live) }
+            try #require((await live()).agentReceipts(claim.run.id).isEmpty)
+            let hit = try await turn.evaluate(page(offer.handle, 2), latest: live)
+            #expect(hit.missing > 0)
+            let reads = try turn.evidence().checked(for: turn.request).operations.filter { $0.operation == .read_operation }
+            let rows = (await live()).agentReceipts(claim.run.id)
+            #expect(reads.count == 1 && reads.first?.target?.position == allowed)
+            #expect(rows.count == 1 && rows.first?.1["actionKey"]?.text == reads.first?.fingerprint)
+            let partial = try turn.plan(.reply, model: f.model)
+            #expect(partial.coverage.verified == 1 && partial.coverage.missing > 0)
+            #expect(try partial.input.reviewableText().contains("record-\(allowed)-2"))
+        } else {
+            #expect((await live()).agentReceipts(claim.run.id).isEmpty)
+        }
+        let wire = try turn.plan(.reply, model: f.model).input.reviewableText()
+        #expect(!wire.contains("record-\(absent)-") && !wire.contains("record-\(allowed)-3"))
+    }
+}
