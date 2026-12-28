@@ -48,8 +48,9 @@ extension ServerState {
     /// An accepted turn can be valid in its own chat yet unavailable to Home.
     /// Apply this same ceiling to both sides of handoffs and to queued work.
     /// The handoff's host-approved connector is distinct from a one-turn source.
-    func homeFactScope(_ run: Run, in chat: Chat) -> ResolvedScope? {
-        guard chat.archivedAt == nil, let request = context.requests[run.id],
+    func homeFactScope(_ run: Run, in chat: Chat) -> (scope: ResolvedScope, inputIndex: Int)? {
+        guard run.chatID == chat.id, chat.archivedAt == nil, let request = context.requests[run.id],
+              !request.steering.excludesHistory,
               request.scope.workspaceID == workspaceID, request.needsNewApproval != true,
               request.sensitiveReply == nil, request.selection?.messageOnly != true,
               request.selection?.selectedOnly != true, request.selection?.workspaceSources?.isEmpty != false,
@@ -61,24 +62,26 @@ extension ServerState {
               (try? requirePairedDevice(request.deviceID)) != nil,
               let scope = try? resolve(chat), request.accepts(scope),
               scope.path.allSatisfy({ disabledMemory?.contains($0) != true }),
-              let input = try? run.acceptedInput(in: chat, request: request).message,
-              input.privateReplyExpiry == nil, input.attachments?.isEmpty != false,
+              let accepted = try? run.acceptedInput(in: chat, request: request) else { return nil }
+        let input = accepted.message
+        guard input.privateReplyExpiry == nil, input.attachments?.isEmpty != false,
               input.notificationKind == nil, CloudBoundary.classify(input.text) == .ordinary,
               (try? request.steering.validateDevices(in: self)) != nil else { return nil }
         if let area = scope.areaID, components.pausedAreas?.contains(area) == true { return nil }
         if let turn = request.deviceTurn {
+            guard turn.origin == request.deviceID, turn.chat == chat.id else { return nil }
             for id in [turn.host, turn.target].compactMap({ $0 }) {
                 guard (try? requirePairedDevice(id)) != nil else { return nil }
             }
         }
-        return scope
+        return (scope, accepted.index)
     }
 
     func homeTask(_ run: Run, for device: UUID, now: Date) -> HomeCandidate? {
         guard run.status == .waiting, (try? requirePairedDevice(device)) != nil,
               let request = context.requests[run.id], let attempt = request.attemptID,
               let chat = app.chats.first(where: { $0.id == run.chatID }),
-              let scope = homeFactScope(run, in: chat) else { return nil }
+              let scope = homeFactScope(run, in: chat)?.scope else { return nil }
 
         // Review checks the operation grant. Proactive visibility also requires
         // the original turn and its device restriction, even on the target chat.

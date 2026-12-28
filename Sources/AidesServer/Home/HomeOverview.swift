@@ -59,31 +59,10 @@ extension ServerState {
     func homeOverviewTask(at offset: Int, device: UUID, now: Date) -> HomeOverviewTask? {
         let run = runs[offset]
         guard let workspaceID, (try? requirePairedDevice(device)) != nil,
-              let request = context.requests[run.id], request.scope.workspaceID == workspaceID,
-              (try? requirePairedDevice(request.deviceID)) != nil,
-              (try? request.steering.validateDevices(in: self)) != nil, !request.steering.excludesHistory,
-              request.sensitiveReply == nil, request.needsNewApproval != true,
+              let request = context.requests[run.id], request.handoffDigest == nil,
               context.traces[run.id]?.restricted != true,
-              request.handoffDigest == nil, request.selection?.messageOnly != true,
-              request.selection?.selectedOnly != true, request.selection?.workspaceSources?.isEmpty != false,
-              request.basis?.isolated != true, request.basis?.attachmentDigest == nil,
-              context.mail[run.id] == nil, pendingChatAttachments?[run.id] == nil,
-              context.forgotten[run.inputMessageID] == nil,
-              includesOriginal(run.inputMessageID, through: request.cutoff),
-              let chat = app.chats.first(where: { $0.id == run.chatID && $0.archivedAt == nil }),
-              let scope = try? resolve(chat), request.accepts(scope),
-              scope.path.allSatisfy({ disabledMemory?.contains($0) != true }),
-              let input = try? run.acceptedInput(in: chat, request: request),
-              input.message.privateReplyExpiry == nil, input.message.attachments?.isEmpty != false,
-              input.message.notificationKind == nil, CloudBoundary.classify(input.message.text) == .ordinary
-        else { return nil }
-        if let area = scope.areaID, components.pausedAreas?.contains(area) == true { return nil }
-        if let turn = request.deviceTurn {
-            guard turn.origin == request.deviceID, turn.chat == chat.id,
-                  [turn.host, turn.target].compactMap({ $0 }).allSatisfy({ id in
-                      (try? requirePairedDevice(id)) != nil
-                  }) else { return nil }
-        }
+              let chat = app.chats.first(where: { $0.id == run.chatID }),
+              let (scope, inputIndex) = homeFactScope(run, in: chat) else { return nil }
 
         // Pending approvals inherit the original per-device review proof and
         // deadline. Callers also pin the corresponding visible Home item.
@@ -98,8 +77,8 @@ extension ServerState {
             guard trace?.localHistory == nil, trace?.localMemory == nil else { return nil }
             if run.status == .completed {
                 guard let revision = trace?.completedAtRevision, revision <= app.revision,
-                      chat.messages.indices.contains(input.index + 1) else { return nil }
-                let reply = chat.messages[input.index + 1]
+                      chat.messages.indices.contains(inputIndex + 1) else { return nil }
+                let reply = chat.messages[inputIndex + 1]
                 guard reply.id == run.id, reply.role == .assistant, reply.privateReplyExpiry == nil,
                       reply.notificationKind == nil, reply.attachments?.isEmpty != false else { return nil }
             }
