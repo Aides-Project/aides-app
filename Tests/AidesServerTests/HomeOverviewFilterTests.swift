@@ -120,7 +120,8 @@ struct HomeOverviewFilterTests {
         let both = try await ask("有哪些跨领域依赖？", on: f.service, as: f.owner.id, zh: true)
         #expect(both.itemVersions?.count == 1 && both.answer.contains("Third"))
         try await f.service.store.update { state in
-            state.components.pausedAreas = [f.second.id]
+            let index = try #require(state.bindings?.firstIndex { $0.area == f.second.id && $0.kind == .connector })
+            state.bindings?[index].enabled = false
             state.revise()
         }
         let narrowed = try await ask("有哪些跨领域依赖？", on: f.service, as: f.owner.id, zh: true)
