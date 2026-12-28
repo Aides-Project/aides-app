@@ -522,7 +522,10 @@ extension TaskContext {
         func sufficient(_ hits: Set<String>) -> Bool {
             guard identifiers.isSubset(of: hits) else { return false }
             let detail = hits.subtracting(identifiers)
-            return detail.count >= 3 || detail.lazy.filter { $0.count >= 4 }.prefix(2).count == 2
+            // A common field can belong to several subjects. Two ordinary
+            // words alone cannot bind the owner of that field across gaps.
+            return detail.count >= 3 ||
+                (!identifiers.isEmpty && detail.lazy.filter { $0.count >= 4 }.prefix(2).count == 2)
         }
         var shared = words
         var anchors = [Int]()
