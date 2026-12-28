@@ -1841,9 +1841,18 @@ struct TurnSession: Sendable {
         }
         if batch.isEmpty { try await updated.finishComparison(latest:latest) }
         if batch.count == 1 && !duplicateOnly { try updated.checkFirstPage() }
+        // Keep the existing opportunity to choose or stop only when the
+        // previous checks were guidance and a distinct list is still on
+        // this menu. Never infer a new request or reissue an earlier one.
+        let moreLists = local && simpleLimit && !adjusted && !checked.isEmpty &&
+            checked.allSatisfy { $0.target.map { loaded.contains($0.id) } == true } &&
+            batch.contains { $0.op == .read_operation } &&
+            offers.contains { offer in
+                offer.op == "read_operation" && !batch.contains { $0.handle == offer.handle }
+            }
         self = updated
         return .init(answer: batch.isEmpty, duplicateOnly: duplicateOnly, gained: gained, adjusted: adjusted,
-                     verified: verifiedCount, missing: missingCount)
+                     verified: verifiedCount, missing: missingCount, methodHasOtherLists: moreLists)
     }
 
     /// The first pass reserves three reads for the planner. Only when the

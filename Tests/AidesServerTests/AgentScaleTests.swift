@@ -882,8 +882,7 @@ extension AgentScaleTests {
             #expect(prompt.contains("search_components") && prompt.contains("describe_operation"))
         }
         try DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry).validate(state)
-        guard count == 2 else { return }
-        for n in 0...1 {
+        for n in 0..<count {
             if n == 1 {
                 guard case .lookup = loop.next(eligible: turn.needsLookup, consumed: turn.calls, reads: turn.reads,
                                                now: .now, deadline: turn.deadline) else {
@@ -897,9 +896,10 @@ extension AgentScaleTests {
             let observed = try await turn.evaluate(read, latest: live)
             _ = loop.observe(observed)
         }
-        #expect((await store.snapshot()).agentReceipts(claim.run.id).count == 2)
+        if count == 1 { #expect(loop.finished) }
+        #expect((await store.snapshot()).agentReceipts(claim.run.id).count == count)
         let reply = try turn.plan(.reply, model: f.model)
-        #expect(reply.trace.sources.filter { $0.location.position.hasPrefix("operation/") }.count == 2)
+        #expect(reply.trace.sources.filter { $0.location.position.hasPrefix("operation/") }.count == count)
     }
 }
 
