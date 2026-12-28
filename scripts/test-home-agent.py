@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Exercise paired Home API boundaries on a new, loopback-only server."""
 import argparse
+import datetime
+import fcntl
 import runpy
 import tempfile
 import uuid
@@ -10,7 +12,7 @@ fixtures = runpy.run_path(str(Path(__file__).with_name("test-server.py")))
 Client, Server, require = (fixtures[key] for key in ("Client", "IsolatedServer", "require"))
 
 
-def exercise(server):
+def exercise(server, installed=None):
     invitation = server.invite()
     anon = server.start()
     anon.request("GET", "/home", status=401)
@@ -75,6 +77,23 @@ def exercise(server):
     a.post("/home/action", check, status=409)
     require(not a.request("GET", "/home")["conversations"], "Archived chat leaked through Home")
     print("PASS live task status, authorized jump, bilingual follow-up and immediate source withdrawal")
+    if installed:
+        profile = fixtures["find"](a.state()["models"], kind="mlx", model=installed, downloadAvailable=True)
+        current = a.request("GET", "/home")["settings"]
+        active = action(a, "settings", settings=dict(current, modelID=profile["id"]))
+        require(active["modelAvailable"], "Installed model is not selectable")
+        ask_id = str(uuid.uuid4())
+        for index, (prompt, expected) in enumerate([
+            ("How many minutes are in two hours? Reply with just the number.", "120"),
+            ("Add ten to your previous answer. Reply with just the number.", "130")
+        ], start=1):
+            query = dict(workspaceID=workspace, action="ask", question=prompt, language="en", conversationID=ask_id)
+            answer = a.request("POST", "/home/action", query, timeout=105)
+            turns = answer["conversations"][0]["turns"]
+            require(len(turns) == index and expected in turns[-1]["answer"], "Local multi-turn reply did not match")
+            require(not b.request("GET", "/home")["conversations"], "Local response escaped its private thread")
+        require(len(a.state()["threads"]) == 1 and len(a.state()["tasks"]) == 1, "Local Home created ordinary work")
+        print("PASS installed local Home model, private multi-turn context and no extra ordinary task")
     b.request("DELETE", "/devices/" + owner["deviceID"])
     a.request("GET", "/home", status=401)
     print("PASS independent ordinary chat, deletion boundary and membership revocation")
@@ -83,10 +102,35 @@ def exercise(server):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("binary", type=Path)
+    parser.add_argument("--models", type=Path)
+    parser.add_argument("--model")
+    parser.add_argument("--lock", type=Path)
     args = parser.parse_args()
+    if any([args.models, args.model, args.lock]) and not all([args.models, args.model, args.lock]):
+        parser.error("Supply --models, --model and --lock together.")
+    if args.model and (not args.model.isascii() or not args.model.replace("-", "").replace(".", "").isalnum()):
+        parser.error("Use a single model's catalog variant ID.")
     with tempfile.TemporaryDirectory(prefix="aides-home-pair-", dir="/private/tmp") as root:
         server = Server(args.binary.resolve(), Path(root))
-        try:
-            exercise(server)
-        finally:
-            server.stop()
+        server.command_prefix = [
+            "/usr/bin/sandbox-exec", "-p",
+            '(version 1) (allow default) (deny network-outbound) (allow network-outbound (remote ip "localhost:*"))',
+        ]
+        if args.model:
+            weights = Path(root) / "weights"
+            weights.mkdir()
+            clone = runpy.run_path(str(Path(__file__).with_name("home-inference.py")))["clone"]
+            clone(args.models / args.model, weights / args.model)
+            with args.lock.open("a") as lock:
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+                print("MLX acquired", datetime.datetime.now().astimezone().isoformat(), flush=True)
+                try:
+                    exercise(server, args.model)
+                finally:
+                    server.stop()
+            print("MLX released", datetime.datetime.now().astimezone().isoformat(), flush=True)
+        else:
+            try:
+                exercise(server)
+            finally:
+                server.stop()
