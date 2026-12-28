@@ -152,6 +152,17 @@ extension HomeAgentItem {
         }
     }
 
+    /// Chat runs use the generic host label "Reply". Only the currently
+    /// visible conversation identifies the context of this waiting task.
+    func waitingHeading(in state: AppState) -> String? {
+        guard kind == .waiting, interrupted != true, let chatID,
+              let chat = state.chats.first(where: { $0.id == chatID && $0.archivedAt == nil }),
+              !chat.hasLegacySecretaryTitle else { return nil }
+        let name = chat.title.trimmed
+        guard !name.isEmpty, name.count <= 40, !name.contains(where: \.isNewline) else { return nil }
+        return L10n.text("A task in “\(name)” needs your input")
+    }
+
     func impact(in state: AppState) -> String {
         guard kind == .approval || kind == .meeting, let expiresAt else { return impact }
         let deadline = HomeAgentCopy.when(expiresAt)
@@ -166,11 +177,14 @@ extension HomeAgentItem {
 
     private func withQueue(_ advice: String) -> String {
         guard blockedCount > 0, kind == .approval || kind == .meeting || kind == .waiting else { return advice }
+        let queued: String
         if queuedMessageID != nil, blockedCount == 1 {
-            return advice + " " + L10n.text("Your later message is still queued. It hasn’t changed this task.")
+            queued = L10n.text("Your follow-up is queued and hasn’t changed the task.")
+        } else {
+            queued = blockedCount == 1 ? L10n.text("One more task is queued in this chat.")
+                : L10n.text("\(blockedCount) more tasks are queued in this chat.")
         }
-        let queued = blockedCount == 1 ? L10n.text("One more task is queued in this chat.")
-            : L10n.text("\(blockedCount) more tasks are queued in this chat.")
+        if kind == .waiting, interrupted != true { return queued }
         return advice + " " + queued
     }
 
@@ -221,7 +235,7 @@ extension HomeAgentItem {
             if interrupted == true {
                 return L10n.text("The service stopped before the reply finished. Review the original task before deciding whether to continue.")
             }
-            return L10n.text("The task is paused for your input. Reading it here won’t resume it.")
+            return L10n.text("Reading here won’t resume the task.")
         case .connection: return L10n.text("The connection needs authorization again. The affected automations share this connection.")
         case .automation: return L10n.text("The workspace recorded an issue. Open Activity to check the result.")
         case .dependency:

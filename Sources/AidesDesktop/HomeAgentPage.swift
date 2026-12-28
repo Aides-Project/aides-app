@@ -299,9 +299,13 @@ struct HomeAgentPage: View {
 
     private func row(_ item: HomeAgentItem, in snapshot: HomeAgentSnapshot, primary: Bool) -> some View {
         let expanded = reading.expanded?.matches(item) == true
-        let mentioned = (primary || expanded) && (item.kind == .meeting || item.kind == .approval) &&
-            item.expiresAt != nil && item.areaID != nil
-        return HomeAgentRow(item: item, source: item.source(in: workspace.state, includeChat: !mentioned),
+        let heading = item.waitingHeading(in: workspace.state)
+        let mentioned = heading != nil || ((primary || expanded) && (item.kind == .meeting || item.kind == .approval)
+            && item.expiresAt != nil)
+        let source = item.source(in: workspace.state, includeChat: !mentioned || item.areaID == nil)
+        return HomeAgentRow(item: item, heading: heading ?? item.title, source: source,
+                     showSource: heading == nil || item.areaID != nil,
+                     showQueueLink: item.snoozedUntil == nil && item.queuedSource(in: workspace.state) != nil,
                      impact: item.impact(in: workspace.state), primary: primary,
                      replying: reading.target.source?.matches(item) == true, expanded: expanded) { event in
             handle(event, item: item, snapshot: snapshot)

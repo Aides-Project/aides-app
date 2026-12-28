@@ -8,7 +8,10 @@ struct HomeAgentRow: View {
     }
 
     let item: HomeAgentItem
+    let heading: String
     let source: String
+    let showSource: Bool
+    let showQueueLink: Bool
     let impact: String
     let primary: Bool
     let replying: Bool
@@ -21,11 +24,11 @@ struct HomeAgentRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: primary ? 12 : 8) {
             VStack(alignment: .leading, spacing: primary ? 8 : 4) {
-                Text(verbatim: item.title)
+                Text(verbatim: heading)
                     .font(.system(size: primary ? metrics.headingSize(level: 1) : metrics.bodySize, weight: .semibold))
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityAddTraits(.isHeader)
-                if primary || expanded || (item.kind == .waiting && item.interrupted == true) {
+                if primary || expanded || showQueueLink || (item.kind == .waiting && item.interrupted == true) {
                     Text(verbatim: impact)
                         .desktopContentFont()
                         .lineSpacing(ChatReadingMetrics.extraLineSpacing(font: .systemFont(ofSize: metrics.bodySize),
@@ -37,6 +40,16 @@ struct HomeAgentRow: View {
             .accessibilityValue(item.isRead ? L10n.text("Read, still pending") : L10n.text("Unread"))
             .help(item.isRead ? L10n.text("Read, still pending") : L10n.text("Unread"))
 
+            if showQueueLink {
+                Button { event(.queuedMessage) } label: {
+                    Label(L10n.text("View queued message"), systemImage: "arrow.up.right")
+                        .multilineTextAlignment(.leading)
+                }
+                .desktopLink()
+                .desktopUIFont(.body)
+                .accessibilityValue(source)
+                .accessibilityIdentifier("home-agent-queued")
+            }
             if primary || expanded || item.snoozedUntil != nil {
                 sourceLine
             }
@@ -83,7 +96,7 @@ struct HomeAgentRow: View {
                     .help(L10n.text("Unread"))
                     .accessibilityHidden(true)
             }
-            Text(verbatim: source).fixedSize(horizontal: false, vertical: true)
+            if showSource { Text(verbatim: source).fixedSize(horizontal: false, vertical: true) }
         }
     }
 
@@ -107,11 +120,6 @@ struct HomeAgentRow: View {
     private var evidence: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(verbatim: item.explanation)
-            if item.queuedMessageID != nil {
-                Button(L10n.text("View queued message")) { event(.queuedMessage) }
-                    .buttonStyle(.link)
-                    .accessibilityIdentifier("home-agent-queued")
-            }
             ForEach(Array(item.sourceNames.enumerated()), id: \.offset) { _, name in
                 Label { Text(verbatim: name) } icon: { Image(systemName: "arrow.turn.down.right") }
             }

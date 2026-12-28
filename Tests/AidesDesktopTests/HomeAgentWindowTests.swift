@@ -391,6 +391,17 @@ extension HomeAgentDesktopTests {
             try data.write(to: directory.appending(path: name + ".png"), options: .atomic)
         }
         try save(sample.rawValue)
+        if sample == .queuedMessage || sample == .compactQueuedMessage {
+            #expect(hasControl("home-agent-queued", in: host))
+            reading.expanded = nil
+            try await Task.sleep(for: .milliseconds(125))
+            host.layoutSubtreeIfNeeded()
+            #expect(hasControl("home-agent-queued", in: host))
+            #expect(hasControl("home-agent-open", in: host))
+            try save(sample.rawValue + "Collapsed")
+        } else if sample == .queue {
+            #expect(!hasControl("home-agent-queued", in: host))
+        }
         if sample.settingsPane {
             // The settings sidebar and the underlying Home inbox must stay put.
             // Only the form has this combination of width and overflowing content.
@@ -432,16 +443,7 @@ extension HomeAgentDesktopTests {
         defer { window.close() }
         window.contentView = host
         func showsReceipt() -> Bool {
-            var pending = [host as AnyObject]
-            var seen = Set<ObjectIdentifier>()
-            while let element = pending.popLast(), seen.count < 300 {
-                guard seen.insert(ObjectIdentifier(element)).inserted else { continue }
-                if element.accessibilityIdentifier?() == "chat-follow-up-withdraw-" + message.uuidString {
-                    return true
-                }
-                pending += (element.accessibilityChildren?() ?? []).map { $0 as AnyObject }
-            }
-            return false
+            hasControl("chat-follow-up-withdraw-" + message.uuidString, in: host)
         }
         for _ in 0..<24 {
             try await Task.sleep(for: .milliseconds(40))
@@ -451,6 +453,19 @@ extension HomeAgentDesktopTests {
         #expect(showsReceipt())
         #expect(review.queueTarget(in: workspace, chat: chat) == nil)
         #expect(workspace.state.chatFollowUps.first?.status == .queued)
+    }
+
+    @MainActor private func hasControl(_ identifier: String, in host: NSView) -> Bool {
+        var pending = [host as AnyObject]
+        var seen = Set<ObjectIdentifier>()
+        while let element = pending.popLast(), seen.count < 300 {
+            guard seen.insert(ObjectIdentifier(element)).inserted else { continue }
+            if element.accessibilityIdentifier?() == identifier {
+                return true
+            }
+            pending += (element.accessibilityChildren?() ?? []).map { $0 as AnyObject }
+        }
+        return false
     }
 
     /// Move through the actual AppKit key loop, with no global events, system

@@ -4,6 +4,34 @@ import Testing
 @testable import AidesDesktop
 
 struct HomeAgentDesktopTests {
+    @Test @MainActor func queueHeadingUsesOnlyALiveShortChatTitleAndKeepsOtherQueueCountsDistinct() {
+        var chat = Chat(title: "Plan the week", role: .task)
+        var state = AppState()
+        state.chats = [chat]
+        var item = HomeAgentItem(id: "pending", version: "active", kind: .waiting)
+        item.chatID = chat.id
+        #expect(item.waitingHeading(in: state)?.contains(chat.title) == true)
+        item.blockedCount = 1
+        item.queuedMessageID = UUID()
+        let followUp = L10n.text("Your follow-up is queued and hasn’t changed the task.")
+        #expect(item.impact == followUp)
+        item.interrupted = true
+        #expect(item.waitingHeading(in: state) == nil)
+        #expect(item.impact.contains(L10n.text("Opening the task won’t run it again.")))
+        item.interrupted = false
+        item.blockedCount = 2
+        item.queuedMessageID = nil
+        #expect(!item.impact.contains(followUp) && item.impact.contains("2"))
+        chat.archivedAt = .now
+        state.chats = [chat]
+        #expect(item.waitingHeading(in: state) == nil)
+        chat.archivedAt = nil
+        chat.title = String(repeating: "Word ", count: 12)
+        state.chats = [chat]
+        #expect(item.waitingHeading(in: state) == nil)
+        #expect(item.source(in: state).contains(chat.title.trimmed))
+    }
+
     @Test @MainActor func queuedMessageNavigationRequiresALiveWaitingParentAndTheExactQueuedInput() {
         var state = AppState()
         var chat = Chat(title: "Notice", role: .task)
