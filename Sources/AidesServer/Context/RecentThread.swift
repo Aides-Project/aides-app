@@ -22,7 +22,12 @@ extension TaskContext {
     mutating func retainEarlierThread(_ subject: HistoryQuery, in history: ChatHistory,
                                       recent: Set<UUID>, ranked: [UUID]) {
         let turns = history.taskTurns
-        guard turns.count > Self.nearbyTurns, quotes.isEmpty, suppressed.isEmpty, retained.isEmpty else { return }
+        // Nearby search can already have paired a weak assistant match
+        // with its user. Preserve those originals and their priority. Only
+        // add this older thread if both fit the same evidence budget.
+        guard turns.count > Self.nearbyTurns, suppressed.isEmpty, retained.isEmpty,
+              quotes.allSatisfy({ $0.position == "task" && $0.original.role == .user &&
+                  $0.text == $0.original.text && history.localPairs[$0.original.id]?.derived == false }) else { return }
         for id in ranked.prefix(3) {
             guard let anchor = history.localPairs[id], anchor.reply != id,
                   anchor.slot < turns.endIndex - Self.nearbyTurns,
