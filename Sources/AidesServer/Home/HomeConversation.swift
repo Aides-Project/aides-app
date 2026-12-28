@@ -3,6 +3,22 @@ import AidesExecution
 import Foundation
 import Vapor
 
+private extension HomeListIntent {
+    // The user can ask what a pasted receipt says without asking Home to
+    // authenticate it. Require both a supplied statement and that explicit
+    // reading scope. A mention of a receipt alone is insufficient.
+    var readsSuppliedReceipt: Bool {
+        guard !subject.ambiguous, !quoted, !language.workspace else { return false }
+        let line = language.text
+        guard let split = line.firstIndex(where: { ".。;；\n".contains($0) }),
+              let cue = line[..<split].firstMatch(of: /\breceipt\s+(?:says|reads|shows)\b|回执上?(?:写着|显示|注明)/),
+              line[cue.range.upperBound..<split].contains(where: { $0.isLetter || $0.isNumber }) else { return false }
+        let request = line[split...]
+        return request.contains(/\b(?:according to|based on|from) (?:this|the) receipt\b|(?:按|根据|依据)这份?回执/) &&
+            !request.contains(/\b(?:verify|confirm|actually)\b|核实|确认|实际/)
+    }
+}
+
 /// A turn can see one bound item or a revalidated page of matching task
 /// metadata. It cannot steer a task or authorize an operation.
 struct HomeReplyPlan: Sendable {
@@ -17,7 +33,8 @@ struct HomeReplyPlan: Sendable {
     let model: ModelProfile?
     let chinese: Bool
     let requested: HomeTurnIntent
-    var standaloneExplanation: Bool { requested.operation == .explanation }
+    private let suppliedReceipt: Bool
+    var standaloneExplanation: Bool { suppliedReceipt || requested.operation == .explanation }
     let writing: HomeWriting
     let draft: HomeAgentConversation.Turn?
     let generalIndices: [Int]
@@ -67,9 +84,11 @@ struct HomeReplyPlan: Sendable {
             .resolvingFollowUp(in: conversation, question: question, prior: prior)
         let intent = turn.request
         requested = turn
-        var candidate = state.homeOverviewPage(question: question, snapshot: snapshot, conversation: conversation,
-                                               device: device, now: now, parsed: turn)
-        let verification = turn.needsOutcomeEvidence(for: candidate)
+        suppliedReceipt = action.itemID == nil && turn.writing == .none && intent.readsSuppliedReceipt
+        var candidate = suppliedReceipt ? HomeOverviewPage(.general) :
+            state.homeOverviewPage(question: question, snapshot: snapshot, conversation: conversation,
+                                   device: device, now: now, parsed: turn)
+        let verification = !suppliedReceipt && turn.needsOutcomeEvidence(for: candidate)
         if verification && candidate.focus == .general { candidate = .receiptGuidance() }
         // A short device answer completes the original request, but it
         // cannot revive an earlier draft or initiate a different action.
@@ -118,7 +137,7 @@ struct HomeReplyPlan: Sendable {
         sourceEpochs = state.homeSourceEpochs(used).merging(source.scopeEpochs) { _, latest in latest }
         page = source
         draft = material
-        if page.focus == .general, writing == .none, turn.operation != .explanation,
+        if page.focus == .general, writing == .none, !suppliedReceipt, turn.operation != .explanation,
            !HomeReplyHistory.freshTopic(question) {
             inspection = .init(question: question, conversation: conversation, indices: generalIndices)
         } else { inspection = nil }
@@ -165,7 +184,7 @@ struct HomeReplyPlan: Sendable {
                         evidence: page.lines(chinese: chinese, forModel: true), history: modelHistory,
                         historyIndices: writing == .none ? modelHistoryIndices : nil, inspection: inspection,
                         language: action.language ?? "en", drafting: writing != .none,
-                        excludingSources: standaloneExplanation && requested.request.asksWithoutSources) {
+                        excludingSources: suppliedReceipt || (standaloneExplanation && requested.request.asksWithoutSources)) {
                         try await check(store.snapshot(), now: .now)
                     }
                     return response
