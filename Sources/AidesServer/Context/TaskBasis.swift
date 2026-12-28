@@ -231,6 +231,7 @@ extension ContextRequest {
         // stand apart from a quotation. Recheck the whole source policy
         // and keep all unrelated discovery closed.
         var listOnly = false
+        var listNames = [String: Int]()
         if lookup == .messageOnly || lookup == .noDiscovery, fileLookup, !literal, local, !work.approvedCloud,
            selection?.lookup == true, selection?.limitedToMessage != true, selection?.selectedOnly != true,
            requestedRecall == .standard, !intent.supplied, !intent.documents, !intent.methods,
@@ -243,9 +244,14 @@ extension ContextRequest {
            let available = try? ComponentContextRead.available(binding, package: package, state: state, basis: nil, offset: 0),
            available.count == 1, let action = available.first, action.effects == "read", !action.mutatingAction,
            ReadConditions.pagedList(action) {
-            let bounds = ReadConditions(instruction, operations: available)
-            if bounds.restatedPage, !bounds.forbidden, !bounds.prior, !bounds.method, bounds.scope == approved,
-               LookupScope(instruction, explicitListRead:true) == .standard {
+            let bounds = ReadConditions(instruction, operations: available, singleList: true)
+            let directives = bounds.excludedLabel == nil ? instruction : ReadConditions.separatingContrast(instruction)
+            if bounds.restatedPage || bounds.excludedLabel != nil, !bounds.forbidden, !bounds.prior, !bounds.method,
+               bounds.scope == approved, LookupScope(directives, explicitListRead:true) == .standard {
+                if let other = bounds.excludedLabel {
+                    listNames[action.component.lowercased()] = 0
+                    listNames[other] = 0
+                }
                 listOnly = true
                 lookup = .noMethods
             }
@@ -406,6 +412,16 @@ extension ContextRequest {
         let skipCatalog = lookup == .messageOnly || (selection == nil && TurnSession.isGreeting(message.text))
         for binding in skipCatalog ? [] : state.bindings ?? [] where binding.enabled && state.componentsAllowed(binding) && state.bindingInTime(binding.id) && binding.area == scope.areaID &&
             (binding.projects.isEmpty || binding.projects.contains(where: { $0 == scope.projectID })) {
+            // A contrast can only narrow one explicit grant. Check exact
+            // titles in this same eligible set without opening the other
+            // list or including its package or operation in the basis.
+            if !listNames.isEmpty, binding.kind == .connector,
+               approved.contains(binding.id) || (!binding.manual && !LocalDatasetUse.applies(binding, in: state)),
+               let settings = state.components.settings[binding.id], settings["connection"] == nil,
+               settings["operations"]?.strings.isEmpty == false, settings["dataset"]?.uuid != nil,
+               let name = settings["name"]?.stringValue?.lowercased(), listNames[name] != nil {
+                listNames[name, default: 0] += 1
+            }
             if listOnly && !approved.contains(binding.id) { continue }
             // A method may need a connector installed. Its presence grants
             // neither operation access nor permission to search sibling copies.
@@ -452,6 +468,13 @@ extension ContextRequest {
                 if approved.contains(binding.id) { selected.append(binding.id) }
                 grants[binding.id.uuidString] = try state.agentGrant(binding, settings)
             }
+        }
+        if listNames.values.contains(where: { $0 != 1 }) {
+            lookup = .messageOnly
+            bindings.removeAll()
+            packages.removeAll()
+            grants.removeAll()
+            selected.removeAll()
         }
         if pickedFolders && Set(selected) != approved {
             throw Abort(.conflict, reason:"Check folder permissions and select the sources again.")

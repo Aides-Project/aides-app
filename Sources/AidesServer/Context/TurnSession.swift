@@ -14,12 +14,13 @@ struct ReadConditions: Sendable {
     var scope: Set<UUID>?
     var rowCeiling: Int?
     private(set) var restatedPage = false
+    private(set) var excludedLabel: String?
     // No positive page can satisfy zero or an unresolved explicit count.
     var needsCount: Bool { rowCeiling == 0 }
 
     private static let previousLimit = #"\b(?:row )?(?:limit|count) (?:we|i) (?:set|gave) (?:earlier|previously)\b|(?:刚才|上次)的(?:条数|行数|笔数)?上限"#
 
-    init(_ raw: String, operations: [ComponentContextRead]) {
+    init(_ raw: String, operations: [ComponentContextRead], singleList: Bool = false) {
         let text = RecallPolicy.direct(raw)
         func matches(_ pattern: String) -> Bool {
             text.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil
@@ -67,6 +68,17 @@ struct ReadConditions: Sendable {
         guard exclusive || quoted || page || alternatives || stop else { return }
         guard raw.utf8.count <= 2048, let clauses = Self.bindingClauses(raw), clauses.count <= 32 else {
             forbidden = veto || !operations.isEmpty
+            return
+        }
+        // Only a pinned local list can use this split. The negative half
+        // cannot supply the action, account, or quantity. At freeze time
+        // both labels must also be unique among eligible bindings.
+        if singleList, veto, !quoted, !stop, !conditional, operations.count == 1,
+           let action = operations.first, action.explicit, Self.pagedList(action),
+           action.effects == "read", !action.mutatingAction,
+           let other = Self.opposedList(clauses, veto: noRead, action: action) {
+            scope = [action.binding.id]
+            excludedLabel = other
             return
         }
         // Operations of one binding share a scope. Never merge two different
@@ -216,6 +228,31 @@ struct ReadConditions: Sendable {
         } else if veto || quotedRead || !excludedIDs.isEmpty { forbidden = true }
     }
 
+    static func separatingContrast(_ text: String) -> String {
+        text.replacingOccurrences(of: #"\bbut\b|但是?"#, with: "；", options: [.regularExpression, .caseInsensitive])
+    }
+
+    private static func opposedList(_ clauses: [(String, Set<String>)], veto: String,
+                                    action: ComponentContextRead) -> String? {
+        guard clauses.count == 1 || (clauses.count == 2 &&
+            clauses[1].0.wholeMatch(of: /\s*(?:(?:only )?return (?:the )?[a-z0-9_-]{1,32}|[只仅]?返回[\p{Han}a-z0-9_]{1,16})\s*/) != nil)
+        else { return nil }
+        let parts = separatingContrast(clauses[0].0).components(separatedBy: "；")
+        guard parts.count == 2 else { return nil }
+        for i in parts.indices {
+            guard let denial = parts[i].range(of: #"^\s*(?:please\s+|请)?\#(veto)\s*(?:the )?"#,
+                                               options: .regularExpression) else { continue }
+            let other = parts[i][denial.upperBound...].trimmingCharacters(in: .whitespaces)
+            let command = parts[1 - i]
+            let sizes = pageCounts(command)
+            guard other.wholeMatch(of: /[\p{L}\p{N} _-]{1,80}/) != nil, other != action.component.lowercased(),
+                  sizes.count == 1, let size = sizes.first, size.1 > 0,
+                  requestsPage(command, quotations: [], size: size.0, of: action) else { return nil }
+            return other
+        }
+        return nil
+    }
+
     // Only a complete restatement outside the quotation can select the
     // already pinned list. Neither its name nor its cap comes from the quote.
     private static func requestsPage(_ body: String, quotations: Set<String>, size: Range<String.Index>,
@@ -236,8 +273,8 @@ struct ReadConditions: Sendable {
             } else { return false }
         }
         let label = NSRegularExpression.escapedPattern(for: action.component.lowercased())
-        let en = #"^(?:please )?(?:get|pull|take) (?:only )?(?:(?:up to|at most) )?# from (?:the )?\#(label)$"#
-        let zh = #"^(?:这次)?请?从\s*\#(label)\s*(?:提?取出?)\s*(?:最多|至多)?\s*#(?:记录|样本)?$"#
+        let en = #"^(?:please )?(?:get|pull|take|read|inspect|check) (?:only )?(?:(?:up to|at most) )?# from (?:the )?\#(label)$"#
+        let zh = #"^(?:这次)?请?(?:从\s*\#(label)\s*提?取出?|(?:查[看阅]?|读取?)\s*\#(label)\s*的?)\s*(?:最多|至多|前)?\s*#(?:记录|样本)?$"#
         return command.range(of:en + "|" + zh,options:.regularExpression) != nil
     }
 
@@ -678,7 +715,8 @@ struct TurnSession: Sendable {
         let access = try TurnAccess(request, state: state, registry: registry, local: local, discover: discover)
         catalog = access.catalog
         var limits = componentStore != nil && !access.catalog.operations.isEmpty
-            ? ReadConditions(base.currentMessage.text, operations: access.catalog.operations) : nil
+            ? ReadConditions(base.currentMessage.text, operations: access.catalog.operations,
+                             singleList: request.basis?.isolated == true && request.basis?.lookupScope == .noMethods) : nil
         if limits?.prior == true, let binding = request.selection?.pageLimitBinding {
             let narrowed = limits?.scope?.intersection([binding]) ?? [binding]
             limits?.scope = narrowed
