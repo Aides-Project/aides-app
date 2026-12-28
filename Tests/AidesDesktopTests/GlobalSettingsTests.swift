@@ -7,7 +7,7 @@ import Testing
 struct GlobalSettingsTests {
     @Test func searchesBothLanguagesWithoutChangingTheActiveLocale() {
         let groups = SettingsGroup.allCases.flatMap(\.panes)
-        #expect(groups.count == 11)
+        #expect(groups.count == 12)
         #expect(groups.filter { $0.matches("    MoDeLs ") } == [.models])
         #expect(groups.filter { $0.matches("归档") } == [.archivedChats])
         #expect(groups.filter { $0.matches("计费") } == [.usage])

@@ -12,6 +12,7 @@ struct SettingsHierarchyTests {
             (.usage, "Input tokens", "输入 Token"),
             (.memory, "Standing instructions", "常驻指令"),
             (.permissions, "Operation reviewer", "操作审查模型"),
+            (.aboutMe, "Preferred name", "我的称呼"),
             (.server, "Server address", "服务器地址"),
             (.devices, "Pairing code", "配对码"),
             (.accounts, "Add account", "添加账户"),

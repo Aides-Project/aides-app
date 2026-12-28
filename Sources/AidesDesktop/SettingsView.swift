@@ -334,6 +334,7 @@ struct SettingsOverlay: View {
         case .models, .permissions:
             modelPage.id(history.visit.model)
         case .memory: MemorySettingsView(workspace: workspace)
+        case .aboutMe: AboutMeSettings(workspace: workspace) { leave(.pane($0)) }
         case .server: ServerDeviceSettingsView(workspace: workspace)
         case .devices: ServerDeviceSettingsView(workspace: workspace, devicesOnly: true)
         case .accounts:
@@ -405,16 +406,16 @@ enum SettingsGroup: CaseIterable {
         switch self {
         case .app: [.general, .appearance]
         case .ai: [.models, .usage, .memory, .permissions]
-        case .workspace: [.server, .devices, .accounts, .archivedChats]
+        case .workspace: [.aboutMe, .server, .devices, .accounts, .archivedChats]
         case .about: [.application]
         }
     }
 }
 
 enum SettingsPane: String, CaseIterable {
-    case general, appearance, models, usage, memory, permissions, server, devices, accounts, archivedChats, application
+    case general, appearance, models, usage, memory, permissions, aboutMe, server, devices, accounts, archivedChats, application
 
-    var title: String { L10n.lookup(titleKey) }
+    var title: String { self == .aboutMe ? ccText("About me", "关于我") : L10n.lookup(titleKey) }
 
     func matches(_ search: String) -> Bool {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -446,6 +447,9 @@ enum SettingsPane: String, CaseIterable {
                 .contains(where: matchesKey)
         case .permissions:
             return ["Operation reviewer", "Cloud request review", "Local review model"].contains(where: matchesKey)
+        case .aboutMe:
+            return ["About me", "关于我", "Preferred name", "我的称呼", "姓名", "昵称", "Time zone for new schedules",
+                    "新建定时任务的默认时区"].contains { $0.localizedCaseInsensitiveContains(query) }
         case .server:
             return ["Server address", "Pair with a Server", "Saved on this Mac", "Create local workspace"]
                 .contains(where: matchesKey)
@@ -483,6 +487,7 @@ enum SettingsPane: String, CaseIterable {
         case .usage: "Usage & Billing"
         case .memory: "Memory & Instructions"
         case .permissions: "Permissions"
+        case .aboutMe: "About me"
         case .server: "Server"
         case .devices: "Devices"
         case .accounts: "Accounts"
@@ -498,6 +503,7 @@ enum SettingsPane: String, CaseIterable {
         case .models: "cpu"
         case .permissions: "hand.raised"
         case .memory: "brain"
+        case .aboutMe: "person.text.rectangle"
         case .server: "server.rack"
         case .devices: "desktopcomputer"
         case .accounts: "person.crop.circle"
@@ -507,7 +513,7 @@ enum SettingsPane: String, CaseIterable {
         }
     }
 
-    var supportsPreview: Bool { self != .server && self != .devices && self != .accounts && self != .permissions && self != .memory }
+    var supportsPreview: Bool { self != .aboutMe && self != .server && self != .devices && self != .accounts && self != .permissions && self != .memory }
     var requiresConnection: Bool { self == .models || self == .permissions || self == .archivedChats || self == .memory || self == .accounts }
 
     func isAvailable(connected: Bool, preview: Bool, previewHost: Bool) -> Bool {
