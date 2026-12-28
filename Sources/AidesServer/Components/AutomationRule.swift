@@ -493,6 +493,14 @@ extension ServerState {
     mutating func editAutomation(_ payload: CJ, device: UUID, now: Date = .now) throws {
         try requirePairedDevice(device)
         guard payload["workspaceID"] == nil || payload["workspaceID"] == workspaceID.map(CJ.id) else { throw Abort(.conflict) }
+        if let revision = payload["scheduleZoneRevision"] {
+            guard payload["action"]?.text == "automate", payload["trigger"]?.text == "schedule",
+                  payload["workspaceID"] == workspaceID.map(CJ.id),
+                  let setting = context.details?.settings.scheduleTimeZone, let zone = setting.value,
+                  revision == .int(setting.revision), payload["timeZone"]?.text == zone else {
+                throw Abort(.conflict, reason: "The default time zone changed. Review this schedule.")
+            }
+        }
         if payload["action"]?.text == "automate" {
             guard components.rules.count < 128 else { throw Abort(.tooManyRequests) }
             let rule = try AutomationRule(payload, device: device, state: self, now: now)

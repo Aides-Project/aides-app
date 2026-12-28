@@ -616,6 +616,7 @@ struct ComponentRuleEditor: View {
     @ViewState private var trigger = "manual"
     @ViewState private var time = Date()
     @ViewState private var draftClock = AutomationDraftClock(zone: .current)
+    @ViewState private var scheduleDraft = ScheduleDraft()
     @FocusState private var editingName: Bool
     @ViewState private var weekday = 0
     @ViewState private var template: ComponentJSON?
@@ -666,6 +667,7 @@ struct ComponentRuleEditor: View {
     private var canSave: Bool {
         guard !saving, !stale, client.areaEnabled, !client.busy, (1...80).contains(name.trimmed.count),
               binding != nil, selected != nil, modes.contains(trigger), !refresh || network else { return false }
+        if trigger == "schedule", scheduleDraft.preview(weekday: weekday) == nil { return false }
         if trigger == "record" {
             return supportsRemoteNotices != nil && notices.contains { $0.fieldID == notice } && receivingDevice != nil
         }
@@ -841,14 +843,14 @@ struct ComponentRuleEditor: View {
                 }
             }
             if trigger == "schedule" {
-                clock
+                ScheduleEditorClock(workspace: workspace, device: draftClock.zone, draft: $scheduleDraft)
                 DesktopPicker(L10n.text("Repeat"), selection: $weekday,
                               options: [DesktopOption(0, L10n.text("Daily"))] + weekdayNames.enumerated().map {
                                   DesktopOption($0.offset + 1, $0.element)
                               })
-                if let preview = draftClock.preview(time, weekday: weekday) {
+                if let preview = scheduleDraft.preview(weekday: weekday), let zone = scheduleDraft.zoneID {
                     SettingsDetail(ccText("First run if enabled now", "现在启用后的首次运行"),
-                                   value: AutomationPresentation.timestamp(Int(preview.timeIntervalSince1970), zone: draftClock.zone.identifier))
+                                   value: AutomationPresentation.timestamp(Int(preview.timeIntervalSince1970), zone: zone))
                 }
             }
             Stepper(L10n.text("Run limit \(budget)"), value: $budget, in: 1...100)
@@ -958,8 +960,10 @@ struct ComponentRuleEditor: View {
         weekday = min(max(0, item["weekday"]?.intValue ?? 0), 7)
         let parts = item.text("schedule").split(separator: ":").compactMap { Int($0) }
         if parts.count == 2, (0...23).contains(parts[0]), (0...59).contains(parts[1]) {
-            time = draftClock.calendar.date(bySettingHour: parts[0], minute: parts[1], second: 0, of: Date()) ?? Date()
+            if trigger == "schedule" { scheduleDraft.setTime(item.text("schedule")) }
+            else { time = draftClock.calendar.date(bySettingHour: parts[0], minute: parts[1], second: 0, of: Date()) ?? Date() }
         }
+        if trigger == "schedule", !item.text("timeZone").isEmpty { scheduleDraft.select(item.text("timeZone")) }
         // Defaults cannot select a model, raise the limit or change the account.
         model = ""
         budget = 1
@@ -975,7 +979,12 @@ struct ComponentRuleEditor: View {
         body["workspaceID"] = client.catalog?["workspaceID"]
         if let host = workspace.files.board.host { body["expectedHost"] = .string(host.uuidString) }
         if trigger == "schedule" {
-            body["schedule"] = .string(draftClock.wallTime(time))
+            guard scheduleDraft.ready, let zone = scheduleDraft.zoneID else { return }
+            body["timeZone"] = .string(zone)
+            body["schedule"] = .string(scheduleDraft.hhmm)
+            if let revision = scheduleDraft.sourceRevision {
+                body["scheduleZoneRevision"] = .number(Double(revision))
+            }
             if weekday > 0 { body["weekday"] = .number(Double(weekday)) }
         }
         if refresh { body["network"] = .bool(network) }
@@ -1000,7 +1009,11 @@ struct ComponentRuleEditor: View {
                 if notification { NotificationCenter.default.post(name: RecordNotifications.enabled, object: nil) }
                 close()
             } catch {
-                if pin.session == ChatSession(workspace) { self.error = L10n.error(error.localizedDescription) }
+                if pin.session == ChatSession(workspace) {
+                    if trigger == "schedule", scheduleDraft.fromProfile,
+                       case ServerError.response(409, _) = error { scheduleDraft.failed = true }
+                    self.error = L10n.error(error.localizedDescription)
+                }
             }
         }
     }
