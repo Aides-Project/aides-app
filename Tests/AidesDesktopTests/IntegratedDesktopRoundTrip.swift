@@ -101,13 +101,17 @@ extension FollowUpInteractionTests {
         try #require(shell.makeFirstResponder(current))
         current.setSelectedRange(range)
         try await wait { element(in: host) { $0.accessibilityIdentifier?() == "workspace-home" && $0.accessibilityPerformPress?() == true } }
-        try await wait { shows("home-agent-send") && editor()?.string == "" && editor() !== current }
+        // A disabled send button is not always present in the accessibility
+        // tree. Verify the new editor and its actual draft binding instead.
+        try await wait { editor()?.string == "" && editor() !== current }
+        #expect(workspace.home.snapshot?.settings.enabled == true)
         #expect(!labeled(badge) && !shows("name-local-draft") && !shows("name-draft-reselect"))
         #expect(!shows("chat-follow-up-send") && !shows("chat-follow-up-stop"))
         let home = try #require(editor())
         try #require(shell.makeFirstResponder(home))
         home.insertText("Home only", replacementRange: .init(location: 0, length: 0))
         try await wait { reading.draft == "Home only" && shell.firstResponder === home }
+        try await wait { shows("home-agent-send") || labeled(L10n.text("Ask Home Agent")) }
         try await wait { labeled(chat.title, press: true) }
         try await wait { editor()?.string == draft && editor()?.selectedRange() == range && !shows("home-agent-send") }
         let restored = try #require(editor())
