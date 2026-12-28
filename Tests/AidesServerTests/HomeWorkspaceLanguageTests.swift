@@ -84,3 +84,31 @@ struct HomeWorkspaceLanguageTests {
         }
     }
 }
+
+extension HomeWorkspaceLanguageTests {
+    @Test func emptyReviewIsZeroWhileMissingHistoryCannotBecomeAnIndependentModelPrompt() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let state = await f.service.store.snapshot()
+        func plan(_ text: String) throws -> HomeReplyPlan {
+            var action = HomeAgentAction(workspaceID: try #require(state.workspaceID), action: .ask)
+            action.question = text
+            action.language = "zh"
+            action.conversationID = UUID()
+            return try HomeReplyPlan(action, in: state, device: f.owner, now: .now)
+        }
+        for text in ["今天有没有什么待我处理的事？", "现在有哪些待办事项需要我处理？", "What needs my attention today?"] {
+            let result = try plan(text)
+            #expect(result.page.totalMatches == 0 && result.answer(interpretation: nil).text.contains("0 项"))
+            #expect(!result.supportsGeneration && result.tasks.isEmpty)
+        }
+        for text in ["刚才那条还有后续吗？", "还有没列完的吗？", "刚才那件事安全吗？", "What did you say before?",
+                     "What about the earlier answer?", "都列完了吗？", "Did you show all of them?"] {
+            let result = try plan(text)
+            #expect(!result.supportsGeneration && result.modelHistory.isEmpty, "\(text)")
+        }
+        for text in ["换个话题，冰为什么会漂浮？", "换个话题，九乘八是多少？", "What is 11 + 12?"] {
+            #expect(try plan(text).supportsGeneration)
+        }
+    }
+}
