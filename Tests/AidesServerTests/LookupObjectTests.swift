@@ -181,7 +181,8 @@ extension AgentScaleTests {
         var final = try restored.plan(.reply, model: f.model)
         if complete {
             while try final.trimOptional() {}
-            #expect(final.input.blocks.contains { $0.text == text && $0.citation != nil })
+            let block = try #require(final.input.blocks.first { $0.text == text && !$0.citation.isEmpty })
+            #expect(final.trace.sources.contains { $0.id == block.citation && $0.kind == .reference })
         }
         #expect((await live()).agentReceipts(claim.run.id).count == 1)
     }
