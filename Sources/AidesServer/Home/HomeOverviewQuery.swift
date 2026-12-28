@@ -769,6 +769,7 @@ extension ServerState {
         page.relation = query.relation
         page.attentionQuery = query.attentionQuery
         page.deviceRole = query.deviceRole
+        if query.statuses.count == 1 { page.status = query.statuses.first }
         let selected = query.resolveDevice(in: self, caller: device)
         if query.deviceRole != nil && selected == nil {
             page.unresolvedDevice = true
@@ -779,7 +780,6 @@ extension ServerState {
         }
         if exceptions { page.replyCount = 0 }
         page.restrictions = HomeSearchRestrictions(query: query, selected: selected)
-        if query.statuses.count == 1 { page.status = query.statuses.first }
         page.recent = query.recent
         func matches(_ candidate: HomeOverviewRow, _ query: HomeOverviewQuery, _ selected: UUID?) -> Bool {
             if let bound, candidate.item?.version != bound { return false }

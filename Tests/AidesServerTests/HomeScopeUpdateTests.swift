@@ -24,6 +24,31 @@ struct HomeScopeUpdateTests {
         }
     }
 
+    @Test func oneDeviceNameResolvesTheOriginalQueueOnBothClients() async throws {
+        for (client, origin, language, question) in [
+            ("owner", "MacBook", "en", "Show queued tasks from my laptop."),
+            ("peer", "Studio", "zh", "从笔记本电脑发起的排队任务有哪些？")
+        ] {
+            let story = """
+            {"id":"prompt","fixture":"tasks","tasks":[
+              {"id":"a","title":"Owner ledger","device":"owner","target":"peer"},
+              {"id":"b","title":"Peer ledger","device":"peer","target":"owner"},
+              {"id":"c","title":"Peer failure","device":"peer","status":"failed"},
+              {"id":"d","title":"Owner failure","device":"owner","status":"failed"}],"events":[
+              {"op":"ask","device":"\(client)","conversation":"q","language":"\(language)","text":"\(question)","inspectPlan":true},
+              {"op":"restart"},
+              {"op":"ask","device":"\(client)","conversation":"q","language":"\(language)","text":"\(origin)","inspectPlan":true}
+            ]}
+            """
+            let steps = try await HomeReplay.run(Data(story.utf8)).steps
+            #expect(steps[0].plan?.pendingDevice == true && steps[0].plan?.permitsGeneration == false)
+            #expect(steps[2].plan?.totalMatches == 1)
+            let turn = try #require(steps[2].snapshot?.conversations.first?.turns.last)
+            #expect(turn.tasks?.count == 1 && turn.answer.contains(origin == "Studio" ? "Owner ledger" : "Peer ledger"))
+            #expect(!turn.answer.contains("failure"))
+        }
+    }
+
     @Test func unknownDeviceIsNotAnUnrelatedPrompt() async throws {
         let story = """
         {"id":"pending","fixture":"tasks","tasks":[

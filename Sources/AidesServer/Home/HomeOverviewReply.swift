@@ -74,6 +74,10 @@ extension HomeOverviewPage {
                 : "The local model is unavailable. I can still check task progress, recent replies and decisions waiting for you."]
         }
         if unresolvedDevice {
+            if pendingLookup != nil && status == .queued {
+                return [zh ? "这些排队任务从哪台设备发起？只需回复完整设备名。" :
+                    "Which device started the queued tasks? Just reply with its full name."]
+            }
             if pendingLookup != nil {
                 return [zh ? "从哪台设备发起？只需回复完整设备名，我会按刚才的条件重新查找。" :
                     "Which device started the work? Reply with its full name to check the same filters again."]
@@ -100,19 +104,17 @@ extension HomeOverviewPage {
         }
         if let replyCount, let total = totalMatches, total > 0 {
             let missing = total - replyCount
-            let group = verifiedOrigin.map { zh ? "\($0) 发起的" : " from \($0)" } ?? ""
-            let receipt = zh ? "外部操作请到原任务核对回执。" : "Check the original receipts for external actions."
+            let origin = verifiedOrigin.map { zh ? "\($0) 发起的 " : " from \($0)" } ?? ""
             if missing == 0 {
                 if total == 1 {
-                    return [zh ? "提问时，\(group)这项任务已核实有回复。\(receipt)" :
-                        "The one verified task\(group) had a reply at query time. \(receipt)"]
+                    return [zh ? "\(origin)这项任务已核实有回复。外部操作请到原任务核对回执。" :
+                        "The verified task\(origin) had a reply. Check the original receipt for any external action."]
                 }
-                return [zh ? "提问时，\(group) \(total) 项任务都已核实有回复。\(receipt)" :
-                    "At query time, all \(total) verified tasks\(group) had replies. \(receipt)"]
+                return [zh ? "\(origin)\(total) 项任务都已核实有回复。外部操作请到原任务核对回执。" :
+                    "All \(total) verified tasks\(origin) had replies. Check the original receipts for external actions."]
             }
-            let scope = zh && !group.isEmpty ? group + " " : group
-            lines.append(zh ? "\(scope)\(total) 项中，已核实 \(replyCount) 项有回复，以下 \(missing) 项未确认。\(receipt)" :
-                "Of \(total) tasks\(scope), \(replyCount) had verified replies. \(missing) unconfirmed below. \(receipt)")
+            lines.append(zh ? "\(origin)\(total) 项任务中，以下 \(missing) 项尚未确认有回复，\(replyCount) 项已有回复。" :
+                "Of \(total) verified tasks\(origin), \(missing) had no confirmed reply. \(replyCount) had replies.")
         }
         if rows.isEmpty {
             if continuation && totalMatches == 0 {
@@ -213,7 +215,8 @@ extension HomeOverviewPage {
             if forModel, priorPositions.indices.contains(index) {
                 prefix += zh ? "上一份列表第 \(priorPositions[index] + 1) 项 · " : "Earlier item \(priorPositions[index] + 1) · "
             }
-            var text = row.task?.label(chinese: zh) ?? ""
+            let repeated = !forModel && replyCount != nil && verifiedOrigin == row.task?.origin
+            var text = row.task?.label(chinese: zh, includeOrigin: !repeated) ?? ""
             if !forModel, let match = row.connectionMatch, let name = match.name, match.count > 0 {
                 if match.count == 1 { text = zh ? "匹配到“\(name)”" : "Matched “\(name)”" }
                 else {
@@ -226,6 +229,9 @@ extension HomeOverviewPage {
             if !text.isEmpty { text += " · " }
             let heading = index == 0 ? context.map { $0 + "\n" } ?? "" : ""
             lines.append(heading + prefix + text + details)
+        }
+        if replyCount != nil && !forModel {
+            lines.append(zh ? "外部操作请到原任务核对回执。" : "Check the original receipts for external actions.")
         }
         if issue == .ambiguous {
             let names = rows.compactMap { $0.task?.origin }
@@ -330,9 +336,9 @@ extension HomeOverviewPage {
 }
 
 private extension HomeOverviewTask {
-    func label(chinese zh: Bool) -> String {
+    func label(chinese zh: Bool, includeOrigin: Bool = true) -> String {
         var parts = [title, project, area].compactMap { $0 }
-        if let origin { parts.append(zh ? "由 \(origin) 发起" : "from \(origin)") }
+        if includeOrigin, let origin { parts.append(zh ? "由 \(origin) 发起" : "from \(origin)") }
         if let target, target != origin { parts.append(zh ? "目标设备 \(target)" : "target device \(target)") }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: zh ? "zh_CN" : "en_US")
