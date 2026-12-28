@@ -7,7 +7,7 @@ import Testing
 @testable import AidesServer
 
 struct AgentScaleTests {
-    private func package(_ n: Int, count: Int, guidance: String? = nil, paged: Bool = false) -> LocalImport {
+    private func package(_ n: Int, count: Int, guidance: String? = nil, paged: Bool = false, get: Bool = false) -> LocalImport {
         let method = guidance == nil ? "" :
             #","skills":[{"id":"guide","name":"Reading guide","description":"How to read.","entry":"skills/guide/SKILL.md"}]"#
         let manifest = """
@@ -16,7 +16,8 @@ struct AgentScaleTests {
         """
         let declarations = (0..<count).map { i in
             let id = String(format: "%04d", n * count + i)
-            let input = paged ? #"{"type":"object","properties":{"limit":{"type":"integer"}},"required":["limit"]}"# : #"{"type":"object"}"#
+            let input = get ? #"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"# :
+                paged ? #"{"type":"object","properties":{"limit":{"type":"integer"}},"required":["limit"]}"# : #"{"type":"object"}"#
             // Keep the timing fixture compatible with the preceding host.
             let search = count == 10
                 ? #""description":"课表\#(id) keyboard keyword\#(id)","examples":["Find schedule \#(id)"]"#
@@ -24,7 +25,7 @@ struct AgentScaleTests {
             return """
             {"id":"read\(id)","name":"Item \(id)","input":\(input),"output":{"type":"object"},
              \(search),
-             "availability":["agent"],"effects":["read"],"execution":{"adapter":"storage","collection":"rows","action":"list"}}
+             "availability":["agent"],"effects":["read"],"execution":{"adapter":"storage","collection":"rows","action":"\(get ? "get" : "list")"}}
             """
         }
         let connector = """
@@ -41,13 +42,13 @@ struct AgentScaleTests {
     }
 
     private func install(_ count: Int, enabled: Int, perPackage: Int, on f: OperationFixture,
-                         guidance: String? = nil, paged: Bool = false) async throws {
+                         guidance: String? = nil, paged: Bool = false, get: Bool = false) async throws {
         let registry = ComponentRegistry(workspace:f.service.host.directory)
         let area = try #require(f.chat.areaID)
         try await f.service.store.update { state in
             state.contextRevision = 0
             for i in 0..<count {
-                try registry.install(package(i,count:perPackage,guidance:i == 0 ? guidance : nil,paged:paged),state:&state)
+                try registry.install(package(i,count:perPackage,guidance:i == 0 ? guidance : nil,paged:paged,get:get),state:&state)
                 guard i < enabled else { continue }
                 let item = try #require(state.installed?.values.first { $0.manifest.id == "synthetic\(i)" })
                 state.components.areaMembers?[area,default:[]].append(item.storageKey)
@@ -152,6 +153,11 @@ struct AgentScaleTests {
 
     @Test(arguments: [
         ("Read at most three entries from Catalog 0.", 3),
+        ("查看 Catalog 0 的前十二条。", 12),
+        ("请查 Catalog 0 前二十三笔记录。", 23),
+        ("Inspect the first twelve records of Catalog 0.", 12),
+        ("Read the first twenty-one rows of Catalog 0.", 21),
+        ("请查 Catalog 0 前两条，用十二句话介绍。", 2),
         ("Inspect Catalog 0, limited to four transactions.", 4),
         ("请从 Catalog 0 取三项记录。", 3),
         ("Inspect six rows of Catalog 0. Summarize two transactions in two sentences.", 6),
@@ -1037,5 +1043,132 @@ extension AgentScaleTests {
         let command = #"{"requests":[{"op":"read_operation","handle":"\#(handle)","input":{}}]}"#
         _ = try await turn.evaluate(command, latest: fixedState(live))
         #expect(turn.reads == 1)
+    }
+}
+
+extension AgentScaleTests {
+    @Test(arguments: [true, false])
+    func narrowedReadOnRecovery(_ withReceipt: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        try await install(2, enabled: 2, perPackage: 1, on: f, paged: withReceipt)
+        let chat = ContinuityConversation(fixture: f)
+        let store = f.service.store
+        let latest: @Sendable () async -> ServerState = { await store.snapshot() }
+        try await store.update { state in
+            for (index, name) in ["WITHDRAWN-V9", "CURRENT-Y2"].enumerated() {
+                let pack = try #require(state.installed?.values.first { $0.manifest.id == "synthetic\(index)" })
+                let binding = try #require(state.bindings?.first { $0.component == pack.storageKey })
+                let id = try #require(state.components.settings[binding.id]?["dataset"]?.uuid)
+                state.components.datasets[id]?.records["rows"] = [.object(["id":.string(name)])]
+            }
+            state.revise()
+        }
+        let claim = try await chat.submit("Check the catalog and report the result.")
+        let state = await latest()
+        let pin = try #require(state.context.requests[claim.run.id])
+        let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
+        var turn = try await TurnSession(pin, latest: latest, work: claim.run, model: f.model,
+            registry: chat.registry, base: base, componentStore: store, componentHost: f.service.host)
+        func command(_ handle: String) -> String {
+            let input = withReceipt ? #"{"limit":1}"# : "{}"
+            return #"{"requests":[{"op":"read_operation","handle":"\#(handle)","input":\#(input)}]}"#
+        }
+        _ = try turn.plan(.lookup, model: f.model)
+        let old = try #require(turn.offers.first { $0.name.hasPrefix("Catalog 0 ·") }?.handle)
+        _ = try await turn.evaluate(command(old), latest: latest)
+        #expect(turn.items.contains { $0.text.contains("WITHDRAWN-V9") })
+        #expect((await latest()).agentReceipts(claim.run.id).count == (withReceipt ? 1 : 0))
+        let saved = try turn.evidence()
+        try await f.sendFollowUp(to: claim, mode: .steer, "Read Catalog 1 only.")
+        let changed = await latest()
+        _ = try turn.syncSteering(in: changed)
+        #expect(!turn.items.contains { $0.text.contains("WITHDRAWN-V9") })
+        let active = try #require(changed.context.requests[claim.run.id])
+        var restored = try await TurnSession(active, latest: latest, work: claim.run, model: f.model,
+            registry: chat.registry, base: base, recovering: true, componentStore: store, componentHost: f.service.host)
+        try await restored.restore(saved, latest: latest)
+        let steering = try restored.syncSteering(in: changed)
+        #expect(restored.verifiedIDs.isEmpty)
+        let plan = try restored.plan(.lookup, model: f.model).incorporating(steering, model: f.model)
+        #expect(try !plan.input.reviewableText().contains("WITHDRAWN-V9"))
+        #expect(restored.offers.count == 1)
+        let current = try #require(restored.offers.first { $0.name.hasPrefix("Catalog 1 ·") }?.handle)
+        _ = try await restored.evaluate(command(current), latest: latest)
+        let reply = try restored.plan(.reply, model: f.model).incorporating(steering, model: f.model)
+        let text = try reply.input.reviewableText()
+        #expect(text.contains("CURRENT-Y2") && !text.contains("WITHDRAWN-V9"))
+        try DispatchPolicy(claim: claim, model: f.model, plan: reply, registry: chat.registry).validate(await latest())
+    }
+
+    @Test func secondIdentifierCannotClearMissingRecord() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        try await install(1, enabled: 1, perPackage: 1, on: f, get: true)
+        let chat = ContinuityConversation(fixture: f)
+        let store = f.service.store
+        let latest: @Sendable () async -> ServerState = { await store.snapshot() }
+        try await store.update { state in
+            let id = try #require(state.components.datasets.keys.first)
+            state.components.datasets[id]?.records["rows"] = [.object(["id": .string("other")])]
+            state.revise()
+        }
+        let claim = try await chat.submit("Check Catalog 0 for both records.")
+        let state = await latest()
+        let pin = try #require(state.context.requests[claim.run.id])
+        let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
+        var turn = try await TurnSession(pin, latest: latest, work: claim.run, model: f.model,
+            registry: chat.registry, base: base, componentStore: store, componentHost: f.service.host)
+        var loop = AgentLoop()
+        for id in ["absent", "other"] {
+            _ = try turn.plan(.lookup, model: f.model)
+            let handle = try #require(turn.offers.first { $0.op == "read_operation" }?.handle)
+            let input = #"{"requests":[{"op":"read_operation","handle":"\#(handle)","input":{"id":"\#(id)"}}]}"#
+            let result = try await turn.evaluate(input, latest: latest)
+            _ = loop.observe(result)
+            #expect(result.missing == 1 && !result.adjusted)
+        }
+        #expect(turn.verifiedCount == 1 && !loop.finished)
+        #expect(try turn.plan(.lookup, model: f.model).input.reviewableText().contains("Missing evidence"))
+        let data = try turn.evidence()
+        var restored = try await TurnSession(pin, latest: latest, work: claim.run, model: f.model,
+            registry: chat.registry, base: base, recovering: true, componentStore: store, componentHost: f.service.host)
+        try await restored.restore(data, latest: latest)
+        #expect(restored.verifiedCount == 1 && restored.missingCount == 1)
+    }
+
+    @Test(arguments: [
+        ("Read the first few entries from Catalog 0.", true),
+        ("查看 Catalog 0 的前几笔。", true),
+        ("请读 Catalog 0 前十几行。", true),
+        ("Read the first 99999 rows of Catalog 0.", true),
+        ("Inspect the latest records in Catalog 0. Answer in twelve words.", false),
+        ("请查看 Catalog 0，前两天的数据用十二句话说明。", false),
+        ("Check Catalog 0. The quoted example is “Read the first few rows.”", false)
+    ])
+    func unclearListSize(_ ask: String, _ ambiguous: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        try await install(1, enabled: 1, perPackage: 1, on: f, paged: true)
+        let chat = ContinuityConversation(fixture: f)
+        let store = f.service.store
+        let claim = try await chat.submit(ask)
+        let state = await store.snapshot()
+        let pin = try #require(state.context.requests[claim.run.id])
+        let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
+        let live = fixedState(state)
+        var turn = try await TurnSession(pin, latest: live, work: claim.run, model: f.model,
+            registry: chat.registry, base: base, componentStore: store)
+        _ = try turn.plan(.lookup, model: f.model)
+        let input = #"{"requests":[{"op":"read_operation","handle":"o1","input":{"limit":100}}]}"#
+        if ambiguous {
+            #expect(turn.offers.isEmpty)
+            #expect(turn.readConstraint?.contains("count") == true)
+            await #expect(throws: LookupFailure.self) { try await turn.evaluate(input, latest: live) }
+            #expect((await store.snapshot()).agentReceipts(claim.run.id).isEmpty)
+        } else {
+            _ = try await turn.evaluate(input, latest: live)
+            #expect(turn.reads == 1)
+        }
     }
 }
