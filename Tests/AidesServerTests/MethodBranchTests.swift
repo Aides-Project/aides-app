@@ -171,7 +171,8 @@ extension AgentScaleTests {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         try await install(accounts, enabled: accounts, perPackage: 1, on: f,
-                          guidance: "For the late run read 3 rows. For the early run read 5 rows.", paged: true)
+                          guidance: "For the late run read 3 rows. For the early run read 5 rows.", paged: true,
+                          supplement: "Keep the selected order.")
         let chat = ContinuityConversation(fixture: f)
         let store = f.service.store
         let live: @Sendable () async -> ServerState = { await store.snapshot() }
@@ -194,6 +195,10 @@ extension AgentScaleTests {
         let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
         var turn = try await TurnSession(pin, latest: live, work: claim.run, model: f.model,
              registry: chat.registry, base: base, componentStore: store, componentHost: f.service.host)
+        _ = try turn.prepareLookup(model: f.model)
+        let ref = try #require(turn.offers.first { $0.op == "read_resource" })
+        #expect(!turn.offers.contains { $0.op == "read_operation" })
+        _ = try await turn.evaluate(#"{"requests":[{"op":"read_resource","handle":"\#(ref.handle)"}]}"#, latest: live)
         _ = try turn.prepareLookup(model: f.model)
         let actions = turn.offers.filter { $0.op == "read_operation" }
         let offered = try #require(actions.first { $0.name.contains("Catalog 0") })
