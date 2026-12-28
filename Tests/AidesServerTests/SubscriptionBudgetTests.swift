@@ -13,8 +13,8 @@ struct SubscriptionBudgetTests {
 
     // No socket, credential service or remote catalog. The same model label
     // appears on the two independent billing routes.
-    @Test func publishingEnablingRefreshingAndSwitchingRecheckTheWindow() async throws {
-        let fields = Mutex(#","context_window":65536"#)
+    private func signedIn(_ root: URL, fields: @escaping @Sendable () -> String) async throws
+        -> (AidesService, UUID, ModelProfile) {
         let provider = ChatGPTConnection.Provider(
             exchange: { _, _, _, _ in
                 try JSONDecoder().decode(ChatGPTPlan.Tokens.self, from: Data(
@@ -24,11 +24,9 @@ struct SubscriptionBudgetTests {
                 try JSONDecoder().decode(ChatGPTPlan.Identity.self, from: Data(
                     #"{"sub":"synthetic","iss":"test","aud":"test","exp":4102411234,"nonce":"test"}"#.utf8))
             },
-            models: { _ in try Self.catalog(fields.withLock { $0 }) },
+            models: { _ in try Self.catalog(fields()) },
             refresh: { _, _ in throw ModelExecutionError.unavailable },
             revoke: { _, _ in })
-        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: root) }
         let host = try Host(environment: ["AIDES_DATA_DIR": root.path,
                                           "AIDES_MODEL_CACHE_DIR": root.appending(path: "cache").path])
         let service = try await AidesService(host: host, chatGPTProvider: provider, cloudCatalog: { _, _ in
@@ -40,6 +38,14 @@ struct SubscriptionBudgetTests {
         let saved = try await service.chatGPT.finish(flow.id, deviceID: device, response:
             .init(state: state, code: "fixture", clientID: "client", issuer: nil, denied: false))
         let plan = try #require(saved.models.first { $0.kind == .chatGPT })
+        return (service, device, plan)
+    }
+
+    @Test func publishingEnablingRefreshingAndSwitchingRecheckTheWindow() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fields = Mutex(#","context_window":65536"#)
+        let (service, device, plan) = try await signedIn(root) { fields.withLock { $0 } }
         let id = try #require(plan.connectionID)
         #expect(plan.contextLength == 65536)
         fields.withLock { $0 = #","context_window":8192"# }
@@ -57,6 +63,8 @@ struct SubscriptionBudgetTests {
             (#","context_window":32768"#, 32768),
             (#","context_window":65536,"effective_context_window_percent":75"#, 49152),
             (#","context_window":65536,"max_context_window":16384"#, 16384),
+            (#","context_window":65536,"effective_context_window_percent":101"#, 32768),
+            (#","context_window":8192,"max_context_window":"unknown""#, 8192),
             (#","context_window":1048576"#, 131072),
             (#","max_context_window":131072"#, nil),
             (#","context_window":"65536""#, nil),
@@ -79,6 +87,83 @@ struct SubscriptionBudgetTests {
         let counterpart = try #require(switched.chatModels.first { $0.kind == .openAI })
         #expect(counterpart.model == plan.model && counterpart.id != plan.id && counterpart.contextLength == nil)
         #expect(!switched.canUse(plan, interactively: true))
+    }
+
+    @Test func largerWindowStillRequiresApprovalAndHonorsSingleMessage() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (service, device, plan) = try await signedIn(root) { #","context_window":65536"# }
+        let peer = try await service.pair(code: service.host.createInvite(), name: "Peer").deviceID
+        let id = try #require(plan.connectionID)
+        let app = try await service.enableCloudConnection(id, deviceID: device)
+        let route = try #require(ChatModelRoute(plan, in: app))
+        let chat = try #require(try await service.createChat(
+            .init(title: "Dispatch", role: .task, projectID: nil, areaID: nil, id: nil), deviceID: device).chats.first)
+        let bodies = Mutex<[String]>([])
+        let client = ModelClient(exchange: { _ in throw ModelExecutionError.unavailable }, exchangeLines: { request, receive in
+            let bytes = try #require(request.httpBody)
+            let body = String(decoding: bytes, as: UTF8.self)
+            bodies.withLock { $0.append(body) }
+            if body.contains("LIMIT_CASE") {
+                try await receive(Data(#"data: {"type":"response.failed","response":{"status":"failed","error":{"code":"context_length_exceeded"}}}"#.utf8))
+            } else {
+                try await receive(Data(#"data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Receipt ZM74."}]}],"usage":{"input_tokens":24,"output_tokens":4}}}"#.utf8))
+            }
+            return bytes.count
+        })
+        let gateway = ModelGateway(host: service.host, store: service.store, chatGPT: service.chatGPT,
+                                   localModels: service.localModels, client: client)
+        let unapproved = NewMessage(text: "Private TL96.", modelID: route.modelID, approveCloud: false,
+            cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
+            toolkitResourceID: nil, toolkitMailAccountID: nil, expectedRoute: route)
+        await #expect(throws: (any Error).self) {
+            try await service.message(in: chat.id, input: unapproved, deviceID: peer)
+        }
+        for (index, text) in ["Draft a note WR64.", "Shorten that note.", "LIMIT_CASE"].enumerated() {
+            let isolated = index == 2
+            let snapshot = await service.store.snapshot()
+            var choice = TurnSelection(revision: snapshot.contextRevision ?? 0)
+            choice.modelID = route.modelID
+            choice.connectionID = route.connectionID
+            choice.credentialRevision = route.credentialRevision
+            choice.preferenceRevision = snapshot.app.settings.preferenceRevision
+            choice.messageOnly = true
+            let input = NewMessage(text: text, modelID: route.modelID, approveCloud: true,
+                cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
+                toolkitResourceID: nil, toolkitMailAccountID: nil, selection: isolated ? choice : nil, expectedRoute: route)
+            _ = try await service.message(in: chat.id, input: input, deviceID: index == 0 ? device : peer)
+            let claim = try #require(try await service.store.claimQueuedReply())
+            let status = await AgentRuntime(claim, gateway: gateway, notifications: ReplyNotifications(),
+                registry: .init(workspace: service.host.directory), useLoop: true).run()
+            #expect(status == (isolated ? .failed : .completed))
+            let end = await service.store.snapshot()
+            #expect(end.context.calls.values.filter { $0.taskID == claim.run.id && $0.dispatchedAt != nil }.count == 1)
+        }
+        let wires = bodies.withLock { $0 }
+        try #require(wires.count == 3)
+        #expect(!wires.contains { $0.contains("TL96") })
+        #expect(wires[1].contains("WR64") && wires[1].contains("ZM74"))
+        #expect(wires[2].contains("LIMIT_CASE") && !wires[2].contains("WR64") && !wires[2].contains("ZM74"))
+    }
+
+    @Test func extraCapacityDoesNotIncreaseOptionalSelectionOrPlanning() throws {
+        var plan = ModelProfile(name: "Shared model", kind: .chatGPT, endpoint: ChatGPTPlan.resource,
+            model: "gpt-example", hasCredential: true, connectionID: UUID())
+        let standard = ContextBudget(model: plan, purpose: .reply)
+        let lookup = ContextBudget(model: plan, purpose: .lookup)
+        plan.contextLength = 131072
+        let expanded = ContextBudget(model: plan, purpose: .reply)
+        #expect(ContextBudget(model: plan, purpose: .lookup).limit == lookup.limit)
+        let input = ModelContext(applicationInstructions: "Answer directly.", currentMessage: .init(role: .user, text: "Summarize."))
+        let item = ContextBlock(.reference, citation: "R1", label: "Source", text: String(repeating: "a", count: 70000))
+        for budget in [standard, expanded] {
+            let fitted = try budget.fit(input, blocks: [item], scores: ["R1": 1])
+            #expect(fitted.blocks.isEmpty)
+        }
+        #expect(throws: ModelExecutionError.inputLimit) { try standard.fit(input, blocks: [item], scores: [:]) }
+        #expect(try expanded.fit(input, blocks: [item], scores: [:]).blocks == [item])
+        plan.hasCredential = false
+        #expect(ContextBudget(model: plan, purpose: .reply).limit == standard.limit)
     }
 
     @Test(arguments: [8192, 32768, 65536, 131072])
