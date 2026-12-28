@@ -624,6 +624,21 @@ enum LookupScope: String, Codable, Sendable {
     private static let supplied = #"(?:当前|这|本|下|以[下上])(?:一?段|一?条|一?句|一?行)?(?:文字|文本|段落|内容|消息|话|记录)|本段|\b(?:this|these|current|following|below) (?:message|information|facts?|passage|text|line)|\b(?:text|passage|line) (?:below|above|i (?:am )?past)"#
     fileprivate static let transform = #"润色|译|解释|改写|原文|\b(?:rewrite|summarize|edit|translate|rephrase|quote)\b"#
 
+    // A past translation can be the requested fact. Require evidence of
+    // a past act or choice outside the quoted title, not merely a language
+    // or output format. A negative statement establishes no such choice.
+    private static func priorTranslation(_ clause: String) -> Bool {
+        guard !clause.contains(/没|未曾?|不曾|\b(?:not|didn['’]t|wasn['’]t)\b/) else { return false }
+        let pastSpeaker = clause.contains(/(?:我们?|你)(?:当时|之前|先前|曾经?|上次)|(?:当时|之前|先前|上次)(?:我们?|你)/)
+        if pastSpeaker && clause.contains(/(?:怎么|如何)翻译/) ||
+            clause.contains(/(?:我们?|你).{0,16}译(?:成|作)了|\bdid (?:we|i|you) translate\b/) { return true }
+        guard clause.contains(/译名|译法|译文|\btranslations?\b/),
+              !clause.contains(/翻译|译成|改写|\b(?:translate|rewrite|edit)\b/) else { return false }
+        return pastSpeaker ||
+            clause.contains(/(?:我们?|你|当时|之前|最初|最后).{0,16}(?:选|定|采用|建议|用|提)(?:过|了|的)/) ||
+            clause.contains(/\b(?:did (?:we|i|you)|(?:we|i|you) (?:had|previously|originally)|(?:my|our|your) (?:original|earlier|previous) translations?)\b/)
+    }
+
     /// A quoted title can identify an earlier passage. Require that source
     /// in the directive itself, never in a quotation or a pasted payload.
     static func priorTextClause(in original: String) -> String? {
@@ -640,12 +655,17 @@ enum LookupScope: String, Codable, Sendable {
             guard clause.range(of:veto,options:.regularExpression) == nil else { continue }
             let earlierPassage = clause.range(of:prior,options:.regularExpression) != nil &&
                 clause.range(of:transform,options:.regularExpression) != nil
-            // A translation can be the object of a past choice. The title
-            // alone cannot introduce a request to consult history.
-            let earlierName = clause.contains(/译名|译法|\btranslation\b/) &&
-                !clause.contains(/翻译|译成|改写|\b(?:translate|rewrite|edit)\b/) &&
-                clause.contains(/(?:我们?|你)(?:当时|之前|先前|曾经?|上次)|(?:当时|之前|先前|上次)(?:我们?|你)|\b(?:did (?:we|i|you) (?:choose|use|suggest|pick|agree)|(?:we|i|you) (?:had|previously|originally))\b/)
-            guard earlierPassage || earlierName else { continue }
+            // A bare topic followed by a comma can introduce the question.
+            // Do not join independent sentences or a quoted instruction.
+            var question = clause
+            if part.endIndex < clauses.endIndex, ",，".contains(clauses[part.endIndex]),
+               ["", "for", "about", "regarding", "关于", "至于"].contains(clause.trimmingCharacters(in:.whitespaces)) {
+                let tail = clauses[part.endIndex...].dropFirst().prefix { !"。！？,，;；!?\n".contains($0) }
+                guard !tail.contains(marker), tail.range(of:veto,options:.regularExpression) == nil,
+                      tail.range(of:supplied,options:.regularExpression) == nil else { continue }
+                question = String(tail)
+            }
+            guard earlierPassage || priorTranslation(question) else { continue }
             // “This passage” can belong to the previous turn. Keep any
             // independent reference to the current input restrictive.
             let source = clause.replacingOccurrences(of:#"的这(?:一?[段句行])(?:文字|文本|内容|话)"#,
@@ -686,9 +706,8 @@ enum LookupScope: String, Codable, Sendable {
         // Merely describing one other name as an example does not.
         let namesOnly = #"(?:只|仅)(?:按|看|用|凭|依据|根据|以|使用)(?:这些|现有的?)?(?:文件|文档)名|\b(?:(?:use|using|from|on) (?:only |solely )?(?:the |these )?file ?names?|file ?names? only)\b"#
         let quoted = !limitedToNames && direct != original
-        let past = quoted && !hasMaterial && (has(text,Self.transform) || text.contains("translation"))
-            ? Self.priorTextClause(in:original) : nil
-        let quotedTask = past != nil || (quoted && has(text,Self.transform))
+        let quotedTask = quoted && (has(text,Self.transform) || text.contains(/\btranslations?\b/))
+        let past = quotedTask && !hasMaterial ? Self.priorTextClause(in:original) : nil
         var read = false, files = false, methods = false, toolsOff = false
         var vetoedSource = false, excludesOtherDocuments = false
         var clauses = RecallPolicy.lookupClauses(text)
