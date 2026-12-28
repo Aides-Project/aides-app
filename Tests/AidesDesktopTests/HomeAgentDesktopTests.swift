@@ -389,3 +389,17 @@ extension HomeAgentDesktopTests {
         #expect(item.nextStep == L10n.text("Open task"))
     }
 }
+
+extension HomeAgentDesktopTests {
+    @Test func temporaryDisconnectRetainsAnExistingHomeRouteButDoesNotInventOneForLegacyHosts() {
+        var navigation = WorkspaceNavigation()
+        #expect(!navigation.offersHome(supported: false, reconnecting: true))
+        #expect(navigation.offersHome(supported: true, reconnecting: false))
+        navigation.openHome()
+        navigation.show(.compose(.home))
+        #expect(navigation.offersHome(supported: false, reconnecting: true))
+        #expect(!navigation.offersHome(supported: false, reconnecting: false))
+        navigation = WorkspaceNavigation()
+        #expect(!navigation.offersHome(supported: false, reconnecting: true))
+    }
+}
