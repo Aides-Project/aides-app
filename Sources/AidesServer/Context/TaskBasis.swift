@@ -190,7 +190,9 @@ extension ContextRequest {
         let instruction = temporary ?? message.text
         let approved = Set(selection?.approved ?? [])
         let copies = Set(selection?.documents ?? [])
-        var intent = LookupIntent(instruction, hasPickedCopies:!copies.isEmpty)
+        // The temporal scope check masks quotations. Resolve titles from
+        // the original text so a quoted filename in a veto survives.
+        var intent = LookupIntent(message.text, hasPickedCopies:!copies.isEmpty)
         // A local pick does not erase a narrower list of named titles.
         // An open comparison still follows the ordinary lookup path.
         let selectedRead = local && !work.approvedCloud && selection?.libraryChoice == true &&
