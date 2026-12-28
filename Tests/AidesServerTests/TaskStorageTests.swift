@@ -33,7 +33,7 @@ struct TaskStorageTests {
         let claim = try await chat.submit("Compare the selected accounts.")
         let id = claim.run.id
         let protected = try await version(service)
-        #expect(protected > ServerState.componentEditSchema)
+        #expect(protected == (editing ? ServerState.taskEditSchema : ServerState.taskSchema))
         _ = try await service.store.recordProgress(claim, stepID: UUID(), expectedStep: 0, phase: .searching,
             checkpoint: .init(claim: claim, step: 1))
         #expect(try await version(service) == protected)
@@ -48,10 +48,16 @@ struct TaskStorageTests {
             try TaskLedger(tx).resumeCheckpoint(claim, in: state)
         }
         #expect(saved?.continuation?.goalSequence == 0)
+        // Waiting created a Home entry. The task fence may disappear
+        // after cancellation, but an existing Home ledger still needs its own.
+        try #require(restored.homeAgent != nil)
+        let both = editing ? ServerState.homeTaskEditSchema : ServerState.homeTaskSchema
+        #expect(try await version(restarted) == both)
         _ = try await restarted.resumeTask(id, deviceID: f.peer)
-        #expect(try await version(restarted) == protected)
+        #expect(try await version(restarted) == both)
         _ = try await restarted.cancelTask(id, deviceID: f.owner)
-        #expect(try await version(restarted) == ordinary)
+        #expect(try await version(restarted) == (editing ? ServerState.homeEditSchema : ServerState.homeSchema))
+        #expect(await restarted.store.snapshot().schemaVersion == ordinary)
         let remaining = try await restarted.store.inspect { _, tx in
             try tx.number("SELECT count(*) FROM sync_v1_checkpoint WHERE task=?", [.id(id)])
         }
