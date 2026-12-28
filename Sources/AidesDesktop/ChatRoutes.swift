@@ -9,6 +9,13 @@ struct ChatRequest: Encodable {
     let areaID: UUID?
     let automaticallyTitle = true
 
+    @MainActor static func opening(_ text: String, in draft: Chat, id: UUID,
+                                   selection: TurnSelection?, attached: Bool) -> Self {
+        let title = String(text.prefix(while: { !$0.isNewline }).prefix(72)).trimmed
+        return Self(id: id, title: title.isEmpty ? L10n.text("New Chat") : title,
+                    projectID: draft.projectID, areaID: draft.areaID)
+    }
+
     func matches(_ chat: Chat) -> Bool {
         chat.role == .task && chat.projectID == projectID && chat.areaID == areaID && chat.archivedAt == nil
     }

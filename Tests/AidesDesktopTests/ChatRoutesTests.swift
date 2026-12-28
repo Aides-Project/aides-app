@@ -7,6 +7,38 @@ import Testing
 struct ChatRoutesTests {
     private let home = ChatRequest(id: UUID(), title: "Review", projectID: nil, areaID: nil)
 
+    @Test(arguments: ["ordinary", "message", "selection", "upload", "sensitive", "credential"])
+    func creationNeverCarriesAnUnsubmittedDraft(_ source: String) async throws {
+        let draft = Chat(title: "", role: .task, projectID: UUID(), areaID: UUID())
+        var selection: TurnSelection?
+        var text = "Workshop DRIFT48\nAdditional private wording"
+        switch source {
+        case "message":
+            selection = TurnSelection(revision: 1)
+            selection?.messageOnly = true
+        case "selection":
+            selection = TurnSelection(revision: 2)
+            selection?.selectedOnly = true
+            selection?.documents = [UUID()]
+        case "sensitive": text += "\nMedical record"
+        case "credential": text += "\npassword: EXAMPLE-CODE"
+        default: break
+        }
+        let request = ChatRequest.opening(text, in: draft, id: draft.id, selection: selection,
+                                          attached: source == "upload")
+        let encoded = try AppJSON.encoder().encode(request)
+        let body = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        #expect(!String(decoding: encoded, as: UTF8.self).contains("DRIFT48"))
+        #expect(body["automaticallyTitle"] as? Bool == (source == "ordinary"))
+        let title = try #require(body["title"] as? String)
+        // Creating a chat and submitting its first turn are two writes.
+        // This is the entire remote object if submission fails or is cancelled.
+        let shell = Chat(title: title, role: .task, projectID: draft.projectID, areaID: draft.areaID,
+                         id: draft.id, awaitsAutomaticTitle: request.automaticallyTitle ? true : nil)
+        let id = try await ChatRoutes.chats.create(request, known: []) { _ in [shell] }
+        #expect(id == draft.id && shell.title == L10n.text("New Chat") && shell.messages.isEmpty)
+    }
+
     @Test(arguments: [true, false])
     func pathsAreChosenBeforePosting(syncAvailable: Bool) async throws {
         let routes = ChatRoutes(syncAvailable: syncAvailable)

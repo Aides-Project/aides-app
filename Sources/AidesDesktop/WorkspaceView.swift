@@ -744,10 +744,10 @@ struct WorkspaceView: View {
         approval: ChatSubmissionApproval, from pendingChat: Chat, at destination: DraftChatLocation
     ) async {
         let revision = workspace.workspaceResetRevision
-        let title = String(message.prefix(while: { !$0.isNewline }).prefix(72)).trimmed
-        guard let id = await workspace.createChat(title.isEmpty ? L10n.text("New Chat") : title,
-                                                  areaID: pendingChat.areaID, projectID: pendingChat.projectID,
-                                                  id: createdChatIDs[pendingChat.id] ?? pendingChat.id),
+        let request = ChatRequest.opening(message, in: pendingChat,
+            id: createdChatIDs[pendingChat.id] ?? pendingChat.id,
+            selection: workspace.turnSelections[pendingChat.id], attached: !attachments.isEmpty)
+        guard let id = await workspace.createChat(request),
               workspace.workspaceResetRevision == revision else { return }
         if id != pendingChat.id { createdChatIDs[pendingChat.id] = id }
         guard await workspace.send(message, in: id, modelID: model.id,

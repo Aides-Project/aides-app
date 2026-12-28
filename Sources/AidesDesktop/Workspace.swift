@@ -1063,8 +1063,8 @@ final class Workspace {
 
     private var chatRoutes: ChatRoutes { ChatRoutes(syncAvailable: syncCursor != nil) }
 
-    func createChat(_ title: String, areaID: UUID?, projectID: UUID?, id: UUID) async -> UUID? {
-        let request = ChatRequest(id: id, title: title, projectID: projectID, areaID: areaID)
+    func createChat(_ request: ChatRequest) async -> UUID? {
+        let id = request.id
         if let existing = state.chats.first(where: { $0.id == id }) {
             return request.matches(existing) ? id : nil
         }
@@ -1072,7 +1072,8 @@ final class Workspace {
         await perform {
             if isPreview {
                 try updatePreviewWorkspace { next in
-                    next.chats.append(Chat(title: title, role: .task, projectID: projectID, areaID: areaID, id: id))
+                    next.chats.append(Chat(title: request.title, role: .task, projectID: request.projectID,
+                                           areaID: request.areaID, id: id))
                 }
                 created = id
                 return
