@@ -38,6 +38,24 @@ enum DecisionResponse {
 }
 
 extension TaskContext {
+    /// Recognize the field reference only. The complete user utterance,
+    /// including any qualifications, remains the evidence for the reply.
+    private static func undoTarget(_ text: String) -> String? {
+        guard text.utf8.count <= 320, text.contains("撤") || text.lowercased().contains("undo "),
+              !text.contains(where: { "?？".contains($0) }),
+              RecallPolicy.direct(text) == text else { return nil }
+        let line = text.lowercased()
+        guard !line.contains(/如果|假设|\b(?:if|unless|when)\b/) else { return nil }
+        let clause = line.prefix { !"，,。.!！;；\n".contains($0) }
+        if let match = clause.wholeMatch(of: /(?:请)?(?:只)?撤[销回]([\p{L}\d]{1,28}?)(?:的)?(?:修改|改动|更正)/) {
+            return String(match.1)
+        }
+        if let match = clause.wholeMatch(of: /(?:please )?undo (?:only )?(?:the )?change to (?:the )?([\p{L}\d ]{1,28})/) {
+            return String(match.1)
+        }
+        return nil
+    }
+
     /// Reuse only the uninterrupted, authorized suffix. Protect the group
     /// together on the first fit and any retry against the actual template.
     mutating func retainDecisions(_ question: String, in history: ChatHistory, recent: Set<UUID>, ranked: [UUID]) {
@@ -46,7 +64,10 @@ extension TaskContext {
         let lastMention = history.keyed?.lastMention
         for i in turns.indices.reversed() where i > turns.startIndex {
             let decision = turns[i][0]
-            guard let response = DecisionResponse(decision.text) ?? (lastMention == decision.id ? .change : nil) else { continue }
+            let direct = DecisionResponse(decision.text)
+            let named = direct == nil && history.keyed == nil ? Self.undoTarget(decision.text) : nil
+            guard let response = direct ?? (named != nil ? .undo(1) : (lastMention == decision.id ? .change : nil))
+            else { continue }
             guard !Self.historical(question), !Self.startsScope(question), !Self.hasChoice(question) else { return }
             let request = turns[i - 1][0], answer = turns[i - 1][1]
             let query = HistoryQuery(String(question.prefix { !"?？".contains($0) }))
@@ -82,10 +103,17 @@ extension TaskContext {
                     users = versions
                     field = nil
                 } else {
-                    guard let versions = Self.fieldVersions(in: turns[..<i]),
+                    guard let versions = Self.fieldVersions(in: turns[..<i], named: named),
                           Self.continues(question) || question.lowercased().contains(versions.field) else { return }
                     users = versions.users
                     field = versions.field
+                }
+                if named != nil {
+                    // The initial message may contain other fields that
+                    // were NOT restored. Never label it as the chosen version.
+                    group = users.map { ($0, nil) }
+                    group.append((decision, .rollback))
+                    break
                 }
                 guard users.count > count else { return }
                 let index = users.count - count - 1

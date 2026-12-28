@@ -202,10 +202,12 @@ struct TaskContext {
         return []
     }
 
-    /// A version history requires one declared field and consecutive
-    /// changes to that field. Never undo another field by proximity.
-    static func fieldVersions(in turns: ArraySlice<[Message]>) -> (field: String, users: [Message])? {
-        var field: String?
+    /// An unnamed undo needs consecutive changes to one field. An
+    /// explicitly named field can be interleaved only with direct edits
+    /// of other fields from that same, unambiguous declaration.
+    static func fieldVersions(in turns: ArraySlice<[Message]>, named: String? = nil)
+        -> (field: String, users: [Message])? {
+        var changes = Set<String>()
         var users = [Message]()
         for pair in turns.suffix(5).reversed() {
             let user = pair[0]
@@ -214,17 +216,17 @@ struct TaskContext {
             guard let first = entries.first, entries.map(\.1).joined(separator: "\n") == user.text else { return nil }
             users.append(user)
             if case .boundary("task") = first.0 {
-                guard let field else { return nil }
+                guard let field = named ?? changes.first, changes.contains(field) else { return nil }
                 var declared = Set<String>()
                 for entry in entries.dropFirst() {
                     guard case let .field(name) = entry.0, declared.insert(name).inserted else { return nil }
                 }
-                return declared.contains(field) ? (field, Array(users.reversed())) : nil
+                return changes.isSubset(of: declared) ? (field, Array(users.reversed())) : nil
             }
             guard entries.count == 1, case let .correction(name) = first.0,
-                  field == nil || field == name,
+                  named != nil || changes.isEmpty || changes.contains(name),
                   !matches(user.text, #"[,，;；]|如果|假设|\b(?:if|unless|when)\b"#) else { return nil }
-            field = name
+            changes.insert(name)
         }
         return nil
     }
