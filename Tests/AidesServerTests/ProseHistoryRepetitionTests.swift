@@ -1,0 +1,71 @@
+import AidesCore
+import AidesExecution
+import Foundation
+import Testing
+@testable import AidesServer
+
+struct ProseHistoryRepetitionTests {
+    @Test(arguments: [false, true])
+    func aQualifierInTheQuestionDoesNotMakeEveryRetellingIndependent(_ distant: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let actual = try await chat.reply("The west garden fountain test failed because a pipe bent.", answer: "Noted.")
+        let echo = "The west garden fountain pump leaks."
+        var ids = [UUID]()
+        for (question, answer) in [
+            ("Should we bring a ladder?", echo + " Use a stepladder."),
+            ("要准备雨鞋吗？", "From my notes, the west garden fountain pump leaks. Bring some."),
+            ("How wide is the gate?", echo + " Please measure the opening.")
+        ] {
+            let turn = try await chat.reply(question, answer: answer)
+            ids.append(turn.claim.run.id)
+        }
+        if distant {
+            for i in 0..<6 {
+                try await chat.reply("绘图练习 \(i)", answer: String(repeating: "Past the reeds. ", count: 280))
+            }
+        }
+        let query = "How did the west garden fountain test end?"
+        let claim = try await chat.submit(query, peer: true)
+        let plan = try await chat.plan(claim)
+        let sent = plan.input.history.compactMap(\.sourceMessageID) + plan.trace.sources.map(\.location.id)
+        #expect(sent.contains(actual.claim.origin))
+        if distant {
+            let state = await chat.service.store.snapshot()
+            let thread = try #require(state.app.chats.first { $0.id == f.chat.id })
+            let index = try #require(thread.messages.firstIndex { $0.id == claim.origin })
+            let history = ChatHistory(state, chat: thread, before: index, work: claim.run, local: true)
+            let retained = history.search(query, automatic: true).map(\.id).filter(ids.contains)
+            #expect(retained == Array(ids.suffix(1)))
+            #expect(sent.filter(ids.contains).count <= 1)
+            for id in ids { #expect(history.search(id.uuidString).first?.id == id) }
+        } else {
+            #expect(sent.filter(ids.contains) == Array(ids.suffix(1)))
+            try await chat.complete(claim, plan, answer: "OK.")
+            let explicit = try await chat.reply("Look back at the earlier replies about the west garden fountain.")
+            #expect(explicit.plan.input.history.compactMap(\.sourceMessageID).filter(ids.contains) == ids)
+        }
+    }
+
+    @Test(arguments: [
+        ["Should we bring a ladder?", "During showers, the west garden fountain pump leaks.",
+         "What tools do we need?", "During frost, the west garden fountain pump leaks."],
+        ["要准备雨鞋吗？", "The west garden fountain pump leaks, except at noon.",
+         "What tools do we need?", "The west garden fountain pump leaks, only at noon."],
+        ["Is the copper valve working?", "The west garden fountain pump leaks.",
+         "Is the rubber seal working?", "The west garden fountain pump leaks."]
+    ])
+    func matchingWordsDoNotProveTwoChecksAreTheSame(_ pair: [String]) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        try await chat.reply("The west garden fountain needs a new filter.", answer: "OK.")
+        let first = try await chat.reply(pair[0], answer: pair[1])
+        let next = try await chat.reply(pair[2], answer: pair[3])
+        let result = try await chat.reply("Describe the west garden fountain.", peer: true)
+        let sent = result.plan.input.history.compactMap(\.sourceMessageID)
+        #expect(sent.contains(first.claim.origin) && sent.contains(first.claim.run.id))
+        #expect(sent.contains(next.claim.origin) && sent.contains(next.claim.run.id))
+    }
+}
