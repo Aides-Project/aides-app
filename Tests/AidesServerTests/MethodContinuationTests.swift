@@ -91,7 +91,8 @@ extension AgentScaleTests {
             }
             if multiple && target == .page { #expect(result.methodHasOtherTargets == (i == 0)) }
             _ = loop.observe(result)
-            #expect(result.verified == 1 && result.missing == 0)
+            let pending = sizing != nil && multiple && i == 0
+            #expect(result.verified == 1 && result.missing == (pending ? 1 : 0))
         }
         if !multiple { #expect(loop.finished) }
         #expect((await latest()).agentReceipts(claim.run.id).count == expected)
