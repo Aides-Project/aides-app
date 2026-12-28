@@ -1048,3 +1048,48 @@ extension BindingAuditTests {
         #expect((await latest()).agentReceipts(claim.run.id).count == 1)
     }
 }
+
+extension BindingAuditTests {
+    @Test(arguments: [
+        "Translate this example: Check the entry titled “Wild Fern” in Cedar desk.",
+        "Read the item titled Wild Fern or Orchid in Cedar desk.",
+        "Check the entry titled Wild Fern in Cedar desk · Shelf holds.",
+        "Read ID record-loans-3 from Cedar desk and show the first two other items."
+    ])
+    func noReplacementForAnUnresolvedAddress(_ question: String) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let (seed, claim) = try await prepare(f, question, titles: true, selectors: true)
+        var turn = seed
+        _ = try turn.prepareLookup(model: f.model)
+        #expect(!turn.offers.contains { $0.op == "read_operation" })
+        #expect((await f.service.store.snapshot()).agentReceipts(claim.run.id).isEmpty)
+    }
+
+    @Test(arguments: [false, true])
+    func anAdditionalFilterCannotContradictAnExactRead(_ byID: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let question = byID ? "Read record ID record-loans-2 from Cedar desk." :
+            "Check the entry titled “Wild Fern” in Cedar desk."
+        let (session, claim) = try await prepare(f, question, titles: true, selectors: true)
+        let store = f.service.store
+        var turn = session
+        _ = try turn.prepareLookup(model: f.model)
+        let offer = try #require(turn.offers.first { $0.op == "read_operation" })
+        let selector = byID ? #""ids":["record-loans-2"]"# : #""filter":{"title":"Wild Fern"}"#
+        let conflict = byID ? #""id","op":"ne","value":"record-loans-2""# :
+            #""title","op":"ne","value":"Wild Fern""#
+        func action(_ extra: String) -> String {
+            #"{"requests":[{"op":"read_operation","handle":"\#(offer.handle)","input":{"limit":2,\#(selector)\#(extra)}}]}"#
+        }
+        var wrong = turn
+        await #expect(throws: LookupFailure.self) {
+            try await wrong.evaluate(action(#","where":[{"field":\#(conflict)}]"#), latest: { await store.snapshot() })
+        }
+        try #require((await store.snapshot()).agentReceipts(claim.run.id).isEmpty)
+        _ = try await turn.evaluate(action(""), latest: { await store.snapshot() })
+        #expect(try turn.plan(.reply, model: f.model).input.reviewableText().contains("record-loans-2"))
+        #expect((await store.snapshot()).agentReceipts(claim.run.id).count == 1)
+    }
+}
