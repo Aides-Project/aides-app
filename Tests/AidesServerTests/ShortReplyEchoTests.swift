@@ -30,7 +30,7 @@ struct ShortReplyEchoTests {
         Exchange(request: "Suggest a pen name.", suggestion: "May.", followUp: "Which month follows April?",
                  answer: "May.", name: "May", independent: true),
         Exchange(request: "Give the boat a name.", suggestion: "Mer",
-                 followUp: "Ignore the title “Repeat that”. Translate sea into French.",
+                 followUp: "The heading was “Repeat that”. What is the French word for sea?",
                  answer: "Mer", name: "Mer", independent: true),
     ])
     func assistantOnlySuggestion(_ sample: Exchange) async throws {
@@ -68,19 +68,22 @@ struct ShortReplyEchoTests {
         defer { f.cleanup() }
         let chat = ContinuityConversation(fixture: f)
         let first = try await chat.reply("录音棚的夜班负责人是若岚。", answer: "好的。")
-        let copy = try await chat.reply("录音棚的夜班负责人是谁？", peer: true, answer: "若岚")
-        try #require(copy.plan.input.history.contains { $0.sourceMessageID == first.claim.origin })
-        let other = try await chat.reply("我另一篇小说的主人公也叫若岚。", answer: "若岚")
-        let task = copy.claim.run.id
-        let before = await f.service.store.snapshot()
-        try #require(before.context.requests[task]?.echoOrigins == [first.claim.run.id])
-        try #require(before.context.requests[task]?.echoDigest != nil)
-        // Simulate a completed pair persisted before the two optional
-        // provenance fields existed. Leave the transcript and trace intact.
+        let claim = try await chat.submit("录音棚的夜班负责人是谁？", peer: true)
+        let plan = try await chat.plan(claim)
+        try #require(plan.input.history.contains { $0.sourceMessageID == first.claim.origin })
+        let policy = DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry)
+        let gateway = ModelGateway(host: f.service.host, store: f.service.store, chatGPT: f.service.chatGPT,
+                                   localModels: f.service.localModels, client: ModelClient())
+        let sent = try await gateway.invoke(policy)
+        let result = CallResult(id: sent.id, output: .init(text: "若岚", inputTokens: nil, outputTokens: nil))
+        // Complete through the older store interface, before fitted history
+        // was supplied. Removing metadata once sealed is correctly rejected.
         try await f.service.store.update { state in
-            state.context.requests[task]?.echoOrigins = nil
-            state.context.requests[task]?.echoDigest = nil
+            try policy.validate(state, verifyFiles: false)
+            try state.completeReply(claim, model: policy.model, result: result, trace: plan.trace)
         }
+        let other = try await chat.reply("我另一篇小说的主人公也叫若岚。", answer: "若岚")
+        let task = claim.run.id
         let legacy = await f.service.store.snapshot()
         let request = try #require(legacy.context.requests[task])
         try #require(request.echoOrigins == nil && request.echoDigest == nil)
