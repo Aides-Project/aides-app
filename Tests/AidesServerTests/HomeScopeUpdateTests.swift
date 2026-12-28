@@ -5,6 +5,63 @@ import Testing
 @testable import AidesServer
 
 struct HomeScopeUpdateTests {
+    @Test func qualifyingADeviceCannotFillTheOppositeRole() async throws {
+        for (ask, wrong, correct) in [
+            ("列出目标设备为 Elm 的失败任务", "来源是 MacBook", "MacBook"),
+            ("List failed tasks targeting Elm", "The source is MacBook", "MacBook"),
+            ("List failed tasks from Elm", "Assigned to Studio", "Studio")
+        ] {
+            let story = """
+            {"id":"role-repair","fixture":"tasks","tasks":[
+              {"id":"a","title":"Correct","status":"failed","device":"owner","target":"peer"},
+              {"id":"b","title":"Reversed","status":"failed","device":"peer","target":"owner"}],"events":[
+              {"op":"ask","conversation":"p","text":"\(ask)","inspectPlan":true},
+              {"op":"restart"},
+              {"op":"ask","conversation":"p","text":"\(wrong)","inspectPlan":true},
+              {"op":"ask","conversation":"p","text":"\(correct)","inspectPlan":true}
+            ]}
+            """
+            let steps = try await HomeReplay.run(Data(story.utf8)).steps
+            for index in [0, 2] {
+                let plan = try #require(steps[index].plan)
+                #expect(plan.pendingDevice && plan.shown == 0 && !plan.permitsGeneration, "\(ask) \(index)")
+            }
+            let turn = try #require(steps[3].snapshot?.conversations.first?.turns.last)
+            #expect(turn.answer.contains("Correct") && !turn.answer.contains("Reversed"), "\(ask)")
+        }
+    }
+
+    @Test func aRoleAnswerRetainsTheOtherRestrictionThroughRestartAndCount() async throws {
+        for (ask, device, role) in [
+            ("List failed tasks assigned to Studio", "I am referring to MacBook", "origin"),
+            ("列出目标设备为 Studio 的失败任务", "我提到的是 MacBook", "发起端"),
+            ("List failed tasks from MacBook", "I am referring to Studio", "target")
+        ] {
+            let story = """
+            {"id":"two-roles","fixture":"tasks","tasks":[
+              {"id":"a","title":"Correct","status":"failed","device":"peer","target":"owner"},
+              {"id":"b","title":"Origin only","status":"failed","device":"peer","target":"peer"},
+              {"id":"c","title":"Target only","status":"failed","device":"owner","target":"owner"},
+              {"id":"d","title":"Queued","status":"queued","device":"peer","target":"owner"}],"events":[
+              {"op":"ask","conversation":"p","text":"\(ask)","inspectPlan":true},
+              {"op":"ask","conversation":"p","text":"\(device)","inspectPlan":true},
+              {"op":"restart"},
+              {"op":"ask","conversation":"p","text":"\(role)","inspectPlan":true},
+              {"op":"restart"},
+              {"op":"ask","conversation":"p","text":"How many in total?","inspectPlan":true}
+            ]}
+            """
+            let steps = try await HomeReplay.run(Data(story.utf8)).steps
+            #expect(steps[0].plan?.totalMatches == 2)
+            #expect(steps[1].plan?.pendingDevice == true && steps[1].plan?.shown == 0)
+            for index in [3, 5] {
+                let result = try #require(steps[index].plan)
+                #expect(!result.permitsGeneration && result.totalMatches == 1, "\(role) \(index)")
+            }
+            #expect(steps[3].snapshot?.conversations.first?.turns.last?.answer.contains("Correct") == true)
+        }
+    }
+
     @Test func aDeviceDescriptionCannotConsumeATitleCountOrDraftRequest() async throws {
         for (start, complete, draft) in [
             ("“Orchid”里来自我的笔记本的那一项呢？", "“Orchid”里来自 MacBook 的那一项呢？", false),
