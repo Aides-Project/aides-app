@@ -98,20 +98,41 @@ extension HomeAgentDesktopTests {
                 host.layoutSubtreeIfNeeded()
                 if ready() { return }
             }
-            try #require(ready(), sourceLocation: site)
+            let scroll = timeline(host)
+            let clip = scroll?.contentView.bounds ?? .zero
+            let height = scroll?.documentView?.bounds.height ?? 0
+            try #require(ready(), "Hidden chat viewport \(clip), document height \(height), draft length \(route.draft.count)",
+                         sourceLocation: site)
         }
-        try await settle { (timeline(host)?.contentView.bounds.minY ?? 0) > 500 }
+        try await settle { composer(in: host) != nil && (timeline(host)?.contentView.bounds.minY ?? 0) > 500 }
         let range = NSRange(location: 2, length: 6)
         let draft = "My ordinary chat draft"
         do {
             let field = try #require(composer(in: host))
             try #require(window.makeFirstResponder(field))
             field.insertText(draft, replacementRange: .init(location: 0, length: 0))
-            field.setSelectedRange(range)
+            try await settle { route.draft == draft && composer(in: host)?.string == draft }
+            // Inserting text can resize the composer. Until both heights
+            // settle, the timeline follows the moving bottom of the reply
+            // and can replace a programmatic scroll in the same layout pass.
+            var previous: (document: CGFloat, clip: CGFloat)?
+            var samples = 0
+            try await settle {
+                guard let scroll = timeline(host), let document = scroll.documentView else { return false }
+                let clip = scroll.contentView.bounds
+                let atEnd = clip.minY > 500 && abs(document.bounds.maxY - clip.maxY) < 2
+                let stable = previous?.document == document.bounds.height && previous?.clip == clip.height
+                previous = (document.bounds.height, clip.height)
+                samples = atEnd && stable ? samples + 1 : 0
+                return samples >= 2
+            }
+            let editor = try #require(composer(in: host))
+            editor.setSelectedRange(range)
             let scroll = try #require(timeline(host))
             scroll.contentView.scroll(to: .init(x: 0, y: 240))
             scroll.reflectScrolledClipView(scroll.contentView)
-            try await settle { abs(scroll.contentView.bounds.minY - 240) < 2 && route.draft == draft }
+            try await settle { abs(scroll.contentView.bounds.minY - 240) < 2 }
+            #expect(route.draft == draft && editor.selectedRange() == range)
         }
         route.reading.draft = "Only for Home"
         route.overview = true
