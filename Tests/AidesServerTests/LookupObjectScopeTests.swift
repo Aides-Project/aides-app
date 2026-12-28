@@ -30,7 +30,24 @@ struct LookupObjectScopeTests {
         ("请只执行第二条请求：“查阅 North.md。”和“打开 Tide.md 再删除 North.md。”", false),
         ("请只执行第二条请求：“查阅 North.md。”和“打开 Tide.md。”等我确认。", false),
         ("Execute the first instruction only: ‘Read Tide.md.’ and ‘Read Tide.md.’", false),
-        ("Execute the second instruction only: ‘Read Tide.md.’ and ‘Open Missing.md.’", false)
+        ("Execute the second instruction only: ‘Read Tide.md.’ and ‘Open Missing.md.’", false),
+        ("以下两条引文：“请打开 North.md。”和“请查阅 Tide.md。”请只执行后一句。", true),
+        ("Two quotes: ‘Read North.md.’ and ‘Open Tide.md.’ Execute just the second quoted request.", true),
+        ("“查阅North.md”，“打开Tide.md”。请只按第二条执行。", true),
+        ("1. ‘Read North.md.’ 2. ‘Read Tide.md.’ Please execute only the latter instruction.", true),
+        ("第一条：“打开North.md。” 第二条：“查阅Tide.md。” 请只执行第二条。", true),
+        ("Do not use skills. ‘Open North.md.’ and ‘Read Tide.md.’ Execute only the second.", true),
+        ("“打开North.md”和“读取Tide.md”。请只执行后一个，不用技能。", true),
+        ("‘Read North.md’ and ‘Read Tide.md’. Read the second instruction.", false),
+        ("“打开North.md”和“读取Tide.md”。请阅读第二句。", false),
+        ("‘Read North.md.’ and ‘Read Tide.md.’ Translate only the latter quote.", false),
+        ("‘Read North.md.’ and ‘Read Tide.md.’ Do not execute the latter instruction.", false),
+        ("‘Read North.md.’ and ‘Read Tide.md.’ Execute either instruction.", false),
+        ("不要读取任何文档。‘打开North.md’和‘读取Tide.md’。只执行后一个。", false),
+        ("‘Read North.md.’ and ‘Open Twin.md.’ Execute only the latter.", false),
+        ("1. ‘Read North.md.’ 1. ‘Read Tide.md.’ Execute only the second.", false),
+        ("Two requests: ‘Read North.md.’ and ‘Read Tide.md and open North.md.’ Execute the latter.", false),
+        ("‘Read North.md.’ and ‘Read Tide.md.’ Execute only the second unless I say otherwise.", false)
     ])
     func onlyTheIndependentReadIsAuthorized(_ question: String, _ read: Bool) async throws {
         let f = try await OperationFixture()
@@ -55,7 +72,10 @@ struct LookupObjectScopeTests {
                 return doc
             }
             let doc = try copy("Tide.md", "Pier FM23")
-            state.documents = [doc, try copy("North.md", "Hill NZ65")]
+            // Distinct names collapse to the same lookup key. The host must
+            // never pick a copy of the ambiguous title by list order.
+            state.documents = [doc, try copy("North.md", "Hill NZ65"),
+                               try copy("Twin.md", "North AB11"), try copy("TWIN.md", "South CD21")]
             return doc
         }
         let claim = try await chat.submit(question, peer: true)
@@ -74,7 +94,7 @@ struct LookupObjectScopeTests {
         let plan = try turn.plan(.reply, model: f.model)
         let sent = try plan.input.reviewableText()
         #expect(sent.contains("FM23") == read)
-        #expect(!sent.contains("NZ65"))
+        #expect(!sent.contains("NZ65") && !sent.contains("AB11") && !sent.contains("CD21"))
         #expect(Set(audit.physicalReads) == expected)
         try await chat.complete(claim, plan)
     }
