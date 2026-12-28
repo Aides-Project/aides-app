@@ -560,7 +560,8 @@ extension BindingAuditTests {
         ("本轮取样的前置条件见[规则](references/details.md)。", true),
         ("Required input\n[Daily rules](references/details.md)", true),
         ("Optional background: [examples](references/details.md)", false),
-        ("Return the requested records in their original order.", false)
+        ("Return the requested records in their original order.", false),
+        ("Save the draft for approval. Changes require reviewing one record.", false)
     ])
     func manualGuideWithAnotherAccount(_ rule: String, _ prerequisite: Bool) async throws {
         let f = try await OperationFixture()
@@ -660,6 +661,7 @@ extension BindingAuditTests {
 extension BindingAuditTests {
     @Test(arguments: [("Find the record titled Wild Fern in Cedar desk.", true),
                       ("在 Cedar desk 中查找标题为 Wild Fern 的记录。", true),
+                      ("Show the entry titled Wild Fern in Records.", true),
                       ("Show the titles of the first two records from Cedar desk.", false)],
           [false, true])
     func exactRecordTitle(_ request: (String, Bool), _ useWhere: Bool) async throws {
