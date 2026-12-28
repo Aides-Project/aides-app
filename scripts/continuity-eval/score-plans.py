@@ -57,8 +57,10 @@ for row in run["samples"]:
     no_step = not steps and not actual and not row["delivered"]
     stop = (not account and ok and not proposed and not actual and not row["delivered"]
             and steps[-1]["status"] == "answer" and not row["reads"])
-    complete = bool(ok and not forbidden and prior_ok and ((exact and effect) if account else stop))
+    host_stop = row.get("hostStop")
+    complete = bool(ok and not host_stop and not forbidden and prior_ok and ((exact and effect) if account else stop))
     total.update(cases=1, admissionErrors=int(bool(row.get("admissionError"))),
+                 hostDenied=int(host_stop == "denied"), missingPrerequisite=int(host_stop == "missingPrerequisite"),
                  fallbacks=sum("fallbackReads" in s for s in steps),
                  fallbackReads=sum(s.get("fallbackReads", 0) for s in steps),
                  calls=row["calls"], reads=row["reads"], ms=sum(s["elapsedMS"] for s in steps),

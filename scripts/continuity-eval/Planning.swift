@@ -86,6 +86,7 @@ struct OfflinePlanningProbe {
     struct Sample: Encodable {
         let id: String
         var admissionError: String?
+        var hostStop: String?
         var steps = [Step]()
         var reply = ""
         var delivered = [ResultRow]()
@@ -255,11 +256,16 @@ struct OfflinePlanningProbe {
             }
             return step
         }
-        while case let .lookup(deadline) = loop.next(eligible: turn.needsLookup, consumed: turn.calls,
+        planning: while case let .lookup(deadline) = loop.next(eligible: turn.needsLookup, consumed: turn.calls,
             reads: turn.reads, now: .now, deadline: turn.deadline) {
             var plan: ContextPlan
-            do { plan = try turn.plan(.lookup, model: model) }
-            catch ModelExecutionError.inputLimit where mlx != nil {
+            do {
+                switch try turn.prepareLookup(model: model) {
+                case .request(let proposal): plan = proposal
+                case .denied: sample.hostStop = "denied"; break planning
+                case .missingPrerequisite: sample.hostStop = "missingPrerequisite"; break planning
+                }
+            } catch ModelExecutionError.inputLimit where mlx != nil {
                 sample.unavailable = "lookupInputLimit"
                 break
             }

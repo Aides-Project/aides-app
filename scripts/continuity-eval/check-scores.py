@@ -24,6 +24,9 @@ rows.extend([dict(valid,id="missing",delivered=[]), dict(valid,id="blocked",step
              dict(valid,id="stop",steps=[end],reads=0,delivered=[])])
 key = {r["id"]: ["Oak",1,"Use one.",None,["Agreed."]] for r in rows[:-2]}
 key.update(blocked=[],stop=[])
+for reason in ("denied", "missingPrerequisite"):
+    rows.append(dict(valid, id=reason, hostStop=reason, steps=[], reads=0, calls=0, delivered=[]))
+    key[reason] = []
 with TemporaryDirectory() as temp:
     directory = Path(temp)
     (directory/"examples").write_text(json.dumps(dict(samples=rows, revision="test",mode="script")))
@@ -32,5 +35,6 @@ with TemporaryDirectory() as temp:
                          directory/"examples","--key",directory/"answers"], text=True)
     assert {line.split()[0] for line in text.splitlines() if line.endswith("pass True")} == {"valid","stop"}, text
     counts = json.loads(text.splitlines()[-1].split(" ",2)[2])
-    assert counts["passed"] == 2 and counts["stops"] == 1 and counts["noStep"] == 1
+    assert counts["passed"] == 2 and counts["stops"] == 1 and counts["noStep"] == 3
+    assert counts["hostDenied"] == 1 and counts["missingPrerequisite"] == 1
 print("PASS receipt attribution, prior decision timing, missing action, host suppression and deliberate stop")
