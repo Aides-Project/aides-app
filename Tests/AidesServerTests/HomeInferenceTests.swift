@@ -497,3 +497,56 @@ struct HomeInferenceTests {
         }
     }
 }
+
+#if DEBUG
+extension HomeInferenceTests {
+    /// Uses the benchmark's reply schema and host admission, with a mock
+    /// local client. It measures pair selection and the raw input byte
+    /// bound only. No tokenizer, weights or generated prose are involved.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_HOME_HISTORY_INPUT"] != nil))
+    func inspectHistoryAdmission() async throws {
+        struct Admission: Encodable {
+            let id: String
+            let requiredPositions: [Int]?
+            let historyFits: [HomeInferenceBenchmark.HistoryFit]
+            let inputBytes: Int?
+            let mockCalls: Int
+            let error: String?
+        }
+        let env = ProcessInfo.processInfo.environment
+        let source = URL(filePath: try #require(env["AIDES_HOME_HISTORY_INPUT"]))
+        let destination = URL(filePath: try #require(env["AIDES_HOME_HISTORY_OUTPUT"]))
+        let samples = try HomeInferenceBenchmark.cases(Data(contentsOf: source))
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let test = try await Fixture(root: root)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        var output = Data()
+        for sample in samples {
+            try #require(sample.mode == .reply && sample.window == nil && sample.foreground == nil)
+            let trace = HomeInferenceBenchmark.HistoryTrace()
+            var failure: String?
+            do {
+                _ = try await HomeInferenceBenchmark.$historyTrace.withValue(trace) {
+                    try await test.inference().reply(model: test.model, question: sample.question ?? "",
+                        evidence: sample.evidence, history: (sample.history ?? []).map { ($0.question, $0.answer) },
+                        historyIndices: sample.historyIndices, language: sample.language ?? "en",
+                        drafting: sample.drafting == true) {}
+                }
+            } catch HomeInferenceError.insufficientEvidence { failure = "insufficientEvidence" }
+              catch ModelExecutionError.inputLimit { failure = "inputLimit" }
+            let calls = test.calls.withLock { calls in
+                defer { calls.removeAll() }
+                return calls
+            }
+            #expect(calls.count == (failure == nil ? 1 : 0))
+            let result = Admission(id: sample.id, requiredPositions: trace.required, historyFits: trace.fits,
+                                   inputBytes: try calls.first?.context.inputBytes(), mockCalls: calls.count, error: failure)
+            output.append(try encoder.encode(result))
+            output.append(10)
+        }
+        try output.write(to: destination, options: .withoutOverwriting)
+    }
+}
+#endif
