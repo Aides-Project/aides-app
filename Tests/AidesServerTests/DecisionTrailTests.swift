@@ -108,3 +108,36 @@ struct DecisionTrailTests {
                         required: [changed.claim.origin, result.claim.origin], retire: result.claim.origin)
     }
 }
+
+extension DecisionTrailTests {
+    @Test(arguments: [8, 24, 27])
+    func anArchivedOfferKeepsTheUsersActualReplyAcrossTheSearchBoundary(_ pages: Int) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let offer = try await chat.reply("请帮我挑一个花市招牌的底色。", answer: "建议花市招牌的底色用孔雀蓝。")
+        let reply = try await chat.reply("好，就用这个，但只印一份样稿。", peer: true, answer: "明白。")
+        for day in 0..<pages {
+            try await chat.reply("日记练习 \(day)", answer: String(repeating: "A cold breeze moves over the ridge. ", count: 95))
+        }
+        try await check(chat, ask: "花市招牌的底色最后怎么定的？", required: [
+            offer.claim.origin, offer.claim.run.id, reply.claim.origin
+        ], retire: reply.claim.origin)
+    }
+
+    @Test(arguments: ["风筝巡游的岗亭最终定在哪里？", "风筝巡游的岗亭值守还要注意什么要求？"])
+    func eitherFocusKeepsThePartialWithdrawal(_ question: String) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        var ids = [UUID]()
+        for line in ["风筝巡游的岗亭设在西坡，值守须穿黄背心。", "把岗亭位置改到东湾，值守时改穿白外套，务必两人同行。",
+                     "撤回位置的调整。值守要求保持不变。"] {
+            let turn = try await chat.reply(line, answer: "好。")
+            ids.append(turn.claim.origin)
+        }
+        try await chat.reply("风筝巡游的岗亭装好了一块遮阳板。", answer: "知道了。")
+        try await fill(chat, archive: false)
+        try await check(chat, ask: question, required: ids, retire: ids.last)
+    }
+}
