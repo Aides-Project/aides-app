@@ -136,6 +136,10 @@ extension HomeReplyPlan {
             return chinese ? "你想查等你处理的任务，还是尚未确认有助手回复的任务？" :
                 "Do you mean tasks waiting for you, or tasks with no confirmed assistant reply?"
         }
+        if intent.topicClarification != nil {
+            return chinese ? "你想查从这台设备发起的任务，还是安排在这台设备执行的任务？" :
+                "Do you mean tasks submitted from that device or tasks assigned to run on it?"
+        }
         if query.deviceRole != nil || intent.amendsOrigin {
             return chinese ? "要按哪台设备查？请说明它是发起设备，还是安排执行的设备。" :
                 "Which device do you mean? Say whether it started the task or was assigned to run it."

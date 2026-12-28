@@ -154,7 +154,7 @@ enum HomeReplay {
                 return .unsupportedTime
             }
             if intent.asksForExternalProof || language.awaitedActor == .other { return .unsupportedAction }
-            if query.deviceRole != nil || intent.amendsOrigin { return .roleUnresolved }
+            if query.deviceRole != nil || intent.amendsOrigin || intent.topicClarification != nil { return .roleUnresolved }
             if anchor == .none && (language.refersToList || language.exceptionsOnly ||
                 query.focus == .more || query.requiresList || query.absolutePosition != nil) { return .noVerifiedScope }
             if page.issue == .uncertainFilter || !query.terms.isEmpty || language.unsupportedFilter {

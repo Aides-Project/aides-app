@@ -533,6 +533,13 @@ extension ServerState {
         if query.focus == .choose { return .init(.choose) }
         let saved = record?.overviewCursor
         let awaitingDevice = record?.pendingLookup != nil || record?.pendingOrigin != nil
+        // An alias alone cannot distinguish the initiator from the
+        // execution target. Preserve the cursor, but expose no rows until
+        // a following message supplies the role and the search is rechecked.
+        if saved != nil, !awaitingDevice, query.focus == .general,
+           intent.topicClarification != nil, homeDeviceAnswer(intent, caller: device) != nil {
+            return .init(.choose)
+        }
         let answering = awaitingDevice || (saved != nil && intent.deviceAnswerOnly &&
             (query.focus == .general || intent.originCorrection != nil))
         let supplied = answering ? homeDeviceAnswer(intent, caller: device) : nil

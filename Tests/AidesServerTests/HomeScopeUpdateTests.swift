@@ -49,6 +49,32 @@ struct HomeScopeUpdateTests {
         }
     }
 
+    @Test func aDeviceTopicNeedsARoleBeforeChangingTheList() async throws {
+        let story = """
+        {"id":"role","fixture":"tasks","tasks":[
+          {"id":"a","title":"Owner ledger","device":"owner","target":"peer"},
+          {"id":"b","title":"Peer ledger","device":"peer","target":"owner"},
+          {"id":"c","title":"Archive","device":"peer","status":"completed"}],"events":[
+          {"op":"ask","conversation":"q","text":"List queued tasks","inspectPlan":true},
+          {"op":"ask","conversation":"q","text":"I’m referring to MacBook","inspectPlan":true},
+          {"op":"ask","conversation":"q","text":"From MacBook","inspectPlan":true},
+          {"op":"ask","conversation":"q","text":"我提到的是 Studio","inspectPlan":true},
+          {"op":"ask","conversation":"q","text":"只看发起设备为 Studio 的","inspectPlan":true},
+          {"op":"ask","conversation":"q","text":"New topic. I'm talking about photosynthesis","inspectPlan":true}
+        ]}
+        """
+        let s = try await HomeReplay.run(Data(story.utf8)).steps
+        for i in [1, 3] {
+            let plan = try #require(s[i].plan)
+            #expect(plan.clarification == .roleUnresolved && !plan.permitsGeneration && plan.shown == 0)
+        }
+        for (i, title) in [(2, "Peer ledger"), (4, "Owner ledger")] {
+            #expect(s[i].plan?.totalMatches == 1 && s[i].plan?.permitsGeneration == false)
+            #expect(s[i].snapshot?.conversations.first?.turns.last?.answer.contains(title) == true)
+        }
+        #expect(s[5].plan?.permitsGeneration == true && s[5].plan?.evidenceCount == 0)
+    }
+
     @Test func unknownDeviceIsNotAnUnrelatedPrompt() async throws {
         let story = """
         {"id":"pending","fixture":"tasks","tasks":[

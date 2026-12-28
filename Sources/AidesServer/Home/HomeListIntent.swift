@@ -156,6 +156,11 @@ struct HomeListIntent {
         // subject of a source assertion. Keep its complete argument. An
         // exact unique authorized alias is still required by the host.
         let line = language.text
+        // In a restrictive nominal clause the final particle modifies
+        // the omitted task noun. Keep it in a bare device name.
+        if let match = line.wholeMatch(of: /(?:只|仅)(?:看|算|查)(?:来源|发起(?:端|设备))(?:为|是)\s*(.+?)\s*的/) {
+            return HomeOverviewQuery.key(String(match.1))
+        }
         if let match = line.wholeMatch(of: /(?:(?:the )?(?:source|origin|originating device) (?:is|was)\s+|(?:只(?:看|算))?(?:来源|发起(?:端|设备))(?:换成|改成|为|是)\s*)(.+)/) {
             return HomeOverviewQuery.key(String(match.1))
         }
@@ -168,6 +173,16 @@ struct HomeListIntent {
         let expression = /^(?:(?:i (?:mean|meant)|from|only from)\s+|(?:我?(?:指|说|问)(?:的)?是|来自|从)\s*)(.+)$/
         guard let value = language.text.wholeMatch(of: expression) else { return nil }
         return HomeOverviewQuery.key(String(value.1))
+    }
+
+    /// A topic correction supplies a noun, not a device role. Only the
+    /// caller's current search can make the distinction relevant.
+    var topicClarification: String? {
+        guard !quoted, !originVerb, !endsInQuestion, !language.workspace, language.states.isEmpty,
+              !language.replyPredicate, !language.unsupportedFilter, !language.continuation else { return nil }
+        let roleless = /(?:i(?:['’]m| am) (?:referring to|(?:talking|asking) about|speaking of)|(?:我)?(?:刚才)?(?:提到|提及|问到|说到)的?是)\s*(.+)/
+        guard let match = language.text.wholeMatch(of: roleless) else { return nil }
+        return HomeOverviewQuery.key(String(match.1))
     }
 
     /// When asked for a device, a short nominal answer is an attempted
@@ -291,7 +306,7 @@ extension ServerState {
         }
         guard !intent.quoted || intent.language.text.isEmpty else { return nil }
         let fragment = intent.language.text.replacing(/^(?:(?:only|just)\s+|只看\s*)/, with: "")
-        let answer = intent.clarifyingDevice ?? intent.originCorrection ??
+        let answer = intent.clarifyingDevice ?? intent.originCorrection ?? intent.topicClarification ??
             HomeOverviewQuery.key(intent.subject.label ?? fragment)
         guard !answer.isEmpty else { return nil }
         let matches = app.devices.filter { homeOverviewDeviceName($0.id).map(HomeOverviewQuery.key) == answer }
