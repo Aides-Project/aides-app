@@ -49,8 +49,12 @@ struct ReadConditions: Sendable {
         let command = #"\b(?:check|read|inspect|open|show|fetch|access)\b|[读查看]|打开|访问"#
         let quoted = text != raw && !operations.isEmpty
         let page = rowCeiling != nil && matches(#"\bfirst\b|前"#)
-        let alternatives = operations.contains { $0.explicit && Self.pagedList($0) } &&
-            operations.contains { !$0.explicit && Self.pagedList($0) } && matches(command)
+        let selectedList = operations.contains { $0.explicit && Self.pagedList($0) }
+        // Picking a list is not a request to execute a quotation. Look
+        // for an independent instruction outside it before inspecting names.
+        if quoted && selectedList && !page && !matches(command) { forbidden = true; return }
+        let alternatives = selectedList && (rowCeiling != nil || matches(command)) &&
+            operations.contains { !$0.explicit && Self.pagedList($0) }
         guard exclusive || quoted || page || alternatives else { return }
         guard raw.utf8.count <= 2048, let clauses = Self.bindingClauses(raw), clauses.count <= 32 else {
             forbidden = veto || !operations.isEmpty
@@ -69,6 +73,7 @@ struct ReadConditions: Sendable {
             } else { bindings[id] = op }
         }
         let labels = Dictionary(grouping: bindings.values) { $0.component.trimmingCharacters(in: .whitespaces).lowercased() }
+        let heads = Dictionary(grouping: labels.keys) { $0.split(separator: " ").first ?? "" }
         // A request inside a quotation is data. It cannot supply the
         // instruction or scope for a read, even on an approved account.
         func asksToRead(_ clause: String) -> Bool {
@@ -76,18 +81,20 @@ struct ReadConditions: Sendable {
         }
         let quotedRead = quoted && clauses.contains { _, literals in
             literals.contains { literal in
-                literal.isEmpty || asksToRead(literal) || labels.keys.contains { !$0.isEmpty && literal.contains($0) }
+                literal.isEmpty || asksToRead(literal) || labels.keys.contains { !$0.isEmpty && literal.contains($0) } ||
+                    literal.split { !$0.isASCII || !$0.isLetter }.contains { $0.count >= 3 && heads[$0] != nil }
             }
         }
         guard exclusive || page || alternatives || quotedRead else { return }
         let selectedIDs = Set(bindings.values.filter(\.explicit).map { $0.binding.id })
-        let heads = Dictionary(grouping: labels.keys) { $0.split(separator: " ").first ?? "" }
         var allowed = Set<UUID>(), excludedIDs = Set<UUID>()
         let start = #"(?:(?<![\w-])|(?:[只仅请]|\#(negative)|^\s*)(?:查[看阅询]?|读取?|看|打开|访问))"#
         let end = #"(?:(?![\w-]|\s+\d)|(?=的?(?:前|最多|至多)?[零一二两三四五六七八九十百千万几0-9]+(?:行|条|笔|项记录)))"#
         for (body, quotations) in clauses {
             let excluded = body.range(of: noRead, options: .regularExpression) != nil
-            guard excluded || asksToRead(body) || (page && !Self.pageCounts(body).isEmpty) else { continue }
+            let count = rowCeiling != nil && !Self.pageCounts(body).isEmpty
+            let instruction = excluded || asksToRead(body) || (page && count)
+            guard instruction || (selectedList && quotations.isEmpty && (exclusive || count)) else { continue }
             // A quoted argument can only match one whole, granted label.
             // Its contents never enter the command or quantity parser.
             guard quotations.allSatisfy({ labels[$0] != nil }) else { forbidden = true; return }
@@ -108,6 +115,15 @@ struct ReadConditions: Sendable {
                 partial = true
                 return heads[head]?.count == 1 && (excluded || sources.contains(where: \.explicit)) &&
                     body.range(of: #"(?<![\w-])"# + String(head) + #"\s*(?:only|的.*)?$"#, options: .regularExpression) != nil
+            }
+            if !instruction {
+                // A separate qualifier can conflict with the selected list,
+                // but it cannot supply a positive read instruction.
+                if partial && (named.count != 1 || !named.values.joined().contains(where: \.explicit)) {
+                    forbidden = true
+                    return
+                }
+                continue
             }
             if excluded {
                 if named.isEmpty { forbidden = true; return }
