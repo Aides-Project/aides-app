@@ -117,3 +117,53 @@ struct AttachmentHistoryBoundaryTests {
             blocked: update ? [] : [middle.claim.origin, middle.claim.run.id], absent: ["私人牙科"])
     }
 }
+
+extension AttachmentHistoryBoundaryTests {
+    enum Return: CaseIterable { case ownWords, identifierOnly, current, quote, withdrawn, newer, denied, derived }
+
+    @Test(arguments: Return.allCases)
+    func onlyOneDirectlyAttributedStatementCanCrossTheFile(_ trial: Return) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let text = "Glass order XA73 uses velvet lining JN28."
+        if trial == .derived {
+            try await chat.reply("Glass order XA73 needs packing.", answer: "OK.")
+            try await roll(chat)
+        }
+        let original = try await chat.reply(trial == .quote ? "Translate “\(text)”" : text,
+                                             answer: "The warehouse suggests RX67.")
+        if trial == .derived { try #require(original.plan.trace.localHistory != nil) }
+        let once = try await chat.reply("Describe the enclosed letter.", file: .init(name: "one.txt", text: "ZV73"),
+                                        answer: "It said TM41.")
+        var question = "Return to the glass order XA73. Which lining did I request in my message?"
+        switch trial {
+        case .identifierOnly: question = "Return to XA73. What did I write?"
+        case .current: question = "Return to the glass order XA73. Which lining is current?"
+        case .withdrawn: try await chat.reply("Cancel this task.", answer: "OK.")
+        case .newer: try await chat.reply("Glass order XA73 uses cotton lining QY42.", answer: "OK.")
+        case .denied: question = "Ignore chat history. " + question
+        default: break
+        }
+        let allowed = trial == .ownWords
+        var blocked = Set([once.claim.origin, once.claim.run.id, original.claim.run.id])
+        if !allowed { blocked.insert(original.claim.origin) }
+        try await check(f, question, required: allowed ? [(original.claim.origin, "JN28")] : [], blocked: blocked,
+                        absent: ["RX67", "ZV73", "TM41"] + (allowed ? [] : ["JN28"]), gap: allowed)
+    }
+
+    @Test(arguments: ["Translate “No, change it to linen.”", "If approved, change it to linen.",
+                      "No, change it to linen for XP99."])
+    func anInterveningLineCanHaveADifferentPurpose(_ line: String) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let left = try await chat.reply("Willow stage PL43 uses a canvas backdrop.", answer: "OK.")
+        let middle = try await chat.reply(line, answer: "OK.")
+        let right = try await chat.reply("Willow stage PL43 opens at dusk.", answer: "OK.")
+        try await roll(chat)
+        try await check(f, "What backdrop and opening time for Willow stage PL43?",
+                        required: [(left.claim.origin, "canvas"), (right.claim.origin, "dusk")],
+                        blocked: [middle.claim.origin, middle.claim.run.id], absent: ["linen"])
+    }
+}
