@@ -14,6 +14,7 @@ struct HomeAgentLedger: Codable, Equatable, Sendable {
         var delivery: Delivery?
         var assessedBy: UUID?
         var suggested = false
+        var firstTimeout: HomeObservation.Capacity?
         var capacityFailure: HomeObservation.Capacity?
         var hold: HomeTaskHold?
 

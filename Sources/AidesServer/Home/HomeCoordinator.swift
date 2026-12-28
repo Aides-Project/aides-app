@@ -176,29 +176,42 @@ struct HomeObservation: Sendable {
     var expectedReason: HomeAssessment.Reason { decision.expectedReason }
 
     func perform(in store: StateStore<ServerState>, assess: @Sendable () async throws -> HomeAssessment) async throws {
-        let result: HomeAssessment?
+        let result: HomeAssessment
         do {
             result = try await assess()
+        } catch HomeInferenceError.timeout {
+            return try await recordLimit(in: store, timeout: true)
         } catch MLXRuntimeError.contextExceeded, ModelExecutionError.inputLimit, ModelExecutionError.outputLimit {
             // Greedy observation over the same records and weights cannot
             // repair a truncated result by retrying on a timer. A different
             // source version, model or effective capacity can be reassessed.
-            result = nil
+            return try await recordLimit(in: store, timeout: false)
         }
         try Task.checkCancellation()
-        if let result {
-            try await store.commitHomeObservation(self, result: result)
-            return
-        }
-        try await store.update { state in
+        try await store.commitHomeObservation(self, result: result)
+    }
+
+    private func recordLimit(in store: StateStore<ServerState>, timeout: Bool) async throws {
+        try Task.checkCancellation()
+        let retry = try await store.update { state in
             try Task.checkCancellation()
             guard valid(in: state, now: .now) else { throw CancellationError() }
-            state.homeAgent?.entries[item.version]?.capacityFailure = Capacity(model, comparison: hasComparison)
+            let capacity = Capacity(model, comparison: hasComparison)
+            if timeout, state.homeAgent?.entries[item.version]?.firstTimeout != capacity {
+                state.homeAgent?.entries[item.version]?.firstTimeout = capacity
+                return true
+            }
+            state.homeAgent?.entries[item.version]?.firstTimeout = nil
+            state.homeAgent?.entries[item.version]?.capacityFailure = capacity
+            return false
         }
+        // Commit the first timeout before handing it to the ordinary backoff.
+        if retry { throw HomeInferenceError.timeout }
     }
 
     func commit(_ result: HomeAssessment, in state: inout ServerState, now: Date) throws {
         guard valid(in: state, now: now) else { throw CancellationError() }
+        state.homeAgent?.entries[item.version]?.firstTimeout = nil
         state.homeAgent?.entries[item.version]?.capacityFailure = nil
         state.homeAgent?.entries[item.version]?.assessedBy = model.id
         let suggested = result.reason == expectedReason &&
