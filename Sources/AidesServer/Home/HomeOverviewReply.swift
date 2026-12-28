@@ -5,6 +5,7 @@ extension HomeOverviewPage {
     /// Status lookups are complete without generation. Use inference only
     /// for a user-requested interpretation, draft, or free-form conversation.
     func canAskModel(for question: String) -> Bool {
+        guard relation == nil, !unresolvedDevice else { return false }
         switch focus {
         case .choose, .change, .more: return false
         case .general: return true
@@ -45,6 +46,22 @@ extension HomeOverviewPage {
         }
         if rows.isEmpty {
             if continuation { return [zh ? "没有更多可核实的匹配项。" : "There are no more verified matches."] }
+            if unresolvedDevice {
+                return [zh ? "无法唯一确定这台设备。请提供不同的设备别名，或用“这台设备”查询本机发起的任务。"
+                    : "I can’t identify a unique device. Use a distinct device alias, or ask about tasks from this device."]
+            }
+            switch relation {
+            case .crossArea:
+                return [zh ? "在当前可查看的事项中，我还无法核实跨领域依赖。仅凭相同名称不能确认关联。"
+                    : "I can’t verify a cross-Area dependency in the items I can currently see. Matching names alone aren’t enough."]
+            case .any:
+                return [zh ? "当前可查看的事项中没有足够的依据核实任务关联。"
+                    : "I can’t verify a dependency from the items currently available to me."]
+            case .advancedEvent:
+                return [zh ? "我没有可核实的关联日程变更，无法计算提前了多久。"
+                    : "I can’t verify both times for a linked event, so I can’t calculate how much earlier it starts."]
+            case nil: break
+            }
             if focus == .review {
                 return [zh ? "当前有 0 项匹配的待办。" : "There are 0 matching items waiting for your input."]
             }
@@ -71,6 +88,15 @@ extension HomeOverviewPage {
         if focus == .change {
             lines.append(zh ? "我没有执行或批准任何操作。请在原任务中核对。" :
                 "I haven’t changed or approved anything. Review the original task first.")
+        } else if relation == .crossArea {
+            lines.append(zh ? "当前能核实的跨领域依赖" : "Verified cross-Area dependencies")
+        } else if relation == .any {
+            lines.append(zh ? "当前能核实的关联" : "Verified dependencies")
+        } else if relation == .advancedEvent {
+            lines.append(zh ? "关联日程的时间变化" : "Time changes for linked events")
+        } else if deviceRole == .execution {
+            lines.append(zh ? "按任务记录的执行设备筛选。实际结果请查看原任务回执。" :
+                "Filtered by the assigned execution device. Check the original receipt for the actual result.")
         } else if focus == .review {
             lines.append(priority(chinese: zh))
         } else if recent {
@@ -85,7 +111,7 @@ extension HomeOverviewPage {
                 prefix += zh ? "上一份列表第 \(priorPositions[index] + 1) 项 · " : "Earlier item \(priorPositions[index] + 1) · "
             }
             var text = row.task?.label(chinese: zh) ?? ""
-            let details = row.item.map { explanation($0, chinese: zh, forModel: forModel) }
+            let details = row.item.map { explanation($0, zone: row.eventZone, chinese: zh, forModel: forModel) }
                 ?? row.task?.statusText(chinese: zh) ?? ""
             if !text.isEmpty { text += " · " }
             let heading = index == 0 ? context.map { $0 + "\n" } ?? "" : ""
@@ -121,7 +147,7 @@ extension HomeOverviewPage {
         return zh ? "当前有一项需要查看。" : "One item needs review."
     }
 
-    private func explanation(_ item: HomeAgentItem, chinese zh: Bool, forModel: Bool) -> String {
+    private func explanation(_ item: HomeAgentItem, zone: TimeZone?, chinese zh: Bool, forModel: Bool) -> String {
         // Connector and rule labels can be supplied by outside services.
         let names = forModel ? [] : item.sourceNames.prefix(3).compactMap { HomeOverviewTask.label($0) }
         let label = names.isEmpty ? "" : " (\(names.joined(separator: zh ? "、" : ", ")))"
@@ -130,10 +156,16 @@ extension HomeOverviewPage {
         let queue = item.blockedCount == 0 ? "" : (zh ? "另有 \(item.blockedCount) 项任务在后面排队。" : englishQueue)
         switch item.kind {
         case .meeting:
-            guard let date = item.eventDate else { break }
-            let time = ISO8601DateFormatter().string(from: date)
-            return (zh ? "关联日程已提前到 \(time)。请先打开原审批，核对待决定的内容。"
-                : "The linked event moved up to \(time). Open the original approval to review the pending decision.") + queue
+            guard let date = item.eventDate, let original = item.previousEventDate, original > date else { break }
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.timeZone = zone ?? TimeZone(secondsFromGMT: 0)
+            formatter.dateFormat = "yyyy-MM-dd HH:mm XXX"
+            let before = formatter.string(from: original)
+            let after = formatter.string(from: date)
+            let delta = Self.interval(original.timeIntervalSince(date), chinese: zh)
+            return (zh ? "关联日程从 \(before) 改到 \(after)，提前了 \(delta)。请打开原审批核对待决定的内容。"
+                : "The linked event moved from \(before) to \(after), \(delta) earlier. Open the original approval to review the pending decision.") + queue
         case .approval:
             return (zh ? "有一项操作等你确认。请打开原审批核对内容，确认前不会执行。"
                 : "An operation needs your decision. Open its approval to check what would change.") + queue
@@ -154,6 +186,15 @@ extension HomeOverviewPage {
         }
         return (zh ? "任务正在等待处理。请打开原任务核对下一步。"
             : "A task is waiting for input. Open the original task to check its next step.") + queue
+    }
+
+    private static func interval(_ seconds: TimeInterval, chinese zh: Bool) -> String {
+        let minutes = Int((seconds / 60).rounded())
+        let units = [(minutes / 60, zh ? "小时" : "hour"), (minutes % 60, zh ? "分钟" : "minute")]
+        return units.compactMap { count, name -> String? in
+            guard count > 0 else { return nil }
+            return "\(count) \(name)" + (zh || count == 1 ? "" : "s")
+        }.joined(separator: " ")
     }
 }
 

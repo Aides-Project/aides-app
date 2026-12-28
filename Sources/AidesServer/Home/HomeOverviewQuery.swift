@@ -7,6 +7,9 @@ struct HomeOverviewQuery {
     enum Focus: Equatable, Sendable {
         case general, review, progress, detail, choose, change, more
     }
+    enum Relation: Equatable, Sendable { case any, crossArea, advancedEvent }
+    enum DeviceRole: Equatable, Sendable { case origin, target, execution }
+    enum Participant: Sendable { case caller, host, named(String) }
 
     let focus: Focus
     var statuses = Set<WorkStatus>()
@@ -14,13 +17,15 @@ struct HomeOverviewQuery {
     var positions: [Int] = []
     var compare = false
     var recent = false
-    private var exact = false
-    private var fromDevice = false
+    fileprivate var exact = false
+    var relation: Relation?
+    var deviceRole: DeviceRole?
+    var participant: Participant?
 
     init(_ question: String) {
         // A quoted title may itself contain words like "running" or "first".
         var body = question
-        for (start, end) in [("“", "”"), ("\"", "\""), ("「", "」"), ("《", "》")] {
+        for (start, end) in [("“", "”"), ("‘", "’"), ("\"", "\""), ("「", "」"), ("《", "》")] {
             guard let a = body.range(of: start), let b = body[a.upperBound...].range(of: end) else { continue }
             let name = String(body[a.upperBound..<b.lowerBound]).trimmingCharacters(in: .whitespaces)
             guard !name.isEmpty else { continue }
@@ -37,7 +42,6 @@ struct HomeOverviewQuery {
             focus = .general
             return
         }
-        fromDevice = has("from ", "initiated by", "started by", "来自", "发起")
         if ["ok", "okay", "yes", "sure", "go ahead", "do it", "approve", "approve it",
             "好", "可以", "好的", "同意", "确认", "通过", "执行", "批准", "就这样", "继续吧"].contains(text)
             || has("帮我批准", "替我", "帮我执行", "全部批准", "approve all", "send it", "cancel the task")
@@ -51,6 +55,29 @@ struct HomeOverviewQuery {
             focus = .more
             return
         }
+        let crossArea = has("跨领域", "跨区域", "不同领域", "多个领域", "跨域", "cross-area", "cross area",
+                            "across areas", "multiple areas", "different areas")
+        if has("提前了多久", "提前多久", "提前了多少", "提前多少", "how much earlier", "how far forward",
+               "how much sooner", "how much did the event move") {
+            relation = .advancedEvent
+        } else if has("依赖", "关联", "联动", "相互影响", "dependencies", "dependency", "depend on",
+                      "linked tasks", "are linked", "are related", "connections between", "relationships") {
+            relation = crossArea ? .crossArea : .any
+        }
+        if relation != nil {
+            focus = .review
+            return
+        }
+        let here = has("这台设备", "本机", "这台电脑", "当前设备", "this device", "this computer", "this mac")
+        let host = has("主机", "workspace host", "the host")
+        let origin = has("from ", "initiated by", "started by", "submitted by", "来自", "发起")
+        if origin { deviceRole = .origin }
+        else if has("目标设备", "指定设备", "target device", "targeting", "targeted at") { deviceRole = .target }
+        else if host || has("executed by", "running on ", "run on ", "executed on ", "上执行", "上运行") {
+            deviceRole = .execution
+        } else if here { deviceRole = .origin }
+        if here { participant = .caller }
+        else if host { participant = .host }
         let ordinals = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"]
         let numbers = ["一", "二", "三", "四", "五", "六", "七", "八"]
         compare = has("compare", "these two", "both of", "between them", "difference", "which of them",
@@ -101,11 +128,18 @@ struct HomeOverviewQuery {
             focus = .general
             return
         }
-        if exact { return }
+        if exact && deviceRole == nil { return }
         var rest = text
         if text.hasPrefix("check ") { rest.removeFirst(6) }
+        if here { rest = rest.replacingOccurrences(of: "this mac", with: " ") }
+        if host { rest = rest.replacingOccurrences(of: "host", with: " ") }
         for phrase in Self.chineseGrammar { rest = rest.replacingOccurrences(of: phrase, with: " ") }
-        terms = rest.split { !$0.isLetter && !$0.isNumber }.map(String.init).filter { !Self.grammar.contains($0) }
+        let wordsLeft = rest.split { !$0.isLetter && !$0.isNumber }.map(String.init).filter { !Self.grammar.contains($0) }
+        if deviceRole != nil && participant == nil {
+            participant = .named(wordsLeft.joined(separator: " "))
+        } else if !exact {
+            terms = wordsLeft
+        }
     }
 
     private static let grammar = Set("""
@@ -115,7 +149,7 @@ struct HomeOverviewQuery {
         next now of on one ones or pending please prioritize priority progress progressing queue queued recent recently
         replies reply review requires require running s scheduled should show so started status still task tasks tell the their there
         these they this to underway up was waiting were what which why work working workspace wrapped you approval
-        approvals 24
+        approvals 24 called computer executed submitted target targeting targeted at
         """.split(whereSeparator: \.isWhitespace).map(String.init))
 
     private static let chineseGrammar = [
@@ -125,6 +159,7 @@ struct HomeOverviewQuery {
         "进度", "进展", "状态", "情况", "如何", "现在", "当前", "正在执行", "运行中", "进行中", "排队", "队列",
         "已安排", "已计划", "运行", "在跑", "完成", "做完", "结束", "失败", "出错", "已取消", "刚刚", "最近", "变化",
         "任务", "设备", "发起", "来自", "请问", "帮我", "看看", "这个", "还有", "目前", "正在", "刚", "在", "上", "有",
+        "主机", "本机", "这台电脑", "目标设备", "指定设备", "执行",
         "的", "了", "呢", "吗", "和", "还", "都", "从", "请", "着", "由", "是", "哪项", "事情", "事项", "这台"
     ].sorted { $0.count > $1.count }
 
@@ -132,17 +167,50 @@ struct HomeOverviewQuery {
         func matches(_ label: String, _ term: String) -> Bool {
             exact ? label.localizedCaseInsensitiveCompare(term) == .orderedSame : label.localizedCaseInsensitiveContains(term)
         }
-        if fromDevice && !terms.isEmpty {
-            guard let origin, terms.contains(where: { matches(origin, $0) }) else { return false }
+        if deviceRole == .origin, case .named(let name) = participant {
+            guard let origin, Self.key(origin) == name else { return false }
         }
         return terms.allSatisfy { term in names.contains { matches($0, term) } }
     }
 
+    private static func key(_ label: String) -> String {
+        label.lowercased().split { !$0.isLetter && !$0.isNumber }.joined(separator: " ")
+    }
+
+    /// Names are hints only. Resolve them to exactly one authorized device,
+    /// then compare IDs even when a second device has the same display label.
+    func resolveDevice(in state: ServerState, caller: UUID) -> UUID? {
+        switch participant {
+        case .caller: return caller
+        case .host: return state.devices?.host
+        case .named(let key):
+            guard !key.isEmpty else { return nil }
+            let matches = state.app.devices.filter { device in
+                state.homeOverviewDeviceName(device.id).map(Self.key) == key
+            }
+            return matches.count == 1 ? matches[0].id : nil
+        case nil: return nil
+        }
+    }
+
+    func accepts(_ request: ContextRequest?, selected: UUID?) -> Bool {
+        guard let deviceRole else { return true }
+        guard let selected, let request else { return false }
+        switch deviceRole {
+        case .origin: return request.deviceID == selected
+        case .target: return request.deviceTurn?.target == selected
+        case .execution:
+            guard let turn = request.deviceTurn, !turn.clarify, !turn.cloud else { return false }
+            return (turn.target ?? turn.host) == selected
+        }
+    }
 }
 
 struct HomeOverviewRow: Sendable {
     let item: HomeAgentItem?
     let task: HomeOverviewTask?
+    var eventZone: TimeZone?
+    var calendarArea: UUID?
 }
 
 struct HomeOverviewPage: Sendable {
@@ -154,6 +222,9 @@ struct HomeOverviewPage: Sendable {
     var recent = false
     var continuation = false
     var status: WorkStatus?
+    var relation: HomeOverviewQuery.Relation?
+    var deviceRole: HomeOverviewQuery.DeviceRole?
+    var unresolvedDevice = false
     var priorPositions: [Int] = []
 
     init(_ focus: Focus, rows: [HomeOverviewRow] = []) {
@@ -173,10 +244,26 @@ extension ServerState {
             let task = item.taskID.flatMap { homeRunOffset($0) }.flatMap {
                 homeOverviewTask(at: $0, device: device, now: now)
             }
-            return HomeOverviewRow(item: item, task: task)
+            var row = HomeOverviewRow(item: item, task: task)
+            if item.kind == .meeting, let id = item.taskID,
+               let link = homeEventLinks?[id], link.receipt == item.receiptID, link.visible(to: device),
+               let checked = try? link.checked(task: id, in: self, now: now),
+               checked.originalDate == item.previousEventDate, checked.date == item.eventDate,
+               let dataset = components.datasets[checked.dataset],
+               let events = dataset.records["events"], events.indices.contains(checked.offset),
+               let zone = events[checked.offset]["timeZone"]?.stringValue {
+                // Use only the zone of the verified event, never its title or body.
+                row.eventZone = TimeZone(identifier: zone)
+                row.calendarArea = dataset.area
+            }
+            return row
         }
-        if let bound = conversation.itemVersion, let source = items.first(where: { $0.version == bound }) {
-            return .init(query.focus == .change ? .change : .detail, rows: [row(source)])
+        let bound = conversation.itemVersion
+        if let bound {
+            guard let source = items.first(where: { $0.version == bound }) else { return .init(.choose) }
+            if query.relation == nil && query.deviceRole == nil {
+                return .init(query.focus == .change ? .change : .detail, rows: [row(source)])
+            }
         }
         if query.focus == .general || query.focus == .choose { return .init(query.focus) }
         if query.focus == .change {
@@ -188,7 +275,11 @@ extension ServerState {
                 if query.positions.isEmpty, items.count == 1 { return .init(.detail, rows: [row(items[0])]) }
                 return .init(.choose)
             }
-            return homeOverviewDetail(query, conversation: conversation, items: items, device: device, now: now)
+            var detail = homeOverviewDetail(query, conversation: conversation, items: items, device: device, now: now)
+            for index in detail.rows.indices {
+                if let item = detail.rows[index].item, item.kind == .meeting { detail.rows[index] = row(item) }
+            }
+            return detail
         }
 
         let continuation = query.focus == .more
@@ -209,19 +300,49 @@ extension ServerState {
         }
 
         var page = HomeOverviewPage(query.focus)
+        page.relation = query.relation
+        page.deviceRole = query.deviceRole
+        let selected = query.resolveDevice(in: self, caller: device)
+        if query.deviceRole != nil && selected == nil {
+            page.unresolvedDevice = true
+            return page
+        }
         if query.statuses.count == 1 { page.status = query.statuses.first }
         page.recent = query.recent
         page.continuation = continuation
         func include(_ candidate: HomeOverviewRow) -> Bool {
-            let names = (candidate.task?.names ?? []) + (candidate.item?.sourceNames ?? [])
+            if let bound, candidate.item?.version != bound { return true }
+            if selected != nil {
+                guard let task = candidate.task,
+                      query.accepts(context.requests[task.reference.taskID], selected: selected) else { return true }
+            }
+            let task = candidate.task
+            let topic = [task?.title, task?.project, task?.area].compactMap { $0 }
+            let names = (query.exact || selected != nil ? topic : task?.names ?? []) + (candidate.item?.sourceNames ?? [])
             guard query.matches(names, origin: candidate.task?.origin) else { return true }
             guard page.rows.count < HomeOverviewPage.limit else { page.hasMore = true; return false }
             page.rows.append(candidate)
             return true
         }
-        if query.focus == .review {
+        if query.focus == .review || bound != nil {
+            // Only the existing group builder verifies that the same live
+            // connection blocks automations in more than one Area.
+            var crossAreaConnections = Set<UUID>()
+            if query.relation == .crossArea && items.contains(where: { $0.kind == .connection }) {
+                for fact in homeAutomationFacts(now: now) where fact.kind == .connection && !fact.evidence.isEmpty {
+                    if let connection = fact.connectionID { crossAreaConnections.insert(connection) }
+                }
+            }
+            let prior = conversation.turns.last?.itemVersions
             for item in items where !seenItems.contains(item.version) {
-                if !include(row(item)) { break }
+                if let bound, item.version != bound { continue }
+                let candidate = row(item)
+                if let relation = query.relation {
+                    if relation == .advancedEvent, bound == nil, !continuation,
+                       let prior, !prior.contains(item.version) { continue }
+                    guard candidate.proves(relation, shared: crossAreaConnections) else { continue }
+                }
+                if !include(candidate) { break }
             }
             return page
         }
@@ -236,6 +357,7 @@ extension ServerState {
             return (query.statuses.isEmpty || query.statuses.contains(run.status))
                 && (!query.recent || (earliest...now).contains(run.updatedAt))
                 && !seenTasks.contains(run.id)
+                && query.accepts(context.requests[run.id], selected: selected)
                 && (matches?.mayMatch(query, run: run, request: context.requests[run.id]) ?? true)
         }.sorted { a, b in
             runs[a].updatedAt == runs[b].updatedAt ? a > b : runs[a].updatedAt > runs[b].updatedAt
@@ -245,9 +367,31 @@ extension ServerState {
             let item = run.status == .waiting ? items.first(where: { $0.taskID == run.id }) : nil
             guard (run.status != .waiting || item != nil),
                   let task = homeOverviewTask(at: offset, device: device, now: now) else { continue }
-            if !include(.init(item: item, task: task)) { break }
+            let candidate = item.map(row) ?? .init(item: nil, task: task)
+            if !include(candidate) { break }
         }
         return page
+    }
+}
+
+private extension HomeOverviewRow {
+    func proves(_ relation: HomeOverviewQuery.Relation, shared: Set<UUID>) -> Bool {
+        guard let item else { return false }
+        if relation == .advancedEvent { return item.kind == .meeting && calendarArea != nil }
+        switch item.kind {
+        case .dependency:
+            // The signed handoff excludes same-Area delivery. A request
+            // originating outside every Area still isn't cross-Area.
+            return relation == .any || item.areaID != nil
+        case .meeting:
+            guard let calendarArea else { return false }
+            return relation == .any || (item.areaID != nil && item.areaID != calendarArea)
+        case .connection:
+            guard item.count > 1, let id = item.connectionID else { return false }
+            return relation == .any || shared.contains(id)
+        case .approval, .waiting: return relation == .any && item.blockedCount > 0
+        case .automation: return false
+        }
     }
 }
 
