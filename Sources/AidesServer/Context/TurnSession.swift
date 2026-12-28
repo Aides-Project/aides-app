@@ -267,10 +267,17 @@ struct ReadConditions: Sendable {
         // An omitted target can refer only to the sole explicitly bound
         // list on this turn. Merely ranking first cannot establish it.
         let omitted = selected ? "?" : ""
-        let article = selected ? #"(?:(?:(?:my|the) )?selected |the )?"# : "(?:the )?"
-        let qualifier = selected ? "(?:(?:我?选中|所选)的? *)?" : ""
-        let en = #"^(?:please )?\#(use)(?:only )?(?:read|inspect|check|show(?: me)?) (?:only )?(?:the )?first #(?: (?:of|in|from) \#(article)\#(label))\#(omitted)(?: only)?$"#
-        let zh = #"^请?\#(using)[仅只]?(?:查[看阅]?|读取?|看) *(?:\#(qualifier)\#(label) *的?)\#(omitted)前 *#(?:记录|样本)?$"#
+        var english = (selected ? #"(?:(?:(?:my|the) )?selected |the )?"# : "(?:the )?") + label
+        var chinese = (selected ? "(?:(?:我?选中|所选)的? *)?" : "") + label
+        // The user already pinned exactly one list. Its final word may
+        // describe that selection, never independently identify an account.
+        let words = action.component.lowercased().split(separator: " ")
+        if selected, words.count > 1, let noun = words.last, noun.allSatisfy(\.isLetter) {
+            english = #"(?:\#(english)|(?:(?:my|the) )?selected \#(noun))"#
+            chinese = #"(?:\#(chinese)|(?:我?选中|所选)的? *\#(noun))"#
+        }
+        let en = #"^(?:please )?\#(use)(?:only )?(?:read|inspect|check|show(?: me)?) (?:only )?(?:the )?first #(?: (?:of|in|from) \#(english))\#(omitted)(?: only)?$"#
+        let zh = #"^请?\#(using)[仅只]?(?:查[看阅]?|读取?|看) *(?:\#(chinese) *的?)\#(omitted)前 *#(?:记录|样本)?$"#
         if guide != nil, !text.contains(/\bonly\b|[仅只]/) { return nil }
         return text.range(of: en + "|" + zh, options: .regularExpression) != nil ? counts[0].1 : nil
     }
@@ -747,7 +754,6 @@ struct TurnSession: Sendable {
               request.steering.sequence == 0, request.projectWork == nil, !usedWorkspace,
               base.attachments.isEmpty, selection?.documents.isEmpty != false, selection?.reference == nil,
               selection?.record == nil, missingCount == 0,
-              checked.dropLast().allSatisfy({ $0.operation == .load_skill || $0.operation == .read_resource }),
               let action = try? catalog.operation(target), ReadConditions.pagedList(action),
               !action.mutatingAction, action.effects == "read", !action.privateTurn,
               action.descriptor["input"]?["properties"]?.objectValue?.count == 1,
@@ -756,10 +762,17 @@ struct TurnSession: Sendable {
               !catalog.operations.contains(where: { $0.binding.id == target.id && $0.location != target }),
               let index = items.firstIndex(where: { $0.source == point.location && $0.kind == .reference })
         else { return }
+        // Looking up this exact operation's schema supplies no business
+        // evidence. Every other preceding read must belong to the method.
+        let prior = checked.dropLast().filter {
+            !($0.operation == .describe_operation && $0.target == target &&
+              $0.outcome == .directoryOnly && $0.points.isEmpty && !$0.automatic)
+        }
         let method = requestedMethod
         if conditions?.method == true || !loaded.isEmpty {
             guard let method, loaded == [method.binding.id],
-                  checked.dropLast().allSatisfy({ $0.target?.id == method.binding.id }) else { return }
+                  prior.allSatisfy({ ($0.operation == .load_skill || $0.operation == .read_resource) &&
+                      $0.target?.id == method.binding.id && $0.outcome == .hit }) else { return }
             // The last menu is ephemeral. Recompute complete visibility
             // from the same verified sources and budget, also on recovery.
             var remaining = guidanceBudget
@@ -769,7 +782,7 @@ struct TurnSession: Sendable {
                       item.text.utf8.count <= remaining else { return }
                 remaining -= item.text.utf8.count
             }
-        }
+        } else if !prior.isEmpty { return }
         let selected = action.explicit && selection?.approved == [target.id] &&
             (catalog.operations.count == 1 || conditions?.scope == [target.id]) && catalog.resources.isEmpty
         guard ReadConditions.firstPageGoal(question, action: action, method: method?.entry.name, selected: selected) == cap
