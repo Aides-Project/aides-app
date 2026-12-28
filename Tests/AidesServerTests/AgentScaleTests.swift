@@ -848,7 +848,8 @@ extension AgentScaleTests {
         var selected = TurnSelection(revision: initial.contextRevision ?? 0)
         selected.modelID = f.model.id
         selected.skill = try #require(initial.bindings?.first { $0.kind == .skill }?.id)
-        let claim = try await chat.submit("Use the Reading guide for the agreed shift. Check Catalog 0.",
+        let subject = count == 1 ? "Catalog 0" : "both Item 0000 and Item 0001 of Catalog 0"
+        let claim = try await chat.submit("Use the Reading guide for the agreed shift. Check \(subject).",
                                           peer: true, selection: selected)
         let state = await store.snapshot()
         let pin = try #require(state.context.requests[claim.run.id])
@@ -858,7 +859,10 @@ extension AgentScaleTests {
             registry: chat.registry, base: base, componentStore: store, componentHost: f.service.host)
         _ = try turn.plan(.lookup, model: f.model)
         let supplement = try #require(turn.offers.first { $0.op == "read_resource" }?.handle)
-        _ = try await turn.evaluate(#"{"requests":[{"op":"read_resource","handle":"\#(supplement)"}]}"#, latest: live)
+        var loop = AgentLoop()
+        let intro = try await turn.evaluate(#"{"requests":[{"op":"read_resource","handle":"\#(supplement)"}]}"#, latest: live)
+        _ = loop.observe(intro)
+        #expect(intro.verified == 0 && !loop.finished)
         let plan = try turn.plan(.lookup, model: f.model)
         let prompt = try plan.input.reviewableText()
         #expect(turn.offers.count == count && turn.offers.allSatisfy { $0.op == "read_operation" })
@@ -878,6 +882,24 @@ extension AgentScaleTests {
             #expect(prompt.contains("search_components") && prompt.contains("describe_operation"))
         }
         try DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry).validate(state)
+        guard count == 2 else { return }
+        for n in 0...1 {
+            if n == 1 {
+                guard case .lookup = loop.next(eligible: turn.needsLookup, consumed: turn.calls, reads: turn.reads,
+                                               now: .now, deadline: turn.deadline) else {
+                    Issue.record("Opening guidance did not satisfy the second requested read.")
+                    return
+                }
+                _ = try turn.plan(.lookup, model: f.model)
+            }
+            let handle = try #require(turn.offers.first { $0.name.contains("Item 000\(n)") }?.handle)
+            let read = #"{"requests":[{"op":"read_operation","handle":"\#(handle)","input":{"limit":3}}]}"#
+            let observed = try await turn.evaluate(read, latest: live)
+            _ = loop.observe(observed)
+        }
+        #expect((await store.snapshot()).agentReceipts(claim.run.id).count == 2)
+        let reply = try turn.plan(.reply, model: f.model)
+        #expect(reply.trace.sources.filter { $0.location.position.hasPrefix("operation/") }.count == 2)
     }
 }
 
