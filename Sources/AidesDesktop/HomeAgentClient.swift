@@ -245,6 +245,9 @@ final class HomeAgentClient {
         }
         let enabling = action.action == .settings && action.settings?.notifications == true &&
             snapshot?.settings.notifications == false
+        let previousTurns = action.conversationID.flatMap { id in
+            snapshot?.conversations.first { $0.id == id }?.turns.count
+        } ?? 0
         let response: HomeAgentSnapshot
         do {
             response = try await session.api.action(action)
@@ -253,11 +256,10 @@ final class HomeAgentClient {
             if case ServerError.response(409, _) = error { await refresh() }
             throw error
         }
-        if generation != session.generation {
-            // An explicit question may have committed during an app switch.
-            // Recover it from the latest projection without resending.
-            guard action.action == .ask, available(session), let current = await refresh() else { throw CancellationError() }
-            return current
+        let superseded = response.revision < max(session.minimumRevision, snapshot?.revision ?? -1)
+        if generation != session.generation || (action.action == .ask && superseded) {
+            guard action.action == .ask, response.workspaceID == session.workspaceID else { throw CancellationError() }
+            return try await confirmQuestion(action, after: previousTurns, revision: response.revision, for: session)
         }
         let updated = try accept(response, for: session)
         if enabling, updated.settings.notifications {
@@ -269,6 +271,27 @@ final class HomeAgentClient {
             scheduleNotices(session)
         }
         return updated
+    }
+
+    /// The host commits before replying. A newer subscription update can
+    /// overtake the POST, so reuse its verified projection or join its reader.
+    /// Never install the late body or repeat the question.
+    private func confirmQuestion(_ action: HomeAgentAction, after previousTurns: Int, revision: Int,
+                                 for session: Session) async throws -> HomeAgentSnapshot {
+        guard available(session), !Task.isCancelled, let id = action.conversationID,
+              let question = action.question?.trimmed else { throw CancellationError() }
+        if isRechecking || (snapshot?.revision ?? -1) < max(revision, session.minimumRevision) {
+            observe(revision)
+            await session.reading?.value
+        }
+        guard available(session), !Task.isCancelled, !isRechecking, let current = snapshot,
+              current.revision >= max(revision, session.minimumRevision), current.settings.enabled,
+              let thread = current.conversations.first(where: { $0.id == id }),
+              !thread.archived, thread.itemID == action.itemID, thread.itemVersion == action.version,
+              thread.turns.dropFirst(previousTurns).contains(where: { $0.question == question }) else {
+            throw CancellationError()
+        }
+        return current
     }
 
     private func accept(_ value: HomeAgentSnapshot, for session: Session) throws -> HomeAgentSnapshot {
