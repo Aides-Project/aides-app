@@ -144,6 +144,8 @@ struct RecordBindingTests {
         "What is the title of card Q74 in Harbor Index Archive?",
         "Look up the card titled North with the green label in Harbor Index.",
         "Find Q74 or Q17 in Harbor Index.",
+        "Find the card titled North in Harbor Index in Design.",
+        "Read Harbor Index where hue != red.",
         "Polish this sentence: “Find Q74 in Harbor Index.”"
     ])
     func incompleteAddressDoesNotGrantAPage(_ question: String) async throws {
