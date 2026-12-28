@@ -569,7 +569,8 @@ struct ChatView: View {
                 .onChange(of: draft) { textRequest = nil; rejectedFollowUp = nil }
                 .padding(.vertical, 4)
                 .padding(.horizontal, 3)
-            if modelPrompt == .ready, let selectedModel, homeEdit != nil || !selectedModel.kind.isLocal || !workspace.isLocalMode {
+            if modelPrompt == .ready, let selectedModel, homeEdit == nil || target != nil,
+               homeEdit != nil || !selectedModel.kind.isLocal || !workspace.isLocalMode {
                 let destination = selectedModel.kind.isLocal ? ModelHost.label(workspace) :
                     workspace.state.billingLabel(for: selectedModel)
                 Label {
@@ -985,8 +986,7 @@ struct ChatView: View {
             if accepted {
                 draft = ""
                 if homeEdit != nil { finishHomeEdit(true) }
-            }
-            else if workspace.pendingFollowUps[chat.id] == nil { rejectedFollowUp = (target, offer) }
+            } else if workspace.pendingFollowUps[chat.id] == nil { rejectedFollowUp = (target, offer) }
         }
     }
 

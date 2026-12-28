@@ -5,8 +5,9 @@ import Testing
 
 struct HomeAgentDesktopTests {
     #if DEBUG
-    @Test @MainActor func homeEditKeepsBothDraftsSeparateAndRequiresTheSameLiveCitation() throws {
-        let peer = try FollowWindowPeer()
+    @Test(arguments: [false, true])
+    @MainActor func homeEditKeepsBothDraftsSeparateAndRequiresTheSameLiveCitation(_ cloud: Bool) throws {
+        let peer = try FollowWindowPeer(cloud: cloud)
         defer { peer.close() }
         let workspace = peer.workspace
         let reference = HomeAgentTaskReference(chatID: peer.chat.id, taskID: peer.task.id,
@@ -30,8 +31,21 @@ struct HomeAgentDesktopTests {
         edit.binding.wrappedValue = "Only check the dates."
         let request = target.request(UUID(), mode: .steer, text: edit.text)
         #expect(request.homeTask == source && request.text == edit.text && !request.approveCloud)
+        if cloud {
+            let session = try #require(ChatSession(workspace))
+            let reviewed = try #require(ChatFollowUpReview(target: target, mode: .steer, text: edit.text, session: session))
+            #expect(!target.request(UUID(), mode: .queue, text: edit.text, review: reviewed).approveCloud)
+            #expect(!target.request(UUID(), mode: .steer, text: reading.draft, review: reviewed).approveCloud)
+            let consent = target.request(UUID(), mode: .steer, text: edit.text, review: reviewed)
+            #expect(consent.approveCloud && consent.homeTask == source)
+        }
         #expect(reading.draft == "Private Home question")
         #expect(ChatFollowUpTarget.fromHome(reference, conversation: UUID(), in: workspace) == nil)
+        snapshot.continuations = nil
+        workspace.home.preview(snapshot)
+        #expect(!target.current(in: workspace))
+        snapshot.continuations = [source]
+        workspace.home.preview(snapshot)
         peer.state.tasks[0].followUpModes = [.queue]
         peer.publish()
         #expect(resolve() == nil)

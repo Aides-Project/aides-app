@@ -223,6 +223,7 @@ struct WorkspaceView: View {
             guard let current = unsentChats[location] else { return }
             id = current.id
         }
+        guard homeEdits[id] == nil else { return }
         let before = drafts[id] ?? ""
         if before.trimmed.isEmpty {
             draftDestinations[id] = .init(ChatFollowUpTarget.firstUnfinished(in: id, state: workspace.state))
@@ -1162,6 +1163,7 @@ struct WorkspaceView: View {
 
     private func chatSelection(_ chat: Chat, destination: DraftChatLocation?) -> SelectionContext {
         let valid = { @MainActor in
+            guard homeEdits[chat.id] == nil else { return false }
             if let destination {
                 return navigation.page == .compose(destination) && unsentChats[destination]?.id == chat.id
             }
@@ -1225,7 +1227,7 @@ struct WorkspaceView: View {
             documentRequest: $documentRequest, chatJump: $chatJump
         )
         .id(edit?.id ?? chat.id)
-        .environment(\.homeChatPosition, navigation.location == .home && offersHome
+        .environment(\.homeChatPosition, edit == nil && navigation.location == .home && offersHome
                      ? homeReading.ordinaryPosition(for: chat.id) : nil)
         .environment(\.selectionContext, chatSelection(chat,destination:destination))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
