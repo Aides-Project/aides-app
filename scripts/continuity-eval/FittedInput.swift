@@ -49,6 +49,13 @@ private struct FittedInput: Encodable {
             let offset, score: Int
             let required: Bool
         }
+        struct Original: Encodable {
+            let offset, terms, score: Int
+            let recentTask, dependent: Bool
+        }
+        let originalMatches: [Original]
+        let queryHasIdentifier, queryContinues, queryHistorical, queryChoice: Bool
+        let queryBytes, queryTerms: Int
         let deviceAction, attachment, restrictedReply, echo: [Int]
         let derived, blockedHistory, taskTurns, revisionCandidates, revisions, related: [Int]
         let rank: [Rank]
@@ -69,6 +76,24 @@ private struct FittedInput: Encodable {
             taskTurns = offsets(history.taskTurns.flatMap { $0.map(\.id) })
             revisionCandidates = offsets(history.revisionOriginals.map(\.id))
             revisions = offsets(turn.revisions.map(\.id))
+            // Query-side counts only, computed after fitting. Avoid recording
+            // any matching terms, translations, or additional message text.
+            let ask = plan.input.currentMessage.text
+            let topic = HistoryQuery(String(ask.prefix { !"?？".contains($0) }))
+            queryBytes = ask.utf8.count
+            queryTerms = topic.searchTerms.count
+            queryHasIdentifier = topic.hasIdentifier
+            queryContinues = TaskContext.continues(ask)
+            queryHistorical = TaskContext.historical(ask)
+            queryChoice = TaskContext.hasChoice(ask)
+            let nearby = Set(history.taskTurns.suffix(TaskContext.nearbyTurns).map { $0[0].id })
+            originalMatches = history.revisionOriginals.compactMap { item in
+                guard let offset = index[item.id] else { return nil }
+                var hits = [String]()
+                let score = topic.score(RecallPolicy.direct(item.text), matches: &hits)
+                return Original(offset: offset, terms: Set(hits).count, score: score,
+                                recentTask: nearby.contains(item.id), dependent: history.localPairs[item.id]?.derived == true)
+            }
             related = offsets(turn.relatedOriginals)
             rank = turn.items.compactMap { item in
                 guard item.kind == .history, let offset = index[item.source.id] else { return nil }

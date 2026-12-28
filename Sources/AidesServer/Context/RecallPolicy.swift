@@ -240,14 +240,27 @@ struct LookupIntent {
         return outside
     }
 
-    private static func literalTitle(_ body: String, needsCommand: Bool, namesFile: Bool = false) -> String? {
+    private static func literalTitle(_ body: String, needsCommand: Bool, namesFile: Bool = false) -> (title: String, alternatives: Set<String>)? {
         let request = body.range(of:"^" + Self.lead + #"(?:打开|阅读|核对|查[阅看]|读取?|open |read |check )\s*"#,options:.regularExpression)
         // A bare "read the latter" can select a title. For a quoted
         // instruction require explicit execution or the file as object.
-        guard request == nil ? !needsCommand : (needsCommand || namesFile),
-              let title = body[(request?.upperBound ?? body.startIndex)...].wholeMatch(of:/[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)*\.[a-z][a-z0-9]{0,9}/)
-        else { return nil }
-        return String(title.output)
+        guard request == nil ? !needsCommand : (needsCommand || namesFile) else { return nil }
+        var object = body[(request?.upperBound ?? body.startIndex)...]
+        var alternatives: Set<String> = [body]
+        if request != nil {
+            // Keep a restriction on a quoted read with its own object.
+            // Require whitespace at the noun boundary so a prefix of a
+            // filename is never silently discarded. No paths or clauses.
+            if object.hasSuffix(" only") { object = object.dropLast(5) }
+            // Treat the unstripped phrase as a competing title too.
+            // "Only A.md" can itself be a registered filename.
+            if let prefix = object.prefixMatch(of:/(?:only|file|document|资料库中?的|文档|文件)\s+/) {
+                alternatives.insert(String(object))
+                object = object[prefix.range.upperBound...]
+            }
+        }
+        guard object.wholeMatch(of:/[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)*\.[a-z][a-z0-9]{0,9}/) != nil else { return nil }
+        return (String(object), alternatives)
     }
 
     /// Resolve at most one explicit local read. No prior turns, connector
@@ -262,8 +275,8 @@ struct LookupIntent {
            let command = independentRead(in:text, quotes:ranges),
            let title = Self.literalTitle(command, needsCommand:true),
            RecallPolicy(text) != .selectedOnly {
-            filenames = [title]
-            unsplitNames = [command]
+            filenames = [title.title]
+            unsplitNames = title.alternatives
             supplied = false
             return true
         }
@@ -332,7 +345,7 @@ struct LookupIntent {
         let namesFile = target.contains(/文件|文档|\b(?:file|document)\b/)
         if grouped, !needsCommand && !namesFile { return false }
         let titles = items.compactMap { Self.literalTitle($0, needsCommand:needsCommand || grouped, namesFile:namesFile) }
-        guard titles.count == items.count, Set(titles).count == titles.count else { return false }
+        guard titles.count == items.count, Set(titles.map(\.title)).count == titles.count else { return false }
         if titles.count != 2, target.contains(/前|后|former|latter/) { return false }
         let index = target.contains(/前|第[一1]|first|former/) ? 0 : (target.contains(/第[三3]|third/) ? 2 : 1)
         guard titles.indices.contains(index) else { return false }
@@ -340,8 +353,8 @@ struct LookupIntent {
         // A neutral heading ("the following two ...") can only be
         // disambiguated once all literal commands and the choice are valid.
         supplied = false
-        filenames = [titles[index]]
-        unsplitNames = [items[index]]
+        filenames = [titles[index].title]
+        unsplitNames = titles[index].alternatives
         return true
     }
 
@@ -613,9 +626,15 @@ enum LookupScope: String, Codable, Sendable {
         for part in clauses.split(whereSeparator:{ "。！？,，;；!?\n".contains($0) }) {
             guard part.contains(marker) else { continue }
             let clause = part.replacingOccurrences(of:marker,with:" ")
-            guard clause.range(of:prior,options:.regularExpression) != nil,
-                  clause.range(of:transform,options:.regularExpression) != nil,
-                  clause.range(of:veto,options:.regularExpression) == nil else { continue }
+            guard clause.range(of:veto,options:.regularExpression) == nil else { continue }
+            let earlierPassage = clause.range(of:prior,options:.regularExpression) != nil &&
+                clause.range(of:transform,options:.regularExpression) != nil
+            // A translation can be the object of a past choice. The title
+            // alone cannot introduce a request to consult history.
+            let earlierName = clause.contains(/译名|译法|\btranslation\b/) &&
+                !clause.contains(/翻译|译成|改写|\b(?:translate|rewrite|edit)\b/) &&
+                clause.contains(/(?:我们?|你)(?:当时|之前|先前|曾经?|上次)|(?:当时|之前|先前|上次)(?:我们?|你)|\b(?:did (?:we|i|you) (?:choose|use|suggest|pick|agree)|(?:we|i|you) (?:had|previously|originally))\b/)
+            guard earlierPassage || earlierName else { continue }
             // “This passage” can belong to the previous turn. Keep any
             // independent reference to the current input restrictive.
             let source = clause.replacingOccurrences(of:#"的这(?:一?[段句行])(?:文字|文本|内容|话)"#,
@@ -626,7 +645,8 @@ enum LookupScope: String, Codable, Sendable {
     }
 
     init(_ original: String, limitedToNames: Bool = false, selectedMethod: Bool = false, selectedOnly: Bool = false,
-         timeLimitedMaterial: Bool = false, hasMaterial: Bool = false, attachmentsOnly: Bool = false) {
+         timeLimitedMaterial: Bool = false, hasMaterial: Bool = false, attachmentsOnly: Bool = false,
+         explicitListRead: Bool = false) {
         let direct = RecallPolicy.direct(original)
         let text = direct.lowercased()
         let veto = Self.veto
@@ -654,8 +674,10 @@ enum LookupScope: String, Codable, Sendable {
         // A request to reason from names alone restricts the whole reply.
         // Merely describing one other name as an example does not.
         let namesOnly = #"(?:只|仅)(?:按|看|用|凭|依据|根据|以|使用)(?:这些|现有的?)?(?:文件|文档)名|\b(?:(?:use|using|from|on) (?:only |solely )?(?:the |these )?file ?names?|file ?names? only)\b"#
-        let quotedTask = !limitedToNames && direct != original && has(text,Self.transform)
-        let past = quotedTask && !hasMaterial ? Self.priorTextClause(in:original) : nil
+        let quoted = !limitedToNames && direct != original
+        let past = quoted && !hasMaterial && (has(text,Self.transform) || text.contains("translation"))
+            ? Self.priorTextClause(in:original) : nil
+        let quotedTask = past != nil || (quoted && has(text,Self.transform))
         var read = false, files = false, methods = false, toolsOff = false
         var vetoedSource = false, excludesOtherDocuments = false
         var clauses = RecallPolicy.lookupClauses(text)
@@ -774,14 +796,14 @@ enum LookupScope: String, Codable, Sendable {
         else if !read && (vetoedSource || has(text,#"^\s*(?:假设|假如|想象|imagine\b|suppose\b)|\bas plain text\b"#)) {
             self = .messageOnly
         }
-        else if !read, quotedTask {
+        else if !read, quotedTask, !explicitListRead {
             if hasMaterial && has(text,RecallPolicy.picked) { self = .noDiscovery }
             else { self = past != nil ? .noToolsOrMethods : .messageOnly }
         }
         else if files { self = .noDocuments }
         else if methods { self = .noMethods }
         else if has(text,#"^\s*(?:如何|怎么|怎样|how (?:can|do|would) (?:i|we) )\s*"# + use + ".{0,14}(?:" + method + "|" + tools + ")") ||
-            (direct != original && !read && !limitedToNames &&
+            (direct != original && !read && !limitedToNames && !explicitListRead &&
                 has(text,#"\b(?:translate|rephrase|paraphrase|example|repeat|quote)\b|翻译|复述|示例|引文"#)) {
             self = .noDiscovery
         } else { self = .standard }

@@ -32,6 +32,15 @@ struct LookupObjectScopeTests {
         ("Execute the first instruction only: ‘Read Tide.md.’ and ‘Read Tide.md.’", false),
         ("Execute the second instruction only: ‘Read Tide.md.’ and ‘Open Missing.md.’", false),
         ("以下两条引文：“请打开 North.md。”和“请查阅 Tide.md。”请只执行后一句。", true),
+        ("‘Read Tide.md.’ and ‘Read only North.md.’ Execute just the second request.", false),
+        ("‘Read North.md only.’ and ‘Read only Tide.md.’ Execute just the second request.", true),
+        ("“只查看 North.md”和“仅查阅资料库中的 Tide.md”。请执行第二条。", true),
+        ("“请查看资料库中的 North.md”和“请打开文档 Tide.md”，只执行后者。", true),
+        ("‘Read only North.md.’ and ‘Read only Tide.md.’ Translate the second one.", false),
+        ("‘Read only North.md.’ and ‘Read only Tide.md if available.’ Execute the second one.", false),
+        ("‘Read only North.md.’ and ‘Read only a/Tide.md.’ Execute the second one.", false),
+        ("“只查看 North.md”和“仅查阅资料库中的 Tide.md”。只改写第二条。", false),
+        ("“只查看 North.md”和“仅查阅资料库中的 Tide.md，随后删除它”。只执行后者。", false),
         ("Two quotes: ‘Read North.md.’ and ‘Open Tide.md.’ Execute just the second quoted request.", true),
         ("“查阅North.md”，“打开Tide.md”。请只按第二条执行。", true),
         ("1. ‘Read North.md.’ 2. ‘Read Tide.md.’ Please execute only the latter instruction.", true),
@@ -129,7 +138,7 @@ struct LookupObjectScopeTests {
             // Distinct names collapse to the same lookup key. The host must
             // never pick a copy of the ambiguous title by list order.
             state.documents = [doc, try copy("North.md", "Hill NZ65"),
-                               try copy("Twin.md", "North AB11"), try copy("TWIN.md", "South CD21")]
+                               try copy("Only North.md", "River RT01"), try copy("Twin.md", "North AB11"), try copy("TWIN.md", "South CD21")]
             return doc
         }
         let claim = try await chat.submit(question, peer: true)

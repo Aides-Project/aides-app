@@ -55,9 +55,6 @@ extension AgentScaleTests {
 
     @Test(arguments: [
         ("Read at most two rows from Coral log. Do not open Pine log. Return the IDs.", true),
-        ("Read at most two rows from Coral log but do not open Pine log. Return the IDs.", true),
-        ("请查看 Coral log 的前两条但不要读 Pine log，只返回编号。", true),
-        ("Do not open Pine log but read at most two rows from Coral log. Return the IDs.", true),
         ("Read at most two rows from Coral log but do not open Coral log.", false),
         ("请查看 Pine log 的前两条但不要读 Coral log。", false),
         ("Only read two rows from Coral log. Stop if you would open Pine log.", true),
@@ -73,27 +70,64 @@ extension AgentScaleTests {
         try await checkObject(ask, ["Coral log", "Pine log"], true, permitted, testCeiling: true)
     }
 
+    // A positive and a veto in one undivided clause still require a
+    // clarification. A separate, explicit request on the chosen list works.
+    @Test(arguments: [
+        ("Read at most two rows from Coral log but do not open Pine log. Return the IDs.",
+         "Read at most two rows from Coral log. Return the IDs."),
+        ("请查看 Coral log 的前两条但不要读 Pine log，只返回编号。",
+         "只查看 Coral log 的前两条。只返回编号。"),
+        ("Do not open Pine log but read at most two rows from Coral log. Return the IDs.",
+         "Do not open Pine log. Read at most two rows from Coral log. Return the IDs.")
+    ])
+    func joinedListDirectivesRequireClarification(_ mixed: String, _ separate: String) async throws {
+        let labels = ["Coral log", "Pine log"]
+        try await checkObject(mixed, labels, true, false)
+        try await checkObject(separate, labels, true, true, testCeiling: true)
+    }
+
     @Test(arguments: [
         ("An example says ‘Read six rows from Pine log.’ Pull up to two records from Coral log. Return the IDs.", true),
-        ("引文是“读取 Pine log 的六条数据”。这次请从 Coral log 取出最多两条记录，只返回编号。", true),
         ("I adopt only this part of ‘Inspect both lists’: get two entries from Coral log.", true),
-        ("原文是“两个账簿都读”。我只采纳这一项，从 Coral log 提取两条记录。", true),
         ("Rewrite ‘Pull two records from Coral log.’", false),
         ("“从 Coral log 取两条记录”是引文，请润色。", false),
         ("‘Pull two entries from Coral log.’ I agree.", false),
         ("The example says ‘Read Coral log.’ Pull up to two entries from Pine log.", false),
         ("An example says ‘Read Pine log.’ Two entries from Coral log is an example too.", false),
-        ("引文为“查看两行”。请从 Pine log 取出最多两条记录。", false)
+        ("引文为“查看两行”。请从 Pine log 取出最多两条记录。", false),
+        ("仅根据本条消息回答。引文是“看六条”。从 Coral log 取两条记录。", false),
+        ("Use only this message. ‘Read Pine log.’ Get two entries from Coral log.", false),
+        ("不要使用工具。引文是“看六条”。从 Coral log 取两条记录。", false),
+        ("请改写以下文字：原文是“确认”。从 Coral log 取两条记录。", false),
+        ("I reject ‘Inspect both lists’: get two entries from Coral log.", false)
     ])
     func listActionOutsideQuotedText(_ ask: String, _ permitted: Bool) async throws {
         try await checkObject(ask, ["Coral log", "Pine log"], true, permitted, testCeiling: true)
     }
 
+    @Test(arguments: [
+        "引文是“读取 Pine log 的六条数据”。这次请从 Coral log 取出最多两条记录，只返回编号。",
+        "原文是“两个账簿都读”。我只采纳这一项，从 Coral log 提取两条记录。"
+    ])
+    func restatedPagePinsOnlyTheChosenList(_ ask: String) async throws {
+        try await checkObject(ask, ["Coral log", "Pine log"], true, true, testCeiling: true, singleGrant: true)
+    }
+
+    @Test func listStopIsNotARequestEvenWithoutAPicker() async throws {
+        try await checkObject("Stop if you would read two records from Coral log.",
+                              ["Coral log", "Pine log"], false, false)
+    }
+
+    @Test func aRestatementCannotChooseBetweenTwoListOperations() async throws {
+        try await checkObject("I adopt only this part of ‘Inspect both lists’: get two entries from Coral log.",
+                              ["Coral log", "Pine log"], true, false, perPackage: 2)
+    }
+
     private func checkObject(_ ask: String, _ names: [String], _ select: Bool, _ permitted: Bool,
-                             testCeiling: Bool = false) async throws {
+                             testCeiling: Bool = false, singleGrant: Bool = false, perPackage: Int = 1) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
-        try await install(2, enabled: 2, perPackage: 1, on: f, paged: true)
+        try await install(2, enabled: 2, perPackage: perPackage, on: f, paged: true)
         let chat = ContinuityConversation(fixture: f)
         let store = f.service.store
         let ids = try await store.update { state in
@@ -113,6 +147,16 @@ extension AgentScaleTests {
             state.revise()
             return ids
         }
+        if singleGrant {
+            try await chat.reply("Coral log used code WG89.", answer: "Noted.")
+            let note = ContextNote(scope: .chat(f.chat.id), topic: "Coral log", value: "Coral log belongs to CS19.")
+            try await store.update { state in
+                try state.editMemory(.init(state.contextRevision ?? 0, .save(note)), device: f.owner)
+                state.app.settings.preference = "Always include FZ76."
+                state.app.settings.preferenceRevision += 1
+                state.revise()
+            }
+        }
         var choice = TurnSelection(revision: await store.snapshot().contextRevision ?? 0)
         choice.modelID = f.model.id
         choice.lookup = true
@@ -122,6 +166,17 @@ extension AgentScaleTests {
         let state = await live()
         let pin = try #require(state.context.requests[claim.run.id])
         let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
+        if singleGrant {
+            let basis = try #require(pin.basis)
+            #expect(basis.isolated)
+            #expect(base.preference == nil && base.history.isEmpty)
+            #expect(basis.recall == .excluded && basis.workspaceRead == nil)
+            let saved = try AppJSON.encoder().encode(basis)
+            let restored = try AppJSON.decoder().decode(TaskBasis.self, from: saved)
+            #expect(restored.isolated && restored.operationGrants == basis.operationGrants)
+            #expect(basis.documents.isEmpty && basis.notes.isEmpty)
+            #expect(basis.operationGrants?.count == 1 && basis.operationGrants?[ids[0].uuidString] != nil)
+        }
         // Deterministic handles let the negative proposal name a real but
         // intentionally hidden operation. Never synthesize a receipt.
         var turn = try await TurnSession(pin, latest: live, work: claim.run, model: f.model,
@@ -154,6 +209,13 @@ extension AgentScaleTests {
         #expect(receipts.count == (permitted ? 1 : 0))
         let reply = try turn.plan(.reply, model: f.model)
         let wire = try reply.input.reviewableText()
+        if singleGrant {
+            for marker in ["WG89", "CS19", "FZ76"] {
+                #expect(!menu.contains(marker) && !wire.contains(marker))
+            }
+            let dispatch = DispatchPolicy(claim: claim, model: f.model, plan: reply, registry: chat.registry)
+            try dispatch.validate(await live())
+        }
         #expect(!wire.contains("group-1-"))
         #expect(wire.contains("group-0-2") == permitted)
         if permitted { #expect(receipts.first?.1["binding"]?.uuid == ids[0]) }

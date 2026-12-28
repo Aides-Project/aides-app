@@ -13,6 +13,7 @@ struct ReadConditions: Sendable {
     var readOnly = false
     var scope: Set<UUID>?
     var rowCeiling: Int?
+    private(set) var restatedPage = false
     // No positive page can satisfy zero or an unresolved explicit count.
     var needsCount: Bool { rowCeiling == 0 }
 
@@ -52,10 +53,18 @@ struct ReadConditions: Sendable {
         let selectedList = operations.contains { $0.explicit && Self.pagedList($0) }
         // Picking a list is not a request to execute a quotation. Look
         // for an independent instruction outside it before inspecting names.
-        if quoted && selectedList && !page && !matches(command) { forbidden = true; return }
+        let needsDirectAction = quoted && selectedList && !page && !matches(command)
+        // A conditional mention is not consent, even without a picker.
+        let stop = matches(#"\b(?:if|unless)\b|若|如果"#) && matches(#"\bstop\b|停"#) &&
+            operations.contains(where: Self.pagedList)
+        if needsDirectAction {
+            let selected = operations.filter(\.explicit)
+            guard selected.count == 1, let only = selected.first, only.effects == "read", !only.mutatingAction
+            else { forbidden = true; return }
+        }
         let alternatives = selectedList && (rowCeiling != nil || matches(command)) &&
             operations.contains { !$0.explicit && Self.pagedList($0) }
-        guard exclusive || quoted || page || alternatives else { return }
+        guard exclusive || quoted || page || alternatives || stop else { return }
         guard raw.utf8.count <= 2048, let clauses = Self.bindingClauses(raw), clauses.count <= 32 else {
             forbidden = veto || !operations.isEmpty
             return
@@ -85,14 +94,18 @@ struct ReadConditions: Sendable {
                     literal.split { !$0.isASCII || !$0.isLetter }.contains { $0.count >= 3 && heads[$0] != nil }
             }
         }
-        guard exclusive || page || alternatives || quotedRead else { return }
+        guard exclusive || page || alternatives || quotedRead || needsDirectAction || stop else { return }
         let selectedIDs = Set(bindings.values.filter(\.explicit).map { $0.binding.id })
         let pinnedList = selectedList && selectedIDs.count == 1 &&
             operations.allSatisfy { !$0.explicit || Self.pagedList($0) }
         var allowed = Set<UUID>(), excludedIDs = Set<UUID>()
         let start = #"(?:(?<![\w-])|(?:[只仅请]|\#(negative)|^\s*)(?:查[看阅询]?|读取?|看|打开|访问))"#
         let end = #"(?:(?![\w-]|\s+\d)|(?=的?(?:前|最多|至多)?[零一二两三四五六七八九十百千万几0-9]+(?:行|条|笔|项记录)))"#
-        for (body, quotations) in clauses {
+        for (index, clause) in clauses.enumerated() {
+            let (body, quotations) = clause
+            let stopping = stop && body.contains(/\b(?:if|unless)\b|若|如果/) &&
+                (body.contains(/\bstop\b|停/) || (index + 1 < clauses.count &&
+                    clauses[index + 1].0.wholeMatch(of: /\s*(?:(?:please )?stop|请?停[止下]?)\s*/) != nil))
             let excluded = body.range(of: noRead, options: .regularExpression) != nil
             let sizes = rowCeiling == nil ? [] : Self.pageCounts(body)
             let count = !sizes.isEmpty
@@ -106,8 +119,15 @@ struct ReadConditions: Sendable {
                 else { forbidden = true; return }
                 continue
             }
+            if needsDirectAction, pinnedList, !stopping, !excluded, sizes.count == 1, let size = sizes.first,
+               size.1 > 0, let choice = selectedIDs.first, let action = bindings[choice],
+               Self.requestsPage(body, quotations: quotations, size: size.0, of: action) {
+                allowed.insert(choice)
+                restatedPage = true
+                continue
+            }
             let instruction = excluded || asksToRead(body) || (page && count)
-            guard instruction || (selectedList && quotations.isEmpty && (exclusive || count)) else { continue }
+            guard instruction || stopping || (selectedList && quotations.isEmpty && (exclusive || count)) else { continue }
             // A quoted argument can only match one whole, granted label.
             // Its contents never enter the command or quantity parser.
             guard quotations.allSatisfy({ labels[$0] != nil }) else { forbidden = true; return }
@@ -141,6 +161,15 @@ struct ReadConditions: Sendable {
                     (count && tail.contains(/^\s*前/))
             }
             if selectedList && aliases.count > 1 { forbidden = true; return }
+            // A stop condition is never an instruction to read the named
+            // account. Do not infer an inverted or ambiguous condition.
+            if stopping {
+                if !partial && !instruction { continue }
+                guard named.count == 1, !excluded,
+                      !body.contains(/\b(?:unless|not|without)\b|n['’]t|[不非未没]/) else { forbidden = true; return }
+                excludedIDs.formUnion(named.values.joined().map { $0.binding.id })
+                continue
+            }
             if !instruction {
                 // A separate qualifier can conflict with the selected list,
                 // but it cannot supply a positive read instruction.
@@ -177,13 +206,39 @@ struct ReadConditions: Sendable {
                 allowed.insert(choice)
             }
         }
+        if needsDirectAction && (!restatedPage || LookupIntent(raw).supplied) { forbidden = true; return }
         allowed.subtract(excludedIDs)
         if !allowed.isEmpty {
             // A name can narrow the selection, never switch it to another
             // enabled source. A contradictory request needs a fresh choice.
             guard selectedIDs.isEmpty || allowed.isSubset(of: selectedIDs) else { forbidden = true; return }
             scope = allowed
-        } else if veto || quotedRead { forbidden = true }
+        } else if veto || quotedRead || !excludedIDs.isEmpty { forbidden = true }
+    }
+
+    // Only a complete restatement outside the quotation can select the
+    // already pinned list. Neither its name nor its cap comes from the quote.
+    private static func requestsPage(_ body: String, quotations: Set<String>, size: Range<String.Index>,
+                                     of action: ComponentContextRead) -> Bool {
+        guard !action.component.isEmpty, action.component.wholeMatch(of: /[\p{L}\p{N} _-]{1,80}/) != nil else { return false }
+        var command = body.replacingCharacters(in:size, with:"#").trimmingCharacters(in:.whitespaces)
+        if let boundary = command.firstIndex(of: "\u{fffc}") {
+            let lead = command[..<boundary]
+            let tail = command[command.index(after: boundary)...]
+            // A closing sentence mark may be inside the quotation. It can
+            // separate sentences, but supplies no part of the next command.
+            if quotations.count == 1, quotations.first?.last.map({ ".!。！".contains($0) }) == true,
+               !lead.contains(/[:：]|\b(?:if|unless|not|never|without)\b|如果|若|别|不要/),
+               tail.first?.isWhitespace == true {
+                command = tail.trimmingCharacters(in: .whitespaces)
+            } else if let adoption = command.prefixMatch(of: /^(?:i|we) (?:adopt|choose|accept) (?:only )?(?:this |the )?(?:part of )?\u{fffc}:\s*/) {
+                command.removeSubrange(adoption.range)
+            } else { return false }
+        }
+        let label = NSRegularExpression.escapedPattern(for: action.component.lowercased())
+        let en = #"^(?:please )?(?:get|pull|take) (?:only )?(?:(?:up to|at most) )?# from (?:the )?\#(label)$"#
+        let zh = #"^(?:这次)?请?从\s*\#(label)\s*(?:提?取出?)\s*(?:最多|至多)?\s*#(?:记录|样本)?$"#
+        return command.range(of:en + "|" + zh,options:.regularExpression) != nil
     }
 
     // Keep the same quotation boundaries as direct(). A slot is only
