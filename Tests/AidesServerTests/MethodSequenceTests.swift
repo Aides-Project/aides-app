@@ -16,13 +16,13 @@ extension AgentScaleTests {
         let store = f.service.store
         let latest: @Sendable () async -> ServerState = { await store.snapshot() }
         let named = mode == "named" || mode == "pending"
-        let ask = named ? "Use the Reading guide. Inspect Catalog 0." : "Inspect Catalog 0."
+        let ask = named ? "Use the Reading guide. Inspect Catalog 0." : "Review the sample. Inspect Catalog 0."
         let claim = try await chat.submit(ask, peer: true)
         let state = await latest()
         let pin = try #require(state.context.requests[claim.run.id])
         let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
         var turn = try await TurnSession(pin, latest: latest, work: claim.run, model: f.model,
-            registry: chat.registry, base: base, componentStore: store, componentHost: f.service.host)
+            registry: chat.registry, base: base, componentStore: store)
         guard case .request = try turn.prepareLookup(model: f.model) else {
             Issue.record("Expected the initial choice")
             return
