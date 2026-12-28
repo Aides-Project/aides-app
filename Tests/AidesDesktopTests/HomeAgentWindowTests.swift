@@ -14,7 +14,13 @@ extension HomeAgentDesktopTests {
         try #require(path.hasPrefix("/") && !CloudPreviewData.isPreview)
         let directory = URL(fileURLWithPath: path, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        _ = NSApplication.shared
+        // SwiftUI may not have created an accessibility tree when this
+        // isolated process has not previously presented a timeline.
+        let app = AXUIElementCreateApplication(getpid())
+        var windows: CFTypeRef?
+        if AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &windows) != .success {
+            NSApplication.shared.finishLaunching()
+        }
         checkOrdinarySelection()
         let suite = "home-preview-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
@@ -456,9 +462,14 @@ extension HomeAgentDesktopTests {
     }
 
     @MainActor private func hasControl(_ identifier: String, in host: NSView) -> Bool {
+        if let window = host.window {
+            var windows: CFTypeRef?
+            _ = AXUIElementCopyAttributeValue(AXUIElementCreateApplication(getpid()), kAXWindowsAttribute as CFString, &windows)
+            _ = host.accessibilityHitTest(window.convertPoint(toScreen: .init(x: 20, y: 20)))
+        }
         var pending = [host as AnyObject]
         var seen = Set<ObjectIdentifier>()
-        while let element = pending.popLast(), seen.count < 300 {
+        while let element = pending.popLast(), seen.count < 1_000 {
             guard seen.insert(ObjectIdentifier(element)).inserted else { continue }
             if element.accessibilityIdentifier?() == identifier {
                 return true

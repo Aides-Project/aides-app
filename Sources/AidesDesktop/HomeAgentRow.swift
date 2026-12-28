@@ -72,11 +72,11 @@ struct HomeAgentRow: View {
     private var sourceLine: some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 12) {
-                sourceLabel.fixedSize()
+                if showSource || !item.isRead { sourceLabel.fixedSize() }
                 metadata.fixedSize(horizontal: true, vertical: false)
             }
             VStack(alignment: .leading, spacing: 4) {
-                sourceLabel
+                if showSource || !item.isRead { sourceLabel }
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 12) { metadata.fixedSize(horizontal: true, vertical: false) }
                     VStack(alignment: .leading, spacing: 4) { metadata }
@@ -143,7 +143,9 @@ struct HomeAgentRow: View {
     private var actions: some View {
         HomeActionLayout {
             if !primary && !expanded {
-                sourceLabel.desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
+                if showSource || !item.isRead {
+                    sourceLabel.desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
+                }
                 metadata.desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
             }
             if primary {
