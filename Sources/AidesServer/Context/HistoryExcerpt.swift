@@ -9,6 +9,8 @@ struct HistoryExcerpt: Sendable {
     let text: String
     let preview: String
     private let focus: Int
+    private static let closingLimit = 64
+    private let closing: Range<Int>?
 
     static func label(for message: Message, partial: Bool, dated: Bool) -> String {
         var label = message.role == .user ? "Earlier user" : "Earlier assistant proposal (unverified)"
@@ -27,6 +29,8 @@ struct HistoryExcerpt: Sendable {
         let spans = ranges.map { "\($0.lowerBound)-\($0.upperBound)" }.joined(separator: ",")
         self.message = message
         self.focus = focus
+        closing = ranges.count == 2 && ranges[0].contains(focus) && ranges[1].count <= Self.closingLimit
+            ? ranges[1] : nil
         location = .init(message.id, version: version, position: "chars/\(focus)/\(spans)")
         text = Self.render(chars, ranges)
         let range = ranges.first(where: { $0.contains(focus) }) ?? 0..<chars.count
@@ -36,6 +40,11 @@ struct HistoryExcerpt: Sendable {
     func expanded() -> Self {
         let chars = Array(message.text)
         let range = Self.around(focus, in: 0..<chars.count, limit: 3996)
+        if let closing, closing.upperBound > range.upperBound {
+            // Reading more must not discard a previously supplied qualification.
+            let head = range.lowerBound..<(range.upperBound - closing.count - 3)
+            return Self(message, version: location.version, chars: chars, ranges: [head, closing], focus: focus)
+        }
         return Self(message, version: location.version, chars: chars, ranges: [range], focus: focus)
     }
 
@@ -117,7 +126,15 @@ struct HistoryExcerpt: Sendable {
             }
         }
         if chars.count <= 350 { return ([0..<chars.count], focus) }
-        if hit.count > 342 { return ([around(focus, in: hit, limit: 342)], focus) }
+        if hit.count > 342 {
+            let span = around(focus, in: hit, limit: 342)
+            guard score > 0, span.lowerBound == hit.lowerBound else { return ([span], focus) }
+            // A leading match can be qualified at the end of this same
+            // sentence. Cite both edges separately within the original limit.
+            let opening = span.lowerBound..<(span.upperBound - closingLimit)
+            let closing = (hit.upperBound - closingLimit)..<hit.upperBound
+            return ([opening, closing], focus)
+        }
         var keep: Set<Int> = [best]
         var space = 342 - hit.count
         func take(_ i: Int) {

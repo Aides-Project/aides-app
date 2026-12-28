@@ -68,6 +68,23 @@ struct RolledOriginalTests {
         }
     }
 
+    @Test func theClosingSpanStaysInTheMatchedSentenceWhenReopened() throws {
+        let key = "Draft ZH-504 "
+        let closing = " only valid until the first rehearsal"
+        let text = key + String(repeating: "padded seat ", count: 420) + closing + "\nUnrelated record XR93"
+        let original = Message(text, role: .user)
+        let hit = HistoryExcerpt(original, version: 4, query: HistoryQuery("ZH-504"))
+        let reloaded = try #require(HistoryExcerpt(restoring: original, version: 4, at: hit.location))
+        #expect(reloaded.text == hit.text && hit.text.count <= 350 && hit.preview.contains("ZH-504"))
+        let expanded = reloaded.expanded()
+        #expect(expanded.text.count <= 4000)
+        for excerpt in [hit, expanded] {
+            #expect(excerpt.text.contains(key) && excerpt.text.contains("\n…\n"))
+            #expect(excerpt.text.contains(closing) && !excerpt.text.contains("XR93"))
+            #expect(HistoryExcerpt(restoring: original, version: 4, at: excerpt.location)?.text == excerpt.text)
+        }
+    }
+
     @Test(arguments: [true, false])
     func twoSuccessiveUndoRequestsHaveSeparateSources(_ separate: Bool) async throws {
         let f = try await OperationFixture()
