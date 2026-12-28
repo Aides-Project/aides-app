@@ -104,6 +104,46 @@ struct FollowUpAdmissionTests {
         #expect(await f.service.store.snapshot().chatState(for: f.owner).chatFollowUps.map(\.status) == [.started, .started])
     }
 
+    @Test func lostWorkerClaimAndConcurrentResumesDoNotStartASecondAttempt() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let head = try await chat.submit("Suggest one afternoon activity.")
+        let queued = try await chat.addition(head, .queue, "Which activity did you choose?")
+        let accepted = try await chat.submit(queued, peer: true)
+        let task = try #require(accepted.chatFollowUps.first?.queuedTaskID)
+        try await chat.complete(head, try await chat.plan(head), answer: "Hiking.")
+
+        // Simulate losing the return from the worker's durable claim. No
+        // model or operation has been dispatched for this attempt.
+        let store = f.service.store
+        let lost = try #require(try await store.claimQueuedReply())
+        #expect(lost.run.id == task)
+        #expect(try await store.claimQueuedReply() == nil)
+        let reopened = try await AidesService(host: f.service.host)
+        let replay = try await reopened.followUp(in: queued.chatID, input: queued, deviceID: f.peer)
+        #expect(replay.chatFollowUps.compactMap(\.queuedTaskID) == [task])
+        #expect(try await reopened.store.claimQueuedReply() == nil)
+        let progress = try await reopened.taskProgress(task, after: 0, deviceID: f.peer)
+        let sequence = try #require(progress.summary?.sequence)
+        @Sendable func resume(_ device: UUID) async -> Bool {
+            (try? await reopened.resumeTask(task, after: sequence, deviceID: device)) != nil
+        }
+        async let a = resume(f.owner)
+        async let b = resume(f.peer)
+        let resumed = await [a, b]
+        #expect(resumed.filter { $0 }.count == 1)
+        let current = try #require(try await reopened.store.claimQueuedReply())
+        #expect(current.run.id == task && current.origin == lost.origin)
+        #expect(current.owner.attemptID != lost.owner.attemptID)
+        #expect(try await reopened.store.claimQueuedReply() == nil)
+        let state = await reopened.store.snapshot()
+        try current.validate(in: state, model: f.model)
+        #expect(throws: ObsoleteAttempt.self) { try lost.validate(in: state, model: f.model) }
+        #expect(state.runs.filter { $0.id == task }.count == 1)
+        #expect(!state.context.calls.values.contains { $0.taskID == task })
+    }
+
     @Test func interruptedHeadBlocksQueueUntilCancelledAndWithdrawalSurvivesRestart() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
