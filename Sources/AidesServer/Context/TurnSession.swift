@@ -59,7 +59,7 @@ struct ReadConditions: Sendable {
         let exclusive = veto || matches(#"\bonly\b|[只仅](?:读|查|看)"#)
         let command = #"\b(?:check|read|inspect|open|show|fetch|access)\b|[读查看]|打开|访问"#
         let quoted = text != raw && !operations.isEmpty
-        let page = rowCeiling != nil && matches(#"\bfirst\b|前"#)
+        let page = rowCeiling != nil && (matches(#"\bfirst\b|前"#) || text.contains(" · "))
         let selectedList = operations.contains { $0.explicit && Self.pagedList($0) }
         // Picking a list is not a request to execute a quotation. Look
         // for an independent instruction outside it before inspecting names.
@@ -567,7 +567,7 @@ struct ReadConditions: Sendable {
         // is complete only if that many rows actually arrived. A ceiling,
         // an unfinished procedure or a second clause cannot prove this.
         let exact = selected && method == nil && exclusive && returned == counts[0].1
-        let optionalFirst = exact ? "?" : ""
+        let optionalFirst = exact || menuTitle ? "?" : ""
         let en = #"^(?:please )?\#(use)(?:(?:only|just) )?(?:read|inspect|check|show(?: me)?) (?:only )?(?:(?:the )?first )\#(optionalFirst)#(?: (?:of|in|from) \#(english))\#(omitted)(?: only)?$"#
         let zh = #"^请?\#(using)[仅只]?(?:查[看阅]?|读取?|看) *(?:\#(chinese) *的?)\#(omitted)(?:前 *)\#(optionalFirst)#(?:记录|样本)?$"#
         return text.range(of: en + "|" + zh, options: .regularExpression) != nil ? counts[0].1 : nil
