@@ -1554,8 +1554,16 @@ struct TurnSession: Sendable {
         // Only package Markdown references are possible supplements. A named
         // requirement may withhold a read, never open a path or grant access.
         var pending = Set<String>()
-        for line in guide.text.split(whereSeparator: \.isNewline) where line.contains(".md") {
-            guard line.range(of: #"\b(?:required|must|mandatory|use|read|see|consult)\b|必[须需读]|参[见照]|读取|查阅|依据"#,
+        // A required Markdown link can be on the next line of a heading.
+        // Do not carry the heading past that line or into another section.
+        let obligation = #"\b(?:required|prerequisite|must|mandatory)\b|必[须需读]|前置条件"#
+        var afterHeading = false
+        for line in guide.text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
+            let linked = afterHeading && line.contains("](references/")
+            let required = line.range(of: obligation, options: [.regularExpression, .caseInsensitive]) != nil
+            afterHeading = required && !line.contains(".md") && line.utf8.count <= 96
+            guard line.contains(".md"), linked || required ||
+                  line.range(of: #"\b(?:use|read|see|consult)\b|参[见照]|读取|查阅|依据"#,
                              options: [.regularExpression, .caseInsensitive]) != nil else { continue }
             for match in line.matches(of: /[\p{L}\p{N}._\/\\-]+\.md/) {
                 // Match the complete registered path, not a basename or
