@@ -625,7 +625,7 @@ extension TaskContext {
         let original = historical(question)
         // Preserve excerpts verbatim, but a subject found only inside a
         // quotation should not displace a direct mention of the same topic.
-        if hits.count > 2, !subject.hasIdentifier, !original, !recalls(question) {
+        if hits.count > 2, !original, !recalls(question) {
             for i in hits.indices {
                 let user = recent[hits[i].index]
                 guard !related.contains(user.id), user.text.contains(where: { "“‘「『《\"'`>".contains($0) }) else { continue }
