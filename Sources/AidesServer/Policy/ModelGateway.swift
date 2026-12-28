@@ -87,10 +87,14 @@ struct ModelGateway: Sendable {
         let output: ModelOutput
         if model.kind == .mlx {
             output = try await localModels.withModel(model) { location in
+                // A one-turn name draft is never a replaceable or partial reply.
+                // Use the validated trace, not a label or wording in user text.
+                let nameDraft = purpose == .reply && policy.plan.trace.preferredNameRevision != nil
+                let needsFinal = purpose != .reply || policy.plan.sideQuestionID != nil || nameDraft
                 #if DEBUG
-                let requireComplete = purpose != .reply || policy.plan.sideQuestionID != nil || completeBenchmarkReply
+                let requireComplete = needsFinal || completeBenchmarkReply
                 #else
-                let requireComplete = purpose != .reply || policy.plan.sideQuestionID != nil
+                let requireComplete = needsFinal
                 #endif
                 // A negotiated reply is either JSON or the single sentence for
                 // a host-verified table. Both must fit the same reply budget.
@@ -102,6 +106,7 @@ struct ModelGateway: Sendable {
                 if !requireComplete { request.localDraft = localDraft }
                 request.recordsLocalFailureUsage = true
                 do {
+                    if nameDraft { return try await guarded.generate(request) }
                     return try await guarded.generateStreaming(request, onText: onText)
                 } catch let usage as StoppedLocalDraft {
                     try await account(usage, id: id, owner: policy.claim.owner)

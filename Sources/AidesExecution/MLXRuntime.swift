@@ -316,7 +316,9 @@ public actor MLXRuntime {
                     }
                     if !hasContent && chunk.contains(where: { !$0.isWhitespace }) { hasContent = true }
                     text += chunk
-                    if !superseded { await onText(chunk) }
+                    // Strict requests are atomic. A chunk isn't proof of a
+                    // complete reply and may straddle a protocol boundary.
+                    if !superseded && !request.requiresCompleteOutput { await onText(chunk) }
                 case .info(let info):
                     completion = info
                     break read
@@ -364,7 +366,12 @@ public actor MLXRuntime {
         let generated = completion.generationTokenCount
         let limit = responseError == .outputLimit ||
             (completion.stopReason == .length && (!hasContent || request.requiresCompleteOutput))
-        if Task.isCancelled || completion.stopReason == .cancelled || limit || !hasContent {
+        // Only the model's response channel is eligible for a final answer.
+        // Reject ambiguous framing as a whole, never recover a suffix by
+        // trimming hidden text or accepting an interrupted draft.
+        let invalidFinal = request.requiresCompleteOutput &&
+            (completion.stopReason != .stop || text.contains("<think>") || text.contains("</think>"))
+        if Task.isCancelled || completion.stopReason == .cancelled || limit || !hasContent || invalidFinal {
             let retired = superseded && completion.stopReason == .cancelled
             let stoppedDraft = request.localDraft != nil && (limit || retired) && !Task.isCancelled
             if request.recordsLocalFailureUsage || stoppedDraft {
@@ -373,6 +380,7 @@ public actor MLXRuntime {
             try Task.checkCancellation()
             throw limit ? ModelExecutionError.outputLimit : .unexpectedResponse
         }
+        if request.requiresCompleteOutput { await onText(text) }
         return ModelOutput(text: text, inputTokens: promptTokens, outputTokens: generated)
     }
     #endif
