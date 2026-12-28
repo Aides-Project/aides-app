@@ -41,8 +41,19 @@ def exercise(server, installed=None):
     print("PASS device-specific notifications, settings conflict, wrong workspace and obsolete item")
 
     conversation = str(uuid.uuid4())
+    cursors = [(client, client.request("GET", "/sync/bootstrap")["cursor"]) for client in (a, b)]
     result = action(a, "ask", question="现在有什么需要处理？", language="zh", conversationID=conversation)
     require("0" in result["conversations"][0]["turns"][0]["answer"], "Unexpected deterministic answer")
+    for client, cursor in cursors:
+        token = "{workspaceID}.{generation}.{position}".format(**cursor)
+        page = client.request("GET", "/sync/changes?after=" + token, timeout=20)
+        position = cursor["position"] + 1
+        expected = dict(position=position, previousRevision=result["revision"] - 1, revision=result["revision"],
+                        events=[], patches=[], invalidate=False)
+        require(not page["reset"] and not page["hasMore"] and page["commits"] == [expected] and
+                page["cursor"] == dict(cursor, position=position) and page["revision"] == result["revision"],
+                "Home write exposed data or requested a full workspace reload")
+    print("PASS both HTTP cursors advance by one empty ordinary commit for a private Home answer")
     require(not b.request("GET", "/home")["conversations"], "Private question was exposed to a peer")
     b.post("/home/action", dict(workspaceID=workspace, action="ask", conversationID=conversation,
                                question="Continue"), status=409)
