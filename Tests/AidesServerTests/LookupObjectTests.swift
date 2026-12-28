@@ -223,9 +223,9 @@ extension AgentScaleTests {
     }
 
     @Test(arguments: ["No writes.", "Do not edit any records.", "请不要修改。"])
-    func writeRestrictionSurvivesAReadRequest(_ clause: String) {
-        let limits = ReadConditions(clause + " Just show me the first two entries of Marlin.", operations: [])
-        #expect(limits.readOnly && !limits.forbidden && limits.rowCeiling == 2)
+    func writeRestrictionSurvivesAReadRequest(_ clause: String) async throws {
+        try await checkObject(clause + " Just show me the first two entries of Marlin.",
+                              ["Marlin register"], false, true, testCeiling: true, verifyWriteVeto: true)
     }
 
     // Separate opt-in diagnostic. Each pair differs only in the unpicked
@@ -248,7 +248,7 @@ extension AgentScaleTests {
 
     private func checkObject(_ ask: String, _ names: [String], _ select: Bool, _ permitted: Bool,
                              testCeiling: Bool = false, singleGrant: Bool = false, perPackage: Int = 1,
-                             other: OtherList = .visible, diagnostic: String? = nil) async throws {
+                             other: OtherList = .visible, diagnostic: String? = nil, verifyWriteVeto: Bool = false) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         try await install(names.count, enabled: names.count, perPackage: perPackage, on: f, paged: true)
@@ -322,6 +322,12 @@ extension AgentScaleTests {
         var menu = ""
         if turn.needsLookup { menu = try turn.plan(.lookup, model: f.model).input.reviewableText() }
         let visible = turn.offers.filter { $0.op == "read_operation" }.map(\.handle)
+        if verifyWriteVeto {
+            let limits = ReadConditions(ask, operations: turn.catalog.operations)
+            #expect(limits.readOnly)
+            #expect(!limits.forbidden)
+            #expect(limits.rowCeiling == 2)
+        }
         if let diagnostic {
             let actions = turn.catalog.operations
             let gates = ReadConditions(ask, operations: actions)
@@ -380,6 +386,9 @@ extension AgentScaleTests {
         try await turn.fallback(latest: live)
         let receipts = (await live()).agentReceipts(claim.run.id)
         #expect(receipts.count == (permitted ? 1 : 0))
+        if verifyWriteVeto {
+            #expect(turn.completedPageCount == 2 && !turn.needsLookup)
+        }
         let reply = try turn.plan(.reply, model: f.model)
         let wire = try reply.input.reviewableText()
         if singleGrant {
