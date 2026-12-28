@@ -116,6 +116,33 @@ struct LookupScopeTests {
         #expect(Set(basis.documents.keys) == [f.first.id.uuidString, f.missing.id.uuidString])
     }
 
+    @Test(arguments:["Open Standard.md.", "请查阅Standard.md，别用Broken.md。",
+                     "Compare Standard.md and Broken.md.", "拿所选文件做对照，请查阅 Broken.md。",
+                     "Compare Standard.md with other documents.",
+                     "请对照 Standard.md 和资料库里的其他验收标准。", "请核对 Standard.md。不要查阅其他文件。"])
+    func directTitlesAlsoBoundAnOrdinarySelectedCopy(_ question: String) throws {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let f = try LookupFixture(root,question:question,manual:true)
+        var request = f.pin
+        request.basis = nil
+        request.basisVersion = nil
+        var selection = TurnSelection(revision:0)
+        selection.modelID = f.model.id
+        selection.documents = [f.first.id]
+        selection.approved = [f.first.id]
+        request.selection = selection
+        try request.freeze(work:f.work,model:f.model,in:f.state)
+        try request.validateFormat()
+        let basis = try #require(request.basis)
+        let open = question.contains("with other") || question.contains("里的其他")
+        let both = open || question.hasPrefix("Compare") || question.contains("所选")
+        #expect(basis.isolated == !open)
+        #expect(basis.allows(f.first))
+        #expect(basis.allows(f.missing) == both)
+        if !open { #expect(basis.operationGrants == nil) }
+    }
+
     @Test(arguments: [
         "请仅核对项目内的备料.md。", "不要使用任何方法，直接读取备料.md。",
         "请核查工作区的 备料.md。", "请先查阅资料库里的 备料.md。",
