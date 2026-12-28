@@ -113,7 +113,7 @@ struct ReadConditions: Sendable {
         restrictPage(text, operations: operations)
         // An exact record command already resolved the only named list and
         // its predicate. The deferred scope intersection still applies.
-        if recordRestriction?.singleID == true { return }
+        if recordRestriction?.exactRecordCommand == true { return }
         if rowCeiling != nil, text == raw, raw.utf8.count <= 2048, !conditional, !prior, !matches(noRead),
            !matches(#"\b(?:first|if|unless|until)\b|前[0-9一二三四五六七八九十两]|若|如果"#),
            recordRestriction == nil, operations.filter(Self.pagedList).count == 1 {
