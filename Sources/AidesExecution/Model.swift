@@ -77,6 +77,9 @@ public struct ModelRequest: Sendable {
     // Untrusted presentation proposals can fall back to a safe summary on
     // truncation. Unlike strict tasks they do not require a transport error.
     let prefersDirectLocalResponse: Bool
+    // The signed presentation plan can recover a verified summary
+    // independently. An ordinary local draft never has this capability.
+    package var allowsPresentationFallback = false
     package var localCanvasHeader: PresentationHeader?
     package var localDraft: LocalReplyDraft?
     // The host can settle a failed call even when its draft is not replaceable.

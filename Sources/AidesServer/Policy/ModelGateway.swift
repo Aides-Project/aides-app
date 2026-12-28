@@ -98,7 +98,10 @@ struct ModelGateway: Sendable {
                     context: input, maxOutputTokens: policy.outputLimit(for: purpose), localModel: location,
                     requiresCompleteOutput: requireComplete,
                     prefersDirectLocalResponse: purpose == .reply && policy.plan.prefersDirectLocalResponse)
-                if purpose == .reply { request.localCanvasHeader = policy.plan.presentationOffer?.creationHeader }
+                if purpose == .reply, let offer = policy.plan.presentationOffer {
+                    request.localCanvasHeader = offer.creationHeader
+                    request.allowsPresentationFallback = true
+                }
                 if !requireComplete { request.localDraft = localDraft }
                 request.recordsLocalFailureUsage = true
                 do {

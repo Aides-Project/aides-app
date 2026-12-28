@@ -106,7 +106,7 @@ extension OfflineQAProbe {
                     context: plan.input, maxOutputTokens: min(limit, batch.maxOutput ?? limit), localModel: location,
                     greedyLocalDecoding: row.greedy, prefersDirectLocalResponse: direct)
                 request.localCanvasHeader = plan.presentationOffer?.creationHeader
-                request.localDraft = LocalReplyDraft()
+                if plan.presentationOffer == nil { request.localDraft = LocalReplyDraft() }
                 row.inputBytes = try plan.input.inputBytes()
                 row.maxOutput = request.maxOutputTokens
                 row.direct = direct

@@ -452,8 +452,12 @@ public actor MLXRuntime {
             throw responseError ?? ModelExecutionError.unexpectedResponse
         }
         let generated = completion.generationTokenCount
+        // Being able to preview a draft does not establish its completion.
+        // Delivery policy is independent of the model's reasoning setting.
+        let hosted = request.recordsLocalFailureUsage || request.localDraft != nil
         let limit = responseError == .outputLimit ||
-            (completion.stopReason == .length && (!hasContent || request.requiresCompleteOutput))
+            (completion.stopReason == .length && (!hasContent || request.requiresCompleteOutput ||
+                (hosted && !request.allowsPresentationFallback)))
         if Task.isCancelled || completion.stopReason == .cancelled || limit || !hasContent {
             let retired = superseded && completion.stopReason == .cancelled
             let stoppedDraft = request.localDraft != nil && (limit || retired) && !Task.isCancelled
