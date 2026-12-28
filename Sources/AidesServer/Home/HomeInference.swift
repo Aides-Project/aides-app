@@ -312,6 +312,10 @@ struct HomeInference: Sendable {
             }
             required = needed
         }
+        #if DEBUG
+        HomeInferenceBenchmark.historyTrace?.bind(ids: ids,
+            positions: Array((historyIndices ?? Array(history.indices)).suffix(selected.count)), required: required)
+        #endif
         let messages = selected.enumerated().flatMap { index, turn in
             [ModelMessage(role: .user, text: turn.question, localOnly: true, sourceMessageID: ids[index]),
              ModelMessage(role: .assistant, text: turn.answer, localOnly: true)]
@@ -401,6 +405,9 @@ struct HomeInference: Sendable {
                             requiresCompleteOutput: true, greedyLocalDecoding: background)
                         request.homePurpose = purpose
                         do {
+                            #if DEBUG
+                            HomeInferenceBenchmark.historyTrace?.attempt(window: window, history: candidate.history)
+                            #endif
                             let output = try await guarded.generate(request)
                             retained.withLock { $0 = Set(candidate.history.compactMap(\.sourceMessageID)) }
                             return output

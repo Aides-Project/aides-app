@@ -11,6 +11,52 @@ enum HomeInferenceBenchmark {
     @TaskLocal static var attempted: (@Sendable (Int) -> Void)?
     @TaskLocal static var dispatched: (@Sendable () -> Void)?
 
+    @TaskLocal static var historyTrace: HistoryTrace?
+
+    // Keep ephemeral model message identities strictly inside the process.
+    // Positions refer to the supplied original history, even after a gap.
+    struct HistoryFit: Encodable, Sendable {
+        let window: Int
+        let positions: [Int]
+    }
+
+    final class HistoryTrace: Sendable {
+        private struct State {
+            var source = [UUID: Int]()
+            var required: [Int]?
+            var fits = [HistoryFit]()
+            var attribution = [HomeReplyHistory.Attribution]()
+        }
+        private let state = Mutex(State())
+        func bind(ids: [UUID], positions: [Int], required: Set<Int>) {
+            guard ids.count == positions.count else { return }
+            state.withLock { trace in
+                trace.source = Dictionary(uniqueKeysWithValues: zip(ids, positions))
+                trace.required = required.sorted().map { positions[$0] }
+            }
+        }
+        func attempt(window: Int, history: [ModelMessage]) {
+            state.withLock { trace in
+                let positions = history.compactMap { $0.sourceMessageID }.compactMap { trace.source[$0] }
+                trace.fits.append(HistoryFit(window: window, positions: positions))
+            }
+        }
+        func record(_ event: HomeReplyHistory.Attribution) {
+            state.withLock { trace in
+                if !trace.attribution.contains(event) { trace.attribution.append(event) }
+            }
+        }
+        var attribution: [HomeReplyHistory.Attribution] { state.withLock { $0.attribution } }
+        var required: [Int]? { state.withLock { $0.required } }
+        var fits: [HistoryFit] { state.withLock { $0.fits } }
+    }
+
+    static func tracingHistory<Value>(_ trace: HistoryTrace?, operation: () async throws -> Value) async rethrows -> Value {
+        try await $historyTrace.withValue(trace) {
+            try await HomeReplyHistory.$attribution.withValue({ event in trace?.record(event) }, operation: operation)
+        }
+    }
+
     static let windows = [512, 1_024, 2_048, 4_096, 8_192, 16_384, 32_768, 65_536]
     static func fieldBytes(for window: Int) -> Int { window == 65_536 ? 393_216 : 131_072 }
     static func contextBytes(for window: Int) -> Int { window == 65_536 ? 655_360 : 262_144 }
@@ -100,6 +146,9 @@ enum HomeInferenceBenchmark {
         let retainedTurns: Int?
         let omittedTurns: Int?
         let retainedIndices: [Int]?
+        let requiredPositions: [Int]?
+        let historyFits: [HistoryFit]?
+        let historyAttribution: [HomeReplyHistory.Attribution]?
         let elapsedMS: Int
         let peakRSSBytes: Int
         let peakMLXBytes: Int
@@ -248,6 +297,7 @@ enum HomeInferenceBenchmark {
     static func observe(_ sample: Sample, model: ModelProfile, revision: String, inference: HomeInference,
                         peakMLXBytes: @Sendable () -> Int = { MLXRuntime.reviewBenchmarkPeakBytes }) async throws -> Observation {
         let meter = HomeCompetition.Meter()
+        let history = sample.mode == .reply ? HistoryTrace() : nil
         let attempts = Mutex([Int]())
         let dispatches = Mutex(0)
         var result: Result?
@@ -256,7 +306,9 @@ enum HomeInferenceBenchmark {
             result = try await MLXCompetitionEvent.$report.withValue({ event in _ = meter.record(event) }) {
                 try await $attempted.withValue({ window in attempts.withLock { $0.append(window) } }) {
                     try await $dispatched.withValue({ dispatches.withLock { $0 += 1 } }) {
-                        try await evaluate(sample, model: model, inference: inference)
+                        try await tracingHistory(history) {
+                            try await evaluate(sample, model: model, inference: inference)
+                        }
                     }
                 }
             }
@@ -281,6 +333,7 @@ enum HomeInferenceBenchmark {
             firstTextMS: timing.firstTextMS, reply: sample.includeReply == true ? answer?.text : nil,
             retainedTurns: result?.answer?.retained, omittedTurns: result?.answer?.omitted,
             retainedIndices: result?.answer?.retainedIndices,
+            requiredPositions: history?.required, historyFits: history?.fits, historyAttribution: history?.attribution,
             elapsedMS: Int(timing.elapsedMS), peakRSSBytes: Int(usage.ru_maxrss), peakMLXBytes: peakMLXBytes(), error: failure)
     }
 }

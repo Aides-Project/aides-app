@@ -27,11 +27,15 @@ extension HomeOverviewPage {
     func answer(chinese zh: Bool, interpretation: String? = nil) -> String {
         var sections = lines(chinese: zh, forModel: false)
         if focus == .progress, !continuation, issue == nil, totalMatches != nil,
-           rows.isEmpty || countOnly || hasMore || (rows.count > 1 && status == nil && deviceRole == nil) {
-            // Same guidance for every inventory, regardless of whether
-            // there is anything beyond the caller's authorized scope.
-            sections.append(zh ? "这里只列主页能核实的任务。可查阅原对话，或到所属领域的“活动”核对处理结果。" :
-                "Home lists only tasks it can verify. Check the original chat or the Area’s Activity for results.")
+           replyCount == nil, !namedLookup || countOnly || rows.isEmpty || hasMore {
+            // A one-row or status-filtered inventory can also be partial.
+            // Never consult the existence or number of hidden sources.
+            sections.append(zh ? "仅统计主页可核实的任务。其他任务请在原对话查看。" :
+                "Home only counts tasks it can verify. Check original chats for other tasks.")
+        }
+        if needsExternalReceipt && !rows.contains(where: { $0.item == nil && $0.task?.status == .completed }) {
+            sections.append(zh ? "任务状态无法证明操作已执行或送达。请到原任务核对回执。" :
+                "Task status cannot confirm execution or delivery. Check the original task’s receipt.")
         }
         let facts = sections.joined(separator: "\n")
         guard completeForModel, let extra = interpretation?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -69,6 +73,18 @@ extension HomeOverviewPage {
             return forModel ? [] : [zh ? "本地模型当前不可用。我仍可以查找任务进度、最近的回复和待你处理的事项。"
                 : "The local model is unavailable. I can still check task progress, recent replies and decisions waiting for you."]
         }
+        if unresolvedDevice {
+            if pendingLookup != nil {
+                return [zh ? "从哪台设备发起？只需回复完整设备名，我会按刚才的条件重新查找。" :
+                    "Which device started the work? Reply with its full name to check the same filters again."]
+            }
+            if pendingOrigin != nil {
+                return [zh ? "无法唯一确定发起设备。请用“来自”加上设备的完整名称，我会重新核对原清单。" :
+                    "Which device started the task? Say “from” followed by its full device name to recheck the earlier list."]
+            }
+            return [zh ? "无法唯一确定这台设备。请提供不同的设备别名，或用“这台设备”查询本机发起的任务。"
+                : "I can’t identify a unique device. Use a distinct device alias, or ask about tasks from this device."]
+        }
         if focus == .choose {
             return [zh ? "请先选择具体事项，或告诉我任务名称。要确认或更改操作，请打开原任务或审批。"
                 : "Choose an item or tell me its task name. To confirm or change anything, open the original task or approval."]
@@ -97,10 +113,6 @@ extension HomeOverviewPage {
                     "The previous search had no verified matches. Check the task name or try a different filter."]
             }
             if continuation { return lines + [zh ? "没有更多可核实的匹配项。" : "There are no more verified matches."] }
-            if unresolvedDevice {
-                return [zh ? "无法唯一确定这台设备。请提供不同的设备别名，或用“这台设备”查询本机发起的任务。"
-                    : "I can’t identify a unique device. Use a distinct device alias, or ask about tasks from this device."]
-            }
             if countOnly && totalMatches == 0 {
                 return [zh ? "提问时可核实的匹配项共 0 项。" : "I can verify 0 matches in the current scope."]
             }
@@ -197,8 +209,15 @@ extension HomeOverviewPage {
             lines.append(heading + prefix + text + details)
         }
         if issue == .ambiguous {
-            lines.append(zh ? "名称对应多项，无法唯一确定。请指定设备或选定一项。" :
-                "More than one item matches the name. Specify a device or choose one item.")
+            let names = rows.compactMap { $0.task?.origin }
+            if namedLookup, !hasMore, rows.count == 2, names.count == 2,
+               names[0].lowercased() != names[1].lowercased() {
+                lines.append(zh ? "同名任务有两项。你指从 \(names[0]) 发起的，还是从 \(names[1]) 发起的？" :
+                    "Which of the two tasks do you mean, the one from \(names[0]) or the one from \(names[1])?")
+            } else {
+                lines.append(zh ? "名称对应多项，无法唯一确定。请指定设备或选定一项。" :
+                    "More than one item matches the name. Specify a device or choose one item.")
+            }
         }
         if hasMore || continuation {
             lines.append(zh ? "本页不能代表全部结果。要比较或起草，请按名称或设备缩小范围。" :

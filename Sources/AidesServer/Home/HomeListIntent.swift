@@ -7,6 +7,7 @@ struct HomeListIntent {
     let language: HomeWorkspaceLanguage
     let subject: (body: String, label: String?, ambiguous: Bool)
     let quoted: Bool
+    let independentInventory: Bool
     private let endsInQuestion: Bool
 
     init(_ question: String) {
@@ -15,8 +16,21 @@ struct HomeListIntent {
         var raw = parsed.body.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
         // The responder is not the task's originating device. Keep a
         // separate device qualifier if the sentence contains both.
+        let original = raw
+        if parsed.label == nil {
+            let clause = HomeWorkspaceLanguage(raw)
+            if (clause.workspace || clause.replyPredicate) && !Self.groupsByOrigin(clause) {
+                raw = HomeWorkspaceLanguage.normalizingInitiator(in: raw)
+            }
+        }
+        let before = HomeWorkspaceLanguage(original)
+        // A bare universal quantifier does not give an unknown subject
+        // (e.g. "all projects") authority to replace the previous list.
+        let taskSubject = before.workspace || !before.words.isDisjoint(with: ["item", "items", "entries"])
+        let prior = before.refersToList || (before.priorReplyGroup &&
+            !before.text.contains(/(?:事项|任务)(?:里|中)[，,]?\s*每一[条项]/))
+        independentInventory = taskSubject && raw != original && !prior
         if parsed.label == nil && HomeWorkspaceLanguage(raw).replyPredicate {
-            raw = HomeReplyPopulation.normalizingInitiator(in: raw)
             let author = #"\bfrom (?:(?:the |an? |my )?assistant|you)\b"#
             let remainder = raw.replacingOccurrences(of: author, with: " ", options: .regularExpression)
             raw = HomeWorkspaceLanguage(remainder).replyPredicate ? remainder :
@@ -38,13 +52,36 @@ struct HomeListIntent {
             has("所有", "全部", "整个", "每个", "每一", "全量", "全工作区")
     }
 
+    /// Asking if a named item reached a state is different from asking
+    /// for records in that state. An affirmative filter would hide every
+    /// other possible answer, even another item with the same title.
+    var checksNamedObject: Bool {
+        guard quoted else { return false }
+        let text = language.text
+        return text.contains(/^(?:has|have|had|did|does|do|is|are|was|were)\b/) ||
+            text.contains(/是否|是不是|有没有|还是|了没有|了没|[吗么呢]$/)
+    }
+
+    /// A definite singular reference can supply the missing origin
+    /// of a named lookup. A new inventory cannot inherit that name.
+    var supplementsName: Bool {
+        guard !quoted, !wholeWorkspace, !groupsByOrigin, !language.allDevices,
+              language.states.isEmpty, !language.checksReplies else { return false }
+        return clarifyingDevice != nil ||
+            language.text.contains(/^(?:the|that|this) (?:one|task|job|entry|item)\b/) ||
+            language.text.contains(/(?:这|那)一?[个项条](?:任务)?$/)
+    }
+
     var genericList: Bool {
         guard wholeWorkspace, !language.unsupportedFilter else { return false }
         return !has("named ", "called ", "matching ", "containing ", "about ", "relating to ", "title ",
                     "project ", "area ", "for the project", " titled", "名为", "名称", "包含文字", "标题", "有关", "项目", "领域")
     }
 
-    var groupsByOrigin: Bool {
+    var groupsByOrigin: Bool { Self.groupsByOrigin(language) }
+
+    private static func groupsByOrigin(_ clause: HomeWorkspaceLanguage) -> Bool {
+        func has(_ phrases: String...) -> Bool { phrases.contains { clause.text.contains($0) } }
         guard has("发起", "提交", "来源", "来自", "origin", "initiated", "submitted", "from", "per device", "by device"),
               has("各自", "分别", "各有", "各发", "按", "分布", "每台", "多少台", "每个设备", "哪些设备",
                   "breakdown", "break down", "per device", "by device", "each device", "which devices", "how many devices")
@@ -75,6 +112,7 @@ struct HomeListIntent {
     }
 
     var devicePopulation: Bool {
+        if independentInventory && language.checksReplies && !singleReference { return true }
         guard !quoted, !singleReference, language.checksReplies, !language.waitingForUser,
               originVerb || localDevice || has("from "), !groupsByOrigin,
               !has("from the list", "from that list", "from this list", "from the group") else { return false }
@@ -96,9 +134,20 @@ struct HomeListIntent {
     var clarifyingDevice: String? {
         guard !quoted, originVerb, language.states.isEmpty, !language.checksReplies else { return nil }
         let line = language.text
-        let clause = /^(?:我?(?:指|说|要|问)(?:的)?(?:是)?\s*)?(?:由|从|在)?\s*(.+?)\s*(?:发起|提交|创建|发出)(?:的)?(?:[那这]?一?[个项条件份]?)?(?:任务)?$/
+        let clause = /^(?:(?:我?(?:指|说|要|问)(?:的)?(?:是)?|[只就仅]看)\s*)?(?:由|从|在)?\s*(.+?)\s*上?(?:发起|提交|创建|发出)(?:的)?(?:[那这]?一?[个项条件份]?)?(?:任务)?$/
         guard let match = line.wholeMatch(of: clause) else { return nil }
         return HomeOverviewQuery.key(String(match.1))
+    }
+
+    /// A bare correction is meaningful only while the last request is
+    /// explicitly waiting for an origin. Never search an inventory by
+    /// the remaining words in a correction.
+    var originCorrection: String? {
+        guard !quoted, !language.workspace, language.states.isEmpty, !language.replyPredicate,
+              !language.unsupportedFilter, !language.continuation else { return nil }
+        let expression = /^(?:(?:i (?:mean|meant)|from|only from)\s+|(?:我?(?:指|说|问)(?:的)?是|来自|从)\s*)(.+)$/
+        guard let value = language.text.wholeMatch(of: expression) else { return nil }
+        return HomeOverviewQuery.key(String(value.1))
     }
 
     var amendsOrigin: Bool {
@@ -176,6 +225,18 @@ struct HomeListIntent {
         return line.range(of: #"^why (?:do|does|are|is) (?:an? |the )?\p{L}+ \p{L}+"#, options: .regularExpression) != nil
     }
 
+    /// A request to explain a process with an explicit subject does not
+    /// acquire the last workspace item just because it begins with “how is”.
+    var explainsProcess: Bool {
+        guard !quoted, !language.workspace, !language.refersToList, !singleReference, !language.replyPredicate,
+              !has("它", "这", "那", "我的", "刚才", "设备", "审批", "任务", "进度", "进展"),
+              language.words.isDisjoint(with: ["this", "that", "it", "its", "my", "our", "these", "those", "they",
+                                               "device", "progress", "status", "approval"]) else { return false }
+        let line = language.text
+        return line.contains(/^how (?:is|are) (?:an? |the )?[\p{L}-]+(?: [\p{L}-]+){0,3} [\p{L}]+ed(?: by | to | in | from | through |$)/) ||
+            line.contains(/^(?:请解释一下|解释一下)?为什么\p{Han}{2,}(?:能|会|可以|需要)/)
+    }
+
     var independentScenario: Bool {
         guard !quoted, !language.workspace, !language.refersToList, !singleReference,
               !has("刚才", "之前的", "previous", "above", "先前", "上次", "上页", "审批", "发起", "设备", "device", "order by") else { return false }
@@ -187,6 +248,19 @@ struct HomeListIntent {
 }
 
 extension ServerState {
+    /// Match a short answer only when the caller has a pending question.
+    /// Do not resolve partial aliases, a second filter or a changed topic.
+    func homeDeviceAnswer(_ intent: HomeListIntent, caller: UUID) -> HomeOverviewQuery.Participant? {
+        guard !intent.quoted, !HomeReplyHistory.freshTopic(intent.language.text),
+              !intent.language.unsupportedFilter, !intent.language.continuation else { return nil }
+        let answer = intent.clarifyingDevice ?? intent.originCorrection ?? HomeOverviewQuery.key(intent.language.text)
+        guard !answer.isEmpty else { return nil }
+        let matches = app.devices.filter { homeOverviewDeviceName($0.id).map(HomeOverviewQuery.key) == answer }
+        guard matches.count == 1, let chosen = matches.first, (try? requirePairedDevice(caller)) != nil,
+              (try? requirePairedDevice(chosen.id)) != nil else { return nil }
+        return .named(answer)
+    }
+
     /// Re-resolve an explicit source refinement on every page. The saved
     /// input is an index into a private turn, never a cached device grant.
     func referringToHomeOrigin(_ intent: HomeListIntent, query: HomeOverviewQuery) -> Bool {
@@ -216,7 +290,10 @@ extension ServerState {
         var source = HomeOverviewQuery(text)
         let intent = HomeListIntent(text)
         if intent.localDevice { source.participant = .caller }
-        else if prior.exact, let label = intent.clarifyingDevice {
+        else if let label = intent.originCorrection, intent.clarifyingDevice == nil, source.resolveDevice(in: self, caller: device) == nil {
+            source.participant = .named(label)
+        } else if prior.exact, source.resolveDevice(in: self, caller: device) == nil,
+                let label = intent.clarifyingDevice {
             source.participant = .named(label)
             guard source.resolveDevice(in: self, caller: device) != nil else { return nil }
         }
@@ -275,9 +352,15 @@ extension ServerState {
             return base
         }
         if let index = cursor.originFilter {
-            guard conversation.turns.indices.contains(index),
-                  let amended = narrowingHomeSearch(base, by: conversation.turns[index].question, device: device) else { return nil }
-            base = amended
+            guard conversation.turns.indices.contains(index) else { return nil }
+            let amendment = conversation.turns[index].question
+            if let supplied = homeDeviceAnswer(HomeListIntent(amendment), caller: device),
+               let amended = HomeOverviewQuery.completing(conversation.turns[cursor.search].question,
+                                                          initial: cursor.search == 0, with: supplied) {
+                base = amended
+            } else if let amended = narrowingHomeSearch(base, by: amendment, device: device) {
+                base = amended
+            } else { return nil }
         }
         let states = Set(restrictions.states)
         guard base.statuses.isEmpty || !states.isEmpty && states.isSubset(of: base.statuses),
@@ -317,6 +400,28 @@ extension HomeListIntent {
             }
         }
         return false
+    }
+
+    /// A closed question about a real side effect requires a receipt.
+    /// Keep requests for an explanation, definition or draft separate.
+    var verifiesExternalOutcome: Bool {
+        let text = language.text
+        let check = text.contains(/^(?:please\s+)?(?:did|was|were|have|has|is|are|check|verify|confirm|(?:can|could|would) you (?:check|confirm|verify))\b/) ||
+            text.contains(/是否|有没|确认|核实|办[好妥]|了[吗没么]|了没有|没有$/)
+        guard check, !language.replyPredicate, !language.refersToList || asksForExternalProof else { return false }
+        return asksForExternalProof ||
+            text.contains(/\b(?:sent|send|submit|submitted|deliver|book|booked|paid|pay|applied|published|shipped|go through|went through)\b/) ||
+            text.contains(/发送|发出|发了|订[上好]|送到|寄出|提交|发布|付款|支付|到账|收到|预订|下单/)
+    }
+
+    var asksForExternalProof: Bool {
+        let words = language.words
+        let confirmation = !words.isDisjoint(with: ["actually", "really", "proof", "prove", "external", "outside", "confirm"]) ||
+            has("实际", "真的", "证明", "确认", "外部")
+        return has("executed", "delivered", "办妥", "执行成功", "执行过", "送达", "办完", "办结", "外部操作") ||
+            confirmation && (!words.isDisjoint(with: ["done", "complete", "completed", "finished", "delivery", "execution", "run", "performed",
+                                                      "payment", "purchase", "booking", "transaction"]) ||
+                             has("执行", "完成", "做完", "送出"))
     }
 
     var replyStates: Set<WorkStatus> { replyClause.states }
@@ -420,11 +525,7 @@ enum HomeCoverageIntent {
         let plural = group || any("each", "all", "every", "they", "them", "ones", "any") ||
             contains("几项", "哪些", "还有", "有没有", "是否全")
         let response = language.replyPredicate
-        let confirmation = any("actually", "really", "proof", "prove", "external", "outside", "confirm") ||
-            contains("实际", "真的", "证明", "确认", "外部")
-        let proof = contains("executed", "delivered", "办妥", "执行成功", "执行过", "送达", "办完", "办结", "外部操作") ||
-            confirmation && (any("done", "complete", "completed", "finished", "delivery", "execution", "run", "performed") ||
-                             contains("执行", "完成", "做完", "送出"))
+        let proof = intent.asksForExternalProof
         // Separate an inference about the meaning of a reply from a
         // second question following a request for the actual counts.
         let first = intent.firstClause
@@ -455,6 +556,7 @@ enum HomeCoverageIntent {
             if language.exceptionsOnly || narrow || language.priorReplyGroup || priorInventory { return .clarify }
             return nil
         }
+        if intent.independentInventory { return nil }
         if intent.singleReference && !group || query.distribution || query.relation != nil ||
             query.deviceRole == .execution || query.deviceRole == .target || intent.localDevice ||
             intent.originVerb { return nil }
@@ -479,5 +581,34 @@ enum HomeCoverageIntent {
         if language.workspace && (!group || any("workspace") || contains("工作区")) { return nil }
         guard intent.replyStates.count <= 1 else { return .clarify }
         return .replies
+    }
+}
+
+extension HomeOverviewQuery {
+    /// Keep the parsed title, time, status and operation. Only an isolated
+    /// origin slot can be replaced; no selector can be promoted into a
+    /// previously verified scope. Unknown time or project clauses stay closed.
+    func hasIsolatedOrigin(_ intent: HomeListIntent) -> Bool {
+        guard focus == .progress, deviceRole == .origin, case .named(let name) = participant,
+              !name.isEmpty, !intent.language.unsupportedFilter, !intent.earlierPopulation,
+              !intent.language.refersToList, !intent.asksForExternalProof, !intent.groupsByOrigin,
+              HomeWriting(question: intent.subject.body) == .none else { return false }
+        let body = intent.language.text
+        guard !body.contains(/\b(?:projects?|areas?|yesterday|today|since|between|except|excluding)\b|项目|领域|昨天|今天|以来/) else { return false }
+        // The whole unresolved name must be a contiguous argument of the
+        // origin preposition, not the concatenated residue of other clauses.
+        for match in body.matches(of: /\bfrom\s+|(?:来自|从|由)\s*/) {
+            let suffix = body[match.range.upperBound...]
+            if suffix.hasPrefix(name) { return true }
+        }
+        return false
+    }
+
+    static func completing(_ question: String, initial: Bool, with device: Participant) -> Self? {
+        let intent = HomeListIntent(question)
+        var query = Self(question, initial: initial, parsed: intent)
+        guard query.hasIsolatedOrigin(intent) else { return nil }
+        query.participant = device
+        return query
     }
 }

@@ -45,6 +45,12 @@ struct HomeAgentLedger: Codable, Equatable, Sendable {
         var overviewCursor: HomeOverviewCursor?
         // One group preceding a named drill-down. No task data or grants.
         var previousList: HomeOverviewAnchor?
+        // The prior search can supply a scope for a device correction,
+        // never for paging or reporting results until it is rechecked.
+        var pendingOrigin: HomeOverviewAnchor?
+        // A first search has no verified population yet. Its only
+        // recoverable context is the user's own turn on this device.
+        var pendingLookup: Int?
     }
 
     /// The workspace's ISO-8601 date format omits fractional seconds. Losing a

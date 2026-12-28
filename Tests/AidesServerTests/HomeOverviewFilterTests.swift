@@ -26,6 +26,30 @@ struct HomeOverviewFilterTests {
         return chat
     }
 
+    @Test func aStateQuestionDoesNotPreselectAnAffirmativeAnswerByName() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        try await f.service.store.update { state in
+            var board = state.devices ?? DeviceBoard()
+            board.aliases = [DeviceAlias(f.owner, value: "Desk"), DeviceAlias(f.peer, value: "Tablet")]
+            state.devices = board
+            state.revise()
+        }
+        let local = try await submit("Atlas", in: f, by: f.owner)
+        let remote = try await submit("Atlas", in: f, by: f.peer)
+        _ = try await submit("Another task", in: f, by: f.peer)
+        for (first, source) in [("Has “Atlas” finished?", "The job from Tablet, please."),
+                                ("“Atlas”完成了吗？", "我问的是 Tablet 上发起的那个。")] {
+            let conversation = UUID()
+            let record = try await ask(first, on: f.service, as: f.owner, conversation: conversation)
+            #expect(Set(record.tasks?.map(\.chatID) ?? []) == [local, remote])
+            let matched = try await ask(source, on: f.service, as: f.owner, conversation: conversation)
+            #expect(matched.tasks?.map(\.chatID) == [remote])
+        }
+        let selected = try await ask("Which completed tasks are called “Atlas”?", on: f.service, as: f.owner)
+        #expect(selected.tasks == nil)
+    }
+
     @Test func deviceIdentityIsSeparateFromTitleAndHost() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }

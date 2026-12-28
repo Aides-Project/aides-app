@@ -4,6 +4,23 @@ import Testing
 @testable import AidesServer
 
 struct HomeWorkspaceLanguageTests {
+    @Test func aPassiveVerbDoesNotSupplyADeviceAndInclusiveListsKeepOtherStates() {
+        for text in ["What tasks have been created in this workspace?",
+                     "List all tasks with the devices that initiated them.",
+                     "在当前工作区我发起过哪些任务？",
+                     "工作区有哪些任务？把已完成和失败的也列上。"] {
+            let query = HomeOverviewQuery(text)
+            #expect(query.focus == .progress && query.deviceRole == nil &&
+                    query.statuses.isEmpty && query.terms.isEmpty, "\(text)")
+        }
+        for text in ["Which tasks did finish or fail?", "有多少任务完成或者失败？"] {
+            let query = HomeOverviewQuery(text)
+            #expect(query.statuses == [.completed, .failed] && query.terms.isEmpty, "\(text)")
+        }
+        let specific = HomeOverviewQuery("List all tasks I submitted from Console")
+        #expect(specific.deviceRole == .origin)
+    }
+
     @Test func scopesAreSeparateFromNamesAndTense() {
         let samples: [(String, Set<WorkStatus>)] = [
             ("Show all tasks in my workspace, across all statuses.", []),

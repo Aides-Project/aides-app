@@ -146,6 +146,71 @@ struct HomeOverviewScopeTests {
         }
     }
 
+    @Test func theFirstInventoryExplainsItsScopeWithoutTestingForHiddenRows() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        _ = try await queue(1, in: f)
+        let state = await f.service.store.snapshot()
+        for text in ["List all tasks", "Which are queued?", "这台设备发起的任务有哪些？"] {
+            let inventory = try plan(text, in: state, by: f.owner, id: UUID())
+            #expect(inventory.page.totalMatches == 1)
+            let notice = "仅统计主页可核实的任务"
+            #expect(inventory.page.answer(chinese: true).components(separatedBy: notice).count == 2)
+            #expect(!inventory.page.lines(chinese: true, forModel: true).joined().contains(notice))
+        }
+        let proof = try plan("Explain why “Parcel 0” was delivered", in: state, by: f.owner, id: UUID())
+        #expect(proof.tasks.count == 1 && !proof.supportsGeneration && proof.page.needsExternalReceipt)
+        #expect(proof.answer(interpretation: "Already sent").text.contains("cannot confirm"))
+        let detail = try plan("Show task “Parcel 0”", in: state, by: f.owner, id: UUID())
+        #expect(!detail.page.answer(chinese: false).contains("Home only counts"))
+    }
+
+    @Test func aRealDeliveryCannotBeInferredByAnUnboundConversation() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        _ = try await queue(1, in: f)
+        let state = await f.service.store.snapshot()
+        for question in ["Did you actually make the payment?", "Have my invitations been sent?",
+                         "通知发出去了吗？", "能确认一下包裹有没有送到吗？"] {
+            let plan = try plan(question, in: state, by: f.owner, id: UUID())
+            #expect(!plan.supportsGeneration && plan.tasks.isEmpty && plan.items.isEmpty, "\(question)")
+            #expect(plan.page.receiptOnly || plan.page.focus == .choose)
+        }
+        for question in ["How do letters get delivered?", "为什么信件送达需要几天？"] {
+            let plan = try plan(question, in: state, by: f.owner, id: UUID())
+            #expect(plan.supportsGeneration && plan.tasks.isEmpty && plan.items.isEmpty, "\(question)")
+        }
+    }
+
+    @Test func unknownOriginCannotSilentlyRestoreTheEarlierDenominator() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        _ = try await queue(3, in: f)
+        var state = await f.service.store.snapshot()
+        var devices = state.devices ?? DeviceBoard()
+        devices.aliases = [DeviceAlias(f.owner, value: "Pine"), DeviceAlias(f.peer, value: "Oak")]
+        state.devices = devices
+        let id = UUID()
+        func run(_ text: String, in state: inout ServerState) throws -> HomeReplyPlan {
+            let result = try plan(text, in: state, by: f.owner, id: id)
+            try result.save(result.answer(interpretation: nil).text, in: &state, now: .now)
+            return result
+        }
+        _ = try run("List all queued tasks", in: &state)
+        let replies = try run("Did all of those have replies?", in: &state)
+        #expect(replies.page.totalMatches == 3 && replies.page.replyCount == 0)
+        for text in ["Have those from Oak West received answers?", "Only the exceptions", "Next page"] {
+            let ambiguous = try run(text, in: &state)
+            #expect(ambiguous.page.unresolvedDevice && ambiguous.page.totalMatches == nil, "\(text)")
+            #expect(ambiguous.tasks.isEmpty && !ambiguous.supportsGeneration)
+        }
+        let changedDevice = try run("I meant Oak.", in: &state)
+        #expect(changedDevice.page.totalMatches == 0 && changedDevice.page.replyCount == 0)
+        #expect(changedDevice.page.status == .queued)
+        let different = try plan("From Pine", in: state, by: f.peer, id: UUID())
+        #expect(different.tasks.isEmpty && !different.supportsGeneration)
+    }
+
     @Test func waitingRequiresAnActorAndAnOriginRequiresADeviceSubject() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }

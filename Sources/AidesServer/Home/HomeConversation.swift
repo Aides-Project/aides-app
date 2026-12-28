@@ -82,6 +82,10 @@ struct HomeReplyPlan: Sendable {
                 material = last
             }
         }
+        // A title, ordinal or bound notification can identify a task,
+        // but the task's status cannot attest to an external side effect.
+        source.needsExternalReceipt = writing == .none && (intent.asksForExternalProof || intent.verifiesExternalOutcome) &&
+            source.issue == nil && source.replyCount == nil && !source.rows.isEmpty && source.focus != .change
         var used: [UUID] = []
         for row in source.rows {
             if let task = row.task?.reference.taskID ?? row.item?.taskID { used.append(task) }
@@ -104,6 +108,8 @@ struct HomeReplyPlan: Sendable {
               current.model?.id == model?.id, current.model?.model == model?.model,
               current.page.focus == page.focus, current.page.hasMore == page.hasMore,
               current.page.scope == page.scope, current.page.issue == page.issue,
+              current.page.pendingOrigin == page.pendingOrigin, current.page.pendingLookup == page.pendingLookup,
+              current.page.unresolvedDevice == page.unresolvedDevice,
               current.page.totalMatches == page.totalMatches, current.page.firstDeadline == page.firstDeadline,
               current.page.rows.map({ $0.task?.authorization }) == page.rows.map({ $0.task?.authorization }),
               current.items == items, current.tasks == tasks else {

@@ -18,6 +18,12 @@ extension HomeWorkspaceLanguage {
         // An assigned target alone cannot prove the device of origin.
         remove(#"\b(?:(?:did|do) (?:i|we) (?:start|launch|initiate|submit|create|send)|(?:have |had )?(?:i|we) (?:started|launched|initiated|submitted|created|sent))\s+(?:on|from|using)\b"#,
                replacing: " initiated from ")
+        // Coordinated past-tense predicates share the auxiliary.
+        if question.words.contains("did") {
+            remove(#"\bfinish\b"#, replacing: " finished ")
+            remove(#"\bfail\b"#, replacing: " failed ")
+        }
+        remove(#"\b(finished|completed)\s+successfully\b"#, replacing: "$1")
         // A passive perfect such as "we've finished" is a predicate,
         // not an implicit title or the name of a device.
         remove(#"\b(?:we|they|i|you)(?:'ve| have| had)?\s+(?=(?:already )?(?:completed?|finished|done|queued|cancelled)\b)"#)
@@ -54,6 +60,7 @@ extension HomeWorkspaceLanguage {
         // into an origin predicate. Every task line already gives origin.
         remove(#"[, ]+(?:and )?(?:who (?:started|submitted|initiated) them|(?:and )?(?:the )?devices? they came from)\s*$"#)
         remove(#"[, ]+(?:with|and|including|showing) (?:their |its |the )?(?:titles?|names?|status(?:es)?|origins?|devices?)(?: and (?:titles?|names?|status(?:es)?|origins?|devices?))*\s*$"#)
+        remove(#"[, ]+(?:with|and|including|showing) (?:their |its |the )?devices? (?:that|which) (?:initiated|submitted|started|created) (?:them|each one|each task)\s*$"#)
         // A format suggestion is not a request to use a stale page.
         remove(#"\b(?:start|begin)(?:ning|ing)? (?:with|on) (?:the )?first page\s*$"#)
         return line.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
