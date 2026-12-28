@@ -91,6 +91,17 @@ struct HomeFilterContinuityTests {
         }
     }
 
+    @Test(arguments: ["Of those tasks, show the queued ones.", "这批任务里哪些正在排队？"])
+    func disjointStatesCannotFallBackToTheOldTotal(_ subset: String) async throws {
+        let steps = try await story(["List failed tasks from Studio", subset, "", "How many in total?"])
+        try check(steps[0], ["Orchid", "Jasper"], "initial")
+        for index in [1, 3] {
+            let plan = try #require(steps[index].plan)
+            #expect(!plan.permitsGeneration && plan.shown == 0)
+            #expect(plan.totalMatches == 0 || (plan.totalMatches == nil && plan.clarification != nil))
+        }
+    }
+
     @Test func losingTheExcludedDeviceDoesNotRecoverAPreviousLargerList() async throws {
         let input = """
         {"id":"unpair","fixture":"tasks","tasks":[
