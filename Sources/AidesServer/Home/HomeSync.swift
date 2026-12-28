@@ -89,6 +89,6 @@ extension ServerState {
             && context.knowledgeFavorites.count == old.knowledgeFavorites.count
             && context.metImages.count == old.metImages.count
             && context.bloggerTiles.count == old.bloggerTiles.count
-            && old.hubSpotCounters.isEmpty
+            && context.hubSpotCounters.hasSameLeases(as: old.hubSpotCounters)
     }
 }
