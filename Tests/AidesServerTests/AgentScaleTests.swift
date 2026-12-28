@@ -844,6 +844,46 @@ extension AgentScaleTests {
         try await checkPage("Only inspect the first three rows of Catalog 0.", readCount, 1, false, readCount == 3, accounts: 1, expectedCount: 3)
     }
 
+    @Test(arguments: [("在档案室的 Catalog 0 里，只看前两条，列出名称。", true),
+                      ("在档案室的 Catalog 0 中，仅查前三条记录。", true),
+                      ("在档案室的 Catalog 0 里，查看前两条。", true),
+                      ("在档案室的 Catalog 0 备份里，只看前两条。", false),
+                      ("在档案室的 Catalog 1 里，只看前两条。", false)])
+    func boundedLocation(_ question: String, _ available: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        try await install(1, enabled: 1, perPackage: 1, on: f,
+                          guidance: "Use the requested bound.", paged: true, offset: true)
+        let chat = ContinuityConversation(fixture: f)
+        let store = f.service.store
+        let initial = await store.snapshot()
+        var selection = TurnSelection(revision: initial.contextRevision ?? 0)
+        selection.modelID = f.model.id
+        selection.skill = try #require(initial.bindings?.first { $0.kind == .skill }?.id)
+        let claim = try await chat.submit(question, peer: true, selection: selection)
+        let state = await store.snapshot()
+        let live = fixedState(state)
+        let pin = try #require(state.context.requests[claim.run.id])
+        let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
+        var turn = try await TurnSession(pin, latest: live, work: claim.run, model: f.model,
+            registry: chat.registry, base: base, componentStore: store, componentHost: f.service.host)
+        let route = try turn.prepareLookup(model: f.model)
+        if !available {
+            if case .request = route { Issue.record("Unresolved list name") }
+            return
+        }
+        let guide = try #require(turn.offers.first { $0.op == "read_resource" })
+        _ = try await turn.evaluate(#"{"requests":[{"op":"read_resource","handle":"\#(guide.handle)"}]}"#, latest: live)
+        _ = try turn.prepareLookup(model: f.model)
+        let op = try #require(turn.offers.first { $0.op == "read_operation" })
+        func query(_ n: Int) -> String {
+            #"{"requests":[{"op":"read_operation","handle":"\#(op.handle)","input":{"limit":\#(n)}}]}"#
+        }
+        await #expect(throws: LookupFailure.self) { try await turn.evaluate(query(4), latest: live) }
+        _ = try await turn.evaluate(query(2), latest: live)
+        #expect((await store.snapshot()).agentReceipts(claim.run.id).count == 1)
+    }
+
     @Test(arguments: ["", #","offset":0"#, #","ids":["proof-1","proof-2"]"#])
     func pageWithOptionalFields(_ extra: String) async throws {
         try await checkPage("Read only the first two rows of Catalog 0.", 2, 1, false,
