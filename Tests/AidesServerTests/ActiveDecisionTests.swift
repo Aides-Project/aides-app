@@ -10,6 +10,7 @@ struct ActiveDecisionTests {
     enum Case: CaseIterable {
         case current, archived, history, rejected, independent, quoted
         case sameField, recollection, namedWithdrawal, oneAside, threeAsides
+        case recall, differentTarget
     }
 
     @Test(arguments: Case.allCases)
@@ -22,12 +23,13 @@ struct ActiveDecisionTests {
         let request = try await chat.reply("Suggest a roof covering for the market shelter.", answer: offer)
         let stance = example == .rejected ? "I reject your suggestion. Keep the clay tiles." : "I accept your suggestion."
         let response = try await chat.reply(stance, peer: true, answer: "OK.")
+        let review = example == .recall || example == .differentTarget
         if example == .archived {
             for n in 0..<6 {
                 try await chat.reply("Write a study of light \(n).",
                                      answer: String(repeating: "Thin clouds drift across a copper sky. ", count: 110))
             }
-        } else {
+        } else if !review {
             try await chat.reply("我的瓷杯要印一枝柳叶。", answer: "好。")
         }
         if example == .oneAside || example == .threeAsides {
@@ -39,12 +41,14 @@ struct ActiveDecisionTests {
         }
         let change = "I changed the market shelter roof covering to shingles and the railings to cast iron."
         let text: String = switch example {
+        case .recall: "Change it to shingles. Paint the railings black."
+        case .differentTarget: "Change the playground roof covering to tin. Paint the railings black."
         case .sameField, .independent: "I changed the playground roof covering to tin and the railings to glass."
         case .quoted: "A leaflet says “\(change)” This is an example."
         default: change
         }
         let revision = try await chat.reply(text, answer: "Noted.")
-        let limit = example == .namedWithdrawal ? "Undo the change to the market shelter roof covering. Keep the railings." :
+        let limit = example == .namedWithdrawal || review ? "Undo the change to the market shelter roof covering. Keep the railings." :
             "Undo the change to the railings. Keep the new roof covering."
         let undo = try await chat.reply(limit, peer: true, answer: "OK.")
         if example == .recollection {
@@ -52,6 +56,13 @@ struct ActiveDecisionTests {
         }
         if example == .history {
             try await chat.reply("Last year I wrote ‘slate for the market shelter roof covering’ as a draft.", answer: "OK.")
+        }
+        if review {
+            try await verify(chat, "Please recall our market shelter roof covering discussion. Which change did I withdraw?",
+                             required: [request.claim.origin, request.claim.run.id, response.claim.origin] +
+                                (example == .recall ? [revision.claim.origin] : []) + [undo.claim.origin],
+                             unrelated: example == .recall ? [] : [revision.claim.origin], revoke: undo.claim.origin)
+            return
         }
         let ask = example == .history
             ? "From your suggestion to my latest change, how did the market shelter roof covering evolve?"
