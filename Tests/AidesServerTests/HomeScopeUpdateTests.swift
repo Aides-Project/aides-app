@@ -5,6 +5,58 @@ import Testing
 @testable import AidesServer
 
 struct HomeScopeUpdateTests {
+    @Test func completingADeviceForThoseTasksRetainsBothConditionsAndRechecksMembership() async throws {
+        for (start, subset, name) in [
+            ("List failed tasks from MacBook", "Which of those tasks were assigned to a specific device?", "Studio"),
+            ("List failed tasks assigned to Studio", "Which of those tasks came from one particular device?", "MacBook"),
+            ("列出从 MacBook 发起的失败任务", "这批任务中哪些分配给某台电脑？", "Studio"),
+            ("列出目标设备为 Studio 的失败任务", "这批任务中哪些从某台设备发起？", "MacBook")
+        ] {
+            let story = """
+            {"id":"keep-population","fixture":"tasks","tasks":[
+              {"id":"a","title":"Aligned","status":"failed","device":"peer","target":"owner"},
+              {"id":"b","title":"Source alone","status":"failed","device":"peer","target":"peer"},
+              {"id":"c","title":"Destination alone","status":"failed","device":"owner","target":"owner"},
+              {"id":"d","title":"Pending","status":"queued","device":"peer","target":"owner"}],"events":[
+              {"op":"ask","conversation":"p","text":"\(start)","inspectPlan":true},
+              {"op":"ask","conversation":"p","text":"\(subset)","inspectPlan":true},
+              {"op":"restart"},
+              {"op":"ask","conversation":"p","text":"\(name)","inspectPlan":true},
+              {"op":"restart"},
+              {"op":"ask","conversation":"p","text":"How many in total?","inspectPlan":true}
+            ]}
+            """
+            let steps = try await HomeReplay.run(Data(story.utf8)).steps
+            #expect(steps[0].plan?.totalMatches == 2)
+            let prompt = try #require(steps[1].plan)
+            #expect(prompt.pendingDevice && !prompt.permitsGeneration && prompt.shown == 0, "\(subset)")
+            for index in [3, 5] {
+                let result = try #require(steps[index].plan)
+                #expect(!result.permitsGeneration && result.totalMatches == 1, "\(subset) \(index)")
+            }
+            #expect(steps[3].snapshot?.conversations.first?.turns.last?.answer.contains("Aligned") == true)
+        }
+    }
+
+    @Test func aDeviceAnswerNeverSilentlyRefreshesAnEarlierPopulation() async throws {
+        let story = """
+        {"id":"changed-population","fixture":"tasks","tasks":[
+          {"id":"a","title":"Running","status":"running","device":"peer","target":"owner"},
+          {"id":"b","title":"Queued","status":"queued","device":"peer","target":"peer"}],"events":[
+          {"op":"ask","conversation":"p","text":"List all tasks from MacBook","inspectPlan":true},
+          {"op":"ask","conversation":"p","text":"Which of these tasks were assigned to a specific device?","inspectPlan":true},
+          {"op":"completeTask","task":"a"},
+          {"op":"restart"},
+          {"op":"ask","conversation":"p","text":"Studio","inspectPlan":true}
+        ]}
+        """
+        let steps = try await HomeReplay.run(Data(story.utf8)).steps
+        #expect(steps[0].plan?.totalMatches == 2)
+        #expect(steps[1].plan?.pendingDevice == true)
+        let updated = try #require(steps[4].plan)
+        #expect(!updated.permitsGeneration && updated.shown == 0 && updated.issue == "changed")
+    }
+
     @Test func qualifyingADeviceCannotFillTheOppositeRole() async throws {
         for (ask, wrong, correct) in [
             ("列出目标设备为 Elm 的失败任务", "来源是 MacBook", "MacBook"),
