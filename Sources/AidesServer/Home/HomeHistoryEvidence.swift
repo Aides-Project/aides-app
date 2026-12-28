@@ -237,6 +237,7 @@ struct HomeHistoryEvidence {
     private let requestedFields: Set<String>
     private let subjects: [Set<String>]
     private let declarations: [Set<String>]
+    private let dependencyText: [String?]
     private let fieldMatches: [Int]
     private let namedAntecedents: [Int: Int]
     private let relatedKeys: [Set<Int>]
@@ -273,7 +274,8 @@ struct HomeHistoryEvidence {
         self.names = names
         let keys = Self.recordKeys(in: text, query: query)
         identifiers = keys
-        qualification = Self.owner(text, names: names, fields: fields)
+        let owner = Self.owner(text, names: names, fields: fields)
+        qualification = owner
         let hits = users.map { turn -> Set<String> in
             var matches = [String]()
             _ = query.score(turn, matches: &matches)
@@ -289,6 +291,28 @@ struct HomeHistoryEvidence {
             return anchors.intersection(words)
         }
         self.declarations = declarations
+        dependencyText = turns.indices.map { index in
+            let turn = turns[index]
+            guard turn.dense, !subjects[index].isEmpty, !turn.asksOnly else {
+                return turn.hasReference ? turn.statement : nil
+            }
+            // The short declaration list is useful for finding candidates,
+            // but its row-count limit and delimiter filter cannot prove
+            // absence of a dependency. Recheck rows naming this subject
+            // for this test only. Never create a candidate or graph edge
+            // merely because a repeated column contains a pronoun.
+            let anchors = owner.isEmpty ? subjects[index] : owner
+            let kept = Set(turn.statement.split(whereSeparator: \.isNewline))
+            let original = users[index].lowercased()
+            let selected = original.split(whereSeparator: \.isNewline).filter { row in
+                if kept.contains(row) { return true }
+                guard anchors.contains(where: { row.contains($0) }) else { return false }
+                var hits = [String]()
+                _ = query.score(String(row), matches: &hits)
+                return anchors.isSubset(of: hits)
+            }.joined(separator: "\n")
+            return !HomeReplyHistory.freshTopic(selected) && selected.contains(HomeHistoryTurn.reference) ? selected : nil
+        }
         // A change qualified by a fronted subject can refer back to the
         // same named record across unrelated turns. A trailing field or
         // a bare "make that ..." cannot bridge a gap this way.
@@ -482,38 +506,67 @@ struct HomeHistoryEvidence {
     /// Keep the original text intact. Only the dependency check works at
     /// sentence granularity. Never let a later assertion discharge a
     /// reference in an earlier sentence or a separate condition.
-    private func bindsWithinTurn(_ index: Int) -> Bool {
-        guard !declarations[index].isEmpty else { return false }
+    private func needsPredecessor(_ index: Int) -> Bool {
+        guard let statement = dependencyText[index] else { return false }
+        return !bindsWithinTurn(index, statement: statement)
+    }
+
+    private func bindsWithinTurn(_ index: Int, statement: String) -> Bool {
+        guard !subjects[index].isEmpty else { return false }
         let query = HistoryQuery(text)
-        let relevant = declarations[index].union(requestedFields).union(identifiers)
+        let relevant = subjects[index].union(requestedFields).union(identifiers)
         func namesSubject(_ fragment: Substring) -> Bool {
             var hits = [String]()
             _ = query.score(String(fragment), matches: &hits)
-            return qualification.isEmpty ? !declarations[index].isDisjoint(with: hits) : qualification.isSubset(of: hits)
+            return qualification.isEmpty ? !subjects[index].isDisjoint(with: hits) : qualification.isSubset(of: hits)
         }
 
-        let parts = users[index].statement.replacing(/(?:[.!?;]\s+|[。！？；]|\n+)/, with: "\n")
+        // Keep the question boundary: an attached request for explanation
+        // can refer to the statement immediately before it. A question
+        // itself must never establish the subject of a later correction.
+        let parts = statement.replacing(/[?？]/, with: "?\n")
+            .replacing(/(?:[.!;]\s+|[。！；])/, with: "\n")
             .split(whereSeparator: \.isNewline)
         var previousNamed = false
         for (offset, part) in parts.enumerated() {
             let references = part.matches(of: HomeHistoryTurn.reference)
-            defer { previousNamed = namesSubject(part) }
+            let question = part.last == "?"
+            defer { previousNamed = !question && namesSubject(part) }
             guard !references.isEmpty else { continue }
+            if question, previousNamed,
+               references.allSatisfy({ ["it", "its", "them", "this", "that", "these", "those", "它"].contains(String($0.output)) }),
+               !part.contains(/\b(?:set|replace|change|instead|adopt|accept|withdraw\w*|cancel\w*|revoke\w*)\b|撤[回销]|采纳|改[成为]|换成|之前|原来/) {
+                continue
+            }
+            guard !part.contains(/\b(?:if|unless|as before|unchanged|keep|retain|adopt|accept|withdraw\w*|revoke\w*|cancel\w*)\b|如果|若|除非|照旧|同前|不变|采纳|采用|撤[回销]|作废/) else { return false }
 
             // An unrelated independent observation can have a literal of
             // its own. Do not exempt edits, continuations or a second link.
             if references.count == 1, parts.count > 1,
-               part.contains(/^\s*(?:(?:these|those|this|that)\s+\p{L}+\s+\p{L}+|(?:刚才|前面|上面)的\p{L}{2,}|[这那]一?[个条项组串]\p{L}{2,})/),
+               part.contains(/^\s*(?:(?:these|those|this|that)\s+\p{L}+\s+\p{L}+|(?:刚才|前面|上面)的\p{L}{2,}|[这那]一?[个条项组串]\p{L}{2,}|(?:please\s+)?(?:list|sort|show|print|summarize)\s+(?:these|those)\b)|(?:列出|排序|整理|总结)[^，。]{0,6}[这那][组项条]/),
                !HomeHistoryTurn(String(part)).continues {
                 var hits = [String]()
                 _ = query.score(String(part), matches: &hits)
                 if relevant.isDisjoint(with: hits) { continue }
             }
-            guard !part.contains(/\b(?:if|unless|as before|unchanged|keep|retain|adopt|accept|withdraw\w*|revoke\w*|cancel\w*)\b|如果|若|除非|照旧|同前|不变|采纳|采用|撤[回销]|作废/) else { return false }
-
             for link in references {
                 let prefix = part[..<link.range.lowerBound]
-                let tail = part[link.range.upperBound...].prefix { !",，".contains($0) }
+                let rest = part[link.range.upperBound...]
+                let tail = rest.prefix { !",，".contains($0) }
+                // A relative clause modifies the immediately preceding
+                // noun. A report can instead put the named subject after
+                // the verb. Neither form establishes an omitted old value.
+                if link.output == "that", Self.assertion(in: tail) != nil {
+                    let noun = prefix.trimmingCharacters(in: .whitespaces)
+                    if namesSubject(prefix), subjects[index].contains(where: { noun.hasSuffix($0) }) { continue }
+                    if prefix.contains(/^\s*(?:i|we)\s+[\p{L}'-]+\s+$/), namesSubject(tail) { continue }
+                }
+                if link.output == "刚才", prefix.hasSuffix("我"), Self.assertion(in: rest) != nil,
+                   namesSubject(prefix) || namesSubject(rest) { continue }
+                if link.output.hasPrefix("这"), prefix.hasSuffix("，"), namesSubject(prefix),
+                   let field = Self.assertion(in: tail), requestedFields.contains(where: { field.contains($0) }) {
+                    continue
+                }
                 switch link.output {
                 case "it", "its", "它":
                     // A possessive needs a named subject in the current
@@ -538,7 +591,10 @@ struct HomeHistoryEvidence {
     /// Return only the noun phrase before an assignment or an explicit
     /// state. A number in a negation or a later clause is not a value.
     private static func assertion(in clause: Substring) -> Substring? {
-        guard let predicate = clause.firstMatch(of: /\b(?:is|are|was|were|has|have|reads?|costs?|holds?|equals?)\b|[:：=为是叫]|(?:尚未|还未|还没有|尚无|未)(?=\p{L})/) else { return nil }
+        guard let predicate = clause.matches(of: /\b(?:is|are|was|were|has|have|reads?|costs?|holds?|equals?)\b|(?:\bat\b|在)(?=\s*\d)|[:：=为是叫]|(?:尚未|还未|还没有|尚无|未)(?=\p{L})/).first(where: {
+            // A clock or ratio alone is not a field assignment.
+            !(($0.output == ":" || $0.output == "：") && clause[..<$0.range.lowerBound].last?.isNumber == true)
+        }) else { return nil }
         let value = clause[predicate.range.upperBound...].trimmingCharacters(in: .whitespaces)
         guard !value.isEmpty, !value.contains(/^(?:not\s+\d|不[是为]|(?:the\s+)?(?:same|former|latter)\b)/) else { return nil }
         return clause[..<predicate.range.lowerBound]
@@ -583,7 +639,7 @@ struct HomeHistoryEvidence {
                 if follows && group.contains(index - 1), group.insert(index).inserted {
                     note(.continuation, index, related: index - 1)
                 }
-                guard group.contains(index), follows || (turn.hasReference && !bindsWithinTurn(index)) else { continue }
+                guard group.contains(index), follows || needsPredecessor(index) else { continue }
                 guard index > 0, order[index] - order[index - 1] == 1,
                       !recall || !users[index - 1].asksOnly else { return refuse(.missingPredecessor, index) }
                 if group.insert(index - 1).inserted { note(.predecessor, index - 1, related: index) }
