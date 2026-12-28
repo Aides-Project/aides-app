@@ -21,6 +21,22 @@ struct DocumentReviewTests {
               scope: .chat(UUID()), label: "untrusted", text: text, required: true)
     }
 
+    @Test func sharedLineCannotAuthorizeSwappedReceiptsInOneAttempt() throws {
+        let line = "Meeting room: Atrium"
+        let parts = [part(first, line + "\nMorning"), part(second, "Evening\n" + line)]
+        let a = UUID(), b = UUID()
+        let calls = [a: receipt(), b: receipt()]
+        var review = try DocumentReview(owner: owner, model: model, jobs: [first, second])
+        // One complete, unique match in each source. Neither receipt has
+        // been consumed yet, so text matching and deduplication cannot help.
+        #expect(throws: ObsoleteAttempt.self) {
+            try review.collect(first.id, call: b, note: line, calls: calls, items: parts)
+        }
+        #expect(throws: ObsoleteAttempt.self) {
+            try review.collect(second.id, call: a, note: line, calls: calls, items: parts)
+        }
+    }
+
     @Test func outOfOrderResultsPointAtOriginalLinesOnce() throws {
         let passages = [part(first, "课程\n\n时间：上午\n地址：一楼"), part(second, "时间：下午\n地址：一楼")]
         let citations = [ContextCitation(id: "R5", kind: .reference, location: passages[1].source, label: "A"),
