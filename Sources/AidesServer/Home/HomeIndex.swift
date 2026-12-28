@@ -73,7 +73,7 @@ struct HomeAgentLedger: Codable, Equatable, Sendable {
     var entries: [String: Entry] = [:]
     var following: [String: Date] = [:]
     @ClaimTimes var claims: [Date] = []
-    var conversations: [Conversation] = []
+    @HomeConversationStorage var conversations: [Conversation] = []
     var nextCheck: Date?
 
     func active(_ now: Date) -> Bool {

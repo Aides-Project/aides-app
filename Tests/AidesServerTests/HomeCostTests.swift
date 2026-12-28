@@ -75,17 +75,20 @@ extension HomeCostTests {
         defer { f.cleanup() }
         var state = await f.service.store.snapshot()
         let workspace = try #require(state.workspaceID)
+        var board = state.devices ?? DeviceBoard()
+        board.host = f.owner
+        state.devices = board
         let input = NewMessage(text: "Prepare a sketch", modelID: f.model.id, approveCloud: false,
             cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
             toolkitResourceID: nil, toolkitMailAccountID: nil)
         for i in 0..<1000 {
-            var chat = Chat(title: "Sketch \(i)", role: .task)
+            var chat = Chat(title: "Sketch \(i) batch\(i % 6)", role: .task)
             chat.modelID = f.model.id
             let user = Message(input.text, role: .user)
             chat.messages.append(user)
             state.app.chats.append(chat)
             let scope = try state.resolve(chat)
-            try state.enqueueMessage(user, input: input, replyID: UUID(), deviceID: f.owner, scope: scope,
+            try state.enqueueMessage(user, input: input, replyID: UUID(), deviceID: i % 4 == 0 ? f.peer : f.owner, scope: scope,
                                      model: f.model, hostInfo: f.service.host.deviceDescription)
             state.revise()
         }
@@ -123,7 +126,35 @@ extension HomeCostTests {
             samples.sort()
             print("HomeAggregate \(label) n=30 p50_ms=\(samples[14]) p95_ms=\(samples[28])")
         }
-        for (label, source) in [("visibleOnly", before), ("tracked", state)] {
+        var one = state
+        one.homeAgent?.conversations = Array(records.prefix(1))
+        var different = state
+        for (i, record) in records.enumerated() {
+            var ask = HomeAgentAction(workspaceID: workspace, action: .ask)
+            ask.conversationID = record.value.id
+            ask.question = i % 2 == 0 ? "List tasks from this device" : "List tasks from the host"
+            let plan = try HomeReplyPlan(ask, in: different, device: f.peer, now: .now)
+            let expected = i % 2 == 0 ? 250 : 750
+            try #require(plan.page.totalMatches == expected, "source group \(i) resolved \(plan.page.unresolvedDevice)")
+            try plan.save(plan.answer(interpretation: nil).text, in: &different, now: .now)
+        }
+        var unique = state
+        unique.homeAgent?.conversations = []
+        for i in 0..<6 {
+            var ask = HomeAgentAction(workspaceID: workspace, action: .ask)
+            ask.conversationID = UUID()
+            ask.question = "Which queued tasks match batch\(i)?"
+            let plan = try HomeReplyPlan(ask, in: unique, device: f.peer, now: .now)
+            let expected = i < 4 ? 167 : 166
+            try #require(plan.page.totalMatches == expected)
+            try plan.save(plan.answer(interpretation: nil).text, in: &unique, now: .now)
+        }
+        var cleared = different
+        try cleared.applyHomeAction(.init(workspaceID: workspace, action: .clear), device: f.peer, now: .now)
+        for (label, source) in [("visibleOnly", before), ("tracked", state), ("one", one),
+                                ("different", different), ("unique", unique), ("cleared", cleared)] {
+            let bytes = try source.workspaceSnapshot()
+            print("HomeAggregate", label, "bytes", bytes.count)
             time(label + "-reconcile", source) {
                 $0.revise()
                 $0.prepareWorkspaceCommit()

@@ -5,7 +5,7 @@ import Foundation
 /// result. Hidden members contribute only their stable IDs, never a title,
 /// body, device label or a capability that could be sent to a client.
 struct HomeAggregate: Codable, Equatable, Sendable {
-    let tasks: Set<UUID>
+    var tasks: Set<UUID>
     var turns: [Int: Bool] = [:] // turn index -> language was Chinese
     var paused = false
 
@@ -95,19 +95,25 @@ extension ServerState {
             return result
         }
 
+        var byViewer: [UUID: [String: Grant]] = [:]
         for (index, record) in records.enumerated() {
             guard let totals = record.totals, !totals.isEmpty else { continue }
             var checked = record
             var modified = false
             for (digest, aggregate) in totals {
-                var hidden = false
-                var revoked = false
-                for task in aggregate.tasks {
-                    let status = grant(task)
-                    if status == .revoked { revoked = true; break }
-                    if status == .paused { hidden = true }
+                var check = Grant.active
+                if let earlier = byViewer[record.owner]?[digest] {
+                    check = earlier
+                } else {
+                    for task in aggregate.tasks {
+                        let status = grant(task)
+                        if status == .revoked { check = status; break }
+                        if status == .paused { check = status }
+                    }
+                    byViewer[record.owner, default: [:]][digest] = check
                 }
-                if revoked {
+                let hidden = check == .paused
+                if check == .revoked {
                     modified = true
                     aggregate.withdraw(from: &checked.value)
                     checked.totals?[digest] = nil
@@ -118,5 +124,61 @@ extension ServerState {
             }
             if modified { homeAgent?.conversations[index] = checked }
         }
+    }
+}
+
+/// Sharing is confined to a single encoding. Rebuilding the table from
+/// live conversations drops the final member set with its last reference.
+/// A prior host understands the old array only and rejects the keyed form.
+@propertyWrapper
+struct HomeConversationStorage: Codable, Equatable, Sendable {
+    typealias Record = HomeAgentLedger.Conversation
+    var wrappedValue: [Record]
+
+    private struct Grouped: Codable {
+        var records: [Record]
+        var members: [String: Set<UUID>]
+    }
+
+    init(wrappedValue: [Record]) { self.wrappedValue = wrappedValue }
+
+    init(from decoder: Decoder) throws {
+        let value = try decoder.singleValueContainer()
+        if (try? decoder.unkeyedContainer()) != nil {
+            wrappedValue = try value.decode([Record].self)
+            return
+        }
+        var table = try value.decode(Grouped.self)
+        for i in table.records.indices {
+            let record = table.records[i]
+            guard let groups = record.totals else { continue }
+            for (digest, row) in groups {
+                let key = record.owner.uuidString + "/" + digest
+                guard row.tasks.isEmpty, let tasks = table.members[key], !tasks.isEmpty else {
+                    throw StorageError("A saved Home count has no verified source list.")
+                }
+                table.records[i].totals?[digest]?.tasks = tasks
+            }
+        }
+        wrappedValue = table.records
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var value = encoder.singleValueContainer()
+        var table = Grouped(records: wrappedValue, members: [:])
+        for (i, record) in wrappedValue.enumerated() {
+            guard let groups = record.totals else { continue }
+            for (digest, group) in groups {
+                let key = record.owner.uuidString + "/" + digest
+                if let tasks = table.members[key] {
+                    guard tasks == group.tasks else { throw StorageError("The sources of a saved Home count changed.") }
+                } else {
+                    table.members[key] = group.tasks
+                }
+                table.records[i].totals?[digest]?.tasks = []
+            }
+        }
+        if table.members.isEmpty { try value.encode(wrappedValue) }
+        else { try value.encode(table) }
     }
 }

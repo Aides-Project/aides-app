@@ -220,6 +220,7 @@ extension HomeOverviewScopeTests {
         let second = try plan("What about the first one?", in: state, by: f.owner, id: id)
         try second.save("First displayed task", in: &state, now: .now)
         // Simulate a pre-membership ledger at the Codable boundary.
+        state.homeAgent?.conversations[0].totals = nil
         let data = try AppJSON.encoder().encode(state.homeAgent)
         var object = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
         var records = try #require(object["conversations"] as? [[String: Any]])
@@ -236,5 +237,57 @@ extension HomeOverviewScopeTests {
         let restored = try AppJSON.decoder().decode(HomeAgentLedger.self, from: updated)
         #expect(restored.conversations.first?.totals?.isEmpty == true)
         #expect(restored.conversations.first?.value == result)
+    }
+}
+
+extension HomeOverviewScopeTests {
+    @Test func repeatedCountsShareOnlySerializedMembersAndRespectLastClearAndThirdDeviceRevocation() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let third = try await f.service.pair(code: f.service.host.createInvite(), name: "Observer").deviceID
+        _ = try await queue(12, in: f)
+        var state = await f.service.store.snapshot()
+        let workspace = try #require(state.workspaceID)
+        func members(_ snapshot: ServerState) throws -> Int {
+            let data = try AppJSON.encoder().encode(snapshot.homeAgent)
+            let json = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            let history = try #require(json["conversations"])
+            let restored = try AppJSON.decoder().decode(HomeAgentLedger.self, from: data)
+            #expect(restored == snapshot.homeAgent)
+            guard let dictionary = history as? [String: Any] else { return 0 }
+            let groups = try #require(dictionary["members"] as? [String: Any])
+            // The earlier [Conversation] layout must fail closed, not
+            // silently decode a member list as a set of empty records.
+            let encoded = try JSONSerialization.data(withJSONObject: history)
+            #expect(throws: (any Error).self) {
+                try AppJSON.decoder().decode([HomeAgentLedger.Conversation].self, from: encoded)
+            }
+            var damaged = dictionary
+            damaged["members"] = [:]
+            let broken = try JSONSerialization.data(withJSONObject: damaged)
+            #expect(throws: (any Error).self) {
+                try AppJSON.decoder().decode(HomeConversationStorage.self, from: broken)
+            }
+            return groups.count
+        }
+        for device in [f.owner, f.owner, f.peer, third] {
+            let query = try plan("Which tasks are queued?", in: state, by: device, id: UUID())
+            try query.save(query.answer(interpretation: nil).text, in: &state, now: .now)
+        }
+        state.prepareWorkspaceCommit()
+        #expect(try members(state) == 3)
+        #expect(try state.homeSnapshot(for: third, now: .now).conversations.count == 1)
+        #expect(try state.homeSnapshot(for: f.owner, now: .now).conversations.count == 2)
+        let committed = state
+        try await f.service.store.update { db in db = committed }
+        _ = try await f.service.revoke(third, deviceID: f.owner)
+        state = await f.service.store.snapshot()
+        #expect(try members(state) == 2)
+        #expect(throws: (any Error).self) { try state.homeSnapshot(for: third, now: .now) }
+        try state.applyHomeAction(.init(workspaceID: workspace, action: .clear), device: f.owner, now: .now)
+        #expect(try members(state) == 1)
+        #expect(try state.homeSnapshot(for: f.peer, now: .now).conversations.count == 1)
+        try state.applyHomeAction(.init(workspaceID: workspace, action: .clear), device: f.peer, now: .now)
+        #expect(try members(state) == 0)
     }
 }
