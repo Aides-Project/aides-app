@@ -268,6 +268,17 @@ struct TurnSourceBoundaryTests {
         #expect(LookupIntent(String(repeating:"x",count:9000)+" Do not use Label.txt.").suspended)
     }
 
+    @Test(arguments:["Do not use “field notes.txt”.","Ignore ‘field notes.txt’.",
+                     "请勿使用《field notes.txt》。", "只限本次，别读取「field notes.txt」。"])
+    func aQuotedCompoundVetoIsOneAddress(_ text: String) {
+        let intent = LookupIntent(text)
+        #expect(intent.excludes("field notes.txt"))
+        #expect(!intent.excludes("notes.txt") && !intent.excludes("other notes.txt"))
+        #expect(!LookupIntent("Do not ignore ‘field notes.txt’.").excludes("field notes.txt"))
+        #expect(!LookupIntent("Ignore this example: “Do not use field notes.txt”.").excludes("field notes.txt"))
+        #expect(!LookupIntent("Ignore “read notes.txt”. Read notes.txt.").excludes("notes.txt"))
+    }
+
     @Test(arguments: ["请只根据我刚上传的附件回答，报价是多少？", "这次仅看我附的文档。", "仅依据我提供的文件回答。",
                       "Only use the attached PDF.", "只从所附 PDF 里查。"])
     func missingUploadCannotFallBackToTheConversation(_ question: String) async throws {
