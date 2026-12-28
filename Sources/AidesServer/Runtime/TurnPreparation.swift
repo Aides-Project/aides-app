@@ -108,6 +108,12 @@ struct TurnPreparation: Sendable {
         }
     }
 
+    private static func noLocalProposal(_ error: Error) -> Bool {
+        if case MLXRuntimeError.contextExceeded = error { return true }
+        guard let failure = error as? ModelExecutionError else { return false }
+        return [.inputLimit, .outputLimit, .unexpectedResponse].contains(failure)
+    }
+
     func prepare(_ model: ModelProfile, state: ServerState) async throws -> ContextPlan {
         let base = try ChatContextPreparation.prepare(work: claim.run, model: model, snapshot: state)
         guard let pin = state.context.requests[claim.run.id] else {
@@ -154,6 +160,7 @@ struct TurnPreparation: Sendable {
                 // newly narrowed request. The dispatch ledger retains the budget.
                 if !turn.needsReplacementRead || hasActions || pin.projectWork != nil || prior.degraded {
                     decision = prior
+                    turn.planningIncomplete = prior.degraded
                 }
             }
             if hasActions { try await turn.continueActions(latest: latestState) }
@@ -221,14 +228,27 @@ struct TurnPreparation: Sendable {
             }
             turn.recheckTarget(in: await latestState())
             var staged = turn
-            let plan = try staged.plan(.lookup, model: model).incorporating(steering, model: model)
+            // A failed local planning pass has proposed no operation. Preserve
+            // already verified sources for a separately validated final reply.
+            let readOnly = model.kind == .mlx && pin.projectWork == nil && pin.editIntent == nil && !hasActions &&
+                pin.sensitiveReply == nil && !staged.catalog.operations.contains(where: \.mutatingAction)
+            let plan: ContextPlan
+            do {
+                plan = try staged.plan(.lookup, model: model).incorporating(steering, model: model)
+            } catch ModelExecutionError.inputLimit where readOnly {
+                try Task.checkCancellation()
+                turn.planningIncomplete = true
+                break planning
+            }
             var policy = DispatchPolicy(claim: claim, model: model, plan: plan, registry: registry)
             policy.lookupDeadline = until
             policy.clock = clock
             let phase: TaskPhase
             var reason: ProgressReason?
+            var proposing = true
             do {
                 let result = try await lookup(policy, deadline: until)
+                proposing = false
                 try await gateway.account(result, owner: claim.owner)
                 inputTokens += result.output.inputTokens ?? 0
                 lookups += 1
@@ -251,20 +271,25 @@ struct TurnPreparation: Sendable {
                 // A stale proposal is not a lookup failure and must never
                 // trigger the automatic fallback or a fresh grant.
                 continue planning
-            } catch let error where error is LookupFailure || error is LookupTimedOut {
+            } catch let error where error is LookupFailure || error is LookupTimedOut ||
+                (proposing && readOnly && Self.noLocalProposal(error)) {
+                try Task.checkCancellation()
                 let latest = await latestState()
                 do { try policy.validate(latest) }
                 catch is SteeringChanged { continue planning }
                 turn = staged
                 guard decision.beginFallback() else { break }
-                do { try await turn.fallback(latest: latestState) }
-                catch is SteeringChanged { continue planning }
-                catch let error as StorageError { throw ApprovalExpired(error) }
+                turn.planningIncomplete = true
+                if !Self.noLocalProposal(error) {
+                    do { try await turn.fallback(latest: latestState) }
+                    catch is SteeringChanged { continue planning }
+                    catch let error as StorageError { throw ApprovalExpired(error) }
+                }
                 lookups = latest.context.calls.values.filter {
                     $0.attemptID == claim.owner.attemptID && $0.purpose == .lookup && $0.dispatchedAt != nil
                 }.count
                 phase = turn.missingCount > 0 ? .gap : .ready
-                reason = error is LookupTimedOut ? .limit : .invalidLookup
+                reason = error is LookupFailure || (error as? ModelExecutionError) == .unexpectedResponse ? .invalidLookup : .limit
             } catch let error as StorageError {
                 throw ApprovalExpired(error)
             }

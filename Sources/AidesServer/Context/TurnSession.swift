@@ -1403,9 +1403,28 @@ struct TurnSession: Sendable {
     var verifiedCount: Int { verifiedIDs.count }
 
     var analysisGaps = 0
+    var planningIncomplete = false
+
+    var confirmedEmpty: Bool {
+        checked.contains { $0.outcome == .noMatch && $0.operation != .load_skill }
+    }
+
+    // Selected documents are evidence about those documents, not a receipt
+    // for a separate, explicitly requested first page.
+    var pendingPage: Bool {
+        guard local, (calls > 0 || (request.lookupCount ?? 0) > 0),
+              let conditions, !conditions.forbidden, let limit = conditions.rowCeiling, limit > 0 else { return false }
+        return catalog.operations.contains { action in
+            !action.mutatingAction && ReadConditions.pagedList(action) &&
+                (action.explicit || conditions.scope == [action.binding.id]) && !conditions.blocks(action) &&
+                !checked.contains { $0.operation == .read_operation && $0.target == action.location }
+        }
+    }
 
     var missingCount: Int {
-        analysisGaps + max(gaps.count, (calls > 0 || !checked.isEmpty || !consulted.isEmpty) && verifiedCount == 0 ? 1 : 0)
+        let gap = planningIncomplete || pendingPage ||
+            ((calls > 0 || !checked.isEmpty || !consulted.isEmpty) && verifiedCount == 0)
+        return analysisGaps + max(gaps.count, gap ? 1 : 0)
     }
 
     private func resolve(_ op: Lookup) throws -> SourceLocation? {

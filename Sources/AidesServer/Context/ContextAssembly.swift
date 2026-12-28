@@ -52,8 +52,13 @@ extension TurnSession {
                 text: operationObservation, required: true, localOnly: true))
         }
         if !lookup && missingCount > 0 {
-            let status = verifiedCount == 0 ? "No matching evidence found." :
-                "Some requested evidence is missing. Separate supported observations from unresolved checks."
+            let status: String
+            if planningIncomplete || pendingPage || (verifiedCount == 0 && !confirmedEmpty) {
+                status = "Lookup incomplete. Report only supplied evidence. Name the unchecked part. Do not claim zero matches."
+            } else {
+                status = verifiedCount == 0 ? "No matching evidence found." :
+                    "Some requested evidence is missing. Separate supported observations from unresolved checks."
+            }
             if !trace.omissions.contains(status) { trace.omissions.append(status) }
             candidates.append(.init(kind: .progress, source: .init(request.taskID), scope: .chat(request.scope.chatID),
                                     label: "Lookup status", text: status, required: true, localOnly: local))
