@@ -118,6 +118,10 @@ extension HomeOriginClause {
         /\b(?:targeted at|assigned to(?: run on)?|targeting|target(?: device)?(?: is| was)?|(?:scheduled )?to run on|sent to)\s+(?:the\s+)?|(?:执行(?:目标|设备)|目标(?:设备|端)?|指定设备|分配给|指定|交给)\s*(?:为|是|在|也是)?\s*/
     }
 
+    static var targetAscription: Regex<Substring> {
+        /\bas\s+(?:(?:the|their|its)\s+)?(?:execution\s+)?target(?: device)?\b/
+    }
+
     /// A state such as 正在运行 has no device operand. Locate only
     /// the nearest site phrase, not the 在 of 现在 across a whole clause.
     static func sites(in text: String) -> [Regex<Substring>.Match] {
@@ -167,7 +171,7 @@ extension HomeOriginClause {
         guard targetCue || !sites.isEmpty else { return nil }
         let hasOrigin = text.contains(/\b(?:from|submitted|started|launched|origin(?:ated|ating)?)\b|发起|提交|来自/)
         let prefix = Self.targetPrefix
-        let suffix = /^\s*(?:(?:as|is|was)\s+(?:(?:the|their|its)\s+)?target(?: device)?\b|(?:是|为)(?:执行)?目标(?:设备)?)/
+        let suffix = /^\s*(?:(?:is|was)\s+(?:(?:the|their|its)\s+)?target(?: device)?\b|(?:是|为)(?:执行)?目标(?:设备)?)/
         let shared = /^\s*(?:(?:as|is|was)\s+(?:both\s+)?(?:the\s+)?(?:origin and (?:the )?target|target and (?:the )?origin)\b|in both roles\b|(?:既是|同时是|是)(?:发起端|发起设备)(?:也是|和|又是)(?:执行目标|目标设备))/
         let markers = text.matches(of: prefix) + sites
         var candidates: [(UUID, Range<String.Index>, Bool)] = []
@@ -189,7 +193,9 @@ extension HomeOriginClause {
                 } else {
                     if let c = before.last, c.isASCII && (c.isLetter || c.isNumber || "-_".contains(c)) { continue }
                     let pair = after.prefixMatch(of: shared)
-                    guard let end = pair?.range.upperBound ?? after.prefixMatch(of: suffix)?.range.upperBound else { continue }
+                    let ascribed = after.drop(while: \.isWhitespace).prefixMatch(of: Self.targetAscription)
+                    guard let end = pair?.range.upperBound ?? ascribed?.range.upperBound ??
+                        after.prefixMatch(of: suffix)?.range.upperBound else { continue }
                     let start = before.firstMatch(of: /以\s*$/)?.range.lowerBound ?? nameRange.lowerBound
                     candidates.append((device.id, start..<end, pair != nil))
                 }

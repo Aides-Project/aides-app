@@ -34,7 +34,7 @@ struct HomeListIntent {
         default:
             originClause = HomeOriginClause(raw, aliases: devices.map(\.name))
             assignedTarget = nil
-            invalidAssignment = assignment != nil
+            invalidAssignment = assignment != nil || (remainder != nil && unfilledRole == nil)
         }
         raw = originClause.predicate
         // The responder is not the task's originating device. Keep a
@@ -590,7 +590,7 @@ extension HomeListIntent {
         // A requested verification of a third-party result cannot
         // come from generation history. A proposed handoff with a
         // recipient likewise cannot be promised by a task status.
-        let recipient = text.contains(/\breceive(?:d)?\b|(?:发|送|寄|递|交|转)(?:给|至)[^，。？！]+/)
+        let recipient = text.contains(/\breceive(?:d)?\b|收到|(?:发|送|寄|递|交|转)(?:给|至)[^，。？！]+/)
         if (check || endsInQuestion) && recipient && !language.workspace { return true }
         guard check || outcome && (endsInQuestion || text.contains(/了没|了吗|了么/)) else { return false }
         if outcome && !language.workspace { return true }

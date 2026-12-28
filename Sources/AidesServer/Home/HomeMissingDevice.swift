@@ -6,7 +6,7 @@ import Foundation
 enum HomeDevicePrompt: Equatable, Sendable {
     case lookup(Int, HomeOverviewQuery.DeviceRole, HomeSearchRestrictions, HomeOverviewAnchor?)
     case previous(HomeOverviewAnchor)
-    case restart
+    case restart(HomeOverviewQuery.DeviceRole?)
 
     var index: Int? {
         if case .lookup(let index, _, _, _) = self { return index }
@@ -20,6 +20,12 @@ enum HomeDevicePrompt: Equatable, Sendable {
 
     func message(chinese zh: Bool, turn: Int? = nil) -> String {
         switch self {
+        case .restart(.origin):
+            return zh ? "未能核实发起设备。请在原问题里用发起设备的完整名称替换设备描述。" :
+                "I couldn’t verify the origin. In your question, replace the device description with the full name of the device you submitted from."
+        case .restart(.target):
+            return zh ? "未能核实目标设备。请在原问题里用目标设备的完整名称替换设备描述。" :
+                "I couldn’t verify the target. In your question, replace the device description with the target device’s full name."
         case .restart:
             return zh ? "无法核实设备条件。请在同一条问题中注明任务、设备完整名称以及它是发起端还是目标端。" :
                 "I couldn't verify the device filter. In one question, include the task, the full device name and whether it was the origin or target."
@@ -195,7 +201,7 @@ extension ServerState {
             return .init(role: role, base: base)
         }
         if let role = request.unfilledRole { return bounded(role, turn) }
-        guard query.deviceRole != nil || query.conflictingDeviceRoles,
+        guard query.deviceRole != nil || query.conflictingDeviceRoles || request.containsTargetRestriction,
               query.resolveDevice(in: self, caller: caller) == nil else { return nil }
         let body = request.subject.body.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
         guard !body.contains(/\b(?:not|or|nor|except|since|between|yesterday|today|tomorrow|before|after|last|without|projects?|areas?)\b|不含|排除|不是|并非|或者|还是|项目|领域|昨天|明天|以来|上周|下周/),
@@ -204,10 +210,21 @@ extension ServerState {
         // corrected short answer and the rechecked query after a restart.
         for argument in HomeOriginClause.arguments(body) {
             let role = argument.role
-            let phrase = argument.value
-            let range = argument.range
+            var phrase = argument.value
+            var range = argument.range
             let key = HomeOverviewQuery.key(phrase)
             guard !key.isEmpty, !app.devices.contains(where: { homeOverviewDeviceName($0.id).map(HomeOverviewQuery.key) == key }) else { continue }
+            // A predicate can follow a noun phrase without a relative
+            // clause. Only split an unresolved operand. Verify the same
+            // state again on the remaining question before saving it.
+            if !request.language.states.isEmpty, body[range].hasSuffix(phrase),
+               let split = phrase.lastIndex(where: \.isWhitespace) {
+                let tail = phrase[split...]
+                if HomeWorkspaceLanguage(String(tail)).states == request.language.states {
+                    range = range.lowerBound..<body.index(range.upperBound, offsetBy: -tail.count)
+                    phrase = String(phrase[..<split])
+                }
+            }
             var rest = body.replacingCharacters(in: range, with: " ")
             rest = rest.replacing(/这一项|那一项|这项|任务里|任务中/, with: " ")
             // A detached clause cannot silently consume the state, title
@@ -263,8 +280,8 @@ extension HomeTurnIntent {
 extension HomeListIntent {
     var containsTargetRestriction: Bool {
         let body = subject.body.lowercased()
-        return body.contains(HomeOriginClause.targetPrefix) ||
-            body.contains(/\b(?:as (?:the |their )?target|run (?:it )?on)\b/) ||
+        return body.contains(HomeOriginClause.targetPrefix) || body.contains(HomeOriginClause.targetAscription) ||
+            body.contains(/\brun (?:it )?on\b/) ||
             !HomeOriginClause.sites(in: body).isEmpty
     }
 }
@@ -273,7 +290,7 @@ extension HomeOriginClause {
     /// Keep the role when a noun describes a device without naming it.
     /// Quotes inside that description do not name another task.
     /// Keep the entire original turn for replay, including its draft request.
-    static func unfilledOperand(in text: String) -> (role: HomeOverviewQuery.DeviceRole, text: String)? {
+    static func unfilledOperand(in text: String) -> (role: HomeOverviewQuery.DeviceRole?, text: String)? {
         guard text.localizedCaseInsensitiveContains("device") || text.localizedCaseInsensitiveContains("computer") ||
                 text.contains("设备") || text.contains("电脑") || text.contains("发起端") else { return nil }
         let noun = /(?i)\b(?:(?:the |a )?(?:device|computer) (?:I |we )?(?:call|named?|refer to as)\s*[“"「][^”"」\n]{1,64}[”"」]|(?:a|one|the)\s+(?:(?:particular|specific|certain|single)\s+(?:(?:source|originating|target) )?|(?:source|originating|target) )(?:device|computer)\b)|(?:(?:我|我们)?(?:叫作?|称为|叫做)\s*[“"「][^”"」\n]{1,64}[”"」]的那台|(?:其中)?一台|某一?台)(?:来源|目标)?(?:设备|电脑)|(?:发起(?:设备|端)|目标设备)(?=的)/
@@ -306,7 +323,11 @@ extension HomeOriginClause {
             let label = description.output.lowercased()
             if label.contains(/\b(?:source|originating)\b|来源|发起/) { direction = .origin }
             else if label.contains(/\btarget\b|目标/) { direction = .target }
-            else { return nil }
+            else if after.contains("的"), HomeWorkspaceLanguage.subject(String(after)).label != nil {
+                // A device modifies a named task but its direction is
+                // unknown. The title alone cannot identify that task.
+                return (nil, text)
+            } else { return nil }
         }
         guard !HomeWorkspaceLanguage.subject(before).ambiguous else { return nil }
         // Excluding, comparing, or combining devices cannot be completed

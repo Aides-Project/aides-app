@@ -948,7 +948,7 @@ extension ServerState {
                 // “only exceptions”. Retain an anchor for a single device
                 // correction only if no other new predicate would be lost.
                 var waiting = HomeOverviewPage(.choose)
-                waiting.devicePrompt = .restart
+                waiting.devicePrompt = .restart(.origin)
                 waiting.deviceRole = .origin
                 if !query.recent && intent.language.states.isEmpty && !intent.quoted &&
                    !intent.language.unsupportedFilter && askedCount?.count == nil && !intent.groupsByOrigin {
@@ -1007,7 +1007,14 @@ extension ServerState {
             (query.focus == .general && (intent.language.refersToList || query.countOnly || intent.language.words.contains("which")))) {
             return .init(.choose)
         }
-        let priorFocus = general ? nil : conversation.turns.last.map { homeTurn($0.question, initial: conversation.turns.count == 1).query.focus }
+        let prior = general || newTopic ? nil : conversation.turns.last.map { homeTurn($0.question, initial: conversation.turns.count == 1) }
+        // A failed device qualification is not a source. It may prevent
+        // guessing an answer, but it can never supply missing filters.
+        if query.focus == .general, saved == nil, let prior, prior.operation != .explanation,
+           prior.query.deviceRole != nil || prior.query.conflictingDeviceRoles ||
+                prior.request.unfilledRole != nil || prior.request.containsTargetRestriction,
+           turn.continuesPendingLookup { return .unverifiedDevice() }
+        let priorFocus = prior?.query.focus
         let fromList = priorFocus == .progress || priorFocus == .review || priorFocus == .more
         if query.focus == .general, fromList, query.implicitDraft {
             var result = HomeOverviewPage(.choose)
@@ -1111,7 +1118,7 @@ extension ServerState {
         if query.statuses.count == 1 { page.status = query.statuses.first }
         let selected = query.resolveDevice(in: self, caller: device)
         if query.deviceRole != nil && selected == nil {
-            page.devicePrompt = .restart
+            page.devicePrompt = .restart(query.deviceRole)
             if !rechecking, parent == nil, baseSearch == nil, bound == nil,
                let missing = homeMissingDevice(in: turn, caller: device) {
                 return missing.waiting(for: conversation.turns.count, in: self, caller: device)

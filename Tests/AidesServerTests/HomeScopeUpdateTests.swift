@@ -5,6 +5,29 @@ import Testing
 @testable import AidesServer
 
 struct HomeScopeUpdateTests {
+    @Test func anUnexplainedDeviceCannotBeDroppedFromANamedTaskOrForwardedAsChat() async throws {
+        for prompt in ["Which failed task “Stone” has my laptop as the execution target?",
+                       "我的另一台电脑收到的「Stone」任务有几条失败了？",
+                       "Which failed tasks were assigned to my laptop, excluding “Lilac”?"] {
+            let story = """
+            {"id":"direction","fixture":"tasks","tasks":[
+              {"id":"a","title":"Stone","status":"failed","device":"peer","target":"owner"},
+              {"id":"b","title":"Stone","status":"failed","device":"owner","target":"peer"}],"events":[
+              {"op":"ask","conversation":"q","text":"\(prompt)","inspectPlan":true},
+              {"op":"restart"},
+              {"op":"ask","conversation":"q","text":"East Bay?","inspectPlan":true},
+              {"op":"ask","conversation":"q","text":"New question. Which cities have canals?","inspectPlan":true}
+            ]}
+            """
+            let steps = try await HomeReplay.run(Data(story.utf8)).steps
+            for i in [0,2] {
+                let plan = try #require(steps[i].plan)
+                #expect(plan.shown == 0 && !plan.permitsGeneration && plan.totalMatches == nil, "\(prompt) \(i)")
+            }
+            #expect(steps[3].plan?.permitsGeneration == true)
+        }
+    }
+
     @Test func anUnknownTargetCannotWidenTheQuestionOrTriggerAGuess() async throws {
         let input = """
         {"id":"clarify-target","fixture":"tasks","tasks":[
@@ -85,6 +108,8 @@ struct HomeScopeUpdateTests {
         for (request, expected) in [
             ("How many failed tasks were assigned to a particular computer?", 2),
             ("List failed tasks from a particular computer.", 1),
+            ("Which of my tasks targeting a laptop failed?", 2),
+            ("Which of my tasks from a laptop failed?", 1),
             ("分配给某台电脑的失败任务有几项？", 2),
             ("列出从某台设备发起的失败任务。", 1),
             ("哪些失败任务由一台电脑发起？", 1),
