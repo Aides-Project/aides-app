@@ -531,7 +531,8 @@ struct HomeHistoryEvidence {
         for (offset, part) in parts.enumerated() {
             let references = part.matches(of: HomeHistoryTurn.reference)
             let question = part.last == "?"
-            defer { previousNamed = !question && namesSubject(part) }
+            var resolvedPossessive = false
+            defer { previousNamed = !question && (resolvedPossessive || namesSubject(part)) }
             guard !references.isEmpty else { continue }
             if question, previousNamed,
                references.allSatisfy({ ["it", "its", "them", "this", "that", "these", "those", "它"].contains(String($0.output)) }),
@@ -577,6 +578,9 @@ struct HomeHistoryEvidence {
                        offset + 1 < parts.count, Self.assignsField(String(parts[offset + 1])) { continue }
                     guard trimmed.isEmpty || trimmed.contains(/(?:[,:，：]|\band)$/),
                           Self.assertion(in: tail) != nil else { return false }
+                    // A verified possessive assignment is still about its
+                    // antecedent. An intervening unrelated sentence clears it.
+                    if trimmed.isEmpty { resolvedPossessive = true }
                 case "this", "that", "these", "those", "previous", "earlier", "prior", "刚才":
                     guard let owner = Self.assertion(in: tail), namesSubject(owner) else { return false }
                 default:

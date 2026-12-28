@@ -35,11 +35,38 @@ struct HomePredecessorScopeTests {
         }
     }
 
+    @Test func aLocallyResolvedAssignmentCarriesItsOwnerToAnAttachedQuestionOnly() {
+        for (question, first, value, followUp) in [
+            (english, "I inventoried the copper basket.", "Its quantity is 43.", "How should I describe it?"),
+            (chinese, "我清点了红铜提篮。", "它的数量是43。", "怎么描述它？")
+        ] {
+            for extra in ["", rows] {
+                let record = [first, value, followUp].joined(separator: "\n")
+                #expect(HomeReplyHistory.required(question, users: [record + extra]) == [0])
+                let interrupted = [first, "Flowers arrived.", value, followUp].joined(separator: "\n")
+                #expect(HomeReplyHistory.required(question, users: [interrupted + extra]) == nil)
+            }
+        }
+    }
+
     @Test func aRelativeClauseIsNotTheObjectOfAnEdit() {
         let records = ["The copper basket that faces east has quantity 32.", "The lamps need glass.",
                        "The copper basket goes outside.", "Glass will arrive soon.", "List some colors."]
         #expect(HomeReplyHistory.required(english, users: records) == [0, 2])
         #expect(HomeReplyHistory.required(english, users: ["For the copper basket use that quantity."]) == nil)
+    }
+
+    @Test func anAttachedQuestionKeepsTheOnlyMatchingShipmentTable() {
+        let question = "What quantity did I give for Marigold after matching the shipment?"
+        let rest = ["The Marigold parcel belongs to the shipment.", "Notes" + rows,
+                    "shipment | crates | 37" + rows, "Stationery" + rows, "Kitchen" + rows]
+        for suffix in ["", " Could you describe it?"] {
+            let valid = ["I packed 37 units for Marigold." + suffix] + rest
+            #expect(HomeReplyHistory.required(question, users: valid) == [0, 1, 3])
+            let missing = ["Use that quantity for Marigold." + suffix] + rest
+            let refusal = HomeReplyHistory.assess(question, users: missing)
+            #expect(refusal.missing == .missingPredecessor && refusal.position == 0)
+        }
     }
 
     @Test func aHeadingLimitCannotEraseAnExplicitDependencyOrARelevantCell() {
