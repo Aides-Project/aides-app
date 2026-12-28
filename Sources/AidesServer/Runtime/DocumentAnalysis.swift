@@ -62,7 +62,7 @@ private struct DocumentWorker: Sendable {
     }
 
     func run(using preparation: TurnPreparation, model: ModelProfile,
-             deadline: ContinuousClock.Instant) async throws -> Result {
+             deadline: ContinuousClock.Instant, bind: (UUID) throws -> Void) async throws -> Result {
         var policy = DispatchPolicy(claim: preparation.claim, model: model, plan: plan, registry: preparation.registry)
         let until = min(deadline, preparation.clock.now() + LookupLimits.callDuration)
         policy.lookupDeadline = until
@@ -78,6 +78,7 @@ private struct DocumentWorker: Sendable {
             try await preparation.gateway.account(result, owner: preparation.claim.owner)
             try policy.validate(await preparation.gateway.store.snapshot())
             try policy.checkDeadline()
+            try bind(result.id)
             let note = result.output.text.trimmingCharacters(in: .whitespacesAndNewlines)
             let usable = !note.isEmpty && note.utf8.count <= 8_192
             return Result(id: progress.id, note: usable ? note : nil, stage: usable ? .completed : .failed, call: result.id)
@@ -205,7 +206,9 @@ extension TurnPreparation {
             try await publish(.searching)
             let result: DocumentWorker.Result
             do {
-                result = try await worker.run(using: self, model: model, deadline: turn.deadline)
+                result = try await worker.run(using: self, model: model, deadline: turn.deadline) { call in
+                    try review.bind(call, to: worker.job)
+                }
             } catch let error where error is ModelExecutionError || error is URLError {
                 // A provider-level failure stops dispatch, but is distinct
                 // from cancellation of the sibling jobs still in the queue.

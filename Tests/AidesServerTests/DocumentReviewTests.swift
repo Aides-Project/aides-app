@@ -27,6 +27,8 @@ struct DocumentReviewTests {
         let a = UUID(), b = UUID()
         let calls = [a: receipt(), b: receipt()]
         var review = try DocumentReview(owner: owner, model: model, jobs: [first, second])
+        try review.bind(a, to: first)
+        try review.bind(b, to: second)
         // One complete, unique match in each source. Neither receipt has
         // been consumed yet, so text matching and deduplication cannot help.
         #expect(throws: ObsoleteAttempt.self) {
@@ -35,6 +37,29 @@ struct DocumentReviewTests {
         #expect(throws: ObsoleteAttempt.self) {
             try review.collect(second.id, call: a, note: line, calls: calls, items: parts)
         }
+        #expect(try review.collect(second.id, call: b, note: line, calls: calls, items: parts) == .matched)
+        #expect(try review.collect(first.id, call: a, note: line, calls: calls, items: parts) == .matched)
+    }
+
+    @Test func onlyTheAssignedOriginalCanBindAnUnclaimedDispatch() throws {
+        var review = try DocumentReview(owner: owner, model: model, jobs: [first, second])
+        let call = UUID()
+        let wrong = DocumentReview.Job(id: first.id, document: second.document, version: first.version)
+        let stale = DocumentReview.Job(id: first.id, document: first.document, version: first.version + 1)
+        #expect(throws: ObsoleteAttempt.self) { try review.bind(call, to: wrong) }
+        #expect(throws: ObsoleteAttempt.self) { try review.bind(call, to: stale) }
+        #expect(throws: ObsoleteAttempt.self) {
+            try review.collect(first.id, call: call, note: "[]", calls: [call: receipt()], items: [])
+        }
+        try review.bind(call, to: first)
+        #expect(throws: ObsoleteAttempt.self) { try review.bind(call, to: second) }
+        #expect(throws: ObsoleteAttempt.self) { try review.bind(UUID(), to: first) }
+        #expect(throws: ObsoleteAttempt.self) {
+            try review.collect(first.id, call: nil, note: nil, calls: [:], items: [])
+        }
+        #expect(try review.collect(first.id, call: call, note: "[]", calls: [call: receipt()], items: []) == .noMatch)
+        #expect(try review.collect(second.id, call: nil, note: nil, calls: [:], items: []) == .invalid)
+        #expect(throws: ObsoleteAttempt.self) { try review.bind(UUID(), to: second) }
     }
 
     @Test func outOfOrderResultsPointAtOriginalLinesOnce() throws {
@@ -44,6 +69,8 @@ struct DocumentReviewTests {
         var review = try DocumentReview(owner: owner, model: model, jobs: [first, second])
         let a = UUID(), b = UUID()
         let calls = [a: receipt(), b: receipt()]
+        try review.bind(a, to: first)
+        try review.bind(b, to: second)
         #expect(try review.collect(second.id, call: b, note: "时间：下午", calls: calls, items: passages) == .matched)
         #expect(throws: ObsoleteAttempt.self) { try review.summary(citations) }
         #expect(throws: ObsoleteAttempt.self) {
@@ -69,6 +96,8 @@ struct DocumentReviewTests {
             var review = try DocumentReview(owner: owner, model: model, jobs: [first, second])
             let a = UUID(), b = UUID()
             let calls = [a: receipt(), b: receipt()]
+            try review.bind(a, to: first)
+            try review.bind(b, to: second)
             let note = both ? passages[0].text : "Rate: 3"
             #expect(try review.collect(first.id, call: a, note: note, calls: calls, items: passages) == .matched)
             #expect(try review.collect(second.id, call: b, note: "Rate: 3", calls: calls, items: passages) == .matched)
@@ -78,12 +107,13 @@ struct DocumentReviewTests {
     }
 
     @Test func priorAttemptOrUnreceivedCallCannotFillASlot() throws {
-        var review = try DocumentReview(owner: owner, model: model, jobs: [first, second])
         let other = AttemptToken(workspaceID: owner.workspaceID, taskID: owner.taskID, attemptID: UUID())
         var missing = receipt()
         missing.receivedAt = nil
         for value in [receipt(other), missing] {
+            var review = try DocumentReview(owner: owner, model: model, jobs: [first, second])
             let call = UUID()
+            try review.bind(call, to: first)
             #expect(throws: ObsoleteAttempt.self) {
                 try review.collect(first.id, call: call, note: "real", calls: [call: value], items: [part(first, "real")])
             }
@@ -107,6 +137,7 @@ struct DocumentReviewTests {
         for line in ["Cost: 10", "Cost: 1000", String(repeating: "x", count: 141)] {
             var review = try DocumentReview(owner: owner, model: model, jobs: [job, second])
             let call = UUID()
+            try review.bind(call, to: job)
             let accepted = try review.collect(job.id, call: call, note: line, calls: [call: receipt()], items: items)
             #expect(accepted == (line == "Cost: 1000" ? .matched : .invalid))
         }
@@ -133,6 +164,7 @@ struct DocumentReviewTests {
         for note in ["red", "proceed", "night\n[done]", "night\nmoon\nstars", "night\nnight"] {
             var review = try DocumentReview(owner: owner, model: model, jobs: [first, second])
             let call = UUID()
+            try review.bind(call, to: first)
             let accepted = try review.collect(first.id, call: call, note: note, calls: [call: receipt()], items: passages)
             #expect(accepted == .invalid)
         }

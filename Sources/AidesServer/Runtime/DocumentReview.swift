@@ -5,7 +5,7 @@ import Foundation
 /// Only the host can bind a job to one source and account for a dispatch.
 /// The analyst may identify passages, never add facts or instructions.
 struct DocumentReview: Sendable {
-    struct Job: Sendable {
+    struct Job: Sendable, Equatable {
         let id: UUID
         let document: UUID
         let version: Int
@@ -20,7 +20,7 @@ struct DocumentReview: Sendable {
     private let owner: AttemptToken
     private let model: UUID
     private let jobs: [Job]
-    private var receipts = Set<UUID>()
+    private var callsByJob = [UUID: UUID]()
     private var findings = [UUID: [Hit]]()
 
     init(owner: AttemptToken, model: UUID, jobs: [Job]) throws {
@@ -34,16 +34,25 @@ struct DocumentReview: Sendable {
 
     enum Outcome { case matched, noMatch, invalid }
 
+    /// Bound by the host at the lookup boundary, before any returned lines
+    /// are collected. Two originals can contain exactly the same evidence.
+    mutating func bind(_ call: UUID, to job: Job) throws {
+        guard jobs.contains(job), findings[job.id] == nil, callsByJob[job.id] == nil,
+              !callsByJob.values.contains(call) else { throw ObsoleteAttempt() }
+        callsByJob[job.id] = call
+    }
+
     /// A failed or malformed result closes only its own slot. An obsolete or
     /// duplicate envelope must never advance progress or replace a finding.
     @discardableResult
     mutating func collect(_ id: UUID, call: UUID?, note: String?, calls: [UUID: ModelCallRecord],
                           items: [ContextItem]) throws -> Outcome {
-        guard let job = jobs.first(where: { $0.id == id }), findings[id] == nil else { throw ObsoleteAttempt() }
+        guard let job = jobs.first(where: { $0.id == id }), findings[id] == nil,
+              callsByJob[id] == call else { throw ObsoleteAttempt() }
         if let call {
             guard let receipt = calls[call], receipt.taskID == owner.taskID, receipt.attemptID == owner.attemptID,
                   receipt.modelID == model, receipt.purpose == .lookup, receipt.dispatchedAt != nil,
-                  receipt.receivedAt != nil, receipts.insert(call).inserted else { throw ObsoleteAttempt() }
+                  receipt.receivedAt != nil else { throw ObsoleteAttempt() }
         } else if note != nil { throw ObsoleteAttempt() }
 
         findings[id] = []
