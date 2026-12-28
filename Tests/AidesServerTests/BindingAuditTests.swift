@@ -795,7 +795,9 @@ extension BindingAuditTests {
             }
         }
         let fitted = try turn.plan(.reply, model: f.model)
-        try await f.sendFollowUp(to: claim, mode: .steer, "Check record ID: record-loans-1 in Cedar desk.")
+        let change = question.contains("：") || question.contains(":") ?
+            "Check record ID record-loans-1 in Cedar desk." : "Check record ID: record-loans-1 in Cedar desk."
+        try await f.sendFollowUp(to: claim, mode: .steer, change)
         let update = try turn.syncSteering(in: await latest())
         #expect(throws: ApprovalExpired.self) { try fitted.fittedReads?.validate(update) }
         var replay = seed
