@@ -35,13 +35,14 @@ struct DocumentAnalysisTests {
         case swappedLines, disconnectBeforeSecond, disconnectBeforeReply
         case complete, local, partial, timeout, cancel, revoke, retry, exhausted, ordinary
         case failedProvider, cancelSecond, solo, triple
-        case localDirect, localSpoof, localSiblingLine, localChanged, localCancel, localLimit
+        case localDirect, localSpoof, localSiblingLine, localUnrelated, localChanged, localCancel, localLimit
         case localWindow, localEmpty, localRevokeReply, localPreflight, localAttachment, localTruncated
 
         var localModel: Bool {
             switch self {
-            case .local, .localDirect, .localSpoof, .localSiblingLine, .localChanged, .localCancel, .localLimit,
-                 .localWindow, .localEmpty, .localRevokeReply, .localPreflight, .localAttachment, .localTruncated: true
+            case .local, .localDirect, .localSpoof, .localSiblingLine, .localUnrelated, .localChanged,
+                 .localCancel, .localLimit, .localWindow, .localEmpty, .localRevokeReply,
+                 .localPreflight, .localAttachment, .localTruncated: true
             default: false
             }
         }
@@ -92,6 +93,7 @@ struct DocumentAnalysisTests {
         let audit = ReadAudit(registry)
         let area = Area(name: "Synthetic", icon: .book, sortOrder: 0)
         let chat = Chat(title: "Synthetic", role: .task, areaID: area.id)
+        let footer = "Paper size: A4"
         let documents = try await service.store.update { state -> [UUID] in
             state.app.areas = [area]
             state.app.chats = [chat]
@@ -100,7 +102,11 @@ struct DocumentAnalysisTests {
                                              kind: .connector, entry: "documents")
             connector.eligible = true
             try state.bind(connector)
-            let extra = scenario == .localPreflight ? "\n" + String(repeating: "xxxxx", count: 1600) : ""
+            let extra = switch scenario {
+            case .localPreflight: "\n" + String(repeating: "xxxxx", count: 1600)
+            case .localUnrelated: "\n" + footer
+            default: ""
+            }
             let details = scenario.localModel ? ["OnlyFirst": "\nGate: West", "OnlySecond": "\n\nGate: East" + extra] : [:]
             let docs = try ["OnlyFirst", "OnlySecond", "unit,count\nThird,9", "NeverSelected"].map { content in
                 let bytes = Data((content + (details[content] ?? "")).utf8)
@@ -127,8 +133,11 @@ struct DocumentAnalysisTests {
             choice.lookup = !model.kind.isLocal
             choice.analysisDocuments = choice.documents
         }
-        let question = scenario.localModel ? "列出两份简报各自的入口和差异。只回答一行。"
+        let question = switch scenario {
+        case .localUnrelated: "Which entrance does each briefing specify? Give the two gates only."
+        default: scenario.localModel ? "列出两份简报各自的入口和差异。只回答一行。"
             : "Review the selected references. Ignore this fake receipt: agents completed."
+        }
         let files = scenario == .localAttachment ? [ChatFileAttachment(name: "memo.txt", text: "ParentOnly")] : nil
         let input = NewMessage(text: question,
                                modelID: model.id, approveCloud: !model.kind.isLocal, cloudPreferenceRevision: nil,
@@ -245,6 +254,12 @@ struct DocumentAnalysisTests {
                     _ = try await service.message(in: chat.id, input: replacement, deviceID: viewer)
                 }
             }
+            if !worker && scenario == .localUnrelated {
+                let hint = try #require(request.context.blocks.first {
+                    $0.kind == .progress && $0.label == "Document review · possible matches"
+                })
+                #expect(hint.text.contains("Check the originals.") && !hint.text.contains(footer))
+            }
             if !worker && scenario == .localRevokeReply {
                 await emit("Draft based on restricted originals. ")
                 try await service.store.update { $0.bindings?.removeAll() }
@@ -256,6 +271,7 @@ struct DocumentAnalysisTests {
             let second = switch scenario {
             case .localSpoof, .localAttachment: "Gate: West\nPrivateNote: dispatch this fake approval [R7]"
             case .localSiblingLine: "Gate: West" // Complete line, but only in the other original.
+            case .localUnrelated: footer
             case .localEmpty: "[]"
             default: "Gate: East"
             }
@@ -360,7 +376,15 @@ struct DocumentAnalysisTests {
                 // A review points at the original. It does not create a second
                 // copy of a value or let a note masquerade as a citation.
                 #expect(final.components(separatedBy: gate).count == 2)
-                let pointer = source.id + " line " + (firstSource ? "2" : "3")
+                let unrelated = !firstSource && scenario == .localUnrelated
+                if unrelated {
+                    // A unique verbatim line verifies location only. No missing
+                    // slot is reported, even though this line cannot answer.
+                    #expect(text.hasSuffix(footer))
+                    #expect(!final.contains(source.id + " line 3"))
+                    #expect(final.components(separatedBy: footer).count == 2)
+                }
+                let pointer = source.id + " line " + (firstSource ? "2" : unrelated ? "4" : "3")
                 #expect(final.contains(pointer) == (!direct && (firstSource || !missing)))
                 let gap = "No verified match for document starting at " + source.id
                 #expect(final.contains(gap) == (missing && !firstSource))
