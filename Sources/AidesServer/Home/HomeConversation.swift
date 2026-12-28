@@ -64,7 +64,7 @@ struct HomeReplyPlan: Sendable {
             }
         }
         let turn = state.homeTurn(question, initial: conversation.turns.isEmpty)
-            .resolvingFollowUp(in: conversation, question: question)
+            .resolvingFollowUp(in: conversation, question: question, prior: prior)
         let intent = turn.request
         requested = turn
         let candidate = state.homeOverviewPage(question: question, snapshot: snapshot, conversation: conversation,
@@ -134,7 +134,7 @@ struct HomeReplyPlan: Sendable {
               current.page.scope == page.scope, current.page.issue == page.issue,
               current.page.devicePrompt == page.devicePrompt,
               current.page.verifiedOrigin == page.verifiedOrigin,
-              current.page.unresolvedDevice == page.unresolvedDevice, current.page.attentionQuery == page.attentionQuery,
+              current.page.attentionQuery == page.attentionQuery,
               current.page.restrictions == page.restrictions, current.page.needsExternalReceipt == page.needsExternalReceipt,
               current.page.totalMatches == page.totalMatches, current.page.firstDeadline == page.firstDeadline,
               current.page.rows.map({ $0.task?.authorization }) == page.rows.map({ $0.task?.authorization }),

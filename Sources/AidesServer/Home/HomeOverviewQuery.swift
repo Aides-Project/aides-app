@@ -518,8 +518,10 @@ extension ServerState {
     func homeOverviewPage(question: String, snapshot: HomeAgentSnapshot, conversation: HomeAgentConversation,
                           device: UUID, now: Date, parsed: HomeTurnIntent? = nil) -> HomeOverviewPage {
         guard snapshot.workspaceID == workspaceID, (try? requirePairedDevice(device)) != nil else { return .init(.choose) }
+        let newTopic = HomeReplyHistory.freshTopic(question)
+        let record = newTopic ? nil : homeAgent?.conversations.first { $0.owner == device && $0.value.id == conversation.id }
         let turn = parsed ?? homeTurn(question, initial: conversation.turns.isEmpty)
-            .resolvingFollowUp(in: conversation, question: question)
+            .resolvingFollowUp(in: conversation, question: question, prior: record)
         let intent = turn.request
         var query = turn.query
         let items = snapshot.items
@@ -643,8 +645,6 @@ extension ServerState {
         }
 
         if turn.operation == .explanation { return .init(.general) }
-        let newTopic = HomeReplyHistory.freshTopic(question)
-        let record = newTopic ? nil : homeAgent?.conversations.first { $0.owner == device && $0.value.id == conversation.id }
         if let edit = turn.omission(in: question, previous: record?.overviewCursor?.restrictions?.exclusion) {
             guard bound == nil, let cursor = record?.overviewCursor, let scope = record?.overviewScope,
                   !cursor.exceptions, record?.generalIndices?.isEmpty != false, (record?.generalTail ?? 0) == 0,
@@ -698,10 +698,6 @@ extension ServerState {
             (intent.assignedTarget != nil && query.deviceRole != (intent.originClause.name == nil ? .target : .origin)) {
             return .unverifiedDevice()
         }
-        if turn.writing == .none, query.focus == .general, !HomeReplyHistory.freshTopic(question),
-           bound != nil || conversation.turns.last?.tasks?.isEmpty == false ||
-               conversation.turns.last?.itemVersions?.contains(where: { !$0.isEmpty }) == true,
-           intent.requiresIndependentProof { return .receiptGuidance() }
         if let bound {
             guard let source = items.first(where: { $0.version == bound }), !intent.subject.ambiguous else { return .init(.choose) }
             // The binding limits the candidate set. It cannot override a
@@ -729,13 +725,6 @@ extension ServerState {
             return .init(.general)
         }
         let saved = record?.overviewCursor
-        // A clarification has no new task row. The prior selection still
-        // rules out a free-form delivery claim. Never attach old evidence.
-        if !general, saved?.shown == 1, query.focus == .general,
-           turn.writing == .none, !intent.quoted, !intent.language.workspace,
-           intent.requiresIndependentProof || intent.checksDeliveryEvidence {
-            return .receiptGuidance()
-        }
         if intent.unfilledRole != nil {
             guard bound == nil else { return .unverifiedDevice() }
             if let missing = homeMissingDevice(in: turn, caller: device) {
@@ -1052,7 +1041,8 @@ extension ServerState {
             // A lone inbox item is not a selection. Only a bound action
             // or an actual reference in the conversation selects a source.
             guard !conversation.turns.isEmpty else { return .init(.choose) }
-            var detail = homeOverviewDetail(query, conversation: conversation, items: items, device: device, now: now)
+            var detail = homeOverviewDetail(query, conversation: conversation, items: items, device: device,
+                                            now: now, replySelection: turn.replySelection)
             guard intent.verifiesReference(detail) else { return .init(.choose) }
             detail.retryAdvice = retry
             if query.currentPage {

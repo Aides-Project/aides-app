@@ -41,6 +41,9 @@ struct HomeTurnIntent {
     private(set) var target: Target
     private(set) var operation: Operation
     let writing: HomeWriting
+    // Only a previously named, revalidated reference may bridge a
+    // clarification. A row count is never a source identity.
+    private(set) var replySelection: Int?
 
     init(_ text: String, initial: Bool, devices: [(id: UUID, name: String)] = []) {
         let intent = HomeListIntent(text, devices: devices)
@@ -86,14 +89,16 @@ struct HomeTurnIntent {
 
     /// A single selection can supply an omitted subject, never a missing
     /// receipt. Reuse the ordinary detail lookup to revalidate its pins.
-    func resolvingFollowUp(in conversation: HomeAgentConversation, question: String) -> Self {
-        let last = conversation.turns.last
-        let count = max(last?.tasks?.count ?? 0, last?.itemVersions?.count ?? 0)
-        guard conversation.itemVersion != nil || count == 1, writing == .none else { return self }
+    func resolvingFollowUp(in conversation: HomeAgentConversation, question: String,
+                           prior: HomeAgentLedger.Conversation?) -> Self {
+        guard writing == .none else { return self }
         if operation == .explanation, request.asksWithoutSources || request.isDefinition { return self }
         var turn = self
+        let latest = conversation.turns.last
+        let count = max(latest?.tasks?.count ?? 0, latest?.itemVersions?.count ?? 0)
+        let selected = conversation.itemVersion != nil || count == 1
         if HomeReplyHistory.freshTopic(question) {
-            if query.focus == .general {
+            if selected, query.focus == .general {
                 turn.operation = .explanation
                 turn.target = .independent
                 turn.update = .independent
@@ -101,6 +106,27 @@ struct HomeTurnIntent {
             return turn
         }
         let language = request.language
+        let ordinary = (prior?.generalTail ?? 0) > 0 || prior?.generalIndices?.isEmpty == false
+        let cursor = ordinary ? nil : prior?.overviewCursor
+        let previous = conversation.turns.dropLast().last
+        let hasContext = selected || count > 0 || cursor != nil ||
+            (!ordinary && (previous?.tasks?.isEmpty == false || previous?.itemVersions?.isEmpty == false))
+        // Receipt guidance requires no access to the original task. A
+        // missing task must not turn verification into free generation.
+        if hasContext, operation != .explanation, query.focus == .general,
+           !request.quoted, !request.containsTargetRestriction, query.deviceRole == nil,
+           request.requiresIndependentProof || request.checksDeliveryEvidence {
+            turn.operation = .receipt
+            return turn
+        }
+        if !selected, count == 0, let cursor, cursor.shown == 1, !cursor.exceptions,
+           conversation.turns.indices.contains(cursor.search), conversation.turns.indices.contains(cursor.page),
+           cursor.page + 2 == conversation.turns.count, previous?.tasks?.count == 1,
+           HomeWorkspaceLanguage.subject(conversation.turns[cursor.search].question).label != nil,
+           request.checksSelectedReply {
+            turn.replySelection = cursor.page
+        }
+        guard selected || turn.replySelection != nil else { return self }
         guard !request.quoted, !request.subject.ambiguous, !request.originVerb, !request.localDevice,
               !request.originClause.blocked, request.originClause.name == nil, query.deviceRole == nil,
               !query.conflictingDeviceRoles, !request.containsTargetRestriction, query.relation == nil,
@@ -158,9 +184,7 @@ extension HomeListIntent {
               !language.unsupportedFilter, !language.asksForTotal,
               language.words.isDisjoint(with: ["they", "all", "every", "each", "tasks", "jobs"]),
               !language.text.contains(/哪些|全部|每[个项条]|都/) else { return false }
-        let rest = language.replyPopulation.text
-            .replacing(/\b(?:it|yet|already|now|responded|replied|answered)\b|(?:助手|你)?回了|这项|那项|没/, with: " ")
-        return Self.containsOnlyPredicates(rest)
+        return closedReplyPredicate
     }
 
     /// A quotation can be the text to translate. An explicit request to
@@ -212,8 +236,12 @@ extension HomeListIntent {
               language.replyPredicate, !language.checksReplies,
               language.words.contains("assistant") || language.text.contains("助手"),
               HomeWriting(question: language.text) == .none else { return false }
+        return closedReplyPredicate
+    }
+
+    private var closedReplyPredicate: Bool {
         let rest = language.replyPopulation.text
-            .replacing(/\b(?:it|yet|already|now|responded|replied|answered)\b|这项|那项|没/, with: " ")
+            .replacing(/\b(?:it|yet|already|now|responded|replied|answered)\b|(?:助手|你)?回了|这项|那项|没/, with: " ")
             .replacing(/\bcheck\s+(?:the|that)\s+[\p{L}\p{N}-]+\s+again\b/, with: " ")
         return Self.containsOnlyPredicates(rest)
     }
