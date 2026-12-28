@@ -136,7 +136,15 @@ struct TaskBasis: Codable, Sendable {
     var namedFile: NamedFile?
 
     var blocksDiscovery: Bool { recall == .selectedOnly || lookupScope?.canDiscover == false }
-    var isolated: Bool { recall == .selectedOnly || lookupScope == .messageOnly || lookupScope?.named == true }
+    var isolated: Bool {
+        if recall == .selectedOnly || lookupScope == .messageOnly || lookupScope?.named == true { return true }
+        // A single local grant can be the whole source boundary. Use the
+        // frozen limits on replay, never the current text or catalog. An
+        // ordinary local lookup also has a workspace basis, even if empty.
+        return target.provider.isLocal && recall == .excluded && lookupScope == .noMethods &&
+            suppressAutomaticDocuments == true && workspaceRead == nil && notes.isEmpty && documents.isEmpty &&
+            bindings.count == 1 && selectedConnectors?.count == 1 && operationGrants?.count == 1
+    }
     var displayWidgetStamp: String?
 
     static func fingerprint(_ value: some Encodable) throws -> String {
