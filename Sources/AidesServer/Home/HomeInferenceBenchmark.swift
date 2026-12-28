@@ -2,22 +2,38 @@
 import AidesCore
 import AidesExecution
 import Darwin
+import Synchronization
 import Foundation
 
 /// Runs only the Home classifier, in a fresh temporary store. No Host,
 /// HTTP listener, user workspace, download, or notification is involved.
 enum HomeInferenceBenchmark {
+    @TaskLocal static var attempted: (@Sendable (Int) -> Void)?
+    @TaskLocal static var dispatched: (@Sendable () -> Void)?
+
     struct Sample: Decodable {
         let id: String
         let evidence: [String]
         let window: Int?
         let foreground: String?
+        let requiredEvidence: [Int]?
+
+        var policy: String { window != nil ? "fixed" : requiredEvidence == nil ? "default" : "adaptive" }
+
+        var hasValidCoverage: Bool {
+            guard let indices = requiredEvidence else { return true }
+            return window == nil && !indices.isEmpty && Set(indices).count == indices.count &&
+                indices.allSatisfy { $0 > 0 && $0 <= evidence.count }
+        }
     }
 
     private struct Observation: Encodable {
         let id: String
         let model: String
         let revision: String
+        let policy: String
+        let attemptedWindows: [Int]
+        let dispatches: Int
         let requestedWindow: Int?
         let window: Int?
         let reason: String?
@@ -37,9 +53,9 @@ enum HomeInferenceBenchmark {
         guard (1...2_000).contains(lines.count) else { throw StorageError("Provide 1 to 2,000 synthetic cases.") }
         return try lines.map { line in
             let sample = try JSONDecoder().decode(Sample.self, from: line)
-            guard (1...128).contains(sample.id.utf8.count),
+            guard (1...128).contains(sample.id.utf8.count), sample.hasValidCoverage,
                   [nil, 512, 1_024, 2_048, 4_096, 8_192].contains(sample.window),
-                  seen.insert("\(sample.id):\(sample.window ?? 0)").inserted else {
+                  seen.insert("\(sample.id):\(sample.policy):\(sample.window ?? 0)").inserted else {
                 throw StorageError("Check case identifiers, comparison windows, and duplicate cases.")
             }
             return sample
@@ -107,7 +123,7 @@ enum HomeInferenceBenchmark {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         if let arm {
-            guard samples.count == 1, let sample = samples.first else {
+            guard samples.count == 1, let sample = samples.first, sample.requiredEvidence == nil else {
                 throw StorageError("Run one competition case per process.")
             }
             let result = try await HomeCompetition.run(arm: arm, sample: sample, library: library,
@@ -124,8 +140,18 @@ enum HomeInferenceBenchmark {
             let started = ContinuousClock.now
             var result: HomeAssessment?
             var failure: String?
+            let attempts = Mutex([Int]())
+            let dispatches = Mutex(0)
             do {
-                result = try await inference.benchmark(model: model, evidence: sample.evidence, window: sample.window)
+                result = try await $attempted.withValue({ window in attempts.withLock { $0.append(window) } }) {
+                    try await $dispatched.withValue({ dispatches.withLock { $0 += 1 } }) {
+                        if let required = sample.requiredEvidence {
+                            return try await inference.assess(model: model, evidence: sample.evidence,
+                                requiredEvidence: Set(required), allowExtendedWindow: true, validate: {})
+                        }
+                        return try await inference.benchmark(model: model, evidence: sample.evidence, window: sample.window)
+                    }
+                }
             } catch is CancellationError { throw CancellationError() }
               catch let error as HomeInferenceError { failure = String(describing: error) }
               catch let error as MLXRuntimeError { failure = String(describing: error) }
@@ -135,7 +161,8 @@ enum HomeInferenceBenchmark {
             var usage = rusage()
             getrusage(RUSAGE_SELF, &usage)
             let row = Observation(id: sample.id, model: id, revision: artifact.revision,
-                requestedWindow: sample.window, window: result?.window, reason: result?.reason.rawValue,
+                policy: sample.policy, attemptedWindows: attempts.withLock { $0 },
+                dispatches: dispatches.withLock { $0 }, requestedWindow: sample.window, window: result?.window, reason: result?.reason.rawValue,
                 suggest: result?.suggest, references: result?.references, inputTokens: result?.inputTokens,
                 outputTokens: result?.outputTokens,
                 elapsedMS: Int(duration.seconds * 1_000 + duration.attoseconds / 1_000_000_000_000_000),

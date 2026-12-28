@@ -259,6 +259,9 @@ struct HomeInference: Sendable {
             }
             guard first else { throw ModelExecutionError.unexpectedResponse }
             try await validate()
+            #if DEBUG
+            HomeInferenceBenchmark.dispatched?()
+            #endif
         }
         var attempted = 0
         for requested in windows {
@@ -267,6 +270,9 @@ struct HomeInference: Sendable {
             attempted = window
             try await validate()
             do {
+                #if DEBUG
+                HomeInferenceBenchmark.attempted?(window)
+                #endif
                 let output = try await attempt(window, dispatch)
                 guard dispatched.withLock({ $0 }) else { throw ModelExecutionError.unexpectedResponse }
                 try await validate()
