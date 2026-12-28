@@ -12,7 +12,7 @@ An independent sequence of checks keeps working while the first Run awaits
 review. Distinguish its waiting time from CPU time and from chain throughput.
 """
 import argparse
-from contextlib import closing, contextmanager, nullcontext
+from contextlib import closing, contextmanager
 from datetime import datetime
 import fcntl
 import hashlib
@@ -24,6 +24,7 @@ from pathlib import Path
 import re
 import runpy
 import sqlite3
+import subprocess
 import tempfile
 import time
 
@@ -51,6 +52,44 @@ def binary_sha(file):
 def identity(file):
     st = file.stat()
     return dict(inode=st.st_ino, bytes=st.st_size, modified=st.st_mtime_ns, digest=sha(file.read_bytes()))
+
+
+class TestHost(Server):
+    """Never wait for another GPU client while an approval clock is ticking."""
+
+    def __init__(self, binary, root, slot, log):
+        super().__init__(binary, root)
+        self.slot, self.log = slot, log
+        self.lock = None
+        self.lock_wait = 0
+
+    def start(self):
+        if self.slot and self.lock is None:
+            self.lock = open(self.slot, "ab", opener=lambda path, flags: os.open(path, flags | os.O_NOFOLLOW, 0o600))
+            self.log("waitingForLock")
+            start = time.monotonic()
+            fcntl.flock(self.lock, fcntl.LOCK_EX)
+            self.lock_wait += time.monotonic() - start
+            self.pass_fds = (self.lock.fileno(),)
+            self.log("locked")
+        client = super().start()
+        if self.lock:
+            # Keep the parent lock even if sandbox-exec closes the inherited
+            # descriptor. Report only the matching inode check for our child.
+            fd = self.lock.fileno()
+            probe = subprocess.run(["/usr/sbin/lsof", "-nP", "-a", "-p", str(self.process.pid), "-d",
+                                    str(fd), "-Fi"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+            inherited = "i" + str(os.fstat(fd).st_ino) in probe.stdout.splitlines()
+            self.log("lockedHost", pid=self.process.pid, inherited=inherited)
+        return client
+
+    def release(self):
+        self.stop()
+        if self.lock:
+            self.lock.close()
+            self.lock = None
+            self.pass_fds = ()
+            self.log("released")
 
 
 def setup(server, root, staged, expire):
@@ -304,34 +343,26 @@ def exercise(server, root, seconds, log, staged=None, expire=False):
     status, _ = follow(a, "steer", "目前到哪一步了？")
     require("批准" in status["answer"], "Missing host progress")
     if staged:
-        times = dict(paused=0, interrupted=0, waitingForLock=0, deliveryWall=0)
+        times = dict(paused=0, interrupted=0, deliveryWall=0)
 
         @contextmanager
         def delivery():
-            # The host has a single verified model, never loaded until a
-            # dispatch. Release the shared slot only after the process exits.
-            handle = nullcontext()
             if native:
-                require(not mlx["installation"](a, native)["loaded"], "Unexpected early model load")
-            if staged.mlx_lock:
-                handle = open(staged.mlx_lock, "ab", opener=lambda name, flags: os.open(name, flags | os.O_NOFOLLOW, 0o600))
-            with handle as lock:
-                if lock:
-                    log("waitingForLock", task=task)
-                    start = time.monotonic()
-                    fcntl.flock(lock, fcntl.LOCK_EX)
-                    times["waitingForLock"] += time.monotonic() - start
-                start = time.monotonic()
-                log("deliveryStart", task=task, exclusive=bool(staged.mlx_lock))
-                try:
-                    yield
-                finally:
-                    server.stop()
-                    times["deliveryWall"] += time.monotonic() - start
-            log("deliveryEnd", task=task, exclusive=bool(staged.mlx_lock))
+                require(server.lock and not mlx["installation"](a, native)["loaded"], "Unexpected early model load")
+            start = time.monotonic()
+            log("deliveryStart", task=task, exclusive=bool(server.lock))
+            try:
+                yield
+            finally:
+                server.stop()
+                times["deliveryWall"] += time.monotonic() - start
+            log("deliveryEnd", task=task, exclusive=bool(server.lock))
 
         def sleep_offline(seconds, check=None):
-            server.stop()
+            if check:
+                server.release()
+            else:
+                server.stop()
             start = time.monotonic()
             while time.monotonic() - start < seconds:
                 time.sleep(max(0, min(45, seconds - (time.monotonic() - start))))
@@ -423,6 +454,8 @@ def exercise(server, root, seconds, log, staged=None, expire=False):
                     "Report changed after approval or creation")
             mlx["task_with_status"](b, child, "completed", timeout=240)
             state = b.state()
+        server.release()
+        times["waitingForLock"] = server.lock_wait
         require(receipt(state, task, queued["text"])["status"] == "started", "Queue did not start")
         for item in (amendment, revised, side):
             require(receipt(state, task, item["text"])["status"] == "applied", "Supplement not applied")
@@ -586,8 +619,8 @@ def main():
         parser.error("Use --staged with --pause 0..180 and optional MLX settings")
     if args.interrupt is not None and (not args.staged or args.interrupt < 0):
         parser.error("--interrupt requires --staged and a nonnegative wall time")
-    if args.mlx_lock and not args.staged:
-        parser.error("--mlx-lock requires --staged")
+    if args.mlx_lock and (not args.staged or args.pause):
+        parser.error("--mlx-lock requires --staged with --pause 0. Use --interrupt for real downtime.")
     if args.model_cache or args.variant:
         if not (args.mlx_lock and args.model_cache and args.variant and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]+", args.variant)):
             parser.error("Use --variant ID, --model-cache PATH and --mlx-lock PATH together")
@@ -616,7 +649,7 @@ def main():
             transport="loopback", scriptSHA256=sha(Path(__file__).read_bytes()))
         with tempfile.TemporaryDirectory(prefix="aides-long-", dir="/private/tmp") as temp:
             root = Path(temp)
-            server = Server(binary, root)
+            server = TestHost(binary, root, args.mlx_lock, log)
             try:
                 if args.read_restart:
                     read_restart(server, root, log)
@@ -626,7 +659,7 @@ def main():
                 log("failure", kind=type(error).__name__)
                 raise
             finally:
-                server.stop()
+                server.release()
 
 
 if __name__ == "__main__":

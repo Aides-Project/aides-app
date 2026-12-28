@@ -87,6 +87,7 @@ class IsolatedServer:
             self.port = listener.getsockname()[1]
         self.environment["AIDES_MODEL_CACHE_DIR"] = str(temporary / "weights")
         self.command_prefix = []
+        self.pass_fds = ()
         self.environment["AIDES_PORT"] = str(self.port)
         self.process = None
 
@@ -104,7 +105,7 @@ class IsolatedServer:
     def start(self):
         with self.log_path.open("wb") as log:
             self.process = subprocess.Popen(
-                [*self.command_prefix, str(self.binary), "serve"], env=self.environment,
+                [*self.command_prefix, str(self.binary), "serve"], env=self.environment, pass_fds=self.pass_fds,
                 stdout=log, stderr=subprocess.STDOUT,
             )
         client = Client(self.port)
