@@ -15,8 +15,7 @@ struct SubscriptionBudgetTests {
 
     // No socket, credential service or remote catalog. The same model label
     // appears on the two independent billing routes.
-    private func signedIn(_ root: URL, fields: @escaping @Sendable () -> String) async throws
-        -> (AidesService, UUID, ModelProfile) {
+    static func subscriptionHost(_ host: Host, fields: @escaping @Sendable () -> String) async throws -> AidesService {
         let provider = ChatGPTConnection.Provider(
             exchange: { _, _, _, _ in
                 try JSONDecoder().decode(ChatGPTPlan.Tokens.self, from: Data(
@@ -29,18 +28,26 @@ struct SubscriptionBudgetTests {
             models: { _ in try Self.catalog(fields()) },
             refresh: { _, _ in throw ModelExecutionError.unavailable },
             revoke: { _, _ in })
-        let host = try Host(environment: ["AIDES_DATA_DIR": root.appending(path: "workspace").path,
-                                          "AIDES_MODEL_CACHE_DIR": root.appending(path: "cache").path])
-        let service = try await AidesService(host: host, chatGPTProvider: provider, cloudCatalog: { _, _ in
+        return try await AidesService(host: host, chatGPTProvider: provider, cloudCatalog: { _, _ in
             [.init(id: "gpt-example", name: "Shared model")]
         })
-        let device = try await service.pair(code: host.createInvite(), name: "Fixture").deviceID
-        let flow = try await service.chatGPT.begin(deviceID: device, port: 51113, replace: false)
+    }
+
+    static func authorize(_ service: AidesService, device: UUID, replace: Bool = false) async throws -> ModelProfile {
+        let flow = try await service.chatGPT.begin(deviceID: device, port: 51113, replace: replace)
         let state = try #require(URLComponents(url: flow.url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "state" }?.value)
         let saved = try await service.chatGPT.finish(flow.id, deviceID: device, response:
             .init(state: state, code: "fixture", clientID: "client", issuer: nil, denied: false))
-        let plan = try #require(saved.models.first { $0.kind == .chatGPT })
-        return (service, device, plan)
+        return try #require(saved.models.first { $0.kind == .chatGPT })
+    }
+
+    private func signedIn(_ root: URL, fields: @escaping @Sendable () -> String) async throws
+        -> (AidesService, UUID, ModelProfile) {
+        let host = try Host(environment: ["AIDES_DATA_DIR": root.appending(path: "workspace").path,
+                                          "AIDES_MODEL_CACHE_DIR": root.appending(path: "cache").path])
+        let service = try await Self.subscriptionHost(host, fields: fields)
+        let device = try await service.pair(code: host.createInvite(), name: "Fixture").deviceID
+        return (service, device, try await Self.authorize(service, device: device))
     }
 
     @Test func publishingEnablingRefreshingAndSwitchingRecheckTheWindow() async throws {
