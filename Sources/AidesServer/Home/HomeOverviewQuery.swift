@@ -146,10 +146,9 @@ struct HomeOverviewQuery {
             focus = .review
             return
         }
-        let here = has("这台设备", "本机", "这台电脑", "当前设备", "this device", "this computer", "this mac")
+        let here = intent.localDevice
         let host = has("主机", "workspace host", "the host")
-        let origin = has("from ", "initiated", "started by", "submitted", "created by", "originated", "launched", "sent by",
-                         "来自", "发起", "创建", "提交", "发出")
+        let origin = has("from ") || intent.originVerb
         if language.allDevices || has("from this workspace", "from the workspace", "from my workspace", "从这个工作区") { deviceRole = nil }
         else if origin { deviceRole = .origin }
         else if has("目标设备", "指定设备", "target device", "targeting", "targeted at", "send to ", "sent to ", "assigned to run on") || (has("指定") && has("执行", "运行")) { deviceRole = .target }
@@ -207,7 +206,7 @@ struct HomeOverviewQuery {
             focus = .detail
             return
         }
-        let inclusive = language.inclusiveScope
+        let inclusive = intent.allStates
         statuses = inclusive ? [] : language.states
         let attention = has("automation", "connection", "自动化", "连接", "attention", "waiting", "pending", "approval", "blocked",
                             "intervene", "needs me", "need me", "my input", "priority", "prioriti",
@@ -222,7 +221,7 @@ struct HomeOverviewQuery {
         if inclusive || !statuses.isEmpty || (intent.genericList && !attention) { focus = .progress }
         else if compare && !exact && !language.workspace { focus = .detail; return }
         else if attention || wantsPriority { focus = .review }
-        else if progress || (exact && (countOnly || writing || text.isEmpty || has("呢", "现在", "what about", "how about"))) { focus = .progress }
+        else if progress || exact { focus = .progress }
         else if HomeReplyHistory.freshTopic(question) { focus = .general; return }
         else if has("why", "next step", "that one", "what now", "tell me more", "为什么", "原因", "怎么办", "这项", "那个", "接下来", "下一步") {
             focus = .detail
@@ -244,6 +243,11 @@ struct HomeOverviewQuery {
         if rest.contains(where: { !$0.isASCII }) {
             for phrase in Self.chineseGrammar { rest = rest.replacingOccurrences(of: phrase, with: " ") }
         }
+        if inclusive && language.workspace, let label = rest.range(
+            of: #"(?:\b(?:even|including|included|whether|regardless)\b|\band (?:indicate|mark|say which|show which|tell me which)\b)"#,
+            options: .regularExpression), HomeWorkspaceLanguage(String(rest[..<label.lowerBound])).workspace {
+            rest = String(rest[..<label.lowerBound])
+        }
         let wordsLeft = rest.split { !$0.isLetter && !$0.isNumber }.map(String.init).filter {
             !Self.grammar.contains($0) && !HomeWorkspaceLanguage.scopeTokens.contains($0) && !(writing && ["draft", "write", "compose", "summary", "report", "update", "on", "help"].contains($0))
         }
@@ -252,12 +256,12 @@ struct HomeOverviewQuery {
         } else if !exact {
             // A qualifier we cannot interpret in an all-tasks request
             // must not silently narrow it to a similarly named task.
-            if intent.genericList && !wordsLeft.isEmpty { focus = .choose; return }
+            if (intent.genericList || inclusive) && !wordsLeft.isEmpty { focus = .choose; return }
             terms = wordsLeft
         }
     }
 
-    private static let grammar = Set("""
+    static let grammar = Set("""
         a about active all already am an and any anything are attention been being blocked by canceled cancelled can changes changed
         comes completed currently device devices did do does doing done else failed failures failure finished first for
         from has have how hours i in initiated input intervene is it item items just last latest list me my need needs

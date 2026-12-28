@@ -101,8 +101,25 @@ enum HomeReplay {
         let permitsGeneration: Bool
         let evidenceCount: Int
         let historyCount: Int
+        // Diagnostics are enum cases and counters only. Do not emit
+        // names, device identities, private text or raw filter terms.
+        let operation: String
+        let resultScope: String
+        let statusFilterCount: Int
+        let hasTitle: Bool
+        let hasTerms: Bool
+        let role: String?
+        let issue: String?
 
         init(_ reply: HomeReplyPlan) {
+            let query = HomeOverviewQuery(reply.question)
+            operation = String(describing: query.focus)
+            resultScope = String(describing: reply.page.focus)
+            statusFilterCount = query.statuses.count
+            hasTitle = HomeWorkspaceLanguage.subject(reply.question).label != nil
+            hasTerms = !query.terms.isEmpty
+            role = (reply.page.deviceRole ?? query.deviceRole).map { String(describing: $0) }
+            issue = reply.page.issue.map { String(describing: $0) }
             shown = reply.page.rows.count
             totalMatches = reply.page.totalMatches
             hasMore = reply.page.hasMore

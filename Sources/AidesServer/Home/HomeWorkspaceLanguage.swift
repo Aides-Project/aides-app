@@ -26,7 +26,8 @@ struct HomeWorkspaceLanguage {
             if character == "'" || character == "’" {
                 let before = input[..<index].last
                 let after = input[input.index(after: index)...].first
-                if before?.isLetter == true && after?.isLetter == true, before?.isASCII == true, after?.isASCII == true {
+                let pluralPossessive = start == nil && before?.lowercased() == "s" && after?.isWhitespace == true
+                if pluralPossessive || (before?.isLetter == true && after?.isLetter == true && before?.isASCII == true && after?.isASCII == true) {
                     if start == nil { body.append(character) }
                     continue
                 }
@@ -171,7 +172,7 @@ struct HomeWorkspaceLanguage {
     ]
     static let scopeTokens = Set("""
         refresh again relist d like want please could would may you kindly thanks thank give get fetch find provide return see display list out across
-        starting start with pages our those statuses just not irrespective
+        starting start with pages our those statuses just not irrespective them matter no its included otherwise finish t limit don
         name altogether ended came even only entire whole whatever every everything each both all jobs job workspace their full complete overview report
         including include includes even ones regardless whether well as that have had current far until since
         also in too yet queue backlog started waiting run for still status all states pending state created

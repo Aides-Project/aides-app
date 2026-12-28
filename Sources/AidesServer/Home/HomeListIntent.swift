@@ -37,13 +37,48 @@ struct HomeListIntent {
         return !has("按时间", "按先后", "按照顺序")
     }
 
+    var originVerb: Bool {
+        !language.words.isDisjoint(with: ["initiate", "initiated", "submit", "submitted", "launched", "originate",
+            "originated", "originating", "created", "raised", "requested"]) ||
+            has("started by", "started on", "sent by", "来自", "发起", "提交", "创建", "发出")
+    }
+
+    var localDevice: Bool {
+        has("本机", "这台设备", "这台电脑", "当前设备", "this computer", "this mac", "this device")
+    }
+
     var amendsOrigin: Bool {
-        guard !quoted, !groupsByOrigin, !language.allDevices else { return false }
-        let source = has("来自", "发起", "提交", "本机", "这台", "from ", "submitted by", "initiated", "originating")
-        return source && (language.refersToList || has("其中", "只看", "仅看", "只要", "我指", "是指", "我要的是", "那台",
-            "i mean", "the one", "the ones", "those from", "of them", "of these", "within", "among") ||
-            (!language.workspace && language.states.isEmpty && !has("work from", "progress", "进展", "进度") &&
-             ["from ", "only from ", "submitted by ", "initiated by ", "来自", "从", "这台", "本机"].contains(where: language.text.hasPrefix)))
+        guard !quoted, !groupsByOrigin, !language.allDevices, !language.continuation else { return false }
+        let cue = originVerb || has("from ", "这台") || localDevice
+        guard cue else { return false }
+        let reference = language.refersToList || has("其中", "只看", "仅看", "只要", "我指", "是指", "我要的是", "那台",
+            "i mean", "the one", "the ones", "those from", "of them", "of these", "within", "among", "of the two",
+            "which one", "the entry", "that entry", "the item", "this list", "that list")
+        if reference { return true }
+        guard !language.workspace, language.states.isEmpty, !has("work from", "progress", "进展", "进度") else { return false }
+        return originVerb || localDevice || has("how many", "多少", "几个") ||
+            ["from ", "only from ", "来自", "从", "这台", "本机"].contains(where: language.text.hasPrefix)
+    }
+
+    /// The selected population and additional facts requested about it
+    /// have different scopes. Count the population before displaying an
+    /// attribute of its members. A restrictive clause still narrows it.
+    var allStates: Bool {
+        guard language.workspace, !quoted else { return false }
+        if language.inclusiveScope { return true }
+        let words = language.words
+        if words.contains("otherwise") && words.contains("or") { return true }
+        guard wholeWorkspace else { return false }
+        if !words.isDisjoint(with: ["even", "including", "included", "too", "also"]) {
+            // "all completed tasks, even the old ones" still restricts
+            // status. Check whether the first clause already did so.
+            let clause = language.text.prefix { !",.?!;，。！？；".contains($0) }
+            let base = HomeWorkspaceLanguage(String(clause))
+            if base.states.isEmpty || (base.words.contains("even") && !base.words.contains("only")) { return true }
+        }
+        return has("no matter ", "not limited ", "not restrict", "all kinds of status", "regardless ",
+                   "and indicate ", "and mark ", "and say which", "and show which", "and tell me which",
+                   "do not limit ", "don’t limit ", "don't limit ", "no status filter")
     }
 
     var pageOnly: Bool {
@@ -79,6 +114,8 @@ extension ServerState {
     func narrowingHomeSearch(_ prior: HomeOverviewQuery, by text: String, device: UUID) -> HomeOverviewQuery? {
         guard prior.focus == .progress, prior.deviceRole == nil || prior.deviceRole == .origin else { return nil }
         var source = HomeOverviewQuery(text)
+        let intent = HomeListIntent(text)
+        if intent.localDevice { source.participant = .caller }
         if source.resolveDevice(in: self, caller: device) == nil {
             let phrase = HomeWorkspaceLanguage.subject(text).body.lowercased()
             let matches = app.devices.compactMap { row -> String? in
@@ -88,9 +125,9 @@ extension ServerState {
                 // unknown alias, e.g. "Studio" inside "Studio West".
                 let rest = phrase.replacingCharacters(in: range, with: " ")
                 let words = rest.split(whereSeparator: { !$0.isASCII || !$0.isLetter && !$0.isNumber })
-                let syntax = Set(["only", "i", "mean", "meant", "the", "one", "ones", "those", "that", "these",
-                    "of", "by", "from", "submitted", "initiated", "created", "show", "me", "please", "within",
-                    "among", "them", "tasks", "task", "device", "my", "on", "originating", "just", "list"])
+                let syntax = HomeWorkspaceLanguage.scopeTokens.union(HomeOverviewQuery.grammar).union([
+                    "mean", "meant", "m", "asking", "two", "within", "among", "them", "entry", "launch", "initiate",
+                    "raised", "requested", "originated", "start", "whose", "specifically", "subset", "filter"])
                 guard words.allSatisfy({ syntax.contains(String($0)) }) else { return nil }
                 return name
             }

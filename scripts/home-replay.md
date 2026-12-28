@@ -46,6 +46,8 @@ The runner never supplies prior text. If the host removes a thread, a subsequent
 
 For optional planning diagnostics, add `"inspectPlan":true` to an `ask` event. Only a successful question returns a `plan`. Its `shown`, `hasMore` and `continuation` describe the display page. Optional `totalMatches` counts the full revalidated scope when that is known. `permitsGeneration` checks if this question and its available sources would allow local interpretation or drafting. `evidenceCount` and `historyCount` count the proposed inputs, both zero when generation is disallowed. These are authorization and routing checks on the input snapshot, before model availability and token fitting. They do not measure real inference. Inspection adds the cost of reconstructing one plan to the event time. Rejections expose no planning information.
 
+The optional plan also distinguishes the initial query category (`operation`) from the host’s resolved category (`resultScope`). `statusFilterCount`, `hasTitle` and `hasTerms` describe the current question before restoring a prior list. Optional `role` identifies a device role. Optional `issue` reports a scope failure. These diagnostics never include the title, device, raw search terms or previous answers.
+
 ### Task sources and updates
 
 For `"fixture":"tasks"`, provide at least one entry such as `{"id":"draft","title":"Outline","device":"peer","status":"running"}`. Each task needs a unique nonblank `id` and synthetic `title`. The initiating `device` defaults to `owner` (Studio). The other device is `peer` (MacBook). An optional `target` names either device. Each task has its own chat, even when titles match.

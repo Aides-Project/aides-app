@@ -225,8 +225,15 @@ struct HomeOverviewCursor: Codable, Equatable, Sendable {
 }
 
 extension HomeAgentLedger.Conversation {
-    mutating func remember(_ page: HomeOverviewPage) {
+    mutating func remember(_ page: HomeOverviewPage, question: String) {
         let index = value.turns.count
+        let subject = HomeWorkspaceLanguage.subject(question)
+        if !page.continuation && (subject.ambiguous || subject.label != nil) {
+            // Explicitly switching subjects ends the old selection, even
+            // when a missing or ambiguous name cannot start a new search.
+            overviewCursor = nil
+            overviewScope = nil
+        }
         if page.continuation {
             guard page.issue == nil, !page.rows.isEmpty, var cursor = overviewCursor else { return }
             cursor.page = index
