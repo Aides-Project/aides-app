@@ -82,6 +82,7 @@ def exercise(server, installed=None):
         current = a.request("GET", "/home")["settings"]
         active = action(a, "settings", settings=dict(current, modelID=profile["id"]))
         require(active["modelAvailable"], "Installed model is not selectable")
+        before = a.state()
         ask_id = str(uuid.uuid4())
         for index, (prompt, expected) in enumerate([
             ("How many minutes are in two hours? Reply with just the number.", "120"),
@@ -92,7 +93,20 @@ def exercise(server, installed=None):
             turns = answer["conversations"][0]["turns"]
             require(len(turns) == index and expected in turns[-1]["answer"], "Local multi-turn reply did not match")
             require(not b.request("GET", "/home")["conversations"], "Local response escaped its private thread")
-        require(len(a.state()["threads"]) == 1 and len(a.state()["tasks"]) == 1, "Local Home created ordinary work")
+        draft_id = str(uuid.uuid4())
+        drafts = []
+        for prompt in ["Draft a two-sentence invitation to the Marigold museum open day. Include the venue name.",
+                       "Make it shorter. Keep the venue name."]:
+            query = dict(workspaceID=workspace, action="ask", question=prompt, language="en", conversationID=draft_id)
+            reply = a.request("POST", "/home/action", query, timeout=105)
+            text = reply["conversations"][0]["turns"][-1]["answer"]
+            require(text.startswith("Draft (not sent)") and "marigold" in text.lower(), "Draft lost its content")
+            drafts.append(text)
+        require(len(drafts[1]) < len(drafts[0]), "The edited draft did not get shorter")
+        after = a.state()
+        require(after["threads"] == before["threads"] and after["tasks"] == before["tasks"],
+                "Local Home created or changed ordinary work")
+        print("PASS unsent draft revision preserves a detail from the preceding turn")
         print("PASS installed local Home model, private multi-turn context and no extra ordinary task")
     b.request("DELETE", "/devices/" + owner["deviceID"])
     a.request("GET", "/home", status=401)
