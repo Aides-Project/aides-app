@@ -176,6 +176,7 @@ extension TurnSession {
                 if !gap, recent.count > 2 {
                     lowerPriority = TaskContext.longAnswers(history.recent,lookingBack:TaskContext.historical(question))
                         .intersection(recentIDs)
+                    lowerPriority.formUnion(history.lowerPriorityEchoes(for: question).intersection(recentIDs))
                 }
                 if !gap, task.quotes.isEmpty, ranked.isEmpty, task.suppressed.isEmpty,
                    !task.clarify, recent.count > 8, dependencies.authored.isEmpty,
