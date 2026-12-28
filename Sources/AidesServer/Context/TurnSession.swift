@@ -1113,7 +1113,14 @@ struct TurnSession: Sendable {
             return receipt.map { $0 + " " + short } ?? short
         }
         switch readBarrier {
-        case .ready: return conditions?.rowCeiling.map { "For the requested list use a first page with limit at most \($0)." }
+        case .ready:
+            guard let cap = conditions?.rowCeiling else { return nil }
+            // This local binding path checks a prior count without showing
+            // the message. A tighter current ceiling may already apply.
+            if local, conditions?.prior == true, selection?.onlyPlanningMethod == false {
+                return "Earlier user limit verified. Effective first-page limit at most \(cap)."
+            }
+            return "For the requested list use a first page with limit at most \(cap)."
         case .denied: return "The user forbids lookup. No read is permitted. Do not claim a prerequisite was checked."
         case .missing:
             if conditions?.needsCount == true {
