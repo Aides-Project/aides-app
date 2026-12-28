@@ -93,12 +93,20 @@ struct ContextBudget {
         // A comparison alone does not force estimated trims. The rendered
         // MLX template can often carry both originals and recent dialogue.
         if !local || !evidence.isEmpty || !messages.isEmpty || !lowerPriority.isEmpty {
-            while !accommodates(final) {
+            while historyExceedsLimit(final) || !accommodates(final) {
+                try Task.checkCancellation()
                 guard let smaller = final.discardingOldestOptionalContent() else { throw ModelExecutionError.inputLimit }
                 final = smaller
             }
         }
         return final
+    }
+
+    /// Reviewable text includes each history message verbatim. Even the
+    /// cheapest bytes (ASCII) cost half a unit, plus the existing role reserve.
+    /// Skip repeated JSON rendering only when the history alone cannot fit.
+    private func historyExceedsLimit(_ input: ModelContext) -> Bool {
+        input.history.reduce(0) { $0 + $1.text.utf8.count / 2 + 16 } > limit
     }
 
     /// Only a document comparison with no competing optional source type.
