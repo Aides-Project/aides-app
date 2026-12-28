@@ -45,16 +45,26 @@ struct HomeTurnIntent {
     init(_ text: String, initial: Bool, devices: [(id: UUID, name: String)] = []) {
         let intent = HomeListIntent(text, devices: devices)
         request = intent
-        let selection = HomeOverviewQuery(text, initial: initial, parsed: intent)
+        var selection = HomeOverviewQuery(text, initial: initial, parsed: intent)
+        let reply = intent.singleReplyInquiry
+        if reply {
+            selection.focus = .detail
+            selection.replyCheck = false
+        }
         query = selection
         update = HomeScopeUpdate(intent, query: selection)
         let tokens = intent.language
         let referring = intent.earlierPopulation || tokens.refersToList || tokens.priorReplyGroup
         writing = HomeWriting(question: intent.subject.body)
-        if intent.isDefinition || intent.explainsProcess ||
+        if intent.asksWithoutSources || intent.isDefinition || intent.explainsProcess ||
             (intent.independentReason && tokens.text.contains(/为什么|^why\s/)) {
             operation = .explanation
             target = .independent
+            return
+        }
+        if reply {
+            operation = .replies
+            target = .single
             return
         }
         if intent.subject.ambiguous { target = .unresolved }
@@ -76,6 +86,33 @@ struct HomeTurnIntent {
 }
 
 extension HomeListIntent {
+    /// A quotation can be the text to translate. An explicit request to
+    /// leave the current item out of a general explanation also overrides
+    /// an existing notification binding. Neither use needs prior evidence.
+    var asksWithoutSources: Bool {
+        let line = language.text
+        if quoted && !subject.ambiguous &&
+            line.wholeMatch(of: /(?:please\s+)?translate(?:\s+(?:this|the following|this sentence))?(?:\s+(?:to|into)\s+[\p{L}-]+)?|(?:请|帮我|请帮我)?翻译(?:一下|下)?(?:成\p{Han}{1,6})?/) != nil { return true }
+        let detached = line.contains(/\b(?:ignore|skip|disregard|without (?:using|referring to)|not about)\s+(?:(?:the|this|that|my|current|specific|actual)\s+){1,3}(?:item|task|reminder|notification|event|approval|case|example)\b|(?:忽略|不(?:用|要)?(?:看|管|提|结合|考虑|针对|参考|讨论)|先别(?:管|看|提))[^，。！？]{0,8}(?:提醒|这条|这件|任务|事项|日程|审批|通知|例子)/)
+        return detached && line.contains(/\b(?:generally|in general|general (?:rule|principle|process|explanation)|how|why|explain)\b|一般|原理|规则|通常|为什么|怎么|解释/)
+    }
+
+    /// Only a closed question about the assistant's answer is a
+    /// single-task status check. Strip the predicate with the same
+    /// parser as a batch reply query. Unknown qualifiers stay unbound.
+    var singleReplyInquiry: Bool {
+        guard !quoted, !subject.ambiguous, !originVerb, !language.waitingForUser,
+              !language.refersToList, !language.priorReplyGroup, !language.exceptionsOnly,
+              !language.wantsComparison, !language.unsupportedFilter,
+              language.replyPredicate, !language.checksReplies,
+              language.words.contains("assistant") || language.text.contains("助手"),
+              HomeWriting(question: language.text) == .none else { return false }
+        let rest = language.replyPopulation.text
+            .replacing(/\b(?:it|yet|already|now|responded|replied|answered)\b|这项|那项|没/, with: " ")
+            .replacing(/\bcheck\s+(?:the|that)\s+[\p{L}\p{N}-]+\s+again\b/, with: " ")
+        return Self.containsOnlyPredicates(rest)
+    }
+
     /// A noun being defined names a concept, not a workspace task.
     var isDefinition: Bool {
         let line = language.text
@@ -215,6 +252,10 @@ extension HomeListIntent {
     /// A qualifier in “the … task I asked about” can only validate
     /// the previous selection. It cannot open a new title search.
     var referenceQualifier: String? {
+        if singleReplyInquiry,
+           let match = language.text.firstMatch(of: /\bcheck\s+(?:the|that)\s+([\p{L}\p{N}-]+)\s+again\b/) {
+            return String(match.1)
+        }
         guard !quoted, !language.unsupportedFilter, !originVerb, !language.refersToList,
               !language.negatesStatus, !language.replyPredicate else { return nil }
         let line = language.text

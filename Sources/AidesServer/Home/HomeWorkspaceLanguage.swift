@@ -186,7 +186,10 @@ struct HomeWorkspaceLanguage {
     var waitingForReply: Bool {
         guard !waitingForUser, replyPredicate else { return false }
         if awaitedActor == .assistant { return true }
-        return mentions("等", "未", "没", "缺", "await", "waiting", "pending", "missing", "without") ||
+        // A sentence-final yes/no alternative does not assert a missing
+        // reply. Keep a negation in front of the predicate intact.
+        let predicate = text.replacing(/了没(?:有)?$/, with: "")
+        return predicate.contains(/没/) || mentions("等", "未", "缺", "await", "waiting", "pending", "missing", "without") ||
             !words.isDisjoint(with: ["unanswered", "no"])
     }
 

@@ -530,6 +530,10 @@ extension ServerState {
         if intent.originClause.blocked || query.conflictingDeviceRoles ||
             (intent.assignedTarget != nil && query.deviceRole != .origin) { return .init(.choose) }
         let bound = conversation.itemVersion
+        if turn.writing == .none, query.focus == .general, !HomeReplyHistory.freshTopic(question),
+           bound != nil || conversation.turns.last?.tasks?.isEmpty == false ||
+               conversation.turns.last?.itemVersions?.contains(where: { !$0.isEmpty }) == true,
+           intent.requiresIndependentProof { return .receiptGuidance() }
         if let bound {
             guard let source = items.first(where: { $0.version == bound }), !intent.subject.ambiguous else { return .init(.choose) }
             // The binding limits the candidate set. It cannot override a

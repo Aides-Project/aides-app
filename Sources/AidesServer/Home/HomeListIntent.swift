@@ -498,6 +498,7 @@ extension HomeListIntent {
     /// Keep requests for an explanation, definition or draft separate.
     var verifiesExternalOutcome: Bool {
         let text = language.text
+        if asksWithoutSources || isDefinition { return false }
         let check = text.contains(/^(?:please\s+)?(?:did|was|were|have|has|is|are|check|verify|confirm|(?:can|could|would) you (?:check|confirm|verify))\b/) ||
             text.contains(/是否|有没|确认|核实|办[好妥]|了[吗没么]|了没有|没有$/)
         guard !language.replyPredicate, !explainsProcess, !independentReason,
@@ -510,12 +511,30 @@ extension HomeListIntent {
             text.contains(/\b(?:execute[d]?|deliver(?:ed)?|go through|went through|(?:take|took|taken) effect|(?:put )?in(?:to)? effect|carried out|processed|get sent|gone through)\b/) ||
             text.contains(/生效|交付|执行|落实|办成|办到|办好|办完|送达|到[账帐]|(?:结果|操作|变更|改动)(?:真的|实际)?落地|(?:付|交|发|送)(?:出|上|到)(?:来|去)?了/) ||
             text.contains(/\b(?:this|that|it|these|those|they)\b.*\b(?:happen(?:ed)?|reached|arrived)\b/)
+        // A requested verification of a third-party result cannot
+        // come from generation history. A proposed handoff with a
+        // recipient likewise cannot be promised by a task status.
+        let recipient = text.contains(/\breceive(?:d)?\b|(?:发|送|寄|递|交|转)(?:给|至)[^，。？！]+/)
+        if (check || endsInQuestion) && recipient && !language.workspace { return true }
         guard check || outcome && (endsInQuestion || text.contains(/了没|了吗|了么/)) else { return false }
         if outcome && !language.workspace { return true }
         return asksForExternalProof ||
             text.contains(/\b(?:sent|send|submit|submitted|deliver|book|booked|paid|pay|applied|published|shipped|go through|went through)\b/) ||
             text.contains(/发送|发出|发了|订[上好]|送到|寄出|提交|发布|付款|支付|到账|收到|预订|下单/) ||
             text.contains(/(?:发|送|递|交|寄|转)(?:给|到|至)[^，。？！]{1,28}(?:了|没|了吗|没有|了么)$/)
+    }
+
+    /// Some follow-ups ask for real-world confirmation without naming
+    /// an operation. Only use this in a live task conversation, not as
+    /// a free-standing text or general knowledge classifier.
+    var requiresIndependentProof: Bool {
+        guard !quoted, !language.replyPredicate, !language.workspace, !asksAboutStart,
+              !language.refersToList, language.states.isEmpty, !independentReason,
+              !language.text.contains(/^(?:how|why|what|which)\b|怎么|如何|为什么|原理/) else { return false }
+        let text = language.text
+        let confirmation = text.contains(/\b(?:really|actually|in fact)\b|实际|真的|确实/)
+        let check = text.contains(/^(?:did|have|has|was|were|is|are|do (?:we|you) know|can (?:you|we) (?:confirm|verify))\b|确认|核实|是否|有没有|了[么吗没]/)
+        return check && confirmation && (endsInQuestion || text.contains(/(?:了没|了吗|是否)/))
     }
 
     var asksForExternalProof: Bool {

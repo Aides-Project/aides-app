@@ -133,6 +133,52 @@ struct HomeScopeUpdateTests {
 
 #if DEBUG
 extension HomeScopeUpdateTests {
+    @Test func aReplyUsesTheSelectedTaskButCannotProveThatAnOutsidePartyActed() async throws {
+        let story = """
+        {"id":"evidence","fixture":"tasks","tasks":[
+          {"id":"a","title":"Garnet","status":"completed"},
+          {"id":"b","title":"Jasper","status":"failed"}],"events":[
+          {"op":"ask","conversation":"q","text":"Check the status of “Garnet”","inspectPlan":true},
+          {"op":"restart"},
+          {"op":"ask","conversation":"q","text":"Has the assistant answered it?","inspectPlan":true},
+          {"op":"ask","conversation":"q","text":"Did the carrier actually pick it up?","inspectPlan":true},
+          {"op":"ask","conversation":"q","text":"查一下「Jasper」任务","inspectPlan":true},
+          {"op":"ask","conversation":"q","text":"助手回复了吗？","inspectPlan":true},
+          {"op":"ask","conversation":"q","text":"对方收到寄件了吗？","inspectPlan":true},
+          {"op":"ask","conversation":"q","text":"翻译“对方已收到”。","inspectPlan":true}
+        ]}
+        """
+        let steps = try await HomeReplay.run(Data(story.utf8)).steps
+        for (source, reply) in [(0, 2), (4, 5)] {
+            let task = try #require(steps[source].snapshot?.conversations.first?.turns.last?.tasks?.first)
+            #expect(steps[reply].snapshot?.conversations.first?.turns.last?.tasks == [task])
+            #expect(steps[reply].plan?.permitsGeneration == false)
+        }
+        for i in [3, 6] {
+            let plan = try #require(steps[i].plan)
+            #expect(plan.receiptOnly && !plan.permitsGeneration && plan.shown == 0)
+        }
+        let translation = try #require(steps[7].plan)
+        #expect(translation.permitsGeneration && translation.historyCount == 0 && translation.evidenceCount == 0)
+    }
+
+    @Test func generalExplanationCanDeclineTheCurrentNotificationAsEvidence() async throws {
+        let story = """
+        {"id":"independent","fixture":"approval","events":[
+          {"op":"propose"},{"op":"snapshot","save":"a"},
+          {"op":"ask","use":"a","text":"Ignore this approval. In general, why are approvals required?","inspectPlan":true},
+          {"op":"ask","use":"a","text":"不用结合这条提醒，只讲一般规则。","inspectPlan":true},
+          {"op":"ask","use":"a","text":"Why does this need my attention now?","inspectPlan":true}
+        ]}
+        """
+        let steps = try await HomeReplay.run(Data(story.utf8)).steps
+        for i in [2, 3] {
+            let plan = try #require(steps[i].plan)
+            #expect(plan.permitsGeneration && plan.evidenceCount == 0 && plan.historyCount == 0 && plan.shown == 0)
+        }
+        #expect(steps[4].plan?.shown == 1 && steps[4].plan?.permitsGeneration == false)
+    }
+
     @Test func switchingSourcesRescansAndKeepsThePredicate() async throws {
         let story = """
         {"id":"change","fixture":"tasks","tasks":[
