@@ -32,6 +32,7 @@ struct DocumentAnalysisTests {
     }
 
     enum Scenario: CaseIterable {
+        case swappedLines, disconnectBeforeSecond, disconnectBeforeReply
         case complete, local, partial, timeout, cancel, revoke, retry, exhausted, ordinary
         case failedProvider, cancelSecond, solo, triple
         case localDirect, localSpoof, localChanged, localCancel, localLimit
@@ -57,6 +58,11 @@ struct DocumentAnalysisTests {
         let service = try await AidesService(host: host, cloudCatalog: { _, _ in [.init(id: "gpt-test", name: "Test")] })
         let sender = try await service.pair(code: host.createInvite(), name: "Sender").deviceID
         let viewer = try await service.pair(code: host.createInvite(), name: "Viewer").deviceID
+        let disconnectAfter: Int? = switch scenario {
+        case .disconnectBeforeSecond: 1
+        case .disconnectBeforeReply: 2
+        default: nil
+        }
         let model: ModelProfile
         let library: LocalModelLibrary
         if scenario.localModel {
@@ -74,7 +80,13 @@ struct DocumentAnalysisTests {
             let key = try #require(connection.cloudConnections?.first?.id)
             let enabled = try await service.enableCloudConnection(key, deviceID: sender)
             model = try #require(enabled.chatModels.first { $0.kind == .openAI })
-            library = service.localModels
+            if disconnectAfter != nil {
+                library = try await ReviewTestLibrary(root: root, store: service.store).library
+                let reviewer = try #require(await service.store.snapshot().app.models.first { $0.supportsLocalReview })
+                try await service.store.update { $0.app.settings.reviewModelID = reviewer.id }
+            } else {
+                library = service.localModels
+            }
         }
         let registry = ComponentRegistry(workspace: host.directory)
         let audit = ReadAudit(registry)
@@ -162,6 +174,7 @@ struct DocumentAnalysisTests {
             var text = "Final synthesis"
             if wire.contains("read-only document analyst") {
                 text = wire.contains("OnlyFirst") ? "OnlyFirst" : wire.contains("OnlySecond") ? "OnlySecond" : "Third,9"
+                if scenario == .swappedLines { text = n == 1 ? "OnlySecond" : "OnlyFirst" }
                 if scenario == .solo || (scenario == .retry && n == 1) { text = "PrivateNote\(n)" }
             }
             let response: [String: Any] = ["status": "completed", "output": [
@@ -169,6 +182,19 @@ struct DocumentAnalysisTests {
             ], "usage": ["input_tokens": 20, "output_tokens": 4]]
             return HTTPPayload(statusCode: 200, body: try JSONSerialization.data(withJSONObject: response))
         }, exchangeLines: { _, _ in throw ModelExecutionError.unavailable }, localGenerate: { request, _, emit in
+            if let disconnectAfter {
+                // At local review the last external receipt has been accounted
+                // and the next external request has not yet been dispatched.
+                let live = await service.store.snapshot()
+                let received = live.context.calls.values.filter {
+                    $0.taskID == claim.run.id && $0.purpose == .lookup && $0.receivedAt != nil
+                }
+                if received.count == disconnectAfter {
+                    let id = try #require(model.connectionID)
+                    _ = try await service.removeCloudConnection(id, deviceID: viewer)
+                }
+                return ModelOutput(text: #"{"allowed":true}"#, inputTokens: 13, outputTokens: 1)
+            }
             #expect(scenario.localModel && request.provider == .mlx && request.context.localOnly)
             let wire = try request.context.reviewableText()
             let n = bodies.withLock { list in list.append(wire); return list.count }
@@ -365,6 +391,33 @@ struct DocumentAnalysisTests {
         #expect(AnalysisWorkerProgress.valid(workers, status: summary.status))
         let snapshots = page.events.filter { $0.attemptID == summary.attemptID }.compactMap(\.workers)
         #expect(snapshots.allSatisfy { $0.map(\.id) == workers.map(\.id) })
+        if let disconnectAfter {
+            let calls = result.context.calls.values.filter { $0.taskID == claim.run.id }
+            #expect(result.app.cloudConnection(for: model) == nil)
+            #expect(summary.status == .waiting && summary.reason == .approvalChanged)
+            #expect(workers.filter { $0.stage == .completed }.count == disconnectAfter)
+            #expect(sent.count == disconnectAfter && sent.allSatisfy { $0.contains("read-only document analyst") })
+            #expect(calls.filter { $0.purpose == .review }.count == disconnectAfter + 1)
+            #expect(calls.filter { $0.purpose == .lookup }.count == disconnectAfter)
+            #expect(calls.allSatisfy { $0.purpose != .reply && $0.dispatchedAt != nil && $0.receivedAt != nil })
+            #expect(result.app.chats.first?.messages.count == 1)
+            return
+        }
+        if scenario == .swappedLines {
+            // Both lines exist in the parent material but neither belongs to
+            // the job that returned it. Keep the originals without a locator.
+            try #require(summary.status == .completed && sent.count == 3)
+            #expect(sent[0].contains("OnlyFirst") && !sent[0].contains("OnlySecond"))
+            #expect(sent[1].contains("OnlySecond") && !sent[1].contains("OnlyFirst"))
+            #expect(workers.map(\.stage) == [.failed, .failed] && summary.missing == 2)
+            #expect(sent[2].contains("OnlyFirst") && sent[2].contains("OnlySecond"))
+            let trace = try #require(result.context.traces[claim.run.id])
+            let originals = trace.sources.filter { $0.kind == .reference }
+            #expect(Set(originals.map(\.location.id)) == Set(documents.prefix(2)))
+            for source in originals { #expect(!sent[2].contains(source.id + " line 1")) }
+            #expect(result.consumedLookups(for: claim.run.id) == 2)
+            return
+        }
         if scenario == .solo || scenario == .triple {
             try #require(summary.status == .completed && sent.count == count + 1)
             if scenario == .solo {
