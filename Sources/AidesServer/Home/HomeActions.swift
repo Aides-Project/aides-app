@@ -132,9 +132,7 @@ extension AidesService {
             return result
         }
         if action.action == .ask { return try await homeReply(action, device: device, now: now) }
-        try await store.update { state in
-            try state.applyHomeAction(action, device: device, now: now)
-        }
+        try await store.commitHomeAction(action, device: device, now: now)
         return try await homeSnapshot(device, now: now)
     }
 
@@ -145,19 +143,6 @@ extension AidesService {
         let settings = try before.homeLedger(action, device: device)
         let target = try before.homeSource(action, device: device, now: now)
         guard settings.eligible(target, for: device, now: now) else { return .init(granted: false) }
-        return try await store.update { state in
-            var ledger = try state.homeLedger(action, device: device)
-            // The host can sleep or queue behind another transaction between
-            // preflight and admission. Sample the clock at the actual grant.
-            let source = try state.homeSource(action, device: device, now: instant ?? .now)
-            let admitted = instant ?? Date.now
-            guard ledger.eligible(source, for: device, now: admitted) else { return .init(granted: false) }
-            ledger.entries[source.version]?.deliveredTo = device
-            ledger.entries[source.version]?.delivery = .claimed
-            ledger.claims.append(admitted)
-            state.homeAgent = ledger
-            state.revise()
-            return .init(granted: true)
-        }
+        return try await store.commitHomeClaim(action, device: device, now: instant)
     }
 }

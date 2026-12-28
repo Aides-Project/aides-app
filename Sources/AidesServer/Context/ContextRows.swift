@@ -63,6 +63,8 @@ struct ContextRows: Sendable {
     // Ephemeral indexes, rebuilt once at startup. Runs are append-only.
     var homeWaiting: Set<Int>?
     var homeRevision: Int?
+    // Candidate for an empty sync commit, set only by a dedicated Home write.
+    var homeWriteRevision: Int?
     var homeRunOffsets: [UUID: Int] = [:]
     var homeDependencyIDs: Set<UUID>?
     var homePageReviews: Set<UUID>?

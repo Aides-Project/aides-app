@@ -162,9 +162,7 @@ extension AidesService {
         }
         try Task.checkCancellation()
         let result = plan.answer(interpretation: interpretation)
-        try await store.update { state in
-            try plan.save(result.text, in: &state, now: max(now, .now), isDraft: result.isDraft)
-        }
+        try await store.commitHomeReply(plan, text: result.text, isDraft: result.isDraft, now: now)
         return try await homeSnapshot(device, now: max(now, .now))
     }
 }
