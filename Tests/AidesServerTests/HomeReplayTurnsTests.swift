@@ -73,6 +73,38 @@ extension HomeReplayTests {
         #expect(!encoded.contains("Private replay") && !encoded.contains("thread"))
     }
 
+    @Test func chineseCompletedQueriesKeepShortTitlesAndExcludedTasksSeparate() async throws {
+        let story = #"""
+        {"id":"finished","fixture":"tasks","tasks":[
+          {"id":"done","title":"桥","device":"peer","status":"completed"},
+          {"id":"mine","title":"已","status":"completed"},
+          {"id":"hidden","title":"旧稿","status":"queued"}
+        ],"events":[
+          {"op":"ask","conversation":"order","text":"哪些任务在排队？","language":"zh"},
+          {"op":"excludeTask","task":"hidden"},
+          {"op":"ask","conversation":"order","text":"有哪些已完成的任务？","language":"zh"},
+          {"op":"ask","text":"什么任务已经完成了？","language":"zh"},
+          {"op":"ask","text":"已完成的桥任务","language":"zh"},
+          {"op":"ask","text":"已完成的“已”任务","language":"zh"},
+          {"op":"ask","text":"已完成的楼任务","language":"zh"}
+        ]}
+        """#
+        let steps = try await HomeReplay.run(Data(story.utf8)).steps
+        func turn(_ index: Int) throws -> HomeAgentConversation.Turn {
+            try #require(steps[index].snapshot?.conversations.first?.turns.last)
+        }
+        let excluded = try #require(try turn(0).tasks?.first)
+        for position in [2, 3] {
+            let result = try turn(position)
+            #expect(result.tasks?.count == 2 && result.tasks?.contains(excluded) == false)
+            #expect(!result.answer.contains("旧稿"))
+        }
+        let bridge = try turn(4)
+        let single = try turn(5)
+        #expect(bridge.tasks?.count == 1 && single.tasks?.count == 1 && bridge.tasks != single.tasks)
+        #expect(try turn(6).tasks == nil)
+    }
+
     @Test func tasksHonorQueueOrderDeviceFiltersAndRevocation() async throws {
         let story = #"""
         {"id":"devices","fixture":"tasks","tasks":[
