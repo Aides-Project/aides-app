@@ -45,6 +45,14 @@ struct RecordRestriction: Equatable, Sendable {
                   direct.matches(of: order).count == 1,
                   ReadConditions.pageCounts(direct.lowercased()).count == 1,
                   lists.count == 1, let op = lists.first else { value = ""; return }
+            // The sort modifier ends the account name. A selected list
+            // must not complete a longer, unavailable name by prefix.
+            let prefix = direct[..<direction.range.lowerBound]
+            if let address = prefix.firstMatch(of: /\b(?:of|in|from) ([\p{L}\p{N} _-]{1,80})\s*$/.ignoresCase()),
+               !op.hasListName(address.1.trimmingCharacters(in: .whitespaces)) {
+                value = ""
+                return
+            }
             value = String(direction.1).lowercased()
             let props = op.descriptor["input"]?["properties"]
             if props?["sort"]?["type"] == .string("string"),
