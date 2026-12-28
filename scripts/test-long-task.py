@@ -92,6 +92,37 @@ class TestHost(Server):
             self.log("released")
 
 
+def call_metrics(c):
+    return {k: c.get(k) for k in ("purpose", "attemptID", "reservedAt", "dispatchedAt", "receivedAt",
+                                  "inputTokens", "outputTokens", "networkBytes")}
+
+
+def failed_delivery(server, log):
+    # RunSummary.error deliberately masks the private failure. Inspect only
+    # this stopped, synthetic host. Never print arbitrary provider text.
+    known = {
+        "The model output exceeds the response size limit.": "outputLimit",
+        "The model input exceeds the request size limit.": "inputLimit",
+        "The model provider returned an unexpected response.": "unexpectedResponse",
+        "The model provider rejected the request.": "rejected",
+        "The model configuration is invalid.": "invalidConfiguration",
+        "Saved progress is invalid. Review and resend.": "invalidCheckpoint",
+    }
+    with closing(sqlite3.connect((server.data / "aides.sqlite3").as_uri() + "?mode=ro", uri=True)) as db:
+        runs = json.loads(db.execute("SELECT payload FROM state WHERE id=1").fetchone()[0])["runs"]
+        for run in runs:
+            task = run["id"]
+            calls, checkpoint = suite["base"]["task_records"](server, task)
+            raw = db.execute("SELECT payload FROM operation_v1 WHERE task=?", (task,)).fetchone()
+            book = json.loads(raw[0]) if raw else {}
+            log("diagnosis", task=task, status=run["status"], checkpoint=bool(checkpoint),
+                reason=known.get(run.get("error"), "other" if run.get("error") else None),
+                booked=book.get("reservedSeconds"),
+                steps=[(r["operation"]["action"], r["status"], r.get("goalSequence")) for r in book.get("entries", [])],
+                calls=[call_metrics(c) for c in calls.values()],
+                sameModel=all(c["modelID"] == run["modelID"] for c in calls.values()))
+
+
 def setup(server, root, staged, expire):
     if staged:
         server.command_prefix = mlx["OFFLINE"]
@@ -356,7 +387,8 @@ def exercise(server, root, seconds, log, staged=None, expire=False):
             finally:
                 server.stop()
                 times["deliveryWall"] += time.monotonic() - start
-            log("deliveryEnd", task=task, exclusive=bool(server.lock))
+                log("deliveryEnd", task=task, exclusive=bool(server.lock),
+                    seconds=round(time.monotonic() - start, 3), waitingForLock=round(server.lock_wait, 3))
 
         def sleep_offline(seconds, check=None):
             if check:
@@ -449,7 +481,24 @@ def exercise(server, root, seconds, log, staged=None, expire=False):
                 revised = follow(a, "steer", correction)[0]
                 side = follow(b, "steer", question)[0]
                 decide(task, a, create)
-            actual = completed(task, target.name, create["id"])
+            try:
+                actual = completed(task, target.name, create["id"])
+            except Exception:
+                # A terminal generation failure can happen after every
+                # operation is verified. Preserve the actual effect and
+                # let an already accepted queue item finish independently.
+                snapshot = b.state()
+                written = identity(target) if target.exists() else None
+                log("deliveryFailure", task=task, file=written,
+                    matchesReview=written is not None and target.read_text() == proposal,
+                    unchanged=written == original if interrupted else None,
+                    sideStatus=receipt(snapshot, task, question)["status"])
+                if find(snapshot["tasks"], id=task)["status"] == "failed":
+                    try:
+                        mlx["task_with_status"](b, child, "completed", timeout=240)
+                    except Exception as error:
+                        log("queueFailure", task=child, kind=type(error).__name__)
+                raise
             require(target.read_text() == proposal and (not interrupted or actual == original),
                     "Report changed after approval or creation")
             mlx["task_with_status"](b, child, "completed", timeout=240)
@@ -475,8 +524,7 @@ def exercise(server, root, seconds, log, staged=None, expire=False):
                         for c in calls), "Nonlocal, stale model or unreceived call")
             require(sum(c["purpose"] == "reply" for c in calls) == (2 if ident == task else 1),
                     "Wrong number of reply deliveries")
-            observations[ident] = [{k: c.get(k) for k in ("purpose", "attemptID", "reservedAt", "dispatchedAt",
-                "receivedAt", "inputTokens", "outputTokens", "networkBytes")} for c in calls]
+            observations[ident] = [call_metrics(c) for c in calls]
         # Only the user-visible result of this synthetic task. No draft,
         # intermediate generation, prompt or private reasoning is logged.
         log("delivered", task=task, queuedTask=child, side=answer["answer"], answer=main,
@@ -657,6 +705,11 @@ def main():
                     exercise(server, root, args.seconds, log, args if args.staged else None, args.expiry)
             except BaseException as error:
                 log("failure", kind=type(error).__name__)
+                server.release()
+                try:
+                    failed_delivery(server, log)
+                except Exception as diagnostic:
+                    log("diagnosisFailed", kind=type(diagnostic).__name__)
                 raise
             finally:
                 server.release()
