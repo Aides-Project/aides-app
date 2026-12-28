@@ -107,8 +107,7 @@ extension ServerState {
             let areas = Set(ordered.map(\.binding.area)).count
             let evidence = areas > 1 ? [
                 "One connection requires reauthorization.",
-                "\(ordered.count) configured automations depend on this connection across \(areas) areas.",
-                "The user can review the connection in Accounts. No automatic recovery is confirmed."
+                "\(ordered.count) configured automations depend on this connection across \(areas) areas."
             ] : []
             let pins = [link.generation.uuidString] + ordered.map(\.pin)
             guard let version = try? TaskBasis.fingerprint(pins) else { continue }
