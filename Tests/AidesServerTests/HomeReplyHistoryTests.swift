@@ -5,6 +5,18 @@ import Testing
 @testable import AidesServer
 
 struct HomeReplyHistoryTests {
+    @Test func referencesNeedAPremiseAndCanLinkAWithdrawalAcrossTopics() {
+        let records = ["Use QN-42 for the hanging lamp.", "Put the next invoice in a table.",
+                       "Correction: QN-42 is no longer valid. Leave this blank."]
+        #expect(HomeReplyHistory.required("Which code did I give the hanging lamp?", users: records) == [0, 2])
+        #expect(HomeReplyHistory.required("What did I just say?", users: records) == [2])
+        #expect(HomeReplyHistory.required("What was my parcel ID?", users: []) == nil)
+        #expect(HomeReplyHistory.required("Which code did I give the lamp?", users: ["What is the lamp code?"]) == nil)
+        #expect(HomeReplyHistory.required("我的滑板编号是什么？", users: ["滑板编号是多少？"]) == nil)
+        #expect(HomeReplyHistory.required("What did I do wrong here? 2+2=5", users: []) == [])
+        #expect(HomeReplyHistory.required("换个话题，今天适合散步吗？", users: records, incomplete: true) == [])
+    }
+
     @Test func sparseHistoryNeverRevivesAnOmittedTurnAtRestart() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
