@@ -40,7 +40,8 @@ struct ReadConditions: Sendable {
 
     fileprivate static let deferred = #"\b(?:(?:if|when|after|until|once) (?:(?:I|we) (?:approve|confirm)|approved|confirmed)|(?:wait for|after) my (?:approval|confirmation))\b|(?:等|经)?我(?:同意|批准|确认)(?:之?后|再)|(?:若|如果|待)(?:获|得到|我)?(?:批准|确认)[后再，,。]"#
 
-    init(_ raw: String, operations: [ComponentContextRead], singleList: Bool = false, methodLists: Bool = false) {
+    init(_ raw: String, operations: [ComponentContextRead], singleList: Bool = false,
+         methodLists: Bool = false, revising: Bool = false) {
         let text = RecallPolicy.direct(raw)
         func matches(_ pattern: String) -> Bool {
             text.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil
@@ -48,6 +49,9 @@ struct ReadConditions: Sendable {
         let negative = #"(?:\b(?:do not|don['’]t|never|without)\s+|(?:不要|禁止|请勿|别|不得|不准|不)(?:再|去|实际)?)"#
         let noRead = negative + #"(?:\b(?:open|read|check|access|fetch|inspect)(?:ing)?\b|查[看阅询]?|读取?|打开|访问)"#
         forbidden = matches(#"\bno tools?\b"#) || matches(negative + #"(?:run\b|execute\b|(?:use|call|invoke|using|calling)\s+(?:(?:any|the)\s+)?tools?\b|执行|运行|(?:使用|调用)(?:任何)?工具)"#)
+        // A later message-only instruction withdraws existing pages too.
+        // A ban on future lookups alone need not discard a delivered read.
+        if revising, LookupScope(text) == .messageOnly { forbidden = true; return }
         recordRestriction = RecordRestriction(raw, direct: text, operations: operations)
         if recordRestriction?.resolved == false { forbidden = true }
         defer {
@@ -110,7 +114,8 @@ struct ReadConditions: Sendable {
         // A positive clause can narrow a veto to a separate named binding.
         // Never infer a grant or disambiguate accounts from their names.
         let veto = matches(noRead)
-        let exclusive = veto || matches(#"\bonly\b|[只仅](?:读|查|看)"#)
+        let replacement = revising && matches(#"\b(?:read|check|inspect|open|fetch)\s+[^.!?;，。\n]+\binstead\b|(?:改[为成]?|换成)\s*(?:查|看|读|打开)"#)
+        let exclusive = veto || replacement || matches(#"\bonly\b|[只仅](?:读|查|看)"#)
         // A hyphenated modifier such as "read-only" restricts effects.
         // It cannot authorize a read or supply a second target.
         let command = #"\b(?:check|read|inspect|open|show|fetch|access)\b(?!-)|[读查看]|打开|访问"#
@@ -187,6 +192,9 @@ struct ReadConditions: Sendable {
                     literal.split { !$0.isASCII || !$0.isLetter }.contains { $0.count >= 3 && heads[$0] != nil }
             }
         }
+        // A quotation added to an existing request need not repeat the
+        // original action. It cannot name a new source or authorize a read.
+        if revising, needsDirectAction, !quotedRead, !exclusive, !stop { return }
         guard exclusive || page || menu || alternatives || quotedRead || needsDirectAction || methodLists || stop else { return }
         let selectedIDs = Set(bindings.values.filter(\.explicit).map { $0.binding.id })
         let pinnedList = selectedList && selectedIDs.count == 1 &&
@@ -340,7 +348,7 @@ struct ReadConditions: Sendable {
                 let candidates = sources.count == 1 ? sources : sources.filter(\.explicit)
                 guard candidates.count == 1, let source = candidates.first else { forbidden = true; return }
                 allowed.insert(source.binding.id)
-            } else if !bindings.isEmpty, body.contains(/\bonly\s+\S|\b(?:read|check|inspect|open|show|fetch|access)\s+\S.*\bonly\b|[只仅](?:读|查|看)\s*\S/) ||
+            } else if !bindings.isEmpty, replacement || body.contains(/\bonly\s+\S|\b(?:read|check|inspect|open|show|fetch|access)\s+\S.*\bonly\b|[只仅](?:读|查|看)\s*\S/) ||
                         (page && body.contains(/\b(?:of|from|in)\s+\S/)) {
                 // A second bounded clause can further restrict the single
                 // list already named in this request. It cannot select one.
@@ -917,7 +925,7 @@ struct TurnSession: Sendable {
             incompletePageCount = nil
             verifiedPages.removeAll()
             for item in current.entries {
-                let additional = ReadConditions(item.text, operations: catalog.operations)
+                let additional = ReadConditions(item.text, operations: catalog.operations, revising: true)
                 combined.narrow(to: additional, readOnly: current.readOnly)
             }
             let narrowed = combined.scope != conditions?.scope
@@ -959,7 +967,7 @@ struct TurnSession: Sendable {
         func validate(_ updates: SteeringSnapshot) throws {
             var combined = initial
             for item in updates.entries where item.sequence > sequence {
-                let added = ReadConditions(item.text, operations: operations)
+                let added = ReadConditions(item.text, operations: operations, revising: true)
                 let previous = combined
                 combined.narrow(to: added, readOnly: updates.readOnly)
                 let changed = combined.continuation != previous.continuation ||
