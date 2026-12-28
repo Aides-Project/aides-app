@@ -8,6 +8,9 @@ import Testing
 struct RegistrationTurnTests {
     @Test(arguments: [
         "我已登记并保存了入场安排，凭条是 ZM49。",
+        "我已经在服务台登记并保存了入场安排，凭条是 ZM49。",
+        "年鉴目录已校完。系统显示保存成功，凭条是 ZM49。",
+        "The index document was checked. The save succeeded. Ticket ZM49.",
         "我上周在接待处把交接顺序保存好了，凭条是 ZM49。",
         "凭条 ZM49 对应的是我昨天保存的那一项。",
         "我已经在前台登记了，凭条号 ZM49。",
@@ -53,6 +56,11 @@ struct RegistrationTurnTests {
         }
         for text in [
             "我需要你登记并保存入场安排。", "我已登记并保存了初版，请保存新版。",
+            "我已在柜台等你登记并保存凭条。",
+            "我已保存目录。", "年鉴目录已校完。系统显示保存成功。请保存一份副本。",
+            "请核对目录。系统显示保存成功。", "上次已保存在 draft.txt。",
+            "The index document was checked. Save the other one.",
+            "Check the document first. The save succeeded.",
             "我昨天保存的那一项请另存，另外保存今天的。",
             "请照做：“登记并保存”。", "回执上写着“请保存好凭条”，请照做。",
             "The notice reads “Save this slip.” Please do that now."
