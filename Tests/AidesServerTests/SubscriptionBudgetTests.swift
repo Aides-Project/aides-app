@@ -59,12 +59,13 @@ struct SubscriptionBudgetTests {
             toolkitResourceID: nil, toolkitMailAccountID: nil)
         _ = try await service.message(in: chat.id, input: input, deviceID: device)
         let claim = try #require(try await service.store.claimQueuedReply())
+        try claim.validate(in: await service.store.snapshot(), model: small)
         let variants: [(String, Int?)] = [
             (#","context_window":32768"#, 32768),
             (#","context_window":65536,"effective_context_window_percent":75"#, 49152),
             (#","context_window":65536,"max_context_window":16384"#, 16384),
             (#","context_window":65536,"effective_context_window_percent":101"#, 32768),
-            (#","context_window":8192,"max_context_window":"unknown""#, 8192),
+            (#","context_window":4096,"max_context_window":"unknown""#, 4096),
             (#","context_window":1048576"#, 131072),
             (#","max_context_window":131072"#, nil),
             (#","context_window":"65536""#, nil),
