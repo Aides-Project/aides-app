@@ -71,14 +71,30 @@ struct SteeringSnapshot: Sendable, Equatable {
             // The structured operation authorizes one fixed report name.
             // A different or ambiguous destination can only narrow the work.
             // Neither a pending approval nor a new request may retarget it.
-            if let report, text.lowercased().contains(".md") {
-                let names = RecallPolicy.direct(text, preservingNames: true)
-                if names.matches(of: #/[A-Za-z0-9_-]+\.[mM][dD](?![A-Za-z0-9_-])/#)
-                    .contains(where: { $0.output != report }) {
-                    readOnly = true
-                }
-            }
+            if let report, Self.changesReport(text, report: report) { readOnly = true }
         }
+    }
+
+    private static func changesReport(_ text: String, report: String) -> Bool {
+        guard text.lowercased().contains(".md") else { return false }
+        let direct = RecallPolicy.direct(text, preservingNames: true)
+        // A proposed destination need not itself be a legal project name.
+        // Ignore another name only in a separate, unambiguous reference
+        // clause accompanying an explicit instruction to keep this target.
+        let clauses = direct.replacingOccurrences(of: #"\.(?=\s|$)"#, with: "\n", options: .regularExpression)
+            .components(separatedBy: CharacterSet(charactersIn: "。；;，,\n"))
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        func keepsReport(_ clause: String) -> Bool {
+            guard let command = clause.prefixMatch(of: #/(?:keep\s+(?:the name\s+)?|(?:请)?保留\s*)/#.ignoresCase()) else { return false }
+            return clause[command.range.upperBound...] == report
+        }
+        let keep = clauses.contains(where: keepsReport)
+        for clause in clauses where !keepsReport(clause) {
+            if keep, clause.wholeMatch(of: #/(?:refer\s+to\s+|(?:请)?参考\s*)[\p{L}\p{N}_-]+\.md/#.ignoresCase()) != nil { continue }
+            if clause.matches(of: #/[\p{L}\p{N}_-]+\.[mM][dD](?![A-Za-z0-9_-])/#)
+                .contains(where: { $0.output != report }) { return true }
+        }
+        return false
     }
 
     /// Only direct clauses narrow a task. The initial signed basis and
