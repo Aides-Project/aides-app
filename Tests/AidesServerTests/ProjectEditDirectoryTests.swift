@@ -236,13 +236,21 @@ extension ProjectEditDirectoryTests {
         let slot = try ProjectEditTarget.directoryVacancy(grant: grant, path: "reports/day")
         let command = ProjectToolEdit(input: .init(kind: .create, name: "reports/day"), source: slot, destination: nil)
         await #expect(throws: ApprovalWait.self) { try await tool.execute([command]) }
-        let state = await f.service.store.snapshot()
+        let waiting = try await f.sendFollowUp(to: tool.claim, mode: .steer, "到哪一步了？")
+        #expect(waiting.answer?.contains("等待批准") == true)
         let leaf = f.folder.appending(path: "reports/day")
         try ProjectEditJournal.access(directory: directory, workspace: grant.workspace, create: false) { journal in
             var batch = try #require(try journal.batches().first)
             try batch.authorize(.init(id: batch.plan.id, fingerprint: batch.plan.fingerprint,
                                       sequence: 1, selected: batch.plan.items.map(\.id)), device: f.owner)
             try journal.saveBatch(&batch)
+        }
+        let approved = try await f.sendFollowUp(to: tool.claim, mode: .steer, "What is the status?")
+        #expect(approved.answer?.contains("approved") == true)
+        #expect(approved.answer?.contains("File changes") == true)
+        #expect(!fm.fileExists(atPath: leaf.path))
+        try ProjectEditJournal.access(directory: directory, workspace: grant.workspace, create: false) { journal in
+            var batch = try #require(try journal.batches().first)
             let witness = try ProjectEditWitness(batch: batch, index: 0, workspace: directory)
             let dispatch = try witness.prepare(operation: batch.plan.id, order: journal.nextEditOrder())
             batch.setStatus(0, .dispatched, receipt: dispatch)
@@ -254,6 +262,18 @@ extension ProjectEditDirectoryTests {
                 try fm.createDirectory(at: leaf, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
             }
         }
+        // The write may already be visible. A status question must not settle
+        // the in-flight receipt, resume the run or ask for a second approval.
+        let dispatched = try await tool.batch()
+        let zh = try await f.sendFollowUp(to: tool.claim, mode: .steer, "进度如何？", by: f.owner)
+        let en = try await f.sendFollowUp(to: tool.claim, mode: .steer, "How far along are we?")
+        #expect(zh.answer?.contains("尚未核验") == true && zh.answer?.contains("文件改动") == true)
+        #expect(en.answer?.contains("not yet verified") == true && en.answer?.contains("File changes") == true)
+        #expect(en.answer?.contains("reports/day") == false && zh.answer?.contains("等待批准") == false)
+        #expect(try await tool.batch() == dispatched)
+        let state = await f.service.store.snapshot()
+        #expect(state.runs.last?.status == .waiting)
+        #expect(state.context.requests[tool.claim.run.id]?.steering.sequence == 0)
         try ProjectEditJournal.access(directory: directory, workspace: grant.workspace, create: false) { journal in
             let records = try gateway.editBatches(project: grant.project, state: state, journal: journal)
             let expected: ProjectEditStatus = switch stop {
@@ -265,6 +285,15 @@ extension ProjectEditDirectoryTests {
             #expect(try gateway.editBatches(project: grant.project, state: state, journal: journal) == records)
             #expect(fm.fileExists(atPath: leaf.path) == (stop != .beforePlacement))
         }
+        let reconciled = try await tool.batch()
+        let final = try await f.sendFollowUp(to: tool.claim, mode: .steer, "现在进度怎么样？")
+        let expected = switch stop {
+        case .beforePlacement: "失败"
+        case .placed: "已核验"
+        case .substituted: "无法确认"
+        }
+        #expect(final.answer?.contains(expected) == true && final.answer?.contains("文件改动") == true)
+        #expect(try await tool.batch() == reconciled)
     }
 }
 

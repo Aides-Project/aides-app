@@ -162,6 +162,8 @@ struct ProjectEditToolGatewayTests {
         let no = ProjectEditDecision(id: plan.id, fingerprint: plan.fingerprint, sequence: 1, selected: [])
         let result = try await tool.batch(no)
         #expect(result.plan.items.first?.status == .denied && result.receipts.isEmpty)
+        let declined = try await f.sendFollowUp(to: tool.claim, mode: .steer, "What is the status?")
+        #expect(declined.answer?.contains("declined") == true)
         #expect(try await tool.batch(no).revision == result.revision)
         try await f.service.store.resumeRunEdits(result)
         let next = try #require(try await f.service.store.claimQueuedReply())
