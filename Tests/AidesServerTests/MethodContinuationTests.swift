@@ -5,12 +5,15 @@ import Testing
 @testable import AidesServer
 
 extension AgentScaleTests {
-    @Test(arguments: [true, false], [true, false])
-    func twoTargetsOnOneHandle(_ byID: Bool, _ multiple: Bool) async throws {
+    enum RequestedTarget: CaseIterable, Sendable { case id, page, table }
+
+    @Test(arguments: RequestedTarget.allCases, [true, false])
+    func twoTargetsOnOneHandle(_ target: RequestedTarget, _ multiple: Bool) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
-        try await install(1, enabled: 1, perPackage: 1, on: f, guidance: "A page has one record.",
-                          get: byID, offset: !byID)
+        try await install(1, enabled: 1, perPackage: target == .table ? 2 : 1, on: f,
+                          guidance: "A page has one record.", paged: target == .table,
+                          get: target == .id, offset: target == .page)
         let chat = ContinuityConversation(fixture: f)
         let store = f.service.store
         try await store.update { state in
@@ -24,8 +27,11 @@ extension AgentScaleTests {
         var selection = TurnSelection(revision: initial.contextRevision ?? 0)
         selection.modelID = f.model.id
         selection.skill = try #require(initial.bindings?.first { $0.kind == .skill }?.id)
-        let goal = byID ? (multiple ? "Compare R17 and R91" : "Check R17")
-                        : (multiple ? "Check both pages" : "Check the opening page")
+        let goal = switch target {
+        case .id: multiple ? "Compare R17 and R91" : "Check R17"
+        case .page: multiple ? "Check both pages" : "Check the opening page"
+        case .table: multiple ? "Check Item 0000 and Item 0001" : "Check Item 0000"
+        }
         let claim = try await chat.submit("Use the Reading guide. \(goal) from Catalog 0.", peer: true, selection: selection)
         let latest: @Sendable () async -> ServerState = { await store.snapshot() }
         let state = await latest()
@@ -46,9 +52,14 @@ extension AgentScaleTests {
                 return
             }
             _ = try turn.plan(.lookup, model: f.model)
-            let handle = try #require(turn.offers.first { $0.op == "read_operation" }?.handle)
+            let index = target == .table ? i : 0
+            let handle = try #require(turn.offers.first { $0.name.contains("Item 000\(index)") }?.handle)
             let id = i == 0 ? "R17" : "R91"
-            let args = byID ? #"{"id":"\#(id)"}"# : #"{"limit":1,"offset":\#(i)}"#
+            let args = switch target {
+            case .id: #"{"id":"\#(id)"}"#
+            case .page: #"{"limit":1,"offset":\#(i)}"#
+            case .table: #"{"limit":1}"#
+            }
             let proposal = #"{"requests":[{"op":"read_operation","handle":"\#(handle)","input":\#(args)}]}"#
             let result = try await turn.evaluate(proposal, latest: latest)
             _ = loop.observe(result)
@@ -58,6 +69,7 @@ extension AgentScaleTests {
         #expect((await latest()).agentReceipts(claim.run.id).count == expected)
         let references = try turn.plan(.reply, model: f.model).input.blocks.filter { $0.text.contains("Always compare") }
         #expect(references.contains { $0.text.contains("R17") })
-        #expect(references.contains { $0.text.contains("R91") } == multiple)
+        #expect(references.count == expected)
+        #expect(references.contains { $0.text.contains("R91") } == (multiple && target != .table))
     }
 }
