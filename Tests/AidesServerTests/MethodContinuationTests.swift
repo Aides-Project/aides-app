@@ -64,7 +64,9 @@ extension AgentScaleTests {
                 Issue.record("An earlier receipt did not cover the next requested record or page.")
                 return
             }
-            _ = try turn.plan(.lookup, model: f.model)
+            let plan = try turn.plan(.lookup, model: f.model)
+            let continuation = sizing != nil && multiple && i == 1
+            #expect(plan.input.applicationInstructions.contains("offset 1 and limit at most 1") == continuation)
             let index = target == .table ? i : 0
             let handle = try #require(turn.offers.first { $0.name.contains("Item 000\(index)") }?.handle)
             let id = i == 0 ? "R17" : "R91"
@@ -97,7 +99,9 @@ extension AgentScaleTests {
         }
         if !multiple { #expect(loop.finished) }
         #expect((await latest()).agentReceipts(claim.run.id).count == expected)
-        let references = try turn.plan(.reply, model: f.model).input.blocks.filter { $0.text.contains("Always compare") }
+        let reply = try turn.plan(.reply, model: f.model)
+        #expect(!reply.input.applicationInstructions.contains("offset 1 and limit at most 1"))
+        let references = reply.input.blocks.filter { $0.text.contains("Always compare") }
         #expect(references.contains { $0.text.contains("R17") })
         #expect(references.count == expected)
         #expect(references.contains { $0.text.contains("R91") } == (multiple && target != .table))
