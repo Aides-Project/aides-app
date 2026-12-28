@@ -22,7 +22,19 @@ extension ServerState {
                 anchors[block.id] = String(parts[1])
             }
         }
-        return ChatCitationTrace(trace: trace, anchors: anchors, displayPins: displayPins)
+        // The caller has already revalidated these citations via gateway.trace.
+        // Never look up a replacement or expose the owner of a withdrawn entry.
+        var scopes = [String: ContextScope]()
+        if let path = context.requests[task]?.scope.path {
+            for source in trace.sources where source.kind == .memory || source.kind == .instruction {
+                if let note = context.notes[source.location.id], note.version == source.location.version,
+                   note.availableForRead(through: app.revision), path.contains(note.scope) {
+                    scopes[source.id] = note.scope
+                }
+            }
+        }
+        return ChatCitationTrace(trace: trace, anchors: anchors, displayPins: displayPins,
+                                 displayScopes: scopes.isEmpty ? nil : scopes)
     }
 
     /// The ordinary citation gateway has already validated the locator and

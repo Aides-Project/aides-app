@@ -163,16 +163,18 @@ struct TurnCatalog: Sendable {
 
     func options() -> [TurnOption] {
         var options = notes.map { TurnOption($0.id, $0.type == .instruction ? .instruction : .memory,
-            $0.topic, "", eligible: $0.eligible && $0.modelContentLevel == .ordinary) }
+            $0.topic, "", eligible: $0.eligible && $0.modelContentLevel == .ordinary,
+            version: $0.version, displayScope: $0.scope) }
         for item in skills {
             options.append(TurnOption(item.binding.id, .skill, item.entry.name,
-                item.entry.description ?? "", eligible: item.binding.eligible))
+                item.entry.description ?? "", eligible: item.binding.eligible,
+                displayScope: .area(item.binding.area)))
         }
         for resource in resources {
             options.append(TurnOption(resource.document.id, .reference, resource.document.name, "",
                                       eligible: resource.binding.eligible, version: resource.document.version,
                                       canvasBindingID: resource.document.name.lowercased().hasSuffix(".csv")
-                                          ? resource.binding.id : nil))
+                                          ? resource.binding.id : nil, displayScope: .area(resource.binding.area)))
         }
         let cloudCandidates = Set(operations.compactMap { item in
             item.descriptor["execution"]?["adapter"] == .string("cli") ? nil : item.binding.id
@@ -180,7 +182,8 @@ struct TurnCatalog: Sendable {
         var seen = Set<UUID>()
         for op in operations where seen.insert(op.binding.id).inserted {
             options.append(TurnOption(op.binding.id, .progress, op.choiceTitle, "",
-                                      eligible: op.binding.eligible && cloudCandidates.contains(op.binding.id), version: op.binding.version))
+                                      eligible: op.binding.eligible && cloudCandidates.contains(op.binding.id),
+                                      version: op.binding.version, displayScope: .area(op.binding.area)))
         }
         return options
     }

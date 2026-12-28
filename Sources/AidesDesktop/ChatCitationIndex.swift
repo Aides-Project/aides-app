@@ -7,6 +7,7 @@ struct ChatCitationIndex {
     struct Entry: Identifiable {
         let source: ContextCitation
         let number: Int?
+        var displayScope: ContextScope?
         var excerpt: String?
         var id: String { source.id }
 
@@ -62,7 +63,8 @@ struct ChatCitationIndex {
             let identity = Identity(kind: source.kind, location: source.location)
             guard indices[identity] == nil else { continue }
             indices[identity] = entries.count
-            entries.append(Entry(source: source, number: source.kind == .reference ? entries.count + 1 : nil))
+            entries.append(Entry(source: source, number: source.kind == .reference ? entries.count + 1 : nil,
+                                 displayScope: response.displayScopes?[source.id]))
         }
         for source in unique {
             guard let index = indices[Identity(kind: source.kind, location: source.location)] else { continue }

@@ -177,8 +177,11 @@ public struct TurnOption: Codable, Sendable, Identifiable {
     /// missing value on older hosts never confirms a versioned page request.
     public let version: Int?
     public let canvasBindingID: UUID?
+    /// Display only, after catalog filtering. Never copied to TurnSelection.
+    public let displayScope: ContextScope?
     public init(_ id: UUID, _ kind: ContextKind, _ label: String, _ preview: String, eligible: Bool,
-                version: Int? = nil, canvasBindingID: UUID? = nil) {
+                version: Int? = nil, canvasBindingID: UUID? = nil, displayScope: ContextScope? = nil) {
+        self.displayScope = displayScope
         self.canvasBindingID = canvasBindingID
         self.id = id
         self.kind = kind

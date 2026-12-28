@@ -49,11 +49,16 @@ package struct ChatCitationTrace: Codable, Sendable {
     /// Every live pinned block, including derived tables, formulas and code.
     /// A pin permits display only. It never creates a sentence citation.
     package let displayPins: [String: String]?
+    /// Owner of a currently readable source. This is a display projection,
+    /// not a persisted trace field, a content locator or a grant.
+    package let displayScopes: [String: ContextScope]?
 
-    package init(trace: ContextTrace, anchors: [String: String], displayPins: [String: String]? = nil) {
+    package init(trace: ContextTrace, anchors: [String: String], displayPins: [String: String]? = nil,
+                 displayScopes: [String: ContextScope]? = nil) {
         self.trace = trace
         self.anchors = anchors
         self.displayPins = displayPins
+        self.displayScopes = displayScopes
     }
 
     package init(from decoder: Decoder) throws {
@@ -62,10 +67,12 @@ package struct ChatCitationTrace: Codable, Sendable {
             trace = try keyed.decode(ContextTrace.self, forKey: .trace)
             anchors = try keyed.decode([String: String].self, forKey: .anchors)
             displayPins = try keyed.decodeIfPresent([String: String].self, forKey: .displayPins)
+            displayScopes = try keyed.decodeIfPresent([String: ContextScope].self, forKey: .displayScopes)
         } else {
             trace = try ContextTrace(from: decoder)
             anchors = [:]
             displayPins = nil
+            displayScopes = nil
         }
     }
 }
