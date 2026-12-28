@@ -157,7 +157,9 @@ struct ExcludedEchoTests {
         }
         let plan = try await chat.plan(pending)
         try await chat.complete(pending, plan, answer: "Please clarify.")
-        let fresh = try await chat.reply("请说说之前的泳池安排。", answer: "OK.")
+        // The withheld copies form genuine gaps. Only an explicit request
+        // to review the first record should reach across those gaps.
+        let fresh = try await chat.reply("回看最初的泳池原话。", answer: "OK.")
         let restored = Set(fresh.plan.input.history.compactMap(\.sourceMessageID))
         #expect(restored.contains(original.claim.origin))
         #expect(restored.isDisjoint(with: old))
