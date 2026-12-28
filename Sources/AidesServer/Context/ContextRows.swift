@@ -62,16 +62,16 @@ struct ContextRows: Sendable {
     var followUpOwners = [FollowUpKey: UUID]()
     var transitions: (revision: Int, indices: Set<Int>)?
     var titleChange: (revision: Int, chatID: UUID, origin: UUID)?
-    var requests: [UUID: ContextRequest] = [:]
-    var calls: [UUID: ModelCallRecord] = [:]
-    var traces: [UUID: ContextTrace] = [:]
-    var summaries: [UUID: TurnSummary] = [:]
-    var notes: [UUID: ContextNote] = [:]
+    var requests: ContextTable<ContextRequest> = [:]
+    var calls: ContextTable<ModelCallRecord> = [:]
+    var traces: ContextTable<ContextTrace> = [:]
+    var summaries: ContextTable<TurnSummary> = [:]
+    var notes: ContextTable<ContextNote> = [:]
     var forgotten: [UUID: Bool] = [:]
     var isEmpty: Bool { artifacts.isEmpty && chatCards.isEmpty && calls.isEmpty && notes.isEmpty && forgotten.isEmpty && summaries.isEmpty && requests.isEmpty && traces.isEmpty }
 }
 
-extension ServerState: WorkspaceRows {
+extension ServerState: WorkspaceRowDelta {
     var needsRowMigration: Bool {
         $installed.large || components.datasets.values.contains { $0.records.values.reduce(0, { $0 + $1.count }) > 4000 }
     }
@@ -92,6 +92,14 @@ extension ServerState: WorkspaceRows {
     }
 
     func workspaceRows() throws -> [String: Data] {
+        try encodedRows(excluding: nil)
+    }
+
+    func workspaceRows(excludingUnchangedIn other: any WorkspaceRowDelta) throws -> [String: Data] {
+        try encodedRows(excluding: (other as? ServerState)?.context)
+    }
+
+    private func encodedRows(excluding other: ContextRows?) throws -> [String: Data] {
         var result: [String: Data] = [:]
         let encoder = AppJSON.encoder()
         encoder.outputFormatting = [.sortedKeys]
@@ -105,12 +113,12 @@ extension ServerState: WorkspaceRows {
         if let workspaceID { result["botInbox:" + workspaceID.uuidString] = context.sealedBotInbox }
         try put("artifact", artifacts)
         try put("cards", context.chatCards.mapValues { $0.filter { $0.expires == nil } }.filter { !$0.value.isEmpty })
-        try put("request", context.requests)
-        try put("call", context.calls)
-        try put("note", context.notes)
+        try put("request", context.requests.changed(from: other?.requests))
+        try put("call", context.calls.changed(from: other?.calls))
+        try put("note", context.notes.changed(from: other?.notes))
         try put("forgotten", context.forgotten)
-        try put("summary", context.summaries)
-        try put("trace", context.traces)
+        try put("summary", context.summaries.changed(from: other?.summaries))
+        try put("trace", context.traces.changed(from: other?.traces))
         return result
     }
 

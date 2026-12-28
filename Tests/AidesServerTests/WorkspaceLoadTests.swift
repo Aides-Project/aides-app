@@ -16,7 +16,7 @@ struct WorkspaceLoadTests {
         let large = try await measure(messages: 10_000)
         #expect(large.events > small.events * 80)
         #expect(large.traffic.snapshotBytes > small.traffic.snapshotBytes * 80)
-        #expect(large.traffic.nextPrivateBytesEncoded > small.traffic.nextPrivateBytesEncoded * 80)
+        #expect(large.traffic.nextPrivateBytesEncoded == 0 && small.traffic.nextPrivateBytesEncoded == 0)
         #expect(large.draft == small.draft)
     }
 
@@ -59,8 +59,7 @@ struct WorkspaceLoadTests {
         #expect(traffic.commits == 1)
         let snapshotBytes = try AppJSON.encoder().encode(after).count
         #expect(traffic.snapshotBytes == snapshotBytes)
-        #expect(traffic.previousPrivateBytesEncoded > 0)
-        #expect(traffic.previousPrivateBytesEncoded == traffic.nextPrivateBytesEncoded)
+        #expect(traffic.previousPrivateBytesEncoded == 0 && traffic.nextPrivateBytesEncoded == 0)
         #expect(traffic.privateBytesWritten == 0 && traffic.privateRowsChanged == 0)
 
         let snapshot = try await service.state(after: before.app.revision, deviceID: device)
@@ -145,8 +144,12 @@ extension WorkspaceLoadTests {
         for (a, b) in [(small.reserve, large.reserve), (small.account, large.account), (small.complete, large.complete)] {
             #expect(a.writes.snapshotBytes > 0)
             #expect(b.writes.snapshotBytes > a.writes.snapshotBytes * 50)
-            #expect(b.writes.previousPrivateBytesEncoded > a.writes.previousPrivateBytesEncoded * 50)
-            #expect(b.writes.nextPrivateBytesEncoded > a.writes.nextPrivateBytesEncoded * 50)
+            // One changed request/receipt must cost the same independently
+            // of the number of unrelated summaries in the workspace.
+            #expect(b.writes.previousPrivateBytesEncoded == a.writes.previousPrivateBytesEncoded)
+            #expect(b.writes.nextPrivateBytesEncoded == a.writes.nextPrivateBytesEncoded)
+            #expect(b.writes.privateRowsChanged == a.writes.privateRowsChanged)
+            #expect(a.writes.nextPrivateBytesEncoded > 0 && b.writes.privateRowsChanged > 0)
         }
     }
 
@@ -393,7 +396,8 @@ extension WorkspaceLoadTests {
         }
         let reserveTime = reserveStart.duration(to: .now)
         let reserve = try #require(await store.measuredWrites)
-        #expect(reserve.snapshotBytes > 0 && reserve.previousPrivateBytesEncoded == privateBytes)
+        #expect(reserve.snapshotBytes > 0 && reserve.previousPrivateBytesEncoded == 0)
+        #expect(reserve.privateRowsChanged == 1 && reserve.privateBytesWritten == reserve.nextPrivateBytesEncoded)
         await store.beginMeasuringWrites()
         let finalStart = ContinuousClock.now
         try await store.update { current in

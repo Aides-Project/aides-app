@@ -14,6 +14,12 @@ public extension WorkspaceRows where Self: Encodable {
     var needsRowMigration: Bool { false }
 }
 
+/// Optional snapshot comparison. Each side may omit only the same,
+/// unchanged rows. Initial writes, migration and export always use all rows.
+package protocol WorkspaceRowDelta: WorkspaceRows {
+    func workspaceRows(excludingUnchangedIn other: any WorkspaceRowDelta) throws -> [String: Data]
+}
+
 /// A format conversion is only committed after the complete workspace has
 /// decoded and validated, using the same transaction as private rows and sync.
 package protocol WorkspaceMigration {
@@ -73,8 +79,14 @@ extension StateStore {
         _ current: State, previous: State?, on db: OpaquePointer, traffic: inout StoreWriteTraffic?
     ) throws {
         guard let extended = current as? any WorkspaceRows else { return }
-        let old = try (previous as? any WorkspaceRows)?.workspaceRows() ?? [:]
-        let rows = try extended.workspaceRows()
+        let old, rows: [String: Data]
+        if let before = previous as? any WorkspaceRowDelta, let after = current as? any WorkspaceRowDelta {
+            old = try before.workspaceRows(excludingUnchangedIn: after)
+            rows = try after.workspaceRows(excludingUnchangedIn: before)
+        } else {
+            old = try (previous as? any WorkspaceRows)?.workspaceRows() ?? [:]
+            rows = try extended.workspaceRows()
+        }
         if traffic != nil {
             traffic?.previousPrivateBytesEncoded += old.values.reduce(0) { $0 + $1.count }
             traffic?.nextPrivateBytesEncoded += rows.values.reduce(0) { $0 + $1.count }
