@@ -205,15 +205,57 @@ struct LookupIntent {
         var ambiguous = false
     }
 
-    /// A current user can choose one of two literal reads in the same
-    /// message. Treat the pair as labels only: no general instruction
-    /// evaluation, no prior turns, no connector access and no other actions.
+    /// A full stop may be *inside* the closing quote. The regular clause
+    /// scan masks that punctuation along with the quoted command. Recover
+    /// only a complete new read outside the quotation, never its contents.
+    private func independentRead(in text: String, quotes: [Range<String.Index>]) -> String? {
+        guard supplied, !documents, !methods, !requestsSource, let first = quotes.first, let last = quotes.last,
+              quotes.count <= 2, quotes.allSatisfy({ "“‘「『《\"'".contains(text[$0.lowerBound]) })
+        else { return nil }
+        let before = text[..<first.lowerBound].trimmingCharacters(in:.whitespacesAndNewlines)
+        let tail = text[last.upperBound...].trimmingCharacters(in:.whitespacesAndNewlines)
+        let stop = CharacterSet(charactersIn:"。.;；").union(.whitespacesAndNewlines)
+        let outside = tail.trimmingCharacters(in:stop)
+        guard !outside.isEmpty else { return nil }
+        // A colon followed by unquoted source text is not a closed list.
+        let sentenceEnd = text[last].dropLast().last.map { "。.!！？?".contains($0) } == true
+        guard sentenceEnd || tail.first.map({ "。.;；".contains($0) }) == true,
+              before.wholeMatch(of:/(?:请?(?:翻译|润色|改写)(?:这[句行段]话?)?|(?:please )?(?:translate|rewrite|proofread)(?: this (?:sentence|line|phrase))?)[:：]/) != nil
+        else { return nil }
+        if quotes.count == 2 {
+            let join = text[first.upperBound..<last.lowerBound].trimmingCharacters(in:.whitespacesAndNewlines)
+            guard join.wholeMatch(of:/和|与|、|and/) != nil else { return nil }
+        }
+        return outside
+    }
+
+    private static func literalTitle(_ body: String, needsCommand: Bool, namesFile: Bool = false) -> String? {
+        let request = body.range(of:#"^(?:请|please )?(?:打开|阅读|核对|查[阅看]|读取?|open |read |check )\s*"#,options:.regularExpression)
+        // A bare "read the latter" can select a title. For a quoted
+        // instruction require explicit execution or the file as object.
+        guard request == nil ? !needsCommand : (needsCommand || namesFile),
+              let title = body[(request?.upperBound ?? body.startIndex)...].wholeMatch(of:/[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)*\.[a-z][a-z0-9]{0,9}/)
+        else { return nil }
+        return String(title.output)
+    }
+
+    /// Resolve at most one explicit local read. No prior turns, connector
+    /// access, arbitrary quoted commands or other actions.
     mutating func chooseLocalTitle(in original: String, eligible: Bool) -> Bool {
         guard filenames.isEmpty, !suspended, original.contains("."),
               original.contains(where: { "“‘「『《\"'\u{60}".contains($0) }),
               let quotes = try? NSRegularExpression(pattern:RecallPolicy.quotePattern) else { return false }
         let text = original.lowercased()
         let pair = quotes.matches(in:text,range:NSRange(text.startIndex...,in:text)).compactMap { Range($0.range,in:text) }
+        if eligible, original.utf8.count <= 512, excluded.isEmpty, !conflictingNames,
+           let command = independentRead(in:text, quotes:pair),
+           let title = Self.literalTitle(command, needsCommand:true),
+           RecallPolicy(text) != .selectedOnly {
+            filenames = [title]
+            unsplitNames = [command]
+            supplied = false
+            return true
+        }
         guard pair.count >= 2, pair.contains(where: { text[$0].contains(".") }) else { return false }
         let outer = RecallPolicy.direct(text)
         let execute = #"执行|\b(?:execute|carry out)\b"#
@@ -264,13 +306,8 @@ struct LookupIntent {
             guard "“‘「『《\"'".contains(text[range.lowerBound]) else { return nil }
             let value = text[range].dropFirst().dropLast().trimmingCharacters(in:.whitespaces)
             let body = value.last.map { ".。".contains($0) } == true ? String(value.dropLast()) : value
-            let request = body.range(of:#"^(?:请|please )?(?:打开|阅读|查[阅看]|读取?|open |read )\s*"#,options:.regularExpression)
-            // A bare "read the latter" can select a title. For a quoted
-            // instruction require explicit execution or the file as object.
-            guard request == nil ? !needsCommand : (needsCommand || namesFile),
-                  let title = body[(request?.upperBound ?? body.startIndex)...].wholeMatch(of:/[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)*\.[a-z][a-z0-9]{0,9}/)
-            else { return nil }
-            return (String(title.output),body)
+            guard let title = Self.literalTitle(body, needsCommand:needsCommand, namesFile:namesFile) else { return nil }
+            return (title,body)
         }
         guard titles.count == 2, titles[0].0 != titles[1].0 else { return false }
         let index = target.contains(/前|第[一1]|first|former/) ? 0 : 1
