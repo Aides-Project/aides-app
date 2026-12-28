@@ -42,6 +42,7 @@ struct TranslationScopeTests {
 
     @Test(arguments: [
         "请只看本条消息。翻译上一轮提到的“Copper Path”。",
+        "只翻译上一轮里关于“Copper Path”的这段文字。另查阅资料库。",
         "请翻译“只是上一轮对话里的一句话”。",
         "只翻译以下文本：我上一条消息说的是“Copper Path”。",
         "请只翻译我提供的这段话，上一轮里“Copper Path”的译名稍后再聊。",
