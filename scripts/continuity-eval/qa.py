@@ -7,6 +7,8 @@ import re
 from pathlib import Path
 import tempfile
 
+import compiled_probe
+
 from run import HERE, REPLY_WINDOWS, expand, isolated_repo, load, mlx_options, run_probe, save
 
 
@@ -77,6 +79,7 @@ def probe_source(final):
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
+    compiled_probe.options(parser)
     parser.add_argument("--repo", type=Path, required=True)
     parser.add_argument("--archive-revision", help="Full declared SHA for an isolated git archive")
     parser.add_argument("--lock", type=Path, default=HERE.parents[3] / "with-aides-lock")
@@ -142,6 +145,8 @@ def main():
                                   for row in rows]
         save(directory / "input.json", batch)
         run_probe(args, repo, directory, probe, src, mlx)
+        if args.prepare_probe:
+            return
         variant = (directory / "variant").read_text()
         if not variant or args.variant is not None and variant != args.variant:
             raise SystemExit("Unexpected model variant.")

@@ -16,6 +16,23 @@ python3 -B "$driver" score "$OUT/base.json" "$OUT/next.json" --responses "$OUT/r
 
 也可把 export 的工作树替换为系统临时目录下独立、无 Git 元数据的 git archive 包，增加 `--archive-revision "$FULL_SHA"`。修订由调用方声明，另行校验源码。export 临时独占创建测试文件，仅在文件身份及内容相同时收回。用完核对并清掉自己生成的副本、导出正文和编译产物，保留汇总。
 
+## 可选的分步构建
+
+`run.py export/plan/materials`、`qa.py` 和 `about-me.py` 共用 `compiled_probe.py`。默认仍用原先的单次测试。用同一份工具、同一个独立包和原参数加 `--compiled-probe`，先经工作区锁脚本运行 `swift build --build-tests`，再单独执行指定测试。仅运行阶段可加 `--probe-executor "$EXCLUSIVE" --probe-label experiment-name`。执行器必须是可信的本机绝对路径，接口为实验名和命令参数。不要再在最外层套一次模型锁。MLX 子进程仍禁网。
+
+也可先准备一次，随后复用同一份测试包。下例中 `PKG` 是独立链接工作树。临时归档两次都加 `--archive-revision "$FULL_SHA"`。
+
+```sh
+python3 -B "$DRIVER/run.py" export --repo "$PKG" --lock "$LOCK" --cases "$CASES" \
+  --prepare-probe "$OUT/export.receipt" --out "$OUT/export.json"
+python3 -B "$DRIVER/run.py" export --repo "$PKG" --lock "$LOCK" --cases "$CASES" \
+  --use-probe "$OUT/export.receipt" --out "$OUT/export.json"
+```
+
+准备阶段保留必填参数校验，只写新回执，不执行测试、不读取模型权重、不写 `--out` 或 `--finals`。运行阶段可换合成输入和输出路径。首次和等待后均核对包路径、版本、依赖锁、源码、夹具和 macOS 测试二进制。每次运行的临时目录和随机标记通过环境传递，夹具复核后才读入。两个选择器或改变编译内容的选项不能共用回执，例如 `--final`、`--fitted-history` 或启用 `--finals`。同包并发、残留测试源文件或版本不符时会停止。请核实占用和归属后另建回执。回执不含合成正文，用完清理。
+
+## 输出与评分
+
 - 输入模板用 `--cases file.json`，评分用 `--key file.json`。默认 cases.json 与 key.json，另备 holdout 系列供独立复核。每条 turns 可含用户与助手两句、可选第三项一次性文件正文、fill 次合成进度或 tail 末尾要求。ask 为最终用户问题。评分键依次为类别、严格答案、必需原文、冲突标记、禁用标记，末两项可选。
 - 准备轮按固定回复提交。导出正常拟合后的 reviewableText 和在同一份计划上按 4096 窗口经 trimOptional 继续裁剪的版本。offset 从 0 起算。truncated 表示摘录与整条原话不同。估算字节与渲染字节分别记录。extraCalls 仅统计请求中超出一次回复的计划调用。
 - 设备端观察者单次新进程和新会话，固定乱序种子 270126，同题各版交错。贪心解码，最多 24 个输出 token，每次 35 秒上限。严格匹配仅去外层空白并统一大小写。NONE 为缺失回答。保留无法作答、超长、拒绝、超时或错误。
