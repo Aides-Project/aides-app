@@ -307,12 +307,31 @@ struct LookupIntent {
             guard (2...3).contains(items.count) else { return false }
         }
         let trim = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn:"，,。.：:；;"))
-        // A separate ban on methods does not select a file. Only set it
-        // aside for parsing the ordinal. LookupScope checks the full request.
+        func ordinal(_ target: String) -> Int? {
+            guard target.wholeMatch(of:/(?:[前后](?:者|一[个句条项])|第[一二三123][个条项句份])(?:文件|文档|指令|请求|引文)?(?:即可)?|(?:(?:only|just) )?(?:the )?(?:first|second|third|former|latter)(?: (?:quoted )?(?:one|item|request|instruction|sentence|quote|file|document))?(?: only)?/) != nil else { return nil }
+            if items.count != 2, target.contains(/前|后|former|latter/) { return nil }
+            let index = target.contains(/前|第[一1]|first|former/) ? 0 : (target.contains(/第[三3]|third/) ? 2 : 1)
+            return items.indices.contains(index) ? index : nil
+        }
+        // A veto on an exact ordinal can only narrow the list. It never
+        // selects the remaining item and cannot override a general refusal.
+        var withheld = Set<Int>()
         func directive(_ text: String) -> String {
-            text.split(whereSeparator: { "，,。.；;\n".contains($0) }).map { $0.trimmingCharacters(in:trim) }
-                .filter { !$0.isEmpty && $0.wholeMatch(of:/请?(?:禁用|(?:不|不要|别|勿|禁止)使?用)(?:任何)?(?:技能|方法)|(?:no |(?:do not|don't|never) use (?:any )?)(?:skills?|methods?)/) == nil }
-                .joined(separator:";")
+            var remaining: [String] = []
+            for part in text.split(whereSeparator: { "，,。.；;\n".contains($0) }) {
+                let clause = part.trimmingCharacters(in:trim)
+                // Only set method bans aside for locating the ordinal.
+                // LookupScope still checks the full request.
+                if clause.isEmpty || clause.wholeMatch(of:/请?(?:禁用|(?:不|不要|别|勿|禁止)使?用)(?:任何)?(?:技能|方法)|(?:no |(?:do not|don't|never) use (?:any )?)(?:skills?|methods?)/) != nil { continue }
+                if let veto = clause.prefixMatch(of:/请?(?:不要|别|勿|禁止|不能)执行|(?:do not|don't|never) (?:execute|carry out)\s+/),
+                   !clause.contains(/\b(?:only|just)\b/),
+                   let index = ordinal(String(clause[veto.range.upperBound...])) {
+                    withheld.insert(index)
+                } else {
+                    remaining.append(clause)
+                }
+            }
+            return remaining.joined(separator:";")
         }
         let before = text[..<first.lowerBound].trimmingCharacters(in:.whitespacesAndNewlines)
         let intro = directive(before)
@@ -339,12 +358,12 @@ struct LookupIntent {
             target = choice[verb.upperBound...].trimmingCharacters(in:.whitespaces)
             needsCommand = choice[verb].range(of:execute,options:.regularExpression) != nil
         } else { return false }
-        guard target.wholeMatch(of:/(?:[前后](?:者|一[个句条项])|第[一二三123][个条项句份])(?:文件|文档|指令|请求|引文)?(?:即可)?|(?:(?:only|just) )?(?:the )?(?:first|second|third|former|latter)(?: (?:quoted )?(?:one|item|request|instruction|sentence|quote|file|document))?(?: only)?/) != nil else { return false }
+        guard let index = ordinal(target), !withheld.contains(index) else { return false }
         // A descriptive preface cannot supply an action. Only an independent
         // execution directive *after* the closed list can select one of its
         // literal reads. Reject other instructions, constraints and conditions.
         if !after.isEmpty, !intro.isEmpty, !heading, !numbered {
-            guard listFollows, needsCommand, items.count == 2,
+            guard needsCommand, items.count == 2,
                   intro.wholeMatch(of: /[\p{L}\p{N} \t-]{1,96}/) != nil,
                   !intro.contains(/\b(?:if|unless|when|whether|only|suppose|imagine)\b|若|如果|假[设如]|假定|仅|只/),
                   intro.range(of: Self.negative + "|" + LookupScope.transform + "|^" + Self.lead + action,
@@ -357,9 +376,6 @@ struct LookupIntent {
         if grouped, !needsCommand && !namesFile { return false }
         let titles = items.compactMap { Self.literalTitle($0, needsCommand:needsCommand || grouped, namesFile:namesFile) }
         guard titles.count == items.count, Set(titles.map(\.title)).count == titles.count else { return false }
-        if titles.count != 2, target.contains(/前|后|former|latter/) { return false }
-        let index = target.contains(/前|第[一1]|first|former/) ? 0 : (target.contains(/第[三3]|third/) ? 2 : 1)
-        guard titles.indices.contains(index) else { return false }
         suspended = false
         // A neutral heading ("the following two ...") can only be
         // disambiguated once all literal commands and the choice are valid.
