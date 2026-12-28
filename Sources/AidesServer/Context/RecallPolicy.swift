@@ -93,12 +93,18 @@ struct LookupIntent {
             excluded.formUnion(mentions.excluded)
             suspended = suspended || mentions.ambiguous
             if (documents || !filenames.isEmpty), mentions.excluded.isEmpty,
-               has(head,#"(?:等我(?:批准|确认|同意)|(?:先|暂时)?(?:不要|别|勿)(?:再)?(?:打开|开|读|查)(?:它|了)?$|\b(?:do not|don['’]t|never)\s+(?:open|read|check|access)(?: (?:it|them|that|yet|now))*[. ]*$|\b(?:after|until|once) (?:i|we) (?:approve|confirm)\b)"#) {
+               has(head,#"(?:等我(?:批准|确认|同意)|(?:先|暂时)?(?:不要|别|勿)(?:再)?(?:打开|开|读|查|使?用)它?了?$|\b(?:do not|don['’]t|never)\s+(?:open|read|check|access|use)(?: (?:it|them|that|yet|now))*[. ]*$|\b(?:after|until|once) (?:i|we) (?:approve|confirm)\b)"#) {
                 suspended = true
             }
         }
         suspended = suspended || replacing
-        conflictingNames = !filenames.isDisjoint(with:excluded)
+        // A demonstrative can still be fused to an excluded title. Treat
+        // an overlapping denial as uncertainty, never as a positive match.
+        conflictingNames = filenames.contains { name in
+            excluded.contains { denied in
+                denied == name || (denied.hasSuffix(name) && denied.dropLast(name.count).last?.isASCII == false)
+            }
+        }
         if quoted, !unsplitNames.isEmpty {
             // A quoted title is one literal address. Never open two shorter
             // titles when the user quoted a single unavailable compound name.
