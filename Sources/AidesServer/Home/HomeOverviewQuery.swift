@@ -346,6 +346,9 @@ struct HomeOverviewPage: Sendable {
     var totalMatches: Int?
     var scope: HomeOverviewScope?
     var scopeEpochs: [ContextScope: UUID] = [:]
+    // Only the host sees these. They cannot be used to open a task.
+    var aggregateTasks: [UUID: Int] = [:]
+    var aggregateItems = Set<String>()
     var issue: ScopeIssue?
     var countOnly = false
     var firstDeadline = false
@@ -545,7 +548,7 @@ extension ServerState {
                 include(candidate)
             }
             scan.finish(&page, previous: previous, rechecking: rechecking, exact: query.exact)
-            if ((whole && comparing && page.rows.count < 2) || (retry && page.rows.count != 1)) && page.issue == nil { return .init(.choose) }
+            if ((whole && comparing && !exceptions && page.rows.count < 2) || (retry && page.rows.count != 1)) && page.issue == nil { return .init(.choose) }
             return page
         }
 
@@ -574,7 +577,7 @@ extension ServerState {
             include(item.map { row($0, resolved: task) } ?? .init(item: nil, task: task))
         }
         scan.finish(&page, previous: previous, rechecking: rechecking, exact: query.exact)
-        if ((whole && comparing && page.rows.count < 2) || (retry && page.rows.count != 1)) && page.issue == nil { return .init(.choose) }
+        if ((whole && comparing && !exceptions && page.rows.count < 2) || (retry && page.rows.count != 1)) && page.issue == nil { return .init(.choose) }
         return page
     }
 }

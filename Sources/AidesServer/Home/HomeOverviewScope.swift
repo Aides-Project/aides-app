@@ -142,6 +142,8 @@ struct HomeOverviewScan {
     mutating func add(_ row: HomeOverviewRow, to page: inout HomeOverviewPage, in state: ServerState) {
         let item = row.item
         let reference = row.task?.reference
+        if let item { page.aggregateItems.insert(item.version) }
+        else if let task = row.task { page.aggregateTasks[task.reference.taskID] = task.offset }
         let key = [item?.version ?? "", reference?.version ?? "", row.task?.authorization ?? ""]
         if state.automaticEpochs?.isEmpty == false, let task = reference?.taskID ?? item?.taskID {
             let related = item.flatMap { state.homeAgent?.entries[$0.version]?.hold?.related } ?? []

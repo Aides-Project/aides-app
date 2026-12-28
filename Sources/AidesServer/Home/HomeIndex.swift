@@ -35,7 +35,9 @@ struct HomeAgentLedger: Codable, Equatable, Sendable {
         // Server-only authorization fingerprints keyed by the version shown
         // when the answer was saved. No historical source bodies are copied.
         var taskAccess: [String: String]?
-        // Only the latest whole-query digest and coverage, never undisplayed rows.
+        // The cursor holds no labels, text or permission to read. Separate
+        // membership checks invalidate aggregate-only conclusions.
+        var totals: [String: HomeAggregate]?
         var overviewScope: HomeOverviewScope?
         var overviewCursor: HomeOverviewCursor?
     }
@@ -143,6 +145,7 @@ extension ServerState {
             }
         }
         if homeAgent?.workspace != workspaceID { homeAgent = nil }
+        if force || context.homeWriteRevision != app.revision { reconcileHomeAggregates() }
         if var stopped = homeAgent, !stopped.settings.enabled {
             // Drop revoked history while stopped. Recheck the remaining
             // grants against live sources on reactivation.

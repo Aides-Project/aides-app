@@ -65,11 +65,11 @@ extension HomeOverviewPage {
         if let replyCount, let total = totalMatches, total > 0 {
             let missing = total - replyCount
             if missing == 0 {
-                return [zh ? "可核实的 \(total) 项任务都已生成回复。外部操作是否完成，请查看原任务回执。" :
-                    "All \(total) verified tasks have replies. Check the original receipts for external actions."]
+                return [zh ? "提问时可核实的 \(total) 项任务都已生成回复。外部操作是否完成，请查看原任务回执。" :
+                    "At query time, all \(total) verified tasks had replies. Check the original receipts for external actions."]
             }
-            lines.append(zh ? "可核实的 \(total) 项任务中，\(replyCount) 项已生成回复，\(missing) 项还没有。以下仅列未生成回复的任务。" :
-                "Of \(total) verified tasks, \(replyCount) have replies and \(missing) do not. Only tasks without a reply are listed below.")
+            lines.append(zh ? "提问时可核实的 \(total) 项任务中，\(replyCount) 项已生成回复，\(missing) 项还没有。以下仅列未生成回复的任务。" :
+                "Of \(total) tasks verified at query time, \(replyCount) have replies and \(missing) do not. Only tasks without a reply are listed below.")
         }
         if rows.isEmpty {
             if continuation && totalMatches == 0 {
@@ -82,7 +82,7 @@ extension HomeOverviewPage {
                     : "I can’t identify a unique device. Use a distinct device alias, or ask about tasks from this device."]
             }
             if countOnly && totalMatches == 0 {
-                return [zh ? "当前可核实的匹配项共 0 项。" : "I can verify 0 matches in the current scope."]
+                return [zh ? "提问时可核实的匹配项共 0 项。" : "I can verify 0 matches in the current scope."]
             }
             switch relation {
             case .crossArea:
@@ -120,11 +120,11 @@ extension HomeOverviewPage {
 
         if !forModel, replyCount == nil, relation != .advancedEvent, let total = totalMatches, countOnly || hasMore || continuation || issue != nil {
             if hasMore || continuation {
-                lines.append(zh ? "当前可核实的匹配项共 \(total) 项，本页显示 \(rows.count) 项。" :
-                    "There are \(total) verified matches. This page shows \(rows.count).")
+                lines.append(zh ? "提问时可核实的匹配项共 \(total) 项，本页显示 \(rows.count) 项。" :
+                    "There are \(total) verified matches at query time. This page shows \(rows.count).")
             } else {
-                lines.append(zh ? "当前可核实的匹配项共 \(total) 项。" :
-                    (total == 1 ? "There is 1 verified match in the current scope." : "There are \(total) verified matches in the current scope."))
+                lines.append(zh ? "提问时可核实的匹配项共 \(total) 项。" :
+                    (total == 1 ? "There is 1 verified match at query time." : "There are \(total) verified matches at query time."))
             }
         }
         if let origins, !origins.isEmpty {

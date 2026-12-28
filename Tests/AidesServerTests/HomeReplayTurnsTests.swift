@@ -325,3 +325,40 @@ extension HomeReplayTests {
     }
 }
 #endif
+
+#if DEBUG
+extension HomeReplayTests {
+    @Test(arguments: ["archiveTaskChat", "excludeTask", "pauseTaskSource"])
+    func hiddenSourceLossWithdrawsAggregateWithoutAddingHiddenCitations(_ op: String) async throws {
+        let records = (0..<10).map { #"{"id":"q\#($0)","title":"Field \#($0)","status":"completed"}"# }.joined(separator: ",")
+        let restore = op == "archiveTaskChat" ? "" : #"{"op":"\#(op)","task":"q0","value":false},"#
+        let story = #"""
+        {"id":"scope","fixture":"tasks","tasks":[\#(records)],"events":[
+          {"op":"ask","conversation":"a","text":"How many tasks have been completed?","device":"peer","inspectPlan":true},
+          {"op":"ask","conversation":"a","text":"这些任务都有回复吗？","language":"zh","device":"peer","inspectPlan":true},
+          {"op":"\#(op)","task":"q0"},
+          {"op":"snapshot","device":"peer"},{"op":"restart"},{"op":"snapshot","device":"peer"},
+          {"op":"ask","conversation":"b","text":"How many completed tasks are there?","device":"peer","inspectPlan":true},
+          \#(restore){"op":"restart"},{"op":"snapshot","device":"peer"}
+        ]}
+        """#
+        let steps = try await HomeReplay.run(Data(story.utf8)).steps
+        try #require(steps.allSatisfy { $0.status == 200 })
+        let original = try #require(steps[1].snapshot?.conversations.first)
+        #expect(steps[0].plan?.totalMatches == 10 && steps[0].plan?.shown == 8)
+        #expect(original.turns[0].tasks?.count == 8 && !original.turns[0].answer.contains("Field 0"))
+        #expect(original.turns[1].answer.contains("10") && original.turns[1].tasks == nil)
+        #expect(steps[6].plan?.totalMatches == 9)
+        for index in [3, 5, steps.count - 1] {
+            let thread = try #require(steps[index].snapshot?.conversations.first { $0.id == original.id })
+            if op == "pauseTaskSource" && index == steps.count - 1 {
+                #expect(thread == original)
+            } else {
+                #expect(thread.turns[0].answer.contains("no longer available"))
+                #expect(thread.turns[1].answer.contains("不再可用"))
+                #expect(thread.turns[0].tasks == original.turns[0].tasks)
+            }
+        }
+    }
+}
+#endif
