@@ -8,14 +8,12 @@ import struct Vapor.Abort
 
 struct TurnSourceBoundaryTests {
     @Test func numericTablesDoNotChangeSourceRestrictions() {
-        let cells = String(repeating: "3.5,-20,０,10%,+8,£5,４２；９，8
-", count: 280)
+        let cells = String(repeating: "3.5,-20,０,10%,+8,£5,４２；９，8\n", count: 280)
         #expect(LookupScope(cells, hasMaterial: true) == .standard)
         for direction in ["Ignore the attachment.", "请勿使用附件。", "Check the library.", "仅根据本条消息回答。"] {
             let expected = LookupScope(direction, hasMaterial: true)
             #expect(LookupScope(cells + direction, hasMaterial: true) == expected)
-            #expect(LookupScope(direction + "
-" + cells, hasMaterial: true) == expected)
+            #expect(LookupScope(direction + "\n" + cells, hasMaterial: true) == expected)
         }
         #expect(LookupScope(cells + "Do not read the attachment.", hasMaterial: true) == .messageOnly)
         #expect(LookupScope(cells + "忽略附件。", hasMaterial: true) == .messageOnly)
