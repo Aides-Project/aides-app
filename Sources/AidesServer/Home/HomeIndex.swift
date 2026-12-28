@@ -51,6 +51,9 @@ struct HomeAgentLedger: Codable, Equatable, Sendable {
         // A first search has no verified population yet. Its only
         // recoverable context is the user's own turn on this device.
         var pendingLookup: Int?
+        // A known participant in a two-device request must retain its
+        // identity when the missing role is completed after a restart.
+        var pendingRestrictions: HomeSearchRestrictions?
     }
 
     /// The workspace's ISO-8601 date format omits fractional seconds. Losing a
