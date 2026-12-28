@@ -118,7 +118,12 @@ struct ReadConditions: Sendable {
     // No arbitrary tool parameter is inferred from a number in a prompt.
     mutating func restrictPage(_ text: String, operations: [ComponentContextRead]) {
         guard operations.contains(where: Self.pagedList) else { return }
-        for (_, limit) in Self.pageCounts(text.lowercased()) {
+        let direct = text.lowercased()
+        for (range, limit) in Self.pageCounts(direct) {
+            // A definite reference to these/those rows is not a second
+            // quantity. Without an established ceiling it stays unresolved.
+            if limit == 0, (rowCeiling ?? 0) > 0, direct[range].first == "几",
+               let prior = direct[..<range.lowerBound].last, prior == "这" || prior == "那" { continue }
             rowCeiling = min(rowCeiling ?? limit, limit)
         }
     }
@@ -126,7 +131,7 @@ struct ReadConditions: Sendable {
     private static func pageCounts(_ text: String) -> [(Range<String.Index>, Int)] {
         // The cap can occur anywhere in the user's message. Bound the
         // candidate tokens, not the message (or the position of the cap).
-        let sizes = text.matches(of: /\b(?:(?:first|at most|up to|limited to)\s+([a-z0-9-]{1,20}(?:\s+[a-z-]{1,16}){0,2}?)|([a-z-]{1,20}|[0-9]{1,18}))\s+(rows?|records?|samples?|entry|entries|transactions?)\b|([0-9]{1,18}|[零一二两三四五六七八九十百千万几多余]{1,10})\s*(?:[行条笔]|项记录)/)
+        let sizes = text.matches(of: /\b(?:(?:first|at most|up to|limited to)\s+([a-z0-9-]{1,20}(?:\s+[a-z-]{1,16}){0,2}?)|([a-z-]{1,20}|[0-9]{1,18}))\s+(rows?|records?|samples?|entry|entries|transactions?)\b|([0-9]{1,18}|[零一二两三四五六七八九十百千万几]{1,10}[多余]?)\s*(?:[行条笔]|项记录)/)
         return sizes.compactMap { match in
             // A business quantity alone need not describe the page size.
             if match.3?.hasPrefix("transaction") == true, match.1 == nil,
