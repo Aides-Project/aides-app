@@ -55,9 +55,11 @@ enum HomeWriting: Sendable {
         let requests = [
             "draft ", "compose ", "help me write", "帮我写", "拟一", "写一", "起草", "写个", "草拟", "写段", "写一段", "拟个", "拟份", "拟一段", "写成", "写进"
         ]
-        // A request to rewrite existing text is not a new "write" command.
-        if text.contains(/\bwrite\s/) || requests.contains(where: text.contains) { self = .compose }
-        else if edits.contains(where: text.contains) { self = .revise }
+        // The object of an edit must resolve to the last eligible draft.
+        let edit = edits.contains(where: text.contains)
+        if edit && text.contains(/\b(?:the|my|our|that|this) (?:\p{L}+ )?draft\b/) { self = .revise }
+        else if text.contains(/\bwrite\s/) || requests.contains(where: text.contains) { self = .compose }
+        else if edit { self = .revise }
         else { self = .none }
     }
 }

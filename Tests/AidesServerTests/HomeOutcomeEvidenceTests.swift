@@ -159,7 +159,7 @@ struct HomeOutcomeEvidenceTests {
         let draft = initial.answer(interpretation: "The assistant has replied.")
         try #require(draft.isDraft)
         try initial.save(draft.text, in: &state, now: .now, isDraft: true)
-        for question in ["请按现有回复改写得更委婉。", "Rewrite it more formally."] {
+        for question in ["请按现有回复改写得更委婉。", "Rewrite it more formally.", "Make the previous draft shorter."] {
             let edit = try ask(question, f, state, thread: thread)
             #expect(edit.supportsGeneration && edit.draft?.answer == draft.text && edit.tasks == initial.tasks, "\(question)")
         }
@@ -169,6 +169,96 @@ struct HomeOutcomeEvidenceTests {
             #expect(check.draft == nil && check.modelHistory.isEmpty, "\(question)")
             #expect(check.page.receiptOnly || check.missingReceipt || check.page.needsExternalReceipt, "\(question)")
         }
+    }
+
+    @Test func anActualOutcomeIsNotTheCompletedReplyOrTheProposedNextStep() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let task = try await replyWithoutReceipt(f)
+        let thread = UUID()
+        var state = await f.service.store.snapshot()
+        let status = try ask("Check the status of “Marlin”.", f, state, thread: thread)
+        try #require(status.tasks.map(\.taskID) == [task])
+        try status.save(status.answer(interpretation: nil).text, in: &state, now: .now)
+        for request in ["Write a short update on the results for the client.", "给客户写一份简短的结果说明。",
+                        "Compose a short report for my colleagues."] {
+            let message = try ask(request, f, state, thread: thread)
+            #expect(message.supportsGeneration && message.answer(interpretation: "Pending review.").isDraft, "\(request)")
+            #expect(!message.page.receiptOnly && !message.page.needsExternalReceipt, "\(request)")
+            #expect(message.modelHistory.isEmpty && message.tasks.isEmpty && message.items.isEmpty, "\(request)")
+        }
+        for prompt in ["Did the assistant reply?", "Draft a short update on “Marlin”."] {
+            var copy = state
+            let step = try ask(prompt, f, copy, thread: thread)
+            try #require(step.tasks == status.tasks)
+            let answer = step.answer(interpretation: "The client will receive the file tomorrow.")
+            try #require(answer.isDraft == prompt.hasPrefix("Draft"))
+            try step.save(answer.text, in: &copy, now: .now, isDraft: answer.isDraft)
+            for question in ["对方那边的实际结果呢？", "What was the actual outcome for the recipient?"] {
+                let outcome = try ask(question, f, copy, thread: thread)
+                needsProof(outcome)
+                #expect(outcome.page.receiptOnly || outcome.page.needsExternalReceipt || outcome.missingReceipt,
+                        "\(prompt) / \(question)")
+                #expect(outcome.modelHistory.isEmpty && outcome.draft == nil)
+            }
+            let meaning = try ask("What does the word “outcome” mean?", f, copy, thread: thread)
+            #expect(meaning.supportsGeneration && meaning.tasks.isEmpty, "\(prompt)")
+        }
+    }
+
+    @Test func anIndependentDraftCannotBecomeAnEditAnActionOrAnImplicitListSummary() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let task = try await replyWithoutReceipt(f)
+        let seed = await f.service.store.snapshot()
+        for query in ["Check the status of “Marlin”.", "List all tasks"] {
+            var state = seed
+            let thread = UUID()
+            let first = try ask(query, f, state, thread: thread)
+            try #require(first.tasks.map(\.taskID) == [task])
+            try first.save(first.answer(interpretation: nil).text, in: &state, now: .now)
+            for followUp in ["Make the previous draft shorter.", "Write an update and send it.",
+                             "Cancel the task “Marlin”.", "What is the status of “Marlin”?"] {
+                let plan = try ask(followUp, f, state, thread: thread)
+                #expect(!plan.supportsGeneration && !plan.answer(interpretation: "Sent.").isDraft, "\(query) / \(followUp)")
+            }
+            if !first.requested.query.exact {
+                let list = try ask("Write a short update on the results for the client.", f, state, thread: thread)
+                #expect(!list.supportsGeneration && list.page.issue == .narrow)
+            }
+        }
+    }
+
+    @Test func aReceiptGapAfterAStatusDetailCanReturnToTheSameVerifiedReply() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let task = try await replyWithoutReceipt(f)
+        let thread = UUID()
+        var state = await f.service.store.snapshot()
+        for query in ["Check the status of “Marlin”.", "Did the assistant reply?", "Show me the delivery receipt."] {
+            let step = try ask(query, f, state, thread: thread)
+            try #require(!step.supportsGeneration)
+            if step.page.receiptOnly { try #require(step.tasks.isEmpty) }
+            else { try #require(step.tasks.map(\.taskID) == [task]) }
+            try step.save(step.answer(interpretation: nil).text, in: &state, now: .now)
+        }
+        for question in ["助手回了没？", "Was there an assistant reply?"] {
+            let back = try ask(question, f, state, thread: thread)
+            #expect(!back.supportsGeneration && !back.page.receiptOnly && back.tasks.map(\.taskID) == [task], "\(question)")
+        }
+        // A projection refreshes both copies of a pin to the same current
+        // version. The update marker still disqualifies the old detail.
+        let saved = try #require(state.homeAgent?.conversations.first { $0.value.id == thread })
+        let question = "Did the assistant reply?"
+        let turn = state.homeTurn(question, initial: false)
+        for index in [0, 1] {
+            var projected = saved.value
+            projected.turns[index].updatedTaskIDs = [task]
+            let check = turn.resolvingFollowUp(in: projected, question: question, prior: saved)
+            #expect(check.replySelection == nil)
+        }
+        state.disabledMemory = [.chat(f.chat.id)]
+        #expect(throws: (any Error).self) { try ask(question, f, state, thread: thread) }
     }
 
     @Test func askingForWordingOrAnExplanationDoesNotAttestToAnOutcome() async throws {
