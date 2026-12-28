@@ -178,3 +178,50 @@ extension AgentScaleTests {
         #expect(try turn.plan(.reply, model: f.model).input.reviewableText().contains("sample"))
     }
 }
+
+extension AgentScaleTests {
+    @Test(arguments:[
+        ("必须查阅 references/details.md。", true),
+        ("必须查阅references/details.md。", true),
+        ("读取details.md之后再检查。", true),
+        ("必须查阅other/details.md。", false),
+        ("必须查阅references/other-details.md。", false),
+        ("必须查阅../references/details.md。", false),
+        ("必须查阅references/details.md.bak。", false)
+    ])
+    func completeSupplementName(_ instruction: String, _ available: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        // Repeat the reference in the local language. A mismatched second
+        // requirement must block even if the English one was valid.
+        try await install(1, enabled:1, perPackage:1, on:f, guidance:instruction, paged:true)
+        let chat = ContinuityConversation(fixture:f)
+        let store = f.service.store
+        let state = await store.snapshot()
+        var choice = TurnSelection(revision:state.contextRevision ?? 0)
+        choice.modelID = f.model.id
+        choice.skill = try #require(state.bindings?.first { $0.kind == .skill }?.id)
+        let claim = try await chat.submit("Use the Reading guide. Read Catalog 0 only.", peer:true, selection:choice)
+        let latest: @Sendable () async -> ServerState = { await store.snapshot() }
+        let initial = await latest()
+        let pin = try #require(initial.context.requests[claim.run.id])
+        let base = try ChatContextPreparation.prepare(work:claim.run, model:f.model, snapshot:initial)
+        var turn = try await TurnSession(pin, latest:latest, work:claim.run, model:f.model,
+            registry:chat.registry, base:base, componentStore:store)
+        _ = try turn.plan(.lookup, model:f.model)
+        let read = #"{"requests":[{"op":"read_operation","handle":"o1","input":{"limit":1}}]}"#
+        let guide = #"{"requests":[{"op":"read_resource","handle":"a1"}]}"#
+        await #expect(throws:LookupFailure.self) { try await turn.evaluate(read, latest:latest) }
+        if !available {
+            #expect(turn.offers.isEmpty)
+            await #expect(throws:LookupFailure.self) { try await turn.evaluate(guide, latest:latest) }
+            #expect(turn.reads == 0)
+            return
+        }
+        try #require(turn.offers.map(\.handle) == ["a1"])
+        _ = try await turn.evaluate(guide, latest:latest)
+        _ = try turn.plan(.lookup, model:f.model)
+        _ = try await turn.evaluate(read, latest:latest)
+        #expect((await latest()).agentReceipts(claim.run.id).count == 1)
+    }
+}
