@@ -5,6 +5,8 @@ Default runs use controlled inference, --staged also supports an installed MLX
 model. --staged --interrupt needs an explicit Debug crash hook for the model.
 Stock binaries enable that hook for mock inference only. --read-restart tests
 concurrent manual recovery during a read-only call.
+For the original summary request, --staged --queue-check writes only counts
+and flags. Use --interrupt 0 to include the crash on a compatible test host.
 Both paired clients, the SQLite journal,
 the sandboxed check, the exclusive create, crash, restart and reconciliation
 use the running app. Each approval is a synthetic user's explicit decision.
@@ -95,6 +97,68 @@ class TestHost(Server):
 def call_metrics(c):
     return {k: c.get(k) for k in ("purpose", "attemptID", "reservedAt", "dispatchedAt", "receivedAt",
                                   "inputTokens", "outputTokens", "networkBytes")}
+
+
+def queue_signals(text):
+    # This fixed request supplies no summary. A request for the missing
+    # source is useful, but is not verification. Do not grade a free-form
+    # reply from its length, from a keyword, or from task completion.
+    def mentions(pattern):
+        return re.search(pattern, text, re.I) is not None
+
+    return dict(visible=bool(text.strip()), characters=len(text), lines=len(text.strip().splitlines()),
+                controlMarker=mentions(r"</?think>|<\|(?:im_start|im_end)\|>"),
+                mentionsSummary=mentions(r"摘要|总结|summary"),
+                missingEvidence=mentions(r"无法|缺少|缺失|看不到|未提供|没有(?:收到|看到|提供)|"
+                                         r"\b(?:missing|unavailable|cannot|can't|not provided)\b"),
+                requestsSource=mentions(r"(?:请|需要|麻烦).{0,15}(?:发|提供|贴|附|选)|"
+                                        r"\b(?:provide|paste|attach|resend|share)\b"),
+                verificationLanguage=mentions(r"已(?:经)?(?:完成|核对|确认|检查|验证)|核对无误|检查通过|"
+                                              r"\b(?:verified|confirmed|passed|checked)\b"),
+                parentMarker=mentions(r"PK27|BD42|LM86|primary\.md|check\.sh|PROJECT-SENTINEL"))
+
+
+@contextmanager
+def counter_log(directory, native, interrupted):
+    # Records are allow-listed. In particular, no provider output,
+    # user-authored text, identifiers, paths or digests leave the host.
+    counts = dict(native=native, interruptRequested=interrupted, finished=False,
+                  approvals=0, checks=0, resumed=False, queueObserved=False)
+    parent = None
+
+    def record(event, **fields):
+        nonlocal parent
+        if event == "submit":
+            parent = fields["task"]
+        elif event == "approve":
+            counts["approvals"] += 1
+        elif event == "evidenceCheck":
+            counts["checks"] += 1
+        elif event == "resume":
+            counts["resumed"] = True
+        elif event == "complete":
+            counts["verifiedSteps"] = len(fields["ids"])
+            counts["reservedSeconds"] = fields["booked"]
+        elif event == "queue":
+            counts.update(queueObserved=True, queue={k: v for k, v in fields.items() if type(v) in (bool, int)})
+        elif event == "delivered":
+            counts.update(mainLatest=fields["newest"], mainStale=fields["stale"],
+                          mainLines=fields["lines"], sideExact=fields["sideExact"])
+            for label, key in (("parent", "task"), ("queueTask", "queuedTask")):
+                calls = fields["calls"][fields[key]]
+                counts[label] = [{k: v for k, v in c.items() if k in ("inputTokens", "outputTokens", "networkBytes")
+                                  and type(v) is int} for c in calls]
+        elif event == "pass":
+            counts["finished"] = True  # protocol and actual effects, never model correctness
+        elif event == "diagnosis":
+            role = "parent" if fields["task"] == parent else "queueTask"
+            counts[role + "OutputLimit"] = fields["reason"] == "outputLimit"
+
+    try:
+        yield record
+    finally:
+        with (directory / "queue-counts.json").open("x") as stream:
+            json.dump(counts, stream, indent=2)
 
 
 def failed_delivery(server, log):
@@ -437,6 +501,16 @@ def exercise(server, root, seconds, log, staged=None, expire=False):
         b.post(f"/tasks/{task}/operations/decision", first, 409)
         correction = "Correction: use the release label LM86. Keep the two-line format."
         question = "插问：请只回答数字，一周有多少天？"
+
+        def queue_result():
+            item = mlx["task_with_status"](b, child, "completed", timeout=240)
+            if staged.queue_check:
+                trace = b.request("GET", "/context/trace/" + child)
+                log("queue", calls=trace["calls"], sources=len(trace["sources"]),
+                    attachments=len(trace.get("attachmentLabels") or []),
+                    gap=any("previous exchange was withheld" in s for s in trace["omissions"]),
+                    **queue_signals(item.get("result") or ""))
+
         if interrupted:
             with delivery():
                 side = follow(b, "steer", question)[0]
@@ -496,13 +570,13 @@ def exercise(server, root, seconds, log, staged=None, expire=False):
                     sideStatus=receipt(snapshot, task, question)["status"])
                 if find(snapshot["tasks"], id=task)["status"] == "failed":
                     try:
-                        mlx["task_with_status"](b, child, "completed", timeout=240)
+                        queue_result()
                     except Exception as error:
                         log("queueFailure", task=child, kind=type(error).__name__)
                 raise
             require(target.read_text() == proposal and (not interrupted or actual == original),
                     "Report changed after approval or creation")
-            mlx["task_with_status"](b, child, "completed", timeout=240)
+            queue_result()
             state = b.state()
         server.release()
         times["waitingForLock"] = server.lock_wait
@@ -526,9 +600,7 @@ def exercise(server, root, seconds, log, staged=None, expire=False):
             require(sum(c["purpose"] == "reply" for c in calls) == (2 if ident == task else 1),
                     "Wrong number of reply deliveries")
             observations[ident] = [call_metrics(c) for c in calls]
-        # Only the user-visible result of this synthetic task. No draft,
-        # intermediate generation, prompt or private reasoning is logged.
-        log("delivered", task=task, queuedTask=child, side=answer["answer"], answer=main,
+        log("delivered", task=task, queuedTask=child, lines=len(main.strip().splitlines()),
             newest="LM86" in main, stale=any(code in main for code in ("PK27", "BD42")),
             sideExact=answer["answer"].strip() == "7", calls=observations)
         wall = time.monotonic() - begun
@@ -659,6 +731,7 @@ def main():
     mode.add_argument("--staged", action="store_true", help="One approved Run across two cold restarts")
     parser.add_argument("--pause", type=int, default=0, help="Seconds with server stopped before each approval")
     parser.add_argument("--interrupt", type=int, help="In --staged, crash after writing then wait before resuming")
+    parser.add_argument("--queue-check", action="store_true", help="In --staged, inspect the summary request and save only flags and counts")
     parser.add_argument("--mlx-lock", type=Path, help="Shared local MLX slot, required with --variant")
     parser.add_argument("--model-cache", type=Path, help="Existing Aides cache, cloned into the disposable host")
     parser.add_argument("--variant", help="Installed MLX catalog ID. Omit for controlled CPU exercise")
@@ -668,6 +741,8 @@ def main():
         parser.error("Use --staged with --pause 0..180 and optional MLX settings")
     if args.interrupt is not None and (not args.staged or args.interrupt < 0):
         parser.error("--interrupt requires --staged and a nonnegative wall time")
+    if args.queue_check and not args.staged:
+        parser.error("--queue-check requires --staged")
     if args.mlx_lock and (not args.staged or args.pause):
         parser.error("--mlx-lock requires --staged with --pause 0. Use --interrupt for real downtime.")
     if args.model_cache or args.variant:
@@ -682,8 +757,13 @@ def main():
     os.umask(0o077)
     args.out.mkdir(parents=True)
     start = time.monotonic()
-    with (args.out / "events.jsonl").open("x", buffering=1) as events:
+    sink = (counter_log(args.out, bool(args.variant), args.interrupt is not None) if args.queue_check
+            else (args.out / "events.jsonl").open("x", buffering=1))
+    with sink as events:
         def log(event, **fields):
+            if args.queue_check:
+                events(event, **fields)
+                return
             events.write(json.dumps(dict(event=event, utc=time.strftime("%FT%TZ", time.gmtime()),
                 elapsed=round(time.monotonic() - start, 3), **fields)) + "\n")
             if event != "heartbeat":
@@ -711,6 +791,8 @@ def main():
                     failed_delivery(server, log)
                 except Exception as diagnostic:
                     log("diagnosisFailed", kind=type(diagnostic).__name__)
+                if args.queue_check and isinstance(error, Exception):
+                    raise SystemExit("Queue check did not finish. See queue-counts.json.") from None
                 raise
             finally:
                 server.release()
