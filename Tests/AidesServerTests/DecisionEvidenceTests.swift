@@ -272,3 +272,57 @@ extension DecisionEvidenceTests {
         #expect(!plan.input.blocks.contains { $0.kind == .progress && $0.text.contains("applied") })
     }
 }
+
+extension DecisionEvidenceTests {
+    @Test(arguments: [false, true])
+    func mixedRecentAdoptionControlsReplayAcrossRestart(_ exclude: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let proposal = "For the courtyard arch PL72 I suggest laminated maple."
+        let design = try await chat.reply("Suggest a material for the courtyard arch PL72.", answer: proposal)
+        let choice = "我采纳你的建议。"
+        let accepted = try await chat.reply(choice, peer: true, answer: "收到。")
+        #expect(!accepted.plan.trace.restricted)
+        // Last four pairs remain in recent history, while the first pair
+        // falls just outside the 24 KB boundary and requires a citation.
+        for i in 0..<3 {
+            try await chat.reply("Notebook page \(i)", answer: String(repeating: "Slate and sand. ", count: 510))
+        }
+        let claim = try await chat.submit("Which material did I choose for the courtyard arch PL72?")
+        let plan = try await chat.plan(claim)
+        #expect(plan.input.history.contains { $0.sourceMessageID == accepted.claim.origin })
+        let source = try #require(plan.trace.sources.first { $0.location.id == design.claim.run.id })
+        #expect(source.location.position == "task/pair")
+        let parents = try #require(plan.trace.localHistory)
+        #expect(Set(parents.keys) == [design.claim.run.id, accepted.claim.run.id])
+        let marker = "Decision summary AW36."
+        try await chat.complete(claim, plan, answer: marker)
+        if exclude {
+            try await f.service.store.update { state in
+                try state.editMemory(.init(state.contextRevision ?? 0, .exclude(accepted.claim.origin, true)), device: f.peer)
+            }
+        }
+        let question = NewMessage(text: "What was your last reply?", modelID: f.model.id, approveCloud: false,
+            cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
+            toolkitResourceID: nil, toolkitMailAccountID: nil, selection: nil)
+        _ = try await f.service.message(in: f.chat.id, input: question, deviceID: f.owner)
+        let restarted = try await AidesService(host: f.service.host)
+        let next = try #require(try await restarted.store.claimQueuedReply())
+        let state = await restarted.store.snapshot()
+        let pin = try #require(state.context.requests[next.run.id])
+        let base = try ChatContextPreparation.prepare(work: next.run, model: f.model, snapshot: state)
+        var session = try await TurnSession(pin, latest: fixedState(state), work: next.run, model: f.model,
+                                            registry: chat.registry, base: base)
+        let followup = try session.plan(.reply, model: f.model)
+        let body = try followup.input.reviewableText()
+        #expect(body.contains(marker) == !exclude)
+        if exclude {
+            #expect(throws: StorageError.self) { try state.citation(claim.run.id, key: source.id) }
+        } else if case .text(let text) = try state.citation(claim.run.id, key: source.id) {
+            #expect(text == proposal)
+        } else {
+            Issue.record("Expected the original proposal to reopen after restart")
+        }
+    }
+}
