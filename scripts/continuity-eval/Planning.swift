@@ -338,6 +338,7 @@ struct OfflinePlanningProbe {
                 // effects separate from the rejected model proposal.
                 try policy.validate(await latest())
                 if loop.beginFallback() {
+                    turn.planningIncomplete = true
                     let prior = turn.reads
                     try await turn.fallback(latest:latest)
                     step.fallbackReads = turn.reads - prior
