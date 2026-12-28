@@ -20,6 +20,7 @@ struct HomeAgentLedger: Codable, Equatable, Sendable {
         let owner: UUID
         var value: HomeAgentConversation
         var sources: Set<String> = []
+        var lastWasDraft: Bool?
     }
 
     let workspace: UUID

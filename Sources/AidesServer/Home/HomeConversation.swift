@@ -14,6 +14,8 @@ struct HomeReplyPlan: Sendable {
     let settingsVersion: Int
     let model: ModelProfile?
     let chinese: Bool
+    let writing: HomeWriting
+    let draft: HomeAgentConversation.Turn?
 
     init(_ action: HomeAgentAction, in state: ServerState, device: UUID, now: Date) throws {
         let ledger = try state.homeLedger(action, device: device)
@@ -26,7 +28,8 @@ struct HomeReplyPlan: Sendable {
         settingsVersion = ledger.settings.version
         model = HomeInference.profile(ledger.settings.modelID, in: state.app)
         let snapshot = try state.homeSnapshot(for: device, now: now)
-        if let prior = ledger.conversations.first(where: { $0.value.id == id }) {
+        let prior = ledger.conversations.first(where: { $0.value.id == id })
+        if let prior {
             guard prior.owner == device, !prior.value.archived, prior.value.itemID == action.itemID,
                   prior.value.itemVersion == action.version,
                   let visible = snapshot.conversations.first(where: { $0.id == id }) else {
@@ -46,8 +49,26 @@ struct HomeReplyPlan: Sendable {
                 throw Abort(.conflict)
             }
         }
-        page = state.homeOverviewPage(question: question, snapshot: snapshot, conversation: conversation,
-                                      device: device, now: now)
+        let candidate = state.homeOverviewPage(question: question, snapshot: snapshot, conversation: conversation,
+                                               device: device, now: now)
+        writing = candidate.focus == .change ? .none : HomeWriting(question: question)
+        var source = candidate
+        var material: HomeAgentConversation.Turn?
+        if writing == .revise, prior?.lastWasDraft == true, let last = conversation.turns.last,
+           last.updatedTaskIDs?.isEmpty != false {
+            // Do not carry a draft over to a different task or a changed fact.
+            if action.itemID == nil && (last.itemVersions != nil || last.tasks != nil) {
+                source = state.homeOverviewDetail(HomeOverviewQuery(question), conversation: conversation,
+                                                  items: snapshot.items, device: device, now: now)
+            }
+            let pins = source.rows.compactMap { $0.task?.reference }
+            let versions = source.rows.compactMap { $0.item?.version }
+            if pins == (last.tasks ?? []), versions == (last.itemVersions ?? []).filter({ !$0.isEmpty }) {
+                material = last
+            }
+        }
+        page = source
+        draft = material
     }
 
     var items: [String] { page.rows.map { $0.item?.version ?? "" } }
@@ -55,7 +76,7 @@ struct HomeReplyPlan: Sendable {
 
     func check(_ state: ServerState, now: Date) throws {
         let current = try Self(action, in: state, device: device, now: now)
-        guard current.settingsVersion == settingsVersion, current.conversation == conversation,
+        guard current.settingsVersion == settingsVersion, current.draft == draft, current.conversation == conversation,
               current.model?.id == model?.id, current.model?.model == model?.model,
               current.page.focus == page.focus, current.page.hasMore == page.hasMore,
               current.items == items, current.tasks == tasks else {
@@ -63,7 +84,7 @@ struct HomeReplyPlan: Sendable {
         }
     }
 
-    func save(_ answer: String, in state: inout ServerState, now: Date) throws {
+    func save(_ answer: String, in state: inout ServerState, now: Date, isDraft: Bool = false) throws {
         try check(state, now: now)
         var ledger = try state.homeLedger(action, device: device)
         var record = HomeAgentLedger.Conversation(owner: device, value: conversation)
@@ -86,6 +107,7 @@ struct HomeReplyPlan: Sendable {
             turn.itemVersions = items
             record.sources.formUnion(versions)
         }
+        record.lastWasDraft = isDraft ? true : nil
         record.value.turns.append(turn)
         ledger.conversations.insert(record, at: 0)
         if let version = action.version { ledger.entries[version]?.read = true }
@@ -98,22 +120,12 @@ extension AidesService {
     func homeReply(_ action: HomeAgentAction, device: UUID, now: Date) async throws -> HomeAgentSnapshot {
         let plan = try await HomeReplyPlan(action, in: store.snapshot(), device: device, now: now)
         var interpretation: String?
-        if let model = plan.model, plan.page.canAskModel(for: plan.question) {
+        if let model = plan.model, plan.supportsGeneration {
             await homeCoordinator.interrupt()
-            // Workspace facts never come from an older answer. Only free-form
-            // conversation can reuse prior free-form dialogue.
-            var history: [(question: String, answer: String)] = []
-            if plan.page.focus == .general {
-                for turn in plan.conversation.turns.suffix(6).reversed() {
-                    guard turn.tasks == nil, turn.itemVersions == nil,
-                          HomeOverviewQuery(turn.question).focus == .general else { break }
-                    history.insert((turn.question, turn.answer), at: 0)
-                }
-            }
             do {
                 let response = try await homeInference.reply(model: model, question: plan.question,
                     evidence: plan.page.lines(chinese: plan.chinese, forModel: true),
-                    history: history, language: action.language ?? "en") {
+                    history: plan.modelHistory, language: action.language ?? "en", drafting: plan.writing != .none) {
                     try await plan.check(store.snapshot(), now: .now)
                 }
                 interpretation = response.text
@@ -124,9 +136,9 @@ extension AidesService {
             } catch is MLXRuntimeError {}
         }
         try Task.checkCancellation()
-        let result = plan.page.answer(chinese: plan.chinese, interpretation: interpretation)
+        let result = plan.answer(interpretation: interpretation)
         try await store.update { state in
-            try plan.save(result, in: &state, now: max(now, .now))
+            try plan.save(result.text, in: &state, now: max(now, .now), isDraft: result.isDraft)
         }
         return try await homeSnapshot(device, now: max(now, .now))
     }
