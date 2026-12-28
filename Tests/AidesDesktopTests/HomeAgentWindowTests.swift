@@ -64,7 +64,7 @@ extension HomeAgentDesktopTests {
 
     private enum Sample: String, CaseIterable {
         case overview, englishDark, compact, compactEnglish, quiet, noModel, paused, off, details, later, conversation, settings
-        case offline, withdrawn, cited, dependency, queue, editing, history, many, interrupted
+        case offline, withdrawn, cited, dependency, queue, editing, history, many, interrupted, updatedTask
         var english: Bool { [.englishDark, .compactEnglish, .noModel, .off, .later, .editing, .history, .dependency].contains(self) }
         var dark: Bool { [.englishDark, .compactEnglish, .quiet, .details, .later, .withdrawn, .history, .queue].contains(self) }
         var compact: Bool { self == .compact || self == .compactEnglish }
@@ -162,7 +162,7 @@ extension HomeAgentDesktopTests {
             prior.turns = [.init(question: "What’s still waiting for me?", answer: "One approval.")]
             snapshot.conversations = [prior]
             snapshot.items = []
-        case .cited:
+        case .cited, .updatedTask:
             let message = Message("准备演示材料", role: .user)
             workspace.state.chats[1].messages = [message]
             let task = RunSummary(title: "制作演示稿", chatID: chat.id, inputMessageID: message.id)
@@ -170,9 +170,11 @@ extension HomeAgentDesktopTests {
             var thread = HomeAgentConversation()
             var turn = HomeAgentConversation.Turn(question: "还有哪些任务？", answer: "演示稿导出还在等你确认。")
             turn.tasks = [.init(chatID: chat.id, taskID: task.id, messageID: message.id, version: "queued")]
+            if sample == .updatedTask { turn.updatedTaskIDs = [task.id] }
             thread.turns = [turn]
             snapshot.conversations = [thread]
             reading.select(thread)
+            if sample == .updatedTask { reading.draft = "现在进度如何？" }
         case .conversation:
             var thread = HomeAgentConversation()
             thread.itemID = linked.id

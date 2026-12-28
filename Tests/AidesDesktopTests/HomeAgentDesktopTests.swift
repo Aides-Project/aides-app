@@ -403,3 +403,36 @@ extension HomeAgentDesktopTests {
         #expect(!navigation.offersHome(supported: false, reconnecting: true))
     }
 }
+
+extension HomeAgentDesktopTests {
+    @Test @MainActor func progressDisablesOnlyTheHistoricalReferenceAndKeepsTheDraft() {
+        let changed = HomeAgentTaskReference(chatID: UUID(), taskID: UUID(), messageID: UUID(), version: "old")
+        let stable = HomeAgentTaskReference(chatID: UUID(), taskID: UUID(), messageID: UUID(), version: "other")
+        let latest = HomeAgentTaskReference(chatID: changed.chatID, taskID: changed.taskID,
+                                            messageID: changed.messageID, version: "new")
+        let reader = HomeAgentReading()
+        var turn = HomeAgentConversation.Turn(question: "Any progress?", answer: "Two pending.")
+        turn.tasks = [changed, stable]
+        var thread = HomeAgentConversation()
+        thread.turns = [turn]
+        var snapshot = HomeAgentSnapshot(workspaceID: UUID(), revision: 2)
+        snapshot.conversations = [thread]
+        reader.select(thread)
+        reader.draft = "My question"
+        #expect(reader.openTask(changed, conversation: thread.id, turn: 0, in: snapshot) != nil)
+        snapshot.conversations[0].turns[0].updatedTaskIDs = [changed.taskID]
+        #expect(reader.openTask(changed, conversation: thread.id, turn: 0, in: snapshot) == nil)
+        #expect(reader.openTask(stable, conversation: thread.id, turn: 0, in: snapshot) != nil)
+        #expect(reader.draft == "My question")
+        #expect(reader.question(in: snapshot)?.conversationID == thread.id)
+        var followup = HomeAgentConversation.Turn(question: "What about now?", answer: "One pending.")
+        followup.tasks = [latest]
+        snapshot.conversations[0].turns.append(followup)
+        #expect(reader.openTask(latest, conversation: thread.id, turn: 1, in: snapshot) != nil)
+        #expect(reader.openTask(latest, conversation: thread.id, turn: 0, in: snapshot) == nil)
+        #expect(reader.openTask(changed, conversation: thread.id, turn: 0, in: snapshot) == nil)
+        snapshot.conversations = []
+        #expect(reader.question(in: snapshot) == nil)
+        #expect(reader.draft == "My question")
+    }
+}
