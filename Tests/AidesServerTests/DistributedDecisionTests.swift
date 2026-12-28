@@ -66,3 +66,46 @@ struct DistributedDecisionTests {
         }
     }
 }
+
+extension DistributedDecisionTests {
+    @Test(arguments: [false, true], [false, true])
+    func originalProposalAndUserResponseStayTogether(_ english: Bool, _ hidden: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let proposal = try await chat.reply(english ? "Could you propose a time for the orchard gate visitor briefing?"
+                                                    : "请为果园侧门访客说明会建议一个时间？",
+                                            answer: english ? "I suggest 09:30." : "我建议九点半。")
+        let agreement = try await chat.reply(english ? "I accept your proposal." : "我接受你的建议。", peer:true, answer:"OK.")
+        func aside(_ i: Int) async throws {
+            try await chat.reply("Review sketch \(i). " + String(repeating:"The lights on the bridge shimmer. ",count:8), answer:"OK.")
+        }
+        for i in 0..<6 { try await aside(i) }
+        let exception = try await chat.reply(english ? "On Fridays the orchard gate visitor briefing starts an hour later."
+                                                    : "周五果园侧门访客说明会推迟一小时。",answer:"OK.")
+        for i in 6..<12 { try await aside(i) }
+        let change = try await chat.reply(english ? "The Friday exception for the orchard gate visitor briefing no longer applies."
+                                                 : "上次果园侧门访客说明会的周五例外不再适用。",answer:"OK.")
+        for i in 12..<33 { try await aside(i) }
+        if hidden {
+            try await f.service.store.update { state in
+                try state.editMemory(.init(state.memorySettings.revision, .exclude(proposal.claim.origin,true)), device: f.peer)
+            }
+        }
+        let ask = english ? "When does the orchard gate visitor briefing start this Friday?" : "本周五果园侧门访客说明会几点开始？"
+        let final = try await chat.submit(ask, peer:true)
+        var plan = try await chat.plan(final)
+        var small = f.model
+        small.contextLength = 4096
+        let budget = ContextBudget(model:small,purpose:.reply)
+        while !budget.accommodates(plan.input) { try #require(try plan.trimOptional()) }
+        let positions = Set(plan.input.history.compactMap(\.sourceMessageID))
+        if !hidden {
+            #expect(Set([proposal.claim.origin,proposal.claim.run.id,agreement.claim.origin,exception.claim.origin,change.claim.origin]).isSubset(of: positions))
+        } else {
+            #expect(!positions.contains(proposal.claim.run.id))
+            #expect(try !plan.input.reviewableText().contains(english ? "09:30" : "九点半"))
+        }
+        try await chat.complete(final, plan, answer:"OK.")
+    }
+}
