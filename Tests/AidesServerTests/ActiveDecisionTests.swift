@@ -7,15 +7,19 @@ import Testing
 /// An answer that preserves the user's earlier response but drops a later
 /// correction cannot distinguish which part of the decision was withdrawn.
 struct ActiveDecisionTests {
-    enum Case: CaseIterable { case current, archived, history, rejected, independent, quoted }
+    enum Case: CaseIterable {
+        case current, archived, history, rejected, independent, quoted
+        case sameField, recollection, namedWithdrawal
+    }
 
     @Test(arguments: Case.allCases)
     func keepTheLaterDecisionWithItsQualification(_ example: Case) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let chat = ContinuityConversation(fixture: f)
-        let request = try await chat.reply("Suggest a roof covering for the market shelter.",
-                                           answer: "I recommend slate for the market shelter roof covering.")
+        let offer = example == .sameField ? "I recommend slate for the roof covering." :
+            "I recommend slate for the market shelter roof covering."
+        let request = try await chat.reply("Suggest a roof covering for the market shelter.", answer: offer)
         let stance = example == .rejected ? "I reject your suggestion. Keep the clay tiles." : "I accept your suggestion."
         let response = try await chat.reply(stance, peer: true, answer: "OK.")
         if example == .archived {
@@ -28,19 +32,24 @@ struct ActiveDecisionTests {
         }
         let change = "I changed the market shelter roof covering to shingles and the railings to cast iron."
         let text: String = switch example {
-        case .independent: "I changed the playground roof covering to tin and the railings to glass."
+        case .sameField, .independent: "I changed the playground roof covering to tin and the railings to glass."
         case .quoted: "A leaflet says “\(change)” This is an example."
         default: change
         }
         let revision = try await chat.reply(text, answer: "Noted.")
-        let undo = try await chat.reply("Undo the change to the railings. Keep the new roof covering.", peer: true, answer: "OK.")
+        let limit = example == .namedWithdrawal ? "Undo the change to the market shelter roof covering. Keep the railings." :
+            "Undo the change to the railings. Keep the new roof covering."
+        let undo = try await chat.reply(limit, peer: true, answer: "OK.")
+        if example == .recollection {
+            try await chat.reply("My first sketch had slate as the market shelter roof covering.", answer: "Noted.")
+        }
         if example == .history {
             try await chat.reply("Last year I wrote ‘slate for the market shelter roof covering’ as a draft.", answer: "OK.")
         }
         let ask = example == .history
             ? "From your suggestion to my latest change, how did the market shelter roof covering evolve?"
             : "Which roof covering did I choose for the market shelter?"
-        let control = example == .independent || example == .quoted
+        let control = example == .independent || example == .sameField || example == .quoted
         let early = [request.claim.origin, request.claim.run.id, response.claim.origin]
         let later = [revision.claim.origin, undo.claim.origin]
         let required = (control || example == .history ? early : []) + (control ? [] : later)
