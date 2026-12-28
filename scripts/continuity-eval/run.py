@@ -224,6 +224,10 @@ def export(args):
             raise SystemExit("Preview window outside supported range.")
         src = src.replace("__PREVIEW_WINDOW__", str(args.preview_window or "nil"))
     repo, revision = isolated_repo(args)
+    if args.mode == "export" and args.turn_trace:
+        session = repo / "Sources/AidesServer/Context/TurnSession.swift"
+        if session.is_file() and "var debugSelection: [String: Set<UUID>]?" in session.read_text():
+            src = src.replace("// SYNTHETIC SELECTION TRACE", "if final { session.debugSelection = [:] }")
     mlx = mlx_options(args, repo) if planning else None
     if mlx:
         mlx["greedy"] = args.greedy

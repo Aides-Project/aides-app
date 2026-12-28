@@ -879,6 +879,10 @@ struct TurnSession: Sendable {
     let base: ModelContext
     let local: Bool
     let history: ChatHistory
+    #if DEBUG
+    // The synthetic export opts in on the final plan only. Never persisted.
+    var debugSelection: [String: Set<UUID>]?
+    #endif
     var items: [ContextItem] = []
     var omissions = [String]()
     private(set) var relatedOriginals = [UUID]()

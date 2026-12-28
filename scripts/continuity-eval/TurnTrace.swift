@@ -43,6 +43,11 @@ private struct TurnTrace: Encodable {
     let turns: [Turn]
     let trims: [Trim]
     var refit: Refit?
+    let restrictionReasons: [String]
+    let observedSelection: Bool
+    let unresolvedOmission: Bool?
+    var requestOmissions: [Int]?
+    var withheldCopies: [Int]?
 
     init(_ start: FittedInput.Initial, frames: [Frame], model: ModelProfile, small: ModelProfile,
          history: ChatHistory, policy: DispatchPolicy, pin: ContextRequest, state: ServerState,
@@ -64,6 +69,30 @@ private struct TurnTrace: Encodable {
                 addedReferences: new.references.filter { old.references[$0.key] != $0.value }.values.sorted())
         }
 
+        let view = Mirror(reflecting: history)
+        let omitted = view.descendant("omittedTurns") as? Set<UUID>
+        let copies = view.descendant("omittedCopies") as? Set<UUID>
+        requestOmissions = omitted.map { $0.compactMap { offsets[$0] }.sorted() }
+        withheldCopies = copies.map { $0.compactMap { offsets[$0] }.sorted() }
+        unresolvedOmission = view.descendant("unresolvedOmission") as? Bool
+        observedSelection = start.observed != nil
+        var reasons = [String]()
+        let plan = policy.plan
+        if plan.trace.restricted {
+            reasons.append("restrictedTrace")
+            if plan.trace.localHistory != nil { reasons.append("localHistory") }
+            if plan.trace.localReplayRevision != nil { reasons.append("localReplay") }
+            if plan.trace.localMemory != nil { reasons.append("localMemory") }
+            let active = Set(plan.input.history.compactMap(\.sourceMessageID))
+            if !active.isDisjoint(with: history.restrictedIDs) { reasons.append("inherited") }
+            for name in Set(plan.trace.sources.map { $0.kind.rawValue }).sorted() { reasons.append("source." + name) }
+        }
+        if !plan.input.attachments.isEmpty { reasons.append("attachment") }
+        if pin.selection != nil { reasons.append("selection") }
+        if excludesHistory { reasons.append("excludesHistory") }
+        if omitted?.isEmpty == false || unresolvedOmission == true { reasons.append("turnOmission") }
+        restrictionReasons = reasons
+
         #if __COMPARE_REFIT__
         refit = try Self.compare(start, history, policy, pin, state, offsets, first, last, small)
         #endif
@@ -76,6 +105,19 @@ private struct TurnTrace: Encodable {
         }
         let indexed = Set(start.eligible.compactMap { offsets[$0] })
         mark("indexed", indexed)
+        for i in (requestOmissions ?? []) { mark("requestOmission", [i, i+1]) }
+        for i in (withheldCopies ?? []) { mark("withheldCopy", [i, i+1]) }
+        if let seen = start.observed {
+            for key in ["taskSuppressed", "taskSelected", "taskQuote", "beforeFit", "beforeReferenceFit",
+                        "promoted", "deprioritized", "favored", "linkedOriginal"] {
+                mark(key, (seen[key] ?? []).compactMap { offsets[$0] })
+            }
+            let before = Set((seen["beforeFit"] ?? []).compactMap { offsets[$0] })
+            let citations = Set((seen["beforeReferenceFit"] ?? []).compactMap { offsets[$0] })
+            mark("removedBeforeFit", start.prepared.compactMap { offsets[$0] }.filter { !before.contains($0) })
+            mark("lostInitialMessage", before.subtracting(first.messages))
+            mark("lostInitialReference", citations.subtracting(first.references.values))
+        }
         mark("notIndexed", flags.indices.filter { !indexed.contains($0) })
         mark("restrictedPair", s.blockedHistory)
         mark("restrictedReply", s.restrictedReply)
@@ -156,6 +198,9 @@ private extension TurnTrace {
               pin.queuedAfter == nil else { return Refit(reason: "followUp") }
         guard plan.verifiedIDs.isEmpty, !plan.verifiedReport, plan.fittedReads == nil,
               plan.unresolved == 0 else { return Refit(reason: "toolEvidence") }
+        let view = Mirror(reflecting: history)
+        guard (view.descendant("omittedTurns") as? Set<UUID>)?.isEmpty != false,
+              (view.descendant("unresolvedOmission") as? Bool) != true else { return Refit(reason: "turnOmission") }
         guard !plan.trace.restricted, input.attachments.isEmpty, pin.selection == nil,
               pin.basis?.recall?.excludesHistory != true else { return Refit(reason: "restricted") }
         guard !history.previousUnavailable else { return Refit(reason: "gap") }
