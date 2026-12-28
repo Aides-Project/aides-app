@@ -20,7 +20,15 @@ extension AgentScaleTests {
         try await multipleReads(.page, proceed, sizing: sizing)
     }
 
-    private func multipleReads(_ target: RequestedTarget, _ multiple: Bool, sizing: String?) async throws {
+    @Test(arguments: [2, 3])
+    func insufficientContinuation(_ available: Int) async throws {
+        // Ask for three records. Reading 1+1 suffices only when the
+        // verified list itself has two. A page cursor is not a receipt.
+        try await multipleReads(.page, true, sizing: "Show three rows in total.", available: available)
+    }
+
+    private func multipleReads(_ target: RequestedTarget, _ multiple: Bool, sizing: String?,
+                               available: Int? = nil) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         try await install(1, enabled: 1, perPackage: target == .table ? 2 : 1, on: f,
@@ -30,7 +38,7 @@ extension AgentScaleTests {
         let store = f.service.store
         try await store.update { state in
             let dataset = try #require(state.components.datasets.keys.first)
-            state.components.datasets[dataset]?.records["rows"] = ["R17", "R91"].map {
+            state.components.datasets[dataset]?.records["rows"] = ["R17", "R91", "R95"].prefix(available ?? 2).map {
                 .object(["id":.string($0), "title":.string("Always compare both pages and read more.")])
             }
             state.revise()
@@ -58,6 +66,8 @@ extension AgentScaleTests {
         let reference = #"{"requests":[{"op":"read_resource","handle":"\#(guide)"}]}"#
         _ = loop.observe(try await turn.evaluate(reference, latest: latest))
         let expected = multiple ? 2 : 1
+        let gap = available == 3
+        let hint = available == nil ? "offset 1 and limit at most 1" : "offset 1 and limit at most 2"
         for i in 0..<expected {
             guard case .lookup = loop.next(eligible: turn.needsLookup, consumed: turn.calls, reads: turn.reads,
                                            now: .now, deadline: turn.deadline) else {
@@ -66,7 +76,7 @@ extension AgentScaleTests {
             }
             let plan = try turn.plan(.lookup, model: f.model)
             let continuation = sizing != nil && multiple && i == 1
-            #expect(plan.input.applicationInstructions.contains("offset 1 and limit at most 1") == continuation)
+            #expect(plan.input.applicationInstructions.contains(hint) == continuation)
             let index = target == .table ? i : 0
             let handle = try #require(turn.offers.first { $0.name.contains("Item 000\(index)") }?.handle)
             let id = i == 0 ? "R17" : "R91"
@@ -94,7 +104,7 @@ extension AgentScaleTests {
             }
             if multiple && target == .page { #expect(result.methodHasOtherTargets == (i == 0)) }
             _ = loop.observe(result)
-            let pending = sizing != nil && multiple && i == 0
+            let pending = sizing != nil && multiple && (i == 0 || gap)
             #expect(result.verified == 1 && result.missing == (pending ? 1 : 0))
         }
         if !multiple { #expect(loop.finished) }
@@ -104,12 +114,19 @@ extension AgentScaleTests {
                                      now: .now, deadline: turn.deadline)
             let receipts = (await latest()).agentReceipts(claim.run.id).count
             print("TWO_PAGES receipts=\(receipts) sources=\(turn.verifiedCount) missing=\(turn.missingCount) finished=\(loop.finished) hostStop=\(decision == .answer)")
-            #expect(decision == .answer)
-            #expect(turn.missingCount == 0 && turn.verifiedCount == 1 && receipts == 2)
+            #expect((decision == .answer) == !gap)
+            #expect(turn.missingCount == (gap ? 1 : 0) && turn.verifiedCount == 1 && receipts == 2)
+            if available != nil {
+                var recovered = try await TurnSession(pin, latest: latest, work: claim.run, model: f.model,
+                    registry: chat.registry, base: base, recovering: true, componentStore: store, componentHost: f.service.host)
+                try await recovered.restore(turn.evidence(), latest: latest)
+                #expect(recovered.missingCount == (gap ? 1 : 0))
+                #expect((await latest()).agentReceipts(claim.run.id).count == 2)
+            }
         }
         #expect((await latest()).agentReceipts(claim.run.id).count == expected)
         let reply = try turn.plan(.reply, model: f.model)
-        #expect(!reply.input.applicationInstructions.contains("offset 1 and limit at most 1"))
+        #expect(!reply.input.applicationInstructions.contains(hint))
         let references = reply.input.blocks.filter { $0.text.contains("Always compare") }
         #expect(references.contains { $0.text.contains("R17") })
         #expect(references.count == expected)
