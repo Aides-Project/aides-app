@@ -174,6 +174,8 @@ public struct Chat: Codable, Identifiable, Sendable {
         messages = []
     }
 
+    package mutating func disableAutomaticTitle() { awaitsAutomaticTitle = nil }
+
     public mutating func applyAutomaticTitle(_ title: String, firstMessageID: UUID) {
         guard awaitsAutomaticTitle == true, archivedAt == nil,
               messages.first(where: { $0.role == .user })?.id == firstMessageID else { return }

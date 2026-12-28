@@ -31,3 +31,17 @@ python3 -B scripts/continuity-eval/score-plans.py "$OUT/plan-mlx.json" --key "$K
 2. `mlx.dispatched` 和 `mlx.received` 来自该次尝试的真实规划账本。`calls` 计实际派发。`status=timeout` 不接受迟到输出，即使已收到计量回执。回退读取另见 `fallbackReads`。
 3. `mlx.remainingMS` 为进入调用时的剩余时间。`mlx.callMS` 是从进入调用到返回或取消完成的墙钟耗时，含装载、模板、拟合、派发校验与计量。`elapsedMS` 另含本步提议核验、读取或回退。结构化取消会等待任务退出，用时可能超过期限。这里没有客户端首字指标。
 4. `accepted`、`verified`、`receipts` 和 `delivered` 分别核对提议获准、核验数量、本步绑定的新增实际回执和最终回复计划所含材料。脚本只生成规划决策及回复计划，不生成面向用户的最终回答。凭最终计划不能证明模型已正确作答。
+
+## 关于我 · 合成起草
+
+使用同一份合成 JSONL 输入。CPU 入口为 `scripts/test-about-me.sh 输入.jsonl 输出.jsonl`，仅使用调试构建的进程内接收器。模型版在预留时段运行以下命令。
+
+```sh
+python3 -B scripts/continuity-eval/about-me.py --repo "$PWD" --lock "$LOCK" \
+  --cases "$CASES" --mlx-dir "$MODEL" --mlx-metal "$METALLIB" \
+  --mlx-window 8192 --out "$OUT/receipts.jsonl"
+```
+
+每行包含字符串 id、kind（draft 或 hostOnly）、language（zh-Hans 或 en）、userText、profileWrites（字符串或 null 的数组）、selectedRevision（第几次写入后选择，从 1 起，null 表示不选）、布尔值 replayUsedSelection 和 route（localReply 或 cloudReply）。清除已有值用 null。各行的主机库和配对身份独立。记录的序号、标签和评测选项不会作为模型请求的一部分。
+
+模型版仅对 draft 和 localReply 同时成立的行加载 MLX，执行主机的真实消息受理、运行时和本地生成。输出 mode 为 offline-mlx 的行可含已完成的合成回复 reply，localCalls 取主机已派发记录。selectedNameBlocks 和 noAdditionalContext 仅对 isolated-receiver 的本地接收器有效。hostOnly 和 cloudReply 始终使用隔离接收器。不得用真实账户、个人消息、订阅或网络。报告不要包含评测原文或回复。

@@ -14,7 +14,7 @@ struct AutomationAuthorizationTests {
         let dataset: UUID
         let workspace: UUID
 
-        init() async throws {
+        init(clockScript: Bool = false) async throws {
             root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
             let server = try AidesServer.Host(environment:["AIDES_DATA_DIR":root.appending(path:"workspace").path,
                 "AIDES_MODEL_CACHE_DIR":root.appending(path:"models").path])
@@ -23,16 +23,34 @@ struct AutomationAuthorizationTests {
             {"id":"fixture","name":"Fixture","schemaVersion":1,"minAidesVersion":"0.8.0","version":"1.0.0",
              "connectors":[{"id":"items","name":"Items","entry":"connector/items.json"}]}
             """#
+            let child = clockScript ? #"""
+              {"id":"page","name":"Page","availability":["script"],"effects":["read"],
+               "input":{"type":"object"},"output":{"type":"object"},
+               "execution":{"adapter":"storage","action":"list","collection":"records"}},
+              """# : ""
+            let execution = clockScript
+                ? #"{"adapter":"javascript","script":"connector/scripts/clock.js","reads":["page"]}"#
+                : #"{"adapter":"storage","action":"list","collection":"records"}"#
             let definition = #"""
             {"datasets":[{"id":"items","name":"Items","version":1,"collections":[{"id":"records",
              "schema":{"type":"object","properties":{"id":{"type":"string"},"version":{"type":"integer"},
              "date":{"type":"string"},"title":{"type":"string"}}}}]}],
-             "operations":[{"id":"list","name":"List","availability":["automation"],"effects":["read"],
+             "operations":[\#(child){"id":"list","name":"List","availability":["automation"],"effects":["read"],
              "input":{"type":"object"},"output":{"type":"object"},
-             "execution":{"adapter":"storage","action":"list","collection":"records"}}],
+             "execution":\#(execution)}],
              "notices":[{"id":"due","slot":"items","collection":"records","dateField":"date","titleField":"title"}]}
             """#
-            let files = ["component.json":Data(manifest.utf8),"connector/items.json":Data(definition.utf8)]
+            var package = ["component.json":Data(manifest.utf8),"connector/items.json":Data(definition.utf8)]
+            if clockScript {
+                package["connector/scripts/clock.js"] = Data("""
+                function main(input, sdk) {
+                    sdk.operations.read("page", {});
+                    return {day: sdk.context.today, zone: sdk.context.timeZone, instant: sdk.context.now,
+                            profile: 'preferredName' in sdk.context || 'scheduleZoneRevision' in sdk.context};
+                }
+                """.utf8)
+            }
+            let files = package
             let registry = ComponentRegistry(workspace:server.directory)
             (binding,dataset,workspace) = try await service.store.update { [host,creator,manager] state in
                 let area = Area(name:"Test",icon:.book,sortOrder:0)
@@ -51,7 +69,7 @@ struct AutomationAuthorizationTests {
                 state.components.datasets[dataset]?.records["records"] = [.object(["id":.string("one"),"version":.int(1),
                     "title":.string("Only on target"),"date":.string("2040-01-02")])]
                 try state.saveBinding(.object(["installation":.string(key),"area":.id(area.id),"kind":.string("connector"),
-                    "entry":.string("items"),"operations":.array([.string("list")]),"dataset":.id(dataset)]),registry:registry)
+                    "entry":.string("items"),"operations":.array(clockScript ? [.string("list"), .string("page")] : [.string("list")]),"dataset":.id(dataset)]),registry:registry)
                 return (try #require(state.bindings?.last),dataset,try #require(state.workspaceID))
             }
         }

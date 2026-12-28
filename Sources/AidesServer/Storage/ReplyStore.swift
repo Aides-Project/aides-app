@@ -115,6 +115,12 @@ extension ServerState {
                               reviewing: ContextPurpose? = nil) throws {
         try Task.checkCancellation()
         guard context.calls[id] == nil else { throw ObsoleteAttempt() }
+        if context.requests[claim.run.id]?.usesPreferredName == true {
+            guard purpose == .reply, reviewing == nil, modelID == claim.run.modelID,
+                  !context.calls.values.contains(where: { $0.taskID == claim.run.id }) else {
+                throw StorageError("Select the preferred name again for a new reply.")
+            }
+        }
         let operation = reviewing ?? purpose
         let status: WorkStatus = operation == .title || operation == .extraction ? .completed : .running
         _ = try claim.index(in: self, status: status)
@@ -234,7 +240,7 @@ extension ServerState {
             guard context.mail[id]?.active(id,in:self) == true else { throw ObsoleteAttempt() }
         }
         var saved = trace
-        if context.requests[id]?.sensitiveReply != nil || CloudBoundary.classify(app.chats[chat].messages[message].text) != .ordinary {
+        if context.requests[id]?.usesPreferredName == true || context.requests[id]?.sensitiveReply != nil || CloudBoundary.classify(app.chats[chat].messages[message].text) != .ordinary {
             saved.restricted = true
             saved.localReplayRevision = nil
             saved.localHistory = nil
@@ -291,8 +297,10 @@ extension ServerState {
             saved.localMemory = nil
         }
         context.traces[id] = saved
-        indexCompletedTurn(claim.run)
-        maintainMemory(claim.run)
+        if context.requests[id]?.usesPreferredName != true {
+            indexCompletedTurn(claim.run)
+            maintainMemory(claim.run)
+        }
         discardChatAttachments(for: id)
         context.replyRevision = app.revision + 1
         revise()

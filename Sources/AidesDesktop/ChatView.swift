@@ -48,14 +48,17 @@ struct ChatView: View {
         return ChatTurnTarget(workspace, chat: chat, model: selectedModel)
     }
 
-    private var messageOnly: Bool { workspace.turnSelections[chat.id]?.messageOnly == true }
+    private var messageOnly: Bool {
+        workspace.nameDrafts.contains(chat.id) || workspace.turnSelections[chat.id]?.messageOnly == true
+    }
 
     private var materialIssue: String? {
         workspace.selectedMaterialIssue(workspace.turnSelections[chat.id], in: chat.id, attached: !draftAttachments.isEmpty)
     }
 
     private var contextReady: Bool {
-        (!messageOnly || workspace.canUseMessageOnly(in: chat.id, attached: !draftAttachments.isEmpty)) &&
+        workspace.canSendName(in: chat.id, route: route, attached: !draftAttachments.isEmpty) &&
+            (!messageOnly || workspace.canUseMessageOnly(in: chat.id, attached: !draftAttachments.isEmpty)) &&
             documentRequest.wrappedValue?.chatID != chat.id && materialIssue == nil &&
             sources.checked(workspace.turnSelections[chat.id], for: turnTarget, in: workspace.state)
     }
@@ -166,7 +169,10 @@ struct ChatView: View {
                 composerArea
             }
         }
-        .onChange(of: route, initial: true) { _, value in
+        .onDisappear { workspace.invalidateName(in: chat.id) }
+        .onChange(of: chat.id) { old, _ in workspace.invalidateName(in: old) }
+        .onChange(of: route, initial: true) { old, value in
+            if old != value { workspace.invalidateName(in: chat.id) }
             if let value, workspace.chatRoutesSeen[chat.id] == nil {
                 workspace.chatRoutesSeen[chat.id] = value
             }
@@ -227,7 +233,7 @@ struct ChatView: View {
             Spacer(minLength: 4)
             DesktopActionMenu(iconOnly: true) {
                 if chat.archivedAt == nil {
-                    Button(L10n.text("Skills and references")) {
+                    Button(L10n.text("Context for next message")) {
                         guard target.current(in: workspace) else { return }
                         reviewContext()
                     }
@@ -434,7 +440,7 @@ struct ChatView: View {
 
     private var plainTextOnly: Bool {
         draftAttachments.isEmpty && !isPickingFiles && composition == nil &&
-            documentRequest.wrappedValue?.chatID != chat.id && workspace.turnSelections[chat.id] == nil &&
+            documentRequest.wrappedValue?.chatID != chat.id && !workspace.nameDrafts.contains(chat.id) && workspace.turnSelections[chat.id] == nil &&
             workspace.projectSelections[chat.id] == nil && workspace.files.targets[chat.id] == nil
     }
 
@@ -472,6 +478,11 @@ struct ChatView: View {
                     Button(L10n.text("Clear")) { workspace.projectSelections[chat.id] = nil }
                         .desktopLink().disabled(workspace.isWorking)
                 }.desktopUIFont(.caption)
+            }
+            if workspace.nameDrafts.contains(chat.id), workspace.turnSelections[chat.id]?.preferredName == nil {
+                NameDraftWarning(workspace: workspace, draft: chat.id, available: turnTarget != nil,
+                    needsLocalModel: changedRoute || route?.kind.supportsPreferredName != true,
+                    chooseModel: showModelPicker) { reviewContext() }
             }
             if workspace.turnSelections[chat.id] != nil || sources.mention != nil ||
                 documentRequest.wrappedValue?.chatID == chat.id {
@@ -576,13 +587,15 @@ struct ChatView: View {
         }
     }
 
+    private func showModelPicker() {
+        editor.save()
+        modelDialog = ChatSession(workspace)
+    }
+
     private var modelPicker: some View {
         let model = modelPrompt == .ready ? selectedModel : nil
         let title = model?.localPickerName ?? L10n.text("Choose model")
-        return ChatToolbarSelector(title: title) {
-            editor.save()
-            modelDialog = ChatSession(workspace)
-        }
+        return ChatToolbarSelector(title: title) { showModelPicker() }
         .help(model.map { "\($0.localPickerName)\n\(workspace.state.billingLabel(for: $0))" } ?? L10n.text("Choose a model before sending"))
         .accessibilityLabel(L10n.text("Chat model"))
         .accessibilityValue(model.map { L10n.text("\($0.localPickerName), \(workspace.state.billingLabel(for: $0))") } ?? L10n.text("Not selected"))
@@ -725,6 +738,7 @@ struct ChatView: View {
                 Image(systemName: "paperplane.fill").desktopUIFont(.title3, weight: .semibold)
             }
             .buttonStyle(ChatSendButtonStyle())
+            .accessibilityIdentifier("chat-send-draft")
             .accessibilityLabel(title)
             .help(title)
             .keyboardShortcut(.return, modifiers: .command)
@@ -739,8 +753,8 @@ struct ChatView: View {
         }
         .buttonStyle(ChatToolbarButtonStyle())
         .disabled(workspace.isWorking || turnTarget == nil)
-        .help(ccText("Skills and references\n/ for skills, @ for sources", "技能与引用\n输入 / 选择技能，输入 @ 选择来源"))
-        .accessibilityLabel(L10n.text("Skills and references"))
+        .help(ccText("Context for next message\n/ for skills, @ for sources", "下一条消息的上下文\n输入 / 选择技能，输入 @ 选择来源"))
+        .accessibilityLabel(L10n.text("Context for next message"))
     }
 
     private var attachmentMenu: some View {
@@ -939,8 +953,10 @@ struct ChatView: View {
         let message = original.trimmed
         let attachments = draftAttachments
         let chatID = chat.id
+        let reviewed = ChatReviewBaseline(workspace.turnSelections[chatID])
         Task {
-            guard ChatSession(workspace) == session, canSendDraft else { return }
+            guard ChatSession(workspace) == session, canSendDraft, original == draft,
+                  reviewed.matches(workspace.turnSelections[chatID]) else { return }
             if let composition {
                 await composition.send(message, selectedModel, attachments, approval)
                 return

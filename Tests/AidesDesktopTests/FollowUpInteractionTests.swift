@@ -207,7 +207,7 @@ struct FollowUpInteractionTests {
         }
     }
 
-    private func element(in host:NSView, matching condition:(AnyObject) -> Bool) -> Bool {
+    func element(in host:NSView, matching condition:(AnyObject) -> Bool) -> Bool {
         var pending = [host as AnyObject]
         var seen = Set<ObjectIdentifier>()
         while let item = pending.popLast(), seen.count < 1_000 {
@@ -617,7 +617,7 @@ struct FollowUpInteractionTests {
             .appendingPathComponent(name+"-settings.png"),options:.atomic)
     }
 
-    private func type(_ text:String, in fixture:ChatTimelineFixture) async throws -> ComposerTextView {
+    func type(_ text:String, in fixture:ChatTimelineFixture) async throws -> ComposerTextView {
         let field = try #require(fixture.find(ComposerTextView.self).first)
         try #require(fixture.window.makeFirstResponder(field))
         field.insertText(text,replacementRange:NSRange(location:0, length:field.string.utf16.count))
@@ -859,7 +859,7 @@ struct FollowUpInteractionTests {
         #expect(peer.state.tasks.last?.status == .queued)
     }
 
-    private func pressReturn(_ field: ComposerTextView, flags: NSEvent.ModifierFlags = [],
+    func pressReturn(_ field: ComposerTextView, flags: NSEvent.ModifierFlags = [],
                              repeated: Bool = false) throws {
         let window = try #require(field.window)
         try #require(window.makeFirstResponder(field))
@@ -966,6 +966,9 @@ struct FollowUpInteractionTests {
     var waitForRestart = false
     var resumeChanges: (@MainActor () throws -> Void)?
     var missingMessageOnlyRoute = false
+    var preferredNameResponse = 200
+    var holdNamePreview = false
+    var resumeNamePreview: (@MainActor () throws -> Void)?
     var cancellations = [UUID]()
     var withdrawals = [UUID]()
     var rejectOnce = false
@@ -1157,7 +1160,15 @@ private final class FollowWindowTransport: URLProtocol, @unchecked Sendable {
             guard let options = peer.contextOptions else { throw ServerError.invalidResponse }
             peer.contextRequests += 1
             payload = try AppJSON.encoder().encode(options)
-        case ("POST", let action) where ["messages", "message-only", "attachment-messages", "selected-messages"].contains(action)
+        case ("POST", "preferred-name") where url.path == "/api/v1/about-me/preferred-name":
+            if peer.holdNamePreview {
+                peer.resumeNamePreview = { [self] in try deliver() }
+                return
+            }
+            let reference = PreferredNameUse(workspace: peer.cursor.workspaceID, device: peer.device,
+                                            chat: peer.chat.id, revision: 1, ticket: UUID())
+            payload = try AppJSON.encoder().encode(PreferredNamePreview(name: "Clover", use: reference))
+        case ("POST", let action) where ["messages", "message-only", "attachment-messages", "selected-messages", "preferred-name"].contains(action)
             && url.deletingLastPathComponent().lastPathComponent == peer.chat.id.uuidString:
             struct Submission: Decodable { let text: String; let requestID: UUID }
             let data = try body()
@@ -1165,6 +1176,7 @@ private final class FollowWindowTransport: URLProtocol, @unchecked Sendable {
             peer.initialSubmissions.append(input.requestID)
             peer.initialBodies.append(data)
             peer.initialPaths.append(url.path)
+            if action == "preferred-name", peer.preferredNameResponse != 200 { status = peer.preferredNameResponse; break }
             if action == "message-only", peer.missingMessageOnlyRoute { status = 404; break }
             let message = ChatSubmission.messageID(device: peer.device, chat: peer.chat.id, request: input.requestID)
             peer.beginNext(input.text, messageID: message)

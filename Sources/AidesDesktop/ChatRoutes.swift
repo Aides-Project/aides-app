@@ -36,6 +36,7 @@ enum ChatRoutes: String {
         case attachments = "attachment-messages"
         case selected = "selected-messages"
         case messageOnly = "message-only"
+        case preferredName = "preferred-name"
         case followUp = "follow-ups"
         case withdrawFollowUp = "withdraw-follow-up"
     }

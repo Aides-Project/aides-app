@@ -78,6 +78,11 @@ struct ChatTurnTarget: Equatable {
     }
 
     func accepts(_ selection: TurnSelection, in options: ContextOptions) -> Bool {
+        if let use = selection.preferredName {
+            guard options.supportsPreferredName == true, route.kind.supportsPreferredName,
+                  selection.compatibleWithPreferredName, use.workspace == workspaceID, use.chat == chatID,
+                  use.device == session.device else { return false }
+        }
         guard selection.messageOnly != true ||
                 (options.supportsMessageOnly == true && selection.compatibleWithMessageOnly) else { return false }
         let approved = Set(selection.approved)
@@ -173,7 +178,7 @@ extension TurnSelection {
     }
 
     var hasChoices: Bool {
-        messageOnly == true || selectedOnly == true || hasReportChoices || workspaceSources != nil ||
+        limitedToMessage || selectedOnly == true || hasReportChoices || workspaceSources != nil ||
             handoffChatID != nil || !approved.isEmpty || !documents.isEmpty ||
             skill != nil || reference != nil || record != nil || lookup || approvePreference == true
     }
@@ -283,7 +288,8 @@ struct ChatTurnBar: View {
                               : L10n.text("Review sources after a model or permission change."), systemImage: "exclamationmark.triangle")
                             .accessibilityIdentifier("chat-review-invalid-sources")
                         Button(L10n.text("Review sources")) { review(nil) }.disabled(target == nil)
-                        Button(L10n.text("Clear")) { workspace.turnSelections[chat.id] = nil }
+                        Button(workspace.nameDrafts.contains(chat.id) ? ccText("Remove from this message", "从本条移除")
+                    : L10n.text("Clear")) { workspace.clearSources(in: chat.id) }
                     }.desktopUIFont(.callout)
                 } else if sources.failure == nil { ProgressView().controlSize(.small) }
             }
@@ -295,7 +301,7 @@ struct ChatTurnBar: View {
                     }
                     if sources.mention == nil && document == nil && selection != nil && !scoped {
                         Button(ccText("Clear sources", "清除来源")) {
-                            workspace.turnSelections[chat.id] = nil
+                            workspace.clearSources(in: chat.id)
                             sources.failure = nil
                         }
                     } else {
@@ -321,7 +327,7 @@ struct ChatTurnBar: View {
                               systemImage: "cloud").desktopUIFont(.callout)
                     }
                     SettingsActions {
-                        if selection?.messageOnly != true && selection?.canvasSummary == nil && selection?.analysisDocuments == nil && selection?.hasReportChoices != true &&
+                        if !workspace.nameDrafts.contains(chat.id) && selection?.messageOnly != true && selection?.canvasSummary == nil && selection?.analysisDocuments == nil && selection?.hasReportChoices != true &&
                             selection?.workspaceSources == nil && (target.route.kind.isLocal || offer.flag("eligible")) {
                             Button(target.route.kind.isLocal ? L10n.text("Use in a Chat") : ccText("Allow once with the next message", "允许随下一条消息发送一次")) {
                                 guard ChatSession(workspace) == target.session, target.route.available(in:workspace.state),
@@ -393,6 +399,10 @@ struct ChatTurnBar: View {
     private func chips(_ selection: TurnSelection, items: [TurnOption]) -> some View {
         ScrollView(.horizontal) {
             HStack(spacing: 6) {
+                if selection.preferredName != nil {
+                    Label(ccText("Preferred name for just this local reply", "我的称呼，仅本次本地起草"), systemImage: "person")
+                        .accessibilityIdentifier("name-local-draft")
+                }
                 if selection.messageOnly == true {
                     Button(L10n.text("This message only")) { review(nil) }
                         .accessibilityIdentifier("chat-message-only-review")
@@ -448,7 +458,8 @@ struct ChatTurnBar: View {
                 if selection.lookup || selection.approvePreference == true {
                     Button(L10n.text("Cloud approval")) { review(nil) }
                 }
-                Button(L10n.text("Clear")) { workspace.turnSelections[chat.id] = nil }
+                Button(workspace.nameDrafts.contains(chat.id) ? ccText("Remove from this message", "从本条移除")
+                    : L10n.text("Clear")) { workspace.clearSources(in: chat.id) }
             }.padding(.horizontal, 3)
         }
         .scrollIndicators(.hidden)
@@ -499,7 +510,7 @@ struct ChatTurnBar: View {
             guard !Task.isCancelled, requested == scope, ChatSession(workspace) == target.session else { return }
             sources.options = options
             sources.loaded = target
-            if incoming != nil, selection?.messageOnly == true {
+            if incoming != nil, workspace.nameDrafts.contains(chat.id) || selection?.messageOnly == true {
                 sources.failure = L10n.text("Only this message cannot be combined with other sources or actions.")
                 return
             }
@@ -523,7 +534,7 @@ struct ChatTurnBar: View {
     }
 
     private func choose(_ item: TurnOption) {
-        guard selection?.messageOnly != true, scoped, let target, let options = sources.options, valid,
+        guard !workspace.nameDrafts.contains(chat.id) && selection?.messageOnly != true, scoped, let target, let options = sources.options, valid,
               ChatSession(workspace) == target.session, target.revision == workspace.state.revision,
               target.route.available(in: workspace.state), !workspace.isWorking else { return }
         if let consent = selection?.canvasSummary, item.id != consent.documentID {

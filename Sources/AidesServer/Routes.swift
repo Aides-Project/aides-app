@@ -145,6 +145,7 @@ func configureRoutes(_ app: Application, service: AidesService) {
     registerComponentRoutes(api, service: service)
     registerTurnRoutes(api, service: service)
     registerMemoryRoutes(api, service: service)
+    registerAboutMeRoutes(api, service: service)
     registerAreaRoutes(api, service: service)
     registerProjectOperations(api, service: service)
     registerFileLocationRoutes(api, service: service)
@@ -226,6 +227,11 @@ private func registerChatRoutes(_ api: RoutesBuilder, service: AidesService) {
     }
     // Separate path so an older host that ignores new JSON fields
     // cannot reinterpret an exclusive submission as an ordinary one.
+    api.on(.POST, ":id", "preferred-name", body: .collect(maxSize: "768kb")) { request in
+        let device = try await service.authenticatedDevice(request)
+        let input = try decode(NewMessage.self, request)
+        return try await json(service.message(in: id(request), input: input, deviceID: device, preferredNameRoute: true))
+    }
     api.on(.POST, ":id", "message-only", body: .collect(maxSize: "768kb")) { request in
         let device = try await service.authenticatedDevice(request)
         let input = try decode(NewMessage.self, request)

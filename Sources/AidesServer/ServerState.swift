@@ -35,6 +35,7 @@ struct ServerState: Codable, Sendable {
     var workspaceID: UUID?
     // Host-only. Neither the signing key nor the delivery ledger belongs in AppState.
     // Digest pins the private row in the same transaction. Old workspaces need no rewrite.
+    var detailsGeneration: UUID?
     var botInboxDigest: Data?
     var workspaceSourceKey: Data? = WorkspaceSourceAuth.newKey()
     var handoffs: AreaHandoffStore?
@@ -249,6 +250,9 @@ struct ServerState: Codable, Sendable {
         reflectFollowUpTransition(runs[index])
         if status.isTerminal {
             let task = runs[index].id
+            if let choice = context.requests[task]?.selection?.preferredName {
+                context.nameChoices[choice.ticket] = nil
+            }
             context.pendingChatCards[task] = nil
             finishAgentReceipts(task)
             if status != .completed { context.mail[task] = nil }

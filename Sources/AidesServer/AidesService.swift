@@ -263,7 +263,15 @@ struct AidesService: Sendable {
         }
     }
 
-    func message(in id: UUID, input: NewMessage, deviceID: UUID) async throws -> AppState {
+    func message(in id: UUID, input: NewMessage, deviceID: UUID, preferredNameRoute: Bool = false) async throws -> AppState {
+        guard preferredNameRoute == (input.selection?.preferredName != nil) else { throw Abort(.badRequest) }
+        if preferredNameRoute {
+            guard input.selection?.compatibleWithPreferredName == true, input.requestID != nil,
+                  input.approveCloud == false, input.cloudPreferenceRevision == nil,
+                  input.expectedRoute?.kind.supportsPreferredName == true, input.expectedRoute?.modelID == input.modelID,
+                  input.attachments?.isEmpty != false, input.targetDevice == nil,
+                  input.operation == nil, input.sensitiveReply == nil else { throw Abort(.forbidden) }
+        }
         if let selection = input.selection, selection.messageOnly == true {
             // Reject competing authority before staging files or inspecting
             // an operation. The server still verifies the route and consent.
@@ -371,6 +379,12 @@ struct AidesService: Sendable {
                 throw Abort(.conflict, reason: "Select the attachments again before sending another message.")
             }
             let scope = try state.resolve(state.app.chats[index])
+            if let use = input.selection?.preferredName {
+                try state.consumePreferredName(use, device: deviceID, chat: state.app.chats[index], model: model, task: replyID)
+                if state.app.chats[index].messages.isEmpty {
+                    state.app.chats[index].disableAutomaticTitle()
+                }
+            }
             let message = try snapshots.attach(to: original, scope: scope, state: &state)
             state.app.chats[index].messages.append(message)
             if input.modelID != nil { state.app.chats[index].modelID = model.id }

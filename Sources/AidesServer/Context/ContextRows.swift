@@ -21,6 +21,9 @@ extension KeyedEncodingContainer {
 }
 
 struct ContextRows: Sendable {
+    var details: WorkspaceDetails?
+    // Selection previews are session-bound, expire, and cannot survive restart.
+    var nameChoices = [UUID: NameChoice]()
     var sealedBotInbox: Data?
     var botSchedule: BotSchedule?
     var botPages = BotPageAccess()
@@ -69,7 +72,7 @@ struct ContextRows: Sendable {
     var summaries: ContextTable<TurnSummary> = [:]
     var notes: ContextTable<ContextNote> = [:]
     var forgotten: [UUID: Bool] = [:]
-    var isEmpty: Bool { artifacts.isEmpty && chatCards.isEmpty && calls.isEmpty && notes.isEmpty && forgotten.isEmpty && summaries.isEmpty && requests.isEmpty && traces.isEmpty }
+    var isEmpty: Bool { details == nil && artifacts.isEmpty && chatCards.isEmpty && calls.isEmpty && notes.isEmpty && forgotten.isEmpty && summaries.isEmpty && requests.isEmpty && traces.isEmpty }
 }
 
 extension ContextRequest {
@@ -130,6 +133,9 @@ extension ServerState: WorkspaceRowDelta {
         }
         if let workspaceID { result["catalog:" + workspaceID.uuidString] = try $installed.split()?.bytes }
         if let workspaceID { result["botInbox:" + workspaceID.uuidString] = context.sealedBotInbox }
+        if let details = context.details {
+            result["aboutMe:" + details.settings.workspace.uuidString] = try encoder.encode(details)
+        }
         try put("artifact", artifacts)
         try put("cards", context.chatCards.mapValues { $0.filter { $0.expires == nil } }.filter { !$0.value.isEmpty })
         try put("request", context.requests.changed(from: other?.requests))
@@ -150,6 +156,13 @@ extension ServerState: WorkspaceRowDelta {
             let parts = key.split(separator: ":")
             guard parts.count == 2, let id = UUID(uuidString: String(parts[1])) else { throw StorageError("Invalid context row") }
             switch parts[0] {
+            case "aboutMe":
+                guard key == "aboutMe:" + id.uuidString, id == workspaceID, context.details == nil else {
+                    throw StorageError("Unexpected workspace details.")
+                }
+                let row = try decoder.decode(WorkspaceDetails.self, from: data)
+                try row.validate(workspace: workspaceID, expected: detailsGeneration)
+                context.details = row
             case "botInbox":
                 guard id == workspaceID, key == "botInbox:" + id.uuidString, context.sealedBotInbox == nil,
                       botInboxDigest == Data(SHA256.hash(data: data)) else {
@@ -212,6 +225,7 @@ extension ServerState: WorkspaceRowDelta {
             default: throw StorageError("Unsupported context schema")
             }
         }
+        guard detailsGeneration == context.details?.generation else { throw StorageError("Missing workspace details.") }
         guard botInboxDigest == nil || context.sealedBotInbox != nil else { throw StorageError("Missing bot inbox row.") }
         guard externalCatalog == nil else { throw StorageError("Missing component catalog.") }
         guard !components.datasets.values.contains(where: { $0.externalRecords != nil }) else { throw StorageError("Missing dataset row.") }
@@ -244,6 +258,7 @@ extension ServerState: WorkspaceRowDelta {
         try work.checkAuthority(context.requests[work.id])
         // Pre-migration tasks can use the old message only, never newly granted context.
         guard let request = context.requests[work.id] else { return }
+        if request.usesPreferredName { _ = try selectedName(request, model: model) }
         if request.projectWork != nil { _ = try Policy().current(request, in: self) }
         try requirePairedDevice(request.deviceID)
         guard let chat = app.chats.first(where: { $0.id == work.chatID && $0.archivedAt == nil }),

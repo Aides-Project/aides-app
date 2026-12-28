@@ -121,6 +121,7 @@ public struct ContextCitation: Codable, Identifiable, Sendable {
 }
 
 public struct ContextTrace: Codable, Sendable {
+    package var preferredNameRevision: Int?
     public var candidateCount: Int?
     public var firstTextMilliseconds: Int?
     public var attachmentLabels: [String]?

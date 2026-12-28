@@ -31,6 +31,7 @@ struct ChatContextPicker: View {
     @Environment(\.dismiss) private var dismiss
     @ViewState private var options: ContextOptions?
     @ViewState private var selection = TurnSelection(revision: 0)
+    @ViewState private var nameReview = NameReview.idle
     @ViewState private var error: String?
     @ViewState private var fromChat: UUID?
     @ViewState private var preference = ""
@@ -54,9 +55,18 @@ struct ChatContextPicker: View {
         return opened.sameReview(as: ChatTurnTarget(workspace, chat: chat, model: model))
     }
 
+    private var confirmLabel: String {
+        if selection.preferredName != nil { return ccText("Use name once", "仅本次使用称呼") }
+        if nameReview == .removing && workspace.nameDrafts.contains(chat.id) {
+            return ccText("Remove from message", "从本条消息移除")
+        }
+        return selection.hasChoices ? L10n.text("Use once") : L10n.text("Done")
+    }
+
     private var canUse: Bool {
         guard live, !workspace.isWorking, let options, checkedRevision == workspace.state.revision else { return false }
-        return (selection.messageOnly != true || workspace.canUseMessageOnly(in: chat.id, attached: attached)) &&
+        return nameReview.allows(selection, constrained: workspace.nameDrafts.contains(chat.id)) &&
+            (!selection.limitedToMessage || workspace.canUseMessageOnly(in: chat.id, attached: attached)) &&
             workspace.selectedMaterialIssue(selection, in: chat.id, attached: attached) == nil &&
             ChatTurnSources.availableReference(selection.reference, in: workspace.state) &&
             target.accepts(selection, in: options) &&
@@ -130,7 +140,12 @@ struct ChatContextPicker: View {
             baseline = nil
             return
         }
-        workspace.turnSelections[chat.id] = next
+        if workspace.nameDrafts.contains(chat.id), next?.preferredName == nil, next != nil {
+            error = NameDraftIssue.reselect.text
+            return
+        }
+        if let next { workspace.turnSelections[chat.id] = next }
+        else { workspace.clearSources(in: chat.id) }
         if let requested, let mention = requested.mention, next?.approved.contains(requested.id) == true {
             consume(mention)
         }
@@ -230,7 +245,7 @@ struct ChatContextPicker: View {
         VStack(alignment: .leading, spacing: 10) {
             DesktopSectionHeader(L10n.text("Context for next message"))
             if let options, live, checkedRevision == workspace.state.revision {
-                if !options.items.isEmpty && selection.messageOnly != true { searchBar }
+                if !options.items.isEmpty && !selection.limitedToMessage { searchBar }
                 Form {
                     Section {
                         if let origin { Text(verbatim: origin).desktopUIFont(.body, weight: .semibold) }
@@ -252,8 +267,14 @@ struct ChatContextPicker: View {
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
-                    if origin == nil { messageOnlySection(options) }
-                    if selection.messageOnly != true {
+                    if origin == nil && requested == nil && reference == nil {
+                        PreferredNameSource(workspace: workspace, chat: chat, target: target, options: options,
+                                            attached: attached, selection: $selection, review: $nameReview)
+                    }
+                    if origin == nil && selection.preferredName == nil && !workspace.nameDrafts.contains(chat.id) && nameReview == .idle {
+                        messageOnlySection(options)
+                    }
+                    if !selection.limitedToMessage && !workspace.nameDrafts.contains(chat.id) && nameReview == .idle {
                         if selection.selectedOnly == true || selection.hasSelectedMaterial(attachments:attached) {
                             selectedMaterialSection(options)
                         }
@@ -340,6 +361,7 @@ struct ChatContextPicker: View {
                 Button(ccText("Choose sources again", "重新选择来源")) {
                     guard live else { return }
                     reviewInvalidated = false
+                    nameReview = .idle
                     options = nil
                     initial = nil
                     fromChat = nil
@@ -359,11 +381,17 @@ struct ChatContextPicker: View {
             }
             Divider()
             SettingsActions(alignment: .trailing) {
-                Button(L10n.text("Clear")) { commit(nil) }
-                    .disabled(!live || workspace.isWorking || baseline == nil || workspace.turnSelections[chat.id] == nil)
+                if nameReview != .removing && (workspace.turnSelections[chat.id] != nil || workspace.nameDrafts.contains(chat.id)) {
+                    Button(workspace.nameDrafts.contains(chat.id) ? ccText("Remove from message", "从本条消息移除")
+                           : L10n.text("Clear")) { commit(nil) }
+                        .disabled(!live || workspace.isWorking || baseline == nil)
+                }
                 Button(L10n.text("Cancel")) { exit.request(dismiss) }.keyboardShortcut(.cancelAction)
-                Button(L10n.text("Use once")) {
-                    if canUse { commit(selection.hasChoices ? selection : nil) }
+                Button(confirmLabel) {
+                    guard canUse else { return }
+                    if selection.hasChoices { commit(selection) }
+                    else if workspace.turnSelections[chat.id] == nil && !workspace.nameDrafts.contains(chat.id) { dismiss() }
+                    else { commit(nil) }
                 }
                 .disabled(!canUse)
                 .buttonStyle(.desktopFlatProminent)
@@ -670,6 +698,12 @@ struct UsedContext: View {
     @ViewState private var failed = false
     @ViewState private var retryID = 0
     @ViewState private var editing: ContextCitation?
+    private struct AboutSource: Identifiable {
+        let id = UUID()
+        let revision: Int
+    }
+    @ViewState private var aboutSource: AboutSource?
+    @ViewState private var hasNameSource = false
 
     private struct Request: Equatable {
         let message: UUID
@@ -696,9 +730,22 @@ struct UsedContext: View {
                 let count = index?.entries.count ?? sourceCount
                 let title = count > 0 ? ccText(count == 1 ? "1 source" : "\(count) sources", "\(count) 个来源")
                     : L10n.text("Context used")
+                if hasNameSource {
+                    Text(ccText("This local draft won’t be included in follow-ups. Select your preferred name again and describe any edits.",
+                                "后续消息不会自动带入这段本地草稿。需要改写时，请重新选择称呼并说明要求。"))
+                        .desktopUIFont(.callout).foregroundStyle(DesktopSecondary()).padding(.top, 8)
+                }
                 DisclosureGroup(title, isExpanded: $expanded) {
                     if let trace, let index {
                         VStack(alignment: .leading, spacing: 8) {
+                            if let revision = trace.preferredNameRevision {
+                                Button(ccText("About me → Preferred name", "关于我 → 我的称呼")) {
+                                    aboutSource = AboutSource(revision: revision)
+                                }
+                                    .desktopLink().accessibilityIdentifier("about-name-source")
+                                Text(ccText("Provided to the host’s local model for this reply only.",
+                                            "仅在这次回复中提供给主机的本地模型。"))
+                            }
                             if trace.calls > 0 && !index.entries.isEmpty {
                                 Text(ccText("These sources were provided to the model. The list cannot tell which ones shaped the reply.",
                                             "以下来源已提供给模型。清单无法说明模型实际采纳了哪些内容。"))
@@ -777,17 +824,22 @@ struct UsedContext: View {
                 // Ordinary collapsed rows keep only presence and count.
                 index = ChatCitationIndex(value, blocks: blocks)
             }
-            let other = !value.trace.omissions.isEmpty || value.trace.calls > 1 ||
+            let other = value.trace.preferredNameRevision != nil || !value.trace.omissions.isEmpty || value.trace.calls > 1 ||
                 value.trace.attachmentLabels?.isEmpty == false
             sourceCount = index.entries.count
+            hasNameSource = value.trace.preferredNameRevision != nil
             hasContext = !index.entries.isEmpty || other
         }
         .sheet(item: $editing) { source in
             MemorySettingsView(workspace: workspace, reveal: source)
                 .managementSheetSize().privacySensitive()
         }
-        .onChange(of: scope.session) { editing = nil }
-        .onChange(of: message.id) { editing = nil }
+        .sheet(item: $aboutSource) { source in
+            AboutMeSourceSheet(workspace: workspace, revision: source.revision)
+        }
+        .onChange(of: scope.session) { editing = nil; hasNameSource = false }
+        .onChange(of: workspace.workspaceResetRevision) { aboutSource = nil }
+        .onChange(of: message.id) { editing = nil; aboutSource = nil; hasNameSource = false }
         .onDisappear { trace = nil; sources.clear(); expanded = false; editing = nil }
     }
 }

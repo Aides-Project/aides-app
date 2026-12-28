@@ -57,7 +57,7 @@ enum ChatApprovalChoice: Hashable {
 }
 
 extension TurnSelection {
-    var excludesProjectCheck: Bool { messageOnly == true || selectedOnly == true }
+    var excludesProjectCheck: Bool { limitedToMessage || selectedOnly == true }
 }
 
 extension Workspace {

@@ -92,8 +92,36 @@ final class Workspace {
     private(set) var draftApprovals: [UUID: ApprovalMode] = [:]
     let files = DeviceSession()
     var projectSelections: [UUID: ProjectSelection] = [:]
+    // Only an explicit removal or a confirmed send releases the restriction.
+    // Keep no name, host credential or ticket in this marker. Losing the
+    // grant (including a reconnect) must never enable an ordinary send.
+    private(set) var nameDrafts = Set<UUID>()
+    private(set) var nameDraftIssues = [UUID: NameDraftIssue]()
+    func invalidateName(in draft: UUID) {
+        if turnSelections[draft]?.preferredName != nil { turnSelections[draft] = nil }
+    }
+
+    func clearSources(in draft: UUID) {
+        nameDrafts.remove(draft)
+        nameDraftIssues[draft] = nil
+        turnSelections[draft] = nil
+    }
+
+    func canSendName(in draft: UUID, route: ChatModelRoute?, attached: Bool) -> Bool {
+        guard nameDrafts.contains(draft) else { return turnSelections[draft]?.preferredName == nil }
+        guard let selection = turnSelections[draft], let use = selection.preferredName, let route else { return false }
+        return selection.compatibleWithPreferredName && use.workspace == currentWorkspaceID &&
+            use.chat == draft && use.device == deviceID && route.kind.supportsPreferredName &&
+            route.modelID == selection.modelID && canUseMessageOnly(in: draft, attached: attached) &&
+            ChatSession(self) != nil && !isPreview
+    }
+
     var turnSelections: [UUID: TurnSelection] = [:] {
         didSet {
+            for (draft, selection) in turnSelections where selection.preferredName != nil {
+                nameDrafts.insert(draft)
+                nameDraftIssues[draft] = nil
+            }
             // Clearing and then reselecting the very same scope is a new
             // choice. A delayed receipt cannot consume that later decision.
             for (id, pending) in pendingSends {
@@ -104,7 +132,13 @@ final class Workspace {
             }
         }
     }
-    var chatRoutesSeen: [UUID: ChatModelRoute] = [:]
+    var chatRoutesSeen: [UUID: ChatModelRoute] = [:] {
+        didSet {
+            for draft in nameDrafts where oldValue[draft] != chatRoutesSeen[draft] {
+                invalidateName(in: draft)
+            }
+        }
+    }
     private struct PendingSend {
         let attempt: ChatSubmissionAttempt
         // The draft that still owns the one-turn selection. No grant or
@@ -115,7 +149,13 @@ final class Workspace {
     private(set) var pendingFollowUps: [UUID: ChatFollowUpDelivery] = [:]
     var cloudError: String?
     var error: String?
-    var connectionError: String?
+    var connectionError: String? {
+        didSet {
+            if connectionError != nil {
+                for draft in nameDrafts { invalidateName(in: draft) }
+            }
+        }
+    }
     private(set) var localRecovery: LocalPairingRecovery?
     private(set) var connectionActionError: String?
     var isWorking = false
@@ -1265,13 +1305,22 @@ final class Workspace {
         pendingSends[id] = PendingSend(attempt: attempt, source: input.selection == nil ? nil : source)
         do {
             let action: ChatRoutes.Action
-            if input.selection?.messageOnly == true { action = .messageOnly }
+            if input.selection?.preferredName != nil { action = .preferredName }
+            else if input.selection?.messageOnly == true { action = .messageOnly }
             else if input.selection?.selectedOnly == true { action = .selected }
             else { action = labels.isEmpty ? .messages : .attachments }
             try await update(chatRoutes.path(action, in: id), body)
             pendingSends[id] = nil
         } catch let ServerError.response(status, message) where (400..<500).contains(status) {
             pendingSends[id] = nil
+            if input.selection?.preferredName != nil {
+                let issue: NameDraftIssue = [404, 405].contains(status) ? .legacy : .changed
+                if turnSelections[source]?.preferredName == input.selection?.preferredName {
+                    invalidateName(in: source)
+                    nameDraftIssues[source] = issue
+                }
+                throw ServerError.response(status: status, message: issue.text)
+            }
             if input.selection?.messageOnly == true, status == 404 || status == 405 {
                 throw ServerError.response(status: status, message: L10n.text("This host cannot guarantee a reply limited to this message."))
             }
@@ -1297,7 +1346,7 @@ final class Workspace {
     func dismissSubmission(in chat: UUID, request: UUID) -> Bool {
         guard !isWorking, let status = pendingSubmission(in: chat), status.request == request else { return false }
         let pending = pendingSends.removeValue(forKey: chat)
-        if status.receipt != nil, let source = pending?.source { turnSelections[source] = nil }
+        if status.receipt != nil, let source = pending?.source { clearSources(in: source) }
         return true
     }
 
@@ -1360,7 +1409,7 @@ final class Workspace {
             guard target.allows(mode), pendingSubmission(in: id) == nil, pendingFollowUps[id]?.id == retryID,
                   !message.isEmpty, let device = session.credential?.deviceID,
                   let chat = state.chats.first(where: { $0.id == id }),
-                  turnSelections[id] == nil, projectSelections[id] == nil, files.targets[id] == nil,
+                  !nameDrafts.contains(id), turnSelections[id] == nil, projectSelections[id] == nil, files.targets[id] == nil,
                   target.current(in:state,workspace:currentWorkspaceID) else { throw changed }
             guard ModelContent.classify(message) == .ordinary else {
                 throw ServerError.response(status:400, message:L10n.text("Follow-ups are unavailable for this task or message."))
@@ -1381,7 +1430,7 @@ final class Workspace {
                     return
                 }
                 guard target.current(in:state, workspace:currentWorkspaceID),
-                      turnSelections[id] == nil, projectSelections[id] == nil, files.targets[id] == nil,
+                      !nameDrafts.contains(id), turnSelections[id] == nil, projectSelections[id] == nil, files.targets[id] == nil,
                       pendingFollowUps[id]?.id == retryID else { throw changed }
                 attempt = previous
             } else {
@@ -1439,6 +1488,10 @@ final class Workspace {
                 throw ChatModelProblem.changed
             }
             let selection = turnSelections[source]
+            guard canSendName(in: source, route: route, attached: !attachments.isEmpty),
+                  selection?.preferredName == nil || (chatID == source && !approveCloud) else {
+                throw ServerError.response(status: 409, message: NameDraftIssue.reselect.text)
+            }
             if let issue = selectedMaterialIssue(selection, in: source, attached: !attachments.isEmpty) {
                 throw ServerError.response(status: 400, message: issue)
             }
@@ -1470,7 +1523,7 @@ final class Workspace {
             if selection?.excludesProjectCheck == true, operation != nil || projectSelections[source] != nil {
                 throw ChatModelProblem.changed
             }
-            if selection?.messageOnly == true, files.targets[source] != nil {
+            if selection?.limitedToMessage == true, files.targets[source] != nil {
                 throw ChatModelProblem.changed
             }
             try await submitMessage(in: chatID, from: source,
@@ -1497,7 +1550,7 @@ final class Workspace {
             }
             files.targets[source] = nil
             projectSelections[source] = nil
-            if baseline.matches(turnSelections[source]) { turnSelections[source] = nil }
+            if baseline.matches(turnSelections[source]) { clearSources(in: source) }
             if source != chatID { chatRoutesSeen[source] = nil }
             sent = true
         }

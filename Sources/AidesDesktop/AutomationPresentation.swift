@@ -105,9 +105,6 @@ struct AutomationDraftClock {
     /// Mirrors the server's strict wall-clock schedule for preview purposes.
     /// Only a saved rule can supply the authoritative next trigger.
     func preview(_ time: Date, weekday: Int, after now: Date = .now) -> Date? {
-        var match = calendar.dateComponents([.hour, .minute], from: time)
-        match.weekday = (1...7).contains(weekday) ? weekday : nil
-        match.second = 0
-        return calendar.nextDate(after: now, matching: match, matchingPolicy: .strict, repeatedTimePolicy: .first)
+        ScheduleWallTime.next(wallTime(time), weekday: weekday == 0 ? nil : weekday, zone: zone, after: now)
     }
 }
