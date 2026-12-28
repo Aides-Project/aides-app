@@ -179,3 +179,40 @@ extension ScopedHistoryTests {
         try await chat.complete(ask,plan,answer:"OK.")
     }
 }
+
+extension ScopedHistoryTests {
+    enum Reference: String, CaseIterable {
+        case direct = "Summarize the second exchange."
+        case numbered = "Rephrase the answer from turn 2."
+        case crossLanguage = "请概括第二轮的答复。"
+        case quoted = "Proofread “Summarize the second exchange.”"
+        case independent = "Use these new details to describe a different exhibit. The theme is wild animals."
+        case other = "Summarize turn 1."
+    }
+
+    @Test(arguments: Reference.allCases)
+    func omitAnExplicitTransformationWithoutTextualOverlap(_ sample: Reference) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let kept = try await chat.reply("We display a map of the coast.", answer: "OK.")
+        let original = try await chat.reply("The second exhibit presents owls and moths.", answer: "夜行动物。")
+        let separate = try await chat.reply("The queue starts outside.", answer: "OK.")
+        let derived = try await chat.reply(sample.rawValue, peer:true, answer:"A display of wildlife.")
+        let chain = try await chat.reply("Repeat it.", answer:"A display of wildlife.")
+        let reentered = try await chat.reply("An independent tour is called Wildlife.",answer:"Noted.")
+        let ask = try await chat.submit("Do not use turn 2. What else was discussed?", peer:true)
+        let plan = try await chat.plan(ask)
+        let ids = Set(plan.input.history.compactMap(\.sourceMessageID)).union(plan.trace.sources.map(\.location.id))
+        let copies = [.direct,.numbered,.crossLanguage].contains(sample)
+        for pair in [kept,separate,reentered] {
+            #expect(ids.contains(pair.claim.origin))
+        }
+        for id in [original.claim.origin,original.claim.run.id] { #expect(!ids.contains(id)) }
+        for id in [derived.claim.origin,derived.claim.run.id,chain.claim.origin,chain.claim.run.id] {
+            #expect(ids.contains(id) == !copies)
+        }
+        #expect(try plan.input.reviewableText().contains("A display of wildlife.") == !copies)
+        try await chat.complete(ask,plan,answer:"OK.")
+    }
+}
