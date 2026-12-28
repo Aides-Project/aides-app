@@ -1458,6 +1458,15 @@ struct TurnSession: Sendable {
             guard let method = selection?.skill,
                   let guide = items.first(where: { $0.kind == .skill && $0.source.id == method && $0.required }),
                   guide.text.utf8.count <= 6144 else { return false }
+            // A short choice can name a complete branch yet have too few
+            // shared words for search. Only test the latest direct decision
+            // against this manually selected, required method. Eligibility
+            // and the message revision are still checked before use.
+            if conditions?.prior == true, var pages = conditions?.methodPages, pages.requiresChoice,
+               ReadConditions.decision(text) {
+                pages.bind(text, to: method)
+                if pages.selected != nil { return true }
+            }
             // The requested method and the user's decision can be in
             // different languages. Link the two adjacent user originals
             // to each other, projecting only the last one, never a target.
