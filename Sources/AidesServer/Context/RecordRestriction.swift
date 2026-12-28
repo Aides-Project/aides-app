@@ -202,6 +202,16 @@ struct RecordRestriction: Equatable, Sendable {
               edit.1 != edit.2, edit.1.contains(where: \.isNumber), edit.1.contains(where: \.isLetter),
               edit.2 == value || edit.1 == value else { return nil }
         var result = self
+        // A bare exclusion, qualifying clause or unrelated second command
+        // can withdraw the old key but cannot establish the replacement.
+        let introduction = clauses.dropLast()
+        if introduction.count > 1 || introduction.contains(where: {
+            !$0.contains(/\b(?:wrong|incorrect|mistake|typo)\b|有误|错/.ignoresCase()) ||
+            $0.contains(/\b(?:if|unless|until|not|never|only|read|from|with|instead)\b|[不别若]|如果|[\d:?？：]/.ignoresCase())
+        }) || (last.contains(/\bleave\b/.ignoresCase()) && !last.lowercased().hasSuffix(" out")) {
+            result.value = ""
+            return result
+        }
         result.value = String(edit.1)
         return result
     }

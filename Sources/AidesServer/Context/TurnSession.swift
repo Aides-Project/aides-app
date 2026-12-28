@@ -748,7 +748,7 @@ struct ReadConditions: Sendable {
             added.recordRestriction = next
             added.scope = added.scope?.intersection([source.id]) ?? [source.id]
             added.readOnly = true
-            if added.scope?.isEmpty == true { added.forbidden = true }
+            if !next.resolved || added.scope?.isEmpty == true { added.forbidden = true }
         }
         return added
     }
@@ -796,7 +796,7 @@ struct ReadConditions: Sendable {
 
     func permitsPage(_ action: ComponentContextRead, input: CJ?, next: (offset: Int, limit: Int)? = nil) -> Bool {
         guard Self.pagedList(action) else { return true }
-        if let recordRestriction, !recordRestriction.matches(input) { return false }
+        if let recordRestriction, recordRestriction.target != action.location || !recordRestriction.matches(input) { return false }
         let cap = pageLimit(action.location)
         let branch = methodPages.selected
         guard cap != nil || branch != nil else { return !needsCount }
