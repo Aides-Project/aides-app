@@ -20,7 +20,7 @@ struct BudgetDispatchTests {
     }
 
     enum Case: CaseIterable, Sendable {
-        case english, chinese, full, almost, late, expired
+        case english, chinese, full, almost, late, expired, truncated
         var direct: Bool { self == .english || self == .chinese }
     }
 
@@ -93,6 +93,9 @@ struct BudgetDispatchTests {
                 if request.maxOutputTokens == ContextPurpose.lookup.outputLimit {
                     let n = calls.withLock { $0 += 1; return $0 }
                     try #require((1...3).contains(n))
+                    if scenario == .truncated, n == 3 {
+                        throw StoppedLocalDraft(inputTokens: 17, outputTokens: 3, reachedLimit: true)
+                    }
                     if scenario == .late, n == 3 { expired.withLock { $0 = true } }
                     let text = #"{"requests":[{"op":"search_resources","handle":"r\#(n)","query":"Obsidian"}]}"#
                     return ModelOutput(text: text, inputTokens: 17, outputTokens: 3)
@@ -124,8 +127,9 @@ struct BudgetDispatchTests {
         #expect(sent.filter { $0.purpose == .lookup }.count == planned)
         #expect(sent.allSatisfy { $0.receivedAt != nil } && trace.calls == planned + 1)
         #expect(state.app.metrics.inputTokens == 13 + 17 * planned)
+        #expect(trace.inputTokens == state.app.metrics.inputTokens)
         #expect(state.app.metrics.outputTokens == 2 + 3 * planned)
-        let expected = scenario.direct ? 0 : scenario == .expired ? 1 : scenario == .late ? 2 : 3
+        let expected = scenario.direct ? 0 : scenario == .expired ? 1 : [.late, .truncated].contains(scenario) ? 2 : 3
         #expect(planned == (scenario.direct ? 0 : scenario == .expired ? 2 : 3))
         #expect(audit.opened.count == (scenario == .expired ? 2 : expected))
         #expect(selected.count == expected && used.count == expected)

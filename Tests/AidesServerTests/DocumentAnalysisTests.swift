@@ -35,12 +35,12 @@ struct DocumentAnalysisTests {
         case complete, local, partial, timeout, cancel, revoke, retry, exhausted, ordinary
         case failedProvider, cancelSecond, solo, triple
         case localDirect, localSpoof, localChanged, localCancel, localLimit
-        case localWindow, localEmpty, localRevokeReply, localPreflight, localAttachment
+        case localWindow, localEmpty, localRevokeReply, localPreflight, localAttachment, localTruncated
 
         var localModel: Bool {
             switch self {
             case .local, .localDirect, .localSpoof, .localChanged, .localCancel, .localLimit,
-                 .localWindow, .localEmpty, .localRevokeReply, .localPreflight, .localAttachment: true
+                 .localWindow, .localEmpty, .localRevokeReply, .localPreflight, .localAttachment, .localTruncated: true
             default: false
             }
         }
@@ -182,6 +182,9 @@ struct DocumentAnalysisTests {
                 #expect(wire.contains("Gate: West") == (n == 1))
                 #expect(wire.contains("Gate: East") == (n == 2))
                 if n == 2 && scenario == .localLimit { throw ModelExecutionError.inputLimit }
+                if n == 2 && scenario == .localTruncated {
+                    throw StoppedLocalDraft(inputTokens: 37, outputTokens: 11, reachedLimit: true)
+                }
                 if n == 2 && scenario == .localWindow {
                     // The test transport has already registered this attempt.
                     _ = try MLXRuntime.generationLimit(promptTokens: 2048, contextLength: 2048,
@@ -292,7 +295,7 @@ struct DocumentAnalysisTests {
                 }
             }
             let direct = scenario == .localDirect
-            let secondFailed = [.localSpoof, .localAttachment, .localLimit, .localWindow].contains(scenario)
+            let secondFailed = [.localSpoof, .localAttachment, .localLimit, .localWindow, .localTruncated].contains(scenario)
             let missing = secondFailed || scenario == .localEmpty
             try #require(first == .completed && sent.count == (direct ? 1 : 3))
             let final = try #require(sent.last)
@@ -307,6 +310,10 @@ struct DocumentAnalysisTests {
             let sources = trace.sources.filter { $0.kind == .reference }
             #expect(Set(sources.map(\.location.id)) == Set(documents.prefix(2)))
             #expect(trace.calls == sent.count)
+            #expect(trace.inputTokens == result.app.metrics.inputTokens)
+            if scenario == .localTruncated {
+                #expect(result.app.metrics.inputTokens == 77 && result.app.metrics.outputTokens == 19)
+            }
             #expect(result.consumedLookups(for: claim.run.id) == (direct ? 0 : 2))
             for source in sources {
                 let text = try operations.citation(claim.run.id, key: source.id, device: viewer, in: result)
@@ -385,6 +392,11 @@ struct DocumentAnalysisTests {
             return
         }
         let offset = scenario == .retry ? 1 : 0
+        // The previous attempt has a receipt but did not contribute to this answer.
+        if scenario == .retry {
+            #expect(result.app.metrics.inputTokens == 80)
+            #expect(result.context.traces[claim.run.id]?.inputTokens == 60)
+        }
         try #require(summary.status == .completed && sent.count == 3 + offset, "\(result.runs.first?.error ?? "missing reply")")
         #expect(sent[offset].contains("OnlyFirst") && !sent[offset].contains("OnlySecond"))
         #expect(sent[offset+1].contains("OnlySecond") && !sent[offset+1].contains("OnlyFirst"))
