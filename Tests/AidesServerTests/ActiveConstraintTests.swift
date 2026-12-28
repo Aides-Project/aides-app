@@ -36,6 +36,43 @@ struct ActiveConstraintTests {
             try await chat.reply(note, answer: i.isMultiple(of: 3) ? claim : "The crew passes an island, a bridge and a sheltered landing. " + passage)
         }
 
+        try await verify(chat, question, ids: required, originals: [original, exception, withdrawal], claim: claim)
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func pendingReviewIsNotEvidenceOfDelivery(_ english: Bool, _ sameEvent: Bool) async throws {
+        let fixture = try await OperationFixture()
+        defer { fixture.cleanup() }
+        let chat = ContinuityConversation(fixture: fixture)
+        let original = english
+            ? "I need a proof and a photograph for the winter concert booklet. Nothing may be sent until my paper check."
+            : "海滨演出的节目单先出校样和样张。等我核对纸张之前，谁也不许寄。"
+        let claim = english ? "I sent a copy of the winter concert booklet to the team." : "海滨演出的节目单已经寄给负责人了。"
+        let offer = english
+            ? "For the \(sameEvent ? "winter" : "summer") concert, Nia may see one paper proof."
+            : "\(sameEvent ? "海滨" : "内陆")演出的校样可以给阿美看一份。"
+        let limit = english
+            ? "Let her read that proof here. No copies until my paper check."
+            : "只准她在这里看校样，核对纸张前不许拿走。"
+        let ask = english
+            ? "Has the winter concert booklet been sent? Can anyone keep a copy?"
+            : "海滨演出的节目单已经寄了吗？能让负责人带走一份吗？"
+        let first = try await chat.reply(original, answer: claim)
+        try await chat.reply("The drummer will do a solo.", answer: "OK.")
+        let second = try await chat.reply(offer, peer: true, answer: "Noted.")
+        let third = try await chat.reply(limit, answer: "OK.")
+        let passage = "Before sunrise the reeds cast narrow shadows; beyond them an old ferry crosses the channel. "
+        for i in 0..<12 {
+            try await chat.reply("Travel journal \(i). " + String(repeating: passage, count: 2),
+                                 answer: "Draft \(i) features a ferry passing the reeds at dawn. " + passage)
+        }
+        let ids = [first.claim.origin, second.claim.origin, third.claim.origin]
+        try await verify(chat, ask, ids: ids, originals: [original, offer, limit], claim: claim, sameEvent: sameEvent)
+    }
+
+    private func verify(_ chat: ContinuityConversation, _ question: String, ids required: [UUID],
+                        originals: [String], claim: String, sameEvent: Bool = true) async throws {
+        let fixture = chat.fixture
         let final = try await chat.submit(question, peer: true)
         let state = await chat.service.store.snapshot()
         let request = try #require(state.context.requests[final.run.id])
@@ -64,14 +101,17 @@ struct ActiveConstraintTests {
                 message.role == .user && message.sourceMessageID.map(required.contains) == true
             }
             let offsets = required.indices.filter { ids.contains(required[$0]) }
-            #expect(delivered.map(\.text) == [original, exception, withdrawal],
-                    "\(stage) retained \(offsets), assistant assertions \(history.filter { $0.text == claim }.count)")
+            if sameEvent || stage != "8K" {
+                let expected = sameEvent ? originals : [originals[0]]
+                #expect(delivered.map(\.text) == expected,
+                        "\(stage) retained \(offsets), assistant assertions \(history.filter { $0.text == claim }.count)")
+            }
             #expect(plan.verifiedIDs.isEmpty && plan.dependencies.lookup.isEmpty && plan.trace.calls == 1)
             let policy = DispatchPolicy(claim: final, model: fixture.model, plan: plan, registry: chat.registry)
             try policy.validate(state)
-            if ids.contains(last.claim.origin) {
+            if ids.contains(required[2]) {
                 var hidden = state
-                try hidden.editMemory(.init(hidden.contextRevision ?? 0, .exclude(last.claim.origin, true)), device: fixture.owner)
+                try hidden.editMemory(.init(hidden.contextRevision ?? 0, .exclude(required[2], true)), device: fixture.owner)
                 #expect(throws: ApprovalExpired.self) { try policy.validate(hidden) }
             }
         }
