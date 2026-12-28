@@ -167,9 +167,27 @@ extension AgentScaleTests {
                               ["Coral log", "Pine log"], true, false, perPackage: 2)
     }
 
+    // Separate opt-in diagnostic. Each pair differs only in the unpicked
+    // title. The requested target and two-row ceiling stay the same.
+    @Test(arguments: ["en", "zh"], ["en", "zh"])
+    func listPurposeWordProbe(_ catalog: String, _ language: String) async throws {
+        guard ProcessInfo.processInfo.environment["AIDES_LIST_DIAGNOSTIC"] == "1" else { return }
+        let first = catalog == "en" ? "Maple table" : "枫木表"
+        for separate in [false, true] {
+            let ask = language == "en"
+                ? "Read the first two rows of \(first)\(separate ? "," : "") for my summary."
+                : "请查看 \(first) 的前两条\(separate ? "，" : "")用于准备 摘要。"
+            for related in [false, true] {
+                let other = catalog == "en" ? (related ? "Summary" : "Violet") : (related ? "摘要" : "紫花")
+                let tag = "titles=\(catalog) ask=\(language) comma=\(separate) purposeTitle=\(related)"
+                try await checkObject(ask, [first, other], true, true, testCeiling: true, diagnostic: tag)
+            }
+        }
+    }
+
     private func checkObject(_ ask: String, _ names: [String], _ select: Bool, _ permitted: Bool,
                              testCeiling: Bool = false, singleGrant: Bool = false, perPackage: Int = 1,
-                             other: OtherList = .visible) async throws {
+                             other: OtherList = .visible, diagnostic: String? = nil) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         try await install(names.count, enabled: names.count, perPackage: perPackage, on: f, paged: true)
@@ -243,6 +261,41 @@ extension AgentScaleTests {
         var menu = ""
         if turn.needsLookup { menu = try turn.plan(.lookup, model: f.model).input.reviewableText() }
         let visible = turn.offers.filter { $0.op == "read_operation" }.map(\.handle)
+        if let diagnostic {
+            let actions = turn.catalog.operations
+            let gates = ReadConditions(ask, operations: actions)
+            let target = actions.first { $0.binding.id == ids[0] }
+            let offered = target.map { visible.contains($0.handle) } ?? false
+            let lookup = turn.needsLookup
+            #expect(visible.count == (offered ? 1 : 0))
+            for op in actions {
+                let size = op.binding.id == ids[0] ? 3 : 2
+                let invalid = #"{"requests":[{"op":"read_operation","handle":"\#(op.handle)","input":{"limit":\#(size)}}]}"#
+                await #expect(throws: LookupFailure.self) { try await turn.evaluate(invalid, latest: live) }
+            }
+            #expect((await live()).agentReceipts(claim.run.id).isEmpty)
+            var outcome = "absent"
+            if let target {
+                let proposal = #"{"requests":[{"op":"read_operation","handle":"\#(target.handle)","input":{"limit":2}}]}"#
+                do {
+                    _ = try await turn.evaluate(proposal, latest: live)
+                    outcome = "accepted"
+                } catch is LookupFailure { outcome = "refused" }
+            }
+            let direct = (await live()).agentReceipts(claim.run.id).count
+            try await turn.fallback(latest: live)
+            let receipts = (await live()).agentReceipts(claim.run.id)
+            let wire = try turn.plan(.reply, model: f.model).input.reviewableText()
+            let delivered = wire.contains("group-0-2")
+            #expect(!wire.contains("group-1-") && !wire.contains("group-0-3"))
+            #expect(receipts.count <= 1 && receipts.allSatisfy { $0.1["binding"]?.uuid == ids[0] })
+            #expect(direct == 0 || offered)
+            print("list-purpose \(diagnostic) scope=\(pin.basis?.lookupScope?.rawValue ?? "none") " +
+                  "grants=\(pin.basis?.operationGrants?.count ?? 0) catalog=\(actions.count) blocked=\(gates.forbidden) " +
+                  "ceiling=\(gates.rowCeiling ?? -1) lookup=\(lookup) offered=\(offered) proposal=\(outcome) " +
+                  "direct=\(direct) total=\(receipts.count) delivered=\(delivered) expected=\(permitted)")
+            return
+        }
         #expect(visible.count == (permitted ? 1 : 0))
         for op in turn.catalog.operations.sorted(by: { $0.id > $1.id }) {
             let command = #"{"requests":[{"op":"read_operation","handle":"\#(op.handle)","input":{"limit":2}}]}"#
