@@ -76,16 +76,17 @@ private struct MessageIndex {
 
 /// Progress transactions do not rewrite the main snapshot. Fence a claimed
 /// task before it can save a continuation, including during a retry. Terminal
-/// tasks lose their checkpoints, but the project operation book survives.
+/// tasks lose checkpoints. Operation receipts and references to copied
+/// values must still survive a reopen, so an older writer cannot drop them.
 struct TaskStorageFence: Sendable {
     private var active = Set<UUID>()
-    private var hasOperations = false
-    var required: Bool { hasOperations || !active.isEmpty }
+    private var hasDurableDependencies = false
+    var required: Bool { hasDurableDependencies || !active.isEmpty }
 
     mutating func observe(_ run: Run, request: ContextRequest?) {
-        guard !hasOperations, case .frozen = run.authority, request?.attemptID != nil else { return }
-        if run.operationSeal != nil {
-            hasOperations = true
+        guard !hasDurableDependencies, case .frozen = run.authority, request?.attemptID != nil else { return }
+        if run.operationSeal != nil || request?.echoOrigins != nil || request?.echoDigest != nil {
+            hasDurableDependencies = true
             active.removeAll()
         } else if run.status.isTerminal {
             active.remove(run.id)
