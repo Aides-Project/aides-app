@@ -2,6 +2,24 @@ import AidesCore
 import AidesExecution
 import Foundation
 
+#if DEBUG
+extension HomeReplyHistory {
+    /// Original transcript positions only. No user text or message keys.
+    struct Attribution: Codable, Sendable, Hashable {
+        enum Source: String, Codable, Sendable {
+            case wholeThread, fallback, position, field, identifier, object, sourceTable
+            case sharedIdentifier, namedAntecedent, rename, predecessor, continuation
+            case missingContext, missingIdentifier, missingSubject, missingPredecessor, unknownOwner, unsupported
+        }
+        let position: Int?
+        let source: Source
+        let relatedPosition: Int?
+    }
+
+    @TaskLocal static var attribution: (@Sendable (Attribution) -> Void)?
+}
+#endif
+
 /// Decide what can be sacrificed before dispatch. A reference to earlier
 /// context is conservative. It cannot make a workspace source optional.
 enum HomeReplyHistory {
