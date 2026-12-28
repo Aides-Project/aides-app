@@ -8,7 +8,7 @@ import Testing
 extension FollowUpInteractionTests {
     /// The same composer, route chooser state and HTTP encoder as a paired
     /// desktop. The peer intercepts every request, including failed attempts.
-    @Test(arguments: ["local", "switch", "interrupted", "lost"])
+    @Test(arguments: ["local", "switch", "cloud", "interrupted", "lost"])
     func aboutMePairedDelivery(_ scenario: String) async throws {
         let suite = "draft-retirement-" + UUID().uuidString
         let prefs = try #require(UserDefaults(suiteName: suite))
@@ -56,14 +56,16 @@ extension FollowUpInteractionTests {
                 }
             }
             let target = try #require(ChatTurnTarget(workspace, chat: chat, model: peer.model))
+            let ticket = UUID()
             var legacy = target.initialSelection(8)
             legacy.preferredName = PreferredNameUse(workspace: peer.cursor.workspaceID, device: peer.device,
-                                                     chat: chat.id, revision: 1, ticket: UUID())
+                                                     chat: chat.id, revision: 1, ticket: ticket)
             let available = try #require(peer.contextOptions)
             #expect(!target.accepts(legacy, in: available))
             workspace.turnSelections[chat.id] = legacy
             try await view.waitForElement { $0.accessibilityIdentifier?() == "name-draft-remove" }
-            if scenario == "switch" {
+            if scenario == "switch" || scenario == "cloud" {
+                if scenario == "cloud" { peer.state.chats[0].modelID = cloud.id }
                 let other = try #require(ChatModelRoute(cloud, in: workspace.state))
                 workspace.chatRoutesSeen[chat.id] = other
                 workspace.state.chats[0].modelID = cloud.id
@@ -93,7 +95,34 @@ extension FollowUpInteractionTests {
             }
             try await view.settle { !workspace.hasRetiredName(in: chat.id) }
             #expect(editor.string == text && peer.initialPaths.isEmpty && peer.attempts.isEmpty)
-            if scenario == "local" {
+            if scenario == "cloud" {
+                struct CloudDraft: Decodable {
+                    let text: String
+                    let modelID: UUID
+                    let expectedRoute: ChatModelRoute
+                    let approveCloud: Bool
+                    let selection: TurnSelection?
+                }
+                try await view.waitForElement {
+                    $0.accessibilityIdentifier?() == "chat-send-draft" && $0.isAccessibilityEnabled?() == true
+                }
+                try await view.settle()
+                #expect(workspace.state.chats[0].modelID == cloud.id && workspace.turnSelections[chat.id] == nil)
+                #expect(editor.string == text && peer.initialSubmissions.isEmpty && peer.attempts.isEmpty)
+                try capture("draft-cloud-unlinked")
+                try pressReturn(editor)
+                try await view.settle { !workspace.isWorking && editor.string.isEmpty }
+                try await view.settle()
+                #expect(peer.initialPaths == ["/api/v1/chats/" + chat.id.uuidString + "/messages"])
+                #expect(peer.initialSubmissions.count == 1 && peer.initialBodies.count == 1 && peer.attempts.isEmpty)
+                let body = try #require(peer.initialBodies.first)
+                let sent = try AppJSON.decoder().decode(CloudDraft.self, from: body)
+                #expect(sent.text == text && sent.modelID == cloud.id && sent.approveCloud)
+                #expect(sent.expectedRoute == ChatModelRoute(cloud, in: workspace.state))
+                #expect(sent.selection == nil)
+                let wire = String(decoding: body, as: UTF8.self)
+                #expect(!wire.contains("preferredName") && !wire.contains(ticket.uuidString))
+            } else if scenario == "local" {
                 // Removing a stale selection never sends. Only a fresh,
                 // explicit message-only choice and Return can send this turn.
                 workspace.turnSelections[chat.id] = target.messageOnlySelection(8)
