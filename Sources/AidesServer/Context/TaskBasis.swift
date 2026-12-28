@@ -333,6 +333,7 @@ extension ContextRequest {
                 }
                 if location == nil, matches.count == intent.filenames.count,
                    Set(matches.map { $0.name.lowercased() }) == intent.filenames,
+                   matches.allSatisfy({ intent.acceptsTitle($0.name) }),
                    local || matches.allSatisfy({ selection?.approved.contains($0.id) == true }) {
                     namedIDs = Set(matches.map(\.id))
                     if includePick { namedIDs.formUnion(copies) }

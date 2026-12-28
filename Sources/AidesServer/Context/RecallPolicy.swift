@@ -12,6 +12,12 @@ struct LookupIntent {
     var unsplitNames = Set<String>()
     private(set) var excluded = Set<String>()
     private(set) var unparsedTitle = false
+    // An optional test on the one resolved title, never a search pattern.
+    private var nameTest: (prefix: Bool, fragment: String)?
+    func acceptsTitle(_ title: String) -> Bool {
+        guard let nameTest else { return true }
+        return nameTest.prefix ? title.hasPrefix(nameTest.fragment) : title.hasSuffix(nameTest.fragment)
+    }
     var conflictingNames = false
     var suspended = false
     var namedMethod: String?
@@ -215,44 +221,54 @@ struct LookupIntent {
             // Reporting a missing result after a complete request does
             // not condition access. Do not discard a new action or target.
             let tail = clauses[gate.lowerBound...]
+            if let clause = clauses.split(whereSeparator: { "。；;\n".contains($0) }).last,
+               clause.trimmingCharacters(in:.whitespaces).wholeMatch(
+                of:/(?:please )?(?:ask|tell me) if (?:it is |it's )?(?:missing|unavailable|not found)\.?/) != nil,
+               clause.startIndex <= gate.lowerBound { return }
             if !filenames.isEmpty, clauses[..<gate.lowerBound].last(where: { !$0.isWhitespace }) == "。",
                tail.wholeMatch(of:/if (?:it is )?(?:missing|unavailable|not found), (?:please )?(?:tell|ask) me\.?|(?:若|如果)(?:无|找不到|不存在|不可用)，?请?(?:告诉我|问我|说明?)。?/) != nil {
                 return
             }
             guard allowLocalCondition, !supplied, !quoted, excluded.isEmpty, !conflictingNames,
-                  let title = Self.conditionalTitle(original) else { suspended = true; return }
+                  let title = conditionalTitle(original) else { suspended = true; return }
             filenames = [title.title]
             unsplitNames.formUnion(title.alternatives)
         }
     }
 
-    /// Only the user's own single switch or the existence of the requested
-    /// file can be checked here. TaskBasis must still resolve one eligible
-    /// copy, without opening anything to decide which branch to take.
-    private static func conditionalTitle(_ text: String) -> (title: String, alternatives: Set<String>)? {
+    /// Accept one literal fact or one condition on an exact filename.
+    /// The actual name and authorization are checked by TaskBasis before
+    /// opening any content. An unseen file cannot satisfy a condition.
+    private mutating func conditionalTitle(_ text: String) -> (title: String, alternatives: Set<String>)? {
         guard text.utf8.count <= 512 else { return nil }
         var clauses = text.replacingOccurrences(of:#"\.(?=\s|$)"#,with:"。",options:.regularExpression)
             .split(whereSeparator: { "，,。；;\n".contains($0) }).map { $0.trimmingCharacters(in:.whitespaces) }
+        if let last = clauses.last, Self.formatOnly(last.lowercased()) { clauses.removeLast() }
         guard (2...3).contains(clauses.count) else { return nil }
         var command = clauses.removeLast().lowercased()
         let condition = clauses.removeLast()
         guard let mark = condition.prefixMatch(of:/(?:[Ii][Ff] |如果|若)/) else { return nil }
         let test = condition[mark.range.upperBound...].trimmingCharacters(in:.whitespaces)
         if let assignment = clauses.first {
-            // The entire test must repeat the same explicit, case-sensitive
-            // key=value pair. Quoted, repeated or compound facts cannot match.
-            guard assignment.wholeMatch(of:/[\p{L}_][\p{L}\p{N}_-]{0,31}\s*=\s*[\p{L}\p{N}_-]{1,32}/) != nil,
-                  test == assignment else { return nil }
-            return literalTitle(command, needsCommand:true)
+            let pair = /([\p{L}_][\p{L}\p{N}_-]{0,31})\s*[=:：]\s*([\p{L}\p{N}_-]{1,32})/
+            guard let fact = assignment.wholeMatch(of:pair), let check = test.wholeMatch(of:pair),
+                  fact.1 == check.1, fact.2 == check.2 else { return nil }
+            return Self.literalTitle(command, needsCommand:true)
         }
+        if let en = test.wholeMatch(of:/(?i:(?:the |its )?file ?name (starts|begins|ends) with )([\p{L}\p{N}._-]{1,64})/) {
+            nameTest = (en.1.lowercased() != "ends", String(en.2))
+        } else if let zh = test.wholeMatch(of:/(?:该)?文件名以\s*([\p{L}\p{N}._-]{1,64})\s*(开头|结尾)/) {
+            nameTest = (zh.2 == "开头", String(zh.1))
+        }
+        if nameTest != nil { return Self.literalTitle(command, needsCommand:true) }
         let predicate = test.lowercased()
         guard let suffix = predicate.firstMatch(of:/(?: exists|存在)$/),
-              let file = literalTitle(predicate[..<suffix.range.lowerBound].trimmingCharacters(in:.whitespaces), needsCommand:false)
+              let file = Self.literalTitle(predicate[..<suffix.range.lowerBound].trimmingCharacters(in:.whitespaces), needsCommand:false)
         else { return nil }
         if let pronoun = command.firstMatch(of:/(?: it|它)$/) {
             command.replaceSubrange(pronoun.range, with:" " + file.title)
         }
-        guard let title = literalTitle(command, needsCommand:true), title.title == file.title else { return nil }
+        guard let title = Self.literalTitle(command, needsCommand:true), title.title == file.title else { return nil }
         return title
     }
 
@@ -306,6 +322,12 @@ struct LookupIntent {
             guard join.wholeMatch(of:/和|与|、|and/) != nil else { return nil }
         }
         return outside
+    }
+
+    private static func formatOnly(_ format: String) -> Bool {
+        format.wholeMatch(of:/请?(?:简[短洁要]|用(?:一句话|一行|[中英]文))(?:回答|回复|作答)(?:即可)?/) != nil ||
+            format.wholeMatch(of:/请?[只仅](?:给出?|要|输出|回答|回复|返回)(?:答案|结果|结论)(?:即可)?/) != nil ||
+            format.wholeMatch(of:/(?:please )?(?:answer|reply|respond) (?:briefly|in one (?:sentence|line))/) != nil
     }
 
     private static func literalTitle(_ body: String, needsCommand: Bool, namesFile: Bool = false) -> (title: String, alternatives: Set<String>)? {
@@ -438,10 +460,7 @@ struct LookupIntent {
             // Other actions, conditions and further clauses stay unresolved.
             // The full question, including the format, goes to the model.
             let format = after[after.index(after:separator)...]
-            guard format.wholeMatch(of:/请?(?:简[短洁要]|用(?:一句话|一行|[中英]文))(?:回答|回复|作答)(?:即可)?/) != nil ||
-                  format.wholeMatch(of:/请?[只仅](?:给出?|要|输出|回答|回复|返回)(?:答案|结果|结论)(?:即可)?/) != nil ||
-                  format.wholeMatch(of:/(?:please )?(?:answer|reply|respond) (?:briefly|in one (?:sentence|line))/) != nil
-            else { return false }
+            guard Self.formatOnly(String(format)) else { return false }
             choice = String(after[..<separator])
         } else {
             choice = after
