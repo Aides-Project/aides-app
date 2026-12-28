@@ -29,6 +29,10 @@ struct ComponentContextRead: Sendable {
     let explicit: Bool
     var privateDataset = false
     var connectorName: String?
+    // Local selector validation only. Never expose the collection schema
+    // or inspect record values to infer a filter before approval.
+    var listStringFields = Set<String>()
+    var localAreaName: String?
     func hasListName(_ label: String) -> Bool {
         if component.caseInsensitiveCompare(label) == .orderedSame ||
             connectorName?.caseInsensitiveCompare(label) == .orderedSame { return true }
@@ -195,8 +199,16 @@ struct ComponentContextRead: Sendable {
             }
             let searchable = ([title, entry, package.manifest.name, id, op["description"]?.text ?? ""] + extras).joined(separator: " ")
             let revision: Int?
+            var strings = Set<String>()
             if execution["adapter"] == .string("storage") {
-                revision = try? state.grantedDataset(binding, execution: execution).revision
+                let dataset = try? state.grantedDataset(binding, execution: execution)
+                revision = dataset?.revision
+                if local, execution["action"] == .string("list"),
+                   let id = execution["collection"]?.text,
+                   let collection = dataset?.definition["collections"]?.list.first(where: { $0["id"]?.text == id }),
+                   let properties = collection["schema"]?["properties"]?.objectValue {
+                    strings = Set(properties.compactMap { $1["type"] == .string("string") ? $0 : nil })
+                }
             } else if execution["adapter"] == .string("javascript") {
                 let revisions = try state.datasetRevisions(binding)
                 revision = Int(try TaskBasis.fingerprint(revisions).prefix(15), radix: 16)
@@ -205,7 +217,8 @@ struct ComponentContextRead: Sendable {
                 title: title, parameters: String(fields.joined(separator: ",").prefix(240)), revision: revision,
                 choiceTitle: display, component: component, searchable: searchable,
                 effects: (op["effects"]?.strings ?? []).joined(separator: ","), descriptor: op, explicit: explicit, privateDataset: privateDataset,
-                connectorName: local ? connector?.name : nil))
+                connectorName: local ? connector?.name : nil, listStringFields: strings,
+                localAreaName: local ? state.app.areas.first(where: { $0.id == binding.area })?.name : nil))
         }
         return result
     }

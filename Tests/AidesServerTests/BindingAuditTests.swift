@@ -22,7 +22,7 @@ struct BindingAuditTests {
              "connectors":[{"id":"records","name":"\(sharedName ? "Cedar desk" : "Records")","entry":"connector/records.json"}],
              "skills":[{"id":"desk-audit","name":"Batch guide","description":"Check the sample.","entry":"skills/desk-audit/SKILL.md"}\(extra)]}
             """
-            let fields = titles ? #","properties":{"title":{"type":"string"}}"# : ""
+            let fields = titles ? #","properties":{"title":{"type":"string"},"tags":{"type":"string"}}"# : ""
             var query = titles ? #","filter":{"type":"object"},"where":{"type":"array","items":{"type":"object"}}"# : ""
             if selectors {
                 query += #","ids":{"type":"array","items":{"type":"string"}},"sort":{"type":"string"},"descending":{"type":"boolean"}"#
@@ -1110,5 +1110,120 @@ extension BindingAuditTests {
         _ = try await turn.evaluate(action(""), latest: { await store.snapshot() })
         #expect(try turn.plan(.reply, model: f.model).input.reviewableText().contains("record-loans-2"))
         #expect((await store.snapshot()).agentReceipts(claim.run.id).count == 1)
+    }
+}
+
+extension BindingAuditTests {
+    @Test(arguments: ["In the office, find the request called Wild Fern in Cedar desk.",
+                      "Show the item named Wild Fern from Cedar desk.",
+                      "Check the item titled Wild Fern with the green tag in Cedar desk."])
+    func sourceAndLiteralFormOneSelection(_ text: String) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let (seed, _) = try await prepare(f, text, titles: true)
+        let op = try #require(seed.catalog.operations.first)
+        let scope = ReadConditions(text, operations: [op])
+        let row = try #require(scope.recordRestriction)
+        #expect(!scope.forbidden && row.target == op.location)
+        let tagged = text.contains("green")
+        func filter(_ name: String, _ tag: String? = nil) -> CJ {
+            var fields: [String: CJ] = ["title": .string(name)]
+            if let tag { fields["tags"] = .string(tag) }
+            return .object(["limit": .int(1), "filter": .object(fields)])
+        }
+        #expect(scope.permitsPage(op, input: filter("Wild Fern", tagged ? "green" : nil)))
+        #expect(!scope.permitsPage(op, input: filter("Orchid")))
+        #expect(!scope.permitsPage(op, input: filter("Wild Fern", "gray")))
+        #expect(scope.permitsPage(op, input: filter("Wild Fern")) == !tagged)
+        let wrong = text.replacingOccurrences(of: "Cedar desk", with: "Cedar desk Archive")
+        #expect(ReadConditions(wrong, operations: [op]).forbidden)
+        #expect(ReadConditions("Do not read the record called Wild Fern in Cedar desk.", operations: [op]).forbidden)
+    }
+
+    @Test(arguments: ["Use record-loans-3 instead and leave record-loans-2 out.",
+                      "改用 record-loans-3，排除 record-loans-2。"])
+    func correctingAnIdExpiresEveryPriorProjection(_ change: String) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let (seed, claim) = try await prepare(f, "Read the title of record-loans-2 from Cedar desk.",
+                                              titles: true, selectors: true)
+        let store = f.service.store
+        let live: @Sendable () async -> ServerState = { await store.snapshot() }
+        var turn = seed
+        _ = try turn.prepareLookup(model: f.model)
+        let list = try #require(turn.offers.first { $0.op == "read_operation" })
+        func read(_ id: Int) -> String {
+            #"{"requests":[{"op":"read_operation","handle":"\#(list.handle)","input":{"limit":1,"ids":["record-loans-\#(id)"]}}]}"#
+        }
+        _ = try await turn.evaluate(read(2), latest: live)
+        let evidence = try turn.evidence()
+        let old = try #require(try turn.plan(.reply, model: f.model).fittedReads)
+        try await f.sendFollowUp(to: claim, mode: .steer, change)
+        let update = try turn.syncSteering(in: await live())
+        #expect(throws: ApprovalExpired.self) { try old.validate(update) }
+        var restored = seed
+        try await restored.restore(evidence, latest: live)
+        for var session in [turn, restored] {
+            let plan = try session.plan(.reply, model: f.model)
+            #expect(plan.fittedReads == nil)
+            #expect(try !plan.input.reviewableText().contains("Wild Fern"))
+        }
+        _ = try turn.prepareLookup(model: f.model)
+        var stale = turn
+        await #expect(throws: LookupFailure.self) { try await stale.evaluate(read(2), latest: live) }
+        _ = try await turn.evaluate(read(3), latest: live)
+        let reply = try turn.plan(.reply, model: f.model)
+        #expect(try reply.input.reviewableText().contains("Orchid"))
+        #expect(try !reply.input.reviewableText().contains("Wild Fern"))
+        #expect((await live()).agentReceipts(claim.run.id).count == 2)
+    }
+}
+
+extension BindingAuditTests {
+    @Test
+    func bothEqualitiesMustSurviveEveryEncoding() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let question = "Read the item named Wild Fern with the yellow tag from Cedar desk."
+        let (turn, _) = try await prepare(f, question, titles: true)
+        let rules = ReadConditions(question, operations: turn.catalog.operations)
+        let selector = try #require(rules.recordRestriction)
+        func clause(_ field: String, _ value: String, _ op: String = "eq") -> CJ {
+            .object(["field": .string(field), "op": .string(op), "value": .string(value)])
+        }
+        let title = clause("title", "Wild Fern")
+        let tag = clause("tags", "yellow")
+        for qualified in [[title, tag], [tag, title]] {
+            #expect(selector.matches(.object(["where": .array(qualified)])))
+        }
+        for wrong in [[title], [tag], [tag, tag], [title, title], [title, clause("tags", "yellow", "ne")],
+                      [title, tag, clause("tags", "gray")]] {
+            #expect(!selector.matches(.object(["where": .array(wrong)])))
+        }
+        #expect(!selector.matches(.object(["filter": .object(["title": .string("Wild Fern")]),
+                                           "where": .array([tag])])))
+        let missing = question.replacingOccurrences(of: "tag", with: "category")
+        #expect(ReadConditions(missing, operations: turn.catalog.operations).forbidden)
+    }
+
+    @Test
+    func exclusionCannotMoveTheReadToAnUnverifiedKey() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let text = "Show the title of record-loans-2 from Cedar desk."
+        let (seed, _) = try await prepare(f, text, titles: true, selectors: true)
+        let ops = seed.catalog.operations
+        let old = ReadConditions(text, operations: ops)
+        try #require(old.recordRestriction?.singleID == true)
+        let edit = "Use record-loans-3 instead and leave record-loans-2 out."
+        let positive = old.revision(edit, operations: ops)
+        #expect(positive.replacesKey && !positive.forbidden)
+        #expect(positive.recordRestriction?.target == old.recordRestriction?.target)
+        let unsupported = old.revision("If that is wrong. " + edit, operations: ops)
+        #expect(unsupported.forbidden)
+        #expect(!old.revision("Quote “" + edit + "”", operations: ops).replacesKey)
+        #expect(!old.revision("Use record-loans-3 and exclude record-loans-4.", operations: ops).replacesKey)
+        #expect(!ReadConditions("List the first two rows.", operations: ops)
+            .revision(edit, operations: ops).replacesKey)
     }
 }

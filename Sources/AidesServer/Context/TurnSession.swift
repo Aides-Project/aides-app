@@ -32,6 +32,7 @@ struct ReadConditions: Sendable {
     private(set) var excludedLabel: String?
     var methodPages = MethodPages()
     private(set) var recordRestriction: RecordRestriction?
+    private(set) var replacesKey = false
     var needsCount: Bool {
         rowCeiling == 0 || (rowCeiling == nil && methodPages.requiresChoice && methodPages.selected == nil)
     }
@@ -740,6 +741,18 @@ struct ReadConditions: Sendable {
 
     // All later instructions can only narrow a fitted read. The fingerprint
     // is compared against the intersection, never the new sentence alone.
+    func revision(_ text: String, operations: [ComponentContextRead]) -> Self {
+        var added = Self(text, operations: operations, revising: true)
+        if added.recordRestriction == nil, let next = recordRestriction?.revisingID(text), let source = next.target {
+            added.replacesKey = true
+            added.recordRestriction = next
+            added.scope = added.scope?.intersection([source.id]) ?? [source.id]
+            added.readOnly = true
+            if !next.resolved || added.scope?.isEmpty == true { added.forbidden = true }
+        }
+        return added
+    }
+
     mutating func narrow(to additional: Self, readOnly: Bool, replacing: Bool = false) {
         forbidden = forbidden || additional.forbidden
         prior = prior || additional.prior
@@ -783,7 +796,7 @@ struct ReadConditions: Sendable {
 
     func permitsPage(_ action: ComponentContextRead, input: CJ?, next: (offset: Int, limit: Int)? = nil) -> Bool {
         guard Self.pagedList(action) else { return true }
-        if let recordRestriction, !recordRestriction.matches(input) { return false }
+        if let recordRestriction, recordRestriction.target != action.location || !recordRestriction.matches(input) { return false }
         let cap = pageLimit(action.location)
         let branch = methodPages.selected
         guard cap != nil || branch != nil else { return !needsCount }
@@ -957,15 +970,23 @@ struct TurnSession: Sendable {
     // A complete correction can replace one selector, never a grant. Both
     // ends must already be exact local reads on the one selected account.
     private func correctsList(_ old: ReadConditions, with new: ReadConditions) -> Bool {
-        guard local, !usedWorkspace, loaded.isEmpty, selection?.skill == nil,
+        guard local, !usedWorkspace,
               request.projectWork == nil, request.editIntent == nil, request.sensitiveReply == nil,
               !old.forbidden, !new.forbidden, !old.method, !new.method, !old.prior, !new.prior,
               let from = old.recordRestriction?.target ?? old.addressedPage,
               let to = new.recordRestriction?.target ?? new.addressedPage,
               from.id == to.id, old.scope == [from.id], new.scope == old.scope,
-              selection?.approved == [from.id], RecallPolicy.direct(question) == question else { return false }
+              RecallPolicy.direct(question) == question else { return false }
+        // An ID-only correction preserves the operation, binding and
+        // method. A broader change still needs the original picker grant.
+        if new.replacesKey {
+            guard from == to, old.recordRestriction?.singleID == true,
+                  new.recordRestriction?.singleID == true else { return false }
+        } else {
+            guard loaded.isEmpty, selection?.skill == nil, selection?.approved == [from.id] else { return false }
+        }
         for source in [from, to] {
-            guard let op = try? catalog.operation(source), op.explicit, catalog.unambiguous(op),
+            guard let op = try? catalog.operation(source), new.replacesKey || op.explicit, catalog.unambiguous(op),
                   op.effects == "read", !op.mutatingAction, !op.privateTurn, op.revision != nil,
                   ReadConditions.pagedList(op) else { return false }
         }
@@ -990,7 +1011,7 @@ struct TurnSession: Sendable {
             verifiedPages.removeAll()
             var mayReplace = !current.noLookup
             for item in current.entries {
-                let additional = ReadConditions(item.text, operations: catalog.operations, revising: true)
+                let additional = combined.revision(item.text, operations: catalog.operations)
                 let replace = mayReplace && item.direct == item.text && correctsList(combined, with: additional)
                 combined.narrow(to: additional, readOnly: current.readOnly, replacing: replace)
                 if replace { mayReplace = false }
@@ -1034,7 +1055,7 @@ struct TurnSession: Sendable {
         func validate(_ updates: SteeringSnapshot) throws {
             var combined = initial
             for item in updates.entries where item.sequence > sequence {
-                let added = ReadConditions(item.text, operations: operations, revising: true)
+                let added = combined.revision(item.text, operations: operations)
                 let previous = combined
                 combined.narrow(to: added, readOnly: updates.readOnly)
                 let changed = combined.continuation != previous.continuation ||
