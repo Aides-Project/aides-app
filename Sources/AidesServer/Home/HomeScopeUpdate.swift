@@ -484,20 +484,53 @@ extension HomeListIntent {
 enum HomeExclusion: Codable, Equatable, Sendable {
     case status(WorkStatus)
     case origin(UUID)
+    case target(UUID)
     case task(UUID)
 }
 
+extension HomeListIntent {
+    /// Only a complete filter directive can replace a status or lift a
+    /// restriction. Parse the same original wording when restoring a cursor.
+    var filterDirective: HomeTurnIntent.FilterEdit? {
+        guard !quoted, !subject.ambiguous,
+              language.words.contains("filter") || language.words.contains("exclusion") ||
+                language.words.contains("restriction") || language.text.contains("状态") ||
+                language.text.contains("排除") else { return nil }
+        let text = subject.body.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+        if text.wholeMatch(of: /(?:please )?(?:remove|clear|drop) (?:the )?exclusion(?: filter)?|请?(?:取消|解除|清除)排除(?:条件|限制|筛选)/) != nil {
+            return .removeExclusion
+        }
+        if text.wholeMatch(of: /(?:please )?(?:remove|clear|drop) (?:the )?status (?:filter|restriction)|请?(?:取消|解除|清除)状态(?:限制|筛选条件|筛选)/) != nil {
+            return .status([])
+        }
+        guard let prefix = text.prefixMatch(of: /(?:please )?(?:set|change|switch) (?:the )?status filter to |请?(?:把|将)?状态(?:筛选条件|限制|筛选)?(?:改为|改成|换成)/) else { return nil }
+        let value = HomeWorkspaceLanguage(String(text[prefix.range.upperBound...]))
+        guard value.states.count == 1, !value.negatesStatus, !value.unsupportedFilter, !value.inclusiveScope,
+              !value.text.contains(/\b(?:not|or|and|from|target|device|recent|last)\b|或者|设备|最近|发起/),
+              Self.containsOnlyPredicates(value.text) else { return .unsupported }
+        return .status(value.states)
+    }
+}
+
 extension HomeTurnIntent {
-    enum Omission {
-        case title(String), predicate(String, String), refresh, unsupported
+    enum FilterEdit {
+        case title(String), predicate(String, String, replacing: Bool), refresh, unsupported
+        case status(Set<WorkStatus>), removeExclusion
     }
 
     /// Only a literal governed by an exclusion is a negative operand.
     /// The host will resolve that name inside the entire verified list.
     /// Never reinterpret an unverified negative operand as a selection.
-    func omission(in question: String, previous: HomeExclusion?) -> Omission? {
+    func filterEdit(in question: String, previous: HomeExclusion?) -> FilterEdit? {
         guard writing == .none, operation != .explanation else { return nil }
+        if let edit = request.filterDirective { return releasedRole == nil ? edit : .unsupported }
         let language = request.language
+        // An unbound or compound postfix must not become a positive device
+        // selection. A quoted literal is never part of this operator.
+        if request.subject.body.contains("除外") {
+            guard let parts = subtraction else { return .unsupported }
+            return .predicate(parts.subject, parts.predicate, replacing: false)
+        }
         if let title = request.subject.label, !request.subject.ambiguous,
            let range = question.range(of: title, options: .literal) {
             let trim = CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters)
@@ -541,15 +574,46 @@ extension HomeTurnIntent {
             else { return .unsupported }
             return .refresh
         }
-        if let parts = subtraction { return .predicate(parts.subject, parts.predicate) }
+        if let parts = subtraction {
+            // Only an explicit switch may displace an existing exclusion.
+            // A second ordinary subtraction would need both predicates.
+            let prefix = parts.subject.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+            let replacing = prefix.wholeMatch(of: /(?:please )?instead|请?改(?:为|成)/) != nil
+            return .predicate(replacing ? "" : parts.subject, parts.predicate, replacing: replacing)
+        }
         return nil
+    }
+
+    /// A first turn has no cursor. Accept only a complete, standalone
+    /// task inventory on the positive side; the other clause is checked
+    /// separately as one exclusion. Replay uses the same base query.
+    static func exclusionBase(_ subject: String) -> HomeOverviewQuery? {
+        let text = subject.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+        let intent = HomeListIntent(text)
+        guard intent.language.workspace, !intent.language.refersToList, !intent.language.unsupportedFilter,
+              HomeListIntent.containsOnlyPredicates(text) else { return nil }
+        let base = HomeOverviewQuery(text, initial: true, parsed: intent)
+        guard base.focus == .progress, base.deviceRole == nil, base.terms.isEmpty,
+              !base.replyCheck, !base.retryAdvice, !base.requiresList, !base.recent,
+              !base.wantsPriority, base.positions.isEmpty, base.absolutePosition == nil,
+              base.statuses == intent.language.states else { return nil }
+        return base
     }
 
     /// Keep both sides of the operator. In particular, a status on
     /// the left must not silently become part of the negated predicate.
     var subtraction: (subject: String, predicate: String)? {
         guard writing == .none, !request.quoted, !request.subject.ambiguous else { return nil }
-        let body = request.subject.body.lowercased()
+        let trim = CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters)
+        let body = request.subject.body.lowercased().trimmingCharacters(in: trim)
+        if let suffix = body.range(of: "除外") {
+            guard suffix.upperBound == body.endIndex, !HomeWorkspaceLanguage(body).unsupportedFilter else { return nil }
+            let clause = body[..<suffix.lowerBound]
+            // A Chinese postfix governs only the final clause. Keep the
+            // positive task population separate from the negative operand.
+            let start = clause.lastIndex(where: { "，,；;。".contains($0) }).map { body.index(after: $0) } ?? body.startIndex
+            return (String(body[..<start]), clause[start...].trimmingCharacters(in: trim))
+        }
         guard let marker = HomeWorkspaceLanguage.exclusions.compactMap({ body.range(of: $0) })
             .min(by: { $0.lowerBound < $1.lowerBound }) else { return nil }
         let predicate = String(body[marker.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
@@ -557,7 +621,7 @@ extension HomeTurnIntent {
         // clause or a reply-coverage check has no device/status operand.
         let language = request.language
         guard !language.exceptionsOnly, !language.replyPredicate, !language.wantsComparison,
-              language.workspace || !language.states.isEmpty || request.originVerb ||
+              language.workspace || !language.states.isEmpty || request.originVerb || request.containsTargetRestriction ||
                 request.originClause.name != nil || request.originClause.blocked ||
                 language.refersToList || request.earlierPopulation else { return nil }
         if predicate.contains(/^(?:actually )?(?:retry|send|approv|execut|cancel(?:ing|ling)|chang|resum)/) { return nil }
@@ -570,17 +634,30 @@ extension ServerState {
         guard (try? requirePairedDevice(caller)) != nil else { return nil }
         let subject = HomeWorkspaceLanguage(parts.subject)
         guard subject.states.isEmpty, !subject.negatesStatus, !subject.allDevices,
+              !subject.text.contains(/\b(?:not|never|don['’]t)\b|不(?:要|用|必)|别|勿/),
               HomeListIntent.containsOnlyPredicates(subject.withoutListReferences),
               !parts.predicate.isEmpty, !HomeWorkspaceLanguage(parts.predicate).unsupportedFilter else { return nil }
-        let devices = app.devices.compactMap { row -> String? in
-            guard (try? requirePairedDevice(row.id)) != nil else { return nil }
-            return homeOverviewDeviceName(row.id)
+        let devices = app.devices.compactMap { row -> (id: UUID, name: String)? in
+            guard (try? requirePairedDevice(row.id)) != nil, let name = homeOverviewDeviceName(row.id) else { return nil }
+            return (row.id, name)
         }
-        let source = HomeOriginClause(parts.predicate, aliases: devices)
+        // Resolve the operand after taking out the negative operator.
+        // An assigned target and a submitting device are independent.
+        let source: HomeOriginClause
+        let target: UUID?
+        if let binding = HomeOriginClause.assignment(parts.predicate, devices: devices) {
+            guard case .resolved(let remainder, let id) = binding, remainder.name == nil else { return nil }
+            source = remainder
+            target = id
+        } else {
+            source = HomeOriginClause(parts.predicate, aliases: devices.map(\.name))
+            target = nil
+        }
         let language = HomeWorkspaceLanguage(source.predicate)
         guard !source.blocked, !language.negatesStatus, !language.inclusiveScope,
               !language.text.contains(/\b(?:not|never|or|and|yesterday|today|tomorrow|since|recent|last|page)\b|不是|不在|没有|或者|昨天|今天|最近|上周|本周|前天|页面/),
               HomeListIntent.containsOnlyPredicates(language.withoutListReferences) else { return nil }
+        if let target { return language.states.isEmpty ? .target(target) : nil }
         if let name = source.name {
             let matches = app.devices.filter { homeOverviewDeviceName($0.id).map(HomeOverviewQuery.key) == name }
             guard language.states.isEmpty, matches.count == 1, let id = matches.first?.id,

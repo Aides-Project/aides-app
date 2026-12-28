@@ -469,6 +469,12 @@ extension ServerState {
         guard conversation.turns.indices.contains(cursor.search) else { return nil }
         let initial = homeTurn(conversation.turns[cursor.search].question, initial: cursor.search == 0)
         var base = initial.query
+        if cursor.search == 0, let parts = initial.subtraction {
+            // The current exclusion is the verified restriction below. A
+            // release must not reapply it or make it a positive selector.
+            guard cursor.restrictions != nil, let original = HomeTurnIntent.exclusionBase(parts.subject) else { return nil }
+            base = original
+        }
         guard base.focus == .review || base.focus == .progress || (base.conflictingDeviceRoles && cursor.originFilter != nil) else { return nil }
         guard let restrictions = cursor.restrictions else {
             // A legacy cursor with successive amendments might have lost
@@ -481,8 +487,15 @@ extension ServerState {
         // still be selected at the end of the replay.
         let statusFirst = (cursor.statusFilter ?? .max) < (cursor.originFilter ?? .min)
         func applyStatus() -> Bool {
-            guard let index = cursor.statusFilter, conversation.turns.indices.contains(index),
-                  let replacement = HomeListIntent(conversation.turns[index].question).sameOriginStatus else { return true }
+            guard let index = cursor.statusFilter else { return true }
+            guard conversation.turns.indices.contains(index) else { return false }
+            let request = HomeListIntent(conversation.turns[index].question)
+            if case .status(let states) = request.filterDirective {
+                guard !base.exact, !base.retryAdvice else { return false }
+                base.statuses = states
+                return true
+            }
+            guard let replacement = request.sameOriginStatus else { return true }
             guard !base.exact, base.deviceRole == .origin || (statusFirst && base.deviceRole == nil) else { return false }
             base.statuses = [replacement]
             return true
@@ -546,7 +559,11 @@ extension ServerState {
             guard base.deviceRole != nil, base.resolveDevice(in: self, caller: device) == selected,
                   (try? requirePairedDevice(selected)) != nil else { return nil }
         } else if base.deviceRole != nil { return nil }
-        if case .origin(let id) = restrictions.exclusion, (try? requirePairedDevice(id)) == nil { return nil }
+        switch restrictions.exclusion {
+        case .origin(let id), .target(let id):
+            guard (try? requirePairedDevice(id)) != nil else { return nil }
+        default: break
+        }
         base.exclusion = restrictions.exclusion
         base.statuses = states
         base.recent = restrictions.recent

@@ -558,6 +558,9 @@ extension ServerState {
                 guard let task, task.status != state else { return false }
             case .origin(let id):
                 guard let task, let request = context.requests[task.reference.taskID], request.deviceID != id else { return false }
+            case .target(let id):
+                guard let task, let turn = context.requests[task.reference.taskID]?.deviceTurn,
+                      !turn.clarify, turn.target != id else { return false }
             case nil: break
             }
             let topic = [task?.title, task?.project, task?.area].compactMap { $0 }
@@ -645,8 +648,18 @@ extension ServerState {
         }
 
         if turn.operation == .explanation { return .init(.general) }
-        let omission = turn.omission(in: question, previous: record?.overviewCursor?.restrictions?.exclusion)
-        if turn.releasedRole != nil || omission != nil {
+        let edit = turn.filterEdit(in: question, previous: record?.overviewCursor?.restrictions?.exclusion)
+        if conversation.turns.isEmpty, bound == nil, turn.releasedRole == nil,
+           case let .predicate(subject, predicate, false) = edit,
+           var base = HomeTurnIntent.exclusionBase(subject),
+           let excluded = homeExclusion(("", predicate), caller: device) {
+            base.exclusion = excluded
+            var page = HomeOverviewPage(.progress)
+            page.countOnly = base.countOnly
+            page.restrictions = HomeSearchRestrictions(query: base, selected: nil)
+            return projectTasks(base, parent: nil, page: page, scan: .init(absolute: nil, start: 0))
+        }
+        if turn.releasedRole != nil || edit != nil {
             guard bound == nil, let cursor = record?.overviewCursor, let scope = record?.overviewScope,
                   !cursor.exceptions, record?.generalIndices?.isEmpty != false, (record?.generalTail ?? 0) == 0,
                   let source = originalHomeSearch(cursor, in: conversation, device: device),
@@ -659,7 +672,7 @@ extension ServerState {
             result.originFilter = cursor.originFilter
             result.targetFilter = cursor.targetFilter
             result.statusFilter = cursor.statusFilter
-            switch omission {
+            switch edit {
             case nil:
                 guard let release = turn.releasedRole else { return .unverifiedDevice() }
                 for field in [release, query.deviceRole].compactMap({ $0 }) {
@@ -673,10 +686,21 @@ extension ServerState {
                 // A wider population needs a fresh authorization pass.
                 refresh = true
             case .unsupported: return .unverifiedDevice()
-            case .predicate(let subject, let predicate):
-                guard source.exclusion == nil,
+            case .status(let states):
+                guard !source.exact, !source.retryAdvice, !states.isEmpty || !source.statuses.isEmpty
+                else { return .unverifiedDevice() }
+                reduced.statuses = states
+                result.statusFilter = conversation.turns.count
+                refresh = !source.statuses.isEmpty && (states.isEmpty || !states.isSubset(of: source.statuses))
+            case .removeExclusion:
+                guard source.exclusion != nil else { return .unverifiedDevice() }
+                reduced.exclusion = nil
+                refresh = true
+            case .predicate(let subject, let predicate, let replacing):
+                guard replacing == (source.exclusion != nil),
                       let omission = homeExclusion((subject, predicate), caller: device) else { return .unverifiedDevice() }
                 reduced.exclusion = omission
+                refresh = replacing
             case .title(let label):
                 guard source.exclusion == nil, !source.exact,
                       intent.language.states.isEmpty || intent.language.states == source.statuses else { return .unverifiedDevice() }
@@ -994,24 +1018,26 @@ extension ServerState {
             query.countOnly = false
             baseSearch = cursor.search
             addedFilter = cursor.originFilter
-            statusFilter = conversation.turns.count
+            statusFilter = cursor.statusFilter ?? conversation.turns.count
         } else if baseSearch == nil && coverage == nil && !explicitRole && query.deviceRole == nil && query.positions.isEmpty && query.absolutePosition == nil,
                   !query.replyCheck && !query.retryAdvice && !query.currentPage && !query.compare,
                   !(query.countOnly && intent.language.asksForTotal),
                   query.focus == .general || query.focus == .detail || query.focus == .progress,
                   let cursor = saved, let status = intent.statusFollowUp {
+            // Empty statuses mean “all” in a stored search. If there is
+            // no common state, invalidate the old list before asking for
+            // clarification so a later count cannot reuse its wider scope.
             guard let source = originalHomeSearch(cursor, in: conversation, device: device),
-                  let filtered = source.filtering(by: [status]) else {
-                return .init(.choose)
-            }
-            guard let scope = record?.overviewScope, intent.closedStateClause else { return .init(.choose) }
+                  let filtered = source.filtering(by: [status]),
+                  let scope = record?.overviewScope, intent.closedStateClause
+            else { return .unverifiedDevice() }
             parent = (source, scope)
             let count = query.countOnly
             query = filtered
             query.countOnly = count
             baseSearch = cursor.search
             addedFilter = cursor.originFilter
-            statusFilter = conversation.turns.count
+            statusFilter = cursor.statusFilter ?? conversation.turns.count
         } else if query.focus == .general && (intent.statusFollowUp != nil ||
             (intent.unresolvedProgress && (saved != nil || intent.language.refersToList))) {
             return .init(.choose)
