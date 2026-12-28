@@ -910,6 +910,15 @@ extension AgentScaleTests {
         #expect(!reply.input.applicationInstructions.contains(handle))
         let live = await latest()
         try reply.dependencies.validate(pin, state: live, registry: chat.registry)
+        if let expectedCount, size < expectedCount {
+            #expect(reply.input.applicationInstructions.contains("Only 1 of the requested first 3 rows"))
+            var resumed = try await TurnSession(pin, latest: latest, work: claim.run, model: f.model,
+                registry: chat.registry, base: base, recovering: true, componentStore: store, componentHost: f.service.host)
+            try await resumed.restore(turn.evidence(), latest: latest)
+            #expect(resumed.missingCount == turn.missingCount && resumed.completedPageCount == nil)
+            #expect(resumed.readConstraint == turn.readConstraint)
+            #expect((await latest()).agentReceipts(claim.run.id).count == 1)
+        }
         if exhausted {
             var trimmed = reply
             while try trimmed.trimOptional() {}
