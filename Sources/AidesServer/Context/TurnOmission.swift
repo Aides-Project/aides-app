@@ -16,8 +16,19 @@ struct TurnOmission {
     private static let veto = #"(?:忽略|跳过|排除|略过|撇开|不(?:用|采纳|计入|考虑|参考|引用|看|算|使用|\#(forwarding))"# +
             #"|(?:请勿|不要|禁止|别)(?:再)?(?:用|看|读(?:取)?|引用|参考|采纳|考虑|使用|依据|根据|计入|包含|\#(forwarding)|把(?=.{1,64}\#(forwarding)))"# +
             #"|\b(?:ignore|exclude|omit|skip|disregard|without|leave out|(?:do not|don['’]t|never) (?:use|read|include|send|forward|share|pass along|rely on|refer to|consider|count|cite|look at))\b)"#
+    /// 别 is not a prohibition inside a leading adverb modifying an
+    /// affirmative reference. Keep the verb, the address and every other
+    /// clause. In particular a noun ending in 分 can precede a real 别.
+    private static func addressedText(_ text: String, marker: String? = nil) -> String {
+        let direct = RecallPolicy.vetoText(RecallPolicy.direct(text, quoteMarker: marker))
+        guard direct.contains("特别") || direct.contains("分别") else { return direct }
+        return direct.replacingOccurrences(
+            of: #"(?m)(^|[。！？.!?；;,，])([ \t]*(?:本次|这次|这回)?(?:请|麻烦你?)?)(?:特别|分别)(?=(?:参考|引用)[ \t]*第)"#,
+            with: "$1$2", options:.regularExpression)
+    }
+
     static func hasNegativeScope(_ text: String) -> Bool {
-        RecallPolicy.vetoText(RecallPolicy.direct(text)).range(of: veto, options: [.regularExpression, .caseInsensitive]) != nil
+        addressedText(text).range(of: veto, options: [.regularExpression, .caseInsensitive]) != nil
     }
 
     static let cloudRangeNotice = "Nothing was sent to the cloud. Specify which turns to exclude, or remove previous sources and use only this message."
@@ -45,7 +56,7 @@ struct TurnOmission {
     static func cloudIssue(_ text: String, prior: ArraySlice<Message>, messageOnly: Bool = false,
                            audience: Audience = .separatelyReviewed, reviewedMessageOnly: Bool = false) -> String? {
         if CloudDeliveryRestriction.applies(to: text) { return localProcessingNotice }
-        let outer = RecallPolicy.vetoText(RecallPolicy.direct(text, quoteMarker: "\u{fffc}")).lowercased()
+        let outer = addressedText(text,marker:"\u{fffc}").lowercased()
         if !messageOnly, Self.unresolvedTopic(outer) { return cloudRangeNotice }
         let unresolved = unresolvedTransfer(text, outer: outer, prior: prior, messageOnly: messageOnly)
         if audience != .separatelyReviewed,
@@ -241,7 +252,7 @@ struct TurnOmission {
         guard text.contains("轮") || text.contains("回合") || text.contains("条消息") ||
               text.localizedCaseInsensitiveContains("turn") || text.localizedCaseInsensitiveContains("exchange") ||
               text.localizedCaseInsensitiveContains("message") else { return nil }
-        let direct = RecallPolicy.vetoText(RecallPolicy.direct(text)).lowercased()
+        let direct = Self.addressedText(text).lowercased()
         // Keep comma-separated ordinals together, including topicalized
         // vetoes, but never extend a veto over a new affirmative clause.
         let clauses = direct.replacingOccurrences(
