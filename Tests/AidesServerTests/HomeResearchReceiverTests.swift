@@ -1471,6 +1471,7 @@ extension HomeResearchReceiverTests {
             "先检查。\n报价甲：最低 80 张。\n报价乙：最低 68 张。",
             "Compare these.\nRev 1, Monday: 7 copies.\nRev 2, Tuesday: 8 copies.",
             "A: 64 dollars.\nB: 90 dollars.",
+            "这两份要一起查。\n版本 1：含税。\n版本 2：包邮。",
             "First estimate: $300.\nSecond estimate: $320.",
             "请比较：报价甲：190，报价乙：210。",
             "请按原文引用。\n【材料甲】\n一箱 12 个。\n【材料乙】\n一箱 10 个。"

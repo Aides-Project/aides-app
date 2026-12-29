@@ -215,7 +215,7 @@ extension HomeComparison {
     /// become shared instructions. Plain limits and questions about the
     /// two selected originals remain part of the shared question.
     static func hasAdditionalSources(_ question: String, originals: [String]) -> Bool {
-        guard let labels = sourceHeadings else { return true }
+        guard let labels = sourceHeadings, !HomeComparisonAudience.isRestricted(question) else { return true }
         let full = NSRange(location: 0, length: question.utf16.count)
         return labels.firstMatch(in: question, range: full) != nil
             || containsOriginal(question, originals: originals)
@@ -249,7 +249,7 @@ extension HomeComparison {
     }
 
     private static let sourceHeadings: NSRegularExpression? = {
-        let source = #"(?i:(?:quote|estimate|proposal|offer|bid|material|document|source|supplier|vendor|revision|rev\.?)(?:[ \t]+[a-z0-9_-]{1,25}|[0-9]{1,4})|(?:first|second) (?:estimate|offer|quote))|(?:报价单?|供应商|方案|文档|资料|材料|修订|原件|原文|来源)[ \t]*(?:[甲乙丙丁一二三四五六七八九十a-zA-Z]|[0-9]{1,4})|[甲乙丙丁](?:方|公司|厂|报价)"#
+        let source = #"(?i:(?:quote|estimate|proposal|offer|bid|material|document|source|supplier|vendor|revision|rev\.?)(?:[ \t]+[a-z0-9_-]{1,25}|[0-9]{1,4})|(?:first|second) (?:estimate|offer|quote))|(?:报价单?|供应商|方案|文档|资料|材料|修订版?|版本|原件|原文|来源)[ \t]*(?:[甲乙丙丁一二三四五六七八九十a-zA-Z]|[0-9]{1,4})|[甲乙丙丁](?:方|公司|厂|报价)"#
         let start = #"(?:^|[\r\n。；;:：，,|]|[.][ \t]+)[ \t]*(?:[-*#>•][ \t]*)?[【\[“"「]?"#
         let end = #"[】\]”"」]?[ \t]*"#
         // S1 and S2 are also valid addressees. A heading followed by a

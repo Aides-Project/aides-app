@@ -213,6 +213,9 @@ extension ServerState {
             try researchMaterials($0, for: chat.id, device: device, route: route)
         }
         if let materials {
+            if HomeComparisonAudience.isRestricted(text) {
+                throw Abort(.unprocessableEntity, reason: HomeComparisonAudience.notice)
+            }
             if proposal.subagents != nil, SubagentMessage.declined(text) {
                 throw Abort(.unprocessableEntity, reason: HomeComparison.delegationConflict)
             }
@@ -238,6 +241,7 @@ extension ServerState {
               let question = chat.messages.firstIndex(where: runs[index].matches),
               !TurnOmission.needsCloudRangeReview(chat.messages[question].text, prior: chat.messages[..<question],
                                                    messageOnly: grant.sourceEpoch == nil),
+              grant.sourceEpoch == nil || !HomeComparisonAudience.isRestricted(chat.messages[question].text),
               grant.subagents == nil || pin.permitsResearchSubagents,
               grant.route == ChatModelRoute(model, in: app), app.canUse(model, interactively: false),
               researchSourceAvailable(pin, teamQuestion: grant.subagents == nil ? nil : chat.messages[question].text) else { throw Abort(.conflict) }
