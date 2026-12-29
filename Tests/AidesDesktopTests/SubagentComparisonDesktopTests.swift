@@ -1017,3 +1017,44 @@ extension SubagentComparisonDesktopTests {
     }
 }
 #endif
+
+#if DEBUG
+extension SubagentComparisonDesktopTests {
+    @Test(arguments: [false, true], [false, true])
+    func withheldSupplementHasNoMessageTitleOrSubmissionCopy(_ local: Bool, _ first: Bool) async throws {
+        try await isolated(newChat: first, local: local) { peer in
+            let contents = """
+            Compare arrival dates.
+            Do not show the following supplement to either reviewer.
+            OrchardData731.
+            Quote A: 32 seats, total 448.
+            Quote B: 30 seats, total 510.
+            """
+            let review = try peer.review(contents, supported: true, separate: !first)
+            var draft = review.draft
+            try #require(draft.requiresWithholding && draft.choices.count == 3)
+            #expect(ChatComparisonGrant(review, edited: draft) == nil)
+            draft.choices = [.withheld, .withheld, .main]
+            #expect(ChatComparisonGrant(review, edited: draft) == nil)
+            draft.withholdAll()
+            let grant = try #require(ChatComparisonGrant(review, edited: draft))
+            #expect(grant.withheldIndices == [0, 1, 2] && grant.delivery.conditions.isEmpty)
+            #expect(!grant.matchesOriginal(contents + " Revised."))
+            let id = peer.chat.id
+            if first {
+                let creation = ChatRequest.opening(grant.text, in: peer.chat, id: id,
+                    selection: peer.workspace.turnSelections[id], attached: false)
+                #expect(!creation.automaticallyTitle)
+                try #require(await peer.workspace.createChat(creation) == id)
+            }
+            try #require(await peer.send(grant, first: first))
+            let recorded = try #require(peer.workspace.state.chats.first)
+            #expect(peer.submissions.count == 1 && recorded.messages.last?.text == grant.text)
+            #expect(grant.text.contains("448") && grant.text.contains("510"))
+            for raw in peer.bodies + [recorded.title, grant.text] {
+                #expect(!raw.contains("OrchardData731") && !raw.contains("following supplement") && !raw.contains("Compare arrival dates"))
+            }
+        }
+    }
+}
+#endif

@@ -47,6 +47,22 @@ struct ComparisonScopeScreensTests {
                 for draft in drafts {
                     let name = (english ? "en-" : "zh-") + (draft.mode == .home ? "home-" : "inline-")
                     try await snapshots(draft, prefix: name, defaults: preferences, in: directory)
+                    let restricted = english
+                        ? "Check arrival times.\nDo not show the following supplement to either reviewer.\nOakMemo733."
+                        : "检查到货时间。\n我没有授权两位核对员阅读以下补充说明。\n备注 OakMemo733。"
+                    var isolated = ComparisonDraft(question: restricted, originals: draft.originals, mode: draft.mode)
+                    try #require(isolated.requiresWithholding && isolated.delivery == nil)
+                    isolated.separateChecks = draft.mode == .inline
+                    for decided in [false, true] {
+                        let label = name + (decided ? "kept" : "restricted")
+                        if decided {
+                            isolated.withholdAll()
+                            try #require(isolated.delivery?.conditions.isEmpty == true)
+                        }
+                        let editor = ComparisonScopeEditor(draft: .constant(isolated), supportsSeparateChecks: true)
+                        try await capture(editor, defaults: preferences, choices: 1,
+                                          file: directory.appending(path: label + ".png"))
+                    }
                 }
             }
         }

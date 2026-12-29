@@ -76,6 +76,7 @@ package struct ComparisonDelivery: Equatable, Sendable, Codable {
         guard (version == 2 || version == 3), mode == expected, sources.count == 2,
               sources.allSatisfy(Self.validText), !sources[0].utf8.elementsEqual(sources[1].utf8),
               sourceDigests == sources.map(Self.digest),
+              !sources.contains(where: { ModelInputAudience.isRestricted($0, planning: false) }),
               mode == .home ? originals.isEmpty : originals.elementsEqual(sources, by: { $0.utf8.elementsEqual($1.utf8) }),
               conditions.count <= 48,
               conditions.allSatisfy({ $0.audience != .withheld && Self.validText($0.text) }),
@@ -101,6 +102,8 @@ package struct ComparisonDraft: Equatable, Sendable {
     package let slots: [String]
     package var choices: [ComparisonDelivery.Audience?]
     package let block: Block?
+    /// Local decision only. It cannot be encoded into a request or grant.
+    package let requiresWithholding: Bool
     package var separateChecks = false
 
     package init(question: String, originals: [String], mode: ComparisonDelivery.Mode) {
@@ -109,9 +112,15 @@ package struct ComparisonDraft: Equatable, Sendable {
         self.mode = mode
         slots = Self.paragraphs(question)
         choices = Array(repeating: nil, count: slots.count)
-        if ModelInputAudience.isRestricted(question, planning: false) {
+        let excluded = ModelInputAudience.isRestricted(question, planning: false)
+        // Home reopens the sources independently. Don't let a question
+        // or an unmatched quotation in the other source mask a direct veto.
+        let restrictedSource = originals.contains { ModelInputAudience.isRestricted($0, planning: false) }
+        requiresWithholding = !restrictedSource && excluded && ComparisonSupplement.permitsOriginalsOnly(
+            question: question, slots: slots, originals: originals)
+        if restrictedSource || (excluded && !requiresWithholding) {
             block = .recipient
-        } else if ComparisonIntent.declined(question) {
+        } else if !requiresWithholding && ComparisonIntent.declined(question) {
             block = .delegation
         } else { block = nil }
     }
@@ -130,7 +139,8 @@ package struct ComparisonDraft: Equatable, Sendable {
     package mutating func withholdAll() { choices = Array(repeating: .withheld, count: slots.count) }
 
     package var delivery: ComparisonDelivery? {
-        guard block == nil, choices.count == slots.count, !choices.contains(nil) else { return nil }
+        guard block == nil, choices.count == slots.count, !choices.contains(nil),
+              !requiresWithholding || choices.allSatisfy({ $0 == .withheld }) else { return nil }
         let selected: [ComparisonDelivery.Condition] = zip(slots, choices).compactMap { text, choice in
             guard let choice, choice != .withheld else { return nil }
             return .init(text: text, audience: choice)
