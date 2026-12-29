@@ -35,6 +35,71 @@ struct HomeConfirmedChangeTests {
     }
 
     @Test(arguments: [false, true])
+    func aRouteBindsTwoRolesAndSurvivesAShortCorrection(_ chinese: Bool) async throws {
+        let host = try await fixture()
+        defer { host.cleanup() }
+        var service = host.service
+        let start = await service.store.snapshot()
+        let caller = chinese ? host.peer : host.owner
+        var ask = HomeAgentAction(workspaceID: try #require(start.workspaceID), action: .ask)
+        ask.conversationID = UUID()
+        ask.question = chinese ? "从 Studio 发给 Studio 执行的任务哪些失败了？" :
+            "Which failed jobs were sent from Studio to Studio?"
+        let route = try HomeReplyPlan(ask, in: start, device: caller, now: .now)
+        try members(route, ["f00"], host)
+        _ = try await service.homeAction(ask, device: caller)
+        let state = await service.store.snapshot()
+        for question in ["What about MacBook?", "Switch to MacBook.", "MacBook 呢？", "那改成 MacBook 看看。"] {
+            ask.question = question
+            let pending = try HomeReplyPlan(ask, in: state, device: caller, now: .now)
+            #expect(!pending.supportsGeneration && pending.tasks.isEmpty && pending.page.totalMatches == nil)
+            #expect(pending.page.pendingOrigin?.awaitingRole?.id == host.peer)
+        }
+        ask.question = chinese ? "换成 MacBook 呢？" : "And MacBook?"
+        _ = try await service.homeAction(ask, device: caller)
+        for (question, ids) in [
+            (chinese ? "我说的是发起设备。" : "I meant the target device.", [chinese ? "f10" : "f01"]),
+            (chinese ? "其他条件照旧，列出排队的。" : "Show the queued ones instead.", [chinese ? "q10" : "q01"]),
+            (chinese ? "解除发起端限制。" : "Clear the target filter.", chinese ? ["q00", "q10"] : ["q00", "q01"]),
+            ("How many in total?", chinese ? ["q00", "q10"] : ["q00", "q01"])
+        ] {
+            service = try await AidesService(host: service.host)
+            try await service.homeTick(now: .now)
+            ask.question = question
+            let state = await service.store.snapshot()
+            let plan = try HomeReplyPlan(ask, in: state, device: caller, now: .now)
+            try members(plan, ids, host)
+            _ = try await service.homeAction(ask, device: caller)
+        }
+    }
+
+    @Test func independentRouteFiltersDoNotInferActualExecution() async throws {
+        let host = try await fixture()
+        defer { host.cleanup() }
+        let state = await host.service.store.snapshot()
+        for (question, ids) in [
+            ("List the failed tasks submitted from MacBook to run on Studio.", ["f10"]),
+            ("Which tasks are queued from Studio for execution on MacBook?", ["q01"]),
+            ("请列出从 MacBook 提交到 Studio 的排队任务。", ["q10"]),
+            ("列出从 Studio 发起、交给 MacBook 跑的失败任务。", ["f01"])
+        ] {
+            var ask = HomeAgentAction(workspaceID: try #require(state.workspaceID), action: .ask)
+            ask.conversationID = UUID()
+            ask.question = question
+            let plan = try HomeReplyPlan(ask, in: state, device: host.owner, now: .now)
+            try members(plan, ids, host)
+        }
+        for question in ["List failed jobs sent from Studio or MacBook to Studio.",
+                         "List failed tasks sent from Studio to MacBook Air.",
+                         "List failed tasks sent from Studio and executed on MacBook.",
+                         "从 Studio 发起、没有交给 MacBook 的失败任务。",
+                         "从 MacBook 提交到 Studio 或 MacBook 的排队任务。"] {
+            let turn = state.homeTurn(question, initial: true)
+            #expect(turn.query.assignedTarget == nil, "\(question)")
+        }
+    }
+
+    @Test(arguments: [false, true])
     func aDeviceChangeWithoutARoleIsNotAnAnswerOrAQuery(_ chinese: Bool) async throws {
         let host = try await fixture()
         defer { host.cleanup() }
