@@ -4,6 +4,26 @@ import Foundation
 import Synchronization
 import Vapor
 
+/// V1 forwarded the full question at every step. Existing records keep
+/// their original authorization format for history and usage accounting.
+enum HomeLegacyComparison {
+    static let notice = "Update Aides and review who can receive each part of the question before starting a new comparison."
+
+    #if DEBUG
+    // Synthetic compatibility tests must opt in for their own task.
+    @TaskLocal static var allowReplay = false
+    #endif
+
+    static func permits(_ consent: HomeSubagentConsent?) -> Bool {
+        guard consent == .v1 else { return true }
+        #if DEBUG
+        return allowReplay
+        #else
+        return false
+        #endif
+    }
+}
+
 func registerHomeResearchRoutes(_ api: RoutesBuilder, service: AidesService) {
     api.post("preview") { request in
         let device = try await service.authenticatedDevice(request)
@@ -186,7 +206,7 @@ extension ContextRequest {
     /// Live use also depends on claim validation and re-reading both originals
     /// at handoff. A disabled feature must not prevent loading old receipts.
     var permitsResearchSubagents: Bool {
-        guard SubagentGrant.available, comparisonConsent != nil,
+        guard SubagentGrant.available, let comparisonConsent, HomeLegacyComparison.permits(comparisonConsent),
               needsNewApproval != true, editWaitID == nil, steering.sequence == 0,
               pendingQuestion == nil else { return false }
         return (try? validateFormat()) != nil
@@ -250,6 +270,9 @@ extension HomeComparison {
 extension ServerState {
     fileprivate func researchTarget(_ proposal: HomeResearchProposal, device: UUID, token: UUID) throws -> ResearchTarget {
         try requirePairedDevice(device)
+        guard HomeLegacyComparison.permits(proposal.subagents) else {
+            throw Abort(.conflict, reason: HomeLegacyComparison.notice)
+        }
         guard (proposal.delivery != nil) == (proposal.subagents == .v2) else { throw Abort(.badRequest) }
         if let consent = proposal.subagents {
             guard consent.supportsChecks, proposal.sources?.count == 2 else { throw Abort(.badRequest) }
@@ -308,6 +331,9 @@ extension ServerState {
 
     func validateHomeResearch(_ pin: ContextRequest, model: ModelProfile) throws {
         try requirePairedDevice(pin.deviceID)
+        guard HomeLegacyComparison.permits(pin.homeResearch?.subagents) else {
+            throw Abort(.conflict, reason: HomeLegacyComparison.notice)
+        }
         guard let grant = pin.homeResearch, let index = homeRunOffset(pin.taskID),
               runs[index].submissionDigest == grant.digest, runs[index].submissionID != nil,
               let chat = app.chats.first(where: { $0.id == pin.scope.chatID }),
@@ -405,7 +431,23 @@ extension AidesService {
     }
 
     func researchConfirm(_ review: HomeResearchReview, device: UUID) async throws -> HomeResearchSummary {
-        try await store.update {
+        // The old client may be recovering a lost acknowledgement. An exact
+        // replay can read its receipt under the current device and source
+        // checks. This path cannot consume a ticket or enqueue a new task.
+        if !HomeLegacyComparison.permits(review.proposal.subagents) {
+            return try await store.inspect { state, _ in
+                try state.requirePairedDevice(device)
+                let input = review.proposal
+                guard let run = state.runs.first(where: { $0.submissionID == input.requestID }),
+                      run.chatID == input.chatID, state.context.requests[run.id]?.comparisonConsent == .v1,
+                      run.submissionDigest == (try TaskBasis.fingerprint(review)) else {
+                    throw Abort(.conflict, reason: HomeLegacyComparison.notice)
+                }
+                return try state.researchSummary(.init(workspaceID: input.workspaceID, taskID: run.id,
+                                                       requestID: input.requestID), device: device)
+            }
+        }
+        return try await store.update {
             try $0.acceptResearch(review, device: device, hostInfo: host.deviceDescription, tickets: researchReviews)
         }
     }

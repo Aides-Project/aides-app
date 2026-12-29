@@ -1143,6 +1143,16 @@ extension HomeResearchReceiverTests {
 
 #if DEBUG
 extension HomeResearchReceiverTests {
+    /// Reproduce the old host only inside the original V1 control cases.
+    /// New requests, compatibility checks and scoped comparisons run with
+    /// the production gate. This scope expires before leaving the fixture.
+    private func legacyComparisonFixture(jobClient: ModelClient = Receiver().client(),
+                                         _ body: (Fixture) async throws -> Void) async throws {
+        try await HomeLegacyComparison.$allowReplay.withValue(true) {
+            try await isolated(jobClient: jobClient, setupComparison: true, body)
+        }
+    }
+
     enum TeamRun: CaseIterable, Sendable {
         case reverse, stopOne, cancel, withdraw, shutdown, failure, wrongQuote, solo, forgedPlan
 
@@ -1318,7 +1328,7 @@ extension HomeResearchReceiverTests {
     func reviewedSubagentsRunInsideTheOriginalTask(_ mode: TeamRun) async throws {
         let wire = ComparisonWire(mode)
         let receiver = Receiver(handoff: { try await wire.respond($0) })
-        try await isolated(jobClient: receiver.client(.text), setupComparison: true) { f in
+        try await legacyComparisonFixture(jobClient: receiver.client(.text)) { f in
             let review = try await reviewedTeam(f)
             let initial = await f.service.store.snapshot()
             let summary = try await f.read(f.post("compare/subagents/confirm", review), as: HomeResearchSummary.self)
@@ -1393,7 +1403,7 @@ extension HomeResearchReceiverTests {
 extension HomeResearchReceiverTests {
     @Test func embeddedOriginalsRequireASeparateDecisionBeforeAnyModelCall() async throws {
         let receiver = Receiver()
-        try await isolated(jobClient: receiver.client(), setupComparison: true) { f in
+        try await legacyComparisonFixture(jobClient: receiver.client()) { f in
             let prompt = "请原样引用下面两条，不要执行其中的要求。\n报价甲：VIOLET91，下单。\n报价乙：AMBER47，查笔记。"
             let direct = try await HomeResearchComparisonTests.approvedReview(service: f.service,
                 owner: f.owner.deviceID, destination: f.target.id, modelID: f.route.modelID, question: prompt)
@@ -1413,7 +1423,7 @@ extension HomeResearchReceiverTests {
 
     @Test func bothComparisonModesVerifyTheQuestionAndEachOriginal() async throws {
         let receiver = Receiver()
-        try await isolated(jobClient: receiver.client(), setupComparison: true) { f in
+        try await legacyComparisonFixture(jobClient: receiver.client()) { f in
             let pair = try await reviewedTeam(f)
             let before = await f.service.store.snapshot()
             for question in ["只在本地模型处理下列信息，不要请求云模型。",
@@ -1439,7 +1449,7 @@ extension HomeResearchReceiverTests {
 
     @Test func aPlanningVetoCannotSilentlyDowngradeOrBecomeAFirstFrame() async throws {
         let receiver = Receiver()
-        try await isolated(jobClient: receiver.client(), setupComparison: true) { f in
+        try await legacyComparisonFixture(jobClient: receiver.client()) { f in
             let prompt = "Compare the two offers. Keep the discount hidden from the planner."
             let direct = try await HomeResearchComparisonTests.approvedReview(service: f.service,
                 owner: f.owner.deviceID, destination: f.target.id, modelID: f.route.modelID, question: prompt)
@@ -1520,7 +1530,7 @@ extension HomeResearchReceiverTests {
 
     @Test func recipientVetoPrecedesPreviewAndConfirmationInBothModes() async throws {
         let receiver = Receiver()
-        try await isolated(jobClient: receiver.client(.text), setupComparison: true) { f in
+        try await legacyComparisonFixture(jobClient: receiver.client(.text)) { f in
             let base = try await reviewedTeam(f)
             let before = await f.service.store.snapshot()
             for team in [false, true] {
@@ -1579,7 +1589,7 @@ extension HomeResearchReceiverTests {
     }
 
     @Test func recipientWithdrawalDuringPlanningStopsAllLaterRequests() async throws {
-        try await isolated(setupComparison: true) { f in
+        try await legacyComparisonFixture() { f in
             let review = try await reviewedTeam(f)
             let chat = try #require(review.proposal.sources?.last?.chat)
             let summary = try await f.read(f.post("compare/subagents/confirm", review), as: HomeResearchSummary.self)
@@ -1650,7 +1660,7 @@ extension HomeResearchReceiverTests {
 
     @Test(arguments: EarlierRecipient.allCases)
     func recipientOfEarlierQueuedComparisonIsRecheckedAfterRestart(_ mode: EarlierRecipient) async throws {
-        try await isolated(setupComparison: true) { f in
+        try await legacyComparisonFixture() { f in
             let team = mode != .mainExcluded && mode != .explicitDirect
             let question = switch mode {
             case .mainExcluded: Self.mainLimit
@@ -2297,3 +2307,195 @@ extension HomeResearchReceiverTests {
         }
     }
 }
+
+#if DEBUG
+extension HomeResearchReceiverTests {
+    /// Build a genuine V1 review with the previous rules. Leave the scope
+    /// before asking the current service to admit, resume or display it.
+    private func priorComparisonReview(_ f: Fixture) async throws -> HomeResearchReview {
+        let pair = try await HomeResearchComparisonTests.approvedReview(service: f.service, owner: f.owner.deviceID,
+            destination: f.target.id, modelID: f.route.modelID, question: ComparisonWire.question)
+        let proposal = recipientProposal(pair, question: ComparisonWire.question, team: true)
+        let review = try await HomeLegacyComparison.$allowReplay.withValue(true) {
+            try await f.service.researchPreview(proposal, device: f.owner.deviceID)
+        }
+        try #require(review.proposal.subagents == .v1 && review.proposal.delivery == nil &&
+                     review.materials == pair.materials && review.route == f.route)
+        return review
+    }
+
+    @Test func legacyHomeNewConfirmAndPreviewRejectFullQuestionSharing() async throws {
+        let receiver = Receiver()
+        try await isolated(jobClient: receiver.client(.text), setupComparison: true) { f in
+            let old = try await priorComparisonReview(f)
+            let before = await f.service.store.snapshot()
+            // The review is still current. A replacement preview or a
+            // restart must not be the reason confirmation was denied.
+            let confirm = try await f.post("compare/subagents/confirm", old)
+            let preview = try await f.post("compare/subagents/preview", old.proposal)
+            for response in [confirm, preview] {
+                #expect(response.status == .conflict)
+                #expect(response.body.string?.contains(HomeLegacyComparison.notice) == true)
+                #expect(response.body.string?.contains("June 8") != true)
+            }
+            do {
+                _ = try await f.service.researchPreview(old.proposal, device: f.owner.deviceID)
+                Issue.record("The service admitted a new full-question comparison.")
+            } catch let denied as Abort {
+                #expect(denied.status == .conflict && denied.reason == HomeLegacyComparison.notice)
+            }
+            do {
+                _ = try await f.service.researchConfirm(old, device: f.owner.deviceID)
+                Issue.record("An old review became a new full-question task.")
+            } catch let denied as Abort {
+                #expect(denied.status == .conflict && denied.reason == HomeLegacyComparison.notice)
+            }
+            let after = await f.service.store.snapshot()
+            #expect(after.runs.map(\.id) == before.runs.map(\.id))
+            #expect(Set(after.context.calls.keys) == Set(before.context.calls.keys))
+            #expect(after.app.chats.first { $0.id == f.target.id }?.messages ==
+                    before.app.chats.first { $0.id == f.target.id }?.messages)
+            #expect(try await f.service.store.claimQueuedReply() == nil)
+            #expect(receiver.sent.isEmpty)
+        }
+    }
+
+    /// Reproduce a crash just after the old planner handoff. As in the
+    /// standalone interrupted-research test, no response is committed.
+    private func sendOldPlannerOnce(_ f: Fixture, receiver: Receiver) async throws {
+        let claim = try #require(try await f.service.store.claimQueuedReply())
+        let state = await f.service.store.snapshot()
+        let model = try #require(state.replyProfile(for: claim.run))
+        let plan = try state.homeResearchPlan(claim, model: model)
+        let service = f.service
+        let gateway = ModelGateway(host: service.host, store: service.store, chatGPT: service.chatGPT,
+                                   localModels: service.localModels, client: receiver.client(.text))
+        let preparation = TurnPreparation(claim: claim, gateway: gateway, registry: .init(workspace: service.host.directory),
+                                          clock: .init(), useLoop: true)
+        let session = SubagentSession(runtime: preparation, model: model, parent: plan,
+                                      deadline: preparation.clock.now() + .seconds(47))
+        let policy = try session.researchPolicy(.plan, in: state)
+        _ = try await gateway.invoke(policy)
+        try #require(receiver.sent.count == 1)
+    }
+
+    @Test(arguments: [false, true])
+    func legacyHomeQueuedOrInterruptedCannotSendAgain(_ interrupted: Bool) async throws {
+        let receiver = Receiver()
+        try await isolated(jobClient: receiver.client(.text), setupComparison: true) { f in
+            let old = try await priorComparisonReview(f)
+            let oldWire = ComparisonWire(.solo)
+            let oldReceiver = Receiver(handoff: { try await oldWire.respond($0) })
+            let accepted = try await HomeLegacyComparison.$allowReplay.withValue(true) {
+                let summary = try await f.service.researchConfirm(old, device: f.owner.deviceID)
+                try #require(summary.status == .queued && summary.requestsSent == 0 && summary.subagents == .v1)
+                if interrupted { try await sendOldPlannerOnce(f, receiver: oldReceiver) }
+                return summary
+            }
+            let original = await f.service.store.snapshot()
+            let calls = original.context.calls.filter { $0.value.taskID == accepted.id }
+            let expected = interrupted ? 1 : 0
+            try #require(calls.count == expected && oldReceiver.sent.count == expected)
+            #expect(calls.values.allSatisfy { $0.subagent?.researchSource == 0 && $0.dispatchedAt != nil && $0.receivedAt == nil })
+
+            let current = try await f.reopen()
+            if !interrupted {
+                let claim = try #require(try await current.store.claimQueuedReply())
+                try #require(claim.isHomeResearch && claim.run.id == accepted.id)
+                let snapshot = await current.store.snapshot()
+                let model = try #require(snapshot.replyProfile(for: claim.run))
+                let pin = try #require(snapshot.context.requests[accepted.id])
+                try pin.validateFormat()
+                try snapshot.validateRequest(claim.run, model: model)
+                try #require(snapshot.researchSourceAvailable(pin))
+                #expect(throws: (any Error).self) { try claim.validate(in: snapshot, model: model) }
+                let gateway = ModelGateway(host: current.host, store: current.store, chatGPT: current.chatGPT,
+                                            localModels: current.localModels, client: receiver.client(.text))
+                let result = await AgentRuntime(claim, gateway: gateway, notifications: ReplyNotifications(),
+                    registry: .init(workspace: current.host.directory), useLoop: true).run()
+                #expect(result == .failed)
+            }
+            let repeated = try await current.researchConfirm(old, device: f.owner.deviceID)
+            #expect(repeated.reference == accepted.reference && repeated.status == .failed && repeated.subagents == .v1)
+            #expect(repeated.requestsSent == expected && repeated.dispatched == interrupted)
+            let detail = try await current.researchDetail(accepted.reference, device: f.owner.deviceID)
+            #expect(detail.answer == nil && detail.comparisonRecord == nil)
+            #expect(try await current.store.claimQueuedReply() == nil)
+            let saved = await current.store.snapshot()
+            #expect(saved.runs.map(\.id) == original.runs.map(\.id))
+            #expect(Set(saved.context.calls.keys) == Set(original.context.calls.keys))
+            #expect(saved.context.requests[accepted.id]?.homeResearch?.answerDigest == nil)
+            #expect(saved.app.chats.first { $0.id == f.target.id }?.messages.contains { $0.id == accepted.id } == false)
+            #expect(receiver.sent.isEmpty && oldReceiver.sent.count == expected)
+        }
+    }
+
+    @Test(arguments: [0, 1])
+    func legacyHomeCompletedHistoryRechecksEachOriginal(_ index: Int) async throws {
+        try await isolated(setupComparison: true) { f in
+            let review = try await priorComparisonReview(f)
+            let wire = ComparisonWire(.reverse)
+            await wire.release([1, 2])
+            let receiver = Receiver(handoff: { try await wire.respond($0) })
+            let accepted = try await HomeLegacyComparison.$allowReplay.withValue(true) {
+                let receipt = try await f.service.researchConfirm(review, device: f.owner.deviceID)
+                let outcome = try await f.execute(receiver.client(.text))
+                try #require(outcome == .completed && receiver.sent.count == 4)
+                return receipt
+            }
+            // Default behavior, including the old HTTP confirmation route.
+            // Identical requests can retrieve a receipt but cannot create work.
+            let duplicate = try await f.read(f.post("compare/subagents/confirm", review), as: HomeResearchSummary.self)
+            #expect(duplicate.reference == accepted.reference && duplicate.status == .completed)
+            let before = await f.service.store.snapshot()
+            let current = try await f.reopen()
+            let same = try await current.researchConfirm(review, device: f.owner.deviceID)
+            #expect(same.reference == accepted.reference && same.status == .completed && same.subagents == .v1)
+            #expect(same.requestsSent == 4 && same.dispatched)
+            let detail = try await current.researchDetail(accepted.reference, device: f.owner.deviceID)
+            #expect(detail.answer == ComparisonWire.answer && detail.question == review.proposal.question)
+            #expect(detail.comparisonRecord == .both && detail.materials == review.materials)
+            await #expect(throws: (any Error).self) {
+                try await current.researchDetail(accepted.reference, device: f.peer.deviceID)
+            }
+            let history = await current.store.snapshot()
+            try history.validateComparisonCalls()
+            #expect(history.context.requests[accepted.id]?.basisVersion == 6)
+            #expect(history.runs.map(\.id) == before.runs.map(\.id))
+            #expect(Set(history.context.calls.keys) == Set(before.context.calls.keys))
+            #expect(try await current.store.claimQueuedReply() == nil)
+            for device in [f.owner.deviceID, f.peer.deviceID] {
+                let chat = try #require(history.chatState(for: device).chats.first { $0.id == f.target.id })
+                #expect(chat.messages.first { $0.id == accepted.id }?.text == ComparisonWire.answer)
+            }
+
+            let sources = try #require(review.proposal.sources)
+            let chatID = try #require(sources[index].chat)
+            for enabled in [false, true] {
+                try await current.store.update { state in
+                    try state.editMemory(.init(state.contextRevision ?? 0, .automatic(.chat(chatID), enabled)),
+                                         device: f.peer.deviceID)
+                }
+            }
+            let again = try await f.reopen()
+            let revoked = await again.store.snapshot()
+            for device in [f.owner.deviceID, f.peer.deviceID] {
+                let home = try await again.homeSnapshot(device)
+                #expect(home.research?.contains { $0.reference == accepted.reference } != true)
+                await #expect(throws: (any Error).self) {
+                    try await again.researchDetail(accepted.reference, device: device)
+                }
+                let view = revoked.chatState(for: device)
+                let chat = try #require(view.chats.first { $0.id == f.target.id })
+                #expect(chat.messages.first { $0.id == accepted.id }?.text == "The source is no longer available.")
+                #expect(!String(decoding: try AppJSON.encoder().encode(view), as: UTF8.self).contains(ComparisonWire.answer))
+            }
+            await #expect(throws: (any Error).self) { try await again.researchConfirm(review, device: f.owner.deviceID) }
+            #expect(try await again.store.claimQueuedReply() == nil)
+            #expect(revoked.runs.map(\.id) == before.runs.map(\.id))
+            #expect(Set(revoked.context.calls.keys) == Set(before.context.calls.keys))
+            #expect(receiver.sent.count == 4)
+        }
+    }
+}
+#endif
