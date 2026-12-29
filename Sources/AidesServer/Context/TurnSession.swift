@@ -42,11 +42,6 @@ struct ReadConditions: Sendable {
         let allowed: Set<SourceLocation>
         if let projection {
             allowed = [projection.source]
-        } else if comparisonStride != nil, pages.count == 2,
-                  ListTitleComparison.wholeLists(raw, lists: pages) {
-            // The stride proof already requires two distinct live, named and
-            // explicitly approved operations. Also require both entire lists.
-            allowed = Set(pages.map(\.location))
         } else {
             allowed = CloudListPopulation(lists: pages).resolve(raw)
         }
@@ -58,7 +53,9 @@ struct ReadConditions: Sendable {
     var probeNamedList: UUID? { namedList }
     #endif
     var rowCeiling: Int?
-    private(set) var comparisonStride: Int?
+    private(set) var titleComparison: ListTitleComparison.Bound?
+    private(set) var unresolvedComparison = false
+    var comparisonStride: Int? { titleComparison?.width }
     enum Continuation { case pair, total, all }
     private(set) var continuation: Continuation?
     // A per-request bound and the extent of a projection are independent.
@@ -129,7 +126,27 @@ struct ReadConditions: Sendable {
         // A ban on future lookups alone need not discard a delivered read.
         if revising, raw == text, Self.reuseOnly(text) { readOnly = true; return }
         if revising, LookupScope(text) == .messageOnly { forbidden = true; return }
-        recordRestriction = RecordRestriction(raw, direct: text, operations: operations, cloudLists: cloudLists)
+        // A fully parsed aggregate instruction has no row predicate. In
+        // particular “分别查” is a division of work, not a “别查” veto.
+        // Actual vetoes and constraints cannot be dropped from the grammar.
+        switch ListTitleComparison.resolve(raw, lists: operations.filter(Self.pagedList)) {
+        case .unrelated:
+            recordRestriction = RecordRestriction(raw, direct: text, operations: operations, cloudLists: cloudLists)
+        case .unresolved:
+            unresolvedComparison = true
+            forbidden = true
+            return
+        case .bound(let pair):
+            guard !forbidden, !revising, !methodLists, !matches(Self.deferred) else {
+                forbidden = true
+                return
+            }
+            readOnly = true
+            titleComparison = pair
+            rowCeiling = pair.width
+            scope = Set(pair.revisions.keys.map(\.id))
+            return
+        }
         if recordRestriction?.resolved == false { forbidden = true }
         defer {
             if cloudLists { bindCloudPages(raw, operations: operations) }
@@ -175,12 +192,6 @@ struct ReadConditions: Sendable {
         if text == raw, raw.utf8.count <= 1024, !prior, !revising,
            recordRestriction == nil, !method, !matches(noRead) {
             let direct = text.lowercased()
-            if !conditional, requestedPages.isEmpty, !forbidden,
-               let stride = ListTitleComparison.stride(direct, lists: operations.filter(Self.pagedList)),
-               rowCeiling == nil || rowCeiling == stride {
-                comparisonStride = stride
-                rowCeiling = stride
-            }
             if let width = Self.explicitStride(direct) {
                 rowCeiling = min(rowCeiling ?? width, width)
                 if let request = Self.projectedList(direct, width: width) {
@@ -642,6 +653,7 @@ struct ReadConditions: Sendable {
 
     private func excludes(_ action: ComponentContextRead) -> Bool {
         if excludedCloudPages.contains(action.location) { return true }
+        if let titleComparison, !titleComparison.contains(action) { return true }
         if let recordRestriction, !recordRestriction.targets.contains(action.location) { return true }
         if let target = methodPages.target, target != action.location { return true }
         if scope?.contains(action.binding.id) == false { return true }
@@ -1028,8 +1040,9 @@ struct ReadConditions: Sendable {
                   args.keys.allSatisfy({ $0 == "offset" || $0 == "limit" }) else { return false }
             if projection.extent == .firstPage, args["limit"] != .int(projection.stride) { return false }
         }
-        if let comparisonStride {
-            guard let args = input?.objectValue, args["limit"] == .int(comparisonStride),
+        if let titleComparison {
+            guard titleComparison.contains(action), let args = input?.objectValue,
+                  args["limit"] == .int(titleComparison.width),
                   args.keys.allSatisfy({ $0 == "limit" || $0 == "offset" }) else { return false }
         }
         let cap = pageLimit(action.location)
@@ -1048,6 +1061,8 @@ struct ReadConditions: Sendable {
     func permitsSource(_ operation: Lookup.Operation, _ target: SourceLocation?) -> Bool {
         guard !forbidden else { return false }
         if let target, excludedCloudPages.contains(target) { return false }
+        if operation == .read_operation, let titleComparison,
+           target.map(titleComparison.revisions.keys.contains) != true { return false }
         if operation == .read_operation, let recordRestriction, target.map(recordRestriction.targets.contains) != true { return false }
         if operation == .read_operation, let required = methodPages.target, target != required { return false }
         guard let scope else { return true }
@@ -2289,7 +2304,7 @@ struct TurnSession: Sendable {
         case .ready:
             guard let cap = conditions?.rowCeiling else { return nil }
             if let stride = conditions?.comparisonStride {
-                return "Use limit \(stride) per list, starting at offset 0. Continue separately only when that list hasMore, using offset plus returned."
+                return "Read only titles. Use limit \(stride) on each list from offset 0. Continue each independently only when hasMore is true, at offset plus returned. If either list is incomplete, report the gap and do not infer uniqueness."
             }
             if let pages = conditions?.requestedPages, pages.count > 1 {
                 return "Each named list has a separate first-page count. Do not combine their rows or limits."
@@ -2300,9 +2315,11 @@ struct TurnSession: Sendable {
                 return "Earlier user limit verified. Effective first-page limit at most \(cap)."
             }
             return "For the requested list use a first page with limit at most \(cap)."
+        case .denied where conditions?.unresolvedComparison == true:
+            return "No list read is permitted for this comparison. Respect any exclusions. Clarify the two selected lists, title-only output and per-list page size if needed. Do not infer missing results."
         case .denied where conditions?.recordRestriction?.needsExactList == true:
             return "The named list could not be matched to one approved source. Ask the user to select that list. Do not substitute another list or claim there was no match."
-        case .denied: return "The user forbids lookup. No read is permitted. Do not claim a prerequisite was checked."
+        case .denied: return "No read is permitted for this request. Respect exclusions. If the intended source or scope is unclear, ask before reading. Do not claim a prerequisite was checked."
         case .missing:
             if methodNeedsTarget {
                 return "Do not read. Ask which list to use. Keep any count the user specified."
@@ -2537,12 +2554,15 @@ struct TurnSession: Sendable {
     /// All outbound representations of a read pass through the same
     /// evidence check, including the first plan rebuilt from a checkpoint.
     func modelText(_ item: ContextItem, planning: Bool) throws -> String {
-        guard !local, item.kind == .reference,
+        guard !local || conditions?.titleComparison != nil, item.kind == .reference,
               case let .operation(target, revision) = provenance[item.source] else { return item.text }
         let op = try catalog.operation(target)
         guard ReadConditions.pagedList(op) else { return item.text }
         let view: CloudListView
-        if let row = conditions?.recordRestriction, row.existenceCheck || row.requestedColumn(for: target) != nil ||
+        if let pair = conditions?.titleComparison {
+            guard pair.contains(op) else { throw CheckpointError() }
+            view = .comparedTitles(offset: try titleSequence(op, through: item.source)?.lastOffset)
+        } else if let row = conditions?.recordRestriction, row.existenceCheck || row.requestedColumn(for: target) != nil ||
             (row.exactTitleRead && checked.contains { $0.target == target && $0.outcome == .noMatch &&
                 $0.points.first?.location == item.source }) {
             view = .presence(row)
@@ -2554,7 +2574,7 @@ struct TurnSession: Sendable {
         } else if ListTitleComparison.requested(question, lists: catalog.operations.filter(approvedCloudList)) {
             view = .comparedTitles(offset: try titleSequence(op, through: item.source)?.lastOffset)
         } else { return item.text }
-        guard approvedCloudList(op), revision == op.revision,
+        guard local || approvedCloudList(op), revision == op.revision,
               conditions?.permitsSource(.read_operation,target) == true,
               let read = checked.first(where: { $0.target == target && $0.points.first?.location == item.source })
         else { throw CheckpointError() }
@@ -2919,6 +2939,15 @@ struct TurnSession: Sendable {
     // for a separate, explicitly requested first page.
     var pendingPage: Bool {
         if nextPage != nil { return true }
+        if let pair = conditions?.titleComparison {
+            // Rebuild both prefixes independently. An incomplete sibling or
+            // a stopped child must not imply that a title is unique.
+            for target in pair.revisions.keys {
+                guard let op = try? catalog.operation(target), pair.contains(op),
+                      let proof = try? titleSequence(op), proof.complete else { return true }
+            }
+            return false
+        }
         if let required = conditions?.recordRestriction?.targets, required.count > 1 {
             // Two addresses with one literal still need independent evidence.
             // An absent result for one cannot be answered using its namesake.
@@ -2948,8 +2977,9 @@ struct TurnSession: Sendable {
     }
 
     private func permitsPage(_ op: ComponentContextRead, input: CJ?) -> Bool {
-        if let width = conditions?.comparisonStride, let offset = input?["offset"]?.intValue, offset != 0 {
-            guard request.steering.sequence == 0, readBarrier == .ready,
+        if let pair = conditions?.titleComparison, let offset = input?["offset"]?.intValue, offset != 0 {
+            let width = pair.width
+            guard pair.contains(op), request.steering.sequence == 0, readBarrier == .ready,
                   let proof = try? titleSequence(op), !proof.complete, proof.stride == width,
                   proof.ids.count == offset else { return false }
             return conditions?.permitsPage(op, input: input, next: (offset, width)) == true
@@ -4307,7 +4337,8 @@ extension TurnSession {
         let limit: Int
         if let nextPage, nextPage.target == target, nextPage.offset == stride {
             limit = min(stride, nextPage.limit)
-        } else if conditions?.comparisonStride == stride, request.steering.sequence == 0 {
+        } else if let pair = conditions?.titleComparison, pair.contains(action),
+                  pair.width == stride, request.steering.sequence == 0 {
             limit = stride
         } else {
             // A request for a capped prefix or a selected record can never

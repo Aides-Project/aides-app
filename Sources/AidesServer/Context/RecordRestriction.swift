@@ -497,6 +497,9 @@ struct RecordRestriction: Equatable, Sendable {
                   fields["filter"]?["type"] == .string("object") || fields["where"]?["type"] == .string("array"),
                   lookup.locations.insert(op.location).inserted
             else { return RowLookup(title: title) }
+            if let excluded = read?.excludedName, op.localListNoun == excluded || Self.names(op, excluded) {
+                return RowLookup(title: title)
+            }
             if let read, !read.projections.isEmpty {
                 guard read.projections.count == names.count, op.explicit else { return RowLookup(title: title) }
                 let outputIndex: Int

@@ -19,6 +19,7 @@ struct TitleReadIntent {
     var allowAuthorizedSubset = false
     var column: String?
     var choices: Set<String>?
+    var excludedName: String?
     // Each named list may have a different permitted output column.
     var projections: [(field: String, kind: String?)] = []
 
@@ -172,6 +173,7 @@ struct TitleReadIntent {
         // A source restriction, a single shared title and one yes/no
         // question are a complete predicate. Both names still have to bind.
         let labels = parts.map { $0.trimmingCharacters(in: .whitespaces) }
+        if let request = explicitTitleCheck(labels) { return request }
         if let scope = presenceAcrossLists(labels) { return scope }
         if let first = labels.first, let pair = first.wholeMatch(of:
             /(?:请)?[仅只](?:用|查|使用|查看)(?:已经|已)?(?:选中|选择|勾选)(?:的)?\s*([\p{L}_-]{1,32}?)\s*[和与及、]\s*([\p{L}_-]{1,32})/) {
@@ -219,6 +221,58 @@ struct TitleReadIntent {
                !direct.contains(/(?:吗|[？?])\s*$|^我想确认|^只查/) { return .conflict }
         }
         return .bound(read)
+    }
+
+    // A decline of assistance is not a source restriction. Consume it
+    // only as a complete clause and keep it effective in the runtime.
+    static func declinesHelpers(_ text: String) -> Bool {
+        text.wholeMatch(of:
+            /(?:i (?:do not|don['’]t) want (?:any )?|(?:please )?(?:do not|don['’]t) (?:use|ask|start) (?:any )?|no )(?:helpers?|assistants?|sub-?agents?)/.ignoresCase()) != nil ||
+            text.wholeMatch(of: /也?(?:不要|请勿|别|不用)(?:启动|使用|开|调用)?(?:子助手|助手|子代理|子任务)/) != nil
+    }
+
+    /// Source, selector and visible output are separate. An explicit
+    /// missing-list policy can allow an incomplete existence check, never
+    /// a substitute list, a wider query or another output column.
+    private static func explicitTitleCheck(_ clauses: [String]) -> Resolution? {
+        let body = clauses.filter { !declinesHelpers($0) }
+        guard let first = body.first else { return nil }
+        if let search = first.wholeMatch(of:
+            /(?:please )?(?:(?:have|ask|let) (?:separate|two|2) (?:assistants|helpers|sub-?agents) (?:to )?)?(?:look|search|check) for (?:the )?exact title (.+?) in ([a-z0-9_-]{1,48}) and (?:in )?([a-z0-9_-]{1,48})/.ignoresCase()) {
+            guard let title = literal(search.1), search.2.lowercased() != search.3.lowercased() else { return .conflict }
+            let gap = body.dropFirst().joined(separator: " ").lowercased()
+            guard gap.wholeMatch(of:
+                /if (?:a|either) (?:list|table) is unavailable (?:leave it marked|mark it) (?:unchecked|unverified)/) != nil
+            else { return .conflict }
+            return .bound(Self(source: .selected([String(search.2), String(search.3)]), title: title,
+                               presence: true, allowAuthorizedSubset: true))
+        }
+        if let search = first.wholeMatch(of:
+            /(?:please )?(?:look in|check|search) ([a-z0-9_-]{1,48}) and ([a-z0-9_-]{1,48})(?: yourself)? for (?:the )?exact title (.+)/.ignoresCase()) {
+            guard let title = literal(search.3), search.1.lowercased() != search.2.lowercased(),
+                  body.count == 2, body[1].wholeMatch(of:
+                    /(?:confirm|report|tell me) which (?:list has|lists have) a match/.ignoresCase()) != nil
+            else { return .conflict }
+            return .bound(Self(source: .selected([String(search.1), String(search.2)]), title: title, presence: true))
+        }
+        if let task = first.wholeMatch(of:
+            /请?[仅只](?:查[看询]?|读取?)\s*([\p{L}_-]{1,32}?)\s*[里中](?:题为|标题为)\s*(.+?)\s*的(?:记录|条目)的(.+)/) {
+            guard let title = literal(task.2), let column = outputField(task.3), body.count <= 2 else { return .conflict }
+            var read = Self(source: .selected([String(task.1)]), title: title, column: column)
+            if body.count == 2 {
+                guard let veto = body[1].wholeMatch(of:
+                    /也?(?:不要|请勿|别)(?:查[看询]?|读取?)\s*([\p{L}_-]{1,32})/),
+                      veto.1.lowercased() != task.1.lowercased() else { return .conflict }
+                read.excludedName = String(veto.1)
+            }
+            return .bound(read)
+        }
+        // Do not treat a malformed exact selector as permission to list
+        // rows. A separate "For the exact title ..." field query is parsed below.
+        if body.contains(where: {
+            $0.contains(/\b(?:look|search|check) for (?:the )?exact title\b|\b(?:look in|check|search) .+ and .+ for (?:the )?exact title\b|[里中]题为/.ignoresCase())
+        }) { return .conflict }
+        return nil
     }
 
     /// Independent existence checks are exact-title reads. A compound
