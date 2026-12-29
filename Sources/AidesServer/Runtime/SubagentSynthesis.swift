@@ -8,8 +8,10 @@ extension TurnSession {
               let root = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
               root["spawn"] != nil else { return nil }
         guard !subagentMenu.isEmpty else { throw SubagentProtocol.Invalid() }
-        do { return try SubagentProtocol.spawn(text, local: local) }
-        catch { throw SubagentProtocol.Invalid() }
+        do {
+            guard let jobs = try SubagentProtocol.spawn(text, local: local) else { return nil }
+            return try SubagentMessage(base.currentMessage.text).initialAssignments(jobs)
+        } catch { throw SubagentProtocol.Invalid() }
     }
 
     mutating func noteInterruptedTeam() {

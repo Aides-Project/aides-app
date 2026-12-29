@@ -1,43 +1,142 @@
+import AidesCore
 import Foundation
 
-/// User-directed output minimization, independent of whether the parent
-/// delegates. Only stride() can additionally bind an explicit page width,
-/// never select an operation or replace its authorization checks.
+/// The assistant count, the per-list page width and the output column have
+/// different roles. Resolve them once against the two selected operations.
+/// This description can only narrow the ordinary read and dispatch grants.
 enum ListTitleComparison {
+    struct Bound: Sendable {
+        let revisions: [SourceLocation: Int]
+        let width: Int
+
+        func contains(_ op: ComponentContextRead) -> Bool {
+            guard let revision = revisions[op.location] else { return false }
+            return op.revision == revision && op.listStringFields.contains("title")
+        }
+    }
+
+    enum Resolution {
+        case unrelated, unresolved, bound(Bound)
+    }
+
     static func requested(_ raw: String, lists: [ComponentContextRead]) -> Bool {
+        switch resolve(raw, lists: lists) {
+        case .bound: return true
+        case .unresolved: return false
+        case .unrelated: break
+        }
         let names = lists.filter { $0.listStringFields.contains("title") }.flatMap {
             [$0.component, $0.connectorName, $0.localListNoun].compactMap { $0 }
         }
         return matches(raw, names: names)
     }
 
-    /// Bind one explicit page width to two individually named, already
-    /// selected storage lists. A first-page instruction, a separate total,
-    /// or a second number must never become a continuation.
     static func stride(_ raw: String, lists: [ComponentContextRead]) -> Int? {
-        let text = raw.lowercased()
-        guard lists.count == 2, Set(lists.map(\.location)).count == 2,
-              lists.allSatisfy({ $0.explicit && $0.effects == "read" && !$0.mutatingAction &&
-                  $0.listStringFields.contains("title") && $0.revision != nil }),
-              requested(text, lists: lists),
-              text.contains(/\b(?:unique|common|intersection|overlap|differences?)\b|独有|共同|共有|交集|差集|都有/),
-              let names = text.firstMatch(of: /\b([\p{L}0-9_-]+)\s+(?:and|&)\s+([\p{L}0-9_-]+)\b|(?:列出|对比|比较|找出)([\p{L}0-9_-]+?)[和与、]([\p{L}0-9_-]+?)的标题/)
-        else { return nil }
-        let tokens = [names.1 ?? names.3, names.2 ?? names.4].compactMap { $0.map { String($0) } }
-        let targets = tokens.compactMap { token -> ComponentContextRead? in
-            let matching = lists.filter { $0.hasListName(token) || $0.localListNoun == token }
-            return matching.count == 1 ? matching.first : nil
+        guard case let .bound(pair) = resolve(raw, lists: lists) else { return nil }
+        return pair.width
+    }
+
+    /// A suspected paged title comparison with an unknown operand must
+    /// never turn into a generic row read. A quoted example cannot supply
+    /// a missing address, page instruction or field.
+    static func resolve(_ raw: String, lists: [ComponentContextRead]) -> Resolution {
+        guard !lists.isEmpty else { return .unrelated }
+        let direct = RecallPolicy.direct(raw)
+        let text = direct.lowercased()
+        guard text.contains(/\btitles?\b|标题/),
+              text.contains(/\b(?:pages?|paging|at a time)\b|每页|每次|分页/) else { return .unrelated }
+        guard raw.utf8.count <= 1024, raw == direct, let request = Request(text) else {
+            let paired = text.contains(/\b(?:unique|common|shared|intersection|overlap|differences?|both lists|each list)\b|独有|特有|共同|共有|交集|差集|都有|各自|两(?:个列表|张表|表)/)
+            return paired ? .unresolved : .unrelated
         }
-        guard Set(targets.map(\.location)).count == 2 else { return nil }
-        let sizes = text.matches(of: /\bpages of ([a-z0-9-]+)\b|\b([a-z0-9-]+) (?:rows|records|entries) per page\b|每页\s*([一二两三四五六七八九十0-9]+)\s*[行条]/)
-        guard sizes.count == 1, let m = sizes.first, let token = m.1 ?? m.2 ?? m.3 else { return nil }
-        var rest = text
-        rest.removeSubrange(m.range)
-        // Swift's Unicode digit class also matches 两. A reference to
-        // both named lists is not a second quantity of records or pages.
-        rest = rest.replacing(/两(?:个列表|张表|份清单)|\bboth lists\b/, with: " ")
-        guard !rest.contains(/\d|\b(?:one|two|three|four|five|ten|first|at most|only the first)\b|[一三四五六七八九十前]|两[条行]/) else { return nil }
-        return (Int(token) ?? ReadConditions.smallCounts[String(token)]).flatMap { (1...500).contains($0) ? $0 : nil }
+        guard lists.count == 2 else { return .unresolved }
+        var revisions = [SourceLocation: Int]()
+        for name in request.names {
+            // A shared alias cannot be resolved by the other table's name.
+            let matches = lists.filter { $0.hasListName(name) || $0.localListNoun == name }
+            guard matches.count == 1, let op = matches.first, op.explicit, !op.privateTurn,
+                  ReadConditions.pagedList(op), op.effects == "read", !op.mutatingAction,
+                  op.listStringFields.contains("title"), let revision = op.revision,
+                  revisions.updateValue(revision, forKey: op.location) == nil else { return .unresolved }
+        }
+        return .bound(Bound(revisions: revisions, width: request.width))
+    }
+
+    private struct Request {
+        let names: [String]
+        let width: Int
+
+        init?(_ text: String) {
+            // Consume whole clauses, in any order. Assistant ordinals are
+            // recognized only in the assignment, never as page counts.
+            var sources: [String]?
+            var count: Int?
+            for part in text.split(whereSeparator: { ".,!?;，。！？；\n".contains($0) }) {
+                let clause = part.trimmingCharacters(in: .whitespaces)
+                // “列出共同标题和各自独有的标题” describes the output.
+                // Its two groups are not connector names.
+                if Self.output(clause) { continue }
+                if let names = Self.pair(clause) {
+                    guard sources == nil else { return nil }
+                    sources = names
+                } else if let token = Self.pageSize(clause) {
+                    guard count == nil, let n = Int(token) ?? ReadConditions.smallCounts[token],
+                          (1...500).contains(n) else { return nil }
+                    count = n
+                } else { return nil }
+            }
+            guard let sources, let count else { return nil }
+            names = sources
+            width = count
+        }
+
+        private static func pair(_ clause: String) -> [String]? {
+            if let pair = clause.wholeMatch(of:
+                /(?:please )?(?:have|let|ask) (?:one|an?|the first) (?:assistant|sub-?agent) (?:to )?(?:read|check) ([a-z0-9_-]{1,48}) and (?:a second|another|the second)(?: (?:assistant|sub-?agent))? (?:to )?(?:read|check) ([a-z0-9_-]{1,48})/) {
+                return [String(pair.1), String(pair.2)]
+            }
+            if let pair = clause.wholeMatch(of:
+                /(?:please )?(?:read|check|compare|list|show|report|find|return) (?:(?:only )?(?:(?:the|all) )?titles (?:in|from|of|across) )?([a-z0-9_-]{1,48}) (?:and|&) ([a-z0-9_-]{1,48})(?: separately)?/) {
+                return [String(pair.1), String(pair.2)]
+            }
+            if let pair = clause.wholeMatch(of:
+                /(?:请|让|请让)?(?:(?:两|二|2)(?:位|名|个)?(?:助手|子任务|子代理))?(?:分别|分头|各自|并行|独立)?(?:列出|对比|比较|找出|查[看询找]?|读取?|核对|检查)\s*([\p{L}\p{N}_-]{1,48}?)\s*[和与及、]\s*([\p{L}\p{N}_-]{1,48}?)\s*的(?:全部|所有)?标题/) {
+                return [String(pair.1), String(pair.2)]
+            }
+            return nil
+        }
+
+        private static func pageSize(_ clause: String) -> String? {
+            if let page = clause.wholeMatch(of:
+                /(?:for each (?:list|table) )?(?:(?:use|read|check) )?pages of ([a-z0-9-]{1,20})(?: (?:rows|entries|records))?/) {
+                return String(page.1)
+            }
+            if let page = clause.wholeMatch(of:
+                /(?:for each (?:list|table) )?(?:(?:page through|read|check|use) )?(?:(?:each|both) (?:lists?|tables?) )?([a-z0-9-]{1,20}) (?:rows?|entries|records?) (?:per page|at a time)/) {
+                return String(page.1)
+            }
+            if let page = clause.wholeMatch(of:
+                /(?:每(?:个列表|张表|份清单|表))?每(?:页|次)\s*(?:读[取]?|查[看]?|取)?\s*([一二两三四五六七八九十百0-9]{1,10})\s*[条行](?:记录)?/) {
+                return String(page.1)
+            }
+            return nil
+        }
+
+        private static func output(_ clause: String) -> Bool {
+            if clause.wholeMatch(of:
+                /(?:do not (?:include|show|return)|no) (?:any )?other (?:columns|fields)|(?:不用|不必|不要|无需|别)(?:给我|显示|提供|返回|列出|包含)?(?:正文|其他字段|其他列)/) != nil { return true }
+            // Only presentation terms. No actions, extra fields, row
+            // predicates, quantities, negated reads, or source labels.
+            if clause.wholeMatch(of:
+                /(?:请|另|再|列出|指出|哪些|显示|给我|只要|仅|只|全部|所有|两表|两张表|两个列表|都有|共同|共有|交集|差集|重复|分别|各自|特有|独有|标题|和|与|及|的|并|、|\s)+/) != nil { return true }
+            let words: Set<Substring> = [
+                "and", "which", "what", "are", "is", "in", "on", "to", "of", "the", "each", "both", "lists",
+                "tables", "list", "titles", "title", "all", "only", "show", "me", "report", "identify", "find",
+                "give", "return", "compare", "group", "grouped", "into", "by", "common", "shared", "unique",
+                "intersection", "overlap", "differences", "separately", "appear", "appears", "then"
+            ]
+            return !clause.isEmpty && clause.split(whereSeparator: \.isWhitespace).allSatisfy { words.contains($0) }
+        }
     }
 
     static func matches(_ raw: String, names: [String]) -> Bool {
@@ -47,7 +146,11 @@ enum ListTitleComparison {
               text.contains(/\b(?:list|show|give|which|compare|identify|find|return|display|report|only)\b|列出|哪些|比较|对比|给我|显示|找出|只要|只看|仅看/),
               text.contains(/\b(?:pages?|paging|both|across|each|common|shared|intersection|unique|overlap|compare|differences?)\b|每页|分页|两[个张份]|各自|共同|共有|独有|重复|交集|差集|比较|对比/)
         else { return false }
-        for name in Set(names.map { $0.lowercased() }).sorted(by: { $0.count > $1.count }) {
+        let labels = Set(names.map { $0.lowercased() })
+        if let request = Request(text) {
+            return Set(request.names).count == 2 && Set(request.names).isSubset(of: labels)
+        }
+        for name in labels.sorted(by: { $0.count > $1.count }) {
             guard name.wholeMatch(of: /[\p{L}\d][\p{L}\d -]{0,48}/) != nil else { continue }
             let boundary = name.contains(/\p{Han}/) ? "" : #"\b"#
             text = text.replacingOccurrences(of: boundary + NSRegularExpression.escapedPattern(for: name) + boundary,

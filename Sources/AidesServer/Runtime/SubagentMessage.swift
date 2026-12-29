@@ -12,6 +12,9 @@ struct SubagentMessage: Sendable {
     /// never start a job without a model proposal and a matching turn grant.
     static func declined(_ text: String) -> Bool {
         let normalized = fold(text)
+        if normalized.split(whereSeparator: { "，,。.!！？?;；\n".contains($0) }).contains(where: {
+            TitleReadIntent.declinesHelpers($0.trimmingCharacters(in: .whitespaces))
+        }) || normalized.contains(/\b(?:look in|check|search) .{1,112} yourself for (?:the )?exact title\b/) { return true }
         return normalized.contains(/(?:不(?:要|用|准|得|许|需)|禁止|别|勿|无需).{0,9}(?:分工|委派|并行|拆分|子任务|子代理|助手|分派)|(?:自己|独自|单独)(?:回答|完成|处理)/) ||
             normalized.contains(/\b(?:no|do not|don't|don’t|never|without|avoid)\s+(?:(?:use|using|any|start|open|spawn|launch|create|ask)\s+){0,3}(?:delegat\w*|sub[- ]?(?:agent|task)s?|assistants?|parallel\w*)\b|\b(?:work|answer|do it) (?:alone|solo|yourself)\b/)
     }
