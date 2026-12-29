@@ -62,7 +62,7 @@ struct ChatWholeReview: Identifiable {
           selection: TurnSelection?, recipient: String, localHost: Bool, previouslyWithheld: [Int] = []) {
         guard let guardID, !original.trimmed.isEmpty, approval.comparison == nil, approval.whole == nil, approval.shared == nil,
               approval.draft == nil, !ModelInputAudience.isRestricted(original, planning: false),
-              (target.route.kind.isLocal && localHost) || !CloudDeliveryRestriction.applies(to: original) else { return nil }
+              target.permitsOriginal(original, localHost: localHost) else { return nil }
         if var remainder = selection {
             if remainder.subagents == true, case .direct = ChatCheckReview(original) {
                 // A refusal may open an explicit direct review. It never
@@ -139,7 +139,7 @@ struct ChatWholeGrant: Equatable {
               workspace.canUseMessageOnly(in: source, attached: attached),
               workspace.canUseMessageOnly(in: chat, attached: attached),
               messageDigest == ChatComparisonReview.digest(text),
-              (route.kind.isLocal && workspace.isLocalMode) || !CloudDeliveryRestriction.applies(to: text),
+              !CloudDeliveryRestriction.preventsSubmission(of: text, to: route.kind, localHost: workspace.isLocalMode),
               let room = workspace.state.chats.first(where: { $0.id == chat }),
               room.projectID == target.project, room.archivedAt == nil else { return false }
         let area = room.projectID.flatMap { id in workspace.state.projects.first { $0.id == id }?.areaID } ?? room.areaID

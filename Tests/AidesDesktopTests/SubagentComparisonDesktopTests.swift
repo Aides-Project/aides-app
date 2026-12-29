@@ -17,7 +17,7 @@ struct SubagentComparisonDesktopTests {
     Quote B: 30 seats, total 510.
     """
 
-    private func isolated(newChat: Bool = false, local: Bool = false,
+    private func isolated(newChat: Bool = false, local: Bool = false, hostLocal: Bool? = nil,
                           _ body: @MainActor (ComparisonDesktopPeer) async throws -> Void) async throws {
         let peer = try ComparisonDesktopPeer(newChat: newChat, local: local)
         let config = URLSessionConfiguration.ephemeral
@@ -32,9 +32,31 @@ struct SubagentComparisonDesktopTests {
         }
         try await ServerClient.$testSession.withValue(session) {
             let cursor = SyncCursor(workspaceID: UUID(), generation: UUID(), position: 0)
-            try peer.workspace.activateTestPeer(.init(state: peer.state, cursor: cursor, progress: []), device: peer.device, local: local)
+            try peer.workspace.activateTestPeer(.init(state: peer.state, cursor: cursor, progress: []), device: peer.device,
+                                                local: hostLocal ?? local)
             peer.workspace.files.stop()
             try await body(peer)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func sharedMessageLocation(_ here: Bool) async throws {
+        for (text, deviceBound) in [("只在这台 Mac 上处理。请核实两项金额。", true),
+                                    ("Process this only on this Mac. Check these totals.", true),
+                                    ("不上传云端。核实两项金额。", false),
+                                    ("Do not send this to the cloud. Compare the dates.", false),
+                                    ("把「只在本机」四字翻译成英文。", false)] {
+            try await isolated(local: true, hostLocal: here) { peer in
+                let review = try peer.prepareShared(text)
+                let allowed = here || !deviceBound
+                #expect((review != nil) == allowed)
+                if let review { try #require(await peer.sendShared(review)) }
+                #expect(peer.bodies.count == (allowed ? 1 : 0))
+                if let input = peer.submissions.first {
+                    #expect(input.text.utf8.elementsEqual(text.utf8) && !input.approveCloud)
+                    #expect(input.expectedRoute.kind == .mlx && input.selection.sharedSubagentInput != nil)
+                }
+            }
         }
     }
 

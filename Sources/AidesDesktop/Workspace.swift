@@ -1435,6 +1435,7 @@ final class Workspace {
             throw ServerError.response(status: 409, message: ChatComparisonReview.changed)
         }
         let localSolo = try await localSoloAction(session, chat: chat, source: source, input: input)
+        try checkProcessing(input.text, route: input.expectedRoute)
         var body = input
         body.requestID = attempt.requestID
         pendingSends[id] = PendingSend(attempt: attempt, comparison: comparison != nil || whole != nil || shared != nil,
@@ -1554,6 +1555,22 @@ final class Workspace {
 
     /// No fallback to /messages, and no retry on a lost acknowledgement.
     /// A subsequent explicit retry reuses the same request ID after readback.
+    // The selected provider runs on the workspace host, which may be
+    // another Mac. Apply the same veto to the review and to the actual
+    // outbound payload, including retries after a receipt readback.
+    func processingIssue(_ text: String, provider: ProviderKind) -> String? {
+        guard CloudDeliveryRestriction.preventsSubmission(of: text, to: provider, localHost: isLocalMode)
+        else { return nil }
+        return ccText("Draft kept. Check where this message can be processed or use a local model on this Mac.",
+                      "草稿已保留。请核对允许处理这条消息的位置，或使用这台 Mac 上的本地模型。")
+    }
+
+    private func checkProcessing(_ text: String, route: ChatModelRoute) throws {
+        if let issue = processingIssue(text, provider: route.kind) {
+            throw ServerError.response(status: 400, message: issue)
+        }
+    }
+
     func sendFollowUp(_ text: String, to target: ChatFollowUpTarget, mode: ChatFollowUpMode,
                       review: ChatFollowUpReview? = nil, retryID: UUID? = nil,
                       homeDraft: HomeTaskDraft? = nil,
@@ -1569,6 +1586,7 @@ final class Workspace {
                   let chat = state.chats.first(where: { $0.id == id }),
                   !nameDrafts.contains(id), turnSelections[id] == nil, projectSelections[id] == nil, files.targets[id] == nil,
                   target.current(in: self) else { throw changed }
+            try checkProcessing(message, route: target.route)
             guard ModelContent.classify(message) == .ordinary else {
                 throw ServerError.response(status:400, message:L10n.text("Follow-ups are unavailable for this task or message."))
             }
@@ -1601,6 +1619,7 @@ final class Workspace {
                 attempt.editor = homeDraft
                 homeDraft?.pending = attempt.id
             }
+            try checkProcessing(message, route: target.route)
             let body = target.request(attempt.id, mode:mode, text:message, review:review)
             pendingFollowUps[id] = attempt
             do {
@@ -1652,6 +1671,7 @@ final class Workspace {
                   ChatSendCheck.attachments(attachments, model: model) == nil else {
                 throw ChatModelProblem.changed
             }
+            try checkProcessing(message, route: route)
             let staged = turnSelections[source]
             let comparison = approval?.comparison
             let whole = approval?.whole

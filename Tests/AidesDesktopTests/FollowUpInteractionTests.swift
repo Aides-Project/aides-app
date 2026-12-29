@@ -1168,7 +1168,7 @@ private final class FollowWindowTransport: URLProtocol, @unchecked Sendable {
             let reference = PreferredNameUse(workspace: peer.cursor.workspaceID, device: peer.device,
                                             chat: peer.chat.id, revision: 1, ticket: UUID())
             payload = try AppJSON.encoder().encode(PreferredNamePreview(name: "Clover", use: reference))
-        case ("POST", let action) where ["messages", "message-only", "attachment-messages", "selected-messages", "preferred-name"].contains(action)
+        case ("POST", let action) where ["messages", "local-reply", "message-only", "attachment-messages", "selected-messages", "preferred-name"].contains(action)
             && url.deletingLastPathComponent().lastPathComponent == peer.chat.id.uuidString:
             struct Submission: Decodable { let text: String; let requestID: UUID }
             let data = try body()

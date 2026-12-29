@@ -1078,6 +1078,10 @@ struct ChatView: View {
               canSendFollowUp(retryID: retryID), followUpReview == nil, let session = ChatSession(workspace),
               editor.field?.hasMarkedText() != true else { return }
         if let event = NSApp.currentEvent, event.type == .keyDown && event.isARepeat { return }
+        if let issue = workspace.processingIssue(draft, provider: target.route.kind) {
+            workspace.error = issue
+            return
+        }
         if !target.route.kind.isLocal {
             guard let review = ChatFollowUpReview(target: target, mode: mode, text: draft.trimmed,
                                                   session: session, retryID: retryID) else {
@@ -1176,17 +1180,14 @@ struct ChatView: View {
               let selectedModel else { return }
         var choice = inlineChoice
         inlineChoice.clear()
+        if let issue = workspace.processingIssue(draft, provider: selectedModel.kind) {
+            workspace.error = issue
+            return
+        }
         let checks = workspace.turnSelections[chat.id]?.subagents == true ? ChatCheckReview(draft) : nil
         if case let .pair(pair)? = checks, let selection = workspace.turnSelections[chat.id] {
             guard editor.field?.hasMarkedText() != true else { return }
             protection.wrappedValue.protect()
-            // A local-only instruction applies before the user hides any
-            // paragraphs. Never let omission convert it to cloud approval.
-            guard (selectedModel.kind.isLocal && workspace.isLocalMode) || !CloudDeliveryRestriction.applies(to: draft) else {
-                workspace.error = ccText("This draft requires local processing. Choose a local model or revise the original.",
-                                         "这份原稿要求仅在本机处理。请选择本地模型或调整原稿。")
-                return
-            }
             guard sources.options?.comparisonVersion == 2 else {
                 workspace.error = ChatComparisonReview.unsupported
                 return
@@ -1240,11 +1241,6 @@ struct ChatView: View {
                 return
             }
             guard let target = turnTarget else { workspace.error = ChatComparisonReview.changed; return }
-            guard target.permitsOriginal(draft, localHost: workspace.isLocalMode) else {
-                workspace.error = ccText("This draft requires a local model on this Mac. Your draft was kept.",
-                                         "这份原稿要求在本机处理。请使用此 Mac 上的本地模型，草稿已保留。")
-                return
-            }
             guard workspace.canUseMessageOnly(in: chat.id, attached: !draftAttachments.isEmpty),
                   let review = ChatSharedSubagentReview(original: draft, target: target, approval: approval,
                       selection: selection, options: options, recipient: recipient(selectedModel),

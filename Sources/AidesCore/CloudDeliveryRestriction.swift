@@ -8,6 +8,18 @@ public enum CloudDeliveryRestriction {
     package static let quotedMaterialPattern = #"(?m)^\s*>[^\n]*|“[^”]*”|‘[^’]*’|「[^」]*」|『[^』]*』|《[^》]*》|"[^"]*"|(?<![A-Za-z])'(?:[^']|(?<=[A-Za-z])'(?=[A-Za-z]))*'|\x60[^\x60]*\x60"#
 
     public static func applies(to text: String) -> Bool {
+        veto(text, using: rules)
+    }
+
+    /// A local provider runs on the workspace host. Only an on-device
+    /// workspace and local provider can handle device-bound text. This
+    /// check can veto a transfer, never approve a host or a provider.
+    package static func preventsSubmission(of text: String, to provider: ProviderKind, localHost: Bool) -> Bool {
+        guard provider.isLocal else { return applies(to: text) }
+        return !localHost && veto(text, using: pairedRules)
+    }
+
+    private static func veto(_ text: String, using rules: [NSRegularExpression]?) -> Bool {
         guard let rules, let quotes, let destinationSuffix else { return true }
         // Normalize only the veto's working copy. Never change the signed
         // draft, the text a model sees, or other uses of quoted material.
@@ -141,8 +153,15 @@ public enum CloudDeliveryRestriction {
     // Keep the prohibited action and the recipient in the same directive.
     // An unnamed destination is relevant only to a transfer of the material
     // itself, never to a separate prohibition on purchasing or messaging.
-    private static var remoteDenial: [String] {
-        let no = #"(?:请勿|不要|禁止|不许|不准|不得|别|不能|不可以|不可|不再|避免|不允许|不同意|拒绝|严禁|切勿|勿)\s*(?:再)?\s*"#
+    private static func remoteDenial(includingCloud: Bool) -> [String] {
+        // A veto naming only a cloud provider need not exclude a paired
+        // offline host. Keep unqualified, remote and off-device bans.
+        let cloud = includingCloud ? Self.cloud : #"(?:远程|远端|外部|在线)(?:模型|服务|处理|推理|计算|服务器)"#
+        let remote = includingCloud ? Self.remote : #"\b(?:remote|external|online) (?:models?|services?|servers?|providers?|processing|inference)\b"#
+        let provider = includingCloud ? Self.provider : #"(?!)"#
+        let access = includingCloud ? #"(?:internet|network|cloud)"# : #"(?:internet|network)"#
+        let outbound = includingCloud ? #"(?:上传|上云)"# : #"上传(?!\s*(?:到|至)?\s*云)"#
+        let no = #"(?:请勿|不要|禁止|不许|不准|不得|别|不能|不可以|不可|不再|避免|不允许|不同意|拒绝|严禁|切勿|勿|不(?=上传|上云))\s*(?:再)?\s*"#
         let action = #"(?:请求|调用?|联系|交给|发往|发送?[到给]?|传[到给]?|上传[到至]?|用|使用|访问|提交|走|上|连接)"#
         // A named service or account is a destination only when governed
         // by a transfer or invocation, not a ban on mentioning the name.
@@ -165,10 +184,10 @@ public enum CloudDeliveryRestriction {
             #"\b(?:nothing|none of (?:it|this|these))\s+\#(movement)\#(endpoint)"#,
             #"\bno (?:external|off-device) (?:transfer|transmission|processing)\b"#,
             #"\b(?:neither|no)\s+[^,]{0,48}?\#(object)\s+\#(movement)\#(endpoint)"#,
-            #"(?:^|,)\s*(?:please )?no (?:uploads?|(?:network|internet|cloud) access)\s*(?:,|$)"#,
-            #"(?:^|[,：:])\s*(?:please )?(?:(?:answer|respond|work|process|review|check|compare|calculate)(?: (?:this|these|it|the following))? )?without (?:any )?(?:internet|network|cloud) access\b"#,
-            #"\#(no)(?:(?:向|往|给|让|由|到)?\#(cloud)|(?:外发|外传|上传|联网|上云)(?:[，,]|$)|\#(action)\s*\#(cloud))"#,
-            #"\#(no)(?:把|将|让)?[^，,]{0,48}\#(item)[^，,]{0,18}(?:出本机|传出|外发|外传|上传|上云|(?:发|交|传|送)[到给往]?\#(cloud))"#,
+            #"(?:^|,)\s*(?:please )?no (?:uploads?|\#(access) access)\s*(?:,|$)"#,
+            #"(?:^|[,：:])\s*(?:please )?(?:(?:answer|respond|work|process|review|check|compare|calculate)(?: (?:this|these|it|the following))? )?without (?:any )?\#(access) access\b"#,
+            #"\#(no)(?:(?:向|往|给|让|由|到)?\#(cloud)|(?:外发|外传|\#(outbound)|联网)(?:[，,]|$)|\#(action)\s*\#(cloud))"#,
+            #"\#(no)(?:把|将|让)?[^，,]{0,48}\#(item)[^，,]{0,18}(?:出本机|传出|外发|外传|\#(outbound)|(?:发|交|传|送)[到给往]?\#(cloud))"#,
             #"\#(item)[^，,]{0,22}\#(no)(?:发|发送|传|传送|上传|转发|共享|传出|外发|外传)(?:出去|给任何人)?\s*(?:[，,]|$)"#,
             #"(?:取消|撤销|撤回|收回|不再)[^，,]{0,24}\#(cloud)[^，,]{0,20}(?:授权|许可|同意|权限|请求|调用|处理)|\#(cloud)[^，,]{0,16}(?:授权|许可|同意)[^，,]{0,8}(?:取消|收回|撤回|撤销|失效)"#,
             #"\#(negative)(?:(?:ask|request|use|contact|call|invoke|query|access|allow|involve|use of|calling|using)\s+)?(?:any |the |a |an )?\#(remote)"#,
@@ -179,8 +198,13 @@ public enum CloudDeliveryRestriction {
         ]
     }
 
-    private static let rules: [NSRegularExpression]? = try? (localDestination + remoteDenial).map { pattern in
-        // Static grammar only. Never accept a user-supplied expression.
-        try NSRegularExpression(pattern: pattern)
+    private static let rules = compile(includingCloud: true)
+    private static let pairedRules = compile(includingCloud: false)
+
+    private static func compile(includingCloud: Bool) -> [NSRegularExpression]? {
+        try? (localDestination + remoteDenial(includingCloud: includingCloud)).map { pattern in
+            // Only static grammar is compiled.
+            try NSRegularExpression(pattern: pattern)
+        }
     }
 }
