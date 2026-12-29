@@ -325,6 +325,30 @@ struct RecordRestriction: Equatable, Sendable {
         return list(String(label[split.range.upperBound...]))
     }
 
+    // Replace just the literal of a complete earlier title lookup. Quotes
+    // can delimit that value; an embedded instruction or another clause
+    // cannot supply the lookup verb, source, or an additional field.
+    func revisingTitle(_ text: String) -> Self? {
+        guard kind == .title, resolved, exactRecordCommand, text.utf8.count <= 512 else { return nil }
+        let replacement: String
+        if let edit = text.wholeMatch(of: /(?:please )?(?:find|read|show|check) (?:the )?(?:entry|record|item) titled ([\p{L}\p{N}_-]{1,120}) instead[.!]?/.ignoresCase()) {
+            replacement = String(edit.1)
+        } else if let edit = text.wholeMatch(of: /请?改查\s*(?:「([^」]+)」|“([^”]+)”|"([^"]+)")[。！]?/) {
+            replacement = String(edit.1 ?? edit.2 ?? edit.3 ?? "")
+            guard replacement.wholeMatch(of: /[\p{L}_-]{1,120}/) != nil else { return nil }
+        } else { return nil }
+        var result = self
+        result.value = replacement
+        return result
+    }
+
+    func sameSelector(as next: Self) -> Bool {
+        guard resolved, next.resolved, !ordered else { return false }
+        var copy = self
+        copy.value = next.value
+        return copy == next
+    }
+
     // A change of key has no authority of its own. Retain the exact
     // operation and binding version. Both IDs must be unquoted literals.
     func revisingID(_ text: String) -> Self? {
