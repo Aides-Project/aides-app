@@ -30,6 +30,14 @@ struct CloudListPopulation {
     func resolve(_ text: String) -> Set<SourceLocation> {
         guard text.utf8.count <= 1024, text == RecallPolicy.direct(text) else { return [] }
         let clauses = text.lowercased().split { "，,。.!！？?;；\n".contains($0) }
+        // Universal column projection over the explicitly supplied lists.
+        // Never take "the title", a missing value, or a follow-up clause
+        // as referring to all rows. Require the same field on every source.
+        if clauses.count == 1, let part = clauses.first,
+           part.trimmingCharacters(in: .whitespaces).wholeMatch(of: /(?:please )?(?:list|show me|give me) (?:only )?(?:all titles|every title|each title)(?: once)?/) != nil,
+           lists.allSatisfy({ $0.listStringFields.contains("title") && CloudListView.asksForTitles(text, from: $0) }) {
+            return Set(lists.map(\.location))
+        }
         var selected: Set<SourceLocation>?
         var area: String?
         var population = false

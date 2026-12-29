@@ -35,8 +35,10 @@ struct ReadConditions: Sendable {
 
     private mutating func bindCloudPages(_ raw: String, operations: [ComponentContextRead]) {
         guard !forbidden, recordRestriction == nil else { return }
-        let pages = operations.filter { $0.explicit && Self.pagedList($0) && $0.listStringFields.contains("title") }
-        guard !pages.isEmpty else { return }
+        let pages = operations.filter { $0.explicit && Self.pagedList($0) }
+        // An approved sibling without a title column cannot satisfy a
+        // partially understood title request by substituting its first page.
+        guard pages.contains(where: { $0.listStringFields.contains("title") }) else { return }
         let allowed: Set<SourceLocation>
         if let projection {
             allowed = [projection.source]
