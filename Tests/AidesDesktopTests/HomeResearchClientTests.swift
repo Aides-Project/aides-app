@@ -479,7 +479,10 @@ struct HomeResearchClientTests {
         }
         #expect(draft.failure != nil && draft.review == nil && !draft.delegationConflict)
         #expect(peer.subagentInputs.isEmpty && peer.comparisonInputs.isEmpty)
+        #expect(draft.localDeliveryConflict && !draft.canPrepare(in: workspace))
         #expect(draft.selection(in: workspace).count == 2)
+        draft.question = "Compare the totals. Do not place an order."
+        #expect(draft.canPrepare(in: workspace) && !draft.localDeliveryConflict && draft.failure == nil)
         #expect(peer.comparisonReceipts.isEmpty && peer.subagentReceipts.isEmpty)
     }
 

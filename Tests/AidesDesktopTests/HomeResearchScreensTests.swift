@@ -338,6 +338,9 @@ struct HomeResearchScreensTests {
             return visible ? materials : []
         }, comparePreview: { input in
             try #require(visible && input.chatID == target.id && input.question == question)
+            if previewProbe.additional && input.subagents == .v1 {
+                throw ServerError.response(status: 422, message: "Separate the shared question from additional material before using comparison subtasks.")
+            }
             if previewProbe.clarify && input.subagents == .v1 {
                 throw ServerError.response(status: 422, message: "Check whether the question allows subtasks before comparing these messages.")
             }
@@ -399,7 +402,7 @@ struct HomeResearchScreensTests {
                 }
                 return
             }
-            if subagents && !["two", "direct", "enabled", "preview", "expired", "report", "conflict"].contains(name) { return }
+            if subagents && !["two", "direct", "enabled", "preview", "expired", "report", "conflict", "local", "directBlocked", "extra"].contains(name) { return }
             let prefix = english ? "en-compact-compare-" : "zh-compact-compare-"
             try await capture(sheet, in: directory, name: prefix + name, control: "home-research-" + button)
         }
@@ -466,6 +469,29 @@ struct HomeResearchScreensTests {
             try await waitFor { draft.subagents == .v1 }
             try await save("enabled", "subagents")
             if coverage == .solo {
+                let count = previews.count
+                draft.question = english ? "Only use a local model for this request." : "只在本地模型处理下列信息，不要请求云模型。"
+                try await press("subagents")
+                try await waitFor { draft.subagents == .v1 }
+                try await press("preview")
+                try await waitFor { draft.localDeliveryConflict && !draft.busy }
+                try await save("local", "subagents")
+                try await press("subagents")
+                try await waitFor { draft.subagents == nil && draft.localDeliveryConflict }
+                try await save("directBlocked", "subagents")
+                try #require(!draft.canPrepare(in: workspace) && previews.count == count && accepted.isEmpty)
+                draft.question = question
+                previewProbe.additional = true
+                try await press("subagents")
+                try await press("preview")
+                try await waitFor { draft.delegationConflict && !draft.busy }
+                try await save("extra", "subagents")
+                try #require(!draft.canPrepare(in: workspace) && previews.count == count && accepted.isEmpty)
+                try await press("subagents")
+                try await waitFor { draft.subagents == nil && !draft.delegationConflict }
+                previewProbe.additional = false
+                try await press("subagents")
+                try await waitFor { draft.subagents == .v1 }
                 previewProbe.clarify = true
                 try await press("preview")
                 try await waitFor { draft.delegationConflict && !draft.busy }
@@ -590,7 +616,10 @@ struct HomeResearchScreensTests {
         #expect(stopped == [first.id])
     }
 
-    @MainActor private final class PreviewProbe { var clarify = false }
+    @MainActor private final class PreviewProbe {
+        var clarify = false
+        var additional = false
+    }
 
     @MainActor private final class CancellationProbe {
         var inspect: (@MainActor () async throws -> Void)?

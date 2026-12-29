@@ -111,6 +111,12 @@ struct HomeResearchSheet: View {
                 .id(draft.review?.token)
                 .id(picking)
                 .id(draft.delegationConflict)
+                .id(draft.localDeliveryConflict)
+                .task(id: draft.localDeliveryConflict) {
+                    if draft.localDeliveryConflict, let warning = draft.failure {
+                        AccessibilityNotification.Announcement(warning).post()
+                    }
+                }
                 .onScrollGeometryChange(for: Bool.self) { geometry in
                     geometry.visibleRect.maxY + 2 < geometry.contentSize.height
                 } action: { _, overflow in

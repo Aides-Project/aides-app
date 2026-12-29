@@ -102,6 +102,7 @@ final class HomeResearchDraft {
     private(set) var review: HomeResearchReview?
     private(set) var failure: String?
     private(set) var delegationConflict = false
+    private(set) var localDeliveryConflict = false
     private(set) var cancelling = false
     private struct Submission {
         let requestID: UUID
@@ -170,8 +171,10 @@ final class HomeResearchDraft {
         guard !busy, pending == nil, presented, page == .compose, comparing,
               !enabled || (subagentsAvailable(in: workspace) && selection(in: workspace).count == 2)
         else { return }
+        let blocked = localDeliveryConflict
         edit()
         subagents = enabled ? .v1 : nil
+        if blocked { requireLocalProcessing() }
     }
 
     private func clearSources() {
@@ -331,6 +334,7 @@ final class HomeResearchDraft {
         previewID = nil
         review = nil
         delegationConflict = false
+        localDeliveryConflict = false
         if !keepingSubagents { subagents = nil }
         failure = nil
     }
@@ -358,7 +362,7 @@ final class HomeResearchDraft {
 
     func canPrepare(in workspace: Workspace) -> Bool {
         presented && !busy && pending == nil && current(in: workspace) && page == .compose &&
-            review == nil && !delegationConflict && (1...20_000).contains(question.trimmed.count) &&
+            review == nil && !delegationConflict && !localDeliveryConflict && (1...20_000).contains(question.trimmed.count) &&
             (!comparing || selection(in: workspace).count == 2) &&
             (subagents == nil || (comparing && subagentsAvailable(in: workspace))) &&
             workspace.state.researchChat(chatID) != nil && workspace.state.researchRoute(modelID) != nil
@@ -403,13 +407,18 @@ final class HomeResearchDraft {
         }
     }
 
+    private func requireLocalProcessing() {
+        localDeliveryConflict = true
+        failure = comparing
+            ? L10n.text("Your question may require local processing. This subscription model needs the question and both messages sent to the cloud. Use a local model in Home instead. No request was sent to the model.")
+            : L10n.text("Remove sensitive details or ask locally in Home.")
+    }
+
     func prepare(in workspace: Workspace) async {
         guard canPrepare(in: workspace), let chatID, let modelID, let lease,
               let api = workspace.home.researchAPI(for: lease), allowsPreview(question.trimmed) else { return }
         guard !CloudDeliveryRestriction.applies(to: question.trimmed) else {
-            failure = comparing
-                ? L10n.text("Your question may require local processing. This subscription model needs the question and both messages sent to the cloud. Use a local model in Home instead. No request was sent to the model.")
-                : L10n.text("Remove sensitive details or ask locally in Home.")
+            requireLocalProcessing()
             return
         }
         let selected = selection(in: workspace)
@@ -442,7 +451,7 @@ final class HomeResearchDraft {
             if self.lease == lease && presented && previewID == input.requestID {
                 if comparing, case ServerError.response(400,
                     "Select a local model to process this message.") = error {
-                    failure = L10n.text("Your question may require local processing. This subscription model needs the question and both messages sent to the cloud. Use a local model in Home instead. No request was sent to the model.")
+                    requireLocalProcessing()
                     return
                 }
                 if input.subagents != nil, case ServerError.response(422,
