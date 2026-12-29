@@ -57,7 +57,7 @@ enum SubagentProtocol {
     }
 
     enum Instruction {
-        case wait, answer
+        case wait, review, answer
         case cancel([Int])
         case follow([(Int, String)])
     }
@@ -67,6 +67,7 @@ enum SubagentProtocol {
         let fields = try object(output, unsignedIntegersOnly: true)
         guard fields.count == 1 else { throw Invalid() }
         if fields["action"] == .string("wait") { return .wait }
+        if fields["action"] == .string("review") { return .review }
         if fields["action"] == .string("answer") { return .answer }
         var seen = Set<Int>()
         func id(_ value: CJ?) throws -> Int {

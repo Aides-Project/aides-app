@@ -7,6 +7,13 @@ struct SubagentMessageTests {
         try JSONDecoder().decode([[String: String]].self, from: Data(input.menu.utf8))
     }
 
+    @Test func optOut() {
+        for question in ["请不要把这份材料分工处理。", "不用子代理", "Never delegate.", "Don't use sub-agents.", "Do it yourself"] {
+            #expect(SubagentMessage.declined(question))
+        }
+        #expect(!SubagentMessage.declined("Do not send messages. Read both lists."))
+    }
+
     @Test func preservesOrdinarySharedQuestionsByteForByte() throws {
         let text = "  Check the selected lists.\r\nCompare the rates. Do not write.  "
         let input = SubagentMessage(text)

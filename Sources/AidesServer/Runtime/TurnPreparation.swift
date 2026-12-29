@@ -182,7 +182,7 @@ struct TurnPreparation: Sendable {
         var jobs = [SubagentJob]()
         if enabled && pin.permitsSubagents && !hasActions && state.context.mail[pin.taskID] == nil {
             let prior = try await gateway.store.hasPriorSubagents(claim)
-            turn.allowsDelegation = !prior && model.kind != .mock
+            turn.allowsDelegation = !prior && model.kind != .mock && !SubagentMessage.declined(base.currentMessage.text)
             if prior {
                 decision.finish()
                 turn.noteInterruptedTeam()

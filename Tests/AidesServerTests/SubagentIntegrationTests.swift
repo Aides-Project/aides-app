@@ -183,6 +183,7 @@ struct SubagentIntegrationTests {
                 if coordinated == 1 && [.overlap, .follow, .cancel].contains(mode) {
                     #expect(waiting == ["tasks"])
                     #expect(text.contains("NoteFinding") && !text.contains("TaskFinding"))
+                    if mode == .follow { return #"{"action":"review"}"# }
                     return mode == .cancel ? #"{"cancel":[1]}"# : #"{"action":"wait"}"#
                 }
                 if coordinated == 2 && mode == .follow {
@@ -259,6 +260,7 @@ struct SubagentIntegrationTests {
         #expect(children.map(\.source) == [.tasks, .notes])
         #expect(children.map(\.stage) == [.completed, .completed])
         #expect(children.allSatisfy { !$0.local })
+        #expect(team.calls.compactMap(\.subagent).filter { $0.id == nil }.count == 1)
         let jobs = team.calls.compactMap { $0.subagent?.id }
         #expect(Set(jobs) == Set(children.map(\.id)) && jobs.count == 2)
     }

@@ -8,6 +8,14 @@ struct SubagentMessage: Sendable {
     private let parts: [String]
     private let evidence: Range<Int>
 
+    /// Negative user controls can suppress the option. Positive instructions
+    /// never start a job without a model proposal and a matching turn grant.
+    static func declined(_ text: String) -> Bool {
+        let normalized = fold(text)
+        return normalized.contains(/(?:不(?:要|用|准|得|许|需)|禁止|别|勿|无需).{0,9}(?:分工|委派|并行|拆分|子任务|子代理|助手|分派)|(?:自己|独自|单独)(?:回答|完成|处理)/) ||
+            normalized.contains(/\b(?:no|do not|don't|don’t|never|without|avoid)\s+(?:(?:use|using|any|start|open|spawn|launch|create|ask)\s+){0,3}(?:delegat\w*|sub[- ]?(?:agent|task)s?|assistants?|parallel\w*)\b|\b(?:work|answer|do it) (?:alone|solo|yourself)\b/)
+    }
+
     init(_ text: String) {
         original = text
         let rows = Self.clauses(text)

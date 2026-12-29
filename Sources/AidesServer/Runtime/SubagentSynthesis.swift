@@ -38,6 +38,12 @@ extension TurnPreparation {
             turn.analysisGaps += results.filter { $0.progress.stage != .completed }.count
             var staged = turn
             do {
+                // A later model template retry may discard optional content.
+                // Originals that support an included report must remain pinned.
+                let cited = Set(results.filter { $0.result != nil || $0.previous != nil }.flatMap(\.locations))
+                for index in staged.items.indices where cited.contains(staged.items[index].source) {
+                    staged.items[index].required = true
+                }
                 staged.recordTeam(try SubagentProtocol.json(results.map(\.update)))
                 let fitted = try staged.plan(.reply, model: model)
                 // Never retain a report when its evidence was trimmed or its
