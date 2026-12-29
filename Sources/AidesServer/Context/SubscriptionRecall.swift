@@ -66,16 +66,20 @@ struct SubscriptionRecall {
         guard let first = matches.min(), first < turns.count - count else { Self.emit(.tailOnly); return nil }
         // Do not silently bridge a gap, transfer an old answer to a different
         // topic, or fit only the proposal without the acceptance/withdrawal.
-        var keep = matches
-        for slot in turns.indices.reversed() where keep.count < count { keep.insert(slot) }
-        let old = keep.filter { $0 < turns.count - count }
+        // All matched pairs are evidence, including a match that would
+        // independently fit in recent history. The intervening turns used
+        // to infer a link need the same proof, even when not sent.
         let adapter = MemoryWorkspaceAdapter()
-        for slot in old.union(checked).sorted() {
+        for slot in matches.union(checked).sorted() {
             let user = turns[slot][0]
             guard let pos = order[user.id], let run = runs[user.id],
                   adapter.permitsRecall(run, in: chat, at: pos, state: state, request: request, frozen: frozen)
             else { Self.emit(.unreplayable, order[user.id]); return nil }
         }
+        // Ordinary filler retains its own history rules. Forgetting a
+        // saved note is not the same as excluding its chat message.
+        var keep = matches
+        for slot in turns.indices.suffix(count).reversed() where keep.count < count { keep.insert(slot) }
         Self.emit(.selected)
         slots = keep
         originals = Set(matches.flatMap { turns[$0].map(\.id) })
