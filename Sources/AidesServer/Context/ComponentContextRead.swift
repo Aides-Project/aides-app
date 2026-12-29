@@ -29,7 +29,7 @@ struct ComponentContextRead: Sendable {
     let explicit: Bool
     var privateDataset = false
     var connectorName: String?
-    // Local selector validation only. Never expose the collection schema
+    // Host-side selector validation only. Never expose the collection schema
     // or inspect record values to infer a filter before approval.
     var listStringFields = Set<String>()
     var localAreaName: String?
@@ -203,7 +203,7 @@ struct ComponentContextRead: Sendable {
             if execution["adapter"] == .string("storage") {
                 let dataset = try? state.grantedDataset(binding, execution: execution)
                 revision = dataset?.revision
-                if local, execution["action"] == .string("list"),
+                if execution["action"] == .string("list"),
                    let id = execution["collection"]?.text,
                    let collection = dataset?.definition["collections"]?.list.first(where: { $0["id"]?.text == id }),
                    let properties = collection["schema"]?["properties"]?.objectValue {
@@ -213,12 +213,17 @@ struct ComponentContextRead: Sendable {
                 let revisions = try state.datasetRevisions(binding)
                 revision = Int(try TaskBasis.fingerprint(revisions).prefix(15), radix: 16)
             } else { revision = nil }
+            // These values resolve a name on the host only. The published
+            // operation title, parameters, searchable text and handle do not
+            // include account, area or storage labels from these fields.
+            let hostNames = local || (execution["adapter"] == .string("storage") &&
+                execution["action"] == .string("list") && explicit && binding.eligible)
             result.append(Self(binding: binding, id: id, handle: "o" + String(offset + result.count + 1),
                 title: title, parameters: String(fields.joined(separator: ",").prefix(240)), revision: revision,
                 choiceTitle: display, component: component, searchable: searchable,
                 effects: (op["effects"]?.strings ?? []).joined(separator: ","), descriptor: op, explicit: explicit, privateDataset: privateDataset,
-                connectorName: local ? connector?.name : nil, listStringFields: strings,
-                localAreaName: local ? state.app.areas.first(where: { $0.id == binding.area })?.name : nil))
+                connectorName: hostNames ? connector?.name : nil, listStringFields: strings,
+                localAreaName: hostNames ? state.app.areas.first(where: { $0.id == binding.area })?.name : nil))
         }
         return result
     }

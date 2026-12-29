@@ -4,11 +4,13 @@ import Foundation
 /// Only the host can validate the signature and authorize access. The client
 /// rejects malformed, stale and unsupported selections before offering Send.
 enum WorkspaceLookup {
+    static let maximumSources = 8
+
     static func accepts(_ selection: TurnSelection, in options: ContextOptions,
                         workspace: UUID?, local: Bool) -> Bool {
         guard let sources = selection.workspaceSources else { return selection.handoffChatID == nil }
         guard options.supportsWorkspaceSearch == true, let workspace,
-              (1...8).contains(sources.count), Set(sources).count == sources.count,
+              (1...maximumSources).contains(sources.count), Set(sources).count == sources.count,
               selection.handoffChatID == nil || sources.count == 1,
               selection.analysisDocuments == nil, selection.canvasRevision == nil,
               selection.canvasSummary == nil, selection.record == nil, selection.approveRecord != true
@@ -61,11 +63,26 @@ enum WorkspaceLookup {
     /// specified destination requires clearing that choice first.
     static func attaching(_ source: WorkspaceSource, to selection: TurnSelection, destination: UUID?,
                           from area: UUID?, in state: AppState) -> TurnSelection? {
-        guard selection.workspaceSources == nil || (selection.workspaceSources == [source] &&
-                selection.handoffChatID == destination) else { return nil }
+        guard wellFormed(source) else { return nil }
         var copy = selection
-        copy.workspaceSources = [source]
-        copy.handoffChatID = destination
+        if let prior = selection.workspaceSources {
+            guard selection.handoffChatID == destination, !prior.isEmpty else { return nil }
+            if !prior.contains(source) {
+                // Add only explicit message picks from the same conversation.
+                // Never replace another revision or expand a change request.
+                guard destination == nil, source.kind == .message, let chat = source.chat,
+                      prior.count < maximumSources, prior.allSatisfy({
+                          $0.kind == .message && $0.chat == chat && $0.workspace == source.workspace &&
+                          $0.area == source.area && $0.project == source.project &&
+                          $0.id != source.id && wellFormed($0)
+                      }) else { return nil }
+                copy.workspaceSources = prior + [source]
+            }
+        } else {
+            guard selection.handoffChatID == nil else { return nil }
+            copy.workspaceSources = [source]
+            copy.handoffChatID = destination
+        }
         guard available(copy, from: area, in: state) else { return nil }
         return copy
     }

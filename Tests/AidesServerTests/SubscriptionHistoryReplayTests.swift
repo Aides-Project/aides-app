@@ -95,7 +95,8 @@ struct SubscriptionHistoryReplayTests {
         for (index, story) in cases.enumerated() {
             for window in windows {
                 try Task.checkCancellation()
-                let data = try await replay(story, window: window, text: env["AIDES_SUBSCRIPTION_HISTORY_TEXT"] == "1")
+                let data = try await replay(story, window: window, text: env["AIDES_SUBSCRIPTION_HISTORY_TEXT"] == "1",
+                                            lookup: env["AIDES_SUBSCRIPTION_HISTORY_LOOKUP"] == "1")
                 try file.write(contentsOf: data)
                 try file.write(contentsOf: Data([10]))
                 if (try JSONSerialization.jsonObject(with: data) as? [String: Any])?["ok"] as? Bool != true {
@@ -180,7 +181,7 @@ struct SubscriptionHistoryReplayTests {
         }
     }
 
-    private func replay(_ row: Story, window: Int, text: Bool) async throws -> Data {
+    private func replay(_ row: Story, window: Int, text: Bool, lookup: Bool = false) async throws -> Data {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let start = ContinuousClock.now
@@ -199,11 +200,11 @@ struct SubscriptionHistoryReplayTests {
             guard let connection = model.connectionID, let usable = model.contextLength else { throw Invalid.route }
             let app = try await service.enableCloudConnection(connection, deviceID: owner)
             guard let route = ChatModelRoute(model, in: app) else { throw Invalid.route }
-            let lookup = ContextBudget(model: model, purpose: .lookup).limit
+            let lookupBudget = ContextBudget(model: model, purpose: .lookup).limit
             let reply = ContextBudget(model: model, purpose: .reply)
             result["usable"] = usable
-            result["lookupLimit"] = lookup
-            result["lookupCapped"] = lookup == 31_744
+            result["lookupLimit"] = lookupBudget
+            result["lookupCapped"] = lookupBudget == 31_744
             result["replyLimit"] = reply.limit
             let created = try await service.createChat(
                 .init(title: "Replay", role: .task, projectID: nil, areaID: nil, id: nil), deviceID: owner)
@@ -215,8 +216,18 @@ struct SubscriptionHistoryReplayTests {
             stage = "reviewSelection"
             let registry = ComponentRegistry(workspace: host.directory)
             let device = row.peer == true ? peer : owner
-            let reviewed = try await reviewedSelection(in: await service.store.snapshot(), chatID: id,
+            var reviewed = try await reviewedSelection(in: await service.store.snapshot(), chatID: id,
                                                        device: device, model: model, registry: registry)
+            if lookup {
+                guard reviewed == nil else { throw Invalid.input }
+                let snapshot = await service.store.snapshot()
+                var selection = TurnSelection(revision: snapshot.contextRevision ?? 0)
+                selection.modelID = model.id
+                selection.connectionID = connection
+                selection.credentialRevision = route.credentialRevision
+                selection.lookup = true
+                reviewed = selection
+            }
             stage = "admission"
             _ = try await service.message(in: id, input: Self.message(row.ask, route: route, selection: reviewed),
                                           deviceID: device)
@@ -237,7 +248,29 @@ struct SubscriptionHistoryReplayTests {
             result["selectedPositions"] = requested
             stage = "prepare"
             let assembly = ContinuousClock.now
+            #if DEBUG
+            let events = Mutex<[(SubscriptionRecall.Stage, Int?)]>([])
+            let base = try SubscriptionRecall.$observe.withValue({ phase, position in
+                events.withLock { $0.append((phase, position)) }
+            }) {
+                try ChatContextPreparation.prepare(work: claim.run, model: model, snapshot: state)
+            }
+            let stages = events.withLock { $0 }
+            var indices = [String: [Int]]()
+            for (phase, position) in stages {
+                if let position { indices[phase.rawValue, default: []].append(position) }
+            }
+            let outcome: String
+            if let last = stages.last { outcome = last.0.rawValue }
+            else if pin.basis?.recall?.excludesHistory == true { outcome = "excludedHistory" }
+            else if TurnOmission(row.ask) != nil { outcome = "turnOmission" }
+            else { outcome = "outsidePreparation" }
+            result["recallStatus"] = outcome
+            result["recallStages"] = Set(stages.map { $0.0.rawValue }).sorted()
+            result["recallPositions"] = indices.mapValues { $0.sorted() }
+            #else
             let base = try ChatContextPreparation.prepare(work: claim.run, model: model, snapshot: state)
+            #endif
             var session = try await TurnSession(pin, latest: fixedState(state), work: claim.run,
                                                 model: model, registry: registry, base: base)
             result["lookupAuthorized"] = pin.selection?.lookup == true
@@ -258,6 +291,41 @@ struct SubscriptionHistoryReplayTests {
             stage = "plan"
             let plan = try session.plan(.reply, model: model)
             result["assemblyMS"] = Self.ms(assembly)
+            if lookup, !session.history.recalledGroup.isEmpty {
+                let group = session.history.recalledGroup
+                result["earlierGroup"] = group.compactMap { offsets[$0] }.sorted()
+                guard plan.trace.restricted, let first = prior.first(where: { group.contains($0.id) && $0.role == .user }),
+                      let position = offsets[first.id], prior.indices.contains(position + 1)
+                else { throw Invalid.route }
+                stage = "revalidation"
+                try plan.dependencies.validate(pin, state: state, registry: registry)
+                func rejected(_ change: (inout ServerState) -> Void) -> Bool {
+                    var changed = state
+                    change(&changed)
+                    do {
+                        try plan.dependencies.validate(pin, state: changed, registry: registry)
+                        return false
+                    } catch { return true }
+                }
+                let old = prior[position + 1].id
+                let groupUsers = prior.filter { $0.role == .user && group.contains($0.id) }
+                let checks = [
+                    "pause": rejected { $0.disabledMemory = [.chat(id)] },
+                    "newEpoch": rejected { $0.automaticEpochs = [.chat(id): UUID()] },
+                    "exclude": groupUsers.allSatisfy { user in
+                        rejected { $0.contextVisibility = [user.id: 0] }
+                    },
+                    "withdraw": rejected { $0.context.traces[old]?.restricted = true },
+                    "credential": rejected { snapshot in
+                        if let i = snapshot.runs.firstIndex(where: { $0.id == old }) {
+                            snapshot.runs[i].cloudCredentialRevision = nil
+                        }
+                    }
+                ]
+                result["rechecks"] = checks
+                guard checks.values.allSatisfy({ $0 }) else { throw Invalid.route }
+            }
+
             #if DEBUG
             for (phase, ids) in session.debugSelection ?? [:] {
                 result[phase] = ids.compactMap { offsets[$0] }.sorted()
@@ -298,6 +366,9 @@ struct SubscriptionHistoryReplayTests {
             guard status == .completed, bodies.count == 1, let data = bodies.first,
                   attempts.count == 1, attempts.first?.purpose == .reply, attempts.first?.receivedAt != nil
             else { throw Invalid.payload }
+            guard let saved = end.context.traces[claim.run.id],
+                  saved.omissions.filter({ $0 == PlanDependencies.olderChatNotice }).count ==
+                      (plan.dependencies.decisionGroup.isEmpty ? 0 : 1) else { throw Invalid.route }
             stage = "dispatchSnapshot"
             let snapshots = dispatched.withLock { $0 }
             guard snapshots.count == 1, let (execution, issued) = snapshots.first else { throw Invalid.payload }
@@ -406,7 +477,7 @@ struct SubscriptionHistoryReplayTests {
                           ["user:\n" + currentText]).joined(separator: "\n\n")
             let sentCost = ContextPurpose.estimatedCost(priced) + 16 * wire.count
             result["sentCost"] = sentCost
-            result["atOrAboveLookupLimit"] = sentCost >= lookup
+            result["atOrAboveLookupLimit"] = sentCost >= lookupBudget
             if text {
                 // Preserve length but do not persist nonce values in the optional report.
                 result["instructions"] = right.masked ?? instructions
@@ -420,6 +491,106 @@ struct SubscriptionHistoryReplayTests {
         catch { result["errorStage"] = stage }
         result["elapsedMS"] = Self.ms(start)
         return try JSONSerialization.data(withJSONObject: result, options: [.sortedKeys])
+    }
+
+    @Test(arguments: [false, true])
+    func longConversationDispatch(_ lookup: Bool) async throws {
+        let setup = [["Which dock for Larch-41?", "I propose red."],
+                     ["I accept your proposal.", "Recorded."],
+                     ["Larch-410 changes to orange.", "Acknowledged."],
+                     ["For Larch-41 change the dock to green.", "Recorded the change."]]
+        let background = (1...16).map { ["Independent weather discussion " + String($0), "Cloudy."] }
+        let row = Story(id: .label("paired"), turns: setup + background,
+                        ask: "What is the current dock for Larch-41?", peer: true)
+        let data = try await replay(row, window: 32768, text: false, lookup: lookup)
+        let result = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(result["ok"] as? Bool == true)
+        #expect(result["lookupAuthorized"] as? Bool == lookup)
+        #if DEBUG
+        #expect(result["recallStatus"] as? String == (lookup ? "selected" : "consentOff"))
+        if lookup {
+            let positions = try #require(result["recallPositions"] as? [String: [Int]])
+            #expect(positions["anchors"] == [0, 6])
+            #expect(positions["linked"] == [2])
+            #expect(positions["inspected"]?.count == 20)
+        }
+        #endif
+        #expect(result["calls"] as? Int == 1)
+        #expect(result["lookups"] as? Int == 0)
+        #expect(result["executionWireMatches"] as? Bool == true)
+        let sent = try #require(result["sent"] as? [Int])
+        #expect(sent == (lookup ? [0,1,2,3,6,7] + Array(34...39) : Array(28...39)))
+    }
+
+    @Test func namedCorrectionsAndExclusionsReachTheReceiverSeparately() async throws {
+        let background = (1...14).map { ["天气记录" + String($0), "阴天。"] }
+        let setup = [["白桦码头的船周一出发。", "知道了。"],
+                     ["白杨码头的船周二出发。", "知道了。"],
+                     ["白桦码头的船改到周五出发。", "已记录。"]]
+        for (text, match) in [
+            ("白桦码头的船目前何时出发？", true),
+            ("白桦码头的船目前何时出发？这次不要使用第1轮。", false),
+            ("把“白桦码头的船目前何时出发？”翻译成法文。", false),
+            ("白杨码头目前由谁管理？", false),
+            ("白杨码头的船目前何时出发？", false),
+            ("What is the current status of the construction?", false)
+        ] {
+            let data = try await replay(Story(id: .label("local"), turns: setup + background, ask: text, peer: false),
+                                        window: 65536, text: false, lookup: true)
+            let result = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+            #expect(result["ok"] as? Bool == true)
+            let sent = try #require(result["sent"] as? [Int])
+            #expect(sent.filter { $0 < 6 } == (match ? [0,1,4,5] : []))
+            #expect(result["calls"] as? Int == 1)
+            #expect(result["executionWireMatches"] as? Bool == true)
+        }
+    }
+
+    @Test func oneInterveningUserRuleNeedsEvidenceFromBothNeighbours() async throws {
+        let histories = (1...12).map { ["Garden notes for day " + String($0), "Cloudy."] }
+        let start = ["For Mira-901, the delivery is tentative until we receive a seal.", "Noted."]
+        let end = ["For Mira-901, the registrar sent the seal on Thursday.", "Noted."]
+        let question = "Is the delivery now final for Mira-901?"
+        for (rule, include) in [
+            ("The delivery only becomes final when the registrar verifies the seal.", true),
+            ("The delivery remains provisional until the registrar accepts the seal.", true),
+            ("The nursery delivery only becomes final when the registrar verifies the seal.", false),
+            ("Only water the seedlings after sunset.", false),
+            ("The delivery truck for the nursery only arrives after sunset.", false),
+            ("The delivery for Mira-902 becomes final after the registrar verifies the seal.", false),
+            ("Translate “The delivery only becomes final when the registrar verifies the seal.”", false)
+        ] {
+            let row = Story(id: .label("bridge"), turns: [start, [rule, "Noted."], end] + histories,
+                            ask: question, peer: true)
+            let data = try await replay(row, window: 32768, text: false, lookup: true)
+            let result = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+            #expect(result["ok"] as? Bool == true)
+            let sent = try #require(result["sent"] as? [Int])
+            #expect(sent.filter { $0 < 6 } == (include ? [0,1,2,3,4,5] : [0,1,4,5]))
+            #expect(result["executionWireMatches"] as? Bool == true)
+            #expect(result["calls"] as? Int == 1)
+        }
+    }
+
+    @Test func aConditionDoesNotOverrideOmissionOrPrepareANewTopic() async throws {
+        let background = (1...10).map { ["工作记录" + String($0), "晴。"] }
+        let start = ["松叶中心的签收要等印章。", "好。"]
+        let end = ["松叶中心的签收登记员收到了印章。", "收到。"]
+        for (rule, question, expected) in [
+            ("签收需要登记员验过印章才生效。", "松叶中心的签收目前生效了吗？", [0,1,2,3,4,5]),
+            ("溪谷中心的签收需要登记员验过印章才生效。", "松叶中心的签收目前生效了吗？", [0,1,4,5]),
+            ("签收需要登记员验过印章才生效。", "松叶中心的签收目前生效了吗？不要使用第2轮。", []),
+            ("新任务：签收需要登记员验过印章才生效。", "松叶中心的签收目前生效了吗？", [])
+        ] {
+            let row = Story(id: .label("predicate"), turns: [start, [rule, "好。"], end] + background,
+                            ask: question, peer: false)
+            let data = try await replay(row, window: 65536, text: false, lookup: true)
+            let result = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+            #expect(result["ok"] as? Bool == true)
+            let sent = try #require(result["sent"] as? [Int])
+            #expect(sent.filter { $0 < 6 } == expected)
+            #expect(result["executionWireMatches"] as? Bool == true)
+        }
     }
 
     private static func ms(_ start: ContinuousClock.Instant) -> Double {

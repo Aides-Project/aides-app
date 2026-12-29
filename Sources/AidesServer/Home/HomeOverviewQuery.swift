@@ -717,6 +717,7 @@ extension ServerState {
             var reduced = source
             var title: String?
             var refresh = false
+            var prior: (search: HomeOverviewQuery, scope: HomeOverviewScope)? = (source, scope)
             var result = HomeOverviewPage(.progress)
             result.refreshedSearch = cursor.search
             result.originFilter = cursor.originFilter
@@ -758,6 +759,9 @@ extension ServerState {
             case .refresh:
                 guard source.exclusion != nil, intent.language.states.isEmpty || intent.language.states == source.statuses
                 else { return .unverifiedDevice() }
+                // Only an explicit refresh starts over. An edit still needs
+                // a proof of the previous group, even if no row survives.
+                prior = nil
                 refresh = true
             }
             result.deviceRole = reduced.deviceRole
@@ -765,8 +769,8 @@ extension ServerState {
             result.namedLookup = source.exact
             result.recent = source.recent
             result.restrictions = HomeSearchRestrictions(query: reduced, selected: reduced.resolveDevice(in: self, caller: device))
-            return projectTasks(reduced, parent: refresh ? nil : (source, scope), page: result,
-                                scan: .init(absolute: nil, start: 0), excludingTitle: title)
+            return projectTasks(reduced, parent: prior, page: result, scan: .init(absolute: nil, start: 0),
+                                excludingTitle: title, replacingFilter: refresh && prior != nil)
         }
         // An unresolved target must stop both this projection and the
         // reuse of a wider cursor, even when the quoted title is unique.
@@ -873,6 +877,7 @@ extension ServerState {
             return .init(.choose)
         }
         var parent: (search: HomeOverviewQuery, scope: HomeOverviewScope)?
+        var replacingFilter = false
         var targetFilter: Int?
         var baseSearch: Int?
         var addedFilter: Int?
@@ -938,10 +943,12 @@ extension ServerState {
             }
         }
         if let fixedOrigin {
-            guard baseSearch == nil, !awaitingDevice, let cursor = saved,
+            guard baseSearch == nil, !awaitingDevice, let cursor = saved, let scope = record?.overviewScope,
                   let source = originalHomeSearch(cursor, in: conversation, device: device),
                   source.focus == .progress, !source.exact, source.deviceRole == .origin,
                   !cursor.exceptions, !source.replyCheck else { return .init(.choose) }
+            parent = (source, scope)
+            replacingFilter = !source.statuses.isEmpty && !source.statuses.contains(fixedOrigin)
             query = source
             query.statuses = [fixedOrigin]
             query.countOnly = turn.query.countOnly
@@ -951,13 +958,16 @@ extension ServerState {
         }
         if baseSearch == nil, turn.update == .removeOrigin, let cursor = saved,
            !general, cursor.restrictions?.role == .origin {
-            guard !awaitingDevice, let source = originalHomeSearch(cursor, in: conversation, device: device),
+            guard !awaitingDevice, let scope = record?.overviewScope,
+                  let source = originalHomeSearch(cursor, in: conversation, device: device),
                   source.focus == .progress, source.deviceRole == .origin, !cursor.exceptions,
                   let amended = turn.removingOrigin(from: source) else {
                 var unavailable = HomeOverviewPage(.choose)
                 unavailable.issue = .uncertainFilter
                 return unavailable
             }
+            parent = (source, scope)
+            replacingFilter = true
             query = amended
             baseSearch = cursor.search
             addedFilter = conversation.turns.count
@@ -971,6 +981,8 @@ extension ServerState {
                   let amended = HomeMissingDevice(role: roleAnswer, base: source).choosing(name, in: self, caller: device),
                   (roleAnswer == .target ? amended.assignedTarget : amended.resolveDevice(in: self, caller: device)) == selected.id
             else { return .unverifiedDevice() }
+            parent = (source, pending.scope)
+            replacingFilter = roleAnswer == .target ? source.assignedTarget != nil : source.deviceRole == .origin
             query = amended
             baseSearch = cursor.search
             addedFilter = roleAnswer == .origin ? selected.turn : cursor.originFilter
@@ -1017,9 +1029,8 @@ extension ServerState {
                   let scope = record?.overviewScope, let cursor = saved, !cursor.exceptions,
                   let source = originalHomeSearch(cursor, in: conversation, device: device),
                   let amended = turn.addingTarget(to: source) else { return .unverifiedDevice() }
-            if source.assignedTarget == nil || source.assignedTarget == amended.assignedTarget {
-                parent = (source, scope)
-            }
+            parent = (source, scope)
+            replacingFilter = source.assignedTarget != nil && source.assignedTarget != amended.assignedTarget
             // A list reference can have a detail-shaped query with no
             // statuses. Use the independent state predicate from this edit.
             // The cursor already pins the resulting states across replay.
@@ -1073,12 +1084,9 @@ extension ServerState {
                 return waiting
             }
             if correction?.cursor.exceptions == true { amended.replyCheck = true }
-            let replacing = source.deviceRole == .origin && (update == .removeOrigin ||
+            parent = (source, scope)
+            replacingFilter = source.deviceRole == .origin && (update == .removeOrigin ||
                 update == .replaceOrigin && amended.resolveDevice(in: self, caller: device) != source.resolveDevice(in: self, caller: device))
-            // A new origin may have members that were never in the
-            // previous subset. It needs a fresh scan with the retained
-            // title and status restrictions applied to the new source.
-            if !replacing { parent = (source, scope) }
             query = amended
             baseSearch = cursor.search
             addedFilter = conversation.turns.count
@@ -1121,7 +1129,7 @@ extension ServerState {
         // succeeded. A new state can leave the parent population.
         if let status = turn.pairedStatus {
             guard baseSearch != nil, query.focus == .progress, !query.exact, !query.retryAdvice else { return .unverifiedDevice() }
-            if !query.statuses.isEmpty && !query.statuses.contains(status) { parent = nil }
+            if !query.statuses.isEmpty && !query.statuses.contains(status) { replacingFilter = true }
             query.statuses = [status]
             statusFilter = conversation.turns.count
         }
@@ -1294,7 +1302,8 @@ extension ServerState {
             return page
         }
 
-        page = projectTasks(query, parent: parent, page: page, scan: scan, previous: previous, rechecking: rechecking)
+        page = projectTasks(query, parent: parent, page: page, scan: scan, previous: previous,
+                            rechecking: rechecking, replacingFilter: replacingFilter)
         if page.receiptOnly { return .receiptGuidance(changed: page.issue == .changed) }
         if let expected = askedCount?.count ?? query.expectedPopulation, page.issue == nil, page.totalMatches != expected {
             var uncertain = HomeOverviewPage(.choose)

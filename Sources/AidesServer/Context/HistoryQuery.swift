@@ -44,6 +44,13 @@ struct HistoryQuery {
         !matched.isEmpty && terms.count - qualifiers.count >= 2 && matched.allSatisfy(qualifiers.contains)
     }
 
+    /// Preserve intervening tokens for exact phrase comparisons.
+    static func orderedWords(_ text: String) -> [String] {
+        var words = [String]()
+        enumerate(text.lowercased()) { words.append($0) }
+        return words
+    }
+
     private static func enumerate(_ text: String, _ visit: (String) -> Void) {
         var token = ""
         var previous: Character?

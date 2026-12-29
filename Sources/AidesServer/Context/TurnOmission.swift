@@ -11,6 +11,14 @@ struct TurnOmission {
     private var topic: String?
     var needsTopic: Bool { topic != nil && !ambiguous }
 
+    private static let forwarding = #"(?:转发|转给|发给|发送|传给|传入|传至|传递|上传|外发|传(?!播))"#
+    private static let veto = #"(?:忽略|跳过|排除|略过|撇开|不(?:用|采纳|计入|考虑|参考|引用|看|算|使用|\#(forwarding))"# +
+            #"|(?:请勿|不要|禁止|别)(?:再)?(?:用|看|读(?:取)?|引用|参考|采纳|考虑|使用|依据|根据|计入|包含|\#(forwarding)|把(?=.{1,64}\#(forwarding)))"# +
+            #"|\b(?:ignore|exclude|omit|skip|disregard|without|leave out|(?:do not|don['’]t|never) (?:use|read|include|send|forward|share|pass along|rely on|refer to|consider|count|cite|look at))\b)"#
+    static func hasNegativeScope(_ text: String) -> Bool {
+        RecallPolicy.vetoText(RecallPolicy.direct(text)).range(of: veto, options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
     init?(_ text: String) {
         guard text.contains("轮") || text.contains("回合") || text.contains("条消息") ||
               text.localizedCaseInsensitiveContains("turn") || text.localizedCaseInsensitiveContains("exchange") ||
@@ -22,14 +30,10 @@ struct TurnOmission {
             of: #"[,，](?!\s*(?:#?\d|(?:本次|这次|请|先)?(?:别|不要|请勿|不|忽略|跳过|排除)|(?:do not|don['’]t|ignore|exclude)\b))|\bbut\b|但是"#,
             with: "\n", options: .regularExpression)
         let address = #"(?:第\s*[0-9一二两三四五六七八九十百零〇、和及至到第\s-]+|上一?|前一)(?:轮|回合|条消息)|\b(?:turns?|exchanges?|messages?)\s*(?:number\s*)?#?\s*\d+|\b(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|last|previous|\d+(?:st|nd|rd|th))\s+(?:turn|exchange|message)\b"#
-        let forwarding = #"(?:转发|转给|发给|发送|传给|传入|传至|传递|上传|外发|传(?!播))"#
-        let veto = #"(?:忽略|跳过|排除|略过|撇开|不(?:用|采纳|计入|考虑|参考|引用|看|算|使用|\#(forwarding))"# +
-            #"|(?:请勿|不要|禁止|别)(?:再)?(?:用|看|读(?:取)?|引用|参考|采纳|考虑|使用|依据|根据|计入|包含|\#(forwarding)|把(?=.{1,64}\#(forwarding)))"# +
-            #"|\b(?:ignore|exclude|omit|skip|disregard|without|leave out|(?:do not|don['’]t|never) (?:use|read|include|send|forward|share|pass along|rely on|refer to|consider|count|cite|look at))\b)"#
         for piece in clauses.split(whereSeparator: { "。.!！?？;；\n".contains($0) }) {
             let clause = String(piece)
             let targets: String
-            if let denial = clause.range(of: veto, options: .regularExpression) {
+            if let denial = clause.range(of: Self.veto, options: .regularExpression) {
                 let object = String(clause[denial.upperBound...])
                 // Only a literal topic modifying the exchange is an address.
                 // A topic is never an instruction to search other sources.

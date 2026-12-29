@@ -67,6 +67,59 @@ struct DesktopWorkspaceLookupTests {
         #expect(!WorkspaceLookup.accepts(selection, in: options, workspace: workspace, local: true))
     }
 
+    @Test func explicitPicksRetainOnlyChosenMessagesInSelectionOrder() throws {
+        let chat = Chat(title: "One", role: .task, areaID: work.id)
+        var state = AppState()
+        state.areas = [work]
+        state.chats = [chat]
+        let picks = (1...9).map { _ in locator(kind: .message, chat: chat.id) }
+        var turn = TurnSelection(revision: 5)
+        turn.skill = UUID()
+        let skill = turn.skill
+        for index in 0..<8 {
+            turn = try #require(WorkspaceLookup.attaching(picks[index], to: turn, destination: nil,
+                                                         from: nil, in: state))
+            #expect(turn.workspaceSources == Array(picks[0...index]))
+            #expect(WorkspaceLookup.accepts(turn, in: options, workspace: workspace, local: false))
+        }
+        #expect(WorkspaceLookup.attaching(picks[8], to: turn, destination: nil, from: nil, in: state) == nil)
+        let again = try #require(WorkspaceLookup.attaching(picks[1], to: turn, destination: nil,
+                                                          from: nil, in: state))
+        #expect(again.workspaceSources == turn.workspaceSources)
+        turn.removeWorkspaceSource(picks[1])
+        turn = try #require(WorkspaceLookup.attaching(picks[8], to: turn, destination: nil, from: nil, in: state))
+        #expect(turn.workspaceSources == picks.filter { $0 != picks[1] })
+        #expect(!turn.lookup && turn.approved.isEmpty && turn.skill == skill && turn.handoffChatID == nil)
+        for pick in picks { turn.removeWorkspaceSource(pick) }
+        #expect(turn.workspaceSources == nil && turn.skill == skill)
+    }
+
+    @Test func messageSelectionCannotChangeScopeOrDropARestrictedMember() throws {
+        let chat = Chat(title: "Similar", role: .task, areaID: work.id)
+        let other = Chat(title: "Similar", role: .task, areaID: work.id)
+        var state = AppState()
+        state.areas = [work]
+        state.chats = [chat, other]
+        let first = locator(kind: .message, chat: chat.id)
+        let restricted = locator(kind: .message, chat: chat.id, localOnly: true)
+        var changed = first
+        changed.signature = Data(repeating: 0x22, count: 32).base64EncodedString()
+        var invalid = locator(kind: .message, chat: chat.id)
+        invalid.signature = ""
+        let turn = try #require(WorkspaceLookup.attaching(first, to: TurnSelection(revision: 5),
+                                                         destination: nil, from: nil, in: state))
+        for wrong in [changed, invalid, locator(), locator(kind: .message), locator(kind: .message, chat: other.id)] {
+            #expect(WorkspaceLookup.attaching(wrong, to: turn, destination: nil, from: nil, in: state) == nil)
+        }
+        #expect(WorkspaceLookup.attaching(restricted, to: turn, destination: other.id, from: nil, in: state) == nil)
+        let both = try #require(WorkspaceLookup.attaching(restricted, to: turn, destination: nil, from: nil, in: state))
+        #expect(WorkspaceLookup.accepts(both, in: options, workspace: workspace, local: true))
+        #expect(!WorkspaceLookup.accepts(both, in: options, workspace: workspace, local: false))
+        state.chats[0].archivedAt = .now
+        #expect(!WorkspaceLookup.available(both, from: nil, in: state))
+        #expect(both.workspaceSources == [first, restricted])
+    }
+
     @Test func onlyTheNamedTaskChatInTheOwningProjectCanReceiveARequest() throws {
         let project = Project(name: "Project", areaID: work.id)
         let other = Project(name: "Project", areaID: travel.id)

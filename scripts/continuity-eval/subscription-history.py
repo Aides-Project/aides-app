@@ -27,7 +27,11 @@ def main():
                         help="Include the synthetic role text sent to the local receiver")
     parser.add_argument("--review-position", nargs=2, action="append", metavar=("OFFSET", "QUERY"),
                         help="Simulate choosing an exact eligible earlier message from page search in each case")
+    parser.add_argument("--allow-lookups", action="store_true",
+                        help="Explicitly approve this turn's lookups on the synthetic subscription only")
     args = parser.parse_args()
+    if args.allow_lookups and args.review_position:
+        parser.error("Use separate controls for search approval and hand-selected references")
     repo, revision = isolated_repo(args)
     if repo != Path(__file__).resolve().parents[2]:
         parser.error("Run the copy inside the specified isolated package")
@@ -62,6 +66,8 @@ def main():
             review = Path(tmp) / "selected.json"
             review.write_text(json.dumps(picks), encoding="utf-8")
             env["AIDES_SUBSCRIPTION_REVIEW"] = str(review)
+        if args.allow_lookups:
+            env["AIDES_SUBSCRIPTION_HISTORY_LOOKUP"] = "1"
         if args.capture_input:
             env["AIDES_SUBSCRIPTION_HISTORY_TEXT"] = "1"
         command = [str(args.lock), "swift", "test", "--disable-automatic-resolution", "-j", "2",

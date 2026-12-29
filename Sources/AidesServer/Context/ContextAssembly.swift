@@ -70,6 +70,13 @@ extension TurnSession {
         var retained = Set<UUID>()
         var lowerPriority = Set<UUID>()
         var plainLocal = false
+        if !lookup, !history.recalledGroup.isEmpty {
+            // Keep one decision chain intact through initial and provider
+            // fitting. A reply using an older approval is not a new grant.
+            retained = history.recalledGroup
+            dependencies.decisionGroup = retained
+            dependencies.inherited.formUnion(retained)
+        }
         let dated = local && !lookup && TaskContext.dated(base.currentMessage.text)
         if !local, !lookup, !privateTurn, request.selection?.reference == nil,
            request.sensitiveReply == nil, request.projectWork == nil, request.handoffDigest == nil,

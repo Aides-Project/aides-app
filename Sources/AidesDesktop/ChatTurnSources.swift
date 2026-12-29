@@ -405,10 +405,11 @@ struct ChatTurnBar: View {
                         .accessibilityIdentifier("chat-selected-only-review")
                 }
                 ForEach(selection.workspaceSources ?? [], id: \.self) { source in
+                    let label = source.lookupLabel(in: workspace.state, among: selection.workspaceSources)
                     Button { review(nil) } label: {
-                        Label(source.lookupLabel(in: workspace.state), systemImage: "quote.bubble")
+                        Label(label, systemImage: "quote.bubble")
                             .lineLimit(1).frame(maxWidth: 220)
-                    }.help(source.lookupLabel(in: workspace.state))
+                    }.help(label)
                     if let targetID = selection.handoffChatID,
                        let destination = workspace.state.chats.first(where: { $0.id == targetID }) {
                         Label(chatTitle(destination), systemImage: "arrow.right")
@@ -420,7 +421,7 @@ struct ChatTurnBar: View {
                         workspace.turnSelections[chat.id] = next.hasChoices ? next : nil
                     } label: {
                         Image(systemName: "xmark").frame(width: 18, height: 18).contentShape(.rect)
-                    }.accessibilityLabel(L10n.text("Remove workspace reference"))
+                    }.accessibilityLabel(L10n.text("Remove workspace reference") + " " + label)
                 }
                 ForEach(selection.chips(in: items)) { item in
                     let prefix = selection.analysisDocuments?.firstIndex(of: item.id).map { "\($0 + 1). " } ?? ""

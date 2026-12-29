@@ -16,12 +16,29 @@ enum HomeListAmendment: Equatable {
         }
     }
 
-    func applying(to search: HomeOverviewQuery, in state: ServerState, caller: UUID) -> HomeOverviewQuery? {
+    func applying(to search: HomeOverviewQuery, in state: ServerState, caller: UUID,
+                  restoring pin: HomeSearchRestrictions? = nil) -> HomeOverviewQuery? {
         guard search.focus == .progress, !search.exact, search.terms.isEmpty, !search.replyCheck,
               !search.retryAdvice, search.relation == nil, search.deviceRole != .execution,
-              search.intersectingTarget == nil, search.exclusion == nil else { return nil }
-        if role == .origin, search.deviceRole != .origin { return nil }
-        if role == .target, search.assignedTarget == nil { return nil }
+              search.intersectingTarget == nil else { return nil }
+        // A named exception belongs to a particular population. Plain
+        // negative predicates remain attached to the amended search.
+        if case .task = search.exclusion { return nil }
+        if let pin {
+            // A cursor retains only the last edit of each field. The
+            // initial question may predate the first use of that field.
+            let origin = pin.role == .origin ? pin.device : nil
+            let bound = role == .origin ? origin : pin.assignedTarget
+            switch self {
+            case .replace(_, let id): guard bound == id else { return nil }
+            case .remove: guard bound == nil else { return nil }
+            case .status(let value): guard pin.states == [value] else { return nil }
+            }
+        } else {
+            if role == .origin, search.deviceRole != .origin { return nil }
+            if role == .target, search.assignedTarget == nil { return nil }
+            if case .status = self, search.statuses.isEmpty { return nil }
+        }
         switch self {
         case let .replace(field, id):
             guard let name = state.homeOverviewDeviceName(id),
@@ -32,7 +49,6 @@ enum HomeListAmendment: Equatable {
             let next = search.removing(field)
             return next.deviceRole != nil || !next.statuses.isEmpty ? next : nil
         case let .status(value):
-            guard !search.statuses.isEmpty else { return nil }
             var next = search
             next.statuses = [value]
             return next
