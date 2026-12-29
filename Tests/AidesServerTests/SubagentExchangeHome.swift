@@ -179,7 +179,8 @@ struct HomeSubagentExchange {
             } else if refusal.status == .badRequest, refusal.reason == TurnOmission.localProcessingNotice {
                 reason = .localProcessingOnly
             } else if proposal.subagents == .v1, refusal.status == .unprocessableEntity,
-                      refusal.reason == HomeComparison.additionalSources, HomeComparison.hasAdditionalSources(proposal.question) {
+                      refusal.reason == HomeComparison.additionalSources,
+                      HomeComparison.hasAdditionalSources(proposal.question, originals: originals.map(\.text)) {
                 reason = .additionalSources
             } else if proposal.subagents == .v1, refusal.status == .unprocessableEntity,
                       refusal.reason == HomeComparison.delegationConflict, SubagentMessage.declined(proposal.question) {

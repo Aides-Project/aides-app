@@ -26,8 +26,8 @@ enum HomeComparisonStep: Sendable {
         guard claim.isHomeResearch, let pin = state.context.requests[claim.run.id], pin.permitsResearchSubagents,
               let chat = state.app.chats.first(where: { $0.id == claim.chatID }),
               let message = chat.messages.first(where: claim.run.matches), !SubagentMessage.declined(message.text),
-              !HomeComparison.hasAdditionalSources(message.text),
-              let materials = try state.reviewedResearchMaterials(pin), materials.count == 2 else {
+              let materials = try state.reviewedResearchMaterials(pin), materials.count == 2,
+              !HomeComparison.hasAdditionalSources(message.text, originals: materials.map(\.text)) else {
             throw ObsoleteAttempt()
         }
         let originals = ServerState.researchBlocks(materials)

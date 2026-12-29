@@ -141,7 +141,7 @@ python3 -B scripts/continuity-eval/subagents.py fail "$STEP"
 | `clarifyDelegation` | 允许分工的勾选与含糊的独做要求存在冲突。用户可在原界面取消勾选或改写问题，再主动核对。未向模型发出请求 |
 | `confirmationRejected` | Home 预览已通过，确认时主机拒绝了请求。测试还会核对没有比较任务、目标消息或新增模型调用。此状态不说明限制类型 |
 | `localProcessingOnly` | 问题直接要求本机处理或禁止请求云模型。Home 不能向已选订阅模型提交，关闭分工也不允许发送 |
-| `additionalSources` | 共同问题中混入了额外的分项材料。允许分工时停止预览，用户须改写问题或明确取消勾选再核对。再次选择直接比较会发送完整问题和两条原文 |
+| `additionalSources` | 共同问题中检测到分项材料或整段复制的已选原文。允许分工时停止预览，用户须改写问题或明确取消勾选再核对。再次选择直接比较会发送完整问题和两条原文 |
 | `cloudRangeReview` | 用户对云端接收方或可发送内容有未解决的限制。两份原文的比较需要重新核对共享范围，关闭分工也不会绕过限制 |
 | `sourceConflict`、`notAdmitted`、`notClaimed` | 来源冲突、其他未受理或未认领 |
 | `noFrameReply`、`noFrameClarification`、`noFrameStopped` | 主机没有发出模型请求便答复、澄清或停止 |

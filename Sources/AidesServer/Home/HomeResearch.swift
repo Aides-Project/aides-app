@@ -216,7 +216,7 @@ extension ServerState {
             if proposal.subagents != nil, SubagentMessage.declined(text) {
                 throw Abort(.unprocessableEntity, reason: HomeComparison.delegationConflict)
             }
-            if proposal.subagents != nil, HomeComparison.hasAdditionalSources(text) {
+            if proposal.subagents != nil, HomeComparison.hasAdditionalSources(text, originals: materials.map(\.text)) {
                 throw Abort(.unprocessableEntity, reason: HomeComparison.additionalSources)
             }
             let original = try Self.researchInput(question: text, id: proposal.requestID, materials: materials, model: model)
@@ -238,10 +238,9 @@ extension ServerState {
               let question = chat.messages.firstIndex(where: runs[index].matches),
               !TurnOmission.needsCloudRangeReview(chat.messages[question].text, prior: chat.messages[..<question],
                                                    messageOnly: grant.sourceEpoch == nil),
-              grant.subagents == nil || (pin.permitsResearchSubagents &&
-                  !HomeComparison.hasAdditionalSources(chat.messages[question].text)),
+              grant.subagents == nil || pin.permitsResearchSubagents,
               grant.route == ChatModelRoute(model, in: app), app.canUse(model, interactively: false),
-              researchSourceAvailable(pin) else { throw Abort(.conflict) }
+              researchSourceAvailable(pin, teamQuestion: grant.subagents == nil ? nil : chat.messages[question].text) else { throw Abort(.conflict) }
     }
 
     // Home may stop following an accepted request. The ordinary run still
@@ -256,9 +255,15 @@ extension ServerState {
         return try researchMaterials(sources, for: pin.scope.chatID, device: pin.deviceID, route: grant.route, pin: pin)
     }
 
-    func researchSourceAvailable(_ pin: ContextRequest) -> Bool {
-        do { _ = try reviewedResearchMaterials(pin) }
-        catch { return false }
+    func researchSourceAvailable(_ pin: ContextRequest, teamQuestion: String? = nil) -> Bool {
+        do {
+            let materials = try reviewedResearchMaterials(pin)
+            if let teamQuestion {
+                guard let materials, materials.count == 2,
+                      !HomeComparison.hasAdditionalSources(teamQuestion, originals: materials.map(\.text))
+                else { return false }
+            }
+        } catch { return false }
         return pin.scope.workspaceID == workspaceID &&
             !homeMemoryPaused(pin.scope) && pin.scope.areaID.map({ components.pausedAreas?.contains($0) }) != true &&
             context.forgotten[pin.origin] == nil && includesOriginal(pin.origin, through: pin.cutoff)

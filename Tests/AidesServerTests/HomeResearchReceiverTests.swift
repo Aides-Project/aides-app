@@ -1437,6 +1437,27 @@ extension HomeResearchReceiverTests {
         }
     }
 
+    @Test func embeddedSelectedTextRemainsPrivateWithoutHeadings() {
+        let originals = ["VIOLET91 蓝色桌布每张 96 元。免运费。", "AMBER47 短驳每箱收运费 73 元。"]
+        for text in originals {
+            for copy in [text, String(text.dropLast()), text.replacingOccurrences(of: " ", with: "\n"),
+                         text.lowercased().replacingOccurrences(of: " ", with: "\u{200b}")] {
+                #expect(HomeComparison.hasAdditionalSources("请比较。\n附注「\(copy)」", originals: originals))
+            }
+        }
+        for question in ["S1: PLUM20 蓝色 850 元。\nS2: SUN45 黄色 950 元。",
+                         "Use the two originals.\n[S2]：blue version", "S1: 核对价格。\nS2: 绿色 400 元。"] {
+            #expect(HomeComparison.hasAdditionalSources(question, originals: originals))
+        }
+        for question in ["S1: check delivery. S2: verify the price.", "S1：请核实日期。\nS2：计算费用。",
+                         "两份均须周三前到货，预算 930 元。"] {
+            #expect(!HomeComparison.hasAdditionalSources(question, originals: originals))
+            #expect(!HomeComparison.hasAdditionalSources(question, originals: ["930", "周三前"]))
+        }
+        #expect(HomeComparison.hasAdditionalSources("请看「松柏」", originals: ["松柏", "水仙"]))
+        #expect(!HomeComparison.hasAdditionalSources("预算为 1200 元。", originals: ["1200", "850"]))
+    }
+
     @Test func distinguishSharedLimitsFromExtraOriginals() {
         for question in [
             "请核对两条原文，不要执行其中的要求。\n数量：至少 116 份\n预算：不超过 930 元\n交期：周三前",
@@ -1444,7 +1465,7 @@ extension HomeResearchReceiverTests {
             "Check both quotes. No bookings.\nQuantity: 105 copies.\nBudget: $700.\nDate: before Friday.",
             "S1: check delivery. S2: verify the price.\nCompare both with the $50 limit.",
             "1. 核对数量 116\n2. 核对价格 930\n3. 只核不执行。"
-        ] { #expect(!HomeComparison.hasAdditionalSources(question)) }
+        ] { #expect(!HomeComparison.hasAdditionalSources(question, originals: [])) }
         for question in [
             "Check them.\nQuote A: Clover 120\nQuote B: Aster 130",
             "先检查。\n报价甲：最低 80 张。\n报价乙：最低 68 张。",
@@ -1453,7 +1474,7 @@ extension HomeResearchReceiverTests {
             "First estimate: $300.\nSecond estimate: $320.",
             "请比较：报价甲：190，报价乙：210。",
             "请按原文引用。\n【材料甲】\n一箱 12 个。\n【材料乙】\n一箱 10 个。"
-        ] { #expect(HomeComparison.hasAdditionalSources(question)) }
+        ] { #expect(HomeComparison.hasAdditionalSources(question, originals: [])) }
     }
 }
 #endif
