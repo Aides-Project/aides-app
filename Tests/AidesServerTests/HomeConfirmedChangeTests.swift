@@ -2,6 +2,7 @@
 import AidesCore
 import Foundation
 import Testing
+import Vapor
 @testable import AidesServer
 
 /// The host test supplies a confirmed enum and UUID, never a model proposal.
@@ -127,8 +128,34 @@ struct HomeConfirmedChangeTests {
         #expect(!offer.stillValid(plan, in: current, now: .now))
         let renewed = try HomeControlReplay(ask, id: "renew", state: current, device: host.owner, now: .now)
         #expect(renewed == nil)
-        let blocked = try HomeReplyPlan(ask, in: current, device: host.owner, now: .now)
-        #expect(blocked.tasks.isEmpty && blocked.page.totalMatches == nil && !blocked.supportsGeneration)
+        if revokeDevice {
+            let blocked = try HomeReplyPlan(ask, in: current, device: host.owner, now: .now)
+            #expect(blocked.tasks.isEmpty && blocked.page.totalMatches == nil && !blocked.supportsGeneration)
+        } else {
+            // Pausing the only source hides this entire conversation. No draft,
+            // fresh search or substitute conversation may replace the missing one.
+            let id = try #require(ask.conversationID)
+            let snapshot = try current.homeSnapshot(for: host.owner, now: .now, conversationID: id)
+            try #require(!snapshot.conversations.contains { $0.id == id })
+            do {
+                _ = try HomeReplyPlan(ask, in: current, device: host.owner, now: .now)
+                Issue.record("A hidden conversation unexpectedly produced a plan")
+            } catch let error as AbortError {
+                #expect(error.status == .conflict)
+            }
+            do {
+                _ = try await service.homeAction(ask, device: host.owner)
+                Issue.record("A hidden conversation unexpectedly accepted an edit")
+            } catch let error as AbortError {
+                #expect(error.status == .conflict)
+            }
+            let final = await service.store.snapshot()
+            let before = current.homeAgent?.conversations.first { $0.value.id == id }
+            let after = final.homeAgent?.conversations.first { $0.value.id == id }
+            #expect(before?.value.turns.count == 1 && after?.value.turns.count == 1)
+            #expect(before?.overviewCursor == after?.overviewCursor)
+            #expect(current.homeAgent?.conversations.count == final.homeAgent?.conversations.count)
+        }
     }
 }
 #endif
