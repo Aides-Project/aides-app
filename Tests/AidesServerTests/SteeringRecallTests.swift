@@ -115,3 +115,77 @@ struct SteeringRecallTests {
         }
     }
 }
+
+extension SteeringRecallTests {
+    enum SourceUse: CaseIterable, Sendable {
+        case history, fact, neither
+        var question: String {
+            switch self {
+            case .history: return "可以查看聊天记录，不要读取已保存的项目记忆。邀请函系带是什么颜色？"
+            case .fact: return "Use project memory. Do not read the previous messages. What color is the invitation ribbon?"
+            case .neither: return "这回模型能看的就只有我现在发的这条。邀请函系带是什么颜色？"
+            }
+        }
+    }
+
+    /// Compare the local generator's actual input after planning and dispatch
+    /// with the submitted bytes. Estimated token totals cannot prove inclusion.
+    @Test(arguments: SourceUse.allCases, [1, 48])
+    func independentSourcesAtTheLocalGenerator(_ use: SourceUse, _ repeats: Int) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let service = f.service
+        let store = service.store
+        let library = try await ReviewTestLibrary(root:f.root, store:store)
+        let model = try #require(await store.snapshot().app.models.first { $0.kind == .mlx && $0.canRun })
+        let registry = ComponentRegistry(workspace:service.host.directory)
+        let calls = Mutex<[ModelContext]>([])
+        func deliver(_ text: String, answer: String) async throws {
+            let input = NewMessage(text:text, modelID:model.id, approveCloud:false, cloudPreferenceRevision:nil,
+                computerObservation:nil, attachments:nil, toolkitResourceID:nil, toolkitMailAccountID:nil,
+                requestID:UUID())
+            _ = try await service.message(in:f.chat.id, input:input, deviceID:f.peer)
+            let task = try #require(try await store.claimQueuedReply())
+            let client = ModelClient(exchange: { _ in throw ModelExecutionError.unavailable },
+                exchangeLines: { _, _ in throw ModelExecutionError.unavailable },
+                localGenerate: { request, _, _ in
+                    calls.withLock { $0.append(request.context) }
+                    return ModelOutput(text:answer,inputTokens:19,outputTokens:3)
+                })
+            let gateway = ModelGateway(host:service.host,store:store,chatGPT:service.chatGPT,
+                                       localModels:library.library,client:client)
+            let status = await AgentRuntime(task,gateway:gateway,notifications:ReplyNotifications(),
+                                            registry:registry,useLoop:true).run()
+            try #require(status == .completed)
+        }
+        let turns = (1...3).flatMap { i in
+            ["The invitation ribbon in chat HT\(i) was blue. " + String(repeating:"abc ",count:repeats) + "End.",
+             "Previous response BR\(i)."]
+        }
+        for index in stride(from:0,to:turns.count,by:2) {
+            try await deliver(turns[index],answer:turns[index+1])
+        }
+        let note = ContextNote(scope:.project(f.project.id),type:.fact,topic:"邀请函系带 invitation ribbon",
+                               value:"Invitation ribbon is green RN64.")
+        try await store.update { state in
+            try state.editMemory(.init(state.contextRevision ?? 0, .save(note)),device:f.owner)
+        }
+        calls.withLock { $0.removeAll() }
+        try await deliver(use.question,answer:"Synthetic answer.")
+        let sent = calls.withLock { $0 }
+        try #require(!sent.isEmpty)
+        let input = try #require(sent.last)
+        #expect(input.currentMessage.text == use.question)
+        #expect(input.history.map { Data($0.text.utf8) } == (use == .history ? turns.map { Data($0.utf8) } : []))
+        #expect(try input.reviewableText().contains("RN64") == (use == .fact))
+        for frame in sent {
+            let wire = try frame.reviewableText()
+            if use != .history {
+                #expect(frame.history.isEmpty)
+                #expect(!wire.contains("HT1") && !wire.contains("BR3"))
+            }
+            if use != .fact { #expect(!wire.contains("RN64")) }
+        }
+        print("local-sources mode=\(use) size=\(repeats) frames=\(sent.count) turns=\(input.history.count) bytes=\(input.history.reduce(0) { $0 + $1.text.utf8.count })")
+    }
+}
