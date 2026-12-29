@@ -234,10 +234,16 @@ extension ContextRequest {
         let requestedRecall: RecallPolicy = temporary == nil ? RecallPolicy(message.text) : .selectedOnly
         let literal = fileLookup && (requestedRecall != .selectedOnly || quotedChoice) &&
             (intent.conflictingNames || !intent.filenames.isEmpty)
+        // A projected comparison is meaningful only under the explicit
+        // inline-only delegation grant. Never infer a grant from headings.
+        let inlineComparison = standalone && !local && work.approvedCloud && homeResearch == nil &&
+            selection?.subagents == true && selection?.permitsSubagents(local: false) == true &&
+            selection?.skill == nil && approved.isEmpty && !supplied && temporary == nil
         var lookup = LookupScope(instruction, limitedToNames:literal,
                                  selectedMethod:selection?.skill != nil, selectedOnly:selection?.selectedOnly == true,
                                  timeLimitedMaterial:temporary != nil, hasMaterial:supplied,
-                                 attachmentsOnly:attached && copies.isEmpty && selection?.workspaceSources?.isEmpty != false)
+                                 attachmentsOnly:attached && copies.isEmpty && selection?.workspaceSources?.isEmpty != false,
+                                 inlineComparison:inlineComparison)
         // An explicit bounded request for the one selected local list can
         // stand apart from a quotation. Recheck the whole source policy
         // and keep all unrelated discovery closed.

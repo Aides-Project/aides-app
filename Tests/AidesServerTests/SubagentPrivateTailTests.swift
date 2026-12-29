@@ -9,28 +9,30 @@ import Testing
 /// of the section parser's own view of which bytes belong to each party.
 struct SubagentPrivateTailTests {
     enum Example: CaseIterable, Sendable {
-        case chineseBudget, englishBudget, englishQuantity, firstQuoted, secondQuoted
+        case chineseBudget, englishBudget, englishQuantity, firstQuoted, secondQuoted, chineseNote, fencedNote
 
         var request: String {
-            if self == .firstQuoted || self == .secondQuoted {
+            if self == .firstQuoted || self == .secondQuoted || self == .fencedNote {
                 return "Please have two assistants compare these offers. Which one is suitable? Budget $930 for 116 copies."
             }
-            if self == .chineseBudget {
+            if self == .chineseBudget || self == .chineseNote {
                 return "请派两位助手分别核价，再告诉我哪份适合，不下单。 至少 116 份，总价含税运不超过 930 元，周三前到。"
             }
             return "Have two assistants check the quotes separately and recommend one. Do not order. At least 116 copies, at most $930 including tax and shipping, delivery by Wednesday."
         }
 
         var first: String {
-            if self == .chineseBudget {
-                return "报价甲：货号 VIOLET91，每份 6 元，最少 120 份。 私有备注 JASMINE32，运费 42 元，保证周二送达。"
+            if self == .chineseBudget || self == .chineseNote {
+                let note = self == .chineseNote ? " 供方备注「须分箱打包」。" : ""
+                return "报价甲：货号 VIOLET91，每份 6 元，最少 120 份。 私有备注 JASMINE32，运费 42 元，保证周二送达。" + note
             }
-            let note = self == .firstQuoted ? " The supplier wrote “Package separately”." : ""
+            let note = self == .fencedNote ? "\n\u{60}\u{60}\u{60}\nPack separately\n\u{60}\u{60}\u{60}" :
+                self == .firstQuoted ? " The supplier wrote “Package separately”." : ""
             return "Quote A: VIOLET91, $6 per copy, minimum 120 copies. Private note JASMINE32, shipping $42, guaranteed Tuesday delivery." + note
         }
 
         var second: String {
-            if self == .chineseBudget {
+            if self == .chineseBudget || self == .chineseNote {
                 return "报价乙：货号 AMBER47，118 份包邮 885 元。 独有附注 CEDAR65，最早周四才出库。\n内部备注：这只是乙内部估值。\n总预算 27831 元"
             }
             let note = self == .secondQuoted ? " The supplier wrote “Package separately”." : ""
@@ -41,9 +43,26 @@ struct SubagentPrivateTailTests {
         var question: String { [request, first, second].joined(separator: "\n") }
 
         var answer: String {
-            self == .chineseBudget
+            self == .chineseBudget || self == .chineseNote
                 ? "建议优先核对甲的含税口径。甲含运费 762 元，周二到。乙最早周四才出库，晚于要求。未下单。"
                 : "Confirm tax treatment with A. Its $762 including shipping and Tuesday delivery look preferable. B ships too late. No order was placed."
+        }
+    }
+
+    @Test func labelsRequireMatchingOuterSectionsAndExplicitApproval() {
+        let original = Example.firstQuoted.question
+        #expect(LookupScope(original) == .messageOnly)
+        #expect(LookupScope(original, inlineComparison: true) == .standard)
+        for text in [
+            original.replacingOccurrences(of: "Quote B:", with: "Quote A:"),
+            original.replacingOccurrences(of: "Quote B:", with: "Estimate B:"),
+            original.replacingOccurrences(of: "Quote A:", with: "Quote the following:"),
+            original.replacingOccurrences(of: Example.firstQuoted.request, with: "Translate the following."),
+            original + "\nQuote both paragraphs.",
+            "Compare these offers.\n“Quote A: test\nQuote B: test”"
+        ] {
+            #expect(!SubagentMessage(text).hasQuoteHeadings(in: RecallPolicy.direct(text)))
+            #expect(!LookupScope(text, inlineComparison: true).canDiscover)
         }
     }
 

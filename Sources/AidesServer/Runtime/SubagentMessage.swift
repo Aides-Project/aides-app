@@ -23,6 +23,25 @@ struct SubagentMessage: Sendable {
 
     var canProject: Bool { !parts.isEmpty && (evidence.count <= 1 || !menu.isEmpty) }
 
+    /// Require the same two distinct headings in the projected source
+    /// boundaries and in the unquoted, line-oriented outer request. An
+    /// extra "quote" (including a verb) or a heading hidden inside quoted
+    /// material makes this interpretation unavailable.
+    func hasQuoteHeadings(in direct: String) -> Bool {
+        guard evidence == 1..<3, !menu.isEmpty,
+              direct.lowercased().matches(of: /\bquote\b/).count == 2,
+              RecallPolicy.direct(parts[0]).lowercased().contains(/\b(?:compare|recommend|evaluate|which)\b|比较|对比|推荐/)
+        else { return false }
+        func label(_ line: String) -> String? {
+            guard let match = line.prefixMatch(of: /[ \t]*Quote[ \t]+([A-Z]|[0-9]{1,2})[ \t]*[:：]/)
+            else { return nil }
+            return String(match.1)
+        }
+        let bound = parts[evidence].compactMap(label)
+        return Set(bound).count == 2 &&
+            direct.split(whereSeparator: \.isNewline).compactMap { label(String($0)) } == bound
+    }
+
     /// Include this JSON as untrusted context data for the parent only.
     /// Excerpts identify positions, never grants or the actual child payload.
     var menu: String {

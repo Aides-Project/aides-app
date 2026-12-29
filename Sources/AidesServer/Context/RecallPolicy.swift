@@ -849,7 +849,7 @@ enum LookupScope: String, Codable, Sendable {
 
     init(_ original: String, limitedToNames: Bool = false, selectedMethod: Bool = false, selectedOnly: Bool = false,
          timeLimitedMaterial: Bool = false, hasMaterial: Bool = false, attachmentsOnly: Bool = false,
-         explicitListRead: Bool = false) {
+         explicitListRead: Bool = false, inlineComparison: Bool = false) {
         let direct = RecallPolicy.direct(original)
         let text = direct.lowercased()
         let veto = Self.veto
@@ -878,7 +878,13 @@ enum LookupScope: String, Codable, Sendable {
         // Merely describing one other name as an example does not.
         let namesOnly = #"(?:只|仅)(?:按|看|用|凭|依据|根据|以|使用)(?:这些|现有的?)?(?:文件|文档)名|\b(?:(?:use|using|from|on) (?:only |solely )?(?:the |these )?file ?names?|file ?names? only)\b"#
         let quoted = !limitedToNames && direct != original
-        let quotedTask = quoted && (has(text,Self.transform) || text.contains(/\btranslations?\b/))
+        // A noun in two proven section labels is not a command to quote.
+        // Only the transformation tests consult this view. All exclusions,
+        // reads and other restrictions still see the entire outer text.
+        let actions = inlineComparison && quoted && text.contains(/\bquote\b/) &&
+            SubagentMessage(original).hasQuoteHeadings(in: direct)
+            ? text.replacing(/\bquote\b/, with: " ") : text
+        let quotedTask = quoted && (has(actions,Self.transform) || actions.contains(/\btranslations?\b/))
         let past = quotedTask && !hasMaterial ? Self.priorTextClause(in:original) : nil
         var read = false, files = false, methods = false, toolsOff = false
         var vetoedSource = false, excludesOtherDocuments = false
@@ -1008,7 +1014,7 @@ enum LookupScope: String, Codable, Sendable {
         else if methods { self = .noMethods }
         else if has(text,#"^\s*(?:如何|怎么|怎样|how (?:can|do|would) (?:i|we) )\s*"# + use + ".{0,14}(?:" + method + "|" + tools + ")") ||
             (direct != original && !read && !limitedToNames && !explicitListRead &&
-                has(text,#"\b(?:translate|rephrase|paraphrase|example|repeat|quote)\b|翻译|复述|示例|引文"#)) {
+                has(actions,#"\b(?:translate|rephrase|paraphrase|example|repeat|quote)\b|翻译|复述|示例|引文"#)) {
             self = .noDiscovery
         } else { self = .standard }
     }
