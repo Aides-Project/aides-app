@@ -249,21 +249,25 @@ struct SubscriptionRecall {
             guard let claim = clauses.first, clauses.count <= 2 else { return false }
             if clauses.count == 2 {
                 guard clauses[1].wholeMatch(of:
-                    /\s(?:nothing (?:is selected|replaces it)(?: now| yet)?|no need to (?:choose|select|pick) again|leave it (?:undecided|open))/) != nil else { return false }
+                    /\s(?:nothing (?:is (?:selected|settled)|replaces it)(?: now| yet)?|no need to (?:choose|select|pick) again|leave it (?:undecided|open))/) != nil else { return false }
             }
             if claim.contains(/^for (?:the )?<field> (?:at|in|for) <owner>,\s/) {
                 let predicate = claim.drop { $0 != "," }.dropFirst()
                 return predicate.wholeMatch(of:
                     /\s(?:go with|drop|keep|withdraw|retain) what (?:i|we) (?:picked|chose|selected)(?: before| earlier)?(?: and leave it (?:open|undecided))?/) != nil
             }
-            let subject = claim.replacing(/\s(?:at|in|for) <owner>$/, with: "")
+            // The owner can end the statement or end its subject just
+            // before the predicate. Never trim a longer project name.
+            let subject = claim.replacing(/\s(?:at|in|for) <owner>(?=$|\s(?:is|stands|holds|applies|remains|still|no longer)\b)/, with: "")
             guard topic != line || subject != claim else { return false }
+            if subject.wholeMatch(of:
+                /(?:i|we) (?:keep|withdraw|cancel|revoke|retain) the <field> (?:selection|decision|choice)/) != nil { return true }
             let nominal = subject
                 .replacing(/(?:my|our) (?:(?:original|previous|earlier|final) )?(?:<field> (?:choice|decision|selection)|(?:choice|decision|selection) of (?:the )?<field>)/, with: "<choice>")
                 .replacing(/(?:the )?<field> (?:i|we) (?:picked|chose|selected)/, with: "<choice>")
             if nominal.hasPrefix("<choice> ") {
                 return nominal.wholeMatch(of:
-                    /<choice> (?:(?:still|no longer) )?(?:stands|holds|applies|remains unchanged|is (?:still )?(?:withdrawn|revoked|cancelled|valid|good|off the table))/) != nil
+                    /<choice> (?:(?:still|no longer) )?(?:stands|holds|applies|remains unchanged|is (?:still )?(?:withdrawn|revoked|cancelled|valid|unchanged|good|off the table))/) != nil
             }
             return nominal.wholeMatch(of:
                 /(?:(?:i|we|please) )?(?:keep|revoke|cancel|withdraw|retain|preserve|stick with|scrap) (?:<choice>|the existing <field>)/) != nil
@@ -271,11 +275,23 @@ struct SubscriptionRecall {
 
         func bind(_ matched: Set<Int>, candidates: [Int: String], turns: [[Message]]) -> Set<Int> {
             let pairs = candidates.compactMapValues(relationship)
-            guard let first = matched.min(), let origin = pairs[first], Self.selection(origin)
-            else { return matched }
+            // Check authorship before ordering. A report earlier than the
+            // first choice must neither become its anchor nor disable binding.
+            let origins = pairs.compactMap { slot, statement in
+                matched.contains(slot) && Self.selection(statement) ? slot : nil
+            }
+            guard let first = origins.min() else { return [] }
             // A strong lexical match proposes a witness. It does not
             // establish that the user, rather than a third party, chose it.
             var result: Set<Int> = [first]
+            // A provisional choice can contextualize the immediately
+            // following selection, but is never its own confirmation.
+            if let earlier = pairs[first - 1], matched.contains(first - 1),
+               earlier.contains(/^(?:at|in|for) <owner>, (?:i|we) tentatively\s/),
+               Self.selection(earlier.replacingOccurrences(of: " tentatively ", with: " ")),
+               TaskContext.adjacentResponse(turns[first - 1][1], reply: turns[first][0]) {
+                result.insert(first - 1)
+            }
             for (slot, line) in pairs where slot > first {
                 guard (0...86400).contains(turns[slot][0].createdAt.timeIntervalSince(turns[first][1].createdAt)) else { continue }
                 if line.wholeMatch(of: /(?:now )?(?:back|returning) to (?:the )?<field> (?:at|for|in) <owner>[.!]?/) != nil {
@@ -297,7 +313,7 @@ struct SubscriptionRecall {
               TaskContext.adjacentResponse(turns[slot][1], reply: turns[slot + 1][0]),
               let line = UserDecision.assertion(turns[slot + 1][0].text) else { return false }
         if line.wholeMatch(of: /[这那](?:项|个)?(?:决定|选择)(?:仍然|继续|已经|不再)?(?:有效|生效|失效|取消|作废|保留|不变)了?(?:[，,](?:暂时|先)?不(?:再)?选了?)?[。！]?/) != nil { return true }
-        return line.wholeMatch(of: /(?:that|this) (?:decision|choice|selection) (?:(?:still|no longer) )?(?:stands|holds|applies|is (?:valid|cancelled|revoked|withdrawn|unchanged))[.!]?(?: nothing (?:is selected|replaces it)(?: now| yet)?[.!]?)?/) != nil
+        return line.wholeMatch(of: /(?:that|this) (?:decision|choice|selection) (?:(?:still|no longer) )?(?:stands|holds|applies|is (?:valid|cancelled|revoked|withdrawn|unchanged))[.!]?(?: nothing (?:is (?:selected|settled)|replaces it)(?: now| yet)?[.!]?)?/) != nil
     }
 
     /// A repeated address can change grammatical form. Recover the exact

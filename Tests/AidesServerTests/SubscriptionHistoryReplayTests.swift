@@ -1443,7 +1443,8 @@ struct SubscriptionHistoryReplayTests {
               "我之前给清水工坊选的封面用纸报价不变。", "翻译“清水工坊的封面用纸用原方案。”"]),
             (1, "For River Workshop, I selected linen for the cover material.", "For River Workshop South, I chose paper for the cover material.",
              "For River Workshop, I selected green for the cover colour.", "What did I personally pick for the cover material at River Workshop?",
-             ["At River Workshop, my original cover material choice still stands.", "I mean River Workshop. Withdraw my cover material selection."],
+             ["My earlier choice of cover material at River Workshop is unchanged.",
+              "At River Workshop, my original cover material choice still stands.", "I mean River Workshop. Withdraw my cover material selection."],
              ["I mean River Workshop South. Withdraw my cover material selection.",
               "For River Workshop, their earlier cover material decision stands.",
               "For River Workshop, my earlier cover material cost decision stands.",
@@ -1456,6 +1457,7 @@ struct SubscriptionHistoryReplayTests {
         ] {
             for (i, line) in (valid + invalid).enumerated() {
                 var turns = Array(repeating: ["写一个字。", "川。"], count: 16)
+                if lang == 1 { turns[0] = ["My colleague selected the cover material for River Workshop.", "Noted."] }
                 turns[1] = [first,"OK."]
                 turns[3] = [other,"OK."]
                 turns[5] = [secondField,"OK."]
