@@ -371,12 +371,6 @@ struct RecordRestriction: Equatable, Sendable {
             title = read.title
             existence = read.presence
             switch read.source {
-            case .collection(let noun):
-                names = [noun]
-                owners = { op, name in
-                    guard let collection = op.descriptor["execution"]?["collection"]?.text.lowercased() else { return false }
-                    return collection == name || collection == name + "s"
-                }
             case .localized(let noun):
                 names = [noun]
                 owners = { op, name in op.localListNoun == name }
@@ -387,6 +381,12 @@ struct RecordRestriction: Equatable, Sendable {
                     guard let kind else { return true }
                     guard let table = op.descriptor["execution"]?["collection"]?.text.lowercased() else { return false }
                     return table == kind || table == kind + "s"
+                }
+            case .collection(let noun):
+                names = [noun]
+                owners = { op, name in
+                    guard let collection = op.descriptor["execution"]?["collection"]?.text.lowercased() else { return false }
+                    return collection == name || collection == name + "s"
                 }
             }
         // A single replacement can inherit the *table*, never the old
