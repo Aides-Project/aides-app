@@ -2,6 +2,7 @@
 import AidesCore
 @testable import AidesServer
 import Foundation
+import Synchronization
 import Testing
 
 /// The model proposes a read against a menu that has actually reached the
@@ -10,11 +11,37 @@ import Testing
 struct ReviewedListTests {
     enum Change: CaseIterable, Sendable { case none, jump, overLimit, filter, wrongTitle, missingTitle }
 
+    // Independent signed installation. Compare full entry bytes on the
+    // actual subscription wire. Never log prompts, handles or the Markdown.
+    private func guide(_ table: Flagship.Package) async throws -> Data {
+        try await RealComponentFixture.isolated { f in
+            let item = try await f.install(table)
+            let snapshot = await f.service.store.snapshot()
+            let package = try #require(snapshot.installed?[item.key])
+            let skill = try #require(package.manifest.entries.first { kind, entry in
+                kind == .skill && entry.id == table.skill
+            }?.1)
+            let bytes = try ComponentRead.entry(package,path:skill.entry,registry:f.registry)
+            try #require(bytes.count > 100)
+            return bytes
+        }
+    }
+
     // Hold the actual exchange constant, including an explicit zero offset.
     // Selecting the installed Skill must not lose the connector or change tables.
     @Test(arguments: Flagship.Package.allCases, [false, true])
     func sameTwoPagesWithAndWithoutTheGuide(_ table: Flagship.Package, _ selected: Bool) async throws {
+        let chosen = try await guide(table)
+        let other = try await guide(table == .tasks ? .notes : .tasks)
+        let counts = Mutex([Int]())
         let result = try await Flagship.run(table, .unrestricted, withSkill: selected) { index, purpose, frame in
+            let blocks = frame.blocks.map { Data($0.text.utf8) }
+            let full = blocks.filter { $0.range(of:chosen) != nil }.count
+            counts.withLock { $0.append(full) }
+            let hasOther = blocks.contains { $0.range(of:other.prefix(100)) != nil }
+            let leaks = !selected && blocks.contains { $0.range(of:chosen.prefix(100)) != nil }
+            #expect(!hasOther && !leaks)
+            #expect(full == (selected ? 1 : 0))
             #expect(!frame.blocks.contains { $0.text.contains("Workshop") })
             if purpose == .reply {
                 let titles = frame.pages.flatMap(\.items).compactMap { $0["title"]?.text }
@@ -26,6 +53,8 @@ struct ReviewedListTests {
                 "limit": .int(2), "offset": .int(index == 1 ? 0 : 2)
             ])
         }
+        let fullCopies = counts.withLock { $0 }
+        print("GuideWire table=\(table.rawValue) selected=\(selected) guideBytes=\(chosen.count) fullCopies=\(fullCopies) calls=\(result.calls) rows=\(result.receipts.map(\.ids)) pairedCounts=\(result.titleCounts)")
         #expect(result.skillSelected == selected && result.selected && result.frozenGrant)
         #expect(result.calls == 4 && result.received == result.calls)
         #expect(result.steps.map(\.purpose) == ["lookup", "lookup", "lookup", "reply"])
