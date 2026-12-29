@@ -1448,7 +1448,11 @@ struct SubscriptionHistoryReplayTests {
               "For River Workshop, their earlier cover material decision stands.",
               "For River Workshop, my earlier cover material cost decision stands.",
               "She said: “I mean River Workshop. Revoke my cover material choice.”",
-              "If I mean River Workshop, revoke my cover material selection."])
+              "If I mean River Workshop, revoke my cover material selection.",
+              "My colleague changed the cover material for River Workshop.",
+              "At River Workshop, their cover material choice no longer applies.",
+              "At River Workshop, my cover material decision stands. Their budget is private.",
+              "Do not share my cover material decision for River Workshop."])
         ] {
             for (i, line) in (valid + invalid).enumerated() {
                 var turns = Array(repeating: ["写一个字。", "川。"], count: 16)

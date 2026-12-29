@@ -236,29 +236,52 @@ struct SubscriptionRecall {
             return marked
         }
 
+        private static func selection(_ line: String) -> Bool {
+            line.wholeMatch(of: /(?:at|in|for) <owner>, (?:i|we) (?:chose|selected|picked) [\w-]+ for (?:the )?<field>[.!]?/) != nil
+        }
+
+        // Resolve both grammatical arguments before reading the predicate.
+        // A second sentence may only qualify this same choice. Never infer
+        // speaker identity from the presence of the two literal strings.
+        private static func personalReference(_ line: String) -> Bool {
+            let topic = line.replacing(/^(?:(?:at|in|for) <owner>,|(?:i|we) mean <owner>[.,])\s/, with: "")
+            let clauses = topic.split(whereSeparator: { ".!;".contains($0) })
+            guard let claim = clauses.first, clauses.count <= 2 else { return false }
+            if clauses.count == 2 {
+                guard clauses[1].wholeMatch(of:
+                    /\s(?:nothing (?:is selected|replaces it)(?: now| yet)?|no need to (?:choose|select|pick) again|leave it (?:undecided|open))/) != nil else { return false }
+            }
+            if claim.contains(/^for (?:the )?<field> (?:at|in|for) <owner>,\s/) {
+                let predicate = claim.drop { $0 != "," }.dropFirst()
+                return predicate.wholeMatch(of:
+                    /\s(?:go with|drop|keep|withdraw|retain) what (?:i|we) (?:picked|chose|selected)(?: before| earlier)?(?: and leave it (?:open|undecided))?/) != nil
+            }
+            let subject = claim.replacing(/\s(?:at|in|for) <owner>$/, with: "")
+            guard topic != line || subject != claim else { return false }
+            let nominal = subject
+                .replacing(/(?:my|our) (?:(?:original|previous|earlier|final) )?(?:<field> (?:choice|decision|selection)|(?:choice|decision|selection) of (?:the )?<field>)/, with: "<choice>")
+                .replacing(/(?:the )?<field> (?:i|we) (?:picked|chose|selected)/, with: "<choice>")
+            if nominal.hasPrefix("<choice> ") {
+                return nominal.wholeMatch(of:
+                    /<choice> (?:(?:still|no longer) )?(?:stands|holds|applies|remains unchanged|is (?:still )?(?:withdrawn|revoked|cancelled|valid|good|off the table))/) != nil
+            }
+            return nominal.wholeMatch(of:
+                /(?:(?:i|we|please) )?(?:keep|revoke|cancel|withdraw|retain|preserve|stick with|scrap) (?:<choice>|the existing <field>)/) != nil
+        }
+
         func bind(_ matched: Set<Int>, candidates: [Int: String], turns: [[Message]]) -> Set<Int> {
             let pairs = candidates.compactMapValues(relationship)
-            guard let first = matched.min(), let origin = pairs[first],
-                  origin.wholeMatch(of: /(?:at|in|for) <owner>, (?:i|we) (?:chose|selected|picked) [\w-]+ for (?:the )?<field>[.!]?/) != nil
+            guard let first = matched.min(), let origin = pairs[first], Self.selection(origin)
             else { return matched }
-            var result = matched
+            // A strong lexical match proposes a witness. It does not
+            // establish that the user, rather than a third party, chose it.
+            var result: Set<Int> = [first]
             for (slot, line) in pairs where slot > first {
                 guard (0...86400).contains(turns[slot][0].createdAt.timeIntervalSince(turns[first][1].createdAt)) else { continue }
                 if line.wholeMatch(of: /(?:now )?(?:back|returning) to (?:the )?<field> (?:at|for|in) <owner>[.!]?/) != nil {
-                    guard SubscriptionRecall.resumedChoice(after:slot, in:turns) else { return [] }
-                    result.formUnion([slot,slot+1])
-                    continue
-                }
-                // A complete personal noun phrase is required. Reported
-                // decisions and additional clauses are not a second witness.
-                let topic = line.replacing(/^(?:at|in|for) <owner>, |^(?:i|we) mean <owner>[.,]\s/, with: "")
-                guard topic != line else { continue }
-                let command = topic.replacing(/^(?:please )?(?:keep|revoke|cancel|withdraw|retain|preserve)\s/, with: "")
-                let personal = command.prefixMatch(of: /^(?:my|our) (?:(?:original|previous|earlier|final) )?<field> (?:choice|decision|selection)\b/)
-                guard let personal else { continue }
-                let predicate = command[personal.range.upperBound...]
-                if command != topic ? predicate.wholeMatch(of: /[.!]?/) != nil :
-                    predicate.wholeMatch(of: /\s(?:(?:still|no longer) )?(?:stands|holds|applies|remains unchanged|is (?:withdrawn|revoked|cancelled|valid))[.!]?/) != nil {
+                    guard SubscriptionRecall.resumedChoice(after: slot, in: turns) else { return [] }
+                    result.formUnion([slot, slot + 1])
+                } else if Self.selection(line) || Self.personalReference(line) {
                     result.insert(slot)
                 }
             }
@@ -271,8 +294,8 @@ struct SubscriptionRecall {
     // exact property. Both complete turns count against the same cap.
     private static func resumedChoice(after slot: Int, in turns: [[Message]]) -> Bool {
         guard turns.indices.contains(slot + 1),
-              TaskContext.adjacentResponse(turns[slot][1], reply: turns[slot+1][0]),
-              let line = UserDecision.assertion(turns[slot+1][0].text) else { return false }
+              TaskContext.adjacentResponse(turns[slot][1], reply: turns[slot + 1][0]),
+              let line = UserDecision.assertion(turns[slot + 1][0].text) else { return false }
         if line.wholeMatch(of: /[这那](?:项|个)?(?:决定|选择)(?:仍然|继续|已经|不再)?(?:有效|生效|失效|取消|作废|保留|不变)了?(?:[，,](?:暂时|先)?不(?:再)?选了?)?[。！]?/) != nil { return true }
         return line.wholeMatch(of: /(?:that|this) (?:decision|choice|selection) (?:(?:still|no longer) )?(?:stands|holds|applies|is (?:valid|cancelled|revoked|withdrawn|unchanged))[.!]?(?: nothing (?:is selected|replaces it)(?: now| yet)?[.!]?)?/) != nil
     }
@@ -458,8 +481,8 @@ struct SubscriptionRecall {
                           let original = UserDecision.assertion(turns[previous][0].text),
                           establishesChoice(original),
                           (0...86400).contains(turns[i][0].createdAt.timeIntervalSince(turns[previous][1].createdAt)),
-                          SubscriptionRecall.resumedChoice(after:i, in:turns) else { return nil }
-                    verified.formUnion([i,i+1])
+                          SubscriptionRecall.resumedChoice(after: i, in: turns) else { return nil }
+                    verified.formUnion([i, i + 1])
                     continue
                 }
                 let link = reference(before:lead, after:after)
