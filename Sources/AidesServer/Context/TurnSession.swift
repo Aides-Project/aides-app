@@ -1267,7 +1267,7 @@ struct TurnSession: Sendable {
             }
             // Like selected documents these are mandatory input, never an
             // implicit grant for the model to search for additional data.
-            orderedMessagePicks = WorkspaceMessageOrder.resolve(sources, in: state.app)
+            orderedMessagePicks = WorkspaceMessageOrder.grouped(sources, in: state.app)
             for source in orderedMessagePicks ?? sources {
                 _ = try await openWorkspace(source, required: true, latest: latest)
             }
@@ -3547,8 +3547,17 @@ private extension TurnSession {
             default: "Chat message"
             }
             var fields = [author]
-            if required, let orderedMessagePicks, let index = orderedMessagePicks.firstIndex(of: source) {
-                fields.append("original order \(index + 1)/\(orderedMessagePicks.count)")
+            if required, let orderedMessagePicks, let id = source.chat {
+                let picks = orderedMessagePicks.filter { $0.kind == .message }
+                var groups = [UUID]()
+                for chat in picks.compactMap(\.chat) where !groups.contains(chat) { groups.append(chat) }
+                if groups.count > 1, let group = groups.firstIndex(of: id) {
+                    fields.append("chat group \(group + 1)")
+                }
+                let sameChat = picks.filter { $0.chat == id }
+                if sameChat.count > 1, let index = sameChat.firstIndex(of: source) {
+                    fields.append("original order \(index + 1)/\(sameChat.count)")
+                }
             }
             fields.append(partial ? "excerpt" : "full text")
             fields.append("read-only")

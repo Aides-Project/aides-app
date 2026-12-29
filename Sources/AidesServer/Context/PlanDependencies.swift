@@ -33,6 +33,35 @@ extension TurnCatalog.Resource {
     func use(_ access: SourceUse.DocumentUse) -> SourceUse { .document(document.id, document.version, access) }
 }
 
+extension WorkspaceMessageOrder {
+    /// Older clients may mix chats. Keep each chat in the slots the caller
+    /// picked for it, and reorder only within those slots. No cross-chat clock.
+    /// Authentication and permission checks still apply to every original.
+    static func grouped(_ sources: [WorkspaceSource], in state: AppState) -> [WorkspaceSource]? {
+        guard (2...8).contains(sources.count), let first = sources.first,
+              sources.allSatisfy({ $0.workspace == first.workspace }) else { return nil }
+        var slots = [UUID: [Int]]()
+        for (index, source) in sources.enumerated() where source.kind == .message {
+            guard let id = source.chat, source.messageAuthor != nil else { return nil }
+            slots[id, default: []].append(index)
+        }
+        guard slots.count > 1 || (slots.values.first?.count ?? 0) > 1 else { return nil }
+        var result = sources
+        for (id, indices) in slots {
+            if indices.count == 1, let index = indices.first {
+                let source = sources[index]
+                guard let chat = state.chats.first(where: { $0.id == id && $0.archivedAt == nil }),
+                      chat.messages.contains(where: { $0.id == source.id && $0.role.rawValue == source.position })
+                else { return nil }
+                continue
+            }
+            guard let sorted = resolve(indices.map { sources[$0] }, in: state) else { return nil }
+            for (index, source) in zip(indices, sorted) { result[index] = source }
+        }
+        return result
+    }
+}
+
 struct PlanDependencies: Sendable {
     var local = true
     var projectTool: ProjectToolOffer.Dispatch?
@@ -210,7 +239,7 @@ struct PlanDependencies: Sendable {
         guard request.taskID == taskID, request.attemptID == attemptID, attemptID != nil,
               scopeRevision == request.scope.revision else { throw StorageError("This plan belongs to another attempt.") }
         if let orderedMessagePicks,
-           WorkspaceMessageOrder.resolve(request.selection?.workspaceSources ?? [], in: state.app) != orderedMessagePicks {
+           WorkspaceMessageOrder.grouped(request.selection?.workspaceSources ?? [], in: state.app) != orderedMessagePicks {
             throw StorageError("Workspace source changed. Search again.")
         }
         if mail {

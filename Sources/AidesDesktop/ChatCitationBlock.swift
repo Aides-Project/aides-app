@@ -47,16 +47,17 @@ struct ChatCitation: Equatable {
             return role
         case .reference:
             if let pick = source.location.workspaceSource, let author = pick.messageAuthor,
-               let parts = label.wholeMatch(of: /(User message|Assistant reply)(?: · original order ([1-8])\/([2-8]))? · (full text|excerpt) · read-only/),
+               let parts = label.wholeMatch(of: /(User message|Assistant reply)(?: · chat group ([1-8]))?(?: · original order ([1-8])\/([2-8]))? · (full text|excerpt) · read-only/),
                (parts.1 == "User message") == (author == .user) {
                 let who = author == .user ? (chinese ? "用户消息" : "User message") :
                     (chinese ? "助手回复" : "Assistant reply")
-                let extent = parts.4 == "excerpt" ? (chinese ? "节选" : "Excerpt") : (chinese ? "全文" : "Full text")
-                if let rank = parts.2, let count = parts.3, rank <= count {
-                    return chinese ? "\(who)（\(extent)），原对话顺序 \(rank)/\(count)" :
-                        "\(who) (\(extent)), original order \(rank)/\(count)"
+                let extent = parts.5 == "excerpt" ? (chinese ? "节选" : "Excerpt") : (chinese ? "全文" : "Full text")
+                let prefix = parts.2.map { chinese ? "对话组 \($0)，" : "Chat group \($0), " } ?? ""
+                if let rank = parts.3, let count = parts.4, rank <= count {
+                    return prefix + (chinese ? "\(who)（\(extent)），原对话顺序 \(rank)/\(count)" :
+                        "\(who) (\(extent)), original order \(rank)/\(count)")
                 }
-                return "\(who) (\(extent))"
+                return prefix + "\(who) (\(extent))"
             }
         default: return label
         }

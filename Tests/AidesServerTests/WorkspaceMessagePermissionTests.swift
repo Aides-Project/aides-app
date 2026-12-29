@@ -120,6 +120,86 @@ struct WorkspaceMessagePermissionTests {
         #expect(try plan.input.reviewableText().components(separatedBy: same).count == 3)
     }
 
+    @Test(arguments: ["AAB", "ABB", "ABA"])
+    func mixedPicksGiveOnlyChatLocalOrderAndTransientGroups(_ pattern: String) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let destination = try await seed(f)
+        let title = "HiddenLighthouse58"
+        let a = Chat(title: title, role: .task)
+        let b = Chat(title: title, role: .task)
+        try await f.service.store.update { state in
+            state.app.chats.append(contentsOf: [a, b])
+            state.revise()
+        }
+        let same = "Riverglass drawing"
+        for origin in [b, a, a, b] {
+            let input = NewMessage(text: same, modelID: f.model.id, approveCloud: false,
+                cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
+                toolkitResourceID: nil, toolkitMailAccountID: nil)
+            _ = try await f.service.message(in: origin.id, input: input, deviceID: f.owner)
+            let claim = try #require(try await f.service.store.claimQueuedReply())
+            let plan = try await chat.plan(claim)
+            try await chat.complete(claim, plan, answer: "UnselectedEcho82")
+        }
+        let state = await f.service.store.snapshot()
+        let workspace = try #require(state.workspaceID)
+        let draft = OptionsRequest(destination)
+        let search = WorkspaceSearchRequest(workspace: workspace, draft: draft, query: "Riverglass", kind: .message)
+        let hits = try await OperationGateway(registry: chat.registry).searchWorkspace(search,
+            caller: .page(device: f.peer, draft: draft), in: state)
+        func pair(_ id: UUID) throws -> [WorkspaceSource] {
+            let origin = try #require(state.app.chats.first { $0.id == id })
+            return try origin.messages.filter { $0.role == .user }.map { message in
+                try #require(hits.hits.first { $0.source.chat == id && $0.source.id == message.id }?.source)
+            }
+        }
+        let left = try pair(a.id)
+        let right = try pair(b.id)
+        try #require(left.count == 2 && right.count == 2)
+        let input: [WorkspaceSource], sorted: [WorkspaceSource], labels: [String]
+        let first = "chat group 1 · original order 1/2"
+        let second = "chat group 1 · original order 2/2"
+        switch pattern {
+        case "AAB":
+            input = [left[1], left[0], right[0]]
+            sorted = [left[0], left[1], right[0]]
+            labels = [first, second, "chat group 2"]
+        case "ABB":
+            input = [left[0], right[1], right[0]]
+            sorted = [left[0], right[0], right[1]]
+            labels = ["chat group 1", "chat group 2 · original order 1/2", "chat group 2 · original order 2/2"]
+        default:
+            input = [left[1], right[0], left[0]]
+            sorted = [left[0], right[0], left[1]]
+            labels = [first, "chat group 2", second]
+        }
+        var choice = TurnSelection(revision: try #require(state.contextRevision))
+        choice.modelID = f.model.id
+        choice.workspaceSources = input
+        let question = NewMessage(text: "Which excerpts share a conversation?", modelID: f.model.id, approveCloud: false,
+            cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
+            toolkitResourceID: nil, toolkitMailAccountID: nil, selection: choice)
+        _ = try await f.service.message(in: destination.id, input: question, deviceID: f.peer)
+        let claim = try #require(try await f.service.store.claimQueuedReply())
+        let plan = try await chat.plan(claim)
+        let sources = plan.trace.sources.filter { $0.location.workspaceSource?.kind == .message }
+        #expect(sources.compactMap(\.location.workspaceSource) == sorted)
+        #expect(sources.map(\.label) == labels.map { "User message · \($0) · full text · read-only" })
+        let text = try plan.input.reviewableText()
+        #expect(text.contains("Never infer chronology across groups."))
+        #expect(sources.allSatisfy { text.contains($0.label) })
+        #expect(text.components(separatedBy: same).count == 4)
+        #expect(!text.contains(title) && !text.contains("UnselectedEcho82"))
+        for id in [a.id, b.id] + input.map(\.id) { #expect(!text.localizedCaseInsensitiveContains(id.uuidString)) }
+        let policy = DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry)
+        var live = await f.service.store.snapshot()
+        try policy.validate(live)
+        try live.editMemory(.init(live.contextRevision ?? 0, .exclude(right[0].id, true)), device: f.owner)
+        #expect(throws: ApprovalExpired.self) { try policy.validate(live) }
+    }
+
     @Test func oneStalePickInvalidatesTheGroupWithoutSelectingNeighbouringReplies() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }

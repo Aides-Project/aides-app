@@ -413,6 +413,10 @@ extension TurnSession {
         }
         if selected.contains(where: { $0.kind == .reference && $0.source.workspaceSource?.kind == .message }) {
             instructions += "\nUse the message labels for authorship. Original order ranks only the selected messages from one chat. Other turns may be missing. An assistant reply alone cannot establish a user decision or a completed action."
+            let groups = (orderedMessagePicks ?? []).filter { $0.kind == .message }.compactMap(\.chat)
+            if Set(groups).count > 1 {
+                instructions += "\nChat group numbers apply only to these references. Never infer chronology across groups."
+            }
         }
         if !lookup && !workspaceCoverage.isEmpty {
             instructions += "\nDo not assume complete coverage. " + workspaceCoverage.sorted().joined(separator: " ")
