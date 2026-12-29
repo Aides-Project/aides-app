@@ -41,6 +41,7 @@ struct ChatCardRecord: Codable, Sendable {
         let execution: CJ
         let settings: CJ
         let documents: ChatCardDocuments?
+        let requiresListReview: Bool
         let stamp: String
 
         init(state: ServerState, request: ContextRequest, source: SourceLocation, operation name: String) throws {
@@ -88,7 +89,12 @@ struct ChatCardRecord: Codable, Sendable {
             let documents = try ChatCardDocuments(execution: execution, binding: binding, state: state)
             let action = try state.actionStamp(request)
             self.documents = documents
-            self.stamp = try documents?.stamp(action) ?? action
+            let stamp = try documents?.stamp(action) ?? action
+            // Older cloud list cards could contain rows outside the column
+            // projection. They lack this attestation and cannot be promoted
+            // after recovery or served by a previously issued locator.
+            requiresListReview = cloud && ReadConditions.pagedList(item)
+            self.stamp = requiresListReview ? try TaskBasis.fingerprint(["whole-list-card-v1", stamp]) : stamp
         }
 
         // Earlier installations may not have passed the current declaration
@@ -176,10 +182,11 @@ struct ChatCardRecord: Codable, Sendable {
     }
 
     init(state: ServerState, request: ContextRequest, source: SourceLocation, operation: String,
-         result: CJ, partial: Bool, receipt: UUID? = nil, reviewers: [UUID] = [], now: Date = .now,
+         result: CJ, partial: Bool, reviewedFullList: Bool = false, receipt: UUID? = nil, reviewers: [UUID] = [], now: Date = .now,
          dictionaryActionKey: String? = nil, gitPin: GitChatPin? = nil, fileChecks: ChatCardFiles? = nil) throws {
         let denied = ComponentAdapterError.denied
         let grant = try Authority(state: state, request: request, source: source, operation: operation)
+        guard !grant.requiresListReview || (reviewedFullList && request.steering.sequence == 0) else { throw denied }
         let match = try grant.match(in: state, request: request)
         guard let attempt = request.attemptID, let installation = grant.package.installation,
               let output = grant.operation.descriptor["output"], let layout = match.summary.layout else { throw denied }
@@ -313,7 +320,8 @@ struct ChatCardRecord: Codable, Sendable {
             guard device == request.deviceID, expires != nil, receipt == nil,
                   card.action == nil, card.page == nil else { throw denied }
         }
-        guard grant.package.installation == card.installation, stamp == grant.stamp,
+        guard !grant.requiresListReview || request.steering.sequence == 0,
+              grant.package.installation == card.installation, stamp == grant.stamp,
               revision == grant.operation.revision else { throw denied }
         let match = try grant.match(in: state, request: request, entryPath: declaration)
         let target = match.summary.mode == "summary" ? grant.target(of: match.page, in: state, request: request) : nil

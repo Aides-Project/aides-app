@@ -2640,28 +2640,33 @@ struct TurnSession: Sendable {
         return source == nil ? proof : nil
     }
 
-    /// All outbound representations of a read pass through the same
-    /// evidence check, including the first plan rebuilt from a checkpoint.
+    /// Resolve once from the accepted scope. A generic component card can
+    /// expose every declared row field, so a narrower read must never stage
+    /// such a card, even if the final model input only contains a Boolean.
+    private func listOutput(for op: ComponentContextRead, empty: Bool) throws -> CloudListView? {
+        guard !local || conditions?.titleComparison != nil, ReadConditions.pagedList(op) else { return nil }
+        if let pair = conditions?.titleComparison {
+            guard pair.contains(op) else { throw CheckpointError() }
+            return .comparedTitles(offset:nil)
+        }
+        if let row = conditions?.recordRestriction, row.existenceCheck ||
+            row.requestedColumn(for:op.location) != nil || (row.exactTitleRead && empty) {
+            return .presence(row)
+        }
+        if let selected = conditions?.pageViews[op.location] { return selected }
+        guard conditions?.restrictedPageOutput != true else { throw CheckpointError() }
+        return nil
+    }
+
     func modelContent(_ item: ContextItem, planning: Bool) throws -> (label: String, text: String) {
         guard !local || conditions?.titleComparison != nil, item.kind == .reference,
               case let .operation(target, revision) = provenance[item.source] else { return (item.label, item.text) }
         let op = try catalog.operation(target)
-        guard ReadConditions.pagedList(op) else { return (item.label, item.text) }
-        let view: CloudListView
-        if let pair = conditions?.titleComparison {
-            guard pair.contains(op) else { throw CheckpointError() }
-            view = .comparedTitles(offset: try titleSequence(op, through: item.source)?.lastOffset)
-        } else if let row = conditions?.recordRestriction, row.existenceCheck || row.requestedColumn(for: target) != nil ||
-            (row.exactTitleRead && checked.contains { $0.target == target && $0.outcome == .noMatch &&
-                $0.points.first?.location == item.source }) {
-            view = .presence(row)
-        } else if let selected = conditions?.pageViews[target] {
-            if case .comparedTitles = selected {
-                view = .comparedTitles(offset: try titleSequence(op, through: item.source)?.lastOffset)
-            } else { view = selected }
-        } else {
-            guard conditions?.restrictedPageOutput != true else { throw CheckpointError() }
-            return (item.label, item.text)
+        let empty = checked.contains { $0.target == target && $0.outcome == .noMatch &&
+            $0.points.first?.location == item.source }
+        guard var view = try listOutput(for:op, empty:empty) else { return (item.label, item.text) }
+        if case .comparedTitles = view {
+            view = .comparedTitles(offset:try titleSequence(op, through:item.source)?.lastOffset)
         }
         guard local || approvedCloudList(op), revision == op.revision,
               conditions?.permitsSource(.read_operation,target) == true,
@@ -3510,9 +3515,12 @@ struct TurnSession: Sendable {
                                          key: key, location: location, store: componentStore)
         }
         let cardState = await latest()
-        if !operation.mutatingAction,
+        let list = ReadConditions.pagedList(operation)
+        let fullResult = try listOutput(for:operation, empty:result["items"]?.list?.isEmpty == true) == nil
+        if !operation.mutatingAction, fullResult,
            let card = try? ChatCardRecord(state: cardState, request: request,
                 source: location, operation: operation.id, result: result, partial: partial,
+                reviewedFullList: list && !local && conditions != nil && request.steering.sequence == 0,
                 gitPin: await invocation.gitCapture?.pin,
                 fileChecks: await ChatCardFiles(state: cardState, request: request, operation: operation,
                                                 input: resolved, result: result)) {

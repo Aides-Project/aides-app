@@ -191,5 +191,46 @@ struct ListDeliveryTests {
             }
         }
     }
+
+    @Test func wholeEntryRetainsItsCardButAnUnscopedLegacyLocatorCannotReopenIt() async throws {
+        let result = try await SubagentFixture.run("Look up the entry titled Kite in Tasks.",grants:"tasks",solo:true) { body in
+            var http = URLRequest(url: URL(fileURLWithPath:"/"))
+            http.httpBody = body
+            let frame = try Flagship.Frame(http)
+            let json = try #require(JSONSerialization.jsonObject(with: body) as? [String:Any])
+            let rules = try #require(json["instructions"] as? String)
+            if rules.contains("Next step only.") {
+                if !frame.pages.isEmpty { return #"{"action":"answer"}"# }
+                let op = try #require(frame.reads.first)
+                return try RealComponentFixture.proposal(op.handle,["filter":.object(["title":.string("Kite")])])
+            }
+            #expect(frame.pages.count == 1)
+            return "Read."
+        }
+        var state = result.snapshot
+        let task = result.taskID
+        let record = try #require(state.context.chatCards[task]?.first)
+        let pin = try #require(state.context.requests[task])
+        let user = pin.deviceID
+        let opened = try state.chatCard(task: task, id: record.card.id, device: user)
+        #expect(!opened.rows.isEmpty)
+        let bytes = try AppJSON.encoder().encode(record)
+        var previous = try #require(JSONSerialization.jsonObject(with: bytes) as? [String:Any])
+        let oldStamp = try state.actionStamp(pin)
+        #expect(oldStamp != record.stamp)
+        previous["stamp"] = oldStamp
+        previous["seal"] = try TaskBasis.fingerprint([TaskBasis.fingerprint(record.card),
+            TaskBasis.fingerprint(record.records),oldStamp,TaskBasis.fingerprint(record.source)])
+        let legacy = try AppJSON.decoder().decode(ChatCardRecord.self,
+            from: JSONSerialization.data(withJSONObject: previous))
+        state.context.chatCards[task] = [legacy]
+        #expect(throws: (any Error).self) { try state.chatCard(task: task, id: record.card.id, device: user) }
+        let chat = try #require(state.app.chats.first { $0.id == pin.scope.chatID })
+        let answer = try #require(chat.messages.first { $0.id == task })
+        let modern = ChatProjection.$enabled.withValue(true) {
+            state.projectedMessage(answer,chatID:chat.id,deviceID:user)
+        }
+        #expect(modern.presentation?.blocks.compactMap(\.componentChatID).isEmpty != false)
+    }
 }
 #endif
