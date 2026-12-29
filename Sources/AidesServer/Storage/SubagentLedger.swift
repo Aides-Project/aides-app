@@ -1,0 +1,177 @@
+import AidesCore
+import Foundation
+import Vapor
+
+/// Each mutation names just its own child. The store merges it with the last
+/// committed snapshot so a sibling completing out of order cannot lose a result.
+enum SubagentEvent: Sendable {
+    case spawn([SubagentProgress])
+    case start(UUID, round: Int = 1)
+    case finish(UUID, SubagentProgress.Stage, round: Int = 1)
+    case followUp(UUID)
+
+    fileprivate func advancing(_ old: [SubagentProgress], at now: Date) throws -> [SubagentProgress] {
+        var next = old
+        switch self {
+        case .spawn(let items):
+            guard !items.isEmpty, items.allSatisfy({ $0.round == 1 && $0.stage == .queued }) else {
+                throw ObsoleteAttempt()
+            }
+            next.append(contentsOf: items)
+        case let .start(id, round):
+            guard let index = old.firstIndex(where: { $0.id == id && $0.round == round }) else {
+                throw ObsoleteAttempt()
+            }
+            next[index].start(at: now)
+        case let .finish(id, stage, round):
+            guard let index = old.firstIndex(where: { $0.id == id && $0.round == round }) else {
+                throw ObsoleteAttempt()
+            }
+            next[index].finish(stage, at: now)
+        case .followUp(let id):
+            guard let index = old.firstIndex(where: { $0.id == id }) else { throw ObsoleteAttempt() }
+            next[index].followUp()
+        }
+        guard next != old, SubagentProgress.valid(next, status: .running) else { throw ObsoleteAttempt() }
+        return next
+    }
+}
+
+extension TaskLedger {
+    fileprivate func parent(_ claim: ClaimedReply, in state: ServerState) throws -> TaskSummary {
+        let run = state.runs[try claim.index(in: state)]
+        guard let previous = try summary(run.id), previous.display.workspaceID == claim.owner.workspaceID,
+              previous.display.status == .running, previous.display.attemptID == claim.owner.attemptID,
+              previous.display.taskID == run.id, previous.display.chatID == run.chatID, claim.chatID == run.chatID,
+              previous.display.originMessageID == run.inputMessageID, claim.origin == run.inputMessageID,
+              previous.display.workers == nil, previous.display.operation == nil else { throw ObsoleteAttempt() }
+        if let children = previous.display.subagents {
+            guard previous.subagentAttempt == claim.owner.attemptID,
+                  SubagentProgress.valid(children, status: .running) else { throw ObsoleteAttempt() }
+        }
+        return previous
+    }
+
+    /// Called from the transaction that reserves the outbound call. There
+    /// must be no suspension between observing cancellation and reservation.
+    func requireRunningSubagent(_ claim: ClaimedReply, id: UUID, round: Int, in state: ServerState) throws {
+        let record = try parent(claim, in: state)
+        guard let pin = state.context.requests[claim.run.id], pin.permitsSubagents, pin.steering.sequence == 0,
+              record.display.subagents?.contains(where: {
+                  $0.id == id && $0.round == round && $0.stage == .running
+              }) == true else { throw ObsoleteAttempt() }
+    }
+
+    @discardableResult
+    fileprivate func record(_ change: SubagentEvent, after previous: TaskSummary,
+                            now: Date = .now) throws -> [SubagentProgress] {
+        let last = previous.display
+        let children = try change.advancing(last.subagents ?? [], at: now)
+        let head = try head()
+        guard last.workspaceID == head.workspaceID else { throw ObsoleteAttempt() }
+        var entry = JournalEntry(position: head.position + 1, previousRevision: head.revision, revision: head.revision)
+        // A child's report does not itself verify a source or close a gap.
+        // Only the parent's ordinary evidence loop may change these counts.
+        var event = TaskProgress(workspaceID: last.workspaceID, taskID: last.taskID, chatID: last.chatID,
+            originMessageID: last.originMessageID, attemptID: last.attemptID, sequence: last.sequence + 1,
+            status: .running, phase: .searching, stepID: UUID(), verified: last.verified, missing: last.missing,
+            reason: last.reason, date: now)
+        event.subagents = children
+        try append(event, to: &entry, step: previous.step, checkpointStep: previous.checkpointStep)
+        try commit(entry, after: head)
+        return children
+    }
+}
+
+private extension TaskSummary {
+    func hasPriorSubagents(_ claim: ClaimedReply, in state: ServerState) -> Bool {
+        if let owner = subagentAttempt { return owner != claim.owner.attemptID }
+        // A journal rebuild must not make a durable handoff disappear.
+        return state.context.calls.values.contains {
+            $0.taskID == claim.run.id && $0.subagent != nil && $0.dispatchedAt != nil
+        }
+    }
+}
+
+extension StateStore where State == ServerState {
+    func subagents(_ claim: ClaimedReply) throws -> [SubagentProgress] {
+        try inspect { state, tx in
+            try TaskLedger(tx).parent(claim, in: state).display.subagents ?? []
+        }
+    }
+
+    func hasPriorSubagents(_ claim: ClaimedReply) throws -> Bool {
+        try inspect { state, tx in
+            let previous = try TaskLedger(tx).parent(claim, in: state)
+            return previous.hasPriorSubagents(claim, in: state)
+        }
+    }
+
+    @discardableResult
+    func updateSubagent(_ claim: ClaimedReply, event: SubagentEvent) throws -> [SubagentProgress] {
+        try auxiliary { state, tx in
+            try Task.checkCancellation()
+            let ledger = TaskLedger(tx)
+            let previous = try ledger.parent(claim, in: state)
+            // Revocation stops deliveries immediately. The owner can still
+            // close an outstanding row without consuming or sending content.
+            if case .finish(_, .cancelled, _) = event {
+                return try ledger.record(event, after: previous)
+            }
+            guard !previous.hasPriorSubagents(claim, in: state),
+                  let pin = state.context.requests[claim.run.id], pin.permitsSubagents, pin.steering.sequence == 0,
+                  let model = state.replyProfile(for: claim.run) else { throw ObsoleteAttempt() }
+            try claim.validate(in: state, model: model)
+            if case let .spawn(items) = event {
+                guard items.allSatisfy({ $0.local == model.kind.isLocal }) else { throw ObsoleteAttempt() }
+            }
+            return try ledger.record(event, after: previous)
+        }
+    }
+
+    /// Register first, then check the live attempt. Coalesced wakeups are
+    /// sufficient because a stopped round can never be restarted in place.
+    func waitForSubagentStop(_ claim: ClaimedReply, id: UUID, round: Int) async throws {
+        try await observingWrites { writes in
+            var iterator = writes.makeAsyncIterator()
+            repeat {
+                try Task.checkCancellation()
+                do {
+                    try await self.inspect { state, tx in
+                        try TaskLedger(tx).requireRunningSubagent(claim, id: id, round: round, in: state)
+                    }
+                } catch is ObsoleteAttempt { return }
+            } while await iterator.next() != nil
+            try Task.checkCancellation()
+        }
+    }
+}
+
+extension AidesService {
+    /// Like stopping the parent, this can be requested by any paired peer.
+    /// No caller can use a stale click to cancel a new attempt or follow-up.
+    func cancelSubagent(_ id: UUID, child: UUID, input: SubagentCancellation, deviceID: UUID) async throws -> AppState {
+        try await store.auxiliary { state, tx in
+            try state.requirePairedDevice(deviceID)
+            guard let workspace = state.workspaceID,
+                  let task = state.runs.first(where: { $0.id == id && $0.status == .running }),
+                  state.app.chats.contains(where: { $0.id == task.chatID && $0.archivedAt == nil }) else {
+                throw Abort(.conflict)
+            }
+            let claim = ClaimedReply(owner: .init(workspaceID: workspace, taskID: id, attemptID: input.attemptID),
+                                     run: task, reviewModelID: state.app.settings.reviewModelID)
+            let ledger = TaskLedger(tx)
+            do {
+                let previous = try ledger.parent(claim, in: state)
+                guard let item = previous.display.subagents?.first(where: { $0.id == child && $0.round == input.round })
+                else { throw ObsoleteAttempt() }
+                if item.stage != .cancelled {
+                    try ledger.record(.finish(child, .cancelled, round: input.round), after: previous)
+                }
+            } catch is ObsoleteAttempt {
+                throw Abort(.conflict, reason: "This subtask changed. Refresh its progress.")
+            }
+            return state.chatState(for: deviceID)
+        }
+    }
+}

@@ -176,6 +176,11 @@ extension StateStore where State == ServerState {
                 originMessageID: claim.origin, attemptID: claim.owner.attemptID, sequence: previous.display.sequence + 1,
                 status: .running, phase: phase, stepID: stepID, verified: verified, missing: missing, reason: reason, date: now)
             event.operation = operation?.operation.action
+            if let children = previous.display.subagents {
+                guard workers == nil, operation == nil, previous.subagentAttempt == claim.owner.attemptID,
+                      SubagentProgress.valid(children, status: .running) else { throw ObsoleteAttempt() }
+                event.subagents = children
+            }
             if let workers {
                 // A verified project operation may precede delegation. The
                 // attempt and monotonic step were checked above. Only the
