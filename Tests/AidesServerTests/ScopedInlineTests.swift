@@ -515,7 +515,15 @@ struct ScopedInlineTests {
         #expect(throws: (any Error).self) { try onlyReply.validateSubagentCalls() }
         let stamp = try answer.value.capacitySeal(id:id,pin:pin)
         onlyReply.context.calls[id]?.inlineCapacitySeal = stamp
+        // The original planner spent one lookup. A capacity-only answer
+        // cannot inherit that count even with an otherwise valid seal.
+        #expect(pin.lookupCount == 1)
+        #expect(throws: (any Error).self) { try onlyReply.validateSubagentCalls() }
+        onlyReply.context.requests[task]?.lookupCount = 0
         try onlyReply.validateSubagentCalls()
+        var unsealed = onlyReply
+        unsealed.context.calls[id]?.inlineCapacitySeal = nil
+        #expect(throws: (any Error).self) { try unsealed.validateSubagentCalls() }
         var copy = try AppJSON.decoder().decode(ServerState.self,from:onlyReply.workspaceSnapshot())
         try copy.restoreRows(onlyReply.workspaceRows())
         try copy.validateSubagentCalls()
