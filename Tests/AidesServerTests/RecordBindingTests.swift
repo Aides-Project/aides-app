@@ -67,6 +67,7 @@ struct RecordBindingTests {
 
     enum Query: CaseIterable {
         case englishID, chineseID, addressFirst, areaThenSource, title, named, titleAndHue, chineseTitle, projection, general
+        case quotedTitle, nestedAddress, frontedID, titleBeforeList, nounAfterTitle, englishFrontedID
         var question: String {
             switch self {
             case .englishID: "What is the title of card Q74 in Coding’s Harbor Index?"
@@ -77,15 +78,21 @@ struct RecordBindingTests {
             case .named: "找一下 Studio Index 里叫「North」的卡片。"
             case .titleAndHue: "Find the card titled North with the green hue in Harbor Index."
             case .chineseTitle: "请从 Coding 的 Harbor Index 里查标题为「North」的卡片。"
+            case .quotedTitle: "从 Coding 的 Studio Index 中单独读取标题是“North”的记录。"
+            case .nestedAddress: "只查 Coding 里 Harbor Index 中标题为「North」的卡片。"
+            case .frontedID: "编号是 Q74，请在 Coding 的 Harbor Index 查一下标题。"
+            case .titleBeforeList: "Coding 里叫 North 的 Studio Index 记录，请查一下。"
+            case .nounAfterTitle: "Find the North card in Coding’s Harbor Index and show its title."
+            case .englishFrontedID: "In Studio Index, find Q74 and show its title."
             case .projection: "Read the first two rows of Harbor Index. Return the record ID and title."
             case .general: "在 Studio Index 里，查看前两条记录，显示编号和标题。"
             }
         }
         var input: String {
             switch self {
-            case .englishID, .chineseID: #","ids":["Q74"]"#
+            case .englishID, .chineseID, .frontedID, .englishFrontedID: #","ids":["Q74"]"#
             case .titleAndHue: #","filter":{"title":"North","hue":"green"}"#
-            case .addressFirst, .areaThenSource, .title, .named, .chineseTitle: #","filter":{"title":"North"}"#
+            case .addressFirst, .areaThenSource, .title, .named, .chineseTitle,\n                 .quotedTitle, .nestedAddress, .titleBeforeList, .nounAfterTitle: #","filter":{"title":"North"}"#
             case .projection, .general: ""
             }
         }
@@ -154,6 +161,12 @@ struct RecordBindingTests {
         "From the shelf, find the record titled North in Harbor Index.",
         "In Studio Index Archive, find the record titled North.",
         "In Studio Index, do not find the record titled North.",
+        "请从 Design 的 Harbor Index 中单独读取标题为「North」的记录。",
+        "只查 Coding 里 Studio Index 中标题是「North」的卡片。",
+        "编号是 Q74，请在 Coding 的 Studio Index 查一下标题。",
+        "Coding 里叫 North 的 Studio Index 记录，请查一下。",
+        "Find the North card in Design’s Harbor Index and show its title.",
+        "In Studio Index, find Q74 and show its title.",
         "Find Q74 or Q17 in Harbor Index.",
         "Find the card titled North in Harbor Index in Design.",
         "Read Harbor Index where hue != red.",
