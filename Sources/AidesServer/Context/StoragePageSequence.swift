@@ -10,6 +10,7 @@ struct StoragePageSequence {
     private(set) var total: Int?
     private(set) var ids = Set<String>()
     private(set) var stride: Int?
+    private(set) var lastOffset: Int?
 
     var complete: Bool { total == ids.count }
 
@@ -48,6 +49,7 @@ struct StoragePageSequence {
             return try read.isPage(offset: offset, limit: value)
         }) else { return false }
         if stride == nil { stride = limit }
+        lastOffset = offset
         total = size
         ids.formUnion(added)
         return true

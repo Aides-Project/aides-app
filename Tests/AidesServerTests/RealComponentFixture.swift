@@ -46,7 +46,8 @@ struct RealComponentFixture {
     let source: ComponentDistribution
 
     static func isolated<T>(_ damage: Damage = .none, mirrorDirectory: URL? = nil,
-                            syntheticSubscription: Bool = false, _ body: (Self) async throws -> T) async throws -> T {
+                            syntheticSubscription: Bool = false, syntheticResponses: Bool = false,
+                            _ body: (Self) async throws -> T) async throws -> T {
         let root = FileManager.default.temporaryDirectory.appending(path: "components-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let mirror: URL
@@ -71,7 +72,10 @@ struct RealComponentFixture {
         let host = try Host(environment:["AIDES_DATA_DIR":root.appending(path:"workspace").path,
                                          "AIDES_MODEL_CACHE_DIR":root.appending(path:"models").path])
         let service: AidesService
-        if syntheticSubscription {
+        if syntheticResponses {
+            guard !syntheticSubscription else { throw SubagentAPI.Failure.invalidFixture }
+            service = try await SubagentAPI.service(host)
+        } else if syntheticSubscription {
             service = try await SubscriptionBudgetTests.subscriptionHost(host) { #","context_window":65536"# }
         } else {
             service = try await AidesService(host:host)

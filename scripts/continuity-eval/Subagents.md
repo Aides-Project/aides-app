@@ -1,6 +1,6 @@
 # 普通聊天子任务的离线逐帧复验
 
-只用虚构问题和合成回复。脚本创建一次性主机，在普通聊天里提交一条消息，经真实的授权、调度前的任务认领、AgentRuntime 和订阅请求编码，再由内存接收器逐帧停住。模型目录和凭证都是合成的，型号为 `gpt-example`。本机不登录、不监听、不向外发送内容。每次运行从本地仓库导出固定版本的 Tasks 与 Notes，用临时签名目录安装到一次性主机。两处均只提供 `list`，该次消息可用的来源由 `--grants` 决定。
+只用虚构问题和经批准的测试材料。脚本创建一次性主机，在普通聊天里提交一条消息，经真实的授权、调度前的任务认领、AgentRuntime 和所选路线的请求编码，再由内存接收器逐帧停住。模型目录和凭证都是合成的，默认订阅型号为 `gpt-example`。可用 `--api` 单独复验 OpenAI Responses API 路线。本机不登录、不监听、不向外发送内容。每次运行从本地仓库导出固定版本的 Tasks 与 Notes，用临时签名目录安装到一次性主机。两处均只提供 `list`，该次消息可用的来源由 `--grants` 决定。
 
 ## 准备
 
@@ -26,8 +26,29 @@ python3 -B "$F" run --bundle "$B" --sha256 "$H" \
 
 - `--grants both` 为默认值，还可选择 `tasks`、`notes`、`none`。两处都安装，只有勾选的连接器有本轮授权。`none` 适合直接在问题中附上两份合成材料，或用简单问题观察是否直答。
 - `--solo` 保留同一问题和来源授权，省略本轮的云端子任务授权。可用作单模型对照。
-- `--show-bodies` 会在每个 `STEP` 后输出一行 `BODY`。默认只显示路径和最后的回执，回执含合成主答。不要将内容转发给线上服务。
+- `--show-bodies` 会在每个 `STEP` 后输出一行 `BODY`。默认只显示路径和最后的回执，回执含合成主答。本工具不会代发任何请求。不要传入密钥、请求头或真实用户资料。
 - `--timeout` 为每帧的实际等待秒数，默认 300，允许 1 至 600。问题上限为 4096 个 UTF-8 字节。
+
+## 验证 API 请求正文
+
+在上面的 `run` 命令加 `--api`，独做对照另加 `--solo`。保留相同的合成问题、来源授权和测试包。缺省仍走原订阅夹具。两路都使用隔离环境和合成凭证，均禁止联网。旧版仅订阅的测试包不能代替 API 测试包。
+
+~~~sh
+python3 -B "$F" run --api --bundle "$B" --sha256 "$H" --show-bodies \
+  --grants both --question 'List the titles in Tasks and Notes. For each list use pages of two. Which titles are in both lists, and which are unique to each?'
+~~~
+
+`--api` 调用生产的 `generateOpenAI` 编码流程，在 HTTP 发送前截取 `POST /v1/responses` 的请求正文。每个 `STEP/request.json` 原样保留 `model=gpt-6.3-astra`、`store=false`、`input`、`instructions` 和本次请求的 `max_output_tokens`。脚本不补推理级别或改写角色，不把订阅请求改造成 API 请求。原始字节以文件为准，`BODY` 的前缀和行尾换行属于终端显示。
+
+API 帧可按下节使用普通文本，也可将完整的 Responses JSON 正文从标准输入交回。每个帧仅择一种。原始回填限 2 MiB，与生产响应上限相同。不要附带 HTTP 头、SSE、日志、外层封装或密钥。
+
+~~~sh
+python3 -B scripts/continuity-eval/subagents.py answer "$STEP" --raw < response-body.json
+~~~
+
+- `--raw` 保留收到的 UTF-8 字节和摘要，经生产解码器处理。检查 `SUMMARY.route=openai` 和对应帧的 `responseFormat=json`。传输成功的 `status=ok` 只说明该帧交付了响应。另看 `providerStatus=completed` 或 `providerStatus=incomplete` 与 `incompleteReason=max_output_tokens`，后者说明达到输出上限。最终父任务状态要另查顶层 `status`。
+- 帧中的 `inputTokens`、`outputTokens`、`reasoningTokens` 按原始回包的 `usage` 逐项核对，推理计数来自 `output_tokens_details.reasoning_tokens`。缺失值不能视作零。实际回包与模拟文本要分开统计，夹具不会验证回包来自哪个服务。
+- `--timeout` 覆盖每帧等待人工回填的真实时间。等待期间仅暂停注入的检索时钟，重叠等待只扣除一次。此计时不能验证真实 HTTP 请求的超时、取消时点、用量上限或账单。回包中的停止原因和用量不受暂停影响。
 
 ## 观察普通聊天行为
 
@@ -39,7 +60,7 @@ python3 -B "$F" run --bundle "$B" --sha256 "$H" \
 
 ## 按帧回答
 
-运行进程需保持开启。每行 `STEP` 给出一个私有目录，包含未经重编码的订阅 HTTP JSON 正文 `request.json` 和分开保存的配对端进度 `progress.json`。正文不含 HTTP 头。进行独立判断时只把本帧正文交给该帧的判断者，不要附带进度、其他请求或测试预期。请遵守该帧内的指令和真实句柄。若主模型直接作答，不要人为增加步骤。
+运行进程需保持开启。每行 `STEP` 给出一个私有目录，包含未经重编码的 HTTP JSON 正文 `request.json` 和分开保存的配对端进度 `progress.json`。正文不含 HTTP 头。进行独立判断时只把本帧正文交给该帧的判断者，不要附带进度、其他请求或测试预期。请遵守该帧内的指令和真实句柄。若主模型直接作答，不要人为增加步骤。
 
 在同一工作树的另一终端，将 `STEP` 设为目标目录的原始绝对路径。以下两种操作任选其一。
 
@@ -54,7 +75,7 @@ python3 -B scripts/continuity-eval/subagents.py fail "$STEP"
 
 - `SUMMARY` 核对每个请求和已读答复的摘要、私有文件权限、派发次数以及原始数据没有被修改。`status` 和 `answer` 来自同一父任务和该聊天的配对端。正常退出仅表明传输和回执校验通过，仍需检查答案、引用、缺口和失败说明。
 - `frames` 的 `startNS` 和 `finishNS` 是同一主机上的单调时钟读数。两个对应子请求的较晚开始时间早于较早结束时间，才证明它们在模拟传输内重叠。`peakInFlight` 是全部帧的峰值，可能包含协调请求。目录序号是到达顺序，不能直接当作子任务编号或调度顺序。配对端 `events` 记录主任务及各子任务的真实状态，`calls` 是主机已派发的调用账本，`receipts` 是主机当前可见的组件回执。某项材料实际传给哪一帧，须按该帧正文核对。
-- 外部等待重叠时取时间并集，暂停注入的规划时钟。其他有效期照常检查。固定的模拟用量、等待时长和重叠不能证明真实提供商的延迟、并发额度、账单或模型表现。
+- 外部等待重叠时取时间并集，暂停注入的规划时钟。其他有效期照常检查。纯文本答复的模拟用量、等待时长和重叠不能证明真实提供商的延迟、并发额度、账单或模型表现。
 - 正常结束或 Ctrl-C 后删除本次临时会话。核对没有任务仍在使用测试副本后清理自己的副本。不要删除共享缓存、其他工作树、独立验收仍需使用的测试副本或证据。
 
 ## 没有正常回执时

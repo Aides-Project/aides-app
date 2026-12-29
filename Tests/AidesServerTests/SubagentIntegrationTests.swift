@@ -463,8 +463,23 @@ struct SubagentIntegrationTests {
         #expect(result.events.allSatisfy { $0.subagents == nil })
     }
 
-    @Test func greetingIsOneDirectReplyEvenWithConsent() async throws {
-        let result = try await SubagentFixture.run("Hello") { _ in "Hi!" }
+    @Test(arguments: ["Translate “Good morning” into French.",
+                      "请把「今天下午三点开会，会议室在二楼，记得带电脑和充电器。」翻译成英语。"])
+    func quotedTransformationUsesNoChecks(_ question: String) async throws {
+        await #expect(throws: SubagentFixture.AdmissionFailure.grantRejected) {
+            try await SubagentFixture.run(question) { _ in
+                Issue.record("Incompatible manual grant reached dispatch")
+                return "Unexpected"
+            }
+        }
+        let result = try await SubagentFixture.run(question, grants: "none", solo: true) { _ in "Translation" }
+        #expect(result.calls.map(\.purpose) == [.reply])
+        #expect(result.status == .completed && result.receipts.isEmpty)
+    }
+
+    @Test(arguments: ["Hello", "What is 12 + 8?", "计算 13 × 81"])
+    func greetingOrArithmeticIsOneDirectReplyEvenWithConsent(_ question: String) async throws {
+        let result = try await SubagentFixture.run(question) { _ in "Hi!" }
         #expect(result.status == .completed && result.answer == "Hi!")
         #expect(result.calls.map(\.purpose) == [.reply])
         #expect(result.receipts.isEmpty && result.events.allSatisfy { $0.subagents == nil })

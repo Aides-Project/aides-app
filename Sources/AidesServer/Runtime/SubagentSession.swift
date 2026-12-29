@@ -169,7 +169,7 @@ extension SubagentSession {
                     guard requests.count <= available, requests.allSatisfy({ id, goal in
                         let slot = id - 1
                         let others = jobs.filter { $0.progress.ordinal != id }.flatMap { job in
-                            [job.previous?.report, job.result?.report].compactMap { $0 }
+                            [job.goal, job.previous?.report, job.result?.report].compactMap { $0 }
                         }
                         return jobs.indices.contains(slot) && jobs[slot].progress.stage == .completed &&
                             jobs[slot].permitsGoal(goal, in: current.parent, otherReports: others) &&

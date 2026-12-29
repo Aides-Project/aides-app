@@ -1,0 +1,130 @@
+#if DEBUG
+import AidesCore
+@testable import AidesExecution
+@testable import AidesServer
+import Foundation
+import Testing
+
+@Suite(.serialized, .enabled(if: RealComponentFixture.enabled))
+struct SubagentNaturalFieldTests {
+    enum Request: CaseIterable, Sendable {
+        case questions, columns, reversed
+
+        var text: String {
+            switch self {
+            case .questions: "同名不一定是同一件事。任务表的 Kite 办完了吗？笔记里那篇 Kite 记的是什么？请把依据分开。"
+            case .columns: "请分别读 Tasks 和 Notes 里标题是 Kite 的记录。任务只告诉我截止日，笔记只告诉我标签。不要把两者当成一件事。"
+            case .reversed: "读取 Notes 与 Tasks 中标题为「Kite」的条目。任务只需截止日期，笔记仅返回标签。"
+            }
+        }
+
+        func projection(_ table: Flagship.Package) -> String {
+            switch (self, table) {
+            case (.questions, .tasks): #"{"items":[{"status":"open"}]}"#
+            case (.questions, .notes): #"{"items":[{"body":"Quartz"}]}"#
+            case (_, .tasks): #"{"items":[{"due":"2027-04-01"}]}"#
+            case (_, .notes): #"{"items":[{"tags":"blue"}]}"#
+            }
+        }
+    }
+
+    @Test(arguments: Request.allCases, [false, true])
+    func eachQuestionReceivesOnlyItsRequestedField(_ request: Request, solo: Bool) async throws {
+        let result = try await SubagentFixture.run(request.text, solo: solo) { body in
+            var http = URLRequest(url: URL(fileURLWithPath: "/"))
+            http.httpBody = body
+            let frame = try Flagship.Frame(http)
+            let envelope = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+            let rules = try #require(envelope["instructions"] as? String)
+            let refs = frame.blocks.filter { $0.kind == .reference }
+            let wire = String(decoding: body, as: UTF8.self).replacingOccurrences(of: "\\", with: "")
+            let withheld = Flagship.Package.allCases.flatMap(\.ids) + [
+                "Cedar", "Pine", "Lake", "Orchid", "Drift", "Spruce", "2027-04-02", "2027-04-03",
+                #""priority":"high""#, #""source":{}"#
+            ] + (request == .questions ? ["2027-04-01", #""tags":"blue""#] : ["Quartz", #""status":"open""#])
+            #expect(!withheld.contains(where: wire.contains))
+            #expect(frame.pages.isEmpty)
+            if !frame.reads.isEmpty {
+                try #require(refs.isEmpty && frame.reads.count == 2)
+                let jobs = try Flagship.Package.allCases.map { table -> [String: Any] in
+                    let op = try #require(frame.reads.first { $0.name.contains(table.label) })
+                    var entry: [String: Any] = ["handle": op.handle, "input": ["filter": ["title": "Kite"], "limit": 1]]
+                    if solo { entry["op"] = "read_operation" }
+                    else { entry["goal"] = "Verify \(table.label)" }
+                    return entry
+                }
+                let json = try JSONSerialization.data(withJSONObject: [solo ? "requests" : "spawn": jobs])
+                return String(decoding: json, as: UTF8.self)
+            }
+            if rules.contains("Subagent coordinator") {
+                #expect(!solo && refs.isEmpty)
+                return #"{"action":"wait"}"#
+            }
+            if rules.contains("Next step only.") {
+                #expect(solo && refs.isEmpty)
+                return #"{"action":"answer"}"#
+            }
+            if rules.contains("Read-only subagent") {
+                try #require(!solo && refs.count == 1)
+                let table: Flagship.Package = wire.contains("Verify Tasks") ? .tasks : .notes
+                let other: Flagship.Package = table == .tasks ? .notes : .tasks
+                #expect(refs[0].label.hasPrefix(table.label))
+                #expect(refs[0].text == request.projection(table))
+                #expect(!wire.contains(request.projection(other)))
+                #expect(wire.contains("exactTitleFilter"))
+                #expect(!rules.contains(#"{"read":"next"}"#))
+                let reply = ["report": "\(table.label) verified", "quotes": [refs[0].text]] as [String: Any]
+                return String(decoding: try JSONSerialization.data(withJSONObject: reply), as: UTF8.self)
+            }
+            try #require(refs.count == 2 && Set(refs.map(\.citation)).count == 2)
+            for table in Flagship.Package.allCases {
+                let ref = try #require(refs.first { $0.label.hasPrefix(table.label) })
+                #expect(ref.text == request.projection(table))
+            }
+            return refs.map(\.text).sorted().joined(separator: " / ")
+        }
+        #expect(result.status == .completed)
+        #expect(result.answer == Flagship.Package.allCases.map(request.projection).sorted().joined(separator: " / "))
+        #expect(result.receipts.map(\.package).sorted() == ["notes", "tasks"])
+        #expect(Set(result.calls.compactMap { $0.subagent?.id }).count == (solo ? 0 : 2))
+    }
+
+    @Test func aFieldCannotRepairAMissingOrAmbiguousOwner() async throws {
+        try await RealComponentFixture.isolated(syntheticSubscription: true) { f in
+            let (claim, sources, _) = try await SubagentFixture.submit(Request.columns.text, fixture: f)
+            let state = await f.service.store.snapshot()
+            let basis = try #require(state.context.requests[claim.run.id]?.basis)
+            let lists = try sources.map { source in
+                let binding = try #require(state.bindings?.first { $0.id == source.connector })
+                let package = try #require(state.installed?[source.key])
+                let ops = try ComponentContextRead.available(binding, package: package, state: state, basis: basis, offset: 0)
+                return try #require(ops.first(where: ReadConditions.pagedList))
+            }
+            let predicate = CJ.object(["title": .string("Kite")])
+            for request in Request.allCases {
+                let rule = ReadConditions(request.text, operations: lists)
+                try #require(!rule.forbidden && rule.recordRestriction?.targets.count == 2)
+                for op in lists {
+                    #expect(rule.permitsPage(op, input: .object(["limit": .int(1), "filter": predicate])))
+                    #expect(!rule.permitsPage(op, input: .object(["limit": .int(1)])))
+                    #expect(!rule.permitsPage(op, input: .object(["limit": .int(1), "filter": predicate, "offset": .int(1)])))
+                    #expect(!rule.permitsPage(op, input: .object(["filter": .object(["title": .string("Pine")])])))
+                }
+                for subset in [[lists[0]], [lists[1]], lists + [lists[0]]] {
+                    #expect(ReadConditions(request.text, operations: subset).forbidden)
+                }
+            }
+            let columns = Request.columns.text
+            for ask in [columns.replacingOccurrences(of: "笔记只", with: "任务只"),
+                        columns.replacingOccurrences(of: "截止日", with: "正文"),
+                        columns.replacingOccurrences(of: "标签", with: "标签和正文"),
+                        columns.replacingOccurrences(of: "Tasks", with: "Other"),
+                        columns + "如果没有就查全部记录。",
+                        "任务表的 Kite 办完了吗？笔记里那篇 Lake 记的是什么？",
+                        "任务表的 Kite 办完了吗？笔记里那篇 Kite 记的是什么？不要查询。"] {
+                #expect(ReadConditions(ask, operations: lists).forbidden, "\(ask)")
+            }
+        }
+    }
+}
+#endif

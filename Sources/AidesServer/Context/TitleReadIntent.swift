@@ -17,6 +17,10 @@ struct TitleReadIntent {
     // Each named list may have a different permitted output column.
     var projections: [(field: String, kind: String?)] = []
 
+    // A pair of field clauses can use localized names in a different order
+    // from the two names in the read command. Bind both sets independently.
+    var projectionOwners: [String] = []
+
     private enum Clause {
         case request(TitleReadIntent)
         case discard(String, owner: String?)
@@ -196,6 +200,7 @@ struct TitleReadIntent {
             }
             return .bound(Self(source: .named(lists, kind: nil), title: title, projections: projections))
         }
+        if let pair = fieldQuestions(labels) { return pair }
         let clauses = parts.map { clause($0.trimmingCharacters(in: .whitespaces)) }
         // A recognized action with conflicting or unaccounted operands
         // must not be retried as a generic list request.
@@ -208,6 +213,53 @@ struct TitleReadIntent {
                !direct.contains(/(?:吗|[？?])\s*$|^我想确认|^只查/) { return .conflict }
         }
         return .bound(read)
+    }
+
+    /// Two questions about the same literal, or a single title selector
+    /// followed by a separately addressed field for each source. Every
+    /// clause must be accounted for. A field is an output column only,
+    /// never a search predicate or a way to choose between namesakes.
+    private static func fieldQuestions(_ parts: [String]) -> Resolution? {
+        guard parts.count >= 2 else { return nil }
+        let clauses = parts.filter {
+            $0.wholeMatch(of: /(?:同名|标题相同)不一定是同一(?:件事|条记录|个项目)|请?(?:把|将)?(?:依据|来源|结果|证据)分开(?:说|列出|说明)?|请?(?:分别|分开)(?:说明|列出|给出)(?:依据|来源|结果|证据)|请?(?:别|不要)把(?:两者|它们|二者)(?:当作|当成|视为)同?一(?:件事|条记录|个项目)/) == nil
+        }
+        // The shared title is an exact literal. Other instructions, a
+        // second selector or an unrecognized field cannot be discarded.
+        if let first = clauses.first, let command = first.wholeMatch(of:
+            /(?:请|帮我)?(?:分别|各自|逐一|只|仅)?(?:查[看询找]?|读取?|核对)\s*([\p{L}\p{N}_-]{1,32}?)\s*[和与及、]\s*([\p{L}\p{N}_-]{1,32}?)\s*表?[里中]\s*标题(?:为|是|叫)\s*(.+?)\s*的(?:记录|条目)/) {
+            guard clauses.count == 3, let value = literal(command.3) else { return .conflict }
+            var read = Self(source: .selected([String(command.1), String(command.2)]), title: value)
+            for clause in clauses.dropFirst() {
+                guard let part = clause.wholeMatch(of:
+                    /请?([\p{L}\p{N}_-]{1,32}?)\s*表?[里中]?\s*[只仅]?(?:告诉我|给我|显示|列出|返回|报告|看|需|要|的)(?:它的|其|该条的)?\s*(.+)/),
+                    let column = outputField(part.2) else { return .conflict }
+                read.projectionOwners.append(String(part.1))
+                read.projections.append((column, nil))
+            }
+            return .bound(read)
+        }
+
+        // An unquoted name adjoining a Chinese question needs an
+        // unambiguous boundary. Use quotes for compound or Han titles.
+        let question = /(?:请问)?([\p{L}\p{N}_-]{1,32}?)\s*(?:表(?:[里中]的?|的)|[里中]的?|的)(?:[那这][条篇项个])?\s*([「“『"《‘'].+?[」”』"》’']|[A-Za-z0-9_-]{1,120})\s*的?\s*(.+)/
+        let pairs = clauses.compactMap { $0.wholeMatch(of: question) }
+        guard pairs.contains(where: { outputField($0.3) != nil }) else { return nil }
+        guard clauses.count == 2, pairs.count == 2,
+              let value = literal(pairs[0].2), literal(pairs[1].2) == value,
+              let first = outputField(pairs[0].3), let second = outputField(pairs[1].3)
+        else { return .conflict }
+        return .bound(Self(source: .selected(pairs.map { String($0.1) }), title: value,
+                           projections: [(first, nil), (second, nil)]))
+    }
+
+    private static func outputField(_ phrase: Substring) -> String? {
+        if phrase.wholeMatch(of: /(?:当前|完成)?状态(?:是什么|如何)?|(?:已经)?(?:办完|办好|办结|做完|完成|处理完)了?(?:吗|没|没有)|是否(?:已经)?(?:办完|完成|办结)了?/) != nil { return "status" }
+        if phrase.wholeMatch(of: /(?:内容|正文)(?:是什么)?|(?:记|写|记录)(?:的是什么|了些?什么)/) != nil { return "body" }
+        if phrase.wholeMatch(of: /(?:截止|到期)(?:日|日期|时间)(?:是什么|是哪天)?|(?:哪天|什么时候)(?:截止|到期)/) != nil { return "due" }
+        if phrase.wholeMatch(of: /标签(?:是什么|有哪些)?|有哪些标签/) != nil { return "tags" }
+        if phrase.wholeMatch(of: /优先级(?:是什么|如何)?/) != nil { return "priority" }
+        return nil
     }
 
     private static func combine(_ parts: [Clause?]) -> Self? {

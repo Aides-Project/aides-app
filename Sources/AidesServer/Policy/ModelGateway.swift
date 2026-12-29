@@ -177,8 +177,10 @@ struct ModelGateway: Sendable {
         try Task.checkCancellation()
         var request = ModelRequest(provider: method.executionProvider, endpoint: url, model: model.model, apiKey: key,
             context: input, maxOutputTokens: policy.outputLimit(for: purpose), cloudMethod: method, requiresCompleteOutput: purpose != .reply)
+        let teamLookup = purpose == .lookup && (policy.subagent != nil ||
+            current.context.requests[policy.claim.run.id]?.permitsSubagents == true)
         request.rejectsProviderRefusal = (policy.claim.isHomeResearch && purpose == .reply) ||
-            (policy.subagent != nil && model.kind == .chatGPT)
+            (teamLookup && (model.kind == .chatGPT || model.kind == .openAI))
         return request
     }
 

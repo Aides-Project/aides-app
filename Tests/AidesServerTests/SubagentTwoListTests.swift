@@ -7,6 +7,38 @@ import Testing
 
 @Suite(.enabled(if: RealComponentFixture.enabled))
 struct SubagentTwoListTests {
+    @Test func aStrideCannotReplaceASeparateCapOrAWrongSource() async throws {
+        let query = "List the titles in Tasks and Notes. Use pages of two. Which are unique to each?"
+        try await RealComponentFixture.isolated(syntheticSubscription: true) { fixture in
+            let (claim, sources, _) = try await SubagentFixture.submit(query, fixture: fixture)
+            let state = await fixture.service.store.snapshot()
+            let basis = try #require(state.context.requests[claim.run.id]?.basis)
+            let lists = try sources.map { source in
+                let binding = try #require(state.bindings?.first { $0.id == source.connector })
+                let package = try #require(state.installed?[source.key])
+                let ops = try ComponentContextRead.available(binding, package: package, state: state, basis: basis, offset: 0)
+                return try #require(ops.first(where: ReadConditions.pagedList))
+            }
+            let zh = "列出任务和笔记的标题。每个列表每页两条。哪些标题两个列表都有，哪些各自独有？"
+            #expect(ListTitleComparison.stride(zh, lists: lists) == 2)
+            #expect(ReadConditions(zh, operations: lists).comparisonStride == 2)
+            let conditions = ReadConditions(query, operations: lists)
+            try #require(conditions.comparisonStride == 2)
+            for op in lists {
+                #expect(!conditions.permitsPage(op, input: .object(["limit": .int(3)])))
+                #expect(!conditions.permitsPage(op, input: .object(["limit": .int(2), "offset": .int(2)])))
+                #expect(!conditions.permitsPage(op, input: .object(["limit": .int(2), "filter": .object([:])])))
+            }
+            for text in [query + " Read only the first two rows.", query + " Use pages of three.",
+                         query + " Stop after two records.", query.replacingOccurrences(of: "Notes", with: "Tasks"),
+                         "对比任务和笔记的标题，每页两条。找出共同标题。只看前两条。"] {
+                #expect(ListTitleComparison.stride(text, lists: lists) == nil)
+            }
+            #expect(ListTitleComparison.stride(query, lists: [lists[0]]) == nil)
+            #expect(ListTitleComparison.stride(query, lists: lists + [lists[0]]) == nil)
+        }
+    }
+
     @Test func bothChildrenContinueIndependently() async throws {
         let report = try await SubagentFixture.run("List every title once.", grants: "both") { body in
             let payload = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
@@ -49,6 +81,135 @@ struct SubagentTwoListTests {
         #expect(report.status == .completed && report.answer == "Cedar, Kite, Lake, Orchid, Pine")
         #expect(report.receipts.count == 4 && Set(report.receipts.map(\.id)).count == 4)
         #expect(report.calls.compactMap { $0.subagent?.id }.count == 4)
+    }
+
+    /// Exercise the same question and storage adapters with and without a
+    /// team. Only the transport is scripted. Compare each citation before
+    /// and after synthesis, even if the two continuations finish out of order.
+    private actor Comparison {
+        let solo: Bool
+        var planned = 0
+        var delegated = [String: ContextBlock]()
+
+        init(solo: Bool) { self.solo = solo }
+
+        private func plan(_ frame: Flagship.Frame, wire: String) throws -> String {
+            for title in Flagship.Package.allCases.flatMap(\.titles) { #expect(!wire.contains(title)) }
+            if planned == 2 { return #"{"action":"answer"}"# }
+            if planned == 1 {
+                try #require(solo)
+                let preview = frame.blocks.map(\.text).joined()
+                #expect(preview.components(separatedBy: #""returned":2"#).count == 3)
+            }
+            let jobs = try Flagship.Package.allCases.map { table -> [String: Any] in
+                let offer = try #require(frame.reads.first { $0.name.contains(table.label) })
+                if solo {
+                    return ["op": "read_operation", "handle": offer.handle, "input": ["limit": 2, "offset": planned * 2]]
+                }
+                return ["goal": "Verify \(table.label) coverage", "handle": offer.handle, "input": ["limit": 2]]
+            }
+            planned += 1
+            let key = solo ? "requests" : "spawn"
+            let data = try JSONSerialization.data(withJSONObject: [key: jobs])
+            return String(decoding: data, as: UTF8.self)
+        }
+
+        func respond(_ body: Data) throws -> String {
+            var request = URLRequest(url: URL(fileURLWithPath: "/"))
+            request.httpBody = body
+            let frame = try Flagship.Frame(request)
+            let payload = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+            let rules = try #require(payload["instructions"] as? String)
+            let wire = String(decoding: body, as: UTF8.self)
+            let refs = frame.blocks.filter { $0.kind == .reference }
+            #expect(frame.pages.isEmpty)
+            let privateValues = Flagship.Package.allCases.flatMap(\.ids) + ["Quartz", "Drift", "Spruce", "2027-04-0"]
+            for value in privateValues { #expect(!wire.contains(value)) }
+            let unescaped = wire.replacingOccurrences(of: "\\", with: "")
+            for pair in [#""status":"open""#, #""status":"done""#, #""tags":"red""#, #""tags":"blue""#,
+                         #""priority":"high""#, #""priority":"normal""#, #""source":{}"#] {
+                #expect(!unescaped.contains(pair))
+            }
+            if !frame.reads.isEmpty || rules.contains("Next step only.") {
+                #expect(refs.isEmpty)
+                return try plan(frame, wire: wire)
+            }
+            if rules.contains("Subagent coordinator") {
+                #expect(!solo && refs.isEmpty && frame.offers.isEmpty)
+                return #"{"action":"wait"}"#
+            }
+
+            let child = rules.contains("Read-only subagent")
+            #expect(Set(refs.map(\.citation)).count == refs.count)
+            var rows = [String: Set<String>]()
+            for ref in refs {
+                let table = try #require(Flagship.Package.allCases.first { ref.label.lowercased().hasPrefix($0.rawValue) })
+                let page = try JSONDecoder().decode(CJ.self, from: Data(ref.text.utf8))
+                let offset = try #require(page["offset"]?.intValue)
+                try #require(offset == 0 || offset == 2)
+                let titles = Array(table.titles.dropFirst(offset).prefix(2))
+                let expected = CJ.object(["offset": .int(offset), "total": .int(3), "returned": .int(titles.count),
+                                          "hasMore": .bool(offset == 0), "titles": .array(titles.map(CJ.string))])
+                #expect(page == expected)
+                let values = try #require(page["titles"]?.arrayValue)
+                rows[table.rawValue, default: []].formUnion(values.compactMap(\.stringValue))
+                if child {
+                    if let prior = delegated[ref.citation] { #expect(prior == ref) }
+                    delegated[ref.citation] = ref
+                } else if !solo {
+                    #expect(delegated[ref.citation] == ref)
+                }
+            }
+            if child {
+                try #require(!solo && rows.count == 1 && frame.offers.isEmpty)
+                let table: Flagship.Package = wire.contains("Verify Tasks coverage") ? .tasks : .notes
+                let other: Flagship.Package = table == .tasks ? .notes : .tasks
+                for title in other.titles.dropFirst() { #expect(!wire.contains(title)) }
+                #expect(rows[table.rawValue] == Set(table.titles.prefix(refs.count == 1 ? 2 : 3)))
+                #expect(rules.contains(#"{"read":"next"}"#) == (refs.count == 1))
+                if refs.count == 1 {
+                    #expect(!wire.contains(table.titles[2]))
+                    return #"{"read":"next"}"#
+                }
+                try #require(refs.count == 2)
+                return #"{"report":"Final page checked","quotes":["\#(table.titles[2])"]}"#
+            }
+            try #require(refs.count == 4)
+            let tasks = try #require(rows["tasks"])
+            let notes = try #require(rows["notes"])
+            return [tasks.intersection(notes), tasks.subtracting(notes), notes.subtracting(tasks)]
+                .map { $0.sorted().joined(separator: ", ") }.joined(separator: " / ")
+        }
+    }
+
+    @Test(arguments: [
+        "List the titles in Tasks and Notes. For each list use pages of two. Which titles are in both lists, and which are unique to each?",
+        "列出任务和笔记的标题。每个列表每页两条。哪些标题两个列表都有，哪些各自独有？"
+    ], [false, true])
+    func compareOnlyTitlesAcrossLists(_ question: String, solo: Bool) async throws {
+        let receiver = Comparison(solo: solo)
+        let report = try await ListReadProbe.$observe.withValue({ _, event in
+            if case let .catalog(limits, ops) = event {
+                let lists = ops.filter(ReadConditions.pagedList)
+                #expect(lists.count == 2)
+                #expect(ListTitleComparison.stride(question, lists: lists) == 2)
+                #expect(limits?.comparisonStride == 2)
+            }
+        }) {
+            try await SubagentFixture.run(question, grants: "both", solo: solo) { try await receiver.respond($0) }
+        }
+        #expect(report.status == .completed)
+        #expect(report.answer == "Kite / Cedar, Pine / Lake, Orchid")
+        #expect(report.receipts.map(\.package).sorted() == ["notes", "notes", "tasks", "tasks"])
+        #expect(Set(report.receipts.map(\.id)).count == 4)
+        let calls = report.calls.compactMap { $0.subagent?.id }
+        #expect(calls.count == (solo ? 0 : 4))
+        if !solo {
+            let rows = try #require(report.events.last?.subagents)
+            #expect(rows.map(\.stage) == [.completed, .completed])
+            #expect(rows.map(\.continuation) == [.page, .page])
+            #expect(Set(calls) == Set(rows.map(\.id)))
+        }
     }
 }
 #endif

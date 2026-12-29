@@ -18,6 +18,11 @@ extension ModelClient {
             headers: ["Authorization": "Bearer " + (try request.checkedAPIKey())],
             expecting: OpenAIOutput.self
         )
+        // Never flatten a typed refusal into a possible JSON instruction
+        // or evidence report, even if another content item looks valid.
+        if request.rejectsProviderRefusal && response.output?.contains(where: \.refused) == true {
+            throw ModelExecutionError.rejected
+        }
         return try response.modelOutput(networkBytes: networkBytes)
     }
 
