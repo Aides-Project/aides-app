@@ -9,6 +9,80 @@ import Testing
 /// references are deliberately checked independently.
 @Suite(.serialized, .enabled(if: RealComponentFixture.enabled))
 struct SubscriptionFieldWireTests {
+    // Two real installed lists contain the same title. The proposed filter
+    // and the requested projection are independent of the order of approval.
+    @Test func exactListAndFieldFollowTheSameBoundSubject() async throws {
+        let samples = [
+            ("What is the status of the task named Kite in Tasks?", "tasks", "status"),
+            ("In Notes, what is the body of the entry titled “Kite”?", "notes", "body"),
+            ("In Tasks, is there an entry called Kite?", "tasks", "matched"),
+            ("Does Notes have a record titled Kite?", "notes", "matched"),
+            ("任务中标题为「Kite」的记录的状态是什么？", "tasks", "status"),
+            ("笔记里题为「Kite」的笔记，正文是什么？", "notes", "body"),
+            ("任务里有没有题为「Kite」的条目？", "tasks", "matched"),
+            ("笔记中有题为「Kite」的记录吗？", "notes", "matched"),
+        ]
+        for (i, sample) in samples.enumerated() {
+            let (text, owner, column) = sample
+            let labels = i.isMultiple(of: 2) ? ["notes","tasks"] : ["tasks","notes"]
+            for mode in ["exact","broad","wrong","revoked"] {
+                let allowed = mode == "revoked" ? labels.filter { $0 != owner } : labels
+                let row = Flagship.Single(id:"boundField", question:text, skill:"none", tables:allowed)
+                let correct = mode == "exact"
+                let result = try await Flagship.run(.tasks,.unrestricted,withSkill:false,single:row) { n,purpose,frame in
+                    #expect(frame.pages.isEmpty, "row \(i) \(mode)")
+                    let refs = frame.blocks.filter { $0.kind == .reference }
+                    if purpose == .reply {
+                        let projection = column == "matched" ? #"{"matched":true}"# :
+                            column == "status" ? #"{"items":[{"status":"open"}]}"# : #"{"items":[{"body":"Quartz"}]}"#
+                        #expect(refs.map(\.text) == (correct ? [projection] : []), "row \(i) \(mode)")
+                        if correct, let ref = refs.first, column != "matched" {
+                            #expect(ref.label.contains("verified exact title filter"))
+                        }
+                        return "Checked."
+                    }
+                    #expect(refs.allSatisfy { $0.text == #"{"matched":true}"# })
+                    if n != 1 { return #"{"action":"answer"}"# }
+                    #expect(frame.reads.count == (mode == "revoked" ? 0 : 1), "row \(i) \(mode)")
+                    guard let op = frame.reads.first else { return #"{"action":"answer"}"# }
+                    #expect(op.name.lowercased().contains(owner))
+                    let title = mode == "wrong" ? (owner == "tasks" ? "Pine" : "Lake") : "Kite"
+                    let args: [String:CJ] = mode == "broad" ? [:] : ["filter":.object(["title":.string(title)])]
+                    return try RealComponentFixture.proposal(op.handle,args)
+                }
+                #expect(result.receipts.map(\.table) == (correct ? [owner] : []), "row \(i) \(mode)")
+                #expect(result.receipts.flatMap(\.ids) == (correct ? [owner == "tasks" ? "T17" : "N17"] : []))
+                #expect(result.completed && result.pairedAnswer && result.answerMatchesWire)
+            }
+        }
+    }
+
+    @Test func aColumnCannotResolveAnUnprovenOwner() async throws {
+        let controls = [
+            "In Notes, what is the status of the task named Kite?",
+            "In Tasks, what is the body of the entry called Kite in Notes?",
+            "In Notes, what is the version of the entry titled Kite?",
+            "What is the status of the task named Kite in Tasks if it is due tomorrow?",
+            "Does Notes have a task titled Kite?",
+            "In Tasks, is there an entry called Kite or Pine?",
+            "任务里题为「Kite」的笔记的状态是什么？",
+            "任务中标题为「Kite」的记录，状态和优先级是什么？",
+            "不要查。任务中标题为「Kite」的记录的状态是什么？",
+            "假如任务里有题为「Kite」的记录，状态是什么？"
+        ]
+        for (i, text) in controls.enumerated() {
+            let row = Flagship.Single(id:"noRead",question:text,skill:"none",tables:["tasks","notes"])
+            let result = try await Flagship.run(.tasks,.unrestricted,withSkill:false,single:row) { n,purpose,frame in
+                #expect(frame.reads.isEmpty, "control \(i)")
+                #expect(frame.blocks.allSatisfy { $0.kind != .reference })
+                if purpose == .reply { return "Needs clarification." }
+                guard let op = frame.reads.first, n == 1 else { return #"{"action":"answer"}"# }
+                return try RealComponentFixture.proposal(op.handle,["filter":.object(["title":.string("Kite")])])
+            }
+            #expect(result.receipts.isEmpty)
+        }
+    }
+
     // A host attribution of the entire command is stronger than proof of
     // the applicable source, filter and column. Observe both on the wire.
     @Test func projectedColumnAndSingleCommandAttestation() async throws {
