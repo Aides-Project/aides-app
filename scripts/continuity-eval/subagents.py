@@ -4,6 +4,9 @@ Run with a private CPU DEBUG AidesServerTests.xctest clone and its executable SH
 Each STEP line identifies one independent pending request. In a second terminal use
 'answer STEP_DIRECTORY' (exact UTF-8 on stdin) or 'fail STEP_DIRECTORY'. Any order
 is valid. --show-bodies also prints the corresponding HTTP JSON, never headers.
+DIAGNOSTIC with a nonzero exit is not a verified model exchange. In particular,
+grantRejected means the host refused the synthetic read-only authorization.
+No alternative permissions or model will be tried.
 """
 import argparse
 from contextlib import contextmanager
@@ -66,7 +69,7 @@ def submit(path, data=None):
         raise SystemExit("Expected 1 to 65536 nonblank UTF-8 bytes without NUL.")
     with directory(path.parent) as root, directory(path.name, root) as fd:
         def check_open():
-            if ({"summary.json", "cancel"}.intersection(os.listdir(root))
+            if ({"summary.json", "diagnostic.json", "cancel"}.intersection(os.listdir(root))
                     or {"response.txt", "failure.txt", "finished.txt"}.intersection(os.listdir(fd))):
                 raise SystemExit("This request is closed.")
         check_open()
@@ -83,14 +86,20 @@ def submit(path, data=None):
         return sha256(data).hexdigest()
 
 
-def verified_summary(root, requests):
-    summary = json.loads(read_file(root, "summary.json"))
-    frames = summary.get("frames") if isinstance(summary, dict) else None
-    if (not requests or not isinstance(frames, list) or not summary.get("status")
-            or len(frames) != len(requests)
+class Diagnostic(SystemExit):
+    """Exit without a SUMMARY. Keep errors and raw model material out of diagnostics."""
+    def __init__(self, kind, **fields):
+        self.fields = dict(kind=kind, **fields)
+        super().__init__(2)
+
+
+def verify_frames(root, requests, frames, *, timed_out=False):
+    if (not isinstance(frames, list) or len(frames) != len(requests)
             or not all(isinstance(row, dict) and isinstance(row.get("name"), str) for row in frames)
             or {row["name"] for row in frames} != set(requests)):
         raise SystemExit("Missing or duplicate frame in the host report.")
+    if any(row.get("status") == "timeout" for row in frames) != timed_out:
+        raise SystemExit("Unexpected operator timeout state.")
     for frame in frames:
         name = frame["name"]
         with directory(name, root) as fd:
@@ -98,7 +107,7 @@ def verified_summary(root, requests):
                     or sha256(read_file(fd, "request.json")).hexdigest() != requests[name]):
                 raise SystemExit("Incomplete or changed request.")
             status = home.read_file(fd, "finished.txt")
-            if status not in (b"ok", b"failed", b"cancelled") or frame.get("status") != status.decode():
+            if status not in (b"ok", b"failed", b"cancelled", b"timeout") or frame.get("status") != status.decode():
                 raise SystemExit("Invalid frame status.")
             if status == b"ok":
                 if sha256(home.read_file(fd, "response.txt")).hexdigest() != frame.get("responseSHA256"):
@@ -106,7 +115,34 @@ def verified_summary(root, requests):
             elif frame.get("responseSHA256") is not None or (
                     status == b"failed" and home.read_file(fd, "failure.txt") != b"fail"):
                 raise SystemExit("Invalid failed or cancelled frame.")
+
+
+def verified_summary(root, requests):
+    summary = json.loads(read_file(root, "summary.json"))
+    if not requests or not isinstance(summary, dict) or not summary.get("status"):
+        raise SystemExit("Missing frames or status in the host report.")
+    verify_frames(root, requests, summary.get("frames"))
     return summary
+
+
+def verified_diagnostic(root, requests):
+    # Never echo diagnostic.json. Only constrained enums, counts and flags may leave the session.
+    row = json.loads(read_file(root, "diagnostic.json"))
+    if not isinstance(row, dict) or type(row.get("dispatched")) is not int or row["dispatched"] != len(requests):
+        raise SystemExit("Invalid diagnostic receipt.")
+    kind = row.get("kind")
+    verify_frames(root, requests, row.get("frames"), timed_out=kind == "operatorTimeout")
+    if kind in ("grantRejected", "sourceConflict", "notAdmitted", "notClaimed"):
+        if requests or set(row) != {"kind", "frames", "dispatched"}:
+            raise SystemExit("Invalid admission receipt.")
+        return Diagnostic(kind, dispatched=0)
+    status, paired = row.get("status"), row.get("pairedReply")
+    if (kind not in ("noFrameReply", "noFrameClarification", "noFrameStopped", "operatorTimeout")
+            or status not in ("completed", "waiting", "waitingApproval", "failed", "cancelled")
+            or type(paired) is not bool or paired != (status == "completed")
+            or (kind != "operatorTimeout" and (requests or paired != (kind in ("noFrameReply", "noFrameClarification"))))):
+        raise SystemExit("Invalid runtime receipt.")
+    return Diagnostic(kind, dispatched=len(requests), status=status, pairedReply=paired)
 
 
 def monitor(child, path, timeout, show_bodies):
@@ -131,10 +167,17 @@ def monitor(child, path, timeout, show_bodies):
             if exited:
                 break
             if time.monotonic() > deadline:
-                raise SystemExit("Offline handoff stalled.")
+                if requests:
+                    raise Diagnostic("handoffTimeout")
+                raise Diagnostic("hostTimeout" if "started.txt" in os.listdir(root) else "startupTimeout")
             time.sleep(0.05)
-        if child.returncode or "summary.json" not in os.listdir(root):
-            raise SystemExit("No verified report. Check the CPU DEBUG clone, mirror and timeout.")
+        files = os.listdir(root)
+        if child.returncode or not {"summary.json", "diagnostic.json"}.intersection(files):
+            raise Diagnostic("hostFailed" if requests or "started.txt" in files else "startupFailed")
+        if "diagnostic.json" in files:
+            if "summary.json" in files or home.read_file(root, "started.txt") != b"started":
+                raise SystemExit("Conflicting or unbound reports.")
+            raise verified_diagnostic(root, requests)
         return verified_summary(root, requests)
 
 
@@ -147,13 +190,18 @@ def command(binary):
 
 
 def run(args):
-    binary = home.verified_binary(args.bundle, args.sha256)
+    try:
+        binary = home.verified_binary(args.bundle, args.sha256)
+    except (OSError, SystemExit) as error:
+        if isinstance(error, SystemExit) and isinstance(error.code, int):
+            raise
+        raise Diagnostic("binaryInvalid") from None
     question = args.question.encode("utf-8")
     if not valid_text(question, 4096) or not 1 <= args.timeout <= 600:
         raise SystemExit("Supply 1 to 4096 bytes of synthetic text and a timeout of 1 to 600 seconds.")
     node = shutil.which("node")
     if not node:
-        raise SystemExit("Node is required to prepare the offline component mirror.")
+        raise Diagnostic("nodeMissing")
     with tempfile.TemporaryDirectory(dir=home.PRIVATE, prefix=PREFIX) as tmp:
         root = Path(tmp)
         user = root / "home"
@@ -162,15 +210,24 @@ def run(args):
         env = dict(PATH="/usr/bin:/bin:/usr/sbin:/sbin", HOME=str(user), CFFIXED_USER_HOME=str(user),
                    TMPDIR=tmp + "/", LANG="en_US.UTF-8", AIDES_ENABLE_MLX="0", AIDES_ENABLE_SPARKLE="0",
                    GIT_ALLOW_PROTOCOL="file", GIT_NO_LAZY_FETCH="1", GIT_TERMINAL_PROMPT="0")
-        subprocess.run([*SANDBOX, node, HERE / "component-mirror.mjs", args.repos.resolve(strict=True), mirror],
-                       cwd=home.REPO, env=env, check=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+        try:
+            subprocess.run([*SANDBOX, node, HERE / "component-mirror.mjs", args.repos.resolve(strict=True), mirror],
+                           cwd=home.REPO, env=env, check=True, stdin=subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+        except subprocess.TimeoutExpired:
+            raise Diagnostic("mirrorTimeout") from None
+        except (OSError, subprocess.CalledProcessError):
+            raise Diagnostic("mirrorFailed") from None
         with os.fdopen(os.open(root / "question.txt", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as out:
             out.write(question)
         env.update(AIDES_REAL_COMPONENTS=str(mirror), AIDES_SUBAGENT_HANDOFF="synthetic",
                    AIDES_SUBAGENT_ROOT=tmp, AIDES_SUBAGENT_TIMEOUT=str(args.timeout),
                    AIDES_SUBAGENT_GRANTS=args.grants, AIDES_SUBAGENT_SOLO="1" if args.solo else "0")
-        child = subprocess.Popen(command(binary), cwd=home.REPO, env=env, start_new_session=True,
-                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            child = subprocess.Popen(command(binary), cwd=home.REPO, env=env, start_new_session=True,
+                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError:
+            raise Diagnostic("startupFailed") from None
         try:
             summary = monitor(child, root, args.timeout, args.show_bodies)
         finally:
@@ -181,6 +238,8 @@ def run(args):
                 except subprocess.TimeoutExpired:
                     child.terminate()  # The lock wrapper forwards termination before restoring the lock file.
                     child.wait()
+        if summary.get("grants") != args.grants or summary.get("solo") is not args.solo:
+            raise SystemExit("The reported selection differs from this run.")
         print("SUMMARY", json.dumps(dict(summary, binarySHA256=args.sha256), sort_keys=True), flush=True)
 
 
@@ -201,7 +260,14 @@ def main():
         actions.add_parser(action).add_argument("step", type=Path)
     args = cli.parse_args()
     if args.cmd == "run":
-        run(args)
+        try:
+            run(args)
+        except Diagnostic as outcome:
+            fields = dict(outcome.fields, grants=args.grants, solo=args.solo, authorization="synthetic")
+            if fields["kind"] != "binaryInvalid":
+                fields["binarySHA256"] = args.sha256
+            print("DIAGNOSTIC", json.dumps(fields, sort_keys=True), flush=True)
+            raise
     elif args.cmd == "fail":
         submit(args.step)
     else:
@@ -215,5 +281,5 @@ if __name__ == "__main__":
         signal.signal(sig, stop)
     try:
         main()
-    except (OSError, ValueError, subprocess.CalledProcessError) as error:
-        raise SystemExit("Offline handoff failed: " + str(error)) from None
+    except (OSError, ValueError, subprocess.CalledProcessError):
+        raise SystemExit("Offline handoff failed. Check private files and receipt integrity.") from None

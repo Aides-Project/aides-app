@@ -145,13 +145,122 @@ class SubagentRelay(TestCase):
                 relay.monitor(child, self.root, 1, False)
             self.assertNotIn("BODY ", output.getvalue())
 
+    def no_requests(self):
+        for step in self.steps:
+            (step / "request.json").unlink()
+
+    def test_admission_and_no_frame_results_are_nonzero_and_private(self):
+        self.no_requests()
+        write(self.root / "started.txt", b"started")
+        child = mock.Mock(returncode=0)
+        child.poll.return_value = 0
+        cases = [dict(kind=kind) for kind in ("grantRejected", "sourceConflict", "notAdmitted", "notClaimed")]
+        cases.extend([
+            dict(kind="noFrameReply", status="completed", pairedReply=True),
+            dict(kind="noFrameClarification", status="completed", pairedReply=True),
+            dict(kind="noFrameStopped", status="failed", pairedReply=False),
+            dict(kind="noFrameStopped", status="waiting", pairedReply=False),
+        ])
+        for fields in cases:
+            row = dict(fields, frames=[], dispatched=0)
+            if "status" in row:
+                row["answer"] = "Never echo this."
+            write(self.root / "diagnostic.json", json.dumps(row).encode())
+            output = StringIO()
+            with redirect_stdout(output), self.assertRaises(relay.Diagnostic) as diagnostic:
+                relay.monitor(child, self.root, 1, True)
+            self.assertEqual(diagnostic.exception.code, 2)
+            self.assertEqual(diagnostic.exception.fields, dict(fields, dispatched=0))
+            self.assertEqual(output.getvalue(), "")
+        write(self.root / "summary.json", b'{"frames":[],"status":"completed"}')
+        with self.assertRaises(SystemExit):
+            relay.monitor(child, self.root, 1, False)
+        (self.root / "diagnostic.json").unlink()
+        with self.assertRaises(SystemExit):
+            relay.monitor(child, self.root, 1, False)
+
+    def test_fake_diagnostics_cannot_claim_a_grant_result_or_export_errors(self):
+        self.no_requests()
+        write(self.root / "started.txt", b"started")
+        child = mock.Mock(returncode=0)
+        child.poll.return_value = 0
+        for fields in (dict(kind="grantRejected", dispatched=1), dict(kind="grantRejected", status="completed"),
+                       dict(kind="noFrameStopped", status="completed", pairedReply=True),
+                       dict(kind="noFrameReply", status="failed", pairedReply=False), dict(kind="operatorTimeout"),
+                       dict(kind="unknown detail"), dict(kind="noFrameStopped", status="unknown detail", pairedReply=False)):
+            row = dict({"dispatched": 0, "frames": []}, **fields)
+            write(self.root / "diagnostic.json", json.dumps(row).encode())
+            with self.assertRaises(SystemExit) as err:
+                relay.monitor(child, self.root, 1, False)
+            self.assertNotIsInstance(err.exception, relay.Diagnostic)
+            self.assertNotIn("unknown detail", str(err.exception))
+
+    def test_timeout_still_checks_digests_and_cannot_become_summary(self):
+        write(self.root / "started.txt", b"started")
+        child = mock.Mock(returncode=0)
+        child.poll.return_value = 0
+        report = self.report()
+        report.update(kind="operatorTimeout", dispatched=2, pairedReply=False)
+        report["frames"][1]["status"] = "timeout"
+        write(self.steps[0] / "finished.txt", b"timeout")
+        write(self.root / "summary.json", json.dumps(report).encode())
+        with redirect_stdout(StringIO()), self.assertRaises(SystemExit):
+            relay.monitor(child, self.root, 1, False)
+        (self.root / "summary.json").rename(self.root / "diagnostic.json")
+        with redirect_stdout(StringIO()), self.assertRaises(relay.Diagnostic) as diagnostic:
+            relay.monitor(child, self.root, 1, False)
+        self.assertEqual(diagnostic.exception.fields["kind"], "operatorTimeout")
+        write(self.steps[1] / "response.txt", b"changed")
+        with redirect_stdout(StringIO()), self.assertRaisesRegex(SystemExit, "digest"):
+            relay.monitor(child, self.root, 1, False)
+
+    def test_startup_and_host_failures_are_distinct_from_admission(self):
+        self.no_requests()
+        child = mock.Mock(returncode=1)
+        child.poll.return_value = 1
+        for kind in ("startupFailed", "hostFailed"):
+            with self.assertRaises(relay.Diagnostic) as diagnostic:
+                relay.monitor(child, self.root, 1, False)
+            self.assertEqual(diagnostic.exception.fields["kind"], kind)
+            write(self.root / "started.txt", b"started")
+
+    def test_cli_rejection_never_retries_or_prints_private_content(self):
+        def rejected(command, **kwargs):
+            root = Path(kwargs["env"]["TMPDIR"])
+            write(root / "started.txt", b"started")
+            write(root / "diagnostic.json", b'{"kind":"grantRejected","frames":[],"dispatched":0}')
+            child = mock.Mock(returncode=0)
+            child.poll.return_value = 0
+            return child
+        args = ["subagents.py", "run", "--bundle", "/fixture", "--sha256", "f" * 64,
+                "--question", "Never echo this.", "--repos", str(self.root)]
+        output = StringIO()
+        with mock.patch.object(relay.sys, "argv", args), mock.patch.object(relay.os, "umask"), \
+             mock.patch.object(relay.home, "verified_binary", return_value="dummy"), \
+             mock.patch.object(relay.shutil, "which", return_value="/fixture/node"), \
+             mock.patch.object(relay.subprocess, "run") as mirror, \
+             mock.patch.object(relay.subprocess, "Popen", side_effect=rejected) as launch, \
+             redirect_stdout(output), self.assertRaises(relay.Diagnostic) as diagnostic:
+            relay.main()
+        self.assertEqual(diagnostic.exception.code, 2)
+        launch.assert_called_once()
+        self.assertEqual(mirror.call_args.kwargs["stderr"], relay.subprocess.DEVNULL)
+        self.assertNotIn("Never echo this.", output.getvalue())
+        self.assertNotIn("SUMMARY", output.getvalue())
+        prefix, data = output.getvalue().split(" ", 1)
+        self.assertEqual(prefix, "DIAGNOSTIC")
+        self.assertEqual(json.loads(data), dict(kind="grantRejected", authorization="synthetic",
+                                               dispatched=0, grants="both", solo=False, binarySHA256="f" * 64))
+
     def test_timeout_before_first_request(self):
         child = mock.Mock()
         child.poll.return_value = None
-        for step in self.steps:
-            (step / "request.json").unlink()
-        with mock.patch.object(relay.time, "monotonic", side_effect=[0, 100]), self.assertRaises(SystemExit):
-            relay.monitor(child, self.root, 10, False)
+        self.no_requests()
+        for kind in ("startupTimeout", "hostTimeout"):
+            with mock.patch.object(relay.time, "monotonic", side_effect=[0, 100]), self.assertRaises(relay.Diagnostic) as err:
+                relay.monitor(child, self.root, 10, False)
+            self.assertEqual(err.exception.fields["kind"], kind)
+            write(self.root / "started.txt", b"started")
 
     def test_runner_isolated_offline_and_stalled_session_cancelled(self):
         args = SimpleNamespace(bundle=None, sha256="f" * 64, timeout=10, question="Check both.", solo=True,
