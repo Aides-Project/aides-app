@@ -61,7 +61,7 @@ enum ReadOrder {
                 guard let split = clause.firstIndex(of:"前") else { return nil }
                 let condition = clause[clause.index(after:split)...]
                 guard condition.wholeMatch(of:
-                    /[，,]?\s*(?:请|必须|需要|要|得|记得)?先?(?:问我|征求我的意见|(?:等|征得|征求|得到|获得)我(?:的)?(?:明确)?(?:同意|许可|批准|确认))/) != nil else { return nil }
+                    /[，,]?\s*(?:请|必须|需要|要|得|记得)?先?(?:问我|征求我的意见|我(?:得|要|必须)?先(?:批准|确认|同意)|(?:等|征得|征求|得到|获得)我(?:的)?(?:明确)?(?:同意|许可|批准|确认))/) != nil else { return nil }
                 let subject = clause[..<split]
                 let operation = subject.replacing(/之$/,with:"").replacing(/^(?:请)?在/,with:"")
                 self = Self.governed(operation[...])
@@ -150,13 +150,28 @@ enum ReadOrder {
 
     // The object of "before" matters. Waiting before changing a record
     // does not postpone an independent request to inspect it.
+    // In a comma splice only the trailing clause may be an independent
+    // condition on writing. Keep every part of the original read, including
+    // its own preconditions. Never split a quoted title or an action list.
+    private static func beforeWriteCondition(_ sentence: String) -> String? {
+        guard sentence.utf8.count <= 768,
+              let cut = sentence.firstIndex(where: { "，,".contains($0) }) else { return nil }
+        let left = sentence[..<cut].trimmingCharacters(in:.whitespaces)
+        let right = sentence[sentence.index(after:cut)...]
+            .trimmingCharacters(in:.whitespacesAndNewlines.union(.init(charactersIn:"。.!！")))
+        guard !left.isEmpty, !right.contains(where:{ "，,;；。.!！?？".contains($0) }),
+              !left.contains(where:{ "。.!！？?;；".contains($0) }),
+              Approval(right.lowercased()) == .mutation else { return nil }
+        return left
+    }
+
     static func pending(_ direct: String) -> Bool {
         let text = direct.lowercased()
-        for part in text.split(whereSeparator: { ".!?。！？".contains($0) }) {
+        for part in text.split(whereSeparator: { ".!?。！？;；".contains($0) }) {
             // In the object of a read, an already selected list is a
             // relative clause. A subsequent read does not turn that
             // modifier into a pending choice. Preserve “wait for me”.
-            let clause = String(part).replacingOccurrences(
+            let clause = (beforeWriteCondition(String(part)) ?? String(part)).replacingOccurrences(
                 of: #"(\#(inspect)\s*)我(?:们)?(?:已(?:经)?)?选中的"#, with: "$1所选的", options: .regularExpression)
             // Never let a generic "wait" in a proven mutation condition
             // defer a separate read. Other clauses still get their own veto.
@@ -213,6 +228,7 @@ enum ReadOrder {
     // request itself. The caller checks pending choices before this split
     // and accepts only a singly bound, read-only operation afterwards.
     static func independentRead(_ raw: String) -> String? {
+        if let question = beforeWriteCondition(raw) { return question }
         if let first = beforeFollowUp(raw) { return first }
         guard raw.utf8.count <= 768 else { return nil }
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)

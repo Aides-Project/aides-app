@@ -180,7 +180,7 @@ extension TitleReadIntent {
         func requested(_ raw: Substring) -> String? {
             let field = raw.trimmingCharacters(in: .whitespaces)
                 .replacing(/^(?:(?:现在|目前|当前)(?:是|的)?)?(?:是什么|什么|啥|的)?/, with:"")
-                .replacing(/(?:是多少|设(?:的|成)是?(?:啥|什么)了?|写(?:的|了)(?:啥|什么)|了)?[吗呢吧呀]?$/, with:"")
+                .replacing(/(?:给我(?:看看|看)?|是多少|设(?:的|成)是?(?:啥|什么)了?|写(?:的|了)(?:啥|什么)|了)?[吗呢吧呀]?$/, with:"")
             return outputField(field[...])
         }
         if clauses.count == 2, let q = first.wholeMatch(of: /(?:请|麻烦|帮忙|帮我)?(?:翻|看|查|读)(?:一下|一眼|下|看)?\s*(.+?)\s*[这那][个条篇项张](\p{Han}+)/),
@@ -256,8 +256,6 @@ extension TitleReadIntent {
         let body = last.replacing(/^(?:能)?(?:请|麻烦|帮我|帮忙)?(?:查|看|翻|瞄|瞅|瞧|找出|确认|核实|调出)(?:一下|一眼|下|看|查|瞅|瞧)?\s*/,with:"")
         if let q = body.wholeMatch(of: /(.+?)\s*在(?:我的)?(\p{Han}+?)[里中]吗/),
            let name = proper(q.1) { return .bound(Self(source:.localized(String(q.2)),title:name,presence:true)) }
-        if let q = body.wholeMatch(of: /有没有叫\s*(.+?)\s*的(\p{Han}+)/),
-           let name = proper(q.1) { return .bound(Self(source:.localized(String(q.2)),title:name,presence:true)) }
         if let q = body.wholeMatch(of: /([a-zA-Z_-]+)\s*[里中](?:有无|有没有)名为\s*(.+?)\s*的(\p{Han}+)/),
            let name = proper(q.2) {
             let eligible = lists.filter { $0.hasListName(String(q.1)) }
@@ -269,6 +267,10 @@ extension TitleReadIntent {
             return .bound(Self(source:.named([String(q.1)],kind:nil),title:name,column:field))
         }
         if let q = body.wholeMatch(of: /(\p{Han}{1,16})[里中](?:有没有|有无)(?:标题为|名为|叫)\s*(.+?)\s*的[那这]一?[条项篇]吗?/),
+           let name = proper(q.2) {
+            return .bound(Self(source:.localized(String(q.1)),title:name,presence:true))
+        }
+        if let q = body.wholeMatch(of: /(?:有无|有没有)(?:一[项条个篇])?(\p{Han}{1,16}?)(?:标题为|名为|叫)\s*(.+?)吗?/),
            let name = proper(q.2) {
             return .bound(Self(source:.localized(String(q.1)),title:name,presence:true))
         }
@@ -325,7 +327,7 @@ extension TitleReadIntent {
         }
         if let query = text.wholeMatch(of: /what does (.+) say|what (?:is|['’]s) written in (.+)/.ignoresCase()),
            let phrase = query.1 ?? query.2 { return named(phrase,"body") }
-        if let query = text.wholeMatch(of: /(?:what is|just|only|i (?:only |just )?need) (?:the )?(?:current )?([a-z_]+) (?:of|for|on) (.+)/.ignoresCase()) {
+        if let query = text.wholeMatch(of: /(?:what is|just|only|i (?:only |just )?need) (?:the )?([a-z_]+) (?:of|for|on) (.+)/.ignoresCase()) {
             return named(query.2,query.1.lowercased())
         }
         let question = text.replacing(/^(?:请|麻烦|帮我|我)?(?:现在)?(?:告诉我|确认|核对|查|核|读|看|只想看|要的是)(?:一下|下|看)?\s*/, with:"")

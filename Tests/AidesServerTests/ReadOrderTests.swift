@@ -115,6 +115,15 @@ struct ReadOrderTests {
         #expect(ReadOrder.independentRead(combined) == nil)
     }
 
+    @Test func aCommaDoesNotRemoveAReadingConditionOrASecondAction() {
+        let question = "请查任务「月报」的优先级"
+        #expect(ReadOrder.independentRead(question + "，改动得等我确认。") == question)
+        for condition in ["查询得等我确认。", "打开和修改得等我同意。", "改动得等我确认，查询也一样。",
+                          "再查笔记的正文。", "先问我可以吗？"] {
+            #expect(ReadOrder.independentRead(question + "，" + condition) == nil)
+        }
+    }
+
     @Test func approvalBelongsToTheGovernedAction() {
         for (lookup, edit, read, mixed) in [
             ("Show the priority of the task titled Mint.", "If you need to update it, ask me first.",
