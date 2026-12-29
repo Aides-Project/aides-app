@@ -102,6 +102,20 @@ struct RecordRestriction: Equatable, Sendable {
             }
             return
         }
+        // A subject may precede its table. Bind only the named local
+        // collection, never the first list with a title column.
+        if raw == direct, raw.utf8.count <= 512,
+           let subject = Self.namedSubject(direct, lists: &lists) {
+            value = subject
+            guard !subject.isEmpty, lists.count == 1, let op = lists.first, op.effects == "read", !op.mutatingAction,
+                  op.listStringFields.contains("title"), !op.listStringFields.contains("name"),
+                  let inputs = op.descriptor["input"]?["properties"],
+                  inputs["filter"]?["type"] == .string("object") || inputs["where"]?["type"] == .string("array")
+            else { return }
+            target = op.location
+            exactRecordCommand = true
+            return
+        }
         guard hasTitle else {
             guard Self.unboundPredicate(direct, in: operations) else { return nil }
             value = ""
@@ -222,6 +236,23 @@ struct RecordRestriction: Equatable, Sendable {
         exactRecordCommand = addressed &&
             (chinese ? command.isEmpty :
                 command.wholeMatch(of: /(?:please )?(?:find|read|check|show|look up)(?: only)?(?: the)?(?: (?:entry|record|item))?/.ignoresCase()) != nil)
+    }
+
+    private static func namedSubject(_ text: String, lists: inout [ComponentContextRead]) -> String? {
+        if let item = text.wholeMatch(of: /[Ff]ind the ([\p{Lu}][\p{L}\p{N}_-]{0,119}) ([a-z]+) (?:in|from) (.{1,120}?) and (?:tell|show)(?: me)? its title[.!]?/) {
+            lists.removeAll { !names($0, String(item.3)) }
+            let noun = String(item.2)
+            guard !item.1.contains(where: \.isNumber), let op = lists.first,
+                  let table = op.descriptor["execution"]?["collection"]?.text,
+                  table == noun || table == noun + "s" else { return "" }
+            return String(item.1)
+        }
+        if let item = text.wholeMatch(of: /([^，。]{1,64}?)\s*[里中]\s*叫\s*([\p{L}\p{N}_-]{1,120})\s*的\s*([^，。]{1,120}?)\s*(?:记录|条目)[，,]\s*请?(?:查[找看阅询]?|读取?)(?:一下)?[。！]?/) {
+            let area = item.1.trimmingCharacters(in: .whitespaces)
+            lists.removeAll { $0.localAreaName?.caseInsensitiveCompare(area) != .orderedSame || !names($0, String(item.3)) }
+            return String(item.2)
+        }
+        return nil
     }
 
     // A key and its source can occupy separate clauses. Neither clause
