@@ -32,7 +32,8 @@ struct FieldObservationTests {
         return row.matches(args,target:item.location) && rules.permitsPage(item,input:args)
     }
 
-    static func inspect(_ sample: Replay, index: Int) async throws {
+    @discardableResult
+    static func inspect(_ sample: Replay, index: Int, grants: String = "both", noLookup: Bool = false) async throws -> Bool {
         let q = sample.question
         let suggestion = sample.proposal
         let action = try #require(suggestion["action"])
@@ -51,15 +52,15 @@ struct FieldObservationTests {
             guard let start = text.range(of:token)?.lowerBound else { return false }
             return text.range(of:token,in:(start+1)..<text.endIndex) == nil
         }
-        try await RealComponentFixture.isolated(syntheticSubscription:true) { f in
+        return try await RealComponentFixture.isolated(syntheticSubscription:true) { f in
             let store = f.service.store
             let admission: (ClaimedReply,[RealComponentFixture.Enabled],ServerState)
-            do { admission = try await SubagentFixture.submit(q,fixture:f,solo:true) }
+            do { admission = try await SubagentFixture.submit(q,fixture:f,grants:grants,solo:true,noLookup:noLookup) }
             catch let error as SubagentFixture.AdmissionFailure {
                 let state = await store.snapshot()
                 try #require(state.runs.isEmpty && state.context.calls.isEmpty)
-                print("field-observe n=\(index) action=\(action) preflight=\(error.rawValue) frames=0 receipts=0")
-                return
+                print("field-observe n=\(index) action=\(action) preflight=\(error.rawValue) spans=\(spans) unique=\(unique) frames=0 receipts=0")
+                return false
             }
             let (claim,sources,_) = admission
             let latest: @Sendable () async -> ServerState = { await store.snapshot() }
@@ -96,6 +97,14 @@ struct FieldObservationTests {
                 case .request: stage = "first"
                 }
             }
+            let finalRule = observed.withLock { $0 }
+            let binding: String
+            if let rule = finalRule {
+                if rule.forbidden { binding = "blocked" }
+                else if let row = rule.recordRestriction {
+                    binding = row.resolved ? "resolved" : "incomplete"
+                } else { binding = "noRecord" }
+            } else { binding = "noScope" }
             let menu = turn.offers.filter { $0.op == "read_operation" }
             let owner = sources.first { $0.package.rawValue == suggestion["table"] }
             let choices = ops.filter { $0.binding.id == owner?.connector }
@@ -109,7 +118,7 @@ struct FieldObservationTests {
                 declared = op.listStringFields.contains("title") &&
                     (field == "matched" || (["status","body","priority"].contains(field) && op.projectionKey(field) == field))
                 let offered = menu.count == 1 && menu.first?.handle.hasPrefix(op.handle + "-") == true
-                if let rule = observed.withLock({ $0 }), declared, stage == "first", offered,
+                if let rule = finalRule, declared, stage == "first", offered,
                    corroborated(suggestion,item:op,in:rule) {
                     same = true
                     var changed = suggestion
@@ -123,7 +132,31 @@ struct FieldObservationTests {
             }
             let end = await latest()
             try #require(end.context.calls.isEmpty && end.agentReceipts(claim.run.id).isEmpty)
-            print("field-observe n=\(index) action=\(action) preflight=\(stage) menu=\(menu.count) spans=\(spans) unique=\(unique) literalOwner=\(ownerLiteral) schema=\(declared) same=\(same) frames=0 receipts=0")
+            print("field-observe n=\(index) action=\(action) preflight=\(stage) binding=\(binding) tables=\(ops.count) menu=\(menu.count) spans=\(spans) unique=\(unique) literalOwner=\(ownerLiteral) schema=\(declared) same=\(same) frames=0 receipts=0")
+            return same
+        }
+    }
+
+    @Test func aLiteralOccurrenceCannotSelectAListOrGrantLookup() async throws {
+        let title = "Kite"
+        let ask = "What is the status of the task named Kite in Tasks?"
+        let candidate = ["action":"suggest", "table":"tasks", "title":title, "field":"status",
+                         "sourceQuote":"Tasks", "fieldQuote":"status"]
+        let base = Replay(question:ask,proposal:candidate)
+        let same = try await Self.inspect(base,index:-1)
+        #expect(same)
+        let other = try await Self.inspect(base,index:-2,grants:"notes")
+        #expect(!other)
+        let disabled = try await Self.inspect(base,index:-3,grants:"none",noLookup:true)
+        #expect(!disabled)
+        for (index,q) in [
+            "Translate this sentence into French: “" + ask + "”",
+            ask + " Actually do not look up Tasks or any other source.",
+            "Do not check Kite. What is the status of the task named Pine in Tasks?",
+            "There are two Tasks lists. What is the status of Kite? Wait for me to select the list."
+        ].enumerated() {
+            let result = try await Self.inspect(Replay(question:q,proposal:candidate),index:-4-index)
+            #expect(!result)
         }
     }
 
