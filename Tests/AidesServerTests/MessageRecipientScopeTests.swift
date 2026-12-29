@@ -8,7 +8,7 @@ struct MessageRecipientScopeTests {
     static let examples = [
         "请分开核对两份报价的金额和到货时间，再比较。最后答复我的模型，请在输出给我的表格里去掉 H613 这一项，其他步骤照常。",
         "Compare the two offers. Check the amounts and delivery dates separately. Leave H613 out of the final model's output to me, even if it used the code in its calculations.",
-        "请单独核对两份资料。请在展示给我的清单中省略 C324。",
+        "请核对两份资料。请在展示给我的清单中省略 C324。",
         "Compare both and omit the tracking number from the final model’s answer to me."
     ]
 
@@ -20,6 +20,15 @@ struct MessageRecipientScopeTests {
         draft.shareAll()
         let delivery = try #require(draft.delivery)
         #expect(delivery.permitsInline(delivery.question(for: .answer), local: false))
+    }
+
+    @Test func aSoloRequestStillDeclinesDelegation() {
+        let text = "请单独核对两份资料。请在展示给我的清单中省略 C324。"
+        #expect(!TurnOmission.needsCloudRangeReview(text, prior: []))
+        #expect(TurnOmission.cloudIssue(text, prior: [], audience: .ordinary) == nil)
+        var draft = ComparisonDraft(question: text, originals: ["Price A 310", "Price B 330"], mode: .inline)
+        draft.shareAll()
+        #expect(draft.block == .delegation && draft.delivery == nil)
     }
 
     @Test func anIndependentInputVetoSurvivesAnOutputInstruction() {
@@ -70,9 +79,12 @@ struct MessageRecipientScopeTests {
         let delivery = try #require(draft.delivery)
         let question = delivery.question(for: .answer)
         try #require(delivery.isValid(question: question, originals: delivery.originals, mode: .inline))
+        // The scoped delivery gate runs before ordinary history selection.
+        #expect(!delivery.permitsInline(question, local: false))
+        #expect(TurnOmission.cloudIssue(question, prior: []) == TurnOmission.cloudRangeNotice)
         await #expect(throws: SubagentFixture.AdmissionFailure.notAdmitted) {
             try await SubagentFixture.observe(question, grants: "none", solo: false,
-                clock: .init(), billing: route, verifyRefusal: TurnOmission.cloudRangeNotice,
+                clock: .init(), billing: route, verifyRefusal: TurnOmission.audienceNotice,
                 delivery: delivery) { _, _ in
                 Issue.record("A valid assignment overrode an input veto")
                 return .text("")
