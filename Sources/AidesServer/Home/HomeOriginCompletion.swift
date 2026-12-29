@@ -53,7 +53,19 @@ extension HomeListIntent {
     /// A short role answer carries neither a new name nor a new status.
     var suppliedRole: HomeOverviewQuery.DeviceRole? {
         guard !quoted, !subject.ambiguous else { return nil }
-        return Self.roleName(language.text)
+        let field = language.text
+            .replacing(/^(?:(?:i (?:meant|mean)|change|just) )(?:the )?|^the |^(?:我)?(?:是说|说的是|想换的是|改的是)/, with: "")
+            .replacing(/ only$/, with: "")
+        if let role = Self.roleName(field) { return role }
+        // Resolve a role description only in response to a pending role
+        // question. Neither a second device nor a new filter is allowed.
+        if field.wholeMatch(of: /submitting (?:computer|device)|(?:computer|device) i submitted (?:them|it) from|(?:从哪台)?(?:提交|发起)(?:任务)?(?:的那台)?/) != nil {
+            return .origin
+        }
+        if field.wholeMatch(of: /(?:that['’]s )?where i want (?:it|them) to run|(?:交给哪台|负责)(?:执行|跑)(?:任务)?(?:的那台)?/) != nil {
+            return .target
+        }
+        return nil
     }
 
     static func roleName(_ name: String) -> HomeOverviewQuery.DeviceRole? {
