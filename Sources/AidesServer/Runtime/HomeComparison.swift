@@ -209,6 +209,8 @@ extension SubagentSession {
 }
 
 extension HomeComparison {
+    static let delegationConflict = "Check whether the question allows subtasks before comparing these messages."
+
     /// Fail at preview, before the planner learns the question, if a required
     /// original could not be sent whole. No independent clip or broad fallback.
     static func preflight(_ original: ModelContext, model: ModelProfile) throws {
