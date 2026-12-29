@@ -1168,12 +1168,20 @@ struct SubscriptionHistoryReplayTests {
     @Test func personalChoicesBindBothSubjectAndField() async throws {
         let zh = "我暂定松塔剧场的侧门颜色用银灰，等我确认。"
         let choice = "松塔剧场最后选深蓝，这是侧门颜色的新决定，先不要下单。"
+        let instruction = "先把松塔剧场的侧门颜色定成银灰，等我确认。"
+        let together = "松塔剧场的侧门颜色最后选深蓝，这是新决定，先不要下单。"
         let ask = "请核对松塔剧场的侧门颜色，我最后亲自选定的是什么？订单已经提交了吗？分别说决定和进度。"
         let en = "I tentatively chose silver for the side entrance at Cedar Theatre. Wait for confirmation."
         let selected = "At Cedar Theatre I chose navy for the side entrance. Do not order yet."
         let check = "For the side entrance at Cedar Theatre, what did I choose? Was anything ordered?"
         let scenarios: [(String, String, String, Bool, Bool)] = [
             (zh, choice, ask, true, true),
+            (instruction, together, ask, true, true),
+            (instruction, choice, ask, true, true),
+            ("我" + instruction, choice, ask, true, true),
+            ("负责人的意见是，" + instruction, choice, ask, true, false),
+            ("同事说，" + instruction, together, ask, true, false),
+            ("转述『" + instruction + "』", choice, ask, true, false),
             (en, selected, check, true, true),
             (en, selected, "Check my final choice of side entrance for Cedar Theatre. Report any cancellation.", true, true),
             (en, selected, "Rewrite ‘Check my final choice of side entrance for Cedar Theatre.’", true, false),

@@ -170,9 +170,14 @@ struct SubscriptionRecall {
             var verified = Set<Int>()
             for i in hits.sorted() {
                 let text = turns[i][0].text
-                guard let line = UserDecision.assertion(text), let owner = line.range(of: name),
-                      line[..<owner.lowerBound].contains(/(?:^|[，,。]|^我(?:们)?[^，,。；;]{0,16}(?:定|选|把|将|让|为|给))\s*$/)
-                else { continue }
+                guard let line = UserDecision.assertion(text), let owner = line.range(of: name) else { continue }
+                // A direct 把/将 instruction can omit the speaker. Require
+                // the entire lead-in, so a reporter, owner modifier or
+                // attribution before a comma cannot borrow that reading.
+                let lead = line[..<owner.lowerBound].trimmingCharacters(in: .whitespaces)
+                let directive = lead.wholeMatch(of: /(?:请)?(?:先|暂时)?[把将]/) != nil
+                let personal = lead.wholeMatch(of: /我(?:们)?(?:想|要|决定|已经|已)?(?:先|暂时|暂|最初|原来)?(?:定|选|把|将|让|为|给)/) != nil
+                guard lead.isEmpty || directive || personal else { continue }
                 let after = line[owner.upperBound...]
                 guard !after.contains(name), !line.contains("、") else { return nil }
                 if exact.contains(i), after.hasPrefix("的" + field) {
