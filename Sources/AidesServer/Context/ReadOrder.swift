@@ -76,7 +76,11 @@ enum ReadOrder {
     static func pending(_ direct: String) -> Bool {
         let text = direct.lowercased()
         for part in text.split(whereSeparator: { ".!?。！？".contains($0) }) {
-            let clause = String(part)
+            // In the object of a read, an already selected list is a
+            // relative clause. A subsequent read does not turn that
+            // modifier into a pending choice. Preserve “wait for me”.
+            let clause = String(part).replacingOccurrences(
+                of: #"(\#(inspect)\s*)我(?:们)?(?:已(?:经)?)?选中的"#, with: "$1所选的", options: .regularExpression)
             if needsUserInput(clause) { return true }
             func found(_ pattern: String) -> Bool {
                 clause.range(of:pattern,options:.regularExpression) != nil

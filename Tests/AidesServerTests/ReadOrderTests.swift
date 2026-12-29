@@ -79,7 +79,7 @@ struct ReadOrderTests {
     }
 
     @Test func recordOrderDoesNotSetTheTimeOfApproval() {
-        for ready in ["我批准了，请查前四条。", "请读我选中的清单的前2行。", "Check the list. Ask me first if unsure."] {
+        for ready in ["我批准了，请查前四条。", "请读我选中的清单的前2行。", "查看我已选中的表，再看下期。", "Check the list. Ask me first if unsure."] {
             #expect(!ReadOrder.pending(ready), "\(ready)")
             for hold in ["等我同意后才查。", "Ask me first.", "Read only after I approve."] {
                 #expect(ReadOrder.pending(hold + ready))
