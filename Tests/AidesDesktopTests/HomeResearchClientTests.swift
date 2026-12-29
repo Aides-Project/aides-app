@@ -12,7 +12,7 @@ private final class ResearchPeer {
     let owner = UUID(), chat = Chat(title: "Harbor", role: .task)
     let reader = HomeAgentReading()
     var draft: HomeResearchDraft { reader.research }
-    var state = HomeAgentSnapshot(workspaceID: UUID(), revision: 1)
+    var state: HomeAgentSnapshot
     var previews = [HomeResearchProposal]()
     var confirmations = [HomeResearchReview]()
     var reads = [HomeResearchReference]()
@@ -20,6 +20,14 @@ private final class ResearchPeer {
     var delayedPreview: CheckedContinuation<Void, Never>?
     var delayedDetail: CheckedContinuation<Void, Never>?
     var delayedConfirm: CheckedContinuation<Void, Never>?
+    var delayedSearch: CheckedContinuation<Void, Never>?
+    var pauseSearch = false
+    var searches = [HomeResearchSourceRequest]()
+    var materials = [HomeResearchMaterial]()
+    var response: [HomeResearchMaterial]?
+    var reportSources: [HomeResearchMaterial]?
+    var comparisonInputs = [HomeResearchProposal]()
+    var comparisonReceipts = [HomeResearchReview]()
     var pausePreview = false, pauseDetail = false, pauseConfirm = false
     var tamperPreview = false, reject = false, lostResponse = false, lostBeforeReceipt = false
     var status = WorkStatus.running
@@ -27,7 +35,8 @@ private final class ResearchPeer {
     let question = "Compare a 3 m tide and a 1 m tide."
     let model: ModelProfile
 
-    init() throws {
+    init(workspaceID: UUID = UUID()) throws {
+        state = HomeAgentSnapshot(workspaceID: workspaceID, revision: 1)
         var app = AppState()
         let connection = CloudPreviewData.save(.chatGPTSubscription, to: &app)
         _ = app.enableCloudConnection(connection)
@@ -48,8 +57,33 @@ private final class ResearchPeer {
         reader.draft = "Private Home draft D7"
     }
 
+    func enableComparison() {
+        state.researchComparison = true
+        for (index, text) in ["Café pier: tide 3 m", "Port tide 1 m", "Outer buoy tide 5 m"].enumerated() {
+            var origin = Chat(title: "Survey \(index)", role: .task)
+            let message = Message(text, role: .user)
+            origin.messages = [message, Message("Received.", role: .assistant)]
+            workspace.state.chats.append(origin)
+            var source = WorkspaceSource(workspace: state.workspaceID, area: nil, chat: origin.id,
+                                         kind: .message, id: message.id, version: index + 1,
+                                         position: MessageRole.user.rawValue, fingerprint: "synthetic", localOnly: false)
+            source.signature = "test-\(index)"
+            materials.append(.init(source: source, title: origin.title, text: text))
+        }
+    }
+
+    func choosePair() async throws {
+        fill()
+        draft.setComparing(true, in: workspace)
+        draft.query = " tide "
+        await draft.search(in: workspace)
+        try #require(draft.candidates(in: workspace) == materials)
+        for material in materials.prefix(2) { draft.toggle(material, in: workspace) }
+        try #require(draft.canPrepare(in: workspace))
+    }
+
     func start() async throws {
-        let research = HomeResearchAPI(preview: { input in
+        var research = HomeResearchAPI(preview: { input in
             self.previews.append(input)
             let proposal = self.tamperPreview ? HomeResearchProposal(workspaceID: input.workspaceID,
                 requestID: input.requestID, chatID: input.chatID, modelID: input.modelID,
@@ -71,13 +105,36 @@ private final class ResearchPeer {
             let summary = try #require(self.state.research?.first)
             if self.pauseDetail { await withCheckedContinuation { self.delayedDetail = $0 } }
             return HomeResearchDetail(summary: summary, question: self.question,
-                                      answer: summary.status == .completed ? "Difference of 2 m." : nil)
+                                      answer: summary.status == .completed ? "Difference of 2 m." : nil,
+                                      materials: self.reportSources)
         }, cancel: { reference in
             self.cancellations.append(reference)
             let original = try #require(self.confirmations.first)
             self.status = .cancelled
             return self.record(original)
         })
+        research.search = { query in
+            self.searches.append(query)
+            let result = self.materials
+            if self.pauseSearch { await withCheckedContinuation { self.delayedSearch = $0 } }
+            return result
+        }
+        research.comparePreview = { input in
+            self.comparisonInputs.append(input)
+            let route = try #require(self.workspace.state.researchRoute(input.modelID))
+            if self.pausePreview { await withCheckedContinuation { self.delayedPreview = $0 } }
+            let materials = input.sources?.compactMap { source in self.materials.first { $0.source == source } }
+            return HomeResearchReview(proposal: input, token: UUID(), chatTitle: self.chat.title, route: route,
+                                      contextRevision: 13, preferenceRevision: self.workspace.state.settings.preferenceRevision,
+                                      materials: self.response ?? materials)
+        }
+        research.compareConfirm = { review in
+            self.comparisonReceipts.append(review)
+            self.reportSources = review.materials
+            let summary = self.record(review)
+            if self.lostResponse { throw URLError(.networkConnectionLost) }
+            return summary
+        }
         workspace.home.connect(workspaceID: state.workspaceID, deviceID: owner, revision: state.revision,
             api: HomeAgentAPI(fetch: { self.state }, action: { _ in throw CancellationError() },
                               claim: { _ in throw CancellationError() }, research: research),
@@ -90,6 +147,7 @@ private final class ResearchPeer {
         var next = HomeAgentSnapshot(workspaceID: state.workspaceID, revision: state.revision + 1)
         next.conversations = state.conversations
         next.research = state.research
+        next.researchComparison = state.researchComparison
         state = next
     }
 
@@ -344,6 +402,244 @@ struct HomeResearchClientTests {
         let unavailable = await draft.original(summary.reference, in: workspace)
         #expect(unavailable == nil && draft.report(in: workspace) == nil)
         #expect(peer.reads == [summary.reference] && peer.confirmations == [review])
+    }
+
+    @Test func comparisonUsesOnlyTheTwoVerifiedOriginalsAndNeverRetriesAnUncertainConfirmation() async throws {
+        let peer = try ResearchPeer()
+        let draft = peer.draft, workspace = peer.workspace
+        defer { workspace.home.disconnect() }
+        peer.enableComparison()
+        try await peer.start()
+        try await peer.choosePair()
+        let pair = Array(peer.materials.prefix(2))
+        #expect(peer.searches.map(\.query) == ["tide"])
+        draft.toggle(peer.materials[2], in: workspace)
+        #expect(draft.selection(in: workspace) == pair)
+        draft.toggle(pair[1], in: workspace)
+        await draft.prepare(in: workspace)
+        #expect(!draft.canPrepare(in: workspace) && peer.comparisonInputs.isEmpty)
+        draft.query = "Port"
+        #expect(draft.candidates(in: workspace).isEmpty && draft.selection(in: workspace) == [pair[0]])
+        draft.toggle(pair[1], in: workspace)
+        #expect(draft.selection(in: workspace).count == 1)
+        await draft.search(in: workspace)
+        draft.toggle(pair[1], in: workspace)
+        let review = try await peer.prepare()
+        #expect(review.materials == pair && review.proposal.sources == pair.map(\.source))
+        let proposal = String(decoding: try AppJSON.encoder().encode(review.proposal), as: UTF8.self)
+        #expect(!proposal.contains("Port") && !proposal.contains("Café"))
+        let wire = String(decoding: try AppJSON.encoder().encode(review), as: UTF8.self)
+        for withheld in ["Private prior chat", "Local question", "Local answer", "Private Home draft", "Outer buoy"] {
+            #expect(!wire.contains(withheld))
+        }
+        peer.status = .completed
+        peer.lostResponse = true
+        await draft.confirm(review, in: workspace)
+        await draft.confirm(review, in: workspace)
+        #expect(peer.comparisonReceipts == [review] && peer.previews.isEmpty && peer.confirmations.isEmpty)
+        #expect(draft.pending == nil && draft.selection(in: workspace).isEmpty)
+        let job = try #require(draft.selected(in: workspace))
+        draft.close()
+        try await peer.start()
+        draft.select(job.reference, in: workspace)
+        await draft.loadDetail(in: workspace)
+        #expect(draft.report(in: workspace)?.materials == pair)
+        for material in pair {
+            let link = await draft.source(material, in: workspace)
+            #expect(link?.chat == material.source.chat && link?.message == material.source.id)
+        }
+        peer.reportSources = Array(pair.reversed())
+        let changed = await draft.source(pair[0], in: workspace)
+        #expect(changed == nil && draft.report(in: workspace) == nil)
+        #expect(peer.comparisonReceipts == [review])
+    }
+
+    @Test(arguments: ["order", "missing", "duplicate", "textBytes", "title", "signature"])
+    func reviewMustMatchTheExactOrderedSources(_ change: String) async throws {
+        let peer = try ResearchPeer()
+        let draft = peer.draft, workspace = peer.workspace
+        defer { workspace.home.disconnect() }
+        peer.enableComparison()
+        try await peer.start()
+        try await peer.choosePair()
+        let first = peer.materials[0], second = peer.materials[1]
+        switch change {
+        case "order": peer.response = [second, first]
+        case "missing": peer.response = [first]
+        case "duplicate": peer.response = [first, first]
+        case "textBytes":
+            let equivalent = first.text.decomposedStringWithCanonicalMapping
+            #expect(equivalent == first.text && !equivalent.utf8.elementsEqual(first.text.utf8))
+            peer.response = [.init(source: first.source, title: first.title, text: equivalent), second]
+        case "title":
+            peer.response = [.init(source: first.source, title: second.title, text: first.text), second]
+        default:
+            peer.response = [.init(source: first.source.unsigned, title: first.title, text: first.text), second]
+        }
+        await draft.prepare(in: workspace)
+        #expect(draft.review == nil && draft.comparing && !draft.canPrepare(in: workspace))
+        #expect(draft.question == peer.question && draft.failure != nil)
+        #expect(peer.previews.isEmpty && peer.confirmations.isEmpty && peer.comparisonReceipts.isEmpty)
+    }
+
+    @Test(arguments: ["homeRevision", "stateRevision", "revoked", "recheck", "chat", "model", "reconnect", "close"])
+    func losingEvidenceNeverDowngradesAComparisonToAQuestion(_ change: String) async throws {
+        let peer = try ResearchPeer()
+        let draft = peer.draft, workspace = peer.workspace
+        defer { workspace.home.disconnect() }
+        peer.enableComparison()
+        try await peer.start()
+        try await peer.choosePair()
+        let review = try await peer.prepare()
+        switch change {
+        case "homeRevision":
+            peer.advance()
+            await workspace.home.refresh()
+        case "stateRevision": workspace.state.revision += 1
+        case "revoked":
+            peer.state.researchComparison = nil
+            await workspace.home.refresh()
+        case "recheck":
+            peer.advance()
+            workspace.home.observe(peer.state.revision)
+        case "chat": draft.chatID = peer.materials[0].source.chat
+        case "model": draft.modelID = nil
+        case "reconnect": try await peer.start()
+        default:
+            draft.close()
+            draft.show(in: workspace)
+        }
+        #expect(draft.candidates(in: workspace).isEmpty && draft.selection(in: workspace).isEmpty)
+        #expect(!draft.canConfirm(review, in: workspace))
+        draft.recover(in: workspace)
+        if change == "recheck" { try await peer.waitFor { workspace.home.snapshot == peer.state } }
+        await draft.confirm(review, in: workspace)
+        peer.fill()
+        await draft.prepare(in: workspace)
+        #expect(draft.comparing && draft.review == nil && draft.question == peer.question)
+        #expect(peer.comparisonReceipts.isEmpty && peer.previews.isEmpty)
+        draft.setComparing(false, in: workspace)
+        await draft.prepare(in: workspace)
+        #expect(peer.previews.count == 1 && draft.review?.proposal.sources == nil)
+    }
+
+    @Test(arguments: ["query", "closed", "reconnected", "edited", "revoked", "cancelled"])
+    func lateMaterialOrReviewCannotRepopulateTheDraft(_ change: String) async throws {
+        let peer = try ResearchPeer()
+        let draft = peer.draft, workspace = peer.workspace
+        defer { workspace.home.disconnect() }
+        peer.enableComparison()
+        try await peer.start()
+        let searching = ["query", "closed", "reconnected"].contains(change)
+        if searching {
+            peer.fill()
+            draft.setComparing(true, in: workspace)
+            draft.query = "tide"
+            peer.pauseSearch = true
+        } else {
+            try await peer.choosePair()
+            peer.pausePreview = true
+        }
+        let request = Task {
+            if searching { await draft.search(in: workspace) }
+            else { await draft.prepare(in: workspace) }
+        }
+        try await peer.waitFor { peer.delayedSearch != nil || peer.delayedPreview != nil }
+        switch change {
+        case "query": draft.query = "Port"; draft.query = "tide"
+        case "closed": draft.close(); draft.show(in: workspace)
+        case "reconnected": try await peer.start()
+        case "edited": draft.question += " New constraints."
+        case "revoked":
+            peer.advance()
+            await workspace.home.refresh()
+            draft.recover(in: workspace)
+        default: draft.setComparing(false, in: workspace)
+        }
+        peer.delayedSearch?.resume()
+        peer.delayedPreview?.resume()
+        await request.value
+        #expect(draft.question.hasPrefix(peer.question) && draft.review == nil)
+        if change != "edited" {
+            #expect(draft.selection(in: workspace).isEmpty && draft.candidates(in: workspace).isEmpty)
+        }
+        #expect(peer.previews.isEmpty && peer.confirmations.isEmpty && peer.comparisonReceipts.isEmpty)
+    }
+
+    @Test func sourceLookupRequiresCapabilityAndBoundedExplicitQuery() async throws {
+        let peer = try ResearchPeer()
+        let draft = peer.draft, workspace = peer.workspace
+        defer { workspace.home.disconnect() }
+        try await peer.start()
+        peer.fill()
+        draft.setComparing(true, in: workspace)
+        #expect(!draft.comparing && !draft.comparisonAvailable(in: workspace))
+        peer.enableComparison()
+        peer.advance()
+        await workspace.home.refresh()
+        draft.setComparing(true, in: workspace)
+        for term in [" ", String(repeating: "桐", count: 129), "password: synthetic-only"] {
+            draft.query = term
+            await draft.search(in: workspace)
+        }
+        #expect(peer.searches.isEmpty)
+        draft.query = String(repeating: "桐", count: 128)
+        let first = peer.materials[0]
+        peer.materials = [first, first]
+        await draft.search(in: workspace)
+        #expect(peer.searches.count == 1 && draft.candidates(in: workspace).isEmpty)
+        peer.materials = []
+        draft.query = "unavailable"
+        await draft.search(in: workspace)
+        #expect(draft.searched(in: workspace) && draft.candidates(in: workspace).isEmpty)
+        #expect(draft.comparing && !draft.canPrepare(in: workspace))
+    }
+
+    @Test func revokedSourceIsHiddenImmediatelyAndAStaleDetailCannotRestoreIt() async throws {
+        let peer = try ResearchPeer()
+        let draft = peer.draft, workspace = peer.workspace
+        defer { workspace.home.disconnect() }
+        peer.enableComparison()
+        try await peer.start()
+        try await peer.choosePair()
+        let review = try await peer.prepare()
+        peer.status = .completed
+        await draft.confirm(review, in: workspace)
+        await draft.loadDetail(in: workspace)
+        try #require(draft.report(in: workspace)?.materials?.count == 2)
+        workspace.state.revision += 1
+        #expect(draft.report(in: workspace) == nil)
+        peer.pauseDetail = true
+        let request = Task { await draft.loadDetail(in: workspace) }
+        try await peer.waitFor { peer.delayedDetail != nil }
+        peer.state.research = []
+        peer.advance()
+        await workspace.home.refresh()
+        peer.delayedDetail?.resume()
+        await request.value
+        let link = await draft.source(peer.materials[0], in: workspace)
+        #expect(link == nil && draft.report(in: workspace) == nil)
+        #expect(peer.comparisonReceipts == [review] && peer.reads.count == 2)
+    }
+
+    @Test(arguments: [true, false])
+    func changingDevicesDropsTheEntireDraftEvenInTheSameWorkspace(_ sameWorkspace: Bool) async throws {
+        let peer = try ResearchPeer()
+        let other = try ResearchPeer(workspaceID: sameWorkspace ? peer.state.workspaceID : UUID())
+        defer { peer.workspace.home.disconnect(); other.workspace.home.disconnect() }
+        peer.enableComparison()
+        other.enableComparison()
+        try await peer.start()
+        try await other.start()
+        try await peer.choosePair()
+        let review = try await peer.prepare()
+        let draft = peer.draft
+        draft.show(in: other.workspace)
+        #expect(draft.current(in: other.workspace) && draft.question.isEmpty && draft.query.isEmpty)
+        #expect(draft.chatID == nil && draft.modelID == nil && !draft.comparing)
+        #expect(draft.candidates(in: other.workspace).isEmpty && draft.selection(in: other.workspace).isEmpty)
+        await draft.confirm(review, in: other.workspace)
+        #expect(peer.comparisonReceipts.isEmpty && other.comparisonReceipts.isEmpty && other.searches.isEmpty)
     }
 }
 #endif
