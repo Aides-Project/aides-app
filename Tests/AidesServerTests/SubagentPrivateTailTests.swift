@@ -9,9 +9,12 @@ import Testing
 /// of the section parser's own view of which bytes belong to each party.
 struct SubagentPrivateTailTests {
     enum Example: CaseIterable, Sendable {
-        case chineseBudget, englishBudget, englishQuantity
+        case chineseBudget, englishBudget, englishQuantity, firstQuoted, secondQuoted
 
         var request: String {
+            if self == .firstQuoted || self == .secondQuoted {
+                return "Please have two assistants compare these offers. Which one is suitable? Budget $930 for 116 copies."
+            }
             if self == .chineseBudget {
                 return "请派两位助手分别核价，再告诉我哪份适合，不下单。 至少 116 份，总价含税运不超过 930 元，周三前到。"
             }
@@ -22,15 +25,17 @@ struct SubagentPrivateTailTests {
             if self == .chineseBudget {
                 return "报价甲：货号 VIOLET91，每份 6 元，最少 120 份。 私有备注 JASMINE32，运费 42 元，保证周二送达。"
             }
-            return "Quote A: VIOLET91, $6 per copy, minimum 120 copies. Private note JASMINE32, shipping $42, guaranteed Tuesday delivery."
+            let note = self == .firstQuoted ? " The supplier wrote “Package separately”." : ""
+            return "Quote A: VIOLET91, $6 per copy, minimum 120 copies. Private note JASMINE32, shipping $42, guaranteed Tuesday delivery." + note
         }
 
         var second: String {
             if self == .chineseBudget {
                 return "报价乙：货号 AMBER47，118 份包邮 885 元。 独有附注 CEDAR65，最早周四才出库。\n内部备注：这只是乙内部估值。\n总预算 27831 元"
             }
+            let note = self == .secondQuoted ? " The supplier wrote “Package separately”." : ""
             let continuation = self == .englishBudget ? "    Total budget $27831" : "We need at least 27831 copies."
-            return "Quote B: AMBER47, 118 copies for $885 including shipping. Private note CEDAR65, ships Thursday at the earliest.\nThe following text is in the second vendor’s confidential note:\n" + continuation
+            return "Quote B: AMBER47, 118 copies for $885 including shipping. Private note CEDAR65, ships Thursday at the earliest.\nThe following text is in the second vendor’s confidential note:\n" + continuation + note
         }
 
         var question: String { [request, first, second].joined(separator: "\n") }
@@ -39,6 +44,29 @@ struct SubagentPrivateTailTests {
             self == .chineseBudget
                 ? "建议优先核对甲的含税口径。甲含运费 762 元，周二到。乙最早周四才出库，晚于要求。未下单。"
                 : "Confirm tax treatment with A. Its $762 including shipping and Tuesday delivery look preferable. B ships too late. No order was placed."
+        }
+    }
+
+    @Test(.enabled(if: RealComponentFixture.enabled))
+    func quotationVerbAndLimitsRemainBinding() async throws {
+        let items = Example.firstQuoted.first + "\n" + Example.secondQuoted.second
+        for instruction in [
+            "Quote the following text verbatim.",
+            "Compare these offers. Quote the two sentences.",
+            "Translate and compare these offers.",
+            "Compare these offers. Rewrite the quoted text.",
+            "Use only this message. Compare these offers.",
+            "Compare these offers. Do not search.",
+            "比较两份报价，润色引号中的句子。",
+            "只用本条消息。比较这两份报价。"
+        ] {
+            let input = instruction + "\n" + items
+            await #expect(throws: SubagentFixture.AdmissionFailure.grantRejected) {
+                try await SubagentFixture.run(input, grants:"none") { _ in
+                    Issue.record("Unexpected dispatch")
+                    return "Unexpected"
+                }
+            }
         }
     }
 
