@@ -1,0 +1,66 @@
+import AidesCore
+import Foundation
+import Vapor
+
+enum SubagentGrant {
+    static let version = 1
+    static var available: Bool { ProcessInfo.processInfo.environment["AIDES_DISABLE_AGENT_LOOP"] != "1" }
+}
+
+extension ContextRequest {
+    /// No inferred consent on retry. Eligibility is frozen only at admission,
+    /// after the ordinary source, scope, recipient and exclusion checks.
+    mutating func freezeSubagents(message: Message) throws {
+        guard SubagentGrant.available, eligibleForSubagents,
+              CloudBoundary.classify(message.text) == .ordinary else {
+            if selection?.subagents == true {
+                throw Abort(.conflict, reason: "Remove the read-only checks or review this message and its sources.")
+            }
+            return
+        }
+        basis?.subagentVersion = SubagentGrant.version
+    }
+
+    /// Only original, ordinary turns may use the additional budget. A device
+    /// role by itself is not a device operation. This check grants no access
+    /// to files, workspace search, history, components or their results.
+    private var eligibleForSubagents: Bool {
+        guard let basis, basis.agentVersion == 1, basis.target.provider.supportsChat,
+              basis.target.id == modelID, basis.target.connection == connectionID,
+              !basis.blocksDiscovery, !basis.isolated, basis.lookupScope != nil,
+              basis.attachmentDigest == nil, basis.reference == nil,
+              basis.displayWidgetStamp == nil, basis.namedFile == nil,
+              sensitiveReply == nil, homeResearch == nil, handoffDigest == nil,
+              projectWork == nil, editIntent == nil, editBlock == nil,
+              deviceTurn?.target == nil, deviceTurn?.action == nil, deviceTurn?.clarify != true
+        else { return false }
+        let local = basis.target.provider.isLocal
+        guard selection?.permitsSubagents(local: local) != false, selection?.subagents != false,
+              selection?.subagents != true || selection?.lookup == true else { return false }
+        if local { return !basis.approvedCloud && basis.method == nil && connectionID == nil }
+        guard let selection, selection.subagents == true, selection.lookup, basis.approvedCloud,
+              basis.method?.kind == basis.target.provider, connectionID != nil, credentialRevision != nil,
+              selection.revision == scope.revision, selection.preferenceRevision == preferenceRevision,
+              selection.connectionID == connectionID, selection.credentialRevision == credentialRevision,
+              selection.modelID == modelID else { return false }
+        return true
+    }
+
+    /// Restoration checks only the immutable grant. A run may since have
+    /// been cancelled, steered or revoked and still have usage to account for.
+    func validateSubagentGrant() throws {
+        guard (basisVersion == 5) == (selection?.subagents == true),
+              selection?.subagents != true || basis?.subagentVersion != nil,
+              basis?.subagentVersion == nil ||
+                (basis?.subagentVersion == SubagentGrant.version && eligibleForSubagents)
+        else { throw StorageError("The read-only task authorization is missing or changed.") }
+    }
+
+    /// DispatchPolicy also revalidates ownership, connection credentials,
+    /// every fitted dependency and the exact outgoing material.
+    var permitsSubagents: Bool {
+        basis?.subagentVersion == SubagentGrant.version && basisVersion == authorizationVersion &&
+            eligibleForSubagents && needsNewApproval != true && queuedAfter == nil &&
+            editWaitID == nil && !steering.noLookup && pendingQuestion == nil
+    }
+}

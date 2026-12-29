@@ -101,6 +101,9 @@ public struct TurnSelection: Codable, Sendable {
     public var documents: [UUID] = []
     public var approved: [UUID] = []
     public var lookup = false
+    /// A separate, one-turn grant for additional read-only requests to this
+    /// same model. Lookup consent alone never opts a cloud recipient in.
+    public var subagents: Bool?
     /// Restrict evidence to this submission's selected copies and files.
     /// An absent value preserves existing requests and their encoded digests.
     public var selectedOnly: Bool?
@@ -124,17 +127,27 @@ extension TurnSelection {
     package var limitedToMessage: Bool { messageOnly == true || preferredName != nil }
 
     private var noOtherSources: Bool {
-        !lookup && approved.isEmpty && documents.isEmpty && selectedOnly != true &&
+        !lookup && subagents != true && approved.isEmpty && documents.isEmpty && selectedOnly != true &&
             approvePreference != true && skill == nil && reference == nil && workspaceSources == nil && reviewedInterval == nil &&
             handoffChatID == nil && record == nil && approveRecord != true && canvasSummary == nil &&
             canvasRevision == nil && reportCanvas == nil && analysisConnector == nil && analysisDocuments == nil
     }
 
     public var compatibleWithSelectedOnly: Bool {
-        !limitedToMessage && reference == nil && record == nil && approveRecord != true && handoffChatID == nil &&
+        !limitedToMessage && subagents != true && reference == nil && record == nil && approveRecord != true && handoffChatID == nil &&
             analysisDocuments == nil && analysisConnector == nil && canvasRevision == nil &&
             canvasSummary == nil && reportCanvas == nil &&
             (workspaceSources ?? []).allSatisfy { $0.kind == .document || $0.kind == .file }
+    }
+
+    /// Eligibility only. The host separately pins the route and the grant
+    /// version, and checks the actual materials on every dispatch.
+    public func permitsSubagents(local: Bool) -> Bool {
+        (local || lookup) && !limitedToMessage && selectedOnly != true &&
+            analysisDocuments == nil && analysisConnector == nil && canvasRevision == nil &&
+            canvasSummary == nil && reportCanvas == nil && workspaceSources == nil &&
+            reviewedInterval == nil && reference == nil && handoffChatID == nil &&
+            record == nil && approveRecord != true
     }
 
     public func hasSelectedMaterial(attachments: Bool) -> Bool {
@@ -156,7 +169,7 @@ extension TurnSelection {
     }
 
     public func permitsAnalysis(local: Bool) -> Bool {
-        acceptsReport(local: local) && AnalysisWorkerProgress.supportedCounts.contains(documents.count) &&
+        subagents != true && acceptsReport(local: local) && AnalysisWorkerProgress.supportedCounts.contains(documents.count) &&
             Set(documents).count == documents.count && approved.count == documents.count &&
             Set(approved) == Set(documents) && (local || lookup) &&
             canvasRevision == nil && canvasSummary == nil && reference == nil && workspaceSources == nil && handoffChatID == nil &&
@@ -267,6 +280,8 @@ public struct ContextOptions: Codable, Sendable {
     public let supportsDocumentAnalysis: Bool?
     /// A missing limit on a supporting host means the original fixed pair.
     public let analysisWorkerLimit: Int?
+    /// A missing or unknown version must never enable the cloud control.
+    public var subagentVersion: Int?
     public let supportsWorkspaceSearch: Bool?
     public let supportsSelectedOnly: Bool?
     public let supportsMessageOnly: Bool?

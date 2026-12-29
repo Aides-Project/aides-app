@@ -117,6 +117,8 @@ struct TaskBasis: Codable, Sendable {
     let operationGrants: [String: String]?
     // Legacy settings-only grants never acquire a network or mutation capability on retry.
     var agentVersion: Int?
+    // Absent on previously admitted tasks, even if their lookup flag was on.
+    var subagentVersion: Int?
     var selectedConnectors: [UUID]?
     var deviceDigest: String?
     var componentEpoch: UUID?
@@ -589,9 +591,11 @@ extension ContextRequest {
                 throw Abort(.badRequest, reason:"Remove conflicting sources or clarify which materials to use.")
             }
         }
+        try freezeSubagents(message: message)
     }
 
     func validateFormat() throws {
+        try validateSubagentGrant()
         guard (basisVersion == 3 || basisVersion == 4) == (homeResearch != nil),
               homeResearch == nil || basisVersion == authorizationVersion else {
             throw StorageError("The research authorization is missing or changed.")
@@ -676,7 +680,7 @@ extension ContextRequest {
         } else if basisVersion == 2 { throw CheckpointError() }
         switch (basisVersion, basis) {
         case (nil, nil): return // The old format has no task-specific source ceiling.
-        case (1, let basis?), (2, let basis?), (3, let basis?), (4, let basis?):
+        case (1, let basis?), (2, let basis?), (3, let basis?), (4, let basis?), (5, let basis?):
             guard basis.target.id == modelID, basis.reviewer?.id == reviewModelID,
                   basis.target.window == contextLength, basis.automaticEpochs.count == scope.path.count,
                   basis.selectionDigest == (try TaskBasis.fingerprint(selection)),
