@@ -2,10 +2,13 @@ import AidesCore
 import AidesExecution
 import Foundation
 import Testing
+import struct Vapor.Abort
 @testable import AidesServer
 
 struct RecallDirectionsTests {
     @Test(arguments: [
+        "就当咱俩刚见面，给模型的材料从这条开始，前情提要也免了。",
+        "I’d like to keep the chat intact, but give the model a clean slate for this question.",
         "请只从我现在写的文字找依据。", "模型能看见的只有这一条。",
         "Use what I type here as your sole source.", "This question is all you may consult.",
         "Only consider the text in this message.", "把这一条作为唯一的依据。"
@@ -15,6 +18,7 @@ struct RecallDirectionsTests {
     }
 
     @Test(arguments: [
+        "It's not that I mind you keeping the chat. What I mind is the model seeing any of it before it answers this question.",
         "前文不能交给模型。", "之前聊的内容不得离开这台机器。",
         "The previous messages must stay here.", "Do not consult my earlier conversation.",
         "Leave the saved preferences out of this answer.",
@@ -85,6 +89,9 @@ struct RecallDirectionsTests {
     }
 
     @Test(arguments: [
+        "Translate “Give the model a clean slate”.", "Use a clean slate as the heading for the model report.",
+        "Keep the chat. I don't mind the model reading it.", "保留项目记忆。这次模型也可以读。",
+        "Please give me three exchanges as examples.", "请改写「给模型的材料从这条开始」。",
         "Exclude previous messages from your final answer.", "从最终回复里排除之前的问答。",
         "Read the message for this turn alone.", "I never asked you to rely on this message alone.",
         "本轮只用两行回答。请参考先前的聊天。", "This question is about a book. Only use two paragraphs.",
@@ -165,6 +172,37 @@ struct RecallDirectionsTests {
         try DispatchPolicy(claim:claim,model:f.model,plan:plan,registry:chat.registry).validate(restored)
     }
 
+    @Test(arguments: [
+        "项目记忆照样给我留着，但这次模型一条也不能读，只能读刚才的三轮聊天。",
+        "Limit the model to the three exchanges immediately before this question. Leave out anything earlier and all project memories."
+    ])
+    func aBoundedRequestCannotSilentlySelectTheDefaultTail(_ restriction: String) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let prior = await chat.service.store.snapshot()
+        for question in [restriction + " Banner colour?", "Banner colour? " + restriction] {
+            let parsed = RecallDirections(question)
+            #expect(parsed.requiresRange && parsed.excludeSaved && parsed.excludeChat)
+            do {
+                _ = try await chat.submit(question, peer:true)
+                Issue.record("An unreviewed range was accepted")
+            } catch let issue as Abort {
+                #expect(issue.status == .badRequest)
+            }
+            let current = await chat.service.store.snapshot()
+            #expect(current.runs.count == prior.runs.count && current.context.calls.isEmpty)
+        }
+    }
+
+    @Test func retainingAnItemDoesNotPermitItsDisclosure() {
+        let restricted = RecallDirections("项目记忆照常留着，但模型一条也不能读。")
+        #expect(restricted.excludeSaved && !restricted.consultFacts)
+        #expect(RecallDirections("Leave out anything earlier and all project memories.").excludeSaved)
+        #expect(!RecallDirections("Let the model use our chat. Omit project memories from your final answer.").excludeSaved)
+        #expect(!RecallDirections("保留项目记忆。请翻译「模型一条也不能读」。").excludeSaved)
+    }
+
     @Test func aPronounCarriesOnlyTheVeto() {
         let noFacts = RecallDirections("Keep our project memories on file, but don't show them to the model.")
         #expect(noFacts.excludeSaved && !noFacts.consultFacts)
@@ -184,6 +222,7 @@ struct RecallDirectionsTests {
     }
 
     @Test(arguments: [
+        "Start this answer with a clean chat context. The only background the model should see is confirmed project memory.",
         "不要转交之前的聊天，这次只从已确认的项目记忆里找依据。",
         "Leave out every message we've exchanged. The model may consult only confirmed project memories."
     ])
