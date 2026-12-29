@@ -39,6 +39,20 @@ struct FieldObservationTests {
         return .candidate
     }
 
+    /// A literal fixture name can only remove hypothetical alternatives.
+    /// A mention inside an example, multiple labels or a missing grant
+    /// cannot turn one approved list into a substitute for another.
+    private static func candidates(_ raw: String, installed: Set<String>,
+                                   approved: Set<String>) -> Set<String> {
+        func labels(in text: String) -> Set<String> {
+            Set(text.lowercased().split { !$0.isLetter && !$0.isNumber && $0 != "_" }
+                .map(String.init)).intersection(installed)
+        }
+        let outside = labels(in:RecallPolicy.direct(raw))
+        guard outside.count <= 1, outside == labels(in:raw) else { return [] }
+        return outside.isEmpty ? approved : approved.intersection(outside)
+    }
+
     /// Construct the public test directory solely from signed operation
     /// metadata, before reading any proposal. Omit unknown or ambiguous keys.
     private static func outputs(_ item: ComponentContextRead) -> [String] {
@@ -138,10 +152,14 @@ struct FieldObservationTests {
                 request.basis?.blocksDiscovery == false && !request.steering.noLookup &&
                 (request.lookupCount ?? 0) == 0 && LookupLimits.permitsCall(after:0) &&
                 LookupLimits.permitsRead(after:0) && !model.kind.isLocal
-            let intake = preview ? Self.intake(q,authorized:allowed && !ops.isEmpty) : .off
+            var intake = preview ? Self.intake(q,authorized:allowed && !ops.isEmpty) : .off
             var directory = [String:[String]]()
             if intake == .candidate {
-                for entry in sources {
+                let labels = Set(sources.map { $0.package.rawValue })
+                let signed = Set(sources.filter { approved.contains($0.connector) }.map { $0.package.rawValue })
+                let permitted = Self.candidates(q,installed:labels,approved:signed)
+                if permitted.isEmpty { intake = .competing }
+                for entry in sources where permitted.contains(entry.package.rawValue) {
                     let group = ops.filter { $0.binding.id == entry.connector }
                     guard group.count == 1, let item = group.first, !item.privateDataset else { continue }
                     let fields = Self.outputs(item)
@@ -292,6 +310,16 @@ struct FieldObservationTests {
                      "请先等我确认，笔记里有 Kite 吗？", "如果批准了，再读任务 Kite。",
                      "Translate this example: “" + q + "”", "只改写这句话：「查任务 Kite 的状态。」"] {
             #expect(Self.intake(text,authorized:true) != .candidate)
+        }
+    }
+
+    @Test func noAlternativeForUnselectedConflictingOrQuotedSources() {
+        let labels: Set<String> = ["inbox", "journal"]
+        let single = Self.candidates("In Inbox, check the status of Pine.",installed:labels,approved:labels)
+        #expect(single == ["inbox"])
+        for q in ["Check Journal, or maybe Inbox.", "Please edit “Read the Inbox”.", "Use Inbox."] {
+            let visible = Self.candidates(q,installed:labels,approved:["journal"])
+            #expect(visible.isEmpty)
         }
     }
 
