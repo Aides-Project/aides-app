@@ -39,7 +39,12 @@ struct ScopedRecordChangeTests {
                 #expect(offers.first == "notes")
                 #expect(received == ids && result.receipts.count == 1)
                 #expect(result.receipts.first?.total == ids.count)
-                #expect(final.count == 1 && final.flatMap(\.ids) == ids)
+                if text.hasPrefix("Please") || text.hasPrefix("Check") {
+                    #expect(final.isEmpty && result.steps.last?.wireMatches == [!ids.isEmpty])
+                    #expect(!result.events.contains("completed/insufficientEvidence"))
+                } else {
+                    #expect(final.count == 1 && final.flatMap(\.ids) == ids)
+                }
             } else {
                 #expect(received.isEmpty && result.receipts.isEmpty && final.isEmpty)
             }

@@ -9,6 +9,39 @@ import Testing
 /// references are deliberately checked independently.
 @Suite(.serialized, .enabled(if: RealComponentFixture.enabled))
 struct SubscriptionFieldWireTests {
+    @Test(arguments: [false, true], [false, true])
+    func answerFromSeparatePresenceReceipts(_ both: Bool, _ stopEarly: Bool) async throws {
+        let names = both ? "任务和笔记" : "任务"
+        let label = both ? "Lake" : "Kite"
+        let question = both ? "\(names)里都查一下 \(label)，分别告诉我有没有。" : "只在\(names)里查一下 \(label)，告诉我有没有。"
+        let row = Flagship.Single(id:"results",question:question,skill:"none",tables:["tasks","notes"])
+        let result = try await Flagship.run(.tasks,.unrestricted,withSkill:false,single:row) { step,purpose,frame in
+            let wire = String(decoding:frame.roles,as:UTF8.self)
+            #expect(frame.pages.isEmpty)
+            #expect(!["T17","T42","N17","N42","Quartz","2027-04-01"].contains(where:wire.contains))
+            let count = both ? 2 : 1
+            if purpose == .reply {
+                let refs = frame.blocks.filter { $0.kind == .reference }
+                let expected = stopEarly ? count - 1 : count
+                #expect(refs.count == expected)
+                for ref in refs {
+                    let source = ref.label.lowercased().components(separatedBy:" · ").first
+                    #expect(source == "tasks" || source == "notes")
+                    let present = !both || source == "notes"
+                    #expect(ref.text == (present ? #"{"matched":true}"# : #"{"matched":false}"#))
+                }
+                return "Controlled response."
+            }
+            guard step <= count - (stopEarly ? 1 : 0) else { return #"{"action":"answer"}"# }
+            let target = step == 1 ? "tasks" : "notes"
+            let op = try #require(frame.reads.first { $0.name.lowercased().contains(target) })
+            return try RealComponentFixture.proposal(op.handle, ["filter":.object(["title":.string(label)])])
+        }
+        #expect(result.receipts.count == (both ? 2 : 1) - (stopEarly ? 1 : 0))
+        if both || !stopEarly { #expect(result.events.contains("completed/insufficientEvidence") == stopEarly) }
+        #expect(result.completed && result.pairedAnswer && result.answerMatchesWire)
+    }
+
     @Test(arguments: Flagship.Package.allCases, ["found", "empty", "wrong", "detail", "titles"])
     func deliveredFields(_ table: Flagship.Package, _ mode: String) async throws {
         let noun = table == .tasks ? "任务" : "笔记"
@@ -54,6 +87,9 @@ struct SubscriptionFieldWireTests {
         #expect(result.completed && result.pairedAnswer && result.answerMatchesWire)
         #expect(result.steps.last?.purpose == "reply")
         #expect(result.receipts.count == (mode == "titles" ? 2 : mode == "wrong" ? 0 : 1))
+        if mode == "empty" || mode == "found" {
+            #expect(!result.events.contains("completed/insufficientEvidence"))
+        }
         let expected = mode == "titles" ? table.ids : ["found","detail"].contains(mode) ? [table.ids[0]] : []
         #expect(result.receipts.flatMap(\.ids) == expected)
     }
