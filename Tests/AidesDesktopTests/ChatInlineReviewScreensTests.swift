@@ -244,7 +244,7 @@ struct ChatInlineReviewScreensTests {
             try await settle { node("chat-interval-append") != nil }
             let append = try #require(node("chat-interval-append"))
             try #require(append.accessibilityPerformPress?() == true)
-            try await settle { (node("chat-interval-count")?.accessibilityValue?() as? String) == "3" }
+            try await settle { ((node("chat-interval-count") as? DesktopPickerTrigger)?.accessibilityValue() as? String) == "3" }
             try await snapshot("included")
             let cancel = try #require(node("chat-interval-cancel"))
             try #require(cancel.accessibilityPerformPress?() == true)
