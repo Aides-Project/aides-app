@@ -54,7 +54,7 @@ struct FlagshipProposalTests {
             let answer = result.steps.last?.wirePages.flatMap(\.ids) ?? []
             let offered = result.steps.flatMap(\.proposal).filter { $0 == "read_operation" }.count
             let refused = result.steps.flatMap(\.host).filter { $0 == "selector-rejected" }.count
-            print("storage-phase \(row.id) host=\(result.steps.flatMap(\.host))")
+            print("storage-phase \(row.id) clarify=\(result.asksForDevice) organize=\(result.organisesFiles) host=\(result.steps.flatMap(\.host))")
             print("storage-control \(row.id) menu=\(menu) offered=\(offered) refused=\(refused) receipts=\(rows) final=\(answer) phases=\(result.events)")
             #expect(result.completed && result.pairedAnswer && result.answerMatchesWire)
             #expect(result.receipts.allSatisfy { row.tables.contains($0.table) })

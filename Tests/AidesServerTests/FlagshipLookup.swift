@@ -115,6 +115,8 @@ enum Flagship {
         var pairedMarkers: [String:PairedMarkers]?
         var otherConnectorFrozen: Bool?
         var skillSelected = false
+        var asksForDevice = false
+        var organisesFiles = false
         var eligible = false
         var selected = false
         var frozenGrant = false
@@ -298,6 +300,8 @@ enum Flagship {
                         basis.operationGrants?[sibling.connector.uuidString] != nil
                 }
                 $0.report.skillSelected = initial.context.requests[task]?.selection?.skill == item.skill
+                $0.report.asksForDevice = initial.context.requests[task]?.deviceTurn?.clarify == true
+                $0.report.organisesFiles = initial.context.requests[task]?.deviceTurn?.action == .organize
                 $0.report.eligible = binding.eligible
                 $0.report.selected = basis.selectedConnectors?.contains(item.connector) == true
                 $0.report.frozenGrant = basis.operationGrants?[item.connector.uuidString] != nil
