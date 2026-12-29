@@ -248,7 +248,29 @@ struct SubscriptionHistoryReplayTests {
             result["selectedPositions"] = requested
             stage = "prepare"
             let assembly = ContinuousClock.now
+            #if DEBUG
+            let events = Mutex<[(SubscriptionRecall.Stage, Int?)]>([])
+            let base = try SubscriptionRecall.$observe.withValue({ phase, position in
+                events.withLock { $0.append((phase, position)) }
+            }) {
+                try ChatContextPreparation.prepare(work: claim.run, model: model, snapshot: state)
+            }
+            let stages = events.withLock { $0 }
+            var indices = [String: [Int]]()
+            for (phase, position) in stages {
+                if let position { indices[phase.rawValue, default: []].append(position) }
+            }
+            let outcome: String
+            if let last = stages.last { outcome = last.0.rawValue }
+            else if pin.basis?.recall?.excludesHistory == true { outcome = "excludedHistory" }
+            else if TurnOmission(row.ask) != nil { outcome = "turnOmission" }
+            else { outcome = "outsidePreparation" }
+            result["recallStatus"] = outcome
+            result["recallStages"] = Set(stages.map { $0.0.rawValue }).sorted()
+            result["recallPositions"] = indices.mapValues { $0.sorted() }
+            #else
             let base = try ChatContextPreparation.prepare(work: claim.run, model: model, snapshot: state)
+            #endif
             var session = try await TurnSession(pin, latest: fixedState(state), work: claim.run,
                                                 model: model, registry: registry, base: base)
             result["lookupAuthorized"] = pin.selection?.lookup == true
@@ -478,6 +500,15 @@ struct SubscriptionHistoryReplayTests {
         let result = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
         #expect(result["ok"] as? Bool == true)
         #expect(result["lookupAuthorized"] as? Bool == lookup)
+        #if DEBUG
+        #expect(result["recallStatus"] as? String == (lookup ? "selected" : "consentOff"))
+        if lookup {
+            let positions = try #require(result["recallPositions"] as? [String: [Int]])
+            #expect(positions["anchors"] == [0, 6])
+            #expect(positions["linked"] == [2])
+            #expect(positions["inspected"]?.count == 20)
+        }
+        #endif
         #expect(result["calls"] as? Int == 1)
         #expect(result["lookups"] as? Int == 0)
         #expect(result["executionWireMatches"] as? Bool == true)
