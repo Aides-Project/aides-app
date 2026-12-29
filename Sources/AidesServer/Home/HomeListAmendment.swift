@@ -140,7 +140,7 @@ struct HomeRouteUpdate {
             .trimmingCharacters(in: .whitespaces)
         // Quantifiers only govern the immediately attached device role.
         // "Both" is not a universal quantifier in a larger inventory.
-        let all = clause.replacing(/^(?:include|count) /, with: "")
+        let all = clause.replacing(/^(?:include|count)\s+/, with: "")
         if all != clause {
             if all.wholeMatch(of: /(?:all|both) (?:destinations|targets|origins|sources)/) != nil {
                 if all.hasPrefix("both "), HomeCorrectionDevices(in: state).devices.count != 2 { return nil }
