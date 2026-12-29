@@ -1,0 +1,154 @@
+import AidesCore
+@testable import AidesExecution
+@testable import AidesServer
+import Foundation
+import Testing
+import Vapor
+
+/// Exercise authenticated routes without a listener. Only the two synthetic
+/// source turns use a simulated subscription transport. Review is zero-send.
+struct HomeSubagentGrantTests {
+    private struct Fixture {
+        let service: AidesService
+        let app: Application
+        let owner: PairingResult
+        let peer: PairingResult
+        let comparison: HomeResearchReview
+
+        func proposal(_ consent: HomeSubagentConsent?, sources: [WorkspaceSource]) -> HomeResearchProposal {
+            let p = comparison.proposal
+            return .init(workspaceID: p.workspaceID, requestID: p.requestID, chatID: p.chatID,
+                         modelID: p.modelID, question: p.question, sources: sources, subagents: consent)
+        }
+
+        func post(_ path: String, _ input: some Encodable, as client: PairingResult? = nil) async throws -> Response {
+            try await WorkspaceSessionTests.send(app, .POST, "/api/v1/home/research/" + path,
+                token: (client ?? owner).token, body: AppJSON.encoder().encode(input))
+        }
+
+        func read<T: Decodable>(_ response: Response, as: T.Type) throws -> T {
+            try #require(response.status == .ok)
+            return try AppJSON.decoder().decode(T.self, from: #require(response.body.data))
+        }
+    }
+
+    private func isolated(_ test: (Fixture) async throws -> Void) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let host = try AidesServer.Host(environment: ["AIDES_DATA_DIR": root.appending(path: "workspace").path,
+            "AIDES_MODEL_CACHE_DIR": root.appending(path: "models").path])
+        let deny = ModelClient(exchange: { _ in throw ModelExecutionError.unavailable },
+            exchangeLines: { _, _ in throw ModelExecutionError.unavailable })
+        let service = try await SubscriptionBudgetTests.subscriptionHost(host, jobClient: deny) { "" }
+        let owner = try await service.pair(code: host.createInvite(), name: "Studio")
+        let peer = try await service.pair(code: host.createInvite(), name: "Studio")
+        let model = try await SubscriptionBudgetTests.authorize(service, device: owner.deviceID)
+        _ = try await service.enableCloudConnection(#require(model.connectionID), deviceID: owner.deviceID)
+        let chat = UUID()
+        _ = try await service.createChat(.init(title: "Reviewed comparison", role: .task, projectID: nil,
+            areaID: nil, id: chat), deviceID: owner.deviceID)
+        let comparison = try await HomeResearchComparisonTests.approvedReview(service: service, owner: owner.deviceID,
+            destination: chat, modelID: model.id, question: "Compare both quotes.")
+        let app = try await Application.make(.testing)
+        do {
+            configureRoutes(app, service: service)
+            try await test(Fixture(service: service, app: app, owner: owner, peer: peer, comparison: comparison))
+        } catch {
+            try? await app.asyncShutdown()
+            throw error
+        }
+        try await app.asyncShutdown()
+    }
+
+    @Test func extraBudgetRequiresBothDedicatedRoutesAndAnUnchangedReview() async throws {
+        try await isolated { f in
+            let before = await f.service.store.snapshot()
+            let snapshot = try await f.service.homeSnapshot(f.owner.deviceID)
+            #expect(snapshot.researchSubagentVersion == 1)
+            let old = f.comparison
+            let sources = try #require(old.proposal.sources)
+            let input = f.proposal(.v1, sources: sources)
+            let preview = "compare/subagents/preview", confirm = "compare/subagents/confirm"
+            let inflated = HomeSubagentConsent(version: 1, maximumChildren: 2, additionalRequests: 4)
+            for value in [inflated, .init(version: 2, maximumChildren: 2, additionalRequests: 3),
+                          .init(version: 1, maximumChildren: 3, additionalRequests: 3)] {
+                let forged = f.proposal(value, sources: sources)
+                await #expect(throws: (any Error).self) { try await f.service.researchPreview(forged, device: f.owner.deviceID) }
+            }
+            let pair = try await f.read(f.post(preview, input), as: HomeResearchReview.self)
+            #expect(pair.proposal == input && pair.materials == old.materials)
+            func changed(_ proposal: HomeResearchProposal) -> HomeResearchReview {
+                .init(proposal: proposal, token: pair.token, chatTitle: pair.chatTitle, route: pair.route,
+                      contextRevision: pair.contextRevision, preferenceRevision: pair.preferenceRevision,
+                      materials: pair.materials)
+            }
+            let denied = try await [
+                f.post("compare/preview", input), f.post("compare/confirm", pair),
+                f.post(preview, old.proposal), f.post(confirm, old),
+                f.post(preview, f.proposal(.v1, sources: [sources[0]])),
+                f.post(confirm, changed(f.proposal(inflated, sources: sources))),
+                f.post(confirm, changed(f.proposal(.v1, sources: Array(sources.reversed())))),
+                f.post("compare/confirm", changed(old.proposal)),
+                f.post(confirm, pair, as: f.peer)
+            ]
+            for response in denied { #expect((400..<500).contains(response.status.code)) }
+            let after = await f.service.store.snapshot()
+            #expect(before.runs.count == after.runs.count && before.context.calls.count == after.context.calls.count)
+            let receipt = try await f.read(f.post(confirm, pair), as: HomeResearchSummary.self)
+            let replay = try await f.read(f.post(confirm, pair), as: HomeResearchSummary.self)
+            #expect(replay.reference == receipt.reference && receipt.subagents == .v1)
+            #expect(receipt.requestsSent == 0 && !receipt.dispatched)
+            await #expect(throws: (any Error).self) { try await f.service.researchConfirm(old, device: f.owner.deviceID) }
+            let claim = try #require(try await f.service.store.claimQueuedReply())
+            #expect(claim.isHomeResearch && claim.run.id == receipt.id)
+            let accepted = await f.service.store.snapshot()
+            #expect(accepted.runs.count == before.runs.count + 1 && accepted.context.calls.count == before.context.calls.count)
+            let pin = try #require(accepted.context.requests[receipt.id])
+            try pin.validateFormat()
+            #expect(pin.permitsResearchSubagents && !pin.permitsSubagents && pin.basisVersion == 6)
+            #expect(pin.selection?.lookup == false && pin.selection?.subagents == nil && pin.basis?.subagentVersion == nil)
+            #expect(pin.basis?.workspaceRead?.hasSearchTargets == false && pin.basis?.lookupScope == .noDiscovery)
+            #expect(throws: StorageError.self) { try Policy().scope(for: pin, in: accepted) }
+
+            var revoked = pin
+            revoked.needsNewApproval = true
+            try revoked.validateFormat()
+            #expect(!revoked.permitsResearchSubagents)
+            let tamper: [(inout ContextRequest) -> Void] = [
+                { $0.homeResearch?.subagents = nil },
+                { $0.homeResearch?.subagents = nil; $0.basisVersion = 4 },
+                { $0.homeResearch?.subagents = inflated },
+                { $0.homeResearch?.sourceEpoch = nil },
+                { $0.homeResearch?.sourceEpoch = "substituted" },
+                { $0.basis?.researchSubagentDigest = nil },
+                { $0.selection?.lookup = true },
+                { $0.selection?.subagents = true },
+                { $0.basis?.subagentVersion = SubagentGrant.version }
+            ]
+            for change in tamper {
+                var altered = pin
+                change(&altered)
+                #expect(throws: (any Error).self) { try altered.validateFormat() }
+                #expect(!altered.permitsResearchSubagents && !altered.permitsSubagents)
+            }
+        }
+    }
+
+    @Test func uncheckedComparisonKeepsItsOriginalEncodingAndCannotBeUpgraded() async throws {
+        try await isolated { f in
+            let data = try AppJSON.encoder().encode(f.comparison)
+            #expect(!String(decoding: data, as: UTF8.self).contains("\"subagents\""))
+            let review = try AppJSON.decoder().decode(HomeResearchReview.self, from: data)
+            let receipt = try await f.read(f.post("compare/confirm", review), as: HomeResearchSummary.self)
+            let state = await f.service.store.snapshot()
+            var pin = try #require(state.context.requests[receipt.id])
+            try pin.validateFormat()
+            #expect(receipt.subagents == nil && pin.basisVersion == 4 && pin.basis?.researchSubagentDigest == nil)
+            #expect(!pin.permitsResearchSubagents && !pin.permitsSubagents)
+            pin.homeResearch?.subagents = .v1
+            pin.basisVersion = 6
+            #expect(throws: StorageError.self) { try pin.validateFormat() }
+            #expect(!pin.permitsResearchSubagents)
+        }
+    }
+}

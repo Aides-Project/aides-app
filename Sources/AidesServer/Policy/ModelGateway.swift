@@ -55,6 +55,12 @@ struct ModelGateway: Sendable {
             try await policy.verifyLiveWorkspaceSources(host: host, store: store)
             try policy.validate(await store.snapshot())
             try await store.checkedUpdate(check: { state, tx in
+                if let comparison = policy.comparison {
+                    try comparison.checkLedger(TaskLedger(tx), claim: policy.claim, in: state)
+                    try policy.checkDeadline()
+                    try Task.checkCancellation()
+                    return
+                }
                 guard let dispatch = policy.subagent else { return }
                 // Cancellation and progress are journaled independently of
                 // the snapshot. Fence both the local review and the handoff.

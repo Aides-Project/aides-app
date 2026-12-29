@@ -21,6 +21,7 @@ struct DispatchPolicy: Sendable {
     var lookupDeadline: ContinuousClock.Instant?
     var clock = LookupClock()
     var subagent: SubagentDispatch?
+    var comparison: HomeComparisonStep?
     // The host re-derives this bounded view from the accepted message at
     // every authorization check. The planner cannot supply replacement text.
     var subagentSource: String?
@@ -51,7 +52,10 @@ struct DispatchPolicy: Sendable {
                 throw StorageError("Private access expired. Select the source again.")
             }
             try claim.validate(in: state, model: model, status: status)
-            if let subagent { try subagent.validate(self, in: state) }
+            if !claim.isHomeResearch {
+                guard comparison == nil, subagent?.researchSource == nil else { throw ObsoleteAttempt() }
+                if let subagent { try subagent.validate(self, in: state) }
+            }
             // An older host may have admitted this turn before the current
             // transfer checks. Validate the user's original, not a model
             // prompt, summary or output instruction, on restart as well.
@@ -145,7 +149,7 @@ struct DispatchPolicy: Sendable {
     private func matchesAcceptedMessage(_ state: ServerState) throws -> Bool {
         let message = plan.input.currentMessage
         guard message.sourceMessageID == claim.origin else { return false }
-        guard subagent?.id != nil else {
+        guard !claim.isHomeResearch, subagent?.id != nil else {
             return subagentSource == nil && LocalImport.digest(Data(message.text.utf8)) == claim.run.inputDigest
         }
         guard let pin = state.context.requests[claim.run.id],
@@ -209,7 +213,9 @@ struct DispatchPolicy: Sendable {
                 else { throw invalid }
             }
             if plan.purpose == .lookup {
-                guard let pin, model.kind.isLocal || pin.selection?.lookup == true else { throw invalid }
+                guard let pin, model.kind.isLocal || pin.selection?.lookup == true ||
+                    (claim.isHomeResearch && comparison != nil && subagent != nil && pin.permitsResearchSubagents)
+                else { throw invalid }
             }
         case .title:
             guard let first = ChatTitleGeneration.source(for: claim, in: state),

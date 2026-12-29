@@ -27,6 +27,22 @@ package struct HomeResearchMaterial: Codable, Equatable, Sendable {
     }
 }
 
+/// Bound to one comparison and included in its review digest. These are
+/// ceilings for the entire task, including planning, not per-source budgets.
+package struct HomeSubagentConsent: Codable, Equatable, Sendable {
+    package static let v1 = HomeSubagentConsent(version: 1, maximumChildren: 2, additionalRequests: 3)
+
+    package let version: Int
+    package let maximumChildren: Int
+    package let additionalRequests: Int
+
+    package init(version: Int, maximumChildren: Int, additionalRequests: Int) {
+        self.version = version
+        self.maximumChildren = maximumChildren
+        self.additionalRequests = additionalRequests
+    }
+}
+
 /// Comparisons carry ordered, signed locations, never client-provided excerpts.
 package struct HomeResearchProposal: Codable, Equatable, Sendable {
     package let workspaceID: UUID
@@ -35,15 +51,18 @@ package struct HomeResearchProposal: Codable, Equatable, Sendable {
     package let modelID: UUID
     package let question: String
     package let sources: [WorkspaceSource]?
+    package let subagents: HomeSubagentConsent?
 
     package init(workspaceID: UUID, requestID: UUID, chatID: UUID,
-                 modelID: UUID, question: String, sources: [WorkspaceSource]? = nil) {
+                 modelID: UUID, question: String, sources: [WorkspaceSource]? = nil,
+                 subagents: HomeSubagentConsent? = nil) {
         self.workspaceID = workspaceID
         self.requestID = requestID
         self.chatID = chatID
         self.modelID = modelID
         self.question = question
         self.sources = sources
+        self.subagents = subagents
     }
 }
 
@@ -95,11 +114,13 @@ package struct HomeResearchSummary: Identifiable, Codable, Equatable, Sendable {
     package let dispatched: Bool
     package let outcomeUnknown: Bool?
     package let updatedAt: Date
+    package let subagents: HomeSubagentConsent?
+    package let requestsSent: Int?
 
     package init(reference: HomeResearchReference, chatID: UUID, chatTitle: String,
                  inputMessageID: UUID, route: ChatModelRoute, contextRevision: Int,
                  status: WorkStatus, dispatched: Bool, updatedAt: Date, questionTitle: String = "",
-                 outcomeUnknown: Bool? = nil) {
+                 outcomeUnknown: Bool? = nil, subagents: HomeSubagentConsent? = nil, requestsSent: Int? = nil) {
         self.questionTitle = questionTitle
         self.reference = reference
         self.chatID = chatID
@@ -111,6 +132,8 @@ package struct HomeResearchSummary: Identifiable, Codable, Equatable, Sendable {
         self.dispatched = dispatched
         self.outcomeUnknown = outcomeUnknown
         self.updatedAt = updatedAt
+        self.subagents = subagents
+        self.requestsSent = requestsSent
     }
 }
 

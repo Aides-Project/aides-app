@@ -134,15 +134,42 @@ extension Run {
 }
 
 extension ServerState {
-    // The optional local review has its own call. Only the approved reply's
-    // dispatch without a receipt makes the provider outcome unknown.
-    func researchFailureReason(for run: Run) -> ProgressReason? {
+    struct ResearchDelivery {
+        var requestsSent = 0
+        var pending = false
+    }
+
+    /// Report facts about this attempt even after revocation. A local review
+    /// has its own receipt and never counts as a cloud request.
+    func researchDelivery(_ task: UUID, checks: [ModelCallRecord]? = nil) -> ResearchDelivery {
+        var delivery = ResearchDelivery()
+        guard let pin = context.requests[task], let grant = pin.homeResearch,
+              let attempt = pin.attemptID else { return delivery }
+        if grant.subagents == .v1 {
+            // The planning call and independent checks both have assignments.
+            let rows = checks ?? context.calls.values.filter { $0.taskID == task }
+            for call in rows where call.taskID == task && call.attemptID == attempt &&
+                call.modelID == pin.modelID && call.purpose == .lookup && call.subagent != nil &&
+                call.dispatchedAt != nil {
+                delivery.requestsSent += 1
+                if call.receivedAt == nil { delivery.pending = true }
+            }
+        }
+        if let id = grant.replyCallID, let call = context.calls[id],
+           call.taskID == task, call.attemptID == attempt, call.modelID == pin.modelID,
+           call.purpose == .reply, call.dispatchedAt != nil {
+            delivery.requestsSent += 1
+            // Once synthesis begins its own receipt takes precedence over
+            // an abandoned child whose provider may never respond.
+            delivery.pending = call.receivedAt == nil
+        }
+        return delivery
+    }
+
+    func researchFailureReason(for run: Run, delivery: ResearchDelivery? = nil) -> ProgressReason? {
         guard run.status == .failed || run.status == .waiting,
-              let pin = context.requests[run.id], let grant = pin.homeResearch else { return nil }
-        if run.error != Run.researchResponseFailed,
-           let id = grant.replyCallID, let call = context.calls[id],
-           call.taskID == run.id, call.attemptID == pin.attemptID, call.purpose == .reply,
-           call.modelID == pin.modelID, call.dispatchedAt != nil, call.receivedAt == nil {
+              context.requests[run.id]?.homeResearch != nil else { return nil }
+        if run.error != Run.researchResponseFailed, (delivery ?? researchDelivery(run.id)).pending {
             return .deliveryUnknown
         }
         return run.status == .failed ? .unavailable : .interrupted

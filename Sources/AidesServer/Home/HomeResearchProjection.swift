@@ -6,11 +6,21 @@ import Vapor
 /// search, history, or model access to message-only context.
 extension ServerState {
     func researchSummaries(for device: UUID) -> [HomeResearchSummary] {
-        context.homeResearchOffsets.reversed().compactMap { index in
+        // A list refresh projects many reports. Group delegated cloud calls
+        // at most once, and skip that scan entirely on older workspaces.
+        var checks: [UUID: [ModelCallRecord]]?
+        return context.homeResearchOffsets.reversed().compactMap { index in
             guard runs.indices.contains(index) else { return nil }
             let run = runs[index]
             guard let pin = context.requests[run.id], pin.homeResearch != nil, pin.deviceID == device else { return nil }
-            return try? researchRecord(run, pin: pin).summary
+            if pin.homeResearch?.subagents == .v1, checks == nil {
+                let rows = context.calls.values.lazy.filter { call in
+                    call.subagent != nil && call.purpose == .lookup &&
+                        context.requests[call.taskID]?.homeResearch?.subagents == .v1
+                }
+                checks = Dictionary(grouping: rows, by: \.taskID)
+            }
+            return try? researchRecord(run, pin: pin, checks: checks?[run.id] ?? []).summary
         }
     }
 
@@ -63,7 +73,7 @@ extension ServerState {
         return try researchRecord(runs[offset], pin: pin)
     }
 
-    private func researchRecord(_ run: Run, pin: ContextRequest) throws -> Record {
+    private func researchRecord(_ run: Run, pin: ContextRequest, checks: [ModelCallRecord]? = nil) throws -> Record {
         guard homeAgent?.settings.enabled != false, let grant = pin.homeResearch,
               let request = run.submissionID, run.submissionDigest == grant.digest,
               researchSourceAvailable(pin), let chat = app.chats.first(where: { $0.id == run.chatID && $0.archivedAt == nil }),
@@ -79,11 +89,13 @@ extension ServerState {
                   context.traces[run.id]?.completedAtRevision != nil else { throw Abort(.conflict) }
         }
         let reference = HomeResearchReference(workspaceID: pin.scope.workspaceID, taskID: run.id, requestID: request)
+        let delivery = researchDelivery(run.id, checks: checks)
         let summary = HomeResearchSummary(reference: reference, chatID: chat.id, chatTitle: chat.title,
             inputMessageID: run.inputMessageID, route: grant.route, contextRevision: pin.scope.revision,
-            status: run.status, dispatched: call?.dispatchedAt != nil, updatedAt: run.updatedAt,
+            status: run.status, dispatched: delivery.requestsSent > 0, updatedAt: run.updatedAt,
             questionTitle: Self.researchTitle(accepted.message.text),
-            outcomeUnknown: researchFailureReason(for: run) == .deliveryUnknown)
+            outcomeUnknown: researchFailureReason(for: run, delivery: delivery) == .deliveryUnknown,
+            subagents: grant.subagents, requestsSent: grant.subagents == nil ? nil : delivery.requestsSent)
         return Record(summary: summary, chat: chat, input: accepted.index, grant: grant)
     }
 }

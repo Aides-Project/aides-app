@@ -8,13 +8,14 @@ func registerHomeResearchRoutes(_ api: RoutesBuilder, service: AidesService) {
     api.post("preview") { request in
         let device = try await service.authenticatedDevice(request)
         let proposal = try decode(HomeResearchProposal.self, request)
-        guard proposal.sources == nil else { throw Abort(.badRequest) }
+        guard proposal.sources == nil, proposal.subagents == nil else { throw Abort(.badRequest) }
         return try await json(service.researchPreview(proposal, device: device))
     }
     api.post("confirm") { request in
         let device = try await service.authenticatedDevice(request)
         let review = try decode(HomeResearchReview.self, request)
-        guard review.proposal.sources == nil, review.materials == nil else { throw Abort(.badRequest) }
+        guard review.proposal.sources == nil, review.materials == nil,
+              review.proposal.subagents == nil else { throw Abort(.badRequest) }
         return try await json(service.researchConfirm(review, device: device))
     }
     // Never let an older host silently drop the selected sources.
@@ -25,13 +26,29 @@ func registerHomeResearchRoutes(_ api: RoutesBuilder, service: AidesService) {
     api.post("compare", "preview") { request in
         let device = try await service.authenticatedDevice(request)
         let proposal = try decode(HomeResearchProposal.self, request)
-        guard proposal.sources?.count == 2 else { throw Abort(.badRequest) }
+        guard proposal.sources?.count == 2, proposal.subagents == nil else { throw Abort(.badRequest) }
         return try await json(service.researchPreview(proposal, device: device))
     }
     api.post("compare", "confirm") { request in
         let device = try await service.authenticatedDevice(request)
         let review = try decode(HomeResearchReview.self, request)
-        guard review.proposal.sources?.count == 2, review.materials?.count == 2 else { throw Abort(.badRequest) }
+        guard review.proposal.sources?.count == 2, review.materials?.count == 2,
+              review.proposal.subagents == nil else { throw Abort(.badRequest) }
+        return try await json(service.researchConfirm(review, device: device))
+    }
+    // An older host must reject both steps rather than silently decode a
+    // comparison without the extra budget. Search itself is unchanged.
+    api.post("compare", "subagents", "preview") { request in
+        let device = try await service.authenticatedDevice(request)
+        let proposal = try decode(HomeResearchProposal.self, request)
+        guard proposal.sources?.count == 2, proposal.subagents == .v1 else { throw Abort(.badRequest) }
+        return try await json(service.researchPreview(proposal, device: device))
+    }
+    api.post("compare", "subagents", "confirm") { request in
+        let device = try await service.authenticatedDevice(request)
+        let review = try decode(HomeResearchReview.self, request)
+        guard review.proposal.sources?.count == 2, review.materials?.count == 2,
+              review.proposal.subagents == .v1 else { throw Abort(.badRequest) }
         return try await json(service.researchConfirm(review, device: device))
     }
     api.post("detail") { request in
@@ -76,12 +93,36 @@ struct HomeResearchGrant: Codable, Sendable {
     let route: ChatModelRoute
     let digest: String
     var sourceEpoch: String?
+    var subagents: HomeSubagentConsent?
     var replyCallID: UUID?
     var answerDigest: String?
+
+    /// Keep the reviewed permission separate from mutable dispatch receipts.
+    /// A change to both the format number and the grant must also fail closed.
+    func subagentDigest(_ pin: ContextRequest) throws -> String? {
+        guard let subagents else { return nil }
+        guard let epoch = sourceEpoch else { throw StorageError("Missing reviewed sources.") }
+        return try TaskBasis.fingerprint([
+            "research/1", digest, epoch, TaskBasis.fingerprint(subagents), TaskBasis.fingerprint(route),
+            pin.taskID.uuidString, pin.deviceID.uuidString, pin.origin.uuidString, TaskBasis.fingerprint(pin.scope),
+            TaskBasis.fingerprint(pin.selection)
+        ])
+    }
 
     func check(_ pin: ContextRequest) throws {
         let invalid = StorageError("The reviewed research authorization is incomplete.")
         guard var choice = pin.selection, let basis = pin.basis else { throw invalid }
+        if let subagents {
+            guard subagents == .v1, pin.basisVersion == 6, sourceEpoch != nil,
+                  basis.agentVersion == 1, basis.subagentVersion == nil, choice.subagents == nil,
+                  choice.modelID == route.modelID, choice.connectionID == route.connectionID,
+                  choice.credentialRevision == route.credentialRevision,
+                  basis.target.connection == route.connectionID, basis.reviewer?.provider.isLocal != false,
+                  basis.operationGrants == nil, basis.selectedConnectors == nil, basis.namedFile == nil,
+                  basis.displayWidgetStamp == nil, basis.deviceDigest == nil,
+                  pin.editBlock == nil, pin.steeredReplyID == nil, pin.pendingFollowUpAttemptID == nil,
+                  try subagentDigest(pin) == basis.researchSubagentDigest else { throw invalid }
+        }
         if sourceEpoch != nil {
             guard !choice.limitedToMessage, let sources = choice.workspaceSources,
                   let read = basis.workspaceRead, basis.lookupScope == .noDiscovery,
@@ -109,6 +150,17 @@ struct HomeResearchGrant: Codable, Sendable {
     }
 }
 
+extension ContextRequest {
+    /// Live use also depends on claim validation and re-reading both originals
+    /// at handoff. A disabled feature must not prevent loading old receipts.
+    var permitsResearchSubagents: Bool {
+        guard SubagentGrant.available, homeResearch?.subagents == .v1, basisVersion == 6,
+              needsNewApproval != true, editWaitID == nil, steering.sequence == 0,
+              pendingQuestion == nil else { return false }
+        return (try? validateFormat()) != nil
+    }
+}
+
 private struct ResearchTarget {
     let scope: ResolvedScope
     let model: ModelProfile
@@ -133,6 +185,12 @@ private struct ResearchTarget {
 extension ServerState {
     fileprivate func researchTarget(_ proposal: HomeResearchProposal, device: UUID, token: UUID) throws -> ResearchTarget {
         try requirePairedDevice(device)
+        if let consent = proposal.subagents {
+            guard consent == .v1, proposal.sources?.count == 2 else { throw Abort(.badRequest) }
+            guard SubagentGrant.available else {
+                throw Abort(.conflict, reason: "This host does not support read-only comparison subtasks.")
+            }
+        }
         guard workspaceID == proposal.workspaceID, homeAgent?.settings.enabled != false,
               let chat = app.chats.first(where: { $0.id == proposal.chatID && $0.archivedAt == nil }),
               let model = app.models.first(where: { $0.id == proposal.modelID }),
@@ -161,6 +219,7 @@ extension ServerState {
         try requirePairedDevice(pin.deviceID)
         guard let grant = pin.homeResearch, let index = homeRunOffset(pin.taskID),
               runs[index].submissionDigest == grant.digest, runs[index].submissionID != nil,
+              grant.subagents == nil || pin.permitsResearchSubagents,
               grant.route == ChatModelRoute(model, in: app), app.canUse(model, interactively: false),
               researchSourceAvailable(pin) else { throw Abort(.conflict) }
     }
@@ -220,7 +279,8 @@ extension ServerState {
         app.chats[index].messages.append(message)
         try enqueueMessage(message, input: request, replyID: task, deviceID: device,
                            scope: target.scope, model: target.model, hostInfo: hostInfo, submissionDigest: digest,
-                           homeResearch: .init(route: review.route, digest: digest, sourceEpoch: input.sources.map(researchEpoch)))
+                           homeResearch: .init(route: review.route, digest: digest, sourceEpoch: input.sources.map(researchEpoch),
+                                               subagents: input.subagents))
         revise()
         return try researchSummary(.init(workspaceID: input.workspaceID, taskID: task,
                                          requestID: input.requestID), device: device)

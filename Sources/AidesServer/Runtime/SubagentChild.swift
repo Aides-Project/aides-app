@@ -26,6 +26,14 @@ extension SubagentSession {
     }
 
     private func check(_ job: SubagentJob) async throws -> Outcome {
+        if claim.isHomeResearch {
+            guard let comparison else { throw ObsoleteAttempt() }
+            let policy = try researchPolicy(.check(comparison, job), in: await store.snapshot())
+            let output = try await receive(policy)
+            let sources = policy.plan.input.blocks.map { ($0.citation, $0.text) }
+            do { return .report(try SubagentProtocol.report(output, sources: sources, local: false)) }
+            catch { throw Unverified() }
+        }
         let references = try job.references(in: parent)
         var instructions = """
         Read-only subagent. Check just the assigned goal within the original user request.

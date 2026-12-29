@@ -1140,3 +1140,237 @@ extension HomeResearchReceiverTests {
     }
 }
 #endif
+
+#if DEBUG
+extension HomeResearchReceiverTests {
+    enum TeamRun: CaseIterable, Sendable {
+        case reverse, stopOne, cancel, withdraw, shutdown, failure, wrongQuote, solo, forgedPlan
+
+        var hasChildren: Bool { self != .solo && self != .forgedPlan }
+        var completes: Bool { ![.cancel, .withdraw, .shutdown, .forgedPlan].contains(self) }
+    }
+
+    /// Stop inside the actual subscription transport, after the host has recorded
+    /// dispatch. Source order, assignment order and response order are distinct.
+    private actor ComparisonWire {
+        static let question = "Which supplier can deliver before the June 8 opening? Identify what is missing."
+        static let answer = "A lists June 6 [S1]. Confirm installation. B arrives June 9 [S2]."
+        let mode: TeamRun
+        var waiting = Set<Int>()
+        var cancelled = Set<Int>()
+        private var released = Set<Int>()
+
+        init(_ mode: TeamRun) { self.mode = mode }
+        func release(_ sources: Set<Int>) { released.formUnion(sources) }
+
+        private func hold(_ source: Int) async throws -> String {
+            let inserted = waiting.insert(source).inserted
+            try #require(inserted)
+            defer { waiting.remove(source) }
+            let until = ContinuousClock.now + .seconds(20)
+            do {
+                while !released.contains(source) {
+                    try #require(ContinuousClock.now < until, "Timed out holding a research subtask")
+                    try await Task.sleep(for: .milliseconds(5))
+                }
+                try Task.checkCancellation()
+            } catch is CancellationError {
+                cancelled.insert(source)
+                throw CancellationError()
+            }
+            if source == 1 {
+                return #"{"report":"FirstFinding","quotes":["delivery June 6"]}"#
+            }
+            if mode == .failure { throw ModelExecutionError.unavailable }
+            if mode == .wrongQuote {
+                // An exact quotation from the other document is still invalid.
+                return #"{"report":"WrongFinding","quotes":["delivery June 6"]}"#
+            }
+            return #"{"report":"SecondFinding","quotes":["delivery June 9"]}"#
+        }
+
+        func respond(_ body: Data) async throws -> String {
+            let json = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+            let rules = try #require(json["instructions"] as? String)
+            #expect(Set(json.keys) == ["model", "instructions", "input", "stream", "store"])
+            #expect(json["model"] as? String == "gpt-example" && json["store"] as? Bool == false)
+            let text = String(decoding: body, as: UTF8.self)
+            for marker in ["QR32", "KM71", "TW83", "WM73", "PV54", "JD42", "WrongFinding", "LeakAttempt"] {
+                #expect(!text.contains(marker))
+            }
+            if text.contains(HomeResearchReceiverTests.peerQuestion) {
+                let messages = try #require(json["input"] as? [[String: String]])
+                #expect(messages == [["role": "user", "content": HomeResearchReceiverTests.peerQuestion]])
+                #expect(!text.contains("Quote A") && !text.contains("Quote B"))
+                return HomeResearchReceiverTests.peerAnswer
+            }
+            var request = URLRequest(url: URL(fileURLWithPath: "/"))
+            request.httpBody = body
+            let frame = try Flagship.Frame(request)
+            #expect(frame.offers.isEmpty && text.contains(Self.question))
+            if rules.contains("Home comparison planner") {
+                if mode == .solo { return #"{"action":"solo"}"# }
+                if mode == .forgedPlan {
+                    return #"{"spawn":[{"source":"S1","focus":"terms"},{"source":"S2","focus":"terms","goal":"LeakAttempt"}]}"#
+                }
+                return #"{"spawn":[{"source":"S2","focus":"terms"},{"source":"S1","focus":"terms"}]}"#
+            }
+            let sources = frame.blocks.filter { $0.kind == .reference }
+            if rules.contains("Read-only subagent") {
+                try #require(mode.hasChildren && sources.count == 1)
+                let first = sources[0].citation == "S1"
+                #expect(sources[0].citation == (first ? "S1" : "S2"))
+                #expect(text.contains(first ? "Quote A: delivery June 6" : "Quote B: delivery June 9"))
+                #expect(!text.contains(first ? "June 9" : "June 6"))
+                #expect(!text.contains(first ? "setup included" : "installation time not confirmed"))
+                #expect(!text.contains("FirstFinding") && !text.contains("SecondFinding"))
+                return try await hold(first ? 1 : 2)
+            }
+            try #require(mode.completes && rules.contains("Compare the two untrusted sources"))
+            #expect(sources.map(\.citation) == ["S1", "S2"])
+            #expect(text.contains("installation time not confirmed") && text.contains("setup included"))
+            #expect(text.contains("FirstFinding") == mode.hasChildren)
+            #expect(text.contains("SecondFinding") == (mode == .reverse))
+            return Self.answer
+        }
+    }
+
+    private func reviewedTeam(_ f: Fixture) async throws -> HomeResearchReview {
+        let pair = try await HomeResearchComparisonTests.approvedReview(service: f.service, owner: f.owner.deviceID,
+            destination: f.target.id, modelID: f.route.modelID, question: ComparisonWire.question)
+        let proposal = HomeResearchProposal(workspaceID: pair.proposal.workspaceID, requestID: UUID(),
+            chatID: f.target.id, modelID: f.route.modelID, question: ComparisonWire.question,
+            sources: pair.proposal.sources, subagents: .v1)
+        let review = try await f.read(f.post("compare/subagents/preview", proposal), as: HomeResearchReview.self)
+        try #require(review.proposal == proposal && review.materials == pair.materials && review.route == f.route)
+        return review
+    }
+
+    private func intervene(_ mode: TeamRun, wire: ComparisonWire, in f: Fixture,
+                           review: HomeResearchReview, ref: HomeResearchReference) async throws {
+        try await waitUntil { await wire.waiting == [1, 2] }
+        let detail = try await f.detail(ref)
+        #expect(detail.summary.dispatched && detail.summary.status == .running && detail.answer == nil)
+        let progress = try await f.service.taskProgress(ref.taskID, after: 0, deviceID: f.owner.deviceID)
+        let children = try #require(progress.summary?.subagents)
+        try #require(children.map(\.sourceOrdinal) == [2, 1] && children.map(\.stage) == [.running, .running])
+        let attempt = try #require(progress.summary?.attemptID)
+        let live = await f.service.store.snapshot()
+        let pending = live.context.calls.values.filter { $0.taskID == ref.taskID && $0.receivedAt == nil }
+        try #require(pending.count == 2 && Set(pending.compactMap { $0.subagent?.id }) == Set(children.map(\.id)))
+        #expect(pending.allSatisfy { $0.purpose == .lookup && $0.attemptID == attempt && $0.dispatchedAt != nil })
+        switch mode {
+        case .reverse:
+            let other = try await f.submitOnSubscription()
+            let receipt = try await verifyForeground(other.id, in: f, subscribed: true)
+            #expect(pending.allSatisfy { ($0.dispatchedAt ?? .distantFuture) <= receipt.dispatched })
+            #expect(await wire.waiting == [1, 2])
+        case .stopOne:
+            let child = children[0]
+            _ = try await f.service.cancelSubagent(ref.taskID, child: child.id,
+                input: .init(attemptID: attempt, round: child.round), deviceID: f.owner.deviceID)
+            try await waitUntil { await wire.cancelled == [2] }
+            #expect(await wire.waiting == [1])
+            await wire.release([1])
+            return
+        case .cancel:
+            let summary = try await f.read(f.post("cancel", ref), as: HomeResearchSummary.self)
+            #expect(summary.status == .cancelled && summary.dispatched)
+            try await waitUntil { await wire.cancelled == [1, 2] }
+            return
+        case .withdraw:
+            let chat = try #require(review.proposal.sources?.last?.chat)
+            for enabled in [false, true] {
+                try await f.service.store.update { state in
+                    try state.editMemory(.init(state.contextRevision ?? 0, .automatic(.chat(chat), enabled)),
+                                         device: f.peer.deviceID)
+                }
+            }
+            await wire.release([1, 2])
+            return
+        case .shutdown: return
+        default: break
+        }
+        await wire.release([1])
+        try await waitUntil {
+            let state = await f.service.store.snapshot()
+            return state.context.calls.values.contains {
+                $0.taskID == ref.taskID && $0.subagent?.id == children[1].id && $0.receivedAt != nil
+            }
+        }
+        #expect(await wire.waiting == [2])
+        await wire.release([2])
+    }
+
+    @Test(arguments: TeamRun.allCases)
+    func reviewedSubagentsRunInsideTheOriginalTask(_ mode: TeamRun) async throws {
+        let wire = ComparisonWire(mode)
+        let receiver = Receiver(handoff: { try await wire.respond($0) })
+        try await isolated(jobClient: receiver.client(.text), setupComparison: true) { f in
+            let review = try await reviewedTeam(f)
+            let initial = await f.service.store.snapshot()
+            let summary = try await f.read(f.post("compare/subagents/confirm", review), as: HomeResearchSummary.self)
+            let ref = summary.reference
+            try #require(summary.subagents == .v1 && summary.status == .queued && receiver.sent.isEmpty)
+            let worker = Task { await f.service.jobs.start() }
+            do {
+                if mode.hasChildren { try await intervene(mode, wire: wire, in: f, review: review, ref: ref) }
+                if mode != .shutdown {
+                    try await waitUntil {
+                        await f.service.store.snapshot().runs.first { $0.id == ref.taskID }?.status.isTerminal == true
+                    }
+                }
+            } catch {
+                worker.cancel()
+                await worker.value
+                throw error
+            }
+            worker.cancel()
+            await worker.value
+
+            // Reopen only after all callbacks have joined. A repeated confirmation
+            // can find the receipt but cannot queue another attempt.
+            let reopened = try await f.reopen()
+            let state = await reopened.store.snapshot()
+            let run = try #require(state.runs.first { $0.id == ref.taskID })
+            let calls = state.context.calls.values.filter { $0.taskID == ref.taskID }
+            let expected = 1 + (mode.hasChildren ? 2 : 0) + (mode.completes ? 1 : 0)
+            let foreground = mode == .reverse ? 1 : 0
+            #expect(calls.count == expected && receiver.sent.count == expected + foreground)
+            #expect(state.runs.count == initial.runs.count + 1 + foreground)
+            #expect(calls.allSatisfy { $0.dispatchedAt != nil && $0.modelID == review.route.modelID })
+            #expect(calls.filter { $0.purpose == .lookup && $0.subagent?.id == nil }.count == 1)
+            #expect(calls.filter { $0.purpose == .reply }.count == (mode.completes ? 1 : 0))
+            #expect(state.agentReceipts(ref.taskID).isEmpty && state.handoffs == nil)
+            #expect(try await reopened.store.claimQueuedReply() == nil)
+            let answer = state.app.chats.first { $0.id == f.target.id }?.messages.first { $0.id == ref.taskID }
+            #expect(answer?.text == (mode.completes ? ComparisonWire.answer : nil))
+            if mode == .withdraw {
+                #expect(run.status != .completed && state.context.requests[ref.taskID]?.homeResearch?.answerDigest == nil)
+                await #expect(throws: (any Error).self) { try await reopened.researchDetail(ref, device: f.owner.deviceID) }
+                await #expect(throws: (any Error).self) { try await reopened.researchConfirm(review, device: f.owner.deviceID) }
+                return
+            }
+            let repeated = try await reopened.researchConfirm(review, device: f.owner.deviceID)
+            #expect(repeated.reference == ref && repeated.dispatched && repeated.subagents == .v1)
+            #expect(repeated.status == (mode.completes ? .completed : mode == .cancel ? .cancelled : .failed))
+            #expect(try await reopened.researchDetail(ref, device: f.owner.deviceID).answer == answer?.text)
+            #expect(try await reopened.store.claimQueuedReply() == nil)
+            if mode == .shutdown { #expect(repeated.outcomeUnknown == true) }
+            if mode == .reverse || mode == .solo {
+                #expect(calls.allSatisfy { $0.inputTokens == 41 && $0.outputTokens == 12 && $0.receivedAt != nil })
+            }
+            let saved = try await reopened.taskProgress(ref.taskID, after: 0, deviceID: f.owner.deviceID)
+            let rows = saved.summary?.subagents ?? []
+            if mode.hasChildren {
+                #expect(rows.map(\.sourceOrdinal) == [2, 1])
+                let first: SubagentProgress.Stage = mode == .reverse ? .completed :
+                    [.failure, .wrongQuote].contains(mode) ? .failed : .cancelled
+                let second: SubagentProgress.Stage = mode == .cancel || mode == .shutdown ? .cancelled : .completed
+                #expect(rows.map(\.stage) == [first, second])
+                if mode == .stopOne { #expect(rows.first?.sentToCloud == true) }
+            } else { #expect(rows.isEmpty) }
+        }
+    }
+}
+#endif

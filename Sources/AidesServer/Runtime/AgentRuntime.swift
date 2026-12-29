@@ -50,7 +50,7 @@ actor AgentRuntime {
             let preparation = TurnPreparation(claim: claim, gateway: gateway, registry: registry,
                                               clock: clock, useLoop: useLoop)
             if claim.isHomeResearch {
-                try await research(model, in: state)
+                try await research(model, in: state, preparation: preparation)
                 outcome = .completed
             } else if request?.usesPreferredName == true {
                 try await reply(model, plan: state.preferredNamePlan(claim, model: model))
@@ -109,9 +109,18 @@ actor AgentRuntime {
 
     // A research report is one final text response. Do not enter the tool,
     // preview, steering, side-question or corrective generation loops.
-    private func research(_ model: ModelProfile, in state: ServerState) async throws {
-        let plan = try state.homeResearchPlan(claim, model: model)
-        let policy = DispatchPolicy(claim: claim, model: model, plan: plan, registry: registry)
+    private func research(_ model: ModelProfile, in state: ServerState, preparation: TurnPreparation) async throws {
+        let original = try state.homeResearchPlan(claim, model: model)
+        let policy: DispatchPolicy
+        if state.context.requests[claim.run.id]?.homeResearch?.subagents != nil {
+            guard useLoop else { throw ObsoleteAttempt() }
+            let session = SubagentSession(runtime: preparation, model: model, parent: original,
+                                          deadline: clock.now() + .seconds(47))
+            policy = try await session.compareOriginals(in: state)
+        } else {
+            policy = DispatchPolicy(claim: claim, model: model, plan: original, registry: registry)
+        }
+        let plan = policy.plan
         let result = try await gateway.invoke(policy)
         do {
             try await gateway.store.update { live in
@@ -390,8 +399,7 @@ actor AgentRuntime {
             return try await gateway.store.update { state in
                 if self.claim.isHomeResearch {
                     let reason: String
-                    if let id = state.context.requests[self.claim.run.id]?.homeResearch?.replyCallID,
-                       state.context.calls[id]?.dispatchedAt != nil {
+                    if state.researchDelivery(self.claim.run.id).requestsSent > 0 {
                         // Only a definite failure can disambiguate a dispatch
                         // with no saved output. A broken stream cannot.
                         switch error as? ModelExecutionError {

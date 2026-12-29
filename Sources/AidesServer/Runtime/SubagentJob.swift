@@ -90,6 +90,7 @@ struct SubagentSession: Sendable {
     let model: ModelProfile
     let parent: ContextPlan
     let deadline: ContinuousClock.Instant
+    var comparison: HomeComparison?
 
     var claim: ClaimedReply { runtime.claim }
     var store: StateStore<ServerState> { runtime.gateway.store }
