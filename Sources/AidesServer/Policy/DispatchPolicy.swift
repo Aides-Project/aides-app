@@ -57,6 +57,7 @@ struct DispatchPolicy: Sendable {
                                                    messageOnly: pin.basis?.lookupScope == .messageOnly) {
                 throw StorageError(TurnOmission.cloudRangeNotice)
             }
+            if claim.isHomeResearch { try validateHomeResearchPlan(in: state) }
             if let pin = state.context.requests[claim.run.id], pin.usesPreferredName {
                 try validatePreferredName(pin, in: state)
             }

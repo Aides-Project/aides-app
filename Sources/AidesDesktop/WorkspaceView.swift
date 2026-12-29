@@ -242,7 +242,7 @@ struct WorkspaceView: View {
 
     private var homeSelectionReady: Bool {
         readyForInstall && !workspace.home.isRechecking && !showsSettings && !showsChatSearch &&
-            !errorBlocked && homeProject == nil
+            !errorBlocked && homeProject == nil && !homeReading.research.presented
     }
 
     private func resumeHomeSelection() {

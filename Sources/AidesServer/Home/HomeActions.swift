@@ -4,6 +4,7 @@ import Vapor
 
 func registerHomeRoutes(_ api: RoutesBuilder, service: AidesService) {
     let home = api.grouped("home")
+    registerHomeResearchRoutes(home.grouped("research"), service: service)
     home.get { request in
         let device = try await service.authenticatedDevice(request)
         return try await json(service.homeSnapshot(device))

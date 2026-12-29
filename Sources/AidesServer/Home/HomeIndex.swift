@@ -286,6 +286,10 @@ extension ServerState {
         try requirePairedDevice(device)
         guard let workspaceID else { throw Abort(.conflict) }
         var result = HomeAgentSnapshot(workspaceID: workspaceID, revision: app.revision)
+        if homeAgent?.settings.enabled != false && conversationID == nil {
+            result.research = researchSummaries(for: device)
+            result.researchComparison = true
+        }
         guard let ledger = homeAgent, ledger.workspace == workspaceID else { return result }
         result.settings = ledger.settings
         result.settings.notifications = ledger.devices.contains(device)

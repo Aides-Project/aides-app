@@ -66,6 +66,9 @@ struct ContextRows: Sendable {
     var followUpOwners = [FollowUpKey: UUID]()
     // Ephemeral indexes, rebuilt once at startup. Runs are append-only.
     var homeWaiting: Set<Int>?
+    // Rebuilt once on open. Appending a research run updates this index in
+    // the admission transaction. Every projection rechecks the live grant.
+    var homeResearchOffsets: [Int] = []
     var homeRevision: Int?
     // Candidate for an empty sync commit, set only by a dedicated Home write.
     var homeWriteRevision: Int?
@@ -233,6 +236,7 @@ extension ServerState: WorkspaceRowDelta {
         try validateAccounts()
         try validateReviewCalls()
         context.taskStorage = try validateRuns()
+        context.homeResearchOffsets = runs.indices.filter { context.requests[runs[$0].id]?.homeResearch != nil }
         guard !requiresTaskHistory || context.taskStorage.required else {
             throw StorageError("The protected task history is missing. The workspace was preserved.")
         }

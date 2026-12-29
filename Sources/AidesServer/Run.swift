@@ -73,6 +73,12 @@ struct Run: Codable, Identifiable, Sendable {
               authority == Authority(request) else { throw StorageError("The original run authorization is missing or changed.") }
         guard let request else { return }
         try request.validateFormat()
+        if let research = request.homeResearch {
+            guard let submissionID, submissionDigest == research.digest,
+                  inputMessageID == ChatSubmission.messageID(device: request.deviceID, chat: chatID, request: submissionID) else {
+                throw StorageError("The original research submission changed.")
+            }
+        }
         try request.editIntent?.checkSource(request, run: self)
         guard request.origin == inputMessageID, request.taskID == id, request.scope.chatID == chatID,
               request.modelID == modelID else { throw StorageError("The run does not match its original request.") }
@@ -96,6 +102,10 @@ struct Run: Codable, Identifiable, Sendable {
 }
 
 extension Run {
+    // A typed failure may end the stream before a ModelOutput exists.
+    // Preserve that fact without inventing either a report or usage.
+    static let researchResponseFailed = "researchResponseFailed"
+
     var projectEditHistory: UUID? { status == .completed ? editInquiry?.source : nil }
 
     func summary() -> RunSummary {
@@ -120,6 +130,30 @@ extension Run {
         result.projectEditAccessNeeded = projectEditAccessNeeded
         result.projectEditHistory = projectEditHistory
         return result
+    }
+}
+
+extension ServerState {
+    // The optional local review has its own call. Only the approved reply's
+    // dispatch without a receipt makes the provider outcome unknown.
+    func researchFailureReason(for run: Run) -> ProgressReason? {
+        guard run.status == .failed || run.status == .waiting,
+              let pin = context.requests[run.id], let grant = pin.homeResearch else { return nil }
+        if run.error != Run.researchResponseFailed,
+           let id = grant.replyCallID, let call = context.calls[id],
+           call.taskID == run.id, call.attemptID == pin.attemptID, call.purpose == .reply,
+           call.modelID == pin.modelID, call.dispatchedAt != nil, call.receivedAt == nil {
+            return .deliveryUnknown
+        }
+        return run.status == .failed ? .unavailable : .interrupted
+    }
+
+    func runSummary(_ run: Run) -> RunSummary {
+        var summary = run.summary()
+        if let reason = researchFailureReason(for: run) {
+            summary.error = reason == .deliveryUnknown ? RunSummary.researchOutcomeUnknown : RunSummary.researchNoReport
+        }
+        return summary
     }
 }
 
@@ -148,6 +182,7 @@ extension RunSummary {
         result.hasOperationDetails = hasOperationDetails
         result.projectEditReview = projectEditReview
         if let issue = projectEditPlanningIssue { result.error = issue.rawValue }
+        if let researchFailure { result.error = researchFailure }
         if status == .failed, error == Self.reselectForNewMessage { result.error = Self.reselectForNewMessage }
         if modelID == nil, projectEditReview == false, status == .failed,
            error == "Save could not be verified. Check the destination before trying again." {

@@ -51,6 +51,17 @@ extension ServerState {
     func projectedMessage(_ original: Message, chatID: UUID, deviceID: UUID?, handoff: HandoffDisplay? = nil) -> Message {
         var message = original
         message.discardPrivateReply()
+        // A report can quote both originals. The shared chat and the private
+        // Home view must lose those quotations together, including in deltas.
+        if message.role == .assistant, let pin = context.requests[message.id],
+           let grant = pin.homeResearch, grant.sourceEpoch != nil {
+            guard pin.scope.chatID == chatID, let deviceID, (try? requirePairedDevice(deviceID)) != nil,
+                  researchSourceAvailable(pin), grant.answerDigest == LocalImport.digest(Data(message.text.utf8)) else {
+                let hidden = message.text.range(of: #"\p{Han}"#, options: .regularExpression) != nil
+                    ? "来源已不可用。" : "The source is no longer available."
+                return Message(hidden, role: .assistant, now: message.createdAt, id: message.id)
+            }
+        }
         // Never trust a cached or imported wire projection. Both endpoints
         // are rebuilt only from the server's private ledger for this caller.
         message.handoff = nil

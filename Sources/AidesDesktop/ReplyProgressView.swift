@@ -167,7 +167,9 @@ struct ReplyProgressView: View {
 
     private func disclosure(_ event: TaskProgress?) -> some View {
         let title: String
-        if task.projectEditReview == true {
+        if task.researchFailure == RunSummary.researchOutcomeUnknown {
+            title = L10n.text("Result unknown")
+        } else if task.projectEditReview == true {
             title = ccText("File changes awaiting review", "文件更改待确认")
         } else if turn != nil, task.hasOperations == true || event?.operation != nil || event?.workers?.isEmpty == false {
             title = L10n.text("Recorded steps")
@@ -212,7 +214,8 @@ struct ReplyProgressView: View {
 
     @ViewBuilder private var retrySteps: some View {
         Text(ccText("Couldn’t load the steps.", "未能读取执行步骤。")).foregroundStyle(DesktopWarning())
-        Button(L10n.text("Retry")) { retryID += 1 }.desktopLink()
+        Button(task.researchFailure == nil ? L10n.text("Retry") : L10n.text("Reload details")) { retryID += 1 }
+            .desktopLink()
     }
 
     private var steps: some View {
@@ -225,7 +228,11 @@ struct ReplyProgressView: View {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(step.date.formatted(.dateTime.hour().minute().second().locale(L10n.locale))).monospacedDigit().fixedSize()
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(L10n.text(activity.title))
+                        if step.reason == .deliveryUnknown, task.researchFailure == RunSummary.researchOutcomeUnknown {
+                            Text(L10n.text("Result unknown"))
+                        } else {
+                            Text(L10n.text(activity.title))
+                        }
                         if step.operation != nil && step.phase == .verified {
                             Label(L10n.text("Verified"), systemImage: "checkmark")
                         }
@@ -288,27 +295,17 @@ struct ReplyRecovery: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if task.hasOperations == true || event?.operation != nil {
+            if let guidance = task.researchFailure {
+                Text(L10n.error(guidance)).foregroundStyle(DesktopWarning())
+                checkOutcome
+            } else if task.hasOperations == true || event?.operation != nil {
                 Text(L10n.text("Review the project settings before sending a new request."))
             } else if task.status == .waiting {
                 if event?.unresolvedDelivery == true {
                     Text(ccText("Delivery is unconfirmed. This request may already count toward usage. Check the recorded outcome before making a new request.",
                                 "尚未确认请求是否送达，可能已计入用量。请先核对结果，再决定是否另发请求。"))
                         .foregroundStyle(DesktopWarning())
-                    if let session = ChatSession(workspace) {
-                        Button(L10n.text("Check recorded outcome")) {
-                            Task { await workspace.refreshHandoff(session: session) }
-                        }
-                        if !archived {
-                            Button(L10n.text("Cancel run")) {
-                                Task {
-                                    guard ChatSession(workspace) == session,
-                                          workspace.taskProgress?[task.id] == event else { return }
-                                    await workspace.cancel(task.id)
-                                }
-                            }
-                        }
-                    }
+                    checkOutcome
                 } else if event?.requiresReview == true {
                     Text(L10n.text("Review your sources and send a new message to continue."))
                     reviewAction
@@ -337,6 +334,23 @@ struct ReplyRecovery: View {
         .desktopUIFont(.callout)
         .desktopLink()
         .disabled(workspace.isWorking)
+    }
+
+    @ViewBuilder private var checkOutcome: some View {
+        if let session = ChatSession(workspace) {
+            Button(L10n.text("Check recorded outcome")) {
+                Task { await workspace.refreshHandoff(session: session) }
+            }
+            if task.status == .waiting && !archived {
+                Button(L10n.text("Cancel run")) {
+                    Task {
+                        guard ChatSession(workspace) == session,
+                              workspace.taskProgress?[task.id] == event else { return }
+                        await workspace.cancel(task.id)
+                    }
+                }
+            }
+        }
     }
 
     @ViewBuilder private var reviewAction: some View {

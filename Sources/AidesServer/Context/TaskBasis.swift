@@ -377,6 +377,11 @@ extension ContextRequest {
             }
             if lookup.canDiscover && !lookup.named { lookup = .noToolsOrMethods }
         }
+        let comparison = homeResearch?.sourceEpoch != nil
+        if comparison {
+            guard lookup.canDiscover || lookup == .noDiscovery else { throw Abort(.badRequest) }
+            lookup = .noDiscovery
+        }
         let pickedFolders = namedFile != nil
         let messageOnly = lookup == .messageOnly || lookup.named || listOnly
         let recall: RecallPolicy = selection?.selectedOnly == true ? .selectedOnly :
@@ -439,7 +444,7 @@ extension ContextRequest {
         }
         // Greetings never enter lookup. Do not hash the full installation set
         // to grant capabilities this turn cannot use.
-        let skipCatalog = lookup == .messageOnly || (selection == nil && TurnSession.isGreeting(message.text))
+        let skipCatalog = comparison || lookup == .messageOnly || (selection == nil && TurnSession.isGreeting(message.text))
         for binding in skipCatalog ? [] : state.bindings ?? [] where binding.enabled && state.componentsAllowed(binding) && state.bindingInTime(binding.id) && binding.area == scope.areaID &&
             (binding.projects.isEmpty || binding.projects.contains(where: { $0 == scope.projectID })) {
             // A contrast can only narrow one explicit grant. Check exact
@@ -537,7 +542,7 @@ extension ContextRequest {
         let reviewer = state.app.models.first { $0.id == reviewModelID }.map(TaskBasis.Model.init)
         guard reviewer?.id == reviewModelID else { throw StorageError("The review model is unavailable.") }
         let refiner = state.app.models.first { $0.id == state.refinementModelID }.map(TaskBasis.Model.init)
-        basisVersion = projectWork == nil ? 1 : 2
+        basisVersion = authorizationVersion
         basis = TaskBasis(target: .init(model), method: state.app.cloudConnection(for: model)?.method,
             reviewer: reviewer, refiner: refiner, refinementEpoch: state.refinementEpoch,
             automaticEpochs: scope.path.map { state.automaticEpochs?[$0] },
@@ -562,7 +567,10 @@ extension ContextRequest {
         if !allowDocuments { basis?.suppressAutomaticDocuments = true }
         basis?.recall = recall
         basis?.scopedRecall = true
-        if !skipCatalog, !listOnly, !report, !lookup.named, (!exclusive && lookup.canDiscover) || !sources.isEmpty, sensitiveReply == nil, work.handoffID == nil, projectWork == nil,
+        if comparison {
+            let reviewed = try WorkspaceReadBasis(research: sources, revision: cutoff)
+            basis?.workspaceRead = reviewed
+        } else if !skipCatalog, !listOnly, !report, !lookup.named, (!exclusive && lookup.canDiscover) || !sources.isEmpty, sensitiveReply == nil, work.handoffID == nil, projectWork == nil,
            selection?.analysisDocuments == nil, selection?.canvasSummary == nil, selection?.canvasRevision == nil,
            local || selection?.lookup == true || selection?.workspaceSources != nil ||
             (try? AreaHandoffIntent.parse(message.text, areas: state.app.areas)) != nil {
@@ -584,6 +592,11 @@ extension ContextRequest {
     }
 
     func validateFormat() throws {
+        guard (basisVersion == 3 || basisVersion == 4) == (homeResearch != nil),
+              homeResearch == nil || basisVersion == authorizationVersion else {
+            throw StorageError("The research authorization is missing or changed.")
+        }
+        if let homeResearch { try homeResearch.check(self) }
         if let selection, selection.limitedToMessage {
             guard let basis, selection.compatibleWithMessageOnly || selection.compatibleWithPreferredName, selection.revision == scope.revision,
                   selection.preferenceRevision == preferenceRevision, basis.lookupScope == .messageOnly,
@@ -663,7 +676,7 @@ extension ContextRequest {
         } else if basisVersion == 2 { throw CheckpointError() }
         switch (basisVersion, basis) {
         case (nil, nil): return // The old format has no task-specific source ceiling.
-        case (1, let basis?), (2, let basis?):
+        case (1, let basis?), (2, let basis?), (3, let basis?), (4, let basis?):
             guard basis.target.id == modelID, basis.reviewer?.id == reviewModelID,
                   basis.target.window == contextLength, basis.automaticEpochs.count == scope.path.count,
                   basis.selectionDigest == (try TaskBasis.fingerprint(selection)),

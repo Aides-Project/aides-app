@@ -86,6 +86,9 @@ public struct ModelRequest: Sendable {
     // Direct inference callers retain their ordinary model/cancellation errors.
     package var recordsLocalFailureUsage = false
     package var homePurpose: HomeInferencePurpose?
+    // A research report must be a completed answer. Ordinary conversations
+    // can still show the provider's refusal as a reply.
+    package var rejectsProviderRefusal = false
 
     public init(
         provider: ModelProvider, endpoint: URL, model: String, apiKey: String? = nil, context: ModelContext,
@@ -117,6 +120,7 @@ public struct ModelRequest: Sendable {
         if let cloudMethod, cloudMethod.executionProvider != provider {
             throw ModelExecutionError.invalidConfiguration
         }
+        if rejectsProviderRefusal && provider != .chatGPT { throw ModelExecutionError.invalidConfiguration }
         guard provider == .mlx
             ? localModel?.modelID == model && localModel?.directory.isFileURL == true && endpoint.isFileURL && apiKey == nil
             : localModel == nil else {
