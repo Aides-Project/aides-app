@@ -2507,11 +2507,14 @@ extension HomeResearchReceiverTests {
     // not instructions to leave something out of the published answer.
     private static let excludeAnswer = [
         "主答不能看两份原文，只能拿到核对结果。",
-        "The model writing the final answer must not receive either original."
+        "The model writing the final answer must not receive either original.",
+        "核对员能看附记，最后撰写报告的模型连看都不可以。"
     ]
     private static let excludeReviewers = [
         "我的备注仅供主答阅读，两位核对助手都不应收到。",
-        "Only the person preparing the final answer may read my note. Neither reviewer may see it."
+        "Only the person preparing the final answer may read my note. Neither reviewer may see it.",
+        "I authorize the writer but neither of the two assistants to read this addendum.",
+        "The person assigned the first offer has no access to my supplement."
     ]
     private static let excludePlanning = [
         "规划阶段不得使用交货代号。",
@@ -2671,7 +2674,7 @@ extension HomeResearchReceiverTests {
             for approved in packets {
                 let vetoes = Self.excludeAnswer + Self.excludeReviewers + (approved == nil ? Self.excludePlanning : [])
                 for veto in vetoes {
-                    let instruction = "Check delivery for FirBrook.\n" + veto
+                    let instruction = veto + "\nCheck delivery for FirBrook."
                     let changed = try approved.map { try reviewerVetoPacket($0, instruction: instruction) }
                     let text = changed?.question(for: .answer) ?? instruction
                     if changed == nil { try #require(ComparisonDraft.inline(text) == nil) }

@@ -33,13 +33,20 @@ extension ModelInputAudience {
         // A role can be named by the job it performs. Neither a role nor
         // a processing verb in isolation means disclosure is restricted.
         private enum Signal: String, CaseIterable {
-            case writer = #"主(?:模型|代理|助手|答)|(?:最后|最终|末)(?:一次|一轮|轮|阶段|一步)?(?:生成|答复|合稿|成稿|汇总|整合)|(?:汇总|整合|综合|合并)(?:结果|报告|意见|答复)的|父(?:模型|代理|任务)|执笔|撰稿|主回答者|协调(?:者|员|模型)|(?:汇总|整合|归纳|综合|合并)(?:者|人|时|阶段|的|模型)|(?:写|撰写|生成|给出|负责).{0,10}(?:答复|答案|回复|结论)|\b(?:(?:main|final|closing|last) (?:model|agent|assistant)|(?:final|closing|last) (?:pass|call|generation|synthesis)|parent|coordinator|summari[sz]er|synthesi[sz]er|writer|author|lead(?: agent| reviewer)?|(?:put|pull)\w* .{0,18}together|(?:writ|draft|prepar|produc)\w* .{0,18}(?:answer|report|response|summary|verdict|decision|conclusion)|(?:combin|merg|consolidat|synthesi[sz])\w* .{0,16}(?:results?|reports?|findings|checks?|answers?))\b"#
+            case writer = #"主(?:模型|代理|助手|答)|(?:最后|最终|末)(?:一次|一轮|轮|阶段|一步)?(?:生成|答复|合稿|成稿|汇总|整合)|(?:汇总|整合|综合|合并)(?:结果|报告|意见|答复)的|父(?:模型|代理|任务)|执笔|撰稿|主回答者|协调(?:者|员|模型)|(?:汇总|整合|归纳|综合|合并)(?:者|人|时|阶段|的|模型)|(?:写|撰写|生成|给出|负责).{0,10}(?:答复|答案|回复|结论|报告)|\b(?:(?:main|final|closing|last) (?:model|agent|assistant)|(?:final|closing|last) (?:pass|call|generation|synthesis)|parent|coordinator|summari[sz]er|synthesi[sz]er|writer|author|lead(?: agent| reviewer)?|(?:put|pull)\w* .{0,18}together|(?:writ|compos|draft|prepar|produc)\w* .{0,18}(?:answer|report|response|summary|verdict|decision|conclusion)|(?:combin|merg|consolidat|synthesi[sz])\w* .{0,16}(?:results?|reports?|findings|checks?|answers?))\b"#
             case delegation = #"调度|规划|拆分任务|(?:任务|工作|人员|人手|职责)分配|分配(?:任务|工作|人员|人手|职责)|(?:分|派)(?:活|工)|(?:制定|决定|安排)(?:任务|分工)?方案[^,，]{0,8}(?:请求|阶段|模型)|派发|分派|(?:分|派|分配|分好|安排)(?:完|好)?(?:工作|任务)|\b(?:planner|planning|delegation|allocator|dispatcher|(?:task |work |job )?assignment decisions?|task assignment|(?:hand|give)\w* out .{0,16}(?:jobs?|tasks?|work)|(?:decid|choos)\w* (?:who|how)|(?:decid\w*|choos\w*) .{0,18}(?:split|assign|divid|delegat)\w*|(?:divid|assign|delegat|distribut|splitt?)\w* .{0,14}(?:work|jobs?|tasks?)|(?:jobs|tasks|work) (?:are |is |have been )?(?:assigned|divided|delegated|split|allocated))\b"#
-            case reviewer = #"助手|(?:[一二两12](?:位|名|个)|派出[^,，]{0,5})\s*ai|子(?:模型|代理|任务)|(?:审阅|复核|审核|核对|核价|核验|核查|检查)(?:人|员|者|[^，,]{0,12}的(?:那[个位]|人))|另[一外]|(?:第?[一二两12])(?:位|名|个|号|人|方|组)|\b(?:child(?:ren)?|reviewer|assistant|worker|checker|(?:sub[- ]?)?agent|subtask|reader|helper|auditor|verifier|teammate)s?\b"#
+            case reviewer = #"助手|单项(?:模型|核对|检查)|\b(?:person|one|individual) (?:assigned|reviewing|checking|responsible for) (?:the )?(?:first|second|other|opposite) (?:bid|offer|document|file|price|item|quote|estimate|proposal|source|record|revision)s?\b|(?:[一二两12](?:位|名|个)|派出[^,，]{0,5})\s*ai|子(?:模型|代理|任务)|(?:审阅|复核|审核|核对|核价|核验|核查|检查)(?:人|员|者|[^，,]{0,12}的(?:那[个位]|人))|另[一外]|(?:第?[一二两12])(?:位|名|个|号|人|方|组)|\b(?:child(?:ren)?|reviewer|assistant|worker|checker|(?:sub[- ]?)?agent|subtask|reader|helper|auditor|verifier|teammate)s?\b"#
             case input = #"提示(?:词|里)|上下文|输入|请求体|收件|接收方|(?:传入|送入|送给|接收的|收到的)(?:资料|文本|材料)|\b(?:prompt|context|input|recipient|handoff)s?\b"#
-            case output = #"(?:面向|发给|给)(?:我|用户|客户)的[^,，]{0,6}(?:表格|成稿|终稿|文案|报告)|(?:给我|给客户|面向用户)[^,，]{0,10}(?:看|输出|答复|结果|回复|摘要)|(?:输出|回复|答复|答案|摘要|结果)(?:给|中|里|内|时|内容|的)|\b(?:in|from|of|for) (?:the |your |my )?(?:(?:main|final|last|closing) model['’]s )?(?:final |written |public |published |printed )?(?:output|answer|summary|report|response|reply|customer|client)\b"#
+            case output = #"(?:面向|发给|给)(?:我|用户|客户)的[^,，]{0,6}(?:表格|成稿|终稿|文案|报告)|(?:给我|给客户|面向用户)[^,，]{0,10}(?:看|输出|答复|结果|回复|摘要)|(?:输出|回复|答复|答案|摘要|结果|小结|总结|终稿|成稿|比较表)(?:给|中|里|内|时|内容|的)|\b(?:in|from|of|for) (?:the |your |my )?(?:(?:main|final|last|closing) model['’]s )?(?:final |written |public |published |printed )?(?:output|answer|summary|report|response|reply|customer|client)\b"#
             case readDenied = #"(?:切断|阻断|撤销|收回|取消)[^,，]{0,28}?(?:读取|查阅|访问)|(?:没(?:有)?|无)(?:查看|查阅|阅读|读取|访问)权|(?:不(?:得|准|可|许|能|应|该|让|要)|禁止|无权|别|请勿|勿|没(?:有)?(?:权限|权利))[^,，]{0,18}?(?:看到?|读|接触|碰|获取|接收|收到|拿到|获悉|知道|获知|知情|访问|可见)|(?:看|收|读|拿)不到|\b(?:no|without|denied|lack\w*|not (?:have|be given|be granted|gain|retain)|cannot (?:have|gain)) (?:any )?(?:clearance|access|permission)\b|\b(?:not allowed|not permitted|not entitled|no \w+ (?:is allowed|is permitted)) to (?:see|hear|read|receive|learn|know|access)\b|\b(?:must not|cannot|can['’]t|should not|may not|never|do not|don['’]t) (?:be (?:able|allowed) to |let [^,]{0,28} )?(?:see|read|view|access|receive|know|learn|obtain|get|touch)\b"#
             case revoked = #"\b(?:revok\w*|withdraw\w*|deny|denied|block\w*|cut off) (?:[\w’']+ ){0,4}access\b|\b(?:neither|no) (?:\w+ ){1,4}(?:(?:has|have) (?:permission|clearance|the right|access) to |(?:should|may|can|must|is to|will) )?(?:access|see|read|receive|get|know|learn|obtain)\b"#
+            // Capture the addressee of a disclosure. This is distinct from
+            // the actor allowed to calculate, edit or publish an output.
+            case exclusiveReader = #"(?:只|仅|唯)(?:准|可|允许|能)?(?:供|让|给|限于)([^,，]{1,32}?)(?:查看|接收|阅读|看|(?<!只)读|知道|知悉|获知)|\b(?:for|to) ((?:[\w-]+ ){0,6}[\w-]+)(?:['’]s|s['’]) (?:eyes|use) only\b"#
+            case deniedReader = #"(?:没有?|未|不)(?:曾|再)?(?:授权|许可|准许|同意)([^，,]{1,24}?)(?:接收|查看|获知|阅读|读|看|接触|收到|拿到)|\b(?:neither|none) (?:of )?((?:[\w-]+ ){1,6})to (?:access|see|read|receive|get|learn|know|obtain)\b"#
+            case deniedDestination = #"(?:不|别|不得|不能|禁止|不准|请勿)(?:再)?(?:发给|给|交给|提供给|送给|递给|告诉|传给)([^，,]{1,28})|\b(?:withheld|kept|hidden|concealed) (?:away )?from ((?:[\w-]+ ){0,5}[\w-]+)\b"#
+            case reversedDenial = #"(?:连|就连)?(?:看|读|接触|知道|访问|接收|拿到)(?:一下|一眼|到)?(?:都|也)(?:不行|不允许|不可以|不准|不可|不许)"#
+            case noInclusion = #"(?:禁止|不得|不能|不准|不要|勿|别)[^,，]{0,22}(?:列入|写入|放进|塞进|加入|纳入|附入|附加|包含|出现)|\b(?:must|may|should|can) ?not (?:enter|appear|be included|be present)\b"#
             case redaction = #"(?:遮|抹|删|涂|隐|擦|拿|去|摘|剔)(?:盖|蔽|掉|去|除|黑|住)|脱敏|打码|隐藏|屏蔽|隐去|移除|过滤|\b(?:redact|mask|obscure|saniti[sz]e|censor|strip|scrub|blank|black|filter|cut|cross|remove|hide|withhold)(?:d|ed|ing|en)?\b"#
             case copyRestriction = #"(?:拿|看|收到|接收|读到)(?:到|的)?(?:无|不含|没有|删去|去掉)[^,，]{1,16}的(?:版本|副本|材料|资料)|\b(?:version|copy|text|message|document|prompt|input|context) (?:without|omitting|excluding|minus)\b"#
             case exclude = #"(?:保密|瞒着?|不知情|蒙在鼓里|不可见|不能出现|不(?:(?:得|能|可)(?:包含|含)|[^,，]{0,16}(?:放入|写进|带入)))|\b(?:off[- ]limits|in the dark|blind to|not (?:be )?(?:privy|visible|accessible|available|disclosed|shared|given|shown)|(?:keep|kept|stay|remain|leave|left|hold|held)\b.{0,62}\b(?:away|out|from|hidden|blind|unaware)|excluded? from|barred from|private to|confidential to|may not contain|must not (?:contain|include))\b"#
@@ -68,6 +75,34 @@ extension ModelInputAudience {
             signals[signal]?.firstMatch(in: text, range: span) != nil
         }
 
+        // Resolve the direction of an access rule before combining roles.
+        // A person allowed to read is not a person forbidden to read.
+        // An exclusive reader excludes the other roles, never grants access.
+        private var directedExclusions: Set<Recipient> {
+            var denied = Set<Recipient>()
+            for relation in [Signal.exclusiveReader, .deniedReader, .deniedDestination] {
+                guard let expression = signals[relation] else { return [.parent, .reviewer] }
+                expression.enumerateMatches(in: text, range: range) { match, _, _ in
+                    guard let match else { return }
+                    for index in 1..<match.numberOfRanges {
+                        let actor = match.range(at: index)
+                        guard actor.location != NSNotFound else { continue }
+                        var recipients = Set<Recipient>()
+                        if has(.writer, in: actor) { recipients.insert(.parent) }
+                        if has(.reviewer, in: actor) { recipients.insert(.reviewer) }
+                        if has(.delegation, in: actor) { recipients.insert(.planner) }
+                        guard !recipients.isEmpty else { continue }
+                        if relation == .exclusiveReader {
+                            denied.formUnion(recipients == [.parent] ? [.reviewer] : [.parent])
+                        } else {
+                            denied.formUnion(recipients)
+                        }
+                    }
+                }
+            }
+            return denied
+        }
+
         // Connect a timing constraint to the disclosure, not to a price
         // change in one phrase and permission to read in another.
         private var deferredInput: Bool {
@@ -88,11 +123,13 @@ extension ModelInputAudience {
             let worker = has(.reviewer)
             let channel = has(.input)
             guard plan || parent || worker || channel || text.contains("模型") || text.contains(/\bmodels?\b/) else { return [] }
-            let noAccess = has(.readDenied) || has(.revoked)
-            let hidden = has(.exclude) || channel && has(.omitted)
+            let direct = directedExclusions
+            if !direct.isEmpty && direct != [.planner] { return direct }
+            let noAccess = has(.readDenied) || has(.revoked) || has(.reversedDenial)
+            let hidden = has(.exclude) || channel && (has(.omitted) || has(.noInclusion))
             let redact = has(.redaction)
             let deferUntilAssigned = plan && (has(.timeGate) || has(.delayed) && deferredInput)
-            let delivery = has(.deliveryVeto) || has(.copyRestriction) && (has(.release) || worker)
+            let delivery = !direct.isEmpty || has(.deliveryVeto) || has(.copyRestriction) && (has(.release) || worker)
             guard noAccess || hidden || redact || deferUntilAssigned || delivery else { return [] }
             // "Remove it from my answer" concerns output. Redacting
             // *before* submission or withholding access concerns input.
@@ -104,7 +141,7 @@ extension ModelInputAudience {
             // reviewer veto. Delaying disclosure until assignment is different.
             if worker {
                 guard plan else { return [.reviewer] }
-                let restrictions: [Signal] = [.readDenied, .revoked, .exclude, .redaction, .deliveryVeto, .copyRestriction]
+                let restrictions: [Signal] = [.readDenied, .revoked, .reversedDenial, .exclude, .redaction, .deliveryVeto, .copyRestriction, .deniedDestination, .deniedReader]
                 let directed = phrases.filter { phrase in restrictions.contains { has($0, in: phrase) } }
                 if directed.isEmpty && !deferUntilAssigned { return [.reviewer] }
                 for phrase in directed {
