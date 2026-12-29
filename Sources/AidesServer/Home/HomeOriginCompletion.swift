@@ -55,7 +55,7 @@ extension HomeListIntent {
         guard !quoted, !subject.ambiguous else { return nil }
         let field = language.text
             .replacing(/^(?:(?:i (?:meant|mean)|change|just) )(?:the )?|^the |^(?:我)?(?:是说|说的是|想换的是|改的是)/, with: "")
-            .replacing(/ only$/, with: "")
+            .replacing(/\s+only$/, with: "")
         if let role = Self.roleName(field) { return role }
         // Resolve a role description only in response to a pending role
         // question. Neither a second device nor a new filter is allowed.
