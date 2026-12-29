@@ -298,6 +298,45 @@ struct RecordBindingTests {
         }
     }
 
+    @Test func aDomainOrSecondLabelCannotSelectAnOwner() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let (seed, _) = try await prepare(f, "Check the two indexes.")
+        var ops = seed.catalog.operations.filter(\.explicit)
+        try #require(ops.count == 2)
+        ops[0].localListNoun = "蓝卡"
+        ops[1].localListNoun = "红卡"
+        ops[0].listFieldChoices = ["hue":["dark","light"]]
+        let exact: CJ = .object(["filter":.object(["title":.string("North")]),"limit":.int(1)])
+        let wrong: CJ = .object(["filter":.object(["title":.string("East")]),"limit":.int(1)])
+        func rule(_ q: String, _ offered: [ComponentContextRead]) -> ReadConditions {
+            ReadConditions(q,operations:offered,cloudLists:true)
+        }
+        let ask = "Is the card called North in \(ops[0].component) dark or light?"
+        let answer = rule(ask,ops)
+        #expect(answer.recordRestriction?.requestedColumn == "hue")
+        #expect(!answer.forbidden && answer.permitsPage(ops[0],input:exact))
+        #expect(!answer.permitsPage(ops[1],input:exact) && !answer.permitsPage(ops[0],input:wrong))
+        let unaddressed = "Is the card called North dark or light?"
+        #expect(rule(unaddressed,ops).forbidden)
+        ops[0].listFieldChoices["note"] = ["light","dark"]
+        #expect(rule(ask,ops).forbidden)
+        let two = "核对红卡与蓝卡两份列表，不是 East，标题为「North」。分别确认是否存在。"
+        for order in [ops,Array(ops.reversed())] {
+            let pair = rule(two,order)
+            #expect(!pair.forbidden && pair.recordRestriction?.targets.count == 2)
+            for op in order {
+                #expect(pair.permitsPage(op,input:exact) && !pair.permitsPage(op,input:wrong))
+                #expect(rule(two,[op]).forbidden)
+            }
+            for conflict in ["核对红卡与红卡两份列表，标题是 North。分别说有没有。",
+                             "核对红卡与蓝卡两份列表，标题为 East，不是 East。分别说有没有。",
+                             "核对红卡与蓝卡两份列表，标题为 East，标题为 North。分别说有没有。"] {
+                #expect(rule(conflict,order).forbidden)
+            }
+        }
+    }
+
     @Test func aCorrectionAndMissPolicyDoNotSupplyExtraRows() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
