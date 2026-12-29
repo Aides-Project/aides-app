@@ -1000,6 +1000,22 @@ struct TurnSession: Sendable {
     let deadline: ContinuousClock.Instant
     private let now: @Sendable () -> ContinuousClock.Instant
     private var selection: TurnSelection? { request.selection }
+
+    // The remote recipient may use only an explicitly chosen, still
+    // eligible storage read. These checks do not grant discovery.
+    private func approvedCloudList(_ op: ComponentContextRead) -> Bool {
+        !local && request.basis?.approvedCloud == true && selection?.lookup == true &&
+            op.explicit && op.binding.eligible && !op.privateTurn && !op.mutatingAction &&
+            op.effects == "read" && ReadConditions.pagedList(op) &&
+            request.basis?.selectedConnectors?.contains(op.binding.id) == true &&
+            selection?.approved.contains(op.binding.id) == true
+    }
+
+    private func approvedCloudGuide(_ id: UUID) -> Bool {
+        selection?.skill == id && selection?.approved.contains(id) == true &&
+            catalog.skills.contains { $0.binding.id == id && $0.binding.eligible } &&
+            catalog.operations.contains(where: approvedCloudList)
+    }
     private var question: String { base.currentMessage.text }
 
     private(set) var targetAvailable = false
@@ -1399,10 +1415,11 @@ struct TurnSession: Sendable {
         }
         // Continue once, from a single verified unfiltered prefix. The
         // requested stride is not a total. A total can only be spent once.
-        if local, let mode = conditions?.continuation, let cap = conditions?.rowCeiling,
+        if let mode = conditions?.continuation, let cap = conditions?.rowCeiling,
            conditions?.methodPages.requiresChoice != true, request.steering.sequence == 0,
            let first = checked.first(where: { $0.operation == .read_operation }), let source = first.target,
            let op = try? catalog.operation(source), ReadConditions.pagedList(op), !op.privateTurn,
+           local || (approvedCloudList(op) && conditions?.permitsSource(.read_operation, source) == true),
            op.descriptor["input"]?["properties"]?["offset"]?["type"] == .string("integer"),
            let revision = op.revision, let page = try verifiedPage(first, revision: revision, cap: cap),
            page.count < page.total {
@@ -2169,14 +2186,17 @@ struct TurnSession: Sendable {
         }
         var projected = Set(fileResults.map(\.source))
         presented.removeAll(keepingCapacity: true)
-        // Loaded local guidance is separate from the six ordinary previews.
-        // Entries and supplements keep their existing grants and digests.
-        // Mark incomplete methods rather than silently dropping exceptions.
-        if local && !usedWorkspace && mailSources.isEmpty {
+        // A preview cannot prove that the planner received a whole method.
+        // Only the approved, selected entry may travel with a cloud list.
+        // Supplements still require the existing local-only capability.
+        if !usedWorkspace && mailSources.isEmpty {
             var space = guidanceBudget
             let methods = items.filter { item in
-                if case .skill = provenance[item.source] { return true }
-                return false
+                guard case let .skill(id, _, part) = provenance[item.source] else { return false }
+                if local { return true }
+                guard case .entry = part, item.required, !item.localOnly,
+                      item.text.utf8.count <= guidanceBudget else { return false }
+                return approvedCloudGuide(id)
             }.sorted { $0.required && !$1.required }
             for item in methods {
                 projected.insert(item.source)
@@ -2265,7 +2285,8 @@ struct TurnSession: Sendable {
     // an account choice, a default count or evidence of user approval.
     private mutating func checkMethodPause(_ text: String, from skill: TurnCatalog.Skill,
                                            supplement: Bool, required: Bool = false) {
-        guard local, !methodNeedsConfirmation, catalog.operations.contains(where: ReadConditions.pagedList) else { return }
+        guard local || approvedCloudGuide(skill.binding.id), !methodNeedsConfirmation,
+              catalog.operations.contains(where: ReadConditions.pagedList) else { return }
         let direct = RecallPolicy.direct(text)
         // An unrelated installed list cannot turn a display instruction
         // in a different connector's guide into a page prerequisite.
@@ -2294,10 +2315,10 @@ struct TurnSession: Sendable {
 
     private mutating func addSkill(_ skill: TurnCatalog.Skill, text: String, required: Bool) {
         loaded.insert(skill.binding.id)
-        if local, var limits = conditions, limits.scope == nil {
+        if local || approvedCloudGuide(skill.binding.id), var limits = conditions, limits.scope == nil {
             // A method can narrow how to read, but cannot pick another
             // authorized account on the user's behalf. Resolve the address
-            // from the user's words against the actual local list bindings.
+            // from the user's words against the actual authorized list bindings.
             let lists = catalog.operations.filter(ReadConditions.pagedList)
             if Set(lists.map { $0.binding.id }).count > 1 {
                 let address = ReadConditions(question, operations: lists, methodLists: true)
