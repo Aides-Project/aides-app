@@ -152,7 +152,10 @@ struct RecallDirections {
     private static func exclusiveSource(_ clause: String) -> Bool {
         guard !clause.contains(/(?:不要|别|不必|无需|不应|不只是|并非|不是)(?:再)?(?:把|将|只|仅|限)|\b(?:do not|don['’]t|never|not) (?:limit|restrict|confine|treat|only|just|use only)\b/) else { return false }
         if clause.wholeMatch(of: /(?:please )?(?:use |read |send )?(?:only (?:this|the current) (?:message|question|input|prompt)|(?:this|the current) (?:message|question|input|prompt) only)/) != nil { return true }
-        let here = clause.contains(/(?:这|本|当前)(?:一?[条句轮]|次(?:输入|提问)|问题|消息)|我(?:刚|现在)写的|\b(?:this|(?:the|my) current) (?:message|question|request|note|turn|prompt|input)\b|\bwhat i (?:type|write|wrote) here\b/)
+        // A demonstrative can qualify a record instead of the message.
+        // Keep other clauses intact, including an explicit current-input veto.
+        let referents = clause.replacing(/(?:这|本|当前)一?条(?:任务|笔记|条目|记录)/, with:" ")
+        let here = referents.contains(/(?:这|本|当前)(?:一?[条句轮]|次(?:输入|提问)|问题|消息)|我(?:刚|现在)写的|\b(?:this|(?:the|my) current) (?:message|question|request|note|turn|prompt|input)\b|\bwhat i (?:type|write|wrote) here\b/)
         guard here else { return false }
         // "For this turn alone" is an expiry on attached material.
         // A negated request to rely on a single source is not an order.
