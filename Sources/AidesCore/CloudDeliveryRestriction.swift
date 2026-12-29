@@ -8,11 +8,12 @@ public enum CloudDeliveryRestriction {
     package static let quotedMaterialPattern = #"(?m)^\s*>[^\n]*|“[^”]*”|‘[^’]*’|「[^」]*」|『[^』]*』|《[^》]*》|"[^"]*"|(?<![A-Za-z])'(?:[^']|(?<=[A-Za-z])'(?=[A-Za-z]))*'|\x60[^\x60]*\x60"#
 
     public static func applies(to text: String) -> Bool {
-        guard let rules, let quotes, let destination else { return true }
+        guard let rules, let quotes, let destinationSuffix else { return true }
         // Normalize only the veto's working copy. Never change the signed
         // draft, the text a model sees, or other uses of quoted material.
         var input = text.precomposedStringWithCompatibilityMapping.lowercased()
         input.unicodeScalars.removeAll { $0.properties.isDefaultIgnorableCodePoint }
+        input = input.replacingOccurrences(of: #"[\t\p{Zs}]+"#, with: " ", options: .regularExpression)
         let range = NSRange(input.startIndex..., in: input)
         let outer = quotes.stringByReplacingMatches(in: input, range: range, withTemplate: "\u{fffc}")
         if veto(outer, rules: rules) { return true }
@@ -33,7 +34,15 @@ public enum CloudDeliveryRestriction {
                 continue
             }
             let name = literal.dropFirst().dropLast().trimmingCharacters(in: .whitespaces)
-            if destination.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)) != nil {
+            var candidates = [name]
+            let parts = name.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+            if parts.count == 2 {
+                candidates += continuations(parts[0].trimmingCharacters(in: .whitespaces),
+                                            parts[1].trimmingCharacters(in: .whitespaces))
+            }
+            if let name = candidates.first(where: {
+                destinationSuffix.firstMatch(in: $0, range: NSRange($0.startIndex..., in: $0))?.range.location == 0
+            }) {
                 routed += name
                 // Retain the boundary of a Latin name before Chinese text.
                 if name.last?.isASCII == true { routed += " " }
@@ -46,13 +55,39 @@ public enum CloudDeliveryRestriction {
     }
 
     private static func veto(_ outer: String, rules: [NSRegularExpression]) -> Bool {
-        // No join across material lines. A veto can precede or follow its
-        // object, and a subsequent positive clause cannot silently erase it.
-        return outer.split { "。！？；.!?;\n".contains($0) }.contains { part in
-            let clause = String(part).trimmingCharacters(in: .whitespaces)
-            let range = NSRange(clause.startIndex..., in: clause)
-            return rules.contains { $0.firstMatch(in: clause, range: range) != nil }
+        // A veto can precede or follow its object. A later positive clause
+        // cannot silently erase it. Check each line independently first.
+        for part in outer.split(whereSeparator: { "。！？；.!?;".contains($0) }) {
+            var previous = ""
+            for line in part.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
+                let current = line.trimmingCharacters(in: .whitespaces)
+                defer { previous = current }
+                guard !current.isEmpty else { continue }
+                let range = NSRange(current.startIndex..., in: current)
+                if rules.contains(where: { $0.firstMatch(in: current, range: range) != nil }) { return true }
+
+                // A soft wrap can split a word or separate two words.
+                // No cross-paragraph matching. Require a single directive
+                // across the break ending in a complete destination name.
+                for joined in continuations(previous, current) {
+                    let full = NSRange(joined.startIndex..., in: joined)
+                    guard let address = destinationSuffix?.firstMatch(in: joined, range: full) else { continue }
+                    let boundary = previous.utf16.count
+                    for rule in rules {
+                        if let match = rule.firstMatch(in: joined, range: full),
+                           match.range.location < boundary,
+                           NSMaxRange(match.range) > max(boundary, address.range.location) { return true }
+                    }
+                }
+            }
         }
+        return false
+    }
+
+    private static func continuations(_ left: String, _ right: String) -> [String] {
+        guard !left.isEmpty, !right.isEmpty, left.utf8.count + right.utf8.count <= 384,
+              !left.contains("\u{fffc}"), !right.contains("\u{fffc}") else { return [] }
+        return [left + " " + right, left + right]
     }
 
     // "Local" must qualify the processor, a computation, or the residence
@@ -68,8 +103,8 @@ public enum CloudDeliveryRestriction {
     private static let remote = #"\b(?:cloud|(?:remote|external|online) (?:models?|services?|servers?|providers?|processing|inference))\b"#
     private static let provider = #"(?:openai|chatgpt|api)\b"#
     private static let quotes = try? NSRegularExpression(pattern: quotedMaterialPattern)
-    private static let destination = try? NSRegularExpression(
-        pattern: #"\A(?:\#(provider)|\#(remote)(?: models?)?|\#(cloud)|\#(model)|\#(device)(?:模型)?|离线模型|\#(machine))\z"#)
+    private static let destinationSuffix = try? NSRegularExpression(
+        pattern: #"(?:\#(provider)|\#(remote)(?: models?)?|\#(cloud)|\#(model)|\#(device)(?:模型)?|离线模型|\#(machine))\z"#)
 
     private static var localDestination: [String] {
         let only = #"(?:必须|务必|(?:只|仅)(?:能|可|限|允许|同意|授权|准许|准)?)\s*"#
