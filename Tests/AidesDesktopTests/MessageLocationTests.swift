@@ -75,14 +75,12 @@ struct MessageLocationTests {
                     #expect(peer.initialSubmissions.isEmpty && workspace.pendingSubmission(in: chat) == nil)
                     #expect(!messageOnly || workspace.turnSelections[chat]?.messageOnly == true)
                 }
-                if !cloud && !messageOnly && allowed {
-                    #expect(peer.initialPaths.first?.hasSuffix("/local-reply") == true)
-                }
                 if let body = peer.initialBodies.first {
                     struct Request: Decodable { let text: String; let expectedRoute: ChatModelRoute; let approveCloud: Bool }
                     let value = try AppJSON.decoder().decode(Request.self, from: body)
                     #expect(value.text.utf8.elementsEqual(input.utf8) && value.expectedRoute == target.route && value.approveCloud == cloud)
-                    #expect(peer.initialPaths.first?.hasSuffix(messageOnly ? "/message-only" : "/messages") == true)
+                    let path = messageOnly ? "/message-only" : cloud ? "/messages" : "/local-reply"
+                    #expect(peer.initialPaths.first?.hasSuffix(path) == true)
                 }
             }
         }
