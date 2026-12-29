@@ -51,6 +51,7 @@ struct HomeResearchSheet: View {
     @ViewState private var discarding = false
     @ViewState private var moreBelow = false
     @ViewState private var choosing = false
+    @FocusState private var backFocused: Bool
 
     private var current: Bool { draft.current(in: workspace) }
     private var picking: Bool {
@@ -88,6 +89,8 @@ struct HomeResearchSheet: View {
                                 }
                                 if let error = draft.failure {
                                     Text(verbatim: error).desktopUIFont(.callout).foregroundStyle(palette.warning)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                        .accessibilityIdentifier("home-research-comparison-warning")
                                 }
                                 HomeResearchChoices(workspace: workspace, draft: draft)
                             } else {
@@ -101,7 +104,7 @@ struct HomeResearchSheet: View {
                                 Text(L10n.text("This item is no longer available."))
                             }
                         }
-                        if !picking, let error = draft.failure {
+                        if !picking, !draft.audienceConflict, let error = draft.failure {
                             Text(verbatim: error).desktopUIFont(.callout).foregroundStyle(palette.warning)
                         }
                     }
@@ -112,6 +115,13 @@ struct HomeResearchSheet: View {
                 .id(picking)
                 .id(draft.delegationConflict)
                 .id(draft.localDeliveryConflict)
+                .id(picking && draft.audienceConflict)
+                .task(id: draft.audienceConflict ? draft.failure : nil) {
+                    if draft.audienceConflict, let warning = draft.failure {
+                        if picking { backFocused = true }
+                        AccessibilityNotification.Announcement(warning).post()
+                    }
+                }
                 .task(id: draft.localDeliveryConflict) {
                     if draft.localDeliveryConflict, let warning = draft.failure {
                         AccessibilityNotification.Announcement(warning).post()
@@ -208,9 +218,14 @@ struct HomeResearchSheet: View {
         let chats = state.chats.filter { $0.archivedAt == nil }
         let models = state.models.filter { state.researchRoute($0.id) != nil }
         return VStack(alignment: .leading, spacing: 12) {
-            Text(draft.comparing ? L10n.text("Ask what you want to compare. Changing the chat or model clears your selection.")
-                                 : L10n.text("Include the facts needed to answer. The model can’t see earlier messages or files."))
-                .fixedSize(horizontal: false, vertical: true)
+            if draft.audienceConflict, let warning = draft.failure {
+                Text(verbatim: warning).desktopUIFont(.callout).foregroundStyle(palette.warning)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text(draft.comparing ? L10n.text("Ask what you want to compare. Changing the chat or model clears your selection.")
+                                     : L10n.text("Include the facts needed to answer. The model can’t see earlier messages or files."))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             TextEditor(text: $draft.question)
                 .desktopContentFont()
                 .frame(height: max(92, type.contentSize * 3.95))
@@ -501,6 +516,7 @@ struct HomeResearchSheet: View {
             if picking {
                 Button(L10n.text("Back")) { choosing = false }
                     .disabled(draft.busy)
+                    .focused($backFocused)
                     .accessibilityIdentifier("home-research-edit-question")
             }
             Button(draft.comparing ? L10n.text("Review comparison") : L10n.text("Review question")) {

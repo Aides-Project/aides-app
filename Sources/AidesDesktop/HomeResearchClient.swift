@@ -85,7 +85,14 @@ final class HomeResearchDraft {
     enum Page: Equatable { case compose, list, task(HomeResearchReference) }
     private(set) var page = Page.compose
     var presented = false
-    var question = "" { didSet { if !question.utf8.elementsEqual(oldValue.utf8) { edit() } } }
+    var question = "" {
+        didSet {
+            if !question.utf8.elementsEqual(oldValue.utf8) {
+                if !question.trimmed.utf8.elementsEqual(oldValue.trimmed.utf8) { restrictedQuestion = false }
+                edit()
+            }
+        }
+    }
     var chatID: UUID? { didSet { if chatID != oldValue { clearSources() } } }
     var modelID: UUID? { didSet { if modelID != oldValue { clearSources() } } }
     private(set) var comparing = false
@@ -100,7 +107,20 @@ final class HomeResearchDraft {
         }
     }
     private(set) var review: HomeResearchReview?
-    private(set) var failure: String?
+    // Keep a host-only restriction on the unchanged question even if the user
+    // reselects a source, edits the search or switches delegation off.
+    private var restrictedQuestion = false
+    var audienceConflict: Bool { restrictedQuestion && comparing && page == .compose }
+    private var otherFailure: String?
+    private(set) var failure: String? {
+        get {
+            guard audienceConflict, otherFailure == nil else { return otherFailure }
+            return subagents == .v1
+                ? L10n.text("No request was sent to the model. Go back and remove text meant for just one assistant. Even with subtasks off, the main model would see the full question and both messages. Each subtask would also see the full question.")
+                : L10n.text("No request was sent to the model. Go back and remove text meant for just one assistant. Even with subtasks off, the main model would see the full question and both messages.")
+        }
+        set { otherFailure = newValue }
+    }
     private(set) var delegationConflict = false
     private(set) var localDeliveryConflict = false
     private(set) var cancelling = false
@@ -362,7 +382,8 @@ final class HomeResearchDraft {
 
     func canPrepare(in workspace: Workspace) -> Bool {
         presented && !busy && pending == nil && current(in: workspace) && page == .compose &&
-            review == nil && !delegationConflict && !localDeliveryConflict && (1...20_000).contains(question.trimmed.count) &&
+            review == nil && !delegationConflict && !localDeliveryConflict && !audienceConflict &&
+            (1...20_000).contains(question.trimmed.count) &&
             (!comparing || selection(in: workspace).count == 2) &&
             (subagents == nil || (comparing && subagentsAvailable(in: workspace))) &&
             workspace.state.researchChat(chatID) != nil && workspace.state.researchRoute(modelID) != nil
@@ -381,6 +402,7 @@ final class HomeResearchDraft {
               value.route == workspace.state.researchRoute(modelID),
               value.preferenceRevision == workspace.state.settings.preferenceRevision else { return false }
         if !comparing { return proposal.sources == nil && value.materials == nil }
+        guard !audienceConflict, !HomeComparisonAudience.isRestricted(proposal.question) else { return false }
         let expected = selection(in: workspace)
         guard expected.count == 2, proposal.sources == expected.map(\.source),
               let materials = value.materials, materials.count == expected.count,
@@ -421,6 +443,11 @@ final class HomeResearchDraft {
             requireLocalProcessing()
             return
         }
+        if comparing && HomeComparisonAudience.isRestricted(question.trimmed) {
+            failure = nil
+            restrictedQuestion = true
+            return
+        }
         let selected = selection(in: workspace)
         if comparing && !valid(selected, destination: chatID, in: workspace) {
             clearSources()
@@ -452,6 +479,11 @@ final class HomeResearchDraft {
                 if comparing, case ServerError.response(400,
                     "Select a local model to process this message.") = error {
                     requireLocalProcessing()
+                    return
+                }
+                if comparing, case ServerError.response(422,
+                    HomeComparisonAudience.notice) = error {
+                    restrictedQuestion = true
                     return
                 }
                 if input.subagents != nil, case ServerError.response(422,
@@ -518,6 +550,7 @@ final class HomeResearchDraft {
               let confirm = (value.proposal.subagents != nil ? api.subagentConfirm : comparing ? api.compareConfirm : api.confirm)
         else { return }
         busy = true
+        let reviewedScope = scope
         clearSources()
         submission = Submission(requestID: value.proposal.requestID, route: value.route,
                                 contextRevision: value.contextRevision, subagents: value.proposal.subagents)
@@ -529,9 +562,22 @@ final class HomeResearchDraft {
                   receipt.chatID == value.proposal.chatID, receipt.route == value.route,
                   receipt.subagents == value.proposal.subagents,
                   receipt.contextRevision == value.contextRevision else { throw ServerError.invalidResponse }
-        } catch ServerError.response(let status, _) where (400...499).contains(status) && status != 408 {
+        } catch ServerError.response(let status, let message) where (400...499).contains(status) && status != 408 {
             if self.lease == lease, pending == value.proposal.requestID {
                 submission = nil
+                if status == 422, message == HomeComparisonAudience.notice,
+                   let reviewedScope, reviewedScope == searchScope(in: workspace),
+                   question.trimmed.utf8.elementsEqual(value.proposal.question.utf8),
+                   let materials = value.materials, materials.count == 2,
+                   valid(materials, destination: value.proposal.chatID, in: workspace) {
+                    // A newer host can detect a restriction this client missed.
+                    // Restore the selection only while the original lease and versions match.
+                    scope = reviewedScope
+                    chosen = materials
+                    subagents = value.proposal.subagents
+                    restrictedQuestion = true
+                    return
+                }
                 failure = L10n.text("The host declined this request. Review the chat and model again.")
             }
             return

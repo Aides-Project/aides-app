@@ -27,6 +27,8 @@
   "Review question": "核对问题",
   "Choose two messages": "选择两条消息",
   "Review comparison": "核对比较内容",
+  "No request was sent to the model. Go back and remove text meant for just one assistant. Even with subtasks off, the main model would see the full question and both messages. Each subtask would also see the full question.": "本次未向模型发送请求。请返回，移除仅供某位助手查看的内容。即使关闭子任务，主模型仍会看到完整问题和两条原文。分工时，每项子任务也会看到完整问题。",
+  "No request was sent to the model. Go back and remove text meant for just one assistant. Even with subtasks off, the main model would see the full question and both messages.": "本次未向模型发送请求。请返回，移除仅供某位助手查看的内容。即使关闭子任务，主模型仍会看到完整问题和两条原文。",
   "Compare two messages…": "比较两条消息…",
   "Choose messages ([[1]]/2)": "选择消息（[[1]]/2）",
   "Cancel comparison": "取消比较",

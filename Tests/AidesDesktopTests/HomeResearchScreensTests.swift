@@ -402,7 +402,8 @@ struct HomeResearchScreensTests {
                 }
                 return
             }
-            if subagents && !["two", "direct", "enabled", "preview", "expired", "report", "conflict", "local", "directBlocked", "extra"].contains(name) { return }
+            if subagents && !["two", "direct", "enabled", "preview", "expired", "report", "conflict", "local",
+                              "directBlocked", "extra", "privateTeam", "privateDirect"].contains(name) { return }
             let prefix = english ? "en-compact-compare-" : "zh-compact-compare-"
             try await capture(sheet, in: directory, name: prefix + name, control: "home-research-" + button)
         }
@@ -480,7 +481,25 @@ struct HomeResearchScreensTests {
                 try await waitFor { draft.subagents == nil && draft.localDeliveryConflict }
                 try await save("directBlocked", "subagents")
                 try #require(!draft.canPrepare(in: workspace) && previews.count == count && accepted.isEmpty)
+                draft.question = question + "\n" + (english ? "This note is for the first reviewer only. Birch."
+                                                          : "补充只给第一位助手看。标记是白桦。")
+                try await press("subagents")
+                try await waitFor { draft.subagents == .v1 }
+                try await press("preview")
+                try await waitFor { draft.audienceConflict && !draft.busy }
+                try await save("privateTeam", "comparison-warning")
+                #expect(!control("home-research-preview", in: sheet, enabled: true))
+                try await press("subagents")
+                try await waitFor { draft.subagents == nil && draft.audienceConflict }
+                try await save("privateDirect", "comparison-warning")
+                try #require(!draft.canPrepare(in: workspace) && previews.count == count && accepted.isEmpty)
+                try #require(draft.selection(in: workspace) == materials)
+                try await press("edit-question")
+                try await waitFor { control("home-research-compare", in: sheet) }
                 draft.question = question
+                try #require(draft.canPrepare(in: workspace) && !draft.audienceConflict)
+                try await press("compare")
+                try await waitFor { control("home-research-selection-count", in: sheet) }
                 previewProbe.additional = true
                 try await press("subagents")
                 try await press("preview")

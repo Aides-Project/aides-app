@@ -33,6 +33,7 @@ private final class ResearchPeer {
     var alterConsent = false, stripReceipt = false
     var delegationConflict = false
     var previewIssue: ServerError?
+    var confirmationIssue: ServerError?
     var pausePreview = false, pauseDetail = false, pauseConfirm = false
     var tamperPreview = false, reject = false, lostResponse = false, lostBeforeReceipt = false
     var status = WorkStatus.running
@@ -136,6 +137,7 @@ private final class ResearchPeer {
         }
         research.compareConfirm = { review in
             self.comparisonReceipts.append(review)
+            if let issue = self.confirmationIssue { throw issue }
             self.reportSources = review.materials
             let summary = self.record(review)
             if self.lostResponse { throw URLError(.networkConnectionLost) }
@@ -158,6 +160,7 @@ private final class ResearchPeer {
         }
         research.subagentConfirm = { review in
             self.subagentReceipts.append(review)
+            if let issue = self.confirmationIssue { throw issue }
             if self.reject { throw ServerError.response(status: 404, message: "Unsupported") }
             self.reportSources = review.materials
             let summary = self.record(review)
@@ -458,6 +461,75 @@ struct HomeResearchClientTests {
         #expect(review.proposal.subagents == nil)
         await draft.confirm(review, in: workspace)
         #expect(peer.comparisonReceipts == [review] && peer.subagentInputs.isEmpty && peer.subagentReceipts.isEmpty)
+    }
+
+    @Test(arguments: ["legacy", "direct", "team"], ["补充只给第一位助手看。标记是白桦。",
+                                                   "This note is for the first reviewer only. Birch."])
+    func restrictedQuestionsStayOnDeviceUntilEdited(_ mode: String, _ note: String) async throws {
+        let peer = try ResearchPeer()
+        let draft = peer.draft, workspace = peer.workspace
+        defer { workspace.home.disconnect() }
+        peer.enableComparison()
+        if mode != "legacy" { peer.state.researchSubagentVersion = 1 }
+        try await peer.start()
+        try await peer.choosePair()
+        let pair = draft.selection(in: workspace)
+        draft.question = peer.question + "\n" + note
+        draft.setSubagents(mode == "team", in: workspace)
+        await draft.prepare(in: workspace)
+        let warning = try #require(draft.failure)
+        #expect(draft.audienceConflict && !draft.localDeliveryConflict && !draft.delegationConflict)
+        #expect(!warning.contains("Birch") && !warning.contains("白桦"))
+        #expect(draft.review == nil && draft.selection(in: workspace) == pair)
+        if mode != "legacy" {
+            draft.setSubagents(mode != "team", in: workspace)
+            #expect(draft.failure != nil && draft.failure != warning)
+        }
+        draft.setSubagents(false, in: workspace)
+        await draft.prepare(in: workspace)
+        #expect(draft.audienceConflict && !draft.canPrepare(in: workspace))
+        #expect(peer.previews.isEmpty && peer.comparisonInputs.isEmpty && peer.subagentInputs.isEmpty)
+        #expect(draft.selection(in: workspace) == pair)
+        draft.question = peer.question
+        #expect(!draft.audienceConflict && draft.failure == nil && draft.canPrepare(in: workspace))
+        await draft.prepare(in: workspace)
+        #expect(draft.review?.materials == pair && peer.comparisonInputs.count == 1)
+        let review = try #require(draft.review)
+        draft.question = note
+        await draft.confirm(review, in: workspace)
+        #expect(peer.comparisonReceipts.isEmpty && peer.subagentReceipts.isEmpty)
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func hostRestrictedAudienceRefusalKeepsTheReviewedPair(_ team: Bool, _ atConfirm: Bool) async throws {
+        let peer = try ResearchPeer()
+        let draft = peer.draft, workspace = peer.workspace
+        defer { workspace.home.disconnect() }
+        peer.enableComparison()
+        peer.state.researchSubagentVersion = 1
+        try await peer.start()
+        try await peer.choosePair()
+        let pair = draft.selection(in: workspace)
+        let restriction = ServerError.response(status: 422, message: "Remove restricted notes before comparing these messages.")
+        if atConfirm { peer.confirmationIssue = restriction }
+        else { peer.previewIssue = restriction }
+        draft.setSubagents(team, in: workspace)
+        await draft.prepare(in: workspace)
+        if atConfirm {
+            let review = try #require(draft.review)
+            await draft.confirm(review, in: workspace)
+            #expect(!draft.canConfirm(review, in: workspace))
+        }
+        #expect(draft.audienceConflict && draft.failure != nil && draft.pending == nil && draft.review == nil)
+        #expect(draft.selection(in: workspace) == pair && draft.subagents == (team ? .v1 : nil))
+        draft.setSubagents(!team, in: workspace)
+        draft.question += " "
+        await draft.prepare(in: workspace)
+        #expect(!draft.canPrepare(in: workspace) && draft.selection(in: workspace) == pair)
+        #expect(peer.comparisonInputs.count + peer.subagentInputs.count == 1)
+        #expect(peer.state.research?.isEmpty == true)
+        draft.question = "Compare only the shared measurements."
+        #expect(draft.canPrepare(in: workspace) && draft.failure == nil)
     }
 
     @Test(arguments: [false, true])
