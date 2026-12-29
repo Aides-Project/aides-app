@@ -4,16 +4,26 @@ import Foundation
 /// Fixed guidance for readers of originals. No task data enters the planner.
 enum ComparisonGuidance {
     static let check = """
-    Test each deciding requirement against the original. Recompute relevant figures.
+    Test each deciding requirement. Recompute from the original, applying terms the user states
+    outside it for this comparison, even briefly. Attribute changes to the user. A definite revision
+    replaces the old term. If a stated change conflicts and its effect is unclear, compute both ways.
+    Keep hypotheticals conditional. Questions and hearsay do not amend terms. For questions about
+    the original wording, use it alone.
     Prices and totals alone establish numerical fit only. Check feasibility, availability
     and any action taken against explicit source statements.
     """
 
     static let answer = check + """
 
-    State confirmed facts and conflicts directly. Distinguish a failed condition from missing evidence.
+    State confirmed facts and conflicts directly. If uncertain terms change the choice, show both
+    results and the choice under each. Distinguish a failed condition from missing evidence.
     Name any decisive fact still to confirm and qualify recommendations that depend on it.
     Attribute past actions to the source. For a purely numerical question, stick to the figures.
+    """
+
+    static let recheck = """
+    Recheck both originals yourself. Recompute with all user terms you received,
+    even if a report omitted a term or used the old figures.
     """
 
     /// Ordinary drafts have no signed comparison purpose. Use a positive

@@ -59,5 +59,48 @@ struct ComparisonGuidanceTests {
         #expect(result.receipts.isEmpty)
         #expect(result.calls.map(\.purpose) == [.reply])
     }
+
+    /// A new term can change the choice (84 vs 90, originally 96 vs 90).
+    /// It must never authenticate as a quotation from the tariff itself.
+    @Test(arguments: [false, true])
+    func supplementaryTermHasItsOwnProvenance(_ shareWithFirst: Bool) async throws {
+        let change = "Juniper waives the return fee."
+        let sources = ["Quote A: Juniper rental 84 plus 12 return fee.", "Quote B: Elm rental 90 total."]
+        var draft = ComparisonDraft(question: "Compare the totals.\n\(change)\nCypress43.",
+                                    originals: sources, mode: .inline)
+        draft.separateChecks = true
+        draft.choices = [.checksAndMain, shareWithFirst ? .firstAndMain : .main, .withheld]
+        let delivery = try #require(draft.delivery)
+        let result = try await SubagentFixture.observe(delivery.question(for: .answer), grants: "none",
+            solo: false, clock: .init(), billing: .openai, delivery: delivery) { data, _ in
+            let fields = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            let rules = try #require(fields["instructions"] as? String)
+            let wire = String(decoding: data, as: UTF8.self)
+            #expect(!wire.contains("Cypress43") && !rules.contains(change))
+            if rules.contains("Subagent coordinator") {
+                #expect(!wire.contains(change) && !rules.contains(ComparisonGuidance.check))
+                return .text(#"{"action":"wait"}"#)
+            }
+            if rules.contains("Read-only subagent") {
+                let first = rules.contains("original I1")
+                #expect(wire.contains(change) == (first && shareWithFirst))
+                #expect(rules.contains(ComparisonGuidance.check))
+                #expect(!rules.contains(ComparisonGuidance.recheck))
+                if !first { return .text(#"{"report":"Elm total 90","quotes":["90 total"]}"#) }
+                if shareWithFirst {
+                    return .text(#"{"report":"ForgedAttribution","quotes":["Juniper waives the return fee."]}"#)
+                }
+                return .text(#"{"report":"OriginalTotal96","quotes":["84 plus 12 return fee"]}"#)
+            }
+            #expect(rules.contains(ComparisonGuidance.answer) && rules.contains(ComparisonGuidance.recheck))
+            #expect(wire.contains(change) && wire.contains(sources[0]) && wire.contains(sources[1]))
+            #expect(wire.contains("OriginalTotal96") == !shareWithFirst)
+            #expect(!wire.contains("ForgedAttribution"))
+            return .text("Reviewed.")
+        }
+        #expect(result.status == .completed)
+        #expect(result.events.last?.subagents?.map(\.stage) == [shareWithFirst ? .failed : .completed, .completed])
+        #expect(result.receipts.isEmpty)
+    }
 }
 #endif
