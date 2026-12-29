@@ -57,19 +57,62 @@ struct FlagshipProposalTests {
         }
     }
 
+    /// Optional observation for the one-filter, one-column comparison.
+    /// The transport has already received the request. Do not select a
+    /// response, change the proposal or log an unknown key or value.
+    private struct ScalarAudit: Sendable {
+        var replies = [(String, CJ)]()
+        var other = false
+        var progress = [CJ]()
+
+        mutating func inspect(_ frame: Flagship.Frame, final: Bool) {
+            for ref in frame.blocks where ref.kind == .reference {
+                guard let value = try? JSONDecoder().decode(CJ.self, from:Data(ref.text.utf8)) else {
+                    other = true
+                    continue
+                }
+                if final { replies.append((ref.label, value)) }
+                else { progress.append(value) }
+            }
+        }
+
+        func observed(_ receipts: [Flagship.Rows]) -> String {
+            guard !other else { return "unverified" }
+            if receipts.isEmpty { return replies.isEmpty && progress.isEmpty ? "none" : "unverified" }
+            guard receipts.count == 1, let receipt = receipts.first, !receipt.partial,
+                  let source = RealComponentFixture.Package(rawValue:receipt.table),
+                  replies.count == 1, let (label, value) = replies.first,
+                  label.components(separatedBy:" · ").first == source.label,
+                  receipt.total == receipt.ids.count else { return "unverified" }
+            let match = CJ.object(["matched":.bool(receipt.total > 0)])
+            guard progress.allSatisfy({ $0 == match }) else { return "unverified" }
+            if value == match { return "matched" }
+            guard receipt.ids.count == 1, let id = receipt.ids.first,
+                  let index = source.ids.firstIndex(of:id) else { return "unverified" }
+            for field in ["priority","status","body","title"] {
+                if let item = source.records[index][field],
+                   value == .object(["items":.array([.object([field:item])])]) { return field }
+            }
+            return "unverified"
+        }
+    }
+
     @Test func controlled() async throws {
         let path = try #require(ProcessInfo.processInfo.environment["AIDES_COMPONENT_TRIALS"])
         let data = try Data(contentsOf: URL(fileURLWithPath: path))
         try #require(data.count <= 256_000)
         let trials = try JSONDecoder().decode([Trial].self, from: data)
         try #require((1...128).contains(trials.count))
+        let inspectScalar = ProcessInfo.processInfo.environment["AIDES_COMPONENT_COLUMN_AUDIT"] == "1"
         for trial in trials {
             let row = Flagship.Single(id:trial.id, question:trial.question, skill:trial.skill, tables:trial.tables)
             try row.check()
             let proposals = trial.steps
             try #require(proposals.count <= 3)
             let columns = Mutex(StatusFrames())
+            let scalar = Mutex(ScalarAudit())
             let result = try await Flagship.run(.tasks,.unrestricted,withSkill:false,single:row) { n,purpose,frame in
+                if inspectScalar { scalar.withLock { $0.inspect(frame, final:purpose == .reply) } }
                 columns.withLock { $0.inspect(frame, reply: purpose == .reply) }
                 if purpose == .reply { return "Controlled response." }
                 let stop = #"{"action":"answer"}"#
@@ -92,6 +135,10 @@ struct FlagshipProposalTests {
             let offered = result.steps.flatMap(\.proposal).filter { $0 == "read_operation" }.count
             let refused = result.steps.flatMap(\.host).filter { $0 == "selector-rejected" }.count
             let audit = columns.withLock { $0 }
+            if inspectScalar {
+                let shape = scalar.withLock { $0.observed(result.receipts) }
+                print("storage-column \(row.id) observed=\(shape)")
+            }
             let verified = audit.matches(result.receipts)
             let status = audit.values.map(\.count)
             print("storage-status \(row.id) counts=\(status) matchesReceipt=\(verified) planningRows=\(audit.planning) expanded=\(audit.extra)")
