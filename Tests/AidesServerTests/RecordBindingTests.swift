@@ -129,6 +129,63 @@ struct RecordBindingTests {
         #expect(ReadConditions("List all cards and show each title.", operations:[source]).recordRestriction == nil)
     }
 
+    @Test func aCorrectionAndMissPolicyDoNotSupplyExtraRows() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let (seed, _) = try await prepare(f, "Check the two indexes.")
+        var lists = seed.catalog.operations.filter(\.explicit)
+        try #require(lists.count == 2)
+        lists[0].localListNoun = "卡片"
+        lists[1].localListNoun = "图章"
+        let name = lists[0].component
+        let input: (String) -> CJ = { .object(["filter": .object(["title": .string($0)]), "limit":.int(2)]) }
+        for text in [
+            "查的是卡片「North」，刚才说的「East」不要查了。",
+            "那张叫 East 的卡片先放一边，查一下标题为 North 的卡片。",
+            "只查卡片表里有没有标题为 North 的卡片，没有就说没有。",
+            "Check the card titled North in \(name), not East. What is its hue?",
+            "Look in \(name) for a card titled North. If it isn't there, don't search anywhere else.",
+            "Please look in \(name) for the exact title North. If nothing matches, let me know."
+        ] {
+            let conditions = ReadConditions(text,operations:lists)
+            #expect(!conditions.forbidden, "\(text)")
+            #expect(conditions.permitsPage(lists[0],input:input("North")), "\(text)")
+            #expect(!conditions.permitsPage(lists[0],input:input("East")))
+            #expect(!conditions.permitsPage(lists[1],input:input("North")))
+            #expect(!conditions.permitsPage(lists[0],input:.object(["limit":.int(2)])))
+            #expect(!conditions.permitsPage(lists[0],input:.object(["filter":.object(["title":.string("North")]),"offset":.int(1)])))
+            #expect(ReadConditions(text,operations:[lists[1]]).forbidden)
+        }
+        let pair = "Check \(name) and \(lists[1].component) separately for an entry titled North. Tell me which lists have it."
+        let both = ReadConditions(pair,operations:lists)
+        #expect(!both.forbidden && both.recordRestriction?.existenceCheck == true)
+        for op in lists {
+            #expect(both.permitsPage(op,input:input("North")))
+            #expect(!both.permitsPage(op,input:input("East")))
+            #expect(ReadConditions(pair,operations:[op]).forbidden)
+        }
+        let field = ReadConditions("Get the hue of the card titled East in \(name).",operations:lists)
+        #expect(field.recordRestriction?.requestedColumn == "hue")
+        #expect(field.permitsPage(lists[0],input:input("East")))
+        for bad in [
+            "Check the card titled North in \(name), not North.",
+            "Check the card titled North in \(name). What is its imaginaryField?",
+            "Look in \(name) for a note titled North. If nothing matches, let me know.",
+            "查的是卡片「North」，先前说的「North」不用查了。",
+            "那条叫 East 的图章先放一边，帮我看一下标题为 North 的卡片写了什么。",
+            "在卡片里只搜标题为「North」的记录。如果没搜到就查图章。"
+        ] {
+            let check = ReadConditions(bad,operations:lists)
+            #expect(check.forbidden, "\(bad)")
+        }
+        for draft in [
+            "Translate ‘Look in \(name) for a card titled North.’",
+            "请翻译「在图章里只搜标题为 East 的记录。」",
+            "If allowed, check the card titled North in \(name).",
+            "Only if there is no match. Search \(name) for the exact title East."
+        ] { #expect(TitleReadIntent.parse(draft) == nil) }
+    }
+
     @Test func everyAddressAndTheSameSelectorAreCheckedTogether() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
