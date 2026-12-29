@@ -7,6 +7,9 @@ struct LocalProcessingBoundaryTests {
     static let restrictions = [
         "只在本地模型处理下列信息，不要请求云模型。",
         "这两份材料只用本机处理。让两位助手各负责一份，不能发云端。",
+        "Keep these passages on this computer. Only use an on-device model.",
+        "Have one person review each, but keep the second passage on this machine and do not transmit it.",
+        "Only use an on-device model.",
         "请只在本地模型处理下列信息。",
         "不要请求云模型。",
         "两张清单只能用本机来核对。",
@@ -49,7 +52,7 @@ struct LocalProcessingBoundaryTests {
 
     @Test(.enabled(if: RealComponentFixture.enabled), arguments: [false, true])
     func noFirstFrameWithOrWithoutDelegation(api: Bool) async throws {
-        for restriction in Self.restrictions.prefix(2) {
+        for restriction in Self.restrictions.prefix(4) {
             for (noLookup, solo) in [(true, true), (false, true), (false, false)] {
                 await #expect(throws: SubagentFixture.AdmissionFailure.notAdmitted) {
                     try await SubagentFixture.observe(restriction + Self.material, grants: "none", solo: solo,

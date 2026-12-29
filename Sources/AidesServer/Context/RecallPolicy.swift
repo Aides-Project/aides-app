@@ -1,3 +1,4 @@
+import AidesCore
 import Foundation
 
 /// Decide which kinds of automatic suggestions can be granted. User-picked
@@ -620,7 +621,7 @@ enum RecallPolicy: String, Codable, Sendable {
     fileprivate static let limitAnswer = #"(?:restrict|confine|limit) (?:yourself|(?:the|your) (?:answer|response|reply)) to"#
     fileprivate static let picked = #"(?:所选|已选|附件|\b(?:selection|attachments?|(?:selected|attached) (?:materials?|sources?|files?|documents?|pdfs?))\b)"#
 
-    static let quotePattern = #"(?m)^\s*>[^\n]*|“[^”]*”|‘[^’]*’|「[^」]*」|『[^』]*』|《[^》]*》|"[^"]*"|(?<![A-Za-z])'(?:[^']|(?<=[A-Za-z])'(?=[A-Za-z]))*'|\x60[^\x60]*\x60"#
+    static let quotePattern = CloudDeliveryRestriction.quotedMaterialPattern
 
     /// Keep a method restriction distinct from an independent instruction.
     /// Without the closing condition, a ban can cover both operations.

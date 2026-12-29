@@ -31,31 +31,9 @@ struct TurnOmission {
     /// itself. Decide on the user's outer instructions before inspecting a
     /// history address, even for an explicitly approved message-only send.
     static func cloudIssue(_ text: String, prior: ArraySlice<Message>, messageOnly: Bool = false) -> String? {
+        if CloudDeliveryRestriction.applies(to: text) { return localProcessingNotice }
         let outer = RecallPolicy.vetoText(RecallPolicy.direct(text, quoteMarker: "\u{fffc}")).lowercased()
-        if requiresLocalProcessing(outer) { return localProcessingNotice }
         return unresolvedTransfer(text, outer: outer, prior: prior, messageOnly: messageOnly) ? cloudRangeNotice : nil
-    }
-
-    private static func requiresLocalProcessing(_ outer: String) -> Bool {
-        // Bind exclusivity to a processing destination, or a prohibition
-        // directly to a cloud call. Local currency, delivery, production and
-        // "don't contact the supplier" say nothing about the model route.
-        let local = #"(?:本地|本机|这台(?:设备|电脑))"#
-        let exclusive = #"(?:只|仅)(?:能|可|限|允许)?\s*(?:在|由|用|使用|通过|交给)?\s*"#
-        let compute = #"(?:处理|分析|阅读|查看|使用|运行|核对|计算|比较|对比|完成)"#
-        let cloud = #"(?:云(?:端|上)(?:模型|服务)?|云(?:模型|服务)|云(?=[，。！？,;.!?；\s]|$))"#
-        let deny = #"(?:请勿|不要|禁止|不许|不准|不得|别|不能|不可|不再|避免)\s*(?:再)?\s*"#
-        let call = #"(?:请求|调用|联系|交给|发往|发送?[到给]?|传[到给]?|上传[到至]?|用|使用)"#
-        let onDevice = #"(?:locally|on (?:my|this) (?:mac|computer|device)|(?:with|using|in) (?:a |the )?local model)"#
-        let constraints = [
-            #"\#(exclusive)\#(local)\s*(?:(?:的)?模型|(?:来|进行)?\s*\#(compute))"#,
-            #"\#(deny)(?:外发(?=[，。！？,;.!?；\n]|$)|\#(call)\s*\#(cloud))"#,
-            #"\b(?:use|using)\s+(?:only\s+(?:a |the |my |this )?(?:local|on-device) model|(?:a |the |my |this )?(?:local|on-device) model only)\b"#,
-            #"\b(?:process|analy[sz]e|compare|review|run)\b[^.!?;\n]{0,96}?\bonly\s+\#(onDevice)\b"#,
-            #"\b(?:only (?:process|analy[sz]e|compare|review|run)\b[^.!?;\n]{0,96}?\s+\#(onDevice)|\#(onDevice) only)\b"#,
-            #"\b(?:do not|don['’]t|never|must not|cannot)\s+(?:(?:ask|request|use|contact|call|invoke|query)|(?:send|pass|upload|forward)(?: (?:it|this|these|anything))? to)\s+(?:any |the |a )?(?:cloud|remote model|external model)\b"#
-        ]
-        return constraints.contains { outer.range(of: $0, options: .regularExpression) != nil }
     }
 
     /// Validate a numbered exclusion against the original conversation.
