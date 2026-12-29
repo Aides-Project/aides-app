@@ -2073,6 +2073,8 @@ struct TurnSession: Sendable {
                 return "Earlier user limit verified. Effective first-page limit at most \(cap)."
             }
             return "For the requested list use a first page with limit at most \(cap)."
+        case .denied where conditions?.recordRestriction?.needsExactList == true:
+            return "The named list could not be matched to one approved source. Ask the user to select that list. Do not substitute another list or claim there was no match."
         case .denied: return "The user forbids lookup. No read is permitted. Do not claim a prerequisite was checked."
         case .missing:
             if methodNeedsTarget {
@@ -2554,7 +2556,7 @@ struct TurnSession: Sendable {
     var planningIncomplete = false
 
     var confirmedEmpty: Bool {
-        checked.contains { $0.outcome == .noMatch && $0.operation != .load_skill }
+        incompletePageCount == nil && checked.contains { $0.outcome == .noMatch && $0.operation != .load_skill }
     }
 
     // Selected documents are evidence about those documents, not a receipt

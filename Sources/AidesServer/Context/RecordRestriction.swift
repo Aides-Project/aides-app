@@ -13,6 +13,7 @@ struct RecordRestriction: Equatable, Sendable {
     private var qualifier: [String: String] = [:]
     var singleID: Bool { kind == .identifier && resolved }
     var ordered: Bool { kind == .order && resolved }
+    private(set) var needsExactList = false
     private(set) var exactRecordCommand = false
     private(set) var target: SourceLocation?
 
@@ -30,20 +31,22 @@ struct RecordRestriction: Equatable, Sendable {
         let specified = direct.contains(identifier) && direct.split(whereSeparator: { ".。!！?？;\n".contains($0) }).contains {
             $0.contains(identifier) && $0.trimmingCharacters(in: .whitespaces).wholeMatch(of: columns) == nil
         }
-        // A key in a record slot is a restriction even when the user omits
-        // "ID". A projection, count or a digit in a list name isn't a key.
         // A quoted title in a description is still a predicate. Never let
         // an unresolved source, missing command, or extra condition fall
         // through to the general (unfiltered) list path.
-        if !direct.contains(header), direct.contains(/(?:名为|叫(?:作|做)?)\s/), raw.contains(/(?:名为|叫(?:作|做)?)\s*[「“"『]/) {
+        if !direct.contains(header), direct.contains(/(?:名为|叫(?:作|做)?)/),
+           raw.contains(/(?:名为|叫(?:作|做)?)\s*[「“"『]/) || direct.contains(/[里中]\s*有[^。！？\n]{1,144}(?:名为|叫)/) {
             value = ""
             guard raw.utf8.count <= 2048, !specified,
                   let subject = Self.describedRecord(raw, lists: lists) else { return }
             value = subject.title
             target = subject.address
-            exactRecordCommand = true
+            needsExactList = subject.address == nil
+            exactRecordCommand = !needsExactList
             return
         }
+        // A key in a record slot is a restriction even when the user omits
+        // "ID". A projection, count or a digit in a list name isn't a key.
         let hasTitle = direct.contains(header)
         let bare = !hasTitle && direct.contains(where: \.isNumber) &&
             direct.matches(of: /([a-z0-9_-]{2,120})(?:\s+(?:in|from)\s+|\s*的标题)/.ignoresCase()).contains { token in
@@ -269,7 +272,7 @@ struct RecordRestriction: Equatable, Sendable {
     /// The literal may occupy only the title slot. Neither the localized
     /// noun nor a field name can identify a list or supply a missing grant.
     private static func describedRecord(_ raw: String, lists: [ComponentContextRead])
-        -> (address: SourceLocation, title: String)? {
+        -> (address: SourceLocation?, title: String)? {
         let slots = RecallPolicy.direct(raw, quoteMarker: "\u{fffc}")
         guard !raw.contains("\u{fffc}"), slots.filter({ $0 == "\u{fffc}" }).count == 1,
               let quoted = raw.firstMatch(of: /「([^」]+)」|“([^”]+)”|"([^"]+)"|『([^』]+)』/),
@@ -293,12 +296,14 @@ struct RecordRestriction: Equatable, Sendable {
             guard let noun = op.localListNoun, !noun.isEmpty, object.hasSuffix(noun) else { return false }
             return op.hasListName(object.dropLast(noun.count).trimmingCharacters(in:.whitespaces))
         }
-        guard matches.count == 1, let op = matches.first else { return nil }
+        // Do not turn a missing table into a no-match result on some
+        // other binding. Only a well-formed command needs a source prompt.
+        let op = matches.count == 1 ? matches.first : nil
         if parts.count == 2 {
             guard let field = parts[1].wholeMatch(of: /\s*把(?:它的)?(\p{L}{1,24}?)(?:原样)?(?:抄|列|写|显示)给我\s*/),
-                  op.localListFields.contains(String(field.1)) else { return nil }
+                  op?.localListFields.contains(String(field.1)) != false else { return nil }
         }
-        return (op.location, String(literal))
+        return (op?.location, String(literal))
     }
 
     private static func namedSubject(_ text: String, lists: inout [ComponentContextRead]) -> String? {

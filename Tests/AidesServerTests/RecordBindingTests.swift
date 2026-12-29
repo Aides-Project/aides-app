@@ -61,15 +61,19 @@ struct RecordBindingTests {
         return (turn, claim)
     }
 
-    private func read(_ handle: String, _ selection: String) -> String {
-        #"{"requests":[{"op":"read_operation","handle":"\#(handle)","input":{"limit":2\#(selection)}}]}"#
+    private func read(_ handle: String, _ selection: String, limit: Int = 2) -> String {
+        #"{"requests":[{"op":"read_operation","handle":"\#(handle)","input":{"limit":\#(limit)\#(selection)}}]}"#
     }
 
     enum Query: CaseIterable {
+        case introduction, introductionQuotes, separateSource
         case englishID, chineseID, addressFirst, areaThenSource, title, named, titleAndHue, chineseTitle, projection, general
         case quotedTitle, nestedAddress, frontedID, titleBeforeList, nounAfterTitle, englishFrontedID
         var question: String {
             switch self {
+            case .introduction: "Coding 中有一条 Studio Index 名为“North”。请查阅这一条。"
+            case .introductionQuotes: "Coding 里有份 Harbor Index 叫「North」，只读取这份。"
+            case .separateSource: "Check Harbor Index. Show me only the entry titled North."
             case .englishID: "What is the title of card Q74 in Coding’s Harbor Index?"
             case .chineseID: "请查一下 Coding 的 Studio Index 中 Q74 的标题。"
             case .addressFirst: "In Harbor Index, find the record titled North."
@@ -92,7 +96,8 @@ struct RecordBindingTests {
             switch self {
             case .englishID, .chineseID, .frontedID, .englishFrontedID: #","ids":["Q74"]"#
             case .titleAndHue: #","filter":{"title":"North","hue":"green"}"#
-            case .addressFirst, .areaThenSource, .title, .named, .chineseTitle,
+            case .introduction, .introductionQuotes, .separateSource,
+                 .addressFirst, .areaThenSource, .title, .named, .chineseTitle,
                  .quotedTitle, .nestedAddress, .titleBeforeList, .nounAfterTitle: #","filter":{"title":"North"}"#
             case .projection, .general: ""
             }
@@ -120,18 +125,28 @@ struct RecordBindingTests {
         #expect(offers.count == 1)
         let handle = try #require(offers.first { $0.handle.hasPrefix(list.handle + "-") }?.handle)
         let other = sibling.handle + String(handle.dropFirst(list.handle.count))
+        let limit = query == .introduction ? 1 : 2
+        if query == .introduction {
+            // The explicit singular count is a ceiling even when an
+            // exact title happens to match just one of the stored rows.
+            #expect(conditions.rowCeiling == 1)
+            var excess = turn
+            await #expect(throws: LookupFailure.self) {
+                try await excess.evaluate(read(handle, query.input, limit: 2), latest: live)
+            }
+        }
         var wrong = turn
-        await #expect(throws: LookupFailure.self) { try await wrong.evaluate(read(other, query.input), latest: live) }
+        await #expect(throws: LookupFailure.self) { try await wrong.evaluate(read(other, query.input, limit: limit), latest: live) }
         if !query.input.isEmpty {
             for predicate in ["", #","ids":["Q17"]"#, #","filter":{"title":"East"}"#, #","filter":{"note":"North"}"#,
                               #","where":[{"field":"title","op":"ne","value":"North"}]"#,
                               #","filter":{"title":"North"}"#, #","ids":["Q74"]"#] where predicate != query.input {
                 var copy = turn
-                await #expect(throws: LookupFailure.self) { try await copy.evaluate(read(handle, predicate), latest: live) }
+                await #expect(throws: LookupFailure.self) { try await copy.evaluate(read(handle, predicate, limit: limit), latest: live) }
             }
         }
         try #require((await live()).agentReceipts(claim.run.id).isEmpty)
-        _ = try await turn.evaluate(read(handle, query.input), latest: live)
+        _ = try await turn.evaluate(read(handle, query.input, limit: limit), latest: live)
         let evidence = try turn.evidence()
         var restored = seed
         try await restored.restore(evidence, latest: live)
@@ -149,6 +164,17 @@ struct RecordBindingTests {
     }
 
     @Test(arguments: [
+        "Coding 中有一条 Studio Index 名为“North”。请查阅这一条。",
+        "Design 中有一条 Harbor Index 名为“North”。请查阅这一条。",
+        "Coding 中有一条 Studio Index 名为 North。请查阅这一条。",
+        "Coding 中有一条 Harbor Index 名为“North”。",
+        "Coding 中有一条 Harbor Index 名为“North”。不要打开这一条。",
+        "Coding 中有一条 Harbor Index 名为“North”。请查阅这一条，颜色为红。",
+        "Coding 中有一条 Harbor Index 名为“North”。请查阅这一条和“East”。",
+        "Coding 中有一条 Harbor Index 名为“North”。请查阅这一条。算了，不要打开。",
+        "Coding 中有一条 Harbor Index 名为“North”。请查阅这一条，把未知列抄给我。",
+        "Check Studio Index. Show me only the entry titled North.",
+        "Check Harbor Index. Show me only the entry titled North from Studio Index.",
         "在 Design 的 Harbor Index 里查编号 Q74。",
         "Find Q74 in Studio Index.",
         "What is the title of card Q74 in Harbor Index Archive?",
@@ -192,6 +218,16 @@ struct RecordBindingTests {
             }
         }
         #expect((await store.snapshot()).agentReceipts(claim.run.id).isEmpty)
+    }
+
+    @Test
+    func unavailableDescribedListIsNotAnEmptyResultOrAVeto() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let (seed, _) = try await prepare(f, "Coding 中有一条 Studio Index 名为“North”。请查阅这一条。", only: "Harbor")
+        #expect(!seed.confirmedEmpty)
+        #expect(seed.readConstraint?.contains("select that list") == true)
+        #expect(!seed.offers.contains { $0.op == "read_operation" })
     }
 
     @Test
