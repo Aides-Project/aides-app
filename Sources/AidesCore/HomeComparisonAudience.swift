@@ -1,9 +1,12 @@
 import Foundation
 
-/// A comparison has one model destination. Even the direct route submits the
-/// full question and both originals. Only the optional planning stage lacks
-/// the originals. A restriction on visibility can veto a route, never grant it.
-package enum HomeComparisonAudience {
+// Compatibility for the Home client and existing reviewed comparison grants.
+package typealias HomeComparisonAudience = ModelInputAudience
+
+/// The question is sent whole to the main model and, if enabled, the planner.
+/// These limits are vetoes. They never select a route or grant permission to
+/// a reviewer. Only a separately reviewed, direct request can omit planning.
+package enum ModelInputAudience {
     package static let notice = "Remove restricted notes before comparing these messages."
     package static let planningNotice = "Review the full question before sharing it with the comparison planner."
 
@@ -47,7 +50,7 @@ package enum HomeComparisonAudience {
     /// private note. Keep the spans short and inside one clause.
     private static let access: [NSRegularExpression]? = {
         let parent = #"(?:主(?:模型|代理|助手)|父(?:模型|代理|任务)|协调(?:者|员|模型)|汇总(?:者|模型)|最终(?:模型|答复者))"#
-        let role = #"(?:子?(?:代理|助手)|审核员|审阅者|核对(?:人|者)|子任务|复核人)"#
+        let role = #"(?:子?(?:代理|助手)|审核员|审阅者|核对(?:人|者)|核验员|审阅人|核查员|子任务|复核人)"#
         let party = #"(?:\#(parent)|\#(role)|第?[一二两12](?:位|名|份|个|号|人|方|组|条)|[甲乙](?:方|组)?|[ab]\b|s[12]|另[一外]|对方|其他|别人)"#
         let only = #"(?:只|仅|唯)(?:能|可|限|允许|准|许|供给)?\s*"#
         let note = #"(?:附(?:言|注|件)|补(?:记|充)|另附|加注|备注|私信|密语|这段|这条|下文|以下|内容|这句|\x{fffc})"#
@@ -55,6 +58,9 @@ package enum HomeComparisonAudience {
         let reader = #"(?:the )?(?:(?:first|second|one|other|another|opposite|remaining|[ab]|[12]) (?:\#(reviewer)|one|person|source)|(?:\#(reviewer)|source|team|party|person)(?: (?:of|for) (?:the )?)? ?#?(?:[ab12]|one|two|first|second)|\#(reviewer)|s[12]|[ab]|first|second|other|others|anyone else|main model|parent(?: model| agent)?|coordinator|lead agent)\b"#
         let data = #"(?:note|extra|detail|supplement|addendum|message|text|comment|information|part|line|appendix|secret|this|it|following|below|\x{fffc})"#
         let patterns = [
+            #"\#(deny)(?:查看|阅读|读|看)(?:另|其[他余]|对方)[^，,]{0,18}(?:资料|补充|说明|原文|备注)"#,
+            #"\b\#(reviewer)s?[^,]{0,40}\b(?:see|read|receive|access) (?:just|only) (?:its|their|his|her) own\b"#,
+            #"\b(?:hidden|private|secret|away) from \#(reader)"#,
             #"\#(only)(?:给|供|向|发给|交给|告诉|发送给|对|限于)(?!我)[^,，]{0,20}?\#(party)(?:的?\#(role))?\s*(?:[:，,]|$|\#(read)|开放|\#(note))"#,
             #"\#(only)(?:让|允许)?[^,，]{0,8}?\#(party)[^,，]{0,12}?\#(read)"#,
             #"\#(only)(?:把|将)[^,，]{1,24}?(?:交给|发给|给|告诉|传给)\#(party)"#,
@@ -89,6 +95,7 @@ package enum HomeComparisonAudience {
         let plan = #"\b(?:planner|planning|delegation|task assignment|(?:divid|assign|delegat|distribut|splitt)(?:e|ing) (?:the )?(?:(?:two|other|first|second) )?(?:work|jobs|tasks))\b"#
         let exclude = #"(?:\#(negative)(?:\#(see)|\#(disclose)|include|use|attach|mention|put|add|pass)|\b(?:exclude|hide|withhold|omit|leave out|keep out)\b|\b(?:keep|leave)\b[^,]{0,48}?\b(?:out|from|hidden)\b)"#
         let patterns = [
+            #"\#(deny)[^,，]{0,24}(?:用于|参与|放入|纳入|交给|传给|发给)\#(phase)"#,
             #"\#(phase)[^,，]{0,18}?\#(deny)[^,，]{0,12}?\#(use)"#,
             #"\#(deny)[^,，]{0,18}?\#(phase)[^,，]{0,12}?\#(use)"#,
             #"\#(deny)[^,，]{0,18}?\#(use)[^,，]{0,18}?\#(phase)"#,
