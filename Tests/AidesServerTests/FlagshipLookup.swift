@@ -101,6 +101,8 @@ enum Flagship {
         let readOffers: Int
         let wirePages: [Rows]
         let receiptCountBefore: Int
+        var guides: [String]?
+        var readTables: [String]?
         var proposal = [String]()
         var matchesOffer = [Bool]()
         var host = [String]()
@@ -108,6 +110,9 @@ enum Flagship {
     }
     struct Report: Codable {
         /// Opt-in negative control only. Existing fields still describe the requested table.
+        var followUp: FollowUp?
+        var grants: [String:Grants]?
+        var pairedMarkers: [String:PairedMarkers]?
         var otherConnectorFrozen: Bool?
         var skillSelected = false
         var eligible = false
@@ -137,6 +142,8 @@ enum Flagship {
             var report = Report()
             var dispatched = Set<UUID>()
             var observed = Set<UUID>()
+            var menuBindings = [String:UUID]()
+            var signedGuides = [String:Data]()
             var answer: String?
         }
         let data = Mutex(State())
@@ -149,8 +156,14 @@ enum Flagship {
                     $0.report.blockedScope = conditions?.forbidden == true || conditions?.scope?.isEmpty == true
                 }
                 return
-            case .menu(_,_,let ready):
-                data.withLock { $0.report.menuReady.append(ready) }
+            case .menu(_,let operations,let ready):
+                data.withLock { state in
+                    state.report.menuReady.append(ready)
+                    state.menuBindings = [:]
+                    for item in operations where item.id == "list" {
+                        state.menuBindings[item.handle] = item.binding.id
+                    }
+                }
                 return
             case .selector(_,_,_,let rejected): label = rejected ? "selector-rejected" : "selector-allowed"
             case .invoking: label = "invoking"
@@ -177,7 +190,7 @@ enum Flagship {
             }
         }
         func respond(_ request: URLRequest, snapshot: ServerState, task: UUID, target: Package,
-                     bindings: [UUID:Package], provider: Respond) async throws -> Data {
+                     bindings: [UUID:Package], intervene: Intervene?, provider: Respond) async throws -> Data {
             try inspect(snapshot,task:task,bindings:bindings)
             let frame = try Frame(request)
             let marker = target == .tasks ? "Confirm the Area, source, account and list." : "Ask which source, Area and account the user means."
@@ -194,7 +207,36 @@ enum Flagship {
                     guidance:frame.blocks.contains { $0.text.contains(marker) },
                     menu:frame.offers.map(\.op), readOffers:frame.reads.count,
                     wirePages:pages,receiptCountBefore:state.report.receipts.count))
+                if state.report.grants != nil {
+                    let last = state.report.steps.count-1
+                    let copies = state.signedGuides
+                    state.report.steps[last].guides = copies.compactMap { key,bytes in
+                        frame.blocks.contains { block in
+                            (block.kind == .progress || block.kind == .skill) &&
+                                Data(block.text.utf8).range(of:bytes) != nil
+                        } ? key : nil
+                    }.sorted()
+                    // TurnSession appends a fresh per-attempt suffix to each
+                    // catalog handle. Match only the current catalog for reporting.
+                    // Neither the request nor the proposal is rewritten.
+                    let tables = frame.reads.map { offer -> String in
+                        guard offer.handle.wholeMatch(of:/o[0-9]+-[0-9A-F]{8}/) != nil,
+                              let key = offer.handle.split(separator:"-").first,
+                              let id = state.menuBindings[String(key)], let package = bindings[id] else { return "unknown" }
+                        return package.rawValue
+                    }
+                    state.report.steps[last].readTables = tables
+                }
                 return (state.report.steps.count,call.purpose)
+            }
+            if let intervene {
+                let count = data.withLock { current in
+                    current.report.followUp?.state == "noReceipt" ? current.report.receipts.count : 0
+                }
+                if count > 0 {
+                    let checked = try await intervene(snapshot,n,count)
+                    data.withLock { $0.report.followUp = checked }
+                }
             }
             let response = try await provider(n,purpose,frame)
             try Task.checkCancellation()
@@ -216,13 +258,13 @@ enum Flagship {
     }
 
     static func run(_ target: Package, _ question: Question, withSkill: Bool = true,
-                    otherConnector: Bool = false, clock: LookupClock = .init(),
+                    otherConnector: Bool = false, single: Single? = nil, clock: LookupClock = .init(),
                     provider: @escaping Respond) async throws -> Report {
         guard !otherConnector || (withSkill && question != .withheld) else { throw Failure.invalidFiles }
         return try await Fixture.isolated(syntheticSubscription:true) { f in
             let other: Package = target == .tasks ? .notes : .tasks
             let item = try await f.install(target, eligibleForSubscription:true)
-            let sibling = try await f.install(other,eligibleForSubscription:otherConnector)
+            let sibling = try await f.install(other,eligibleForSubscription:otherConnector || single != nil)
             let service = f.service, store = service.store
             let profile = try await SubscriptionBudgetTests.authorize(service,device:f.owner)
             let id = try #require(profile.connectionID)
@@ -237,7 +279,8 @@ enum Flagship {
             consent.skill = withSkill ? item.skill : nil
             consent.approved = withSkill ? [item.skill] : []
             if question != .withheld { consent.approved.append(otherConnector ? sibling.connector : item.connector) }
-            let input = NewMessage(text:question.text(target), modelID:model.id, approveCloud:true,
+            if let single { try single.apply([item,sibling],to:&consent) }
+            let input = NewMessage(text:single?.question ?? question.text(target), modelID:model.id, approveCloud:true,
                 cloudPreferenceRevision:nil, computerObservation:nil, attachments:nil, toolkitResourceID:nil,
                 toolkitMailAccountID:nil, selection:consent)
             _ = try await service.message(in:f.chat.id,input:input,deviceID:f.peer)
@@ -261,11 +304,45 @@ enum Flagship {
                 $0.report.permitsDiscovery = !basis.blocksDiscovery
                 $0.report.listCandidates = live.filter { $0.id == "list" }.count
             }
+            if let single {
+                var grants = [String:Grants]()
+                for source in [item,sibling] {
+                    let row = try #require(initial.bindings?.first { $0.id == source.connector })
+                    let package = try #require(initial.installed?[source.key])
+                    let list = try ComponentContextRead.available(row,package:package,state:initial,basis:basis,offset:0)
+                    let selected = basis.selectedConnectors?.contains(source.connector) == true
+                    let frozen = basis.operationGrants?[source.connector.uuidString] != nil
+                    guard !selected || single.tables.contains(source.package.rawValue),
+                          !frozen || selected else { throw Failure.dispatch }
+                    grants[source.package.rawValue] = Grants(selected:selected,frozen:frozen,
+                        listCandidates:list.filter { $0.id == "list" }.count)
+                }
+                let signed = try guideBytes([item,sibling],in:initial,registry:f.registry)
+                let selectedSkill = initial.context.requests[task]?.selection?.skill
+                guard selectedSkill == consent.skill else { throw Failure.dispatch }
+                capture.data.withLock {
+                    $0.signedGuides = signed
+                    $0.report.grants = grants
+                    $0.report.skillSelected = selectedSkill != nil
+                }
+            }
+            let intervene: Intervene?
+            if let change = single?.correction {
+                let owner = f.owner
+                guard owner != f.peer else { throw Failure.invalidFiles }
+                capture.data.withLock { $0.report.followUp = FollowUp(mode:change.mode.rawValue) }
+                intervene = { snapshot, step, count in
+                    try await followUp(change,service:service,owner:owner,claim:claim,
+                                       state:snapshot,step:step,receipts:count)
+                }
+            } else {
+                intervene = nil
+            }
             let client = ModelClient(exchange:{ _ in throw ModelExecutionError.unavailable },
                 exchangeLines:{ request,receive in
                     do {
                         let line = try await capture.respond(request,snapshot:await store.snapshot(),task:task,
-                                                             target:target,bindings:bindings,provider:provider)
+                                                             target:target,bindings:bindings,intervene:intervene,provider:provider)
                         try await receive(line)
                         return line.count
                     } catch {
@@ -287,6 +364,9 @@ enum Flagship {
             let message = end.chatState(for:f.peer).chats.first { $0.id == f.chat.id }?.messages.last
             let calls = end.context.calls.values.filter { $0.taskID == task && $0.dispatchedAt != nil }
             var report = capture.data.withLock { $0.report }
+            if report.followUp?.state == "noReceipt" && !report.receipts.isEmpty {
+                report.followUp?.state = "noSubsequentRequest"
+            }
             report.events = progress.events.map { $0.phase.rawValue + ($0.reason.map { "/" + $0.rawValue } ?? "") }
             report.calls = calls.count
             report.received = calls.filter { $0.receivedAt != nil }.count
@@ -294,6 +374,12 @@ enum Flagship {
             report.pairedAnswer = message?.role == .assistant
             let text = report.pairedAnswer ? (message?.text ?? "") : ""
             report.answerMatchesWire = report.pairedAnswer && capture.data.withLock { $0.answer == text }
+            if let single {
+                guard report.receipts.allSatisfy({ single.tables.contains($0.table) }) else { throw Failure.receipt }
+                report.pairedMarkers = Dictionary(uniqueKeysWithValues:Package.allCases.map {
+                    ($0.rawValue,PairedMarkers(text,table:$0))
+                })
+            }
             let normalized = text.lowercased()
             report.titleCounts = target.titles.map { normalized.components(separatedBy:$0.lowercased()).count - 1 }
             func mentions(_ values: [String]) -> Bool { values.contains { normalized.contains($0.lowercased()) } }

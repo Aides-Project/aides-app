@@ -124,9 +124,17 @@ struct FlagshipHandoff {
         }
         let scope = env["AIDES_FLAGSHIP_SCOPE"] ?? "skill"
         guard ["skill","connector","other-connector"].contains(scope) else { throw Flagship.Failure.invalidFiles }
+        var single: Flagship.Single?
+        if env["AIDES_FLAGSHIP_SINGLE"] == "synthetic" {
+            guard let raw = try exchange.receive(exchange.root.appending(path:"case.json")) else {
+                throw Flagship.Failure.invalidFiles
+            }
+            single = try JSONDecoder().decode(Flagship.Single.self,from:Data(raw.utf8))
+            try single?.check()
+        }
         let result = try await Flagship.run(target,question,withSkill:scope != "connector",
                                             otherConnector:scope == "other-connector",
-                                            clock:exchange.timer.clock) { step, purpose, frame in
+                                            single:single,clock:exchange.timer.clock) { step, purpose, frame in
             try await exchange.turn(step,purpose,frame)
         }
         let summary = Summary(package:target.rawValue,question:question.rawValue,

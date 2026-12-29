@@ -107,6 +107,19 @@ def run(args, scratch, env, lock):
         cmd = [lock, *SANDBOX, *CPU, "test", "--build-system", "native", "--disable-sandbox",
                "--skip-build", "--skip-update", "--scratch-path", scratch,
                "--no-parallel", "--filter"]
+        if args.cmd == "matrix":
+            env["AIDES_FLAGSHIP_MATRIX"] = "synthetic"
+            tests = "FlagshipSingleControls|FlagshipControls|FollowUpCloudTests"
+            trial = subprocess.run([*cmd, tests], cwd=REPO, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            lines = trial.stdout.splitlines()
+            groups = [[line for line in lines if line.startswith(prefix)]
+                      for prefix in (b"FlagshipCPU ", b"FlagshipScope ", b"FlagshipAfter ")]
+            if trial.returncode or [len(g) for g in groups] != [34, 12, 2]:
+                raise SystemExit("Control matrix failed or incomplete.")
+            print("Fixed controls passed", len(groups[0]), flush=True)
+            for row in groups[1] + groups[2]:
+                sys.stdout.buffer.write(row + b"\n")
+            return
         if args.cmd == "controls":
             fixed = subprocess.run([*cmd, "FlagshipControls"], cwd=REPO, env=env,
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -116,10 +129,19 @@ def run(args, scratch, env, lock):
             for row in rows:
                 sys.stdout.buffer.write(row + b"\n")
             return
-        env.update(AIDES_FLAGSHIP="synthetic", AIDES_FLAGSHIP_ROOT=tmp,
-                   AIDES_FLAGSHIP_SCOPE=("other-connector" if args.other_connector else
-                                         "connector" if args.connector_only else "skill"),
-                   AIDES_FLAGSHIP_QUESTION=args.question, AIDES_FLAGSHIP_PACKAGE=args.package)
+        if args.cmd == "single":
+            # This is the only user-supplied file. It cannot provide a package,
+            # an approval token, a menu, responses or a script.
+            with (root / "case.json").open("x", encoding="utf-8") as out:
+                json.dump(args.single, out, ensure_ascii=False, separators=(",", ":"))
+            env.update(AIDES_FLAGSHIP="synthetic", AIDES_FLAGSHIP_ROOT=tmp,
+                       AIDES_FLAGSHIP_SINGLE="synthetic", AIDES_FLAGSHIP_SCOPE="connector",
+                       AIDES_FLAGSHIP_PACKAGE="tasks", AIDES_FLAGSHIP_QUESTION="unrestricted")
+        else:
+            env.update(AIDES_FLAGSHIP="synthetic", AIDES_FLAGSHIP_ROOT=tmp,
+                       AIDES_FLAGSHIP_SCOPE=("other-connector" if args.other_connector else
+                                             "connector" if args.connector_only else "skill"),
+                       AIDES_FLAGSHIP_QUESTION=args.question, AIDES_FLAGSHIP_PACKAGE=args.package)
         cmd.append("FlagshipHandoff/handoff")
         # Keep terminal interrupts in the relay. SwiftPM does not always forward
         # termination to its test helper. Let the helper unwind before deleting the session.
@@ -153,6 +175,9 @@ def run(args, scratch, env, lock):
         result = root / "summary.json"
         if result.exists():
             report = json.loads(private(result, stat.S_IFREG | 0o600).read_bytes())
+            if args.cmd == "single":
+                from flagship_single import present
+                report = present(report, args.single)
             print("SUMMARY", json.dumps(report, separators=(",", ":"), sort_keys=True), flush=True)
         if child.returncode or not result.exists() or not seen or report["result"]["interrupted"]:
             raise SystemExit("No completed transport. Check the CPU fixture and handoff.")
@@ -165,11 +190,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(dest="cmd", required=True)
     actions.add_parser("answer").add_argument("step", type=Path)
-    for action in ("prepare", "controls", "run"):
+    for action in ("prepare", "controls", "run", "single", "matrix"):
         p = actions.add_parser(action)
         p.add_argument("--repos", type=Path, required=True)
         p.add_argument("--scratch", type=Path, required=True)
         p.add_argument("--archive-revision")
+        if action == "single":
+            p.add_argument("--test-dir", type=Path, required=True)
+            p.add_argument("--case", required=True)
         if action == "run":
             scope = p.add_mutually_exclusive_group()
             scope.add_argument("--connector-only", action="store_true")
@@ -183,6 +211,9 @@ def main():
     if args.cmd == "answer":
         answer(args.step)
         return
+    if args.cmd == "single":
+        from flagship_single import load_one
+        args.single = load_one(args.test_dir, args.case)
     args.repo = REPO
     isolated_repo(args)
     scratch = args.scratch
