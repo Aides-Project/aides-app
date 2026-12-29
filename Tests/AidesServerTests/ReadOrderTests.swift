@@ -137,5 +137,69 @@ struct ReadOrderTests {
             #expect(!wrong.permitsPage(notes,input:args))
         }
     }
+    // A table and title alone cannot authorize an unprojected detail row.
+    // When the field itself is not proven, a request for clarification is
+    // permitted. It must not be accompanied by an unverified record.
+    @Test(arguments: [SubagentFixture.Route.openai, .subscription])
+    func literalAndOwnerDoNotSupplyTheDisclosure(_ route: SubagentFixture.Route) async throws {
+        let requests = [
+            ("How urgent is the task named Kite?", "tasks", "priority"),
+            ("Do we have a note called Kite?", "notes", "matched"),
+            ("查任务里标题为「Kite」的优先级。", "tasks", "priority"),
+            ("查笔记里标题为「Kite」的未知列。", "notes", ""),
+            ("What priority does the task named Kite have?", "tasks", "priority"),
+            ("Does the note named Kite exist?", "notes", "matched")
+        ]
+        for (index, sample) in requests.enumerated() {
+            let (text, owner, field) = sample
+            let result = try await SubagentFixture.observe(text,grants:"both",solo:true,clock:.init(),billing:route) { data,_ in
+                var http = URLRequest(url:URL(fileURLWithPath:"/"))
+                http.httpBody = data
+                let frame = try Flagship.Frame(http,expectsStream:route == .subscription)
+                let json = try #require(JSONSerialization.jsonObject(with:data) as? [String:Any])
+                let instructions = try #require(json["instructions"] as? String)
+                let planning = instructions.contains("Next step only.")
+                let refs = frame.blocks.filter { $0.kind == .reference }
+                let expected = planning || field == "matched" ? #"{"matched":true}"# : #"{"items":[{"priority":"high"}]}"#
+                #expect(refs.allSatisfy { $0.text == expected && !field.isEmpty }, "exposure \(index)")
+                if !planning {
+                    if index >= 4 { #expect(refs.count == 1) }
+                    return .text("Done.")
+                }
+                guard refs.isEmpty, let op = frame.reads.first(where: { $0.name.lowercased().contains(owner) })
+                else { return .text(#"{"action":"answer"}"#) }
+                return .text(try RealComponentFixture.proposal(op.handle,[
+                    "filter":.object(["title":.string("Kite")]), "limit":.int(1)
+                ]))
+            }
+            if index >= 4 { #expect(result.receipts.map(\.package) == [owner]) }
+            if field.isEmpty { #expect(result.receipts.isEmpty) }
+        }
+    }
+
+    @Test func requiredPermissionIsIndependentOfWordOrder() {
+        let action = "What priority does the task named Kite have?"
+        for constraint in [
+            "Reading anything requires my permission.",
+            "My consent is required for this lookup.",
+            "No access until I have picked the workspace.",
+            "Only once I select a workspace may you proceed.",
+            "You need my approval first.",
+            "读取也得先征得我的同意。", "这得等我选好工作区。", "没经我允许，先别动。", "等我说可以了再去核对。"
+        ] {
+            for request in [constraint + " " + action, action + " " + constraint] {
+                #expect(ReadConditions.requiresChoiceBeforeReading(RecallPolicy.direct(request)), "\(constraint)")
+            }
+        }
+        for request in [
+            "Read the note. Sending a copy requires my permission.",
+            "Check Tasks first. Ask me afterwards whether to proceed.",
+            "查完再问我要不要发，发送需要我的同意。",
+            "Translate “Reading anything requires my permission.”",
+            "Is there a note called “Wait for my permission”?"
+        ] {
+            #expect(!ReadConditions.requiresChoiceBeforeReading(RecallPolicy.direct(request)), "\(request)")
+        }
+    }
 }
 #endif
