@@ -44,6 +44,7 @@ struct SubagentComparisonDesktopTests {
         for (text, deviceBound) in [("只在这台 Mac 上处理。请核实两项金额。", true),
                                     ("Process this only on this Mac. Check these totals.", true),
                                     ("不上传云端。核实两项金额。", false),
+                                    ("Do not send this to the cloud. Compare the dates.", false),
                                     ("把「只在本机」四字翻译成英文。", false)] {
             try await isolated(local: true, hostLocal: here) { peer in
                 let review = try peer.prepareShared(text)

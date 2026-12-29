@@ -9,7 +9,7 @@ import Testing
 @MainActor @Suite(.serialized)
 struct MessageLocationTests {
     enum Example: CaseIterable {
-        case device, current, deviceEnglish, retained, cloudOnly, quoted, plain
+        case device, current, deviceEnglish, retained, combined, cloudOnly, noCloudModel, quoted, plain
 
         var question: String {
             switch self {
@@ -17,7 +17,9 @@ struct MessageLocationTests {
             case .current: return "这份材料只能在当前设备处理。请提取日期。"
             case .deviceEnglish: return "Process this only on this Mac. What is the date?"
             case .retained: return "Keep these passages on this device. Compare the dates."
+            case .combined: return "不要调用云模型。请只在当前设备核对日期。"
             case .cloudOnly: return "不上传云端。请解释这个日期。"
+            case .noCloudModel: return "Do not send this to the cloud. Compare the dates."
             case .quoted: return "把「只在本机」四字翻译成英文。"
             case .plain: return "What is the date?"
             }
@@ -25,7 +27,7 @@ struct MessageLocationTests {
 
         var here: Bool {
             switch self {
-            case .device, .current, .deviceEnglish, .retained: true
+            case .device, .current, .deviceEnglish, .retained, .combined: true
             default: false
             }
         }
@@ -33,11 +35,13 @@ struct MessageLocationTests {
 
     @Test(arguments: Example.allCases, [false, true])
     func ordinary(_ example: Example, messageOnly: Bool) async throws {
-        for here in [false, true] {
-            let peer = try FollowWindowPeer()
+        for (here, cloud) in [(false, false), (true, false), (false, true)] {
+            let peer = try FollowWindowPeer(cloud: cloud)
             defer { peer.close() }
-            peer.model = ModelProfile(name: "Synthetic MLX", kind: .mlx, endpoint: "", model: "fixture", downloadAvailable: true)
-            peer.state.models = [peer.model]
+            if !cloud {
+                peer.model = ModelProfile(name: "Synthetic MLX", kind: .mlx, endpoint: "", model: "fixture", downloadAvailable: true)
+                peer.state.models = [peer.model]
+            }
             peer.state.chats[0].modelID = peer.model.id
             peer.state.chats[0].messages = []
             peer.state.tasks = []
@@ -50,7 +54,7 @@ struct MessageLocationTests {
                 workspace.files.stop()
                 let chat = peer.chat.id
                 let target = try #require(ChatTurnTarget(workspace, chat: peer.chat, model: peer.model))
-                try #require(target.route.kind == .mlx && workspace.isLocalMode == here)
+                try #require(target.route.kind == (cloud ? .openAI : .mlx) && workspace.isLocalMode == here)
                 workspace.chatRoutesSeen[chat] = target.route
                 if messageOnly {
                     var selection = target.initialSelection(0)
@@ -58,9 +62,13 @@ struct MessageLocationTests {
                     workspace.turnSelections[chat] = selection
                 }
                 let input = example.question
-                let accepted = await workspace.send(input, in: chat, modelID: peer.model.id, approveCloud: false)
-                let allowed = here || !example.here
-                #expect(peer.initialBodies.count == (allowed ? 1 : 0), "client sent unexpected count; local host \(here)")
+                let opening = ChatRequest.opening(input, in: peer.chat, id: chat,
+                                                  selection: workspace.turnSelections[chat], attached: false)
+                let header = try AppJSON.encoder().encode(opening)
+                #expect(!String(decoding: header, as: UTF8.self).contains(input))
+                let accepted = await workspace.send(input, in: chat, modelID: peer.model.id, approveCloud: cloud)
+                let allowed = cloud ? (example == .plain || example == .quoted) : (here || !example.here)
+                #expect(peer.initialBodies.count == (allowed ? 1 : 0), "client sent unexpected count; local host \(here) cloud \(cloud)")
                 #expect(accepted == allowed)
                 if !allowed {
                     #expect(peer.initialSubmissions.isEmpty && workspace.pendingSubmission(in: chat) == nil)
@@ -69,7 +77,7 @@ struct MessageLocationTests {
                 if let body = peer.initialBodies.first {
                     struct Request: Decodable { let text: String; let expectedRoute: ChatModelRoute; let approveCloud: Bool }
                     let value = try AppJSON.decoder().decode(Request.self, from: body)
-                    #expect(value.text.utf8.elementsEqual(input.utf8) && value.expectedRoute == target.route && !value.approveCloud)
+                    #expect(value.text.utf8.elementsEqual(input.utf8) && value.expectedRoute == target.route && value.approveCloud == cloud)
                     #expect(peer.initialPaths.first?.hasSuffix(messageOnly ? "/message-only" : "/messages") == true)
                 }
             }
