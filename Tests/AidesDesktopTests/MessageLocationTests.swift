@@ -194,6 +194,7 @@ extension MessageLocationTests {
         let hostFinal: String
         let sameBytes: Bool?
         let retainedSelection: Bool
+        var thisMacOnly: Bool?
     }
 
     private enum ProbeError: Error { case paths, input, fixture }
@@ -217,11 +218,22 @@ extension MessageLocationTests {
                   ModelContent.classify($0.question) == .ordinary }) else { throw ProbeError.input }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
+        let pin = env["AIDES_MESSAGE_LOCATION_DEVICE_ONLY"]
+        guard pin == nil || pin == "1" else { throw ProbeError.input }
         var output = Data()
         for input in inputs {
             for only in [false, true] {
                 for (here, cloud) in [(true, false), (false, false), (false, true)] {
-                    let counts = try await measure(input, here: here, cloud: cloud, only: only)
+                    var counts = try await measure(input, here: here, cloud: cloud, only: only, thisMacOnly: pin != nil)
+                    if pin != nil {
+                        counts.thisMacOnly = true
+                        if here && !cloud {
+                            #expect(counts.accepted && counts.bodyPosts == 1 && counts.sameBytes == true)
+                        } else {
+                            #expect(!counts.accepted && counts.bodyPosts == 0 && counts.decision == "clientRestriction")
+                            #expect(counts.retainedSelection == only)
+                        }
+                    }
                     output += try encoder.encode(counts)
                     output.append(10)
                 }
@@ -302,6 +314,41 @@ extension MessageLocationTests {
                     #expect(row.retainedSelection == only)
                 }
             }
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func releasingThePinStillChecksTheEditedDraft(_ cloud: Bool) async throws {
+        let peer = try FollowWindowPeer(cloud: cloud)
+        defer { peer.close() }
+        peer.state.tasks = []
+        peer.state.chats[0].messages = []
+        let workspace = Workspace()
+        workspace.testingAppleRegistry = { AppleServiceRegistry([]) }
+        defer { workspace.stopTestPeer() }
+        try await ServerClient.$testSession.withValue(peer.session) {
+            try workspace.activateTestPeer(.init(state: peer.state, cursor: peer.cursor, progress: []), device: peer.device)
+            workspace.files.stop()
+            let id = peer.chat.id
+            let target = try #require(ChatTurnTarget(workspace, chat: peer.chat, model: peer.model))
+            workspace.chatRoutesSeen[id] = target.route
+            var selection = target.initialSelection(0)
+            selection.messageOnly = true
+            workspace.turnSelections[id] = selection
+            var approval = workspace.submissionApproval(for: peer.chat)
+            approval.thisMacOnly = true
+            for input in [Example.quoted.question, Example.plain.question] {
+                let accepted = await workspace.send(input, in: id, modelID: peer.model.id,
+                                                    approveCloud: cloud, approval: approval)
+                #expect(!accepted && workspace.error == workspace.locationConflict)
+            }
+            approval.thisMacOnly = false
+            let denied = await workspace.send(Example.device.question, in: id, modelID: peer.model.id,
+                                              approveCloud: cloud, approval: approval)
+            #expect(!denied && peer.initialBodies.isEmpty && workspace.turnSelections[id]?.messageOnly == true)
+            let sent = await workspace.send(Example.plain.question, in: id, modelID: peer.model.id,
+                                            approveCloud: cloud, approval: approval)
+            #expect(sent && peer.initialBodies.count == 1)
         }
     }
 
