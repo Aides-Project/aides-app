@@ -32,6 +32,9 @@ struct ComponentContextRead: Sendable {
     // Host-side selector validation only. Never expose the collection schema
     // or inspect record values to infer a filter before approval.
     var listStringFields = Set<String>()
+    // Local parsing aids from the installed component, never prompt text.
+    var localListNoun: String?
+    var localListFields = Set<String>()
     var localAreaName: String?
     func hasListName(_ label: String) -> Bool {
         if component.caseInsensitiveCompare(label) == .orderedSame ||
@@ -200,6 +203,8 @@ struct ComponentContextRead: Sendable {
             let searchable = ([title, entry, package.manifest.name, id, op["description"]?.text ?? ""] + extras).joined(separator: " ")
             let revision: Int?
             var strings = Set<String>()
+            var displayFields = Set<String>()
+            var noun: String?
             if execution["adapter"] == .string("storage") {
                 let dataset = try? state.grantedDataset(binding, execution: execution)
                 revision = dataset?.revision
@@ -207,6 +212,15 @@ struct ComponentContextRead: Sendable {
                    let id = execution["collection"]?.text,
                    let collection = dataset?.definition["collections"]?.list.first(where: { $0["id"]?.text == id }),
                    let properties = collection["schema"]?["properties"]?.objectValue {
+                    if let labels = package.definitions?["locales/zh-Hans.json"] {
+                        noun = labels["component.name"]?.text
+                        for key in properties.keys where key != "id" && key != "version" {
+                            if let label = labels["field." + key]?.text,
+                               label.wholeMatch(of: /\p{L}{1,24}/) != nil {
+                                displayFields.insert(label)
+                            }
+                        }
+                    }
                     strings = Set(properties.compactMap { $1["type"] == .string("string") ? $0 : nil })
                 }
             } else if execution["adapter"] == .string("javascript") {
@@ -223,6 +237,7 @@ struct ComponentContextRead: Sendable {
                 choiceTitle: display, component: component, searchable: searchable,
                 effects: (op["effects"]?.strings ?? []).joined(separator: ","), descriptor: op, explicit: explicit, privateDataset: privateDataset,
                 connectorName: hostNames ? connector?.name : nil, listStringFields: strings,
+                localListNoun: hostNames ? noun : nil, localListFields: hostNames ? displayFields : [],
                 localAreaName: hostNames ? state.app.areas.first(where: { $0.id == binding.area })?.name : nil))
         }
         return result

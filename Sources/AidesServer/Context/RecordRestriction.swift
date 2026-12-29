@@ -26,12 +26,24 @@ struct RecordRestriction: Equatable, Sendable {
         // a complete output clause, never a second constraint in that clause.
         let identifier = /\b(?:record|entry|item|with|matching|(?:find|check|read|show)(?: only)?(?: the)?) id(?=\s|[:：=#])|\bid\s*[:：=#]|编号(?=\s*(?:为|是|[:：=#]|[A-Za-z0-9_-]))/.ignoresCase()
         let columns = /(?:include|return|show|list) (?:the )?(?:(?:record|entry|item) )?id(?: (?:and|with) (?:the )?title| for each(?: (?:record|entry|item))?|, (?:then )?(?:the )?title)?/.ignoresCase()
-        let header = /\b(?:(?:entry|item|record) (?:titled|called|named)|\p{L}+ (?:titled|called|named)(?=\s+[^.!?\n]+\s+(?:in|from)\s+)|\p{L}+ titled(?=\s+[^.!?\n]+\s+with\s+)|(?:with|matching) (?:the )?title|whose title is)\b\s*|\btitle\s*[:=]\s*|标题(?:为|是|[:：=])\s*|[里中]\s*叫\s*/.ignoresCase()
+        let header = /\b(?:(?:entry|item|record) (?:titled|called|named)|\p{L}+ (?:titled|called|named)(?=\s+[^.!?\n]+\s+(?:in|from)\s+)|\p{L}+ titled(?=\s+[^.!?\n]+\s+with\s+)|(?:with|matching) (?:the )?title|whose title is)\b\s*|\btitle\s*[:=]\s*|标题(?:正好|恰好)?(?:为|是|[:：=])\s*|[里中]\s*叫\s*/.ignoresCase()
         let specified = direct.contains(identifier) && direct.split(whereSeparator: { ".。!！?？;\n".contains($0) }).contains {
             $0.contains(identifier) && $0.trimmingCharacters(in: .whitespaces).wholeMatch(of: columns) == nil
         }
         // A key in a record slot is a restriction even when the user omits
         // "ID". A projection, count or a digit in a list name isn't a key.
+        // A quoted title in a description is still a predicate. Never let
+        // an unresolved source, missing command, or extra condition fall
+        // through to the general (unfiltered) list path.
+        if !direct.contains(header), direct.contains(/(?:名为|叫(?:作|做)?)\s/), raw.contains(/(?:名为|叫(?:作|做)?)\s*[「“"『]/) {
+            value = ""
+            guard raw.utf8.count <= 2048, !specified,
+                  let subject = Self.describedRecord(raw, lists: lists) else { return }
+            value = subject.title
+            target = subject.address
+            exactRecordCommand = true
+            return
+        }
         let hasTitle = direct.contains(header)
         let bare = !hasTitle && direct.contains(where: \.isNumber) &&
             direct.matches(of: /([a-z0-9_-]{2,120})(?:\s+(?:in|from)\s+|\s*的标题)/.ignoresCase()).contains { token in
@@ -149,6 +161,14 @@ struct RecordRestriction: Equatable, Sendable {
         var addressed = false
         let chinese = marker.output.hasPrefix("标题") || marker.output.contains("叫")
         if chinese {
+            // A display instruction is neither a second predicate nor
+            // part of the title. Require the *entire* suffix to be a
+            // projection of a field on this same installed collection.
+            if let output = tail.firstMatch(of: /[，,。]\s*请?(?:告诉我|给我|列出|显示)(?:它的|该条的|当前)?(\p{L}{1,24})$/) {
+                let field = String(output.1)
+                lists.removeAll { !$0.localListFields.contains(field) }
+                tail.removeSubrange(output.range)
+            }
             // A delimited literal can precede a noun. Keep only the quoted
             // value; a second condition cannot be appended to the slot.
             if let end = tail.firstMatch(of: /\s*的(?:记录|条目)$/) {
@@ -170,7 +190,11 @@ struct RecordRestriction: Equatable, Sendable {
         } else {
             // A source can precede the predicate too. A failed address
             // must not transfer its literal to a different available list.
-            if let prefix = lead.prefixMatch(of: /(?:in|from)\s+([^,;.!?\n]{1,120}),\s*/.ignoresCase()) {
+            if let source = lead.wholeMatch(of: /(?:please )?(?:check|open|read) ([\p{L}\p{N} _-]{1,120})[.!]\s+((?:please )?(?:show|give) me (?:only )?(?:the )?)/.ignoresCase()) {
+                lists.removeAll { !Self.names($0,String(source.1)) }
+                addressed = true
+                lead = source.2
+            } else if let prefix = lead.prefixMatch(of: /(?:in|from)\s+([^,;.!?\n]{1,120}),\s*/.ignoresCase()) {
                 let command = lead[prefix.range.upperBound...]
                 guard command.wholeMatch(of: /(?:please )?(?:find|read|check|show|look up)(?: only)?(?: the)?\s*/.ignoresCase()) != nil
                 else { value = ""; return }
@@ -238,7 +262,43 @@ struct RecordRestriction: Equatable, Sendable {
         // inside a quotation or another instruction cannot use this path.
         exactRecordCommand = addressed &&
             (chinese ? command.isEmpty :
-                command.wholeMatch(of: /(?:please )?(?:find|read|check|show|look up)(?: only)?(?: the)?(?: (?:entry|record|item))?/.ignoresCase()) != nil)
+                command.wholeMatch(of: /(?:please )?(?:find|read|check|show|look up|show me|give me)(?: only)?(?: the)?(?: (?:entry|record|item))?/.ignoresCase()) != nil)
+    }
+
+    /// Resolve a description and its independent, singular read command.
+    /// The literal may occupy only the title slot. Neither the localized
+    /// noun nor a field name can identify a list or supply a missing grant.
+    private static func describedRecord(_ raw: String, lists: [ComponentContextRead])
+        -> (address: SourceLocation, title: String)? {
+        let slots = RecallPolicy.direct(raw, quoteMarker: "\u{fffc}")
+        guard !raw.contains("\u{fffc}"), slots.filter({ $0 == "\u{fffc}" }).count == 1,
+              let quoted = raw.firstMatch(of: /「([^」]+)」|“([^”]+)”|"([^"]+)"|『([^』]+)』/),
+              let literal = quoted.1 ?? quoted.2 ?? quoted.3 ?? quoted.4,
+              literal.wholeMatch(of: /[\p{L}\p{N} _-]{1,120}/) != nil,
+              !literal.trimmingCharacters(in: .whitespaces).isEmpty,
+              let halves = slots.wholeMatch(of: /\s*([^。，,！!？?；;\n]{1,160}?)\s*(?:名为|叫(?:作|做)?)\s*\u{fffc}\s*[。，,]\s*([^。！？\n]{1,120})[。！]?\s*/) else { return nil }
+        let subject = String(halves.1)
+        let parts = halves.2.split(omittingEmptySubsequences:false, whereSeparator:{ "，,".contains($0) })
+        guard (1...2).contains(parts.count),
+              parts[0].wholeMatch(of: /请?[只仅]?(?:打开|查[看阅询]?|读取?)这(?:一)?(?:篇|条|项|个|份)(?:记录|条目)?/) != nil else { return nil }
+        let matches = lists.filter { op in
+            guard let area = op.localAreaName, !area.isEmpty,
+                  let owner = subject.range(of: area, options:[.anchored,.caseInsensitive]),
+                  let locative = subject[owner.upperBound...].prefixMatch(of: /\s*[里中]\s*有(?:一)?(?:篇|条|项|个|份)?\s*/),
+                  op.effects == "read", !op.mutatingAction, op.listStringFields.contains("title"),
+                  op.descriptor["input"]?["properties"]?["filter"]?["type"] == .string("object")
+            else { return false }
+            let object = subject[locative.range.upperBound...].trimmingCharacters(in:.whitespaces)
+            if op.hasListName(object) { return true }
+            guard let noun = op.localListNoun, !noun.isEmpty, object.hasSuffix(noun) else { return false }
+            return op.hasListName(object.dropLast(noun.count).trimmingCharacters(in:.whitespaces))
+        }
+        guard matches.count == 1, let op = matches.first else { return nil }
+        if parts.count == 2 {
+            guard let field = parts[1].wholeMatch(of: /\s*把(?:它的)?(\p{L}{1,24}?)(?:原样)?(?:抄|列|写|显示)给我\s*/),
+                  op.localListFields.contains(String(field.1)) else { return nil }
+        }
+        return (op.location, String(literal))
     }
 
     private static func namedSubject(_ text: String, lists: inout [ComponentContextRead]) -> String? {
