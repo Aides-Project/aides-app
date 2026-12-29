@@ -26,7 +26,7 @@ struct SubscriptionQueueUpgradeTests {
             let host = try Host(environment:["AIDES_DATA_DIR": data.path, "AIDES_MODEL_CACHE_DIR": base.appending(path:"cache").path])
             let service = try await SubscriptionBudgetTests.subscriptionHost(host) { #","context_window":32768"# }
             let local = env["AIDES_TEST_UPGRADE_CASE"] == "local"
-            let ask = local ? "只在本地模型处理下列信息，不要请求云模型。比较这两份报价。" :
+            let ask = local ? "只在本地模型处理下列信息。Is the meeting Friday?" :
                 env["AIDES_TEST_UPGRADE_CASE"] == "except" ?
                 "Share our conversation with the cloud model except for the earlier trip notes. Is the meeting Friday?" :
                 "Keep the earlier travel discussion out of the request to the model. Is the meeting Friday?"
