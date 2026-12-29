@@ -36,6 +36,7 @@ struct ComponentContextRead: Sendable {
     // Local parsing aids from the installed component, never prompt text.
     var localListNoun: String?
     var localListFields = Set<String>()
+    var localTitleLabel: String?
     var localAreaName: String?
     func hasListName(_ label: String) -> Bool {
         if component.caseInsensitiveCompare(label) == .orderedSame ||
@@ -241,6 +242,7 @@ struct ComponentContextRead: Sendable {
                 effects: (op["effects"]?.strings ?? []).joined(separator: ","), descriptor: op, explicit: explicit, privateDataset: privateDataset,
                 connectorName: hostNames ? connector?.name : nil, listStringFields: strings, listFieldNames: hostNames ? fieldNames : [],
                 localListNoun: hostNames ? noun : nil, localListFields: hostNames ? displayFields : [],
+                localTitleLabel: hostNames ? package.definitions?["locales/zh-Hans.json"]?["field.title"]?.text : nil,
                 localAreaName: hostNames ? state.app.areas.first(where: { $0.id == binding.area })?.name : nil))
         }
         return result

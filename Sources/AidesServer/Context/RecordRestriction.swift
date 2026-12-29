@@ -645,6 +645,11 @@ struct RecordRestriction: Equatable, Sendable {
         }
     }
 
+    func verifiesTitle(_ row: CJ) -> Bool {
+        resolved && kind == .title && row["title"] == .string(value) &&
+            qualifier.allSatisfy { row[$0.key] == .string($0.value) }
+    }
+
     func proof(for key: String) throws -> String {
         if let keyValue = qualifier.first {
             return try TaskBasis.fingerprint([key, kind.rawValue, value, keyValue.key, keyValue.value])
