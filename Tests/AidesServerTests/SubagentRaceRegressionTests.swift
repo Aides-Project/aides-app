@@ -5,6 +5,7 @@ import AidesCore
 import Foundation
 import Synchronization
 import Testing
+import struct Vapor.Abort
 
 /// Local review fixtures use synthetic configs and a callback. The list tests
 /// use exactly the two mirror packages consumed by SubagentPagingTests.
@@ -205,6 +206,21 @@ struct SubagentRaceRegressionTests {
                 } else if prompt.contains("Read-only subagent") && duringCoordination {
                     output = #"{"report":"SupersededFinding","quotes":["early delivery"]}"#
                 } else if prompt.contains(duringCoordination ? "Subagent coordinator" : "Read-only subagent") {
+                    // A refused amendment is neither consumed nor delivered,
+                    // and cannot retract calls already handed to the model.
+                    let before = await store.snapshot()
+                    let sent = before.context.calls.values.filter { $0.taskID == claim.run.id && $0.dispatchedAt != nil }
+                    try #require(sent.count == (duringCoordination ? 3 : 2))
+                    do {
+                        try await f.sendFollowUp(to: claim, mode: .steer,
+                            "Before the writer gets the draft, redact this note. PrivateMemoQ9.")
+                        Issue.record("A paired device introduced a restricted update.")
+                    } catch let denied as Abort {
+                        try #require(denied.status == .badRequest && denied.reason == TurnOmission.audienceNotice)
+                    }
+                    let current = await store.snapshot()
+                    #expect(current.context.requests[claim.run.id]?.steering.sequence == 0)
+                    #expect(current.context.calls.count == before.context.calls.count)
                     try await f.sendFollowUp(to: claim, mode: .steer, update)
                     do {
                         try await Task.sleep(for: .seconds(3))
@@ -216,6 +232,8 @@ struct SubagentRaceRegressionTests {
                     output = #"{"action":"wait"}"#
                 } else {
                     #expect(context.userUpdates == [update])
+                    let delivered = try context.reviewableText()
+                    #expect(!delivered.contains("PrivateMemoQ9"))
                     #expect(!context.blocks.contains { $0.text.contains("SupersededFinding") })
                     output = "The delivery dates are uncertain."
                 }
@@ -231,6 +249,10 @@ struct SubagentRaceRegressionTests {
         #expect(state.chatState(for: f.peer).chatFollowUps.map(\.status) == [.applied])
         #expect(state.app.chats.first?.messages.last?.text == "The delivery dates are uncertain.")
         #expect(state.subagentCalls(claim.run.id) == (duringCoordination ? 2 : 1))
+        let saved = try #require(try StateStore<ServerState>.readExisting(directory: f.service.host.directory))
+        #expect(saved.context.calls.count == state.context.calls.count)
+        #expect(saved.chatState(for: f.peer).chatFollowUps.map(\.text) == [update])
+        #expect(saved.runs.first(where: { $0.id == claim.run.id })?.status == .completed)
     }
 }
 #endif

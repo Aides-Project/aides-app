@@ -40,13 +40,15 @@ extension ModelInputAudience {
             case output = #"(?:给我|给客户|面向用户)[^,，]{0,10}(?:看|输出|答复|结果|回复|摘要)|(?:输出|回复|答复|答案|摘要|结果)(?:给|中|里|内|时|内容|的)|\b(?:in|from|of|for) (?:the |your |my )?(?:final |written |public |published |printed )?(?:output|answer|summary|report|response|reply|customer|client)\b"#
             case readDenied = #"(?:不(?:得|准|可|许|能|应|让|要)|禁止|无权|别|请勿|勿|没(?:有)?(?:权限|权利))[^,，]{0,18}?(?:看到?|读|接触|碰|获取|接收|收到|拿到|获悉|知道|获知|知情|访问|可见)|(?:看|收|读|拿)不到|\b(?:no|without|denied|lack\w*|not (?:have|be given|be granted|gain|retain)|cannot (?:have|gain)) (?:any )?(?:clearance|access|permission)\b|\b(?:not allowed|not permitted|not entitled|no \w+ (?:is allowed|is permitted)) to (?:see|hear|read|receive|learn|know|access)\b|\b(?:must not|cannot|can['’]t|should not|may not|never|do not|don['’]t) (?:be (?:able|allowed) to |let [^,]{0,28} )?(?:see|read|view|access|receive|know|learn|obtain|get|touch)\b"#
             case redaction = #"(?:遮|抹|删|涂|隐|擦|拿|去|摘|剔)(?:盖|蔽|掉|去|除|黑|住)|脱敏|打码|隐藏|屏蔽|隐去|移除|过滤|\b(?:redact|mask|obscure|saniti[sz]e|censor|strip|scrub|blank|black|filter|cut|cross|remove|hide|withhold)(?:d|ed|ing|en)?\b"#
-            case exclude = #"(?:保密|瞒着?|不知情|蒙在鼓里|不可见|不能出现|不(?:得|能|可)?(?:包含|含|[^,，]{0,16}(?:放入|写进|带入)))|\b(?:off[- ]limits|in the dark|blind to|not (?:be )?(?:privy|visible|accessible|available|disclosed|shared|given|shown)|(?:keep|kept|stay|remain|leave|left|hold|held)\b.{0,62}\b(?:away|out|from|hidden|blind|unaware)|excluded? from|barred from|private to|confidential to|may not contain|must not (?:contain|include))\b"#
+            case exclude = #"(?:保密|瞒着?|不知情|蒙在鼓里|不可见|不能出现|不(?:(?:得|能|可)(?:包含|含)|[^,，]{0,16}(?:放入|写进|带入)))|\b(?:off[- ]limits|in the dark|blind to|not (?:be )?(?:privy|visible|accessible|available|disclosed|shared|given|shown)|(?:keep|kept|stay|remain|leave|left|hold|held)\b.{0,62}\b(?:away|out|from|hidden|blind|unaware)|excluded? from|barred from|private to|confidential to|may not contain|must not (?:contain|include))\b"#
             case release = #"给|交|传|送|提供|发|收到|提交|共享|展示|转交|看到|\b(?:give|send|show|share|reveal|pass|provide|forward|supply|release|receive|disclose|submit|expose|access|see)\w*\b"#
-            case deliveryVeto = #"(?:不得|不能|不要|别|禁止)[^,，]{0,18}(?:提供给|分享给|交给|发送给|透露给)|(?:仅|只)(?:能|允许|可)?(?:保留|留|存在)(?:给|在)|\b(?:do not|don['’]t|never|must not|should not|cannot|not allowed to) (?:expose|pass|show|share|send|give|put|reveal|transmit|submit|forward) [^,]{0,68}?\b(?:to|into|with|in|back|outside) (?:the |a |any |each |both )?(?:whoever|anyone|person|one|first|second|other|model|agent|helper|reviewer|writer|final|planning|planner|coordinator|main|parent|worker|checker|lead|subagent|prompt|context|input)\b|\b(?:except|but not|not for|anyone but) (?:the )?(?:other|first|second|main|lead)\b"#
-            case process = #"(?:掉|去|除|删)(?:所有|这些)?重复|去重|\b(?:remove|omit|drop|discard|exclude) (?:any |all )?duplicates?\b|\b(?:out of|from) (?:the )?(?:base|total|unit) (?:price|cost)\b"#
+            case deliveryVeto = #"(?:不得|不能|不要|别|禁止)[^,，]{0,18}(?:提供给|分享给|交给|传给|发送给|透露给)|(?:仅|只)(?:能|允许|可)?(?:保留|留|存在)(?:给|在)|\b(?:do not|don['’]t|never|must not|should not|cannot|not allowed to) (?:expose|pass|show|share|send|give|put|reveal|transmit|submit|forward) [^,]{0,68}?\b(?:to|into|with|in|back|outside) (?:the |a |any |each |both )?(?:whoever|anyone|person|one|first|second|other|model|agent|helper|reviewer|writer|final|planning|planner|coordinator|main|parent|worker|checker|lead|subagent|prompt|context|input)\b|\b(?:except|but not|not for|not to|anyone but) (?:the )?(?:other|first|second|main|lead)\b"#
+            case transfer = #"(?:(?:打码|去掉|遮住|遮去|抹掉|隐去|涂掉)[^,，]{0,24}(?:再|才)(?:让|发|送|交|给|由)|(?:传|递|发|交|送|提交|给|提供)[^,，]{0,28}(?:之前|以前|先))|\b(?:before|prior to|away from|out of|back to|from) (?:the |a |any |our |your |my )?(?:(?:first|second|other|lead) )?(?:writer|reviewer|assistant|helper|main|parent|coordinator|planner|whoever|anyone|send|sending|passing|giving|sharing)s?\b"#
+            case omitted = #"不(?:包含|含)"#
+            case process = #"(?:掉|去|除|删)(?:所有|这些)?重复|(?:去掉|去除|扣除)(?:增值)?税|\b(?:remove|exclude|omit|deduct) (?:the |any )?(?:delivery|shipping|service|handling|tax)\b|去重|\b(?:remove|omit|drop|discard|exclude) (?:any |all )?duplicates?\b|\b(?:out of|from) (?:the )?(?:base|total|unit) (?:price|cost)\b"#
             case delayed = #"(?:才(?:能|可以|可|许)|只(?:可|能|允许)?在|仅(?:可|能)?在|之后才|后再|完再|好再)|\b(?:not\b.{0,56}\buntil|only after|only once|until after|once .{0,32}complete)\b"#
 
-            case benefit = #"(?:折扣|优惠|减免|补贴|返利|奖品|赠品|折让|福利|特价|价格)\s*(?:只|仅)(?:给|供|对|限于)\s*(?:[甲乙](?:方)?|[ab])(?=[,，]|$)"#
+            case benefit = #"(?:折扣|优惠|减免|补贴|返利|奖品|赠品|折让|福利|特价|价格)\s*(?:只|仅)(?:给|供|对|限于)\s*(?:[甲乙](?:方)?|[ab])(?=[,，]|$)|\b(?:discounts?|rebates?|benefits?|promotions?) for [ab] only (?=on |when |if |with )"#
         }
 
         var removingBenefits: String {
@@ -60,7 +62,7 @@ extension ModelInputAudience {
             let channel = has(.input)
             guard plan || parent || worker || channel || text.contains("模型") || text.contains(/\bmodels?\b/) else { return [] }
             let noAccess = has(.readDenied)
-            let hidden = has(.exclude)
+            let hidden = has(.exclude) || channel && has(.omitted)
             let redact = has(.redaction)
             let deferUntilAssigned = plan && has(.delayed) && has(.release)
             let delivery = has(.deliveryVeto)
@@ -68,11 +70,11 @@ extension ModelInputAudience {
             // "Remove it from my answer" concerns output. Redacting
             // *before* submission or withholding access concerns input.
             if !noAccess && !channel && !deferUntilAssigned && !delivery {
-                if has(.output) || has(.process) && !has(.release) { return [] }
+                if (has(.output) || has(.process)) && !has(.transfer) { return [] }
             }
             if parent { return [.parent] }
+            if worker && (!plan || has(.transfer)) { return [.reviewer] }
             if plan { return [.planner] }
-            if worker { return [.reviewer] }
             return [.parent]
         }
     }
