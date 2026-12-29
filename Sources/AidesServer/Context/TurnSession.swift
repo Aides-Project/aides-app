@@ -3516,7 +3516,7 @@ struct TurnSession: Sendable {
         }
         let cardState = await latest()
         let list = ReadConditions.pagedList(operation)
-        let fullResult = try listOutput(for:operation, empty:result["items"]?.list?.isEmpty == true) == nil
+        let fullResult = try listOutput(for:operation, empty:result["items"]?.arrayValue?.isEmpty == true) == nil
         if !operation.mutatingAction, fullResult,
            let card = try? ChatCardRecord(state: cardState, request: request,
                 source: location, operation: operation.id, result: result, partial: partial,

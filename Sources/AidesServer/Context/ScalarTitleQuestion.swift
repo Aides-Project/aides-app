@@ -55,7 +55,7 @@ extension TitleReadIntent {
         // path. A collection noun alone may verify a column there, but
         // cannot certify that the complete command has been discharged.
         let standaloneField = parts.count == 1 &&
-            parts[0].contains(/^what(?: is|['’]s) the [a-z_]+ of /.ignoresCase())
+            parts[0].contains(/^what(?: is|['’]s) the [a-z_]+ of\x20/.ignoresCase())
         if !standaloneField, let question = focusedField(parts, lists:lists) { return question }
         if let result = addressedQuestion(parts, lists: lists) { return result }
         if parts.count == 1, let read = englishScalar(parts[0]) { return read }
