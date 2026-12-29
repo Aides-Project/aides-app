@@ -363,10 +363,16 @@ struct ChatContextPicker: View {
                                         .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                                         .fixedSize(horizontal: false, vertical: true)
                                 }
-                                if ordered != nil {
-                                    Text(ccText("Selected messages in original chat order. Other messages may be missing.",
-                                                "已选消息按原对话顺序排列，可能不连续。"))
+                                if let ordered {
+                                    let canReview = model.kind == .chatGPT && options.supportsReviewedInterval == true &&
+                                        ordered.first?.chat == chat.id && !attached && origin == nil && reference == nil
+                                    Text(canReview
+                                         ? ccText("References keep their original order within a chat. Numbers apply only to this list. For a specific turn, check the original chat or select a range.",
+                                                  "同一对话的引用按原顺序排列。编号只表示列表顺序。问到「第几轮」时，请核对原文，必要时改用选段。")
+                                         : ccText("References keep their original order within a chat. Numbers apply only to this list. Check the original chat for a specific turn.",
+                                                  "同一对话的引用按原顺序排列。编号只表示列表顺序。问到「第几轮」时，请核对原文。"))
                                         .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+                                        .fixedSize(horizontal: false, vertical: true)
                                 }
                                 ForEach(ordered ?? sources, id: \.self) { source in
                                     WorkspaceLookupReference(workspace: workspace, source: source, chat: chat,

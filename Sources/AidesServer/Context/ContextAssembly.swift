@@ -3,6 +3,19 @@ import AidesExecution
 import Foundation
 
 extension TurnSession {
+    // The signed locator authenticates the selected speaker and message,
+    // not an absolute turn number. Inspect only text already approved for
+    // this request. Neither the warning nor its wording depends on omissions.
+    private static func mentionsNumberedTurn(_ text: String) -> Bool {
+        let line = RecallPolicy.direct(text).lowercased()
+        if line.contains(/第\s*[0-9零一二两三四五六七八九十百]+\s*(?:轮|回合)|\b(?:turn|exchange)\s+(?:number\s+)?#?[0-9]+\b/) {
+            return true
+        }
+        return line.matches(of: /\b([a-z]+|[0-9]+(?:st|nd|rd|th)) (?:turn|exchange)\b/).contains {
+            $0.1.first?.isNumber == true || TurnOmission.namedOrdinal($0.1) != nil
+        }
+    }
+
     mutating func plan(_ purpose: ContextPurpose, model: ModelProfile, operationObservation: String? = nil,
                        privateTurn: Bool = false) throws -> ContextPlan {
         let lookup = purpose == .lookup
@@ -457,6 +470,18 @@ extension TurnSession {
                 instructions += "\nThese full messages form one continuous excerpt from this conversation in original order. Only turns outside it may be missing."
             } else if !lookup, !local, request.basis?.target.provider == .chatGPT {
                 instructions += "\nSelected messages can omit intervening decisions. If the user asks what still stands and later changes cannot be verified, state what the cited exchanges establish at that time and ask for the missing turns. Check execution separately."
+            }
+            if interval == nil, !lookup, let picks = request.selection?.workspaceSources,
+               picks.contains(where: { $0.kind == .message }) {
+                let userReferences = selected.filter { item in
+                    guard item.required, item.kind == .reference, let source = item.source.workspaceSource,
+                          source.messageAuthor == .user else { return false }
+                    return picks.contains(source)
+                }
+                if Self.mentionsNumberedTurn(base.currentMessage.text) ||
+                    userReferences.contains(where: { Self.mentionsNumberedTurn($0.text) }) {
+                    instructions += "\nReference numbers and list positions are not chat turn numbers. Never count selected messages to identify a numbered turn. If that link matters and the supplied text does not establish it, ask the user to identify the original choice or review a continuous passage containing it and the later change."
+                }
             }
             let groups = (orderedMessagePicks ?? []).filter { $0.kind == .message }.compactMap(\.chat)
             if Set(groups).count > 1 {

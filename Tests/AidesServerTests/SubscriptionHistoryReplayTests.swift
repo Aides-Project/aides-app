@@ -138,10 +138,10 @@ struct SubscriptionHistoryReplayTests {
     /// Use an actual page search and require an exact, cloud-eligible hit.
     private func reviewedSelection(in state: ServerState, chatID: UUID, device: UUID,
                                    model: ModelProfile, registry: ComponentRegistry,
-                                   pick: Reviewed? = nil, referenceTurns: Range<Int>? = nil) async throws -> TurnSelection? {
+                                   picks: [Reviewed]? = nil, referenceTurns: Range<Int>? = nil) async throws -> TurnSelection? {
         let selected: [Reviewed]
         if let referenceTurns {
-            guard pick == nil, let chat = state.app.chats.first(where: { $0.id == chatID }),
+            guard picks == nil, let chat = state.app.chats.first(where: { $0.id == chatID }),
                   referenceTurns.upperBound * 2 <= chat.messages.count else { throw Invalid.input }
             selected = try ((2 * referenceTurns.lowerBound)..<(2 * referenceTurns.upperBound)).map { position in
                 let message = chat.messages[position]
@@ -149,8 +149,8 @@ struct SubscriptionHistoryReplayTests {
                 else { throw Invalid.input }
                 return Reviewed(position: position, query: String(message.text.prefix(20)))
             }
-        } else if let pick {
-            selected = [pick]
+        } else if let picks {
+            selected = picks
         } else {
             guard let path = ProcessInfo.processInfo.environment["AIDES_SUBSCRIPTION_REVIEW"] else { return nil }
             selected = try JSONDecoder().decode([Reviewed].self, from: Data(contentsOf: URL(fileURLWithPath: path)))
@@ -219,7 +219,7 @@ struct SubscriptionHistoryReplayTests {
         }
     }
 
-    private func replay(_ row: Story, window: Int, text: Bool, lookup: Bool = false, interval: Range<Int>? = nil, testSkippedPreview: Bool = false, messageOnly: Bool = false, pick: Reviewed? = nil,
+    private func replay(_ row: Story, window: Int, text: Bool, lookup: Bool = false, interval: Range<Int>? = nil, testSkippedPreview: Bool = false, messageOnly: Bool = false, picks: [Reviewed]? = nil,
                         refusedDraft: String? = nil, auditEdits: Bool = false, referenceTurns: Range<Int>? = nil) async throws -> Data {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -270,7 +270,7 @@ struct SubscriptionHistoryReplayTests {
                 }
             }
             var reviewed = try await reviewedSelection(in: await service.store.snapshot(), chatID: id,
-                                                       device: device, model: model, registry: registry, pick: pick, referenceTurns: referenceTurns)
+                                                       device: device, model: model, registry: registry, picks: picks, referenceTurns: referenceTurns)
             if let interval {
                 let snapshot = await service.store.snapshot()
                 guard reviewed == nil, let chat = snapshot.app.chats.first(where: { $0.id == id }),
@@ -758,7 +758,7 @@ struct SubscriptionHistoryReplayTests {
             let row = Story(id: .label("exception"), turns: pairs, ask: ask, peer: true)
             for (lookup, interval, source) in [(false, nil as Range<Int>?, nil as Reviewed?),
                                                (true, nil, nil), (false, 0..<3, nil), (false, nil, pick)] {
-                let data = try await replay(row, window: 32768, text: false, lookup: lookup, interval: interval, pick: source)
+                let data = try await replay(row, window: 32768, text: false, lookup: lookup, interval: interval, picks: source.map { [$0] })
                 let meta = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
                 #expect(meta["requiresRangeReview"] as? Bool == true, "stage=\(meta["errorStage"] ?? "unknown")")
                 #expect(meta["noPendingTask"] as? Bool == true && meta["historyUnchanged"] as? Bool == true)
@@ -1401,6 +1401,56 @@ struct SubscriptionHistoryReplayTests {
         let data = try #require(JSONSerialization.jsonObject(with: raw) as? [String: Any])
         #expect(data["earlierGroup"] as? [Int] == [0,1,2,3])
         #expect(data["executionWireMatches"] as? Bool == true)
+    }
+
+    @Test func aReferenceRankCannotCertifyTheOriginalTurnNumber() async throws {
+        let choices = [["Fjord curtain material will be linen.", "Saved fabric swatch."],
+                       ["Cove desk finish will be ash.", "Recorded desk finish."]]
+        let unrelated = ["Give me an arithmetic puzzle.", "Nine minus two."]
+        let tail = Array(repeating: ["Write a short note.", "Good morning."], count:7)
+        for change in ["I withdraw my choice from turn 3.", "第三轮的决定撤回。"] {
+            var wires = Set<Data>()
+            for start in [1,2] {
+                var turns = Array(repeating:unrelated, count:8)
+                turns.replaceSubrange(start...start+1, with:choices)
+                turns.append([change, "Change recorded."])
+                let story = Story(id:.number(start), turns:turns + tail, ask:"Which choice still stands?", peer:true)
+                let positions = [2*start, 2*start+1, 2*start+2, 2*start+3, 16, 17]
+                let picks = positions.reversed().map { Reviewed(position:$0, query:turns[$0/2][$0%2]) }
+                let data = try await replay(story, window:32768, text:true, picks:picks)
+                let row = try #require(JSONSerialization.jsonObject(with:data) as? [String:Any])
+                #expect(row["ok"] as? Bool == true && row["executionWireMatches"] as? Bool == true)
+                #expect(row["selectedReferenceOrder"] as? [Int] == positions)
+                #expect(row["calls"] as? Int == 1 && row["lookupNeeded"] as? Bool == false)
+                let instructions = try #require(row["instructions"] as? String)
+                #expect(instructions.contains("Never count selected messages"))
+                let input = try #require(row["input"] as? [[String:Any]])
+                let wire = try JSONSerialization.data(withJSONObject:input, options:.sortedKeys)
+                #expect(!String(decoding:wire, as:UTF8.self).contains("Nine minus two"))
+                wires.insert(wire)
+            }
+            // Moving a private, unselected exchange must not expose which
+            // selected item occupies a global position or how many are missing.
+            #expect(wires.count == 1)
+        }
+    }
+
+    @Test func aTurnHintDependsOnlyOnSuppliedTextAndReviewMode() async throws {
+        let turns = [["Choose slate for the awning.", "I think you mean turn 3."],
+                     ["Keep my decision from the third turn.", "Noted."]] +
+            Array(repeating: ["Name a color.", "Blue."], count:9)
+        for (i, pos) in [0,1,2,0,0].enumerated() {
+            let ask = i >= 3 ? "Which choice was in turn 3?" : "What do these excerpts establish?"
+            let story = Story(id:.number(i), turns:turns, ask:ask, peer:true)
+            let picks = [Reviewed(position:pos, query:turns[pos/2][pos%2])]
+            let data = try await replay(story, window:32768, text:true, interval:i == 4 ? 0..<3 : nil,
+                                        picks:i == 4 ? nil : picks)
+            let row = try #require(JSONSerialization.jsonObject(with:data) as? [String:Any])
+            let instructions = try #require(row["instructions"] as? String)
+            #expect(instructions.contains("Never count selected messages") == (i == 2 || i == 3))
+            #expect(row["ok"] as? Bool == true && row["executionWireMatches"] as? Bool == true)
+            #expect(row["selectedReferenceOrder"] as? [Int] == (i == 4 ? Array(0..<6) : [pos]))
+        }
     }
 
     @Test func reviewingMessagesMustNotFillTheGapWithoutConsent() async throws {
