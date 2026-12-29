@@ -8,6 +8,13 @@ extension ModelInputAudience {
         case planner, reviewer, parent
     }
 
+    /// The caller supplies the suffix starting at the first exclusion verb.
+    /// Never waive a second restriction merely because a sum is mentioned.
+    package static func excludesFromArithmeticOnly(_ predicate: Substring) -> Bool {
+        let edit = predicate.trimmingCharacters(in: .whitespacesAndNewlines)
+        return Disclosure(edit)?.isArithmeticEdit == true
+    }
+
     /// Resolve the *recipient* and the *disclosure action* independently.
     /// Work assignments, benefit eligibility and output formatting by
     /// themselves say nothing about permission to receive an input.
@@ -127,6 +134,11 @@ extension ModelInputAudience {
         // change in one phrase and permission to read in another.
         private var deferredInput: Bool {
             phrases.contains { has(.delayed, in: $0) && has(.release, in: $0) }
+        }
+
+        fileprivate var isArithmeticEdit: Bool {
+            signals[.sumEdit]?.firstMatch(in: text, range: range)?.range == range &&
+                !has(.input) && !has(.transfer) && !has(.writer) && !has(.reviewer) && !has(.delegation)
         }
 
         // An exception for output formatting or arithmetic must govern

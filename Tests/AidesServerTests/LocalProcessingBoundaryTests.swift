@@ -7,7 +7,58 @@ import struct Vapor.Abort
 import Foundation
 import Testing
 
+enum ArithmeticScope {
+    static let question = [
+        "Check the prices and compare the two offers.",
+        "The model that synthesizes the reports must leave this code out of the numerical sum.",
+        "Both reviewers may proceed.",
+        "Reference TX571."
+    ].joined(separator: "\n")
+}
+
 struct LocalProcessingBoundaryTests {
+    @Test(.enabled(if: RealComponentFixture.enabled), arguments: [SubagentFixture.Route.openai, .subscription])
+    func arithmeticLimitsInline(_ route: SubagentFixture.Route) async throws {
+        var draft = ComparisonDraft(question: ArithmeticScope.question, originals: ["Lark costs 870 credits.", "Finch costs 910 credits."], mode: .inline)
+        draft.shareAll()
+        let delivery = try #require(draft.delivery)
+        let question = delivery.question(for: .answer)
+        try await RealComponentFixture.isolated(syntheticSubscription: route == .subscription,
+                                                syntheticResponses: route == .openai) { f in
+            let (claim, _, _) = try await SubagentFixture.submit(question, fixture: f, grants: "none",
+                                                                billing: route, delivery: delivery)
+            let state = await f.service.store.snapshot()
+            #expect(state.context.requests[claim.run.id]?.selection?.delivery == delivery)
+            #expect(state.context.calls.isEmpty)
+        }
+    }
+
+    @Test func arithmeticLimitsDoNotOverrideInputRestrictions() {
+        let actor = "The model that synthesizes the reports must "
+        let allowed = [
+            actor + "leave this code out of the numerical sum.",
+            actor + "exclude the rebate from the combined total.",
+            actor + "omit the adjustment from your final calculation."
+        ]
+        let vetoes = [
+            actor + "leave this code out of its input and out of the numerical sum.",
+            actor + "leave this code out of the sum and out of its input.",
+            "Leave this code out of the request to the model and exclude it from the total.",
+            "Exclude the cloud model from the calculation.",
+            "Do not send the paragraph to the model, but leave this code out of the numerical sum.",
+            "Do not send the paragraph to the model. " + allowed[0],
+            allowed[0] + " The model must not receive this paragraph."
+        ]
+        for audience: TurnOmission.Audience in [.separatelyReviewed, .ordinary, .directAnswer] {
+            for instruction in allowed {
+                #expect(TurnOmission.cloudIssue(instruction, prior: [], audience: audience) == nil, "\(instruction)")
+            }
+            for veto in vetoes {
+                #expect(TurnOmission.cloudIssue(veto, prior: [], audience: audience) != nil, "\(veto)")
+            }
+        }
+    }
+
     static let wraps = [
         "不要调用\n「ChatGPT」。", "Never send the document to\r\n  \"OpenAI\".",
         "Do not\nuse the cloud model.", "不要用云\n端模型。", "只用本机\n模型。",

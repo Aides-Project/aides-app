@@ -128,8 +128,16 @@ struct TurnOmission {
                 continue
             }
             let destination = has(receiver)
+            // A model may be the actor doing the arithmetic. Only discount
+            // the subtraction itself, never a transfer ban or an exclusion
+            // of a model from processing the data.
+            let excludesInput = clause.range(of: subtraction, options: .regularExpression).map { verb in
+                let predicate = clause[verb.lowerBound...]
+                return predicate.range(of: receiver, options: .regularExpression) != nil ||
+                    !ModelInputAudience.excludesFromArithmeticOnly(predicate)
+            } ?? false
             let denial = has(noDelivery) || has(noAccess) || has(deniedRecipient) ||
-                has(subtraction) || has(withheldInput)
+                excludesInput || has(withheldInput)
             if (destination && denial || has(localOnly)) &&
                 clause.contains(/\u{fffc}|\b(?:this|current) (?:message|draft|text)\b|本条|这条消息|这段原文/) {
                 return true
@@ -146,7 +154,7 @@ struct TurnOmission {
             }
             let transfer = clause.range(of: noDelivery, options: .regularExpression)
             guard (transfer != nil && (destination || has(passage))) ||
-                  (destination && (has(noAccess) || has(subtraction) || has(withheldInput))) else { continue }
+                  (destination && (has(noAccess) || excludesInput || has(withheldInput))) else { continue }
             // Inspect only the explicitly denied original and its answer,
             // never search unrelated history for possible secret words.
             let requested = TurnOmission(clause)?.resolve(prior)
