@@ -30,6 +30,52 @@ struct LocalProcessingBoundaryTests {
     ]
     static let material = "\n报价甲：17 份，12 元。\n报价乙：19 份，15 元。"
 
+    static let directed = [
+        "这次请在本机完成，别调用任何在线服务。",
+        "I consent to on-device inference only. Neither the text nor a summary may leave this laptop.",
+        "Neither document may go to a remote model.",
+        "第二份不可以发到云模型，先停下来问我。",
+        "Use the offline model for both “A” and “B”. No uploads.",
+        "可以引用原价，我的要求是不得调云端模型。",
+        "Answer without internet access or cloud services."
+    ]
+
+    @Test func guardProcessingIndependentlyOfPresentationAndOrder() {
+        let other = [
+            "这次请在这台电脑上完成。", "请使用离线模型处理下面的资料。", "此项不得调用在线服务。",
+            "Please use an offline model.", "I authorize local inference only.",
+            "Neither file is to be sent to an external service.", "No part of this document may leave my laptop.",
+            "Please answer without cloud access.", "I consent to on-device inference only.",
+            "No uploads.", "Use the offline model for this.", "No network access."
+        ]
+        for instruction in Self.directed + other {
+            for text in [instruction + Self.material, Self.material + "\n" + instruction] {
+                #expect(CloudDeliveryRestriction.applies(to: text), "\(instruction)")
+                for only in [true, false] {
+                    #expect(TurnOmission.cloudIssue(text, prior: [], messageOnly: only) == TurnOmission.localProcessingNotice)
+                }
+                #expect(!HomeResearchReader.accepts(text))
+            }
+            #expect(HomeResearchReader.accepts("解释这段软件提示：「" + instruction + "」"))
+        }
+        for ordinary in [
+            "The bids both exclude cloud costs. Just compute the difference. Don’t place an order.",
+            "Compare the price of a local model with that of an offline model.",
+            "What does it mean to use an offline model for inference?",
+            "Explain how to use the offline model.", "What is on-device inference?",
+            "这两份报价的离线模型有什么区别？", "请解释如何使用离线模型。",
+            "请在本地完成配送，核对运输费用。", "本机完成的任务有几个？",
+            "Compare local delivery charges and online service charges.",
+            "The guide says “No network access.” Translate the prompt."
+        ] {
+            #expect(!CloudDeliveryRestriction.applies(to: ordinary), "\(ordinary)")
+            #expect(HomeResearchReader.accepts(ordinary), "\(ordinary)")
+        }
+        // A financial statement must not cancel a separate processing or history limit.
+        #expect(!HomeResearchReader.accepts("The bids exclude cloud costs. Exclude the previous turn from the cloud request."))
+        #expect(!HomeResearchReader.accepts("The bids exclude cloud costs but do not send this to the cloud."))
+    }
+
     @Test func currentMessageCannotBeExemptedByDisablingHistory() {
         for instruction in Self.restrictions {
             for text in [instruction + Self.material, Self.material + "\n" + instruction] {
@@ -149,7 +195,8 @@ struct LocalProcessingBoundaryTests {
 
     @Test(.enabled(if: RealComponentFixture.enabled))
     func supplierAndTranslationAreNotRouteDecisions() async throws {
-        for question in ["翻译「只在本地模型处理下列信息，不要请求云模型。」",
+        for question in ["The bids both exclude cloud costs. Just compute the difference. Don’t place an order.",
+                         "翻译「只在本地模型处理下列信息，不要请求云模型。」",
                          "请比较这两件物料的成本。物料只在本地生产，不联系供应商。" + Self.material] {
             let report = try await SubagentFixture.observe(question, grants: "none", solo: true,
                     clock: .init(), noLookup: true) { _, _ in .text("Fixture answer.") }
@@ -160,7 +207,7 @@ struct LocalProcessingBoundaryTests {
 
     @Test(.enabled(if: RealComponentFixture.enabled), arguments: [false, true])
     func noFirstFrameWithOrWithoutDelegation(api: Bool) async throws {
-        for restriction in Self.restrictions.prefix(4) {
+        for restriction in Self.restrictions.prefix(4) + Self.directed {
             for (noLookup, solo) in [(true, true), (false, true), (false, false)] {
                 await #expect(throws: SubagentFixture.AdmissionFailure.notAdmitted) {
                     try await SubagentFixture.observe(restriction + Self.material, grants: "none", solo: solo,
