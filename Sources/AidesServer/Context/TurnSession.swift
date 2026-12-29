@@ -42,6 +42,11 @@ struct ReadConditions: Sendable {
         let allowed: Set<SourceLocation>
         if let projection {
             allowed = [projection.source]
+        } else if comparisonStride != nil, pages.count == 2,
+                  ListTitleComparison.wholeLists(raw, lists: pages) {
+            // The stride proof already requires two distinct live, named and
+            // explicitly approved operations. Also require both entire lists.
+            allowed = Set(pages.map(\.location))
         } else {
             allowed = CloudListPopulation(lists: pages).resolve(raw)
         }

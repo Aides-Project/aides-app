@@ -4,6 +4,27 @@ import Foundation
 /// delegates. Only stride() can additionally bind an explicit page width,
 /// never select an operation or replace its authorization checks.
 enum ListTitleComparison {
+    /// A column projection and a width alone do not authorize enumerating
+    /// every row. Check the objects of the initial list action independently.
+    static func wholeLists(_ raw: String, lists: [ComponentContextRead]) -> Bool {
+        let clauses = raw.lowercased().split { "，,。.!！？?;；\n".contains($0) }
+        guard let head = clauses.first?.trimmingCharacters(in: .whitespaces),
+              let pair = head.wholeMatch(of: /(?:please )?(?:list|show|compare) (?:the |all )?titles (?:in|of|from) ([a-z0-9_-]+) (?:and|&) ([a-z0-9_-]+)|(?:请)?(?:列出|比较|对比)(\p{Han}+?)[和与](\p{Han}+?)的标题/) else { return false }
+        let labels = [pair.1 ?? pair.3, pair.2 ?? pair.4].compactMap { $0.map(String.init) }
+        let owners = labels.compactMap { label -> ComponentContextRead? in
+            let ops = lists.filter { $0.hasListName(label) || $0.localListNoun == label }
+            return ops.count == 1 ? ops[0] : nil
+        }
+        guard Set(owners.map(\.location)).count == 2 else { return false }
+        // The remaining clauses may specify page width and compare columns,
+        // never request a different population or a particular record.
+        return clauses.dropFirst().allSatisfy { clause in
+            let text = clause.trimmingCharacters(in: .whitespaces)
+            if text.wholeMatch(of: /(?:for each list )?(?:use )?(?:pages of [a-z0-9]+|[a-z0-9]+ (?:rows|records|entries) per page)|(?:每个列表)?每页[一二两三四五六七八九十0-9]+[条行]/) != nil { return true }
+            return text.wholeMatch(of: /(?:and )?which (?:titles )?(?:are |appear )?(?:in both lists|unique to each|common to both)|哪些(?:标题)?(?:两个列表)?(?:都有|各自独有)|找出共同标题/) != nil
+        }
+    }
+
     static func requested(_ raw: String, lists: [ComponentContextRead]) -> Bool {
         let names = lists.filter { $0.listStringFields.contains("title") }.flatMap {
             [$0.component, $0.connectorName, $0.localListNoun].compactMap { $0 }
