@@ -292,13 +292,18 @@ struct RecordRestriction: Equatable, Sendable {
             else { value = ""; return }
             qualifier[key] = literal
         }
+        let directive = command.wholeMatch(of: /(?:please )?(?:find|read|check|show|look up|show me|give me)(?: only)?(?: the)?(?: (?:entry|record|item))?/.ignoresCase()) != nil
+        // The fallback scanner recognizes a title wherever it occurs. It is
+        // not proof that a statement about a named entry requests a read.
+        // Fully parsed questions and edits have already returned above.
+        if cloudLists, !chinese, marker.output.contains(/\b(?:named|called|titled)\b/.ignoresCase()),
+           !directive {
+            guard command.wholeMatch(of: /(?:(?:can|could|would) you (?:please )?|please )?(?:find|read|check|show|look up|show me|give me)(?: only)?(?: (?:a|an|the))?/.ignoresCase()) != nil
+            else { return }
+        }
         value = tail
         target = action.location
-        // A validated literal occupies just the title slot. A command
-        // inside a quotation or another instruction cannot use this path.
-        exactRecordCommand = addressed &&
-            (chinese ? command.isEmpty :
-                command.wholeMatch(of: /(?:please )?(?:find|read|check|show|look up|show me|give me)(?: only)?(?: the)?(?: (?:entry|record|item))?/.ignoresCase()) != nil)
+        exactRecordCommand = addressed && (chinese ? command.isEmpty : directive)
     }
 
     /// Resolve a description and its independent, singular read command.

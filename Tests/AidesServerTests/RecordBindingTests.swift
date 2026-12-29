@@ -244,6 +244,12 @@ struct RecordBindingTests {
         let other = ops[1].component
         let requested: CJ = .object(["filter": .object(["title":.string("North")]),"limit":.int(1)])
         let replaced: CJ = .object(["filter": .object(["title":.string("East")]),"limit":.int(1)])
+        for q in ["Look up the entry called North in \(table).",
+                  "Could you please check an entry titled North in \(table)?"] {
+            let rule = ReadConditions(q, operations:ops, cloudLists:true)
+            #expect(!rule.forbidden && rule.permitsSource(.read_operation,ops[0].location))
+            #expect(rule.permitsPage(ops[0],input:requested) && !rule.permitsPage(ops[0],input:replaced))
+        }
         let asks: [(String,String?)] = [
             ("Is there a card named North in \(table)?",nil),
             ("Please check if there is a card called North in the \(table) list.",nil),
@@ -270,6 +276,10 @@ struct RecordBindingTests {
                 #expect(missing.forbidden || !missing.permitsSource(.read_operation,ops[1].location), "\(q)")
             }
             for q in [
+                "I used to have an entry called North in \(table).",
+                "We discussed a record titled North in \(table).",
+                "They mentioned an item named North in \(table).",
+                "Suppose there is a record titled North in \(table).",
                 "Did I originally create a card called North in \(table)?",
                 "Is there a badge called North in \(table)?",
                 "Do we have a card titled North in \(table) or \(other)?",
