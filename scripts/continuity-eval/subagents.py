@@ -6,6 +6,8 @@ Each STEP line identifies one independent pending request. In a second terminal 
 is valid. --show-bodies also prints the corresponding HTTP JSON, never headers.
 --api selects the isolated API fixture. 'answer STEP_DIRECTORY --raw' accepts a
 complete UTF-8 Responses JSON body instead of visible text for an API STEP.
+--realtime includes operator waits in the host lookup clock. --no-lookup
+omits both the ordinary lookup permission and the subtask permission.
 DIAGNOSTIC with a nonzero exit is not a verified model exchange. In particular,
 grantRejected means the host refused the synthetic read-only authorization.
 No alternative permissions or model will be tried.
@@ -106,6 +108,20 @@ def raw_response(data):
     if (not isinstance(response, dict) or not isinstance(response.get("status"), str)
             or {"headers", "authorization", "api_key"}.intersection(k.lower() for k in response)):
         raise SystemExit("Supply only a Responses JSON body, without HTTP headers.")
+    # Reject invalid counters before the host can charge them to a turn.
+    usage = response.get("usage")
+    if usage is not None:
+        if not isinstance(usage, dict):
+            raise SystemExit("Invalid Responses usage.")
+        counts = [usage.get("input_tokens"), usage.get("output_tokens")]
+        details = usage.get("output_tokens_details")
+        if details is not None:
+            if not isinstance(details, dict):
+                raise SystemExit("Invalid output token details.")
+            if "reasoning_tokens" in details:
+                counts.append(details["reasoning_tokens"])
+        if not all(type(n) is int and 0 <= n <= 2**31 - 1 for n in counts):
+            raise SystemExit("Invalid Responses token counts.")
     return response
 
 
@@ -157,6 +173,10 @@ def submit(path, data=None, *, raw=False):
         check_open()
         name = "failure.txt" if data is None else ("response.json" if raw else "response.txt")
         os.rename("pending", name, src_dir_fd=fd, dst_dir_fd=fd)
+        # Cancellation may win between the final open check and the rename.
+        # A digest acknowledges publication only, never adoption of the result.
+        if "finished.txt" in os.listdir(fd) and home.read_file(fd, "finished.txt") in (b"cancelled", b"timeout"):
+            raise SystemExit("This request is closed.")
     if data is not None:
         return sha256(data).hexdigest()
 
@@ -196,7 +216,8 @@ def verify_frames(root, requests, frames, *, timed_out=False):
                 if kind == "json":
                     require_api_request(read_file(fd, "request.json"))
                     verify_raw_receipt(raw_response(answer), frame)
-            elif frame.get("responseSHA256") is not None or (
+            elif any(frame.get(key) is not None for key in ("responseSHA256", "responseFormat", "providerStatus",
+                    "incompleteReason", "inputTokens", "outputTokens", "reasoningTokens")) or (
                     status == b"failed" and home.read_file(fd, "failure.txt") != b"fail"):
                 raise SystemExit("Invalid failed or cancelled frame.")
 
@@ -229,8 +250,23 @@ def verified_diagnostic(root, requests):
     return Diagnostic(kind, dispatched=len(requests), status=status, pairedReply=paired)
 
 
-def monitor(child, path, timeout, show_bodies, *, api=False):
+def verify_mode(root, expected):
+    # This receipt must precede the first STEP. Old builds are safe only for
+    # the default paused clock and ordinary lookup permission.
+    if "mode.json" not in os.listdir(root):
+        if any(expected.values()):
+            raise Diagnostic("modeUnsupported")
+        return False
+    mode = json.loads(read_file(root, "mode.json", 512))
+    if (not isinstance(mode, dict) or set(mode) != set(expected)
+            or any(mode[name] is not value for name, value in expected.items())):
+        raise Diagnostic("modeUnsupported")
+    return True
+
+
+def monitor(child, path, timeout, show_bodies, *, api=False, realtime=False, no_lookup=False):
     requests = {}
+    mode = dict(realtime=realtime, noLookup=no_lookup)
     deadline = time.monotonic() + timeout + 30
     with directory(path) as root:
         while True:
@@ -241,6 +277,7 @@ def monitor(child, path, timeout, show_bodies, *, api=False):
                 with directory(name, root) as fd:
                     if "request.json" not in os.listdir(fd):
                         continue  # Published atomically after progress.json.
+                    verify_mode(root, mode)
                     body = read_file(fd, "request.json")
                     if api:
                         require_api_request(body)
@@ -260,6 +297,7 @@ def monitor(child, path, timeout, show_bodies, *, api=False):
         files = os.listdir(root)
         if child.returncode or not {"summary.json", "diagnostic.json"}.intersection(files):
             raise Diagnostic("hostFailed" if requests or "started.txt" in files else "startupFailed")
+        bound = verify_mode(root, mode)
         if "diagnostic.json" in files:
             if "summary.json" in files or home.read_file(root, "started.txt") != b"started":
                 raise SystemExit("Conflicting or unbound reports.")
@@ -267,6 +305,8 @@ def monitor(child, path, timeout, show_bodies, *, api=False):
         summary = verified_summary(root, requests)
         if summary.get("route", "subscription") != ("openai" if api else "subscription"):
             raise SystemExit("The reported route differs from this run.")
+        if any(summary.get(key, None if bound else False) is not value for key, value in mode.items()):
+            raise SystemExit("The reported clock or lookup mode differs from this run.")
         return summary
 
 
@@ -310,8 +350,14 @@ def run(args):
         with os.fdopen(os.open(root / "question.txt", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as out:
             out.write(question)
         api = getattr(args, "api", False)
+        realtime = getattr(args, "realtime", False)
+        no_lookup = getattr(args, "no_lookup", False)
         if api:
             env["AIDES_SUBAGENT_ROUTE"] = "openai"
+        if realtime:
+            env["AIDES_SUBAGENT_REALTIME"] = "1"
+        if no_lookup:
+            env["AIDES_SUBAGENT_NO_LOOKUP"] = "1"
         env.update(AIDES_REAL_COMPONENTS=str(mirror), AIDES_SUBAGENT_HANDOFF="synthetic",
                    AIDES_SUBAGENT_ROOT=tmp, AIDES_SUBAGENT_TIMEOUT=str(args.timeout),
                    AIDES_SUBAGENT_GRANTS=args.grants, AIDES_SUBAGENT_SOLO="1" if args.solo else "0")
@@ -321,7 +367,8 @@ def run(args):
         except OSError:
             raise Diagnostic("startupFailed") from None
         try:
-            summary = monitor(child, root, args.timeout, args.show_bodies, api=api)
+            summary = monitor(child, root, args.timeout, args.show_bodies,
+                              api=api, realtime=realtime, no_lookup=no_lookup)
         finally:
             if child.poll() is None:
                 (root / "cancel").touch(mode=0o600)
@@ -343,9 +390,12 @@ def main():
     runner.add_argument("--bundle", type=Path, required=True)
     runner.add_argument("--sha256", required=True)
     runner.add_argument("--question", required=True)
-    runner.add_argument("--grants", choices=["both", "tasks", "notes", "none"], default="both")
+    runner.add_argument("--grants", choices=["both", "tasks", "notes", "none"],
+                        help="Default: both, or none when --no-lookup is set.")
     runner.add_argument("--solo", action="store_true")
     runner.add_argument("--api", action="store_true", help="Use the offline OpenAI Responses API fixture.")
+    runner.add_argument("--realtime", action="store_true", help="Keep lookup deadlines running during handoffs.")
+    runner.add_argument("--no-lookup", action="store_true", help="Do not grant lookups or subtasks (implies --grants none).")
     runner.add_argument("--timeout", type=int, default=300)
     runner.add_argument("--repos", type=Path, default=Path(home.LOCK).parent)
     runner.add_argument("--show-bodies", action="store_true")
@@ -355,12 +405,18 @@ def main():
     answer.add_argument("--raw", action="store_true", help="Read a complete Responses JSON body for an API frame.")
     args = cli.parse_args()
     if args.cmd == "run":
+        if args.no_lookup and args.grants not in (None, "none"):
+            runner.error("--no-lookup conflicts with a source grant.")
+        if args.grants is None:
+            args.grants = "none" if args.no_lookup else "both"
         try:
             run(args)
         except Diagnostic as outcome:
             fields = dict(outcome.fields, grants=args.grants, solo=args.solo, authorization="synthetic")
             if args.api:
                 fields["route"] = "openai"
+            if args.realtime or args.no_lookup:
+                fields.update(realtime=args.realtime, noLookup=args.no_lookup)
             if fields["kind"] != "binaryInvalid":
                 fields["binarySHA256"] = args.sha256
             print("DIAGNOSTIC", json.dumps(fields, sort_keys=True), flush=True)

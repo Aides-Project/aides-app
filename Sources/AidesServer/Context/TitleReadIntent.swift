@@ -14,6 +14,9 @@ struct TitleReadIntent {
     let source: Source
     let title: String
     var presence = false
+    // A user can explicitly permit a partial answer from selected lists.
+    // This never admits an additional source, predicate or output field.
+    var allowAuthorizedSubset = false
     var column: String?
     var choices: Set<String>?
     // Each named list may have a different permitted output column.
@@ -169,6 +172,7 @@ struct TitleReadIntent {
         // A source restriction, a single shared title and one yes/no
         // question are a complete predicate. Both names still have to bind.
         let labels = parts.map { $0.trimmingCharacters(in: .whitespaces) }
+        if let scope = presenceAcrossLists(labels) { return scope }
         if let first = labels.first, let pair = first.wholeMatch(of:
             /(?:请)?[仅只](?:用|查|使用|查看)(?:已经|已)?(?:选中|选择|勾选)(?:的)?\s*([\p{L}_-]{1,32}?)\s*[和与及、]\s*([\p{L}_-]{1,32})/) {
             guard labels.dropFirst().contains(where: { $0.contains("标题") }) else { return .notApplicable }
@@ -215,6 +219,46 @@ struct TitleReadIntent {
                !direct.contains(/(?:吗|[？?])\s*$|^我想确认|^只查/) { return .conflict }
         }
         return .bound(read)
+    }
+
+    /// Independent existence checks are exact-title reads. A compound
+    /// instruction can permit checking a strict subset only if it names
+    /// the authorization boundary AND asks for the remaining gap.
+    private static func presenceAcrossLists(_ clauses: [String]) -> Resolution? {
+        guard let first = clauses.first else { return nil }
+        let title: String
+        let names: [String]
+        let suffix = clauses.dropFirst().joined(separator: " ").lowercased()
+        if let match = first.wholeMatch(of:
+            /(?:please )?(?:(?:have|let|ask) (?:two|2) (?:agents?|assistants?|sub-?agents?) (?:to )?)?(?:(?:independently|separately) )?(?:(?:check|verify|confirm|determine) (?:if|whether)|does) (?:the (?:exact )?title )?(.+?) (?:exists?|appears?) in (?:both )?([\p{L}\p{N}_-]{1,48}) and (?:in )?([\p{L}\p{N}_-]{1,48})/.ignoresCase()) {
+            guard let value = literal(match.1) else { return .conflict }
+            title = value
+            names = [String(match.2), String(match.3)]
+            if !suffix.isEmpty && suffix.wholeMatch(of:
+                /(?:only use|use only) (?:the )?(?:lists|tables|sources) (?:i (?:have )?(?:authorized|approved|selected)|i['’]ve (?:authorized|approved|selected)) (?:and )?(?:say|report|state|mention|explain|tell me) (?:what|which (?:lists|tables|sources)) you (?:could not|couldn['’]t|cannot|can['’]t) (?:check|verify|access)/) == nil {
+                return .conflict
+            }
+        } else if let match = first.wholeMatch(of:
+            /请?(?:(?:让)?(?:两|二|2)(?:位|名|个)(?:助手|子代理|子任务))?(?:分别|分头|各自|独立)?(?:核实|核查|检查|查一下|确认)\s*(?:标题(?:为|是)?)?\s*(.+?)\s*在\s*([\p{L}\p{N}_-]{1,48}?)\s*[和与及、]\s*([\p{L}\p{N}_-]{1,48}?)\s*(?:中|里)?(?:是否存在|有没有|是否有)/) {
+            guard let value = literal(match.1) else { return .conflict }
+            title = value
+            names = [String(match.2), String(match.3)]
+            if !suffix.isEmpty && suffix.wholeMatch(of:
+                /[仅只](?:使用|查|用)(?:我)?(?:已经|已)(?:授权|批准|选中)的(?:列表|表|来源)\s*(?:并)?(?:指出|说明|告诉我)哪些(?:列表|表|来源)?(?:无法|未能|没有|未)(?:核实|查证|检查|核查|查询)/) == nil {
+                return .conflict
+            }
+        } else {
+            // Do not fall through to an unfiltered read for a malformed
+            // selector or a table name followed by an extra condition.
+            if clauses.contains(where: {
+                $0.contains(/\b(?:whether|does|if) .+ (?:exists?|appears?) in (?:both )?[\p{L}\p{N}_-]+ and (?:in )?[\p{L}\p{N}_-]+/.ignoresCase())
+            }) {
+                return .conflict
+            }
+            return nil
+        }
+        guard names[0].caseInsensitiveCompare(names[1]) != .orderedSame else { return .conflict }
+        return .bound(Self(source: .selected(names), title: title, presence: true, allowAuthorizedSubset: !suffix.isEmpty))
     }
 
     /// Two questions about the same literal, or a single title selector

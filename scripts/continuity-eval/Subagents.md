@@ -29,9 +29,22 @@ python3 -B "$F" run --bundle "$B" --sha256 "$H" \
 - `--show-bodies` 会在每个 `STEP` 后输出一行 `BODY`。默认只显示路径和最后的回执，回执含合成主答。本工具不会代发任何请求。不要传入密钥、请求头或真实用户资料。
 - `--timeout` 为每帧的实际等待秒数，默认 300，允许 1 至 600。问题上限为 4096 个 UTF-8 字节。
 
+## 真实时钟和关闭检索的对照
+
+- `--realtime` 让主机使用正常检索时钟，人工判断和回填也消耗规划及协作时间。默认人工模式在等待时暂停注入的检索时钟。两种模式下 `--timeout` 都单独限制每帧的回填等待时间。即使给它设了 300 秒，真实时钟下的子任务仍可能先被主机取消。
+- `--no-lookup` 同时省去普通检索和额外子任务授权。未指定 `--grants` 时自动使用 `none`，显式指定其他值会在启动前拒绝。`--grants none` 单独使用时仍允许模型对消息中的材料提出分工。`--solo` 保留实际传入的值，关闭检索不会自动把它改成真。
+- 两个开关可独立使用或叠加，也都能配合 `--api`。主机在第一帧前写入 `mode.json`，脚本核对 `realtime` 和 `noLookup` 两个布尔值，再与最终 `SUMMARY` 对照。旧包缺少标记时仅支持默认设置。
+
+~~~sh
+python3 -B "$F" run --bundle "$B" --sha256 "$H" --no-lookup \
+  --question 'What is 13 times 7?'
+python3 -B "$F" run --bundle "$B" --sha256 "$H" --realtime --grants both \
+  --question 'Which titles are common to Tasks and Notes?'
+~~~
+
 ## 验证 API 请求正文
 
-在上面的 `run` 命令加 `--api`，独做对照另加 `--solo`。保留相同的合成问题、来源授权和测试包。缺省仍走原订阅夹具。两路都使用隔离环境和合成凭证，均禁止联网。旧版仅订阅的测试包不能代替 API 测试包。
+在上面的 `run` 命令加 `--api`，独做对照另加 `--solo`。保留相同的合成问题、来源授权和测试包。省略 `--api` 时走原订阅夹具。两路都使用隔离环境和合成凭证，均禁止联网。旧版仅订阅的测试包不能代替 API 测试包。
 
 ~~~sh
 python3 -B "$F" run --api --bundle "$B" --sha256 "$H" --show-bodies \
@@ -47,8 +60,8 @@ python3 -B scripts/continuity-eval/subagents.py answer "$STEP" --raw < response-
 ~~~
 
 - `--raw` 保留收到的 UTF-8 字节和摘要，经生产解码器处理。检查 `SUMMARY.route=openai` 和对应帧的 `responseFormat=json`。传输成功的 `status=ok` 只说明该帧交付了响应。另看 `providerStatus=completed` 或 `providerStatus=incomplete` 与 `incompleteReason=max_output_tokens`，后者说明达到输出上限。最终父任务状态要另查顶层 `status`。
-- 帧中的 `inputTokens`、`outputTokens`、`reasoningTokens` 按原始回包的 `usage` 逐项核对，推理计数来自 `output_tokens_details.reasoning_tokens`。缺失值不能视作零。实际回包与模拟文本要分开统计，夹具不会验证回包来自哪个服务。
-- `--timeout` 覆盖每帧等待人工回填的真实时间。等待期间仅暂停注入的检索时钟，重叠等待只扣除一次。此计时不能验证真实 HTTP 请求的超时、取消时点、用量上限或账单。回包中的停止原因和用量不受暂停影响。
+- 帧中的 `inputTokens`、`outputTokens`、`reasoningTokens` 按原始回包的 `usage` 逐项核对，推理计数来自 `output_tokens_details.reasoning_tokens`。整个 `usage` 可以缺省。若提供用量，须同时含输入和输出计数，推理计数可选。计数须为 0 到 2147483647 的整数，缺失值不能视作零。实际回包与模拟文本要分开统计，夹具不会验证回包来自哪个服务。
+- `--timeout` 覆盖每帧等待人工回填的真实时间。默认人工模式仅暂停注入的检索时钟，重叠等待只扣除一次。`--realtime` 保留这段耗时。此计时不能验证真实 HTTP 请求的超时、取消时点、用量上限或账单。回包中的停止原因和用量不受暂停影响。
 
 ## 观察普通聊天行为
 
@@ -75,7 +88,8 @@ python3 -B scripts/continuity-eval/subagents.py fail "$STEP"
 
 - `SUMMARY` 核对每个请求和已读答复的摘要、私有文件权限、派发次数以及原始数据没有被修改。`status` 和 `answer` 来自同一父任务和该聊天的配对端。正常退出仅表明传输和回执校验通过，仍需检查答案、引用、缺口和失败说明。
 - `frames` 的 `startNS` 和 `finishNS` 是同一主机上的单调时钟读数。两个对应子请求的较晚开始时间早于较早结束时间，才证明它们在模拟传输内重叠。`peakInFlight` 是全部帧的峰值，可能包含协调请求。目录序号是到达顺序，不能直接当作子任务编号或调度顺序。配对端 `events` 记录主任务及各子任务的真实状态，`calls` 是主机已派发的调用账本，`receipts` 是主机当前可见的组件回执。某项材料实际传给哪一帧，须按该帧正文核对。
-- 外部等待重叠时取时间并集，暂停注入的规划时钟。其他有效期照常检查。纯文本答复的模拟用量、等待时长和重叠不能证明真实提供商的延迟、并发额度、账单或模型表现。
+- 若主机撤销等待，帧可能显示 `cancelled`。停止原因和是否采纳由主任务及各项 `events` 决定。此时不要继续提交该帧，其他仍开放的帧可以继续。回填命令输出的摘要只证明文件已发布，是否交接成功要检查最终帧状态。只有主机读到答复的帧才提供对应的响应摘要和服务状态。不能根据 `ok` 或服务正常停止推断父任务已采用该结果。
+- 即使暂停检索时钟，其他有效期仍照常检查。纯文本答复的模拟用量、等待时长和重叠不能证明真实提供商的延迟、并发额度、账单或模型表现。
 - 正常结束或 Ctrl-C 后删除本次临时会话。核对没有任务仍在使用测试副本后清理自己的副本。不要删除共享缓存、其他工作树、独立验收仍需使用的测试副本或证据。
 
 ## 没有正常回执时
@@ -85,6 +99,7 @@ python3 -B scripts/continuity-eval/subagents.py fail "$STEP"
 | 类别 | 含义 |
 |---|---|
 | `binaryInvalid`、`mirrorFailed`、`startupFailed` | 测试包、离线组件准备或启动失败 |
+| `modeUnsupported` | 所选计时或检索模式未经主机确认。使用同版本测试包再复验 |
 | `grantRejected` | 主机明确拒绝本轮只读协作授权，且没有新消息、任务或模型请求 |
 | `sourceConflict`、`notAdmitted`、`notClaimed` | 来源冲突、其他未受理或未认领 |
 | `noFrameReply`、`noFrameClarification`、`noFrameStopped` | 主机没有发出模型请求便答复、澄清或停止 |
