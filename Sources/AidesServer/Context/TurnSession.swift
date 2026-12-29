@@ -29,6 +29,24 @@ struct ReadConditions: Sendable {
     var readOnly = false
     var scope: Set<UUID>?
     private var namedList: UUID?
+    // A failed population proof excludes those storage operations only.
+    // No instruction may restore them by changing a handle or a method.
+    private var excludedCloudPages = Set<SourceLocation>()
+
+    private mutating func bindCloudPages(_ raw: String, operations: [ComponentContextRead]) {
+        guard !forbidden, recordRestriction == nil else { return }
+        let pages = operations.filter { $0.explicit && Self.pagedList($0) && $0.listStringFields.contains("title") }
+        guard !pages.isEmpty else { return }
+        let allowed: Set<SourceLocation>
+        if let projection {
+            allowed = [projection.source]
+        } else {
+            allowed = CloudListPopulation(lists: pages).resolve(raw)
+        }
+        excludedCloudPages.formUnion(pages.map(\.location).filter { !allowed.contains($0) })
+        if operations.allSatisfy({ excludedCloudPages.contains($0.location) }) { forbidden = true }
+    }
+
     #if DEBUG
     var probeNamedList: UUID? { namedList }
     #endif
@@ -91,7 +109,7 @@ struct ReadConditions: Sendable {
     }
 
     init(_ raw: String, operations: [ComponentContextRead], singleList: Bool = false,
-         methodLists: Bool = false, revising: Bool = false) {
+         methodLists: Bool = false, revising: Bool = false, cloudLists: Bool = false) {
         let text = RecallPolicy.direct(raw)
         func matches(_ pattern: String) -> Bool {
             text.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil
@@ -103,9 +121,10 @@ struct ReadConditions: Sendable {
         // A ban on future lookups alone need not discard a delivered read.
         if revising, raw == text, Self.reuseOnly(text) { readOnly = true; return }
         if revising, LookupScope(text) == .messageOnly { forbidden = true; return }
-        recordRestriction = RecordRestriction(raw, direct: text, operations: operations)
+        recordRestriction = RecordRestriction(raw, direct: text, operations: operations, cloudLists: cloudLists)
         if recordRestriction?.resolved == false { forbidden = true }
         defer {
+            if cloudLists { bindCloudPages(raw, operations: operations) }
             if let row = recordRestriction, row.resolved {
                 let required = Set(row.targets.map(\.id))
                 scope = scope?.intersection(required) ?? required
@@ -608,6 +627,7 @@ struct ReadConditions: Sendable {
     }
 
     private func excludes(_ action: ComponentContextRead) -> Bool {
+        if excludedCloudPages.contains(action.location) { return true }
         if let recordRestriction, !recordRestriction.targets.contains(action.location) { return true }
         if let target = methodPages.target, target != action.location { return true }
         if scope?.contains(action.binding.id) == false { return true }
@@ -617,7 +637,7 @@ struct ReadConditions: Sendable {
     }
 
     fileprivate func restrictDirectory(_ matches: inout [ComponentContextRead]) {
-        if scope != nil || namedList != nil || methodPages.target != nil || recordRestriction != nil {
+        if !excludedCloudPages.isEmpty || scope != nil || namedList != nil || methodPages.target != nil || recordRestriction != nil {
             matches.removeAll(where: excludes)
         }
     }
@@ -986,6 +1006,7 @@ struct ReadConditions: Sendable {
 
     func permitsPage(_ action: ComponentContextRead, input: CJ?, next: (offset: Int, limit: Int)? = nil) -> Bool {
         guard Self.pagedList(action) else { return true }
+        guard !excludedCloudPages.contains(action.location) else { return false }
         if let recordRestriction, !recordRestriction.targets.contains(action.location) || !recordRestriction.matches(input) { return false }
         if let projection {
             guard action.location == projection.source, let args = input?.objectValue,
@@ -1007,6 +1028,7 @@ struct ReadConditions: Sendable {
     // applies to every step, even if a result suggests another kind of read.
     func permitsSource(_ operation: Lookup.Operation, _ target: SourceLocation?) -> Bool {
         guard !forbidden else { return false }
+        if let target, excludedCloudPages.contains(target) { return false }
         if operation == .read_operation, let recordRestriction, target.map(recordRestriction.targets.contains) != true { return false }
         if operation == .read_operation, let required = methodPages.target, target != required { return false }
         guard let scope else { return true }
@@ -1373,7 +1395,8 @@ struct TurnSession: Sendable {
         catalog = access.catalog
         var limits = componentStore != nil && !access.catalog.operations.isEmpty
             ? ReadConditions(base.currentMessage.text, operations: access.catalog.operations,
-                             singleList: request.basis?.isolated == true && request.basis?.lookupScope == .noMethods) : nil
+                             singleList: request.basis?.isolated == true && request.basis?.lookupScope == .noMethods,
+                             cloudLists: !local) : nil
         if limits?.prior == true, let binding = request.selection?.pageLimitBinding {
             let narrowed = limits?.scope?.intersection([binding]) ?? [binding]
             limits?.scope = narrowed
