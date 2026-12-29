@@ -1,5 +1,6 @@
 #if DEBUG
 @testable import AidesServer
+import AidesCore
 import Foundation
 import Testing
 
@@ -24,17 +25,21 @@ struct LocalProcessingBoundaryTests {
     @Test func currentMessageCannotBeExemptedByDisablingHistory() {
         for instruction in Self.restrictions {
             for text in [instruction + Self.material, Self.material + "\n" + instruction] {
+                #expect(CloudDeliveryRestriction.applies(to: text))
+                #expect(TurnOmission.cloudIssue(text, prior: []) == TurnOmission.localProcessingNotice)
                 for only in [true, false] {
                     #expect(TurnOmission.needsCloudRangeReview(text, prior: [], messageOnly: only), "\(instruction), only=\(only)")
                 }
                 #expect(!HomeResearchReader.accepts(text))
             }
+            #expect(!CloudDeliveryRestriction.applies(to: "请翻译「" + instruction + "」"))
             #expect(HomeResearchReader.accepts("请翻译「" + instruction + "」"))
         }
         for control in ["比较本地模型和云模型的成本。", "两件物料只在本地生产，报价按含税价计算。",
                         "请核对两家报价，禁止下单或联系供应商。", "Use only local currency. Do not contact the supplier.",
                         "Explain the phrase “Do not contact the cloud model.”", "Only process orders for local delivery.",
                         "请翻译下面这段话。\n> 不要请求云模型。"] {
+            #expect(!CloudDeliveryRestriction.applies(to: control))
             #expect(HomeResearchReader.accepts(control), "\(control)")
         }
     }
