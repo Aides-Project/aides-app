@@ -9,7 +9,8 @@
 3. 发送前请确认保存位置。有权查看该聊天的配对设备都能看到问题和报告，也可以从原任务取消未完成的请求。只有提交设备能在 Home 跟踪和取消这项研究。关闭面板后可重开看进度、读报告和跳转原任务。取消不能收回已发送的内容。
 4. 核对后、确认前关闭 Home 会废止核对。受理后关闭 Home 只隐藏跟踪，普通聊天仍能查任务、取消任务和阅读报告。真实设备撤权、来源失效和连接版本变化仍会阻止不合规派发或保存。
 5. 模型仅收到用户为本次分析填写的文字。如需比较某份报价，应在问题中写出可分享的事实。模型看不到上方的文件、聊天或私人草稿。固定指令要求缺少材料时先指出缺口。报告仅表明收到了模型答复，不证明模型查阅过外部材料、完成了真实研究或执行了操作。
-6. 主机继续使用普通任务队列。另一端可同时提交聊天，已有执行占用工作线程时后来的聊天会排队。此版本不提供同时生成、浏览网页、操作文件或追加资料的能力。研究输入框只接收用户新写的文本，用户仍须核对自己输入的内容。
+6. 研究沿用主机的普通任务队列。主机记录该研究的云端主答已经派发后，在等待回复期间可以接手另一聊天的一个普通请求。准备问题、本地复审、同一聊天、第二项研究和两个普通请求仍保留原队列的限制。没有单独启动服务。真实提供商仍可能限制并发。
+7. 研究不浏览网页、不读文件、不操作工具，也不接受中途附加材料。题目只能由用户在独立编辑区填写。用户仍须核对自己输入的内容。
 
 ## 离线复验
 
@@ -21,6 +22,7 @@ AIDES_ENABLE_MLX=0 /Users/yijiang/Desktop/aides/with-aides-lock swift test -j 2 
 
 - [主机和接收端](../../Tests/AidesServerTests/HomeResearchReceiverTests.swift)向实际配对路由发送请求。核对预览零派发、同名设备与同名目的地、错版拒绝、确认并发、重启幂等、任务接收、取消及迟答。接收器在序列化后检查正文，只接受固定指令和一条用户问题。返回内容来自测试，不代表真实模型质量。
 - [执行限制](../../Tests/AidesServerTests/HomeResearchGateTests.swift)检查项目已授权情况下的工具拦截、提示篡改和二次派发。[持久化](../../Tests/AidesServerTests/HomeResearchStorageTests.swift)检查旧授权格式、原问题不可用和时限。可选环境变量 `AIDES_HOME_RESEARCH_PREVIOUS_HOST` 指向可信的旧版 AidesServer 可执行文件。只读探针仅调用 `workspace-identity inspect`，要求它能读受理前的临时库并拒绝受理后的新版授权。请始终用支持新授权版本的主机重新打开含研究任务的工作区。
+- [调度对照](../../Tests/AidesServerTests/HomeResearchReceiverTests.swift)使用主机自己的执行器和模拟订阅接收器。筛选 `HomeResearchReceiverTests/foregroundFinishesBeforeResearchReleaseOrCancellation` 和 `HomeResearchReceiverTests/sameSubscriptionServesPairedChatWhileResearchIsInFlight`。主机须在保持研究传输未返回的期间，记录另一聊天主答的派发、收到完整答复并让配对端读到该答复。日志记录实际派发时间和取消至传输停止的时间。旧版串行对照是本分支的 `62db34397`，对应 `HomeResearchReceiverTests/foregroundMainReplyWaitsForReleaseOrTransportCancellation`。两个版本均不接触外部服务。
 - [客户端](../../Tests/AidesDesktopTests/HomeResearchClientTests.swift)检查手稿和受理回执、迟到响应、断线和设备切换。另以 `AIDES_HOME_RESEARCH_EVIDENCE` 指定全新绝对目录，并仅运行 `--filter HomeResearchScreensTests`，在进程内挂载原生视图，检查大字窄窗、双语、任务详情和跳转。
 
 ## 验收边界

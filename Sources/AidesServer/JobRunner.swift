@@ -2,14 +2,17 @@ import AidesCore
 import AidesExecution
 import Foundation
 
-/// Serial queue arbitration. A claim owns all per-reply state until its task exits.
+/// One foreground worker. While a reviewed read-only request is awaiting
+/// its cloud response, an unrelated chat may use the foreground worker.
 actor JobRunner {
     private let store: StateStore<ServerState>
     private let gateway: ModelGateway
     private let registry: ComponentRegistry
     private let followUp: ReplyFollowUp
     nonisolated let notifications = ReplyNotifications()
-    private var running: (owner: AttemptToken, handle: Task<Void, Never>)?
+    private typealias Worker = (owner: AttemptToken, handle: Task<Void, Never>)
+    private var running: Worker?
+    private var research: Worker?
     private var started = false
 
     init(host: Host, store: StateStore<ServerState>, chatGPT: ChatGPTConnection, localModels: LocalModelLibrary,
@@ -28,8 +31,9 @@ actor JobRunner {
         await store.observingWrites { writes in
             await self.run(writes, maintenance: maintenance)
         }
-        running?.handle.cancel()
-        await running?.handle.value
+        let workers = [running, research].compactMap { $0 }
+        for worker in workers { worker.handle.cancel() }
+        for worker in workers { await worker.handle.value }
         await followUp.stop()
         started = false
     }
@@ -42,7 +46,7 @@ actor JobRunner {
         let timer = Task {
             while !Task.isCancelled {
                 try await Task.sleep(for: .milliseconds(300))
-                if running == nil { wake.yield(()) }
+                if running == nil && research == nil { wake.yield(()) }
             }
         }
         var nextMaintenance = ContinuousClock.now
@@ -50,19 +54,22 @@ actor JobRunner {
         for await _ in events {
             if Task.isCancelled { break }
             do {
-                if running == nil, let claim = try await store.claimQueuedReply() {
+                if running == nil, let claim = try await store.claimQueuedReply(alongside: research?.owner) {
                     await followUp.interruptIdle()
-                    let attempt = AgentRuntime(claim, gateway: gateway, notifications: notifications, registry: registry)
-                    running = (claim.owner, Task {
+                    // Research never publishes partial text or takes ownership
+                    // of an ordinary chat's preview, edits or cancellation.
+                    let stream = claim.isHomeResearch ? ReplyNotifications() : notifications
+                    let attempt = AgentRuntime(claim, gateway: gateway, notifications: stream, registry: registry)
+                    let handle = Task {
                         let outcome = await attempt.run()
                         if outcome == .completed, !Task.isCancelled { await followUp.schedule(claim) }
-                        // The final commit can precede release of the serial slot.
-                        if running?.owner == claim.owner {
-                            running = nil
-                            wake.yield(())
-                        }
-                    })
-                } else if running == nil, let maintenance, ContinuousClock.now >= nextMaintenance {
+                        if running?.owner == claim.owner { running = nil }
+                        if research?.owner == claim.owner { research = nil }
+                        wake.yield(())
+                    }
+                    if claim.isHomeResearch { research = (claim.owner, handle) }
+                    else { running = (claim.owner, handle) }
+                } else if running == nil, research == nil, let maintenance, ContinuousClock.now >= nextMaintenance {
                     try await maintenance(gateway)
                     // Maintenance itself can write to the observed store.
                     nextMaintenance = ContinuousClock.now + .seconds(1)
@@ -82,6 +89,10 @@ actor JobRunner {
     }
 
     func cancel(_ id: UUID) async {
+        if let research, research.owner.taskID == id {
+            research.handle.cancel()
+            return
+        }
         guard let running, running.owner.taskID == id else { return }
         running.handle.cancel()
         await notifications.end(running.owner, status: .cancelled)

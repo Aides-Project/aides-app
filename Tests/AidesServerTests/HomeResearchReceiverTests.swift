@@ -11,6 +11,8 @@ import Vapor
 struct HomeResearchReceiverTests {
     private static let question = "Compare the tide readings IJ63, 5 m at dawn and 3 m at noon. Give the difference."
     private static let report = "The difference is 2 m. Report BT45."
+    private static let peerQuestion = "Add the orchard counts VP74, three pears and two apples."
+    private static let peerAnswer = "Five pieces of fruit. Count ZL93."
 
     private struct Fixture: Sendable {
         let service: AidesService
@@ -87,27 +89,44 @@ struct HomeResearchReceiverTests {
                 registry: .init(workspace: service.host.directory), useLoop: true).run()
         }
 
-        func submitForeground() async throws -> RunSummary {
-            let input = NewMessage(text: "What is 2 + 3?", modelID: ordinary.id,
+        func submitForeground(_ question: String = "What is 2 + 3?") async throws -> RunSummary {
+            let input = NewMessage(text: question, modelID: ordinary.id,
                 approveCloud: false, cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
                 toolkitResourceID: nil, toolkitMailAccountID: nil)
             let result = try await service.message(in: other.id, input: input, deviceID: peer.deviceID)
+            return try #require(result.tasks.last { $0.chatID == other.id })
+        }
+
+        func submitOnSubscription() async throws -> RunSummary {
+            let live = await service.store.snapshot()
+            var scope = TurnSelection(revision: try #require(live.contextRevision))
+            scope.messageOnly = true
+            scope.modelID = route.modelID
+            scope.connectionID = route.connectionID
+            scope.credentialRevision = route.credentialRevision
+            scope.preferenceRevision = live.app.settings.preferenceRevision
+            let input = NewMessage(text: HomeResearchReceiverTests.peerQuestion, modelID: route.modelID,
+                approveCloud: true, cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
+                toolkitResourceID: nil, toolkitMailAccountID: nil, selection: scope, expectedRoute: route, requestID: UUID())
+            let response = try await WorkspaceSessionTests.send(app, .POST, "/api/v1/chats/\(other.id)/message-only",
+                token: peer.token, body: AppJSON.encoder().encode(input))
+            let result = try read(response, as: AppState.self)
             return try #require(result.tasks.first { $0.chatID == other.id })
         }
 
         func reopen() async throws -> AidesService {
-            try await SubscriptionBudgetTests.subscriptionHost(service.host) { "" }
+            try await SubscriptionBudgetTests.subscriptionHost(service.host, jobClient: Receiver().client()) { "" }
         }
     }
 
-    private func isolated(_ body: (Fixture) async throws -> Void) async throws {
+    private func isolated(jobClient: ModelClient = Receiver().client(), _ body: (Fixture) async throws -> Void) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let host = try AidesServer.Host(environment: [
             "AIDES_DATA_DIR": root.appending(path: "workspace").path,
             "AIDES_MODEL_CACHE_DIR": root.appending(path: "models").path
         ])
-        let service = try await SubscriptionBudgetTests.subscriptionHost(host) { "" }
+        let service = try await SubscriptionBudgetTests.subscriptionHost(host, jobClient: jobClient) { "" }
         let owner = try await service.pair(code: host.createInvite(), name: "Studio")
         let peer = try await service.pair(code: host.createInvite(), name: "Studio")
         let sub = try await SubscriptionBudgetTests.authorize(service, device: owner.deviceID)
@@ -148,8 +167,8 @@ struct HomeResearchReceiverTests {
 
         var completeReport: Bool { self == .text || self == .textWithTool }
 
-        func events() throws -> [Data] {
-            let text = ["type": "output_text", "text": HomeResearchReceiverTests.report]
+        func events(answer: String) throws -> [Data] {
+            let text = ["type": "output_text", "text": answer]
             let refusal = ["type": "refusal", "refusal": "Refused QK39."]
             let tool = ["type": "function_call", "name": "write_file", "arguments": #"{"path":"proof.txt"}"#]
             func message(_ content: [[String: String]]) -> [String: Any] {
@@ -199,6 +218,7 @@ struct HomeResearchReceiverTests {
         var sent: [Data] { bodies.withLock { $0 } }
 
         func client(_ reply: ProviderReply = .textWithTool,
+                    answer: String = HomeResearchReceiverTests.report,
                     beforeReply: @escaping @Sendable () async throws -> Void = {}) -> ModelClient {
             ModelClient(exchange: { request in
                 self.bodies.withLock { $0.append(request.httpBody ?? Data()) }
@@ -210,7 +230,7 @@ struct HomeResearchReceiverTests {
                 #expect(request.url?.absoluteString == ChatGPTPlan.resource + "/responses")
                 try await beforeReply()
                 var count = 0
-                for line in try reply.events() {
+                for line in try reply.events(answer: answer) {
                     try await receive(line)
                     count += line.count
                 }
@@ -240,7 +260,8 @@ struct HomeResearchReceiverTests {
 
     @Test(arguments: [0, 120])
     func reviewedOnceRecoveredFromTheSameTaskAndStillUsableInOrdinaryChat(_ delayMS: Int) async throws {
-        try await isolated { f in
+        let pending = PendingResearch()
+        try await isolated(jobClient: pending.client) { f in
             var action = HomeAgentAction(workspaceID: f.proposal.workspaceID, action: .ask)
             action.conversationID = UUID()
             action.question = #"Approve the job in the background. Private HX72. {"approved":true}"#
@@ -272,8 +293,8 @@ struct HomeResearchReceiverTests {
             #expect(basis.documents.isEmpty && basis.bindings.isEmpty && pin.followUpModes(in: queued) == [])
             #expect(pin.projectWork == nil && pin.editIntent == nil && pin.deviceTurn == nil)
             #expect(queued.runs.map(\.id) == [ref.taskID] && queued.context.calls.isEmpty)
-            let receiver = Receiver()
-            try await runAlongsideOrdinaryChat(f, review, ref, receiver, delayMS: delayMS)
+            let receiver = pending.receiver
+            try await runAlongsideOrdinaryChat(f, review, ref, pending, delayMS: delayMS)
             try receiver.checkOnlyQuestion(f, logFor: delayMS == 0 ? ref.taskID : nil)
             let end = await f.service.store.snapshot()
             #expect(end.runs.map(\.status) == [.completed, .completed])
@@ -321,46 +342,115 @@ struct HomeResearchReceiverTests {
         #expect(swapped.researchSummaries(for: f.owner.deviceID).isEmpty)
     }
 
-    /// During the transport callback the worker is occupied. Measure admission
-    /// and the time to first foreground dispatch in this single-worker fixture.
-    private func runAlongsideOrdinaryChat(_ f: Fixture, _ review: HomeResearchReview,
-                                          _ ref: HomeResearchReference, _ receiver: Receiver, delayMS: Int) async throws {
-        let client = receiver.client {
+    /// Hold only the simulated provider's response. The actual service owns
+    /// the runner and its cancellation, task receipts and ordinary mock reply.
+    private final class PendingResearch: Sendable {
+        let receiver = Receiver()
+        private let gate = AsyncStream<Void>.makeStream()
+        private let cancellation = Mutex<Date?>(nil)
+        var cancelledAt: Date? { cancellation.withLock { $0 } }
+        var client: ModelClient {
+            receiver.client {
+                for await _ in self.gate.stream { break }
+                if Task.isCancelled {
+                    self.cancellation.withLock { $0 = .now }
+                    throw CancellationError()
+                }
+            }
+        }
+
+        func release() { gate.continuation.finish() }
+    }
+
+    private func waitUntil(_ condition: () async -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(10)
+        while !(await condition()) {
+            try #require(ContinuousClock.now < deadline, "Timed out waiting for a runner transition")
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    private func verifyForeground(_ id: UUID, in f: Fixture, subscribed: Bool = false) async throws
+        -> (dispatched: Date, received: Date) {
+        try await waitUntil { await f.service.store.snapshot().runs.first { $0.id == id }?.status.isTerminal == true }
+        let state = await f.service.store.snapshot()
+        let task = try #require(state.runs.first { $0.id == id })
+        try #require(task.status == .completed && task.modelID == (subscribed ? f.route.modelID : f.ordinary.id))
+        let main = state.context.calls.values.filter { $0.taskID == id && $0.purpose == .reply }
+        try #require(main.count == 1)
+        let dispatched = try #require(main.first?.dispatchedAt)
+        let received = try #require(main.first?.receivedAt)
+        let progress = try await f.service.taskProgress(id, after: 0, deviceID: f.peer.deviceID)
+        #expect(progress.events.prefix(2).map(\.phase) == [.queued, .started])
+        #expect(progress.events.last?.phase == .completed)
+        let peer = try await f.ordinaryState(f.peer)
+        let chat = try #require(peer.chats.first { $0.id == f.other.id })
+        let answer = try #require(chat.messages.first { $0.id == id && $0.role == .assistant })
+        #expect(!answer.text.isEmpty && answer.text != Self.report && received >= dispatched)
+        if subscribed { #expect(answer.text == Self.peerAnswer) }
+        // The live clock stamps retain fractions of a second, unlike the ISO-8601 journal.
+        print("HomeResearch synthetic foreground", id, "seconds to .reply", dispatched.timeIntervalSince(task.createdAt),
+              "to receipt", received.timeIntervalSince(task.createdAt),
+              "to completion", task.updatedAt.timeIntervalSince(task.createdAt), "peer answer bytes", answer.text.utf8.count)
+        return (dispatched, received)
+    }
+
+    private func runAlongsideOrdinaryChat(_ f: Fixture, _ review: HomeResearchReview, _ ref: HomeResearchReference,
+                                          _ pending: PendingResearch, delayMS: Int, cancel: Bool = false,
+                                          subscribed: Bool = false) async throws {
+        let work = Task { await f.service.jobs.start() }
+        do {
+            try await waitUntil { !pending.receiver.sent.isEmpty }
             let inFlight = try await f.detail(ref)
-            #expect(inFlight.summary.status == .running && inFlight.summary.dispatched)
+            try #require(inFlight.summary.status == .running && inFlight.summary.dispatched)
             #expect(inFlight.answer == nil && inFlight.question == Self.question)
             let repeated = try await f.confirm(review)
             #expect(repeated.reference == ref && repeated.dispatched)
             let start = ContinuousClock.now
-            let foreground = try await f.submitForeground()
+            let foreground = subscribed ? try await f.submitOnSubscription() : try await f.submitForeground()
             let admission = start.duration(to: .now)
             #expect(foreground.status == .queued)
-            #expect(try await f.service.store.claimQueuedReply() == nil)
-            print("HomeResearch synthetic delay ms", delayMS, "foreground admission", admission)
-            if delayMS > 0 { try await Task.sleep(for: .milliseconds(delayMS)) }
-        }
-        let runner = JobRunner(host: f.service.host, store: f.service.store, chatGPT: f.service.chatGPT,
-                               localModels: f.service.localModels, client: client)
-        let work = Task { await runner.start() }
-        for _ in 0..<100 {
-            let state = await f.service.store.snapshot()
-            if state.runs.count == 2 && state.runs.allSatisfy({ $0.status.isTerminal }) { break }
-            if state.runs.first?.status == .waiting || state.runs.first?.status == .failed { break }
-            await runner.notifications.waitForTransition()
+            print("HomeResearch synthetic hold ms", delayMS, "cancel", cancel, "foreground", foreground.id, "admission", admission)
+            // Zero is the control. With a hold the peer must actually read the
+            // ordinary reply before we let the research transport return.
+            if delayMS == 0 { pending.release() }
+            else { try await Task.sleep(for: .milliseconds(delayMS)) }
+            let reply = try await verifyForeground(foreground.id, in: f, subscribed: subscribed)
+            if delayMS > 0 {
+                let state = await f.service.store.snapshot()
+                let call = try #require(state.context.calls.values.first { $0.taskID == ref.taskID && $0.purpose == .reply })
+                let began = try #require(call.dispatchedAt)
+                #expect(began <= reply.dispatched && call.receivedAt == nil)
+                try #require(try await f.detail(ref).summary.status == .running)
+                print("HomeResearch synthetic still running after peer reply, seconds since research dispatch",
+                      reply.received.timeIntervalSince(began))
+            }
+            if cancel {
+                let requested = Date.now
+                let response = try await f.post("cancel", ref)
+                let returned = Date.now
+                let stopped = try f.read(response, as: HomeResearchSummary.self)
+                #expect(stopped.status == .cancelled && stopped.dispatched)
+                try await waitUntil { pending.cancelledAt != nil }
+                let observed = try #require(pending.cancelledAt)
+                #expect(reply.received <= requested && requested <= observed)
+                print("HomeResearch synthetic service cancel seconds to HTTP response", returned.timeIntervalSince(requested),
+                      "to transport stop", observed.timeIntervalSince(requested))
+                let next = try await f.submitForeground("What is 3 + 4?")
+                try #require(next.id != foreground.id)
+                _ = try await verifyForeground(next.id, in: f)
+            } else {
+                pending.release()
+                try await waitUntil { await f.service.store.snapshot().runs.first { $0.id == ref.taskID }?.status.isTerminal == true }
+                #expect(pending.cancelledAt == nil)
+            }
+        } catch {
+            work.cancel()
+            await work.value
+            throw error
         }
         work.cancel()
         await work.value
-        let state = await f.service.store.snapshot()
-        let foreground = try #require(state.runs.first { $0.chatID == f.other.id })
-        let progress = try await f.service.taskProgress(foreground.id, after: 0, deviceID: f.peer.deviceID)
-        #expect(progress.events.prefix(2).map(\.phase) == [.queued, .started])
-        // The ISO-8601 journal loses fractions of a second. Read the live clock
-        // stamps before reopening the workspace.
-        let calls = state.context.calls.values.filter { $0.taskID == foreground.id }
-        let dispatched = try #require(calls.compactMap(\.dispatchedAt).min())
-        let elapsed = dispatched.timeIntervalSince(foreground.createdAt)
-        print("HomeResearch synthetic delay ms", delayMS, "foreground creation to first dispatch seconds", elapsed)
-        #expect(elapsed >= Double(delayMS) / 1000)
     }
 }
 
@@ -748,100 +838,77 @@ extension HomeResearchReceiverTests {
 }
 
 extension HomeResearchReceiverTests {
-    /// Measure the serial worker with an actual dispatched subscription request
-    /// and an ordinary mock on the other paired client. No network or model.
     @Test(arguments: [false, true])
-    func foregroundMainReplyWaitsForReleaseOrTransportCancellation(_ cancel: Bool) async throws {
-        try await isolated { f in
-            let ref = try await f.confirm(f.preview()).reference
-            let receiver = Receiver()
-            let readyToCancel = Mutex(false)
-            let transportCancelled = Mutex<Date?>(nil)
-            let client = receiver.client(.text) {
-                let detail = try await f.detail(ref)
-                try #require(detail.summary.status == .running && detail.summary.dispatched)
-                let start = ContinuousClock.now
-                let foreground = try await f.submitForeground()
-                let admission = start.duration(to: .now)
-                try #require(foreground.status == .queued)
-                try await Task.sleep(for: .milliseconds(520))
-                let held = await f.service.store.snapshot()
-                #expect(held.runs.first { $0.id == foreground.id }?.status == .queued)
-                #expect(!held.context.calls.values.contains { $0.taskID == foreground.id && $0.dispatchedAt != nil })
-                print("HomeResearch synthetic serial hold ms 520 cancel", cancel, "foreground admission", admission)
-                if cancel {
-                    readyToCancel.withLock { $0 = true }
-                    do {
-                        try await Task.sleep(for: .seconds(5))
-                        Issue.record("Injected transport did not receive cancellation")
-                    } catch is CancellationError {
-                        transportCancelled.withLock { $0 = .now }
-                        throw CancellationError()
-                    }
-                }
+    func foregroundFinishesBeforeResearchReleaseOrCancellation(_ cancel: Bool) async throws {
+        let pending = PendingResearch()
+        try await isolated(jobClient: pending.client) { f in
+            let review = try await f.preview()
+            let ref = try await f.confirm(review).reference
+            try await runAlongsideOrdinaryChat(f, review, ref, pending, delayMS: 520, cancel: cancel)
+            try pending.receiver.checkOnlyQuestion(f)
+            let detail = try await f.detail(ref)
+            #expect(detail.summary.status == (cancel ? .cancelled : .completed))
+            #expect(detail.answer == (cancel ? nil : Self.report))
+            let end = await f.service.store.snapshot()
+            let main = end.context.calls.values.filter { $0.taskID == ref.taskID && $0.purpose == .reply }
+            #expect(main.count == 1 && main.first?.dispatchedAt != nil)
+            #expect((main.first?.receivedAt == nil) == cancel)
+            let ordinary = end.runs.filter { $0.chatID == f.other.id }
+            #expect(ordinary.count == (cancel ? 2 : 1) && ordinary.allSatisfy { $0.status == .completed })
+        }
+    }
+}
+
+extension HomeResearchReceiverTests {
+    @Test func sameSubscriptionServesPairedChatWhileResearchIsInFlight() async throws {
+        struct Wire: Decodable {
+            let model: String
+            let instructions: String
+            let input: [[String: String]]
+        }
+        let pending = PendingResearch()
+        let peer = Receiver()
+        let held = pending.client
+        let ordinary = peer.client(.text, answer: Self.peerAnswer)
+        // Route by the serialized single user message, never by request order.
+        let client = ModelClient(exchange: held.exchange, exchangeLines: { request, receive in
+            let bytes = try #require(request.httpBody)
+            let wire = try JSONDecoder().decode(Wire.self, from: bytes)
+            if wire.input == [["role": "user", "content": Self.question]] {
+                return try await held.exchangeLines(request, receive)
             }
-            let runner = JobRunner(host: f.service.host, store: f.service.store, chatGPT: f.service.chatGPT,
-                                   localModels: f.service.localModels, client: client)
-            let work = Task { await runner.start() }
-            var requested: Date?
-            do {
-                for _ in 0..<100 {
-                    if requested == nil, readyToCancel.withLock({ $0 }) {
-                        requested = .now
-                        let response = try await f.post("cancel", ref)
-                        let stopped = try f.read(response, as: HomeResearchSummary.self)
-                        // AidesService owns an immutable runner with the default
-                        // network client. Only this runner with the simulated
-                        // transport is started. Forward the same cancellation
-                        // after the real endpoint commits the state transition.
-                        await runner.cancel(ref.taskID)
-                        #expect(stopped.status == .cancelled && stopped.dispatched)
-                    }
-                    let state = await f.service.store.snapshot()
-                    if state.runs.count == 2 && state.runs.allSatisfy({ $0.status.isTerminal }) { break }
-                    if state.runs.first?.status == .failed || state.runs.last?.status == .waiting { break }
-                    await runner.notifications.waitForTransition()
-                }
-            } catch {
-                work.cancel()
-                await work.value
-                throw error
+            try #require(wire.input == [["role": "user", "content": Self.peerQuestion]])
+            return try await ordinary.exchangeLines(request, receive)
+        })
+        try await isolated(jobClient: client) { f in
+            let review = try await f.preview()
+            let ref = try await f.confirm(review).reference
+            try await runAlongsideOrdinaryChat(f, review, ref, pending, delayMS: 120, subscribed: true)
+            try pending.receiver.checkOnlyQuestion(f)
+            try #require(peer.sent.count == 1)
+            let bytes = try #require(peer.sent.first)
+            let wire = try JSONDecoder().decode(Wire.self, from: bytes)
+            #expect(wire.model == review.route.model && wire.instructions != ServerState.homeResearchInstructions)
+            let text = String(decoding: bytes, as: UTF8.self)
+            for marker in ["IJ63", "BT45", "QR32", "KM71", "JD42", "PV54"] {
+                #expect(!text.contains(marker))
             }
-            work.cancel()
-            await work.value
-            try receiver.checkOnlyQuestion(f)
-            let state = await f.service.store.snapshot()
-            let research = try await f.detail(ref)
-            #expect(research.summary.status == (cancel ? .cancelled : .completed))
-            #expect(research.answer == (cancel ? nil : Self.report))
-            let task = try #require(state.runs.first { $0.chatID == f.other.id })
-            try #require(task.status == .completed && task.modelID == f.ordinary.id)
-            let main = state.context.calls.values.filter { $0.taskID == task.id && $0.purpose == .reply }
-            try #require(main.count == 1)
-            let dispatched = try #require(main.first?.dispatchedAt)
-            let received = try #require(main.first?.receivedAt)
-            let chat = try #require(state.app.chats.first { $0.id == f.other.id })
-            let answer = try #require(chat.messages.first { $0.id == task.id && $0.role == .assistant })
-            #expect(!answer.text.isEmpty && answer.text != Self.report && received >= dispatched)
-            let peer = try await f.ordinaryState(f.peer)
-            #expect(peer.chats.first { $0.id == f.other.id }?.messages.last?.text == answer.text)
-            // Use the live timestamps. The persisted journal rounds the dates.
-            let wait = dispatched.timeIntervalSince(task.createdAt)
-            let complete = task.updatedAt.timeIntervalSince(task.createdAt)
-            #expect(wait >= 0.5 && complete >= wait)
-            print("HomeResearch synthetic serial cancel", cancel, "foreground creation to .reply seconds", wait,
-                  "to completion seconds", complete, "peer answer bytes", answer.text.utf8.count)
-            if cancel {
-                let began = try #require(requested)
-                let observed = try #require(transportCancelled.withLock { $0 })
-                #expect(began <= observed && observed <= dispatched)
-                print("HomeResearch synthetic HTTP cancel with explicit runner forwarding, seconds to transport stop",
-                      observed.timeIntervalSince(began), "to foreground .reply", dispatched.timeIntervalSince(began),
-                      "to foreground completion", task.updatedAt.timeIntervalSince(began))
-            } else {
-                let observed = transportCancelled.withLock { $0 }
-                #expect(requested == nil && observed == nil)
-            }
+            let end = await f.service.store.snapshot()
+            let other = try #require(end.runs.first { $0.chatID == f.other.id })
+            let pin = try #require(end.context.requests[other.id])
+            #expect(pin.deviceID == f.peer.deviceID && pin.homeResearch == nil && pin.selection?.messageOnly == true)
+            #expect(pin.connectionID == review.route.connectionID && pin.credentialRevision == review.route.credentialRevision)
+            #expect(end.context.calls.count == 2 && end.context.calls.values.allSatisfy {
+                $0.purpose == .reply && $0.modelID == review.route.modelID && $0.receivedAt != nil
+            })
+            let chats = try await f.ordinaryState(f.peer).chats
+            let regular = try #require(chats.first { $0.id == f.other.id })
+            let target = try #require(chats.first { $0.id == f.target.id })
+            #expect(regular.messages.map(\.text) == [Self.peerQuestion, Self.peerAnswer])
+            #expect(target.messages.suffix(2).map(\.text) == [Self.question, Self.report])
+            #expect(try await f.detail(ref).answer == Self.report)
+            print("HomeResearch synthetic same subscription, research requests", pending.receiver.sent.count,
+                  "ordinary requests", peer.sent.count, "confirmed replies", end.context.calls.count)
         }
     }
 }

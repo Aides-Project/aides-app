@@ -73,16 +73,35 @@ extension ServerState {
         return legacyAttempts?[task] ?? runs.first(where: { $0.id == task })?.weeklySave?.attempt
     }
 
-    /// A queued follow-up cannot bypass a waiting predecessor in its chat.
-    /// An unrelated chat remains eligible, using the same serial worker.
-    var claimableReply: Int? {
-        guard workspaceID != nil, runs.contains(where: { $0.status == .queued }),
-              !runs.contains(where: { $0.status == .running }) else { return nil }
+    var claimableReply: Int? { nextReply(alongside: nil) }
+
+    /// The scheduler can share only its own outstanding, one-shot subscription
+    /// call. Never overlap preparation, local review, or two ordinary replies.
+    fileprivate func nextReply(alongside research: AttemptToken?) -> Int? {
+        guard let workspaceID, runs.contains(where: { $0.status == .queued }),
+              !runs.contains(where: { $0.status == .running && $0.id != research?.taskID }) else { return nil }
+        var reservedChat: UUID?
+        if let research {
+            guard research.workspaceID == workspaceID,
+                  let pin = context.requests[research.taskID], pin.attemptID == research.attemptID,
+                  let id = pin.homeResearch?.replyCallID, let call = context.calls[id],
+                  call.taskID == research.taskID, call.attemptID == research.attemptID,
+                  call.modelID == pin.modelID, call.purpose == .reply,
+                  call.dispatchedAt != nil, call.receivedAt == nil,
+                  let index = homeRunOffset(research.taskID), runs[index].status == .running,
+                  runs[index].chatID == pin.scope.chatID else { return nil }
+            reservedChat = pin.scope.chatID
+        }
         var active = Set<UUID>()
         var blocked = Set<UUID>()
         for index in runs.indices where !runs[index].status.isTerminal {
             let run = runs[index]
             let first = active.insert(run.chatID).inserted
+            if let reservedChat {
+                // Never skip a predecessor or start more background work.
+                guard first, run.chatID != reservedChat, run.handoffID == nil,
+                      let request = context.requests[run.id], request.homeResearch == nil else { continue }
+            }
             // Keep legacy independent sends compatible, but never let a
             // later ordinary send overtake a waiting or blocked queue item.
             if context.requests[run.id]?.queuedAfter != nil { blocked.insert(run.chatID) }
@@ -91,8 +110,8 @@ extension ServerState {
         return nil
     }
 
-    mutating func claimReply() throws -> ClaimedReply? {
-        guard let workspaceID, let index = claimableReply else { return nil }
+    mutating func claimReply(alongside research: AttemptToken? = nil) throws -> ClaimedReply? {
+        guard let workspaceID, let index = nextReply(alongside: research) else { return nil }
         try runs[index].checkAuthority(context.requests[runs[index].id])
         let pending = context.requests[runs[index].id]?.pendingFollowUpAttemptID
         let owner = AttemptToken(workspaceID: workspaceID, taskID: runs[index].id, attemptID: pending ?? UUID())
@@ -412,9 +431,9 @@ extension ServerState {
 }
 
 extension StateStore where State == ServerState {
-    func claimQueuedReply() throws -> ClaimedReply? {
+    func claimQueuedReply(alongside research: AttemptToken? = nil) throws -> ClaimedReply? {
         let current = snapshot()
-        guard current.claimableReply != nil else { return nil }
-        return try update { try $0.claimReply() }
+        guard current.nextReply(alongside: research) != nil else { return nil }
+        return try update { try $0.claimReply(alongside: research) }
     }
 }

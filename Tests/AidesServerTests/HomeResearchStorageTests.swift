@@ -12,6 +12,67 @@ struct HomeResearchStorageTests {
         #expect(ServerState.researchTitle(String(repeating: "灯", count: 110)).count == 109)
     }
 
+    @Test func onlyTheRunningResearchAttemptCanFreeOneIndependentChat() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let service = try await SubscriptionBudgetTests.subscriptionHost(f.service.host) { "" }
+        let model = try await SubscriptionBudgetTests.authorize(service, device: f.owner)
+        _ = try await service.enableCloudConnection(#require(model.connectionID), deviceID: f.owner)
+        let chats = (0..<3).map { Chat(title: "Other \($0)", role: .task) }
+        try await service.store.update { state in
+            state.app.chats += chats
+            state.revise()
+        }
+        let id = try await service.bootstrap(deviceID: f.owner).cursor.workspaceID
+        for chat in [f.chat, chats[0]] {
+            let proposal = HomeResearchProposal(workspaceID: id, requestID: UUID(), chatID: chat.id,
+                modelID: model.id, question: "Compare a week with ten days.")
+            let review = try await service.researchPreview(proposal, device: f.owner)
+            _ = try await service.researchConfirm(review, device: f.owner)
+        }
+        let active = try #require(try await service.store.claimQueuedReply())
+        try #require(active.isHomeResearch && active.chatID == f.chat.id)
+        for chat in chats.dropFirst() {
+            let input = NewMessage(text: "How many days in May?", modelID: f.model.id,
+                approveCloud: false, cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
+                toolkitResourceID: nil, toolkitMailAccountID: nil)
+            _ = try await service.message(in: chat.id, input: input, deviceID: f.peer)
+        }
+
+        var state = await service.store.snapshot()
+        try #require(state.runs.map(\.status) == [.running, .queued, .queued, .queued])
+        #expect(try state.claimReply(alongside: active.owner) == nil)
+        let callID = UUID()
+        try state.reserveCall(callID, for: active, purpose: .reply, modelID: model.id)
+        #expect(try state.claimReply(alongside: active.owner) == nil)
+        state.context.calls[callID]?.dispatchedAt = .now
+        #expect(try state.claimReply() == nil)
+        #expect(try state.claimReply(alongside: .init(workspaceID: id, taskID: active.run.id,
+                                                       attemptID: UUID())) == nil)
+
+        var received = state
+        received.context.calls[callID]?.receivedAt = .now
+        #expect(try received.claimReply(alongside: active.owner) == nil)
+        var blocked = state
+        // Simulate an admitted legacy send in the occupied chat. Nothing
+        // queued behind it can overtake it, even with a fresh owner token.
+        for index in 2...3 {
+            let original = blocked.runs[index]
+            blocked.runs[index] = Run(chatID: f.chat.id, input: Message("Also this.", role: .user),
+                modelID: f.model.id, authority: original.authority, id: original.id)
+        }
+        #expect(try blocked.claimReply(alongside: active.owner) == nil)
+
+        let foreground = try #require(try state.claimReply(alongside: active.owner))
+        #expect(foreground.chatID == chats[1].id && !foreground.isHomeResearch)
+        #expect(try state.claimReply(alongside: active.owner) == nil)
+        #expect(try state.claimReply(alongside: foreground.owner) == nil)
+        #expect(state.runs.map(\.status) == [.running, .queued, .running, .queued])
+        state.recoverChatQueue()
+        #expect(state.runs.map(\.status) == [.failed, .queued, .waiting, .queued])
+        #expect(state.researchFailureReason(for: state.runs[0]) == .deliveryUnknown)
+    }
+
     @Test func reviewLeaseIsBoundedDeviceSpecificAndSingleUse() throws {
         let now = ContinuousClock.now
         let first = UUID(), second = UUID()

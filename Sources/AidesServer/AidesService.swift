@@ -25,6 +25,7 @@ struct AidesService: Sendable {
         host: Host,
         chatGPTProvider: ChatGPTConnection.Provider = .init(),
         center: CenterStore = CenterStore(),
+        jobClient: ModelClient = ModelClient(),
         cloudCatalog: @escaping @Sendable (CloudConnectionMethod, String) async throws -> [CloudModel] = {
             try await ModelClient().discoverModels(for: $0, apiKey: $1)
         }
@@ -39,7 +40,7 @@ struct AidesService: Sendable {
         homeInference = HomeInference(library: localModels)
         let chatGPT = ChatGPTConnection(host: host, store: store, provider: chatGPTProvider)
         self.chatGPT = chatGPT
-        jobs = JobRunner(host: host, store: store, chatGPT: chatGPT, localModels: localModels)
+        jobs = JobRunner(host: host, store: store, chatGPT: chatGPT, localModels: localModels, client: jobClient)
         if await store.snapshot().workspaceID == nil {
             try await store.update { state in
                 state.workspaceID = UUID()
