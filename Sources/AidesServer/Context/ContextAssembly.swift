@@ -433,6 +433,11 @@ extension TurnSession {
             instructions += "\nHost verification for \(block.citation): " + proof.statement
         }
         let comparison = !lookup && catalog.resources.count > 1 && comparingDocuments
+        // A direct answer to two inline originals bypasses the scoped
+        // comparison runner. Keep these rules out of discovery and planning.
+        let guide = !lookup && (comparison || ComparisonGuidance.requested(in: base.currentMessage.text))
+        let prefix = instructions
+        instructions = ""
         if comparison {
             instructions += "\nA requested comparison requires evidence for each side. Distinguish missing documentation from failed tests. Never infer that an unverified requirement passed."
         }
@@ -527,10 +532,18 @@ extension TurnSession {
                 instructions += "\nNo independent check reports accompany this reply. If independent checks were requested, say you are answering alone. Do not invent a reason or role-play separate assistants."
             }
         }
-        let input = ModelContext(applicationInstructions: instructions,
-            preference: lookup ? nil : base.preference, history: lookup ? [] : recent,
-            currentMessage: base.currentMessage, attachments: lookup ? [] : base.attachments)
         let budget = ContextBudget(model: model, purpose: purpose)
+        func draft(_ guidance: String) -> ModelContext {
+            let hint = guide ? "\nApply these checks only when asked to compare options.\n" + guidance : ""
+            return ModelContext(applicationInstructions: prefix + hint + instructions,
+                preference: lookup ? nil : base.preference, history: lookup ? [] : recent,
+                currentMessage: base.currentMessage, attachments: lookup ? [] : base.attachments)
+        }
+        var input = draft(ComparisonGuidance.answer)
+        // Free space in the fixed hint before ranking or dropping evidence.
+        if guide, !budget.accommodates(input.including(blocks, localOnly: local, removalOrder: [])) {
+            input = draft(ComparisonGuidance.briefAnswer)
+        }
         #if DEBUG
         if debugSelection != nil {
             debugSelection?["beforeFit"] = Set(recent.compactMap(\.sourceMessageID))

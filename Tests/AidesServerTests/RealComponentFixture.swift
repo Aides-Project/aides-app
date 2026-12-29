@@ -50,6 +50,7 @@ struct RealComponentFixture {
 
     static func isolated<T>(_ damage: Damage = .none, mirrorDirectory: URL? = nil,
                             syntheticSubscription: Bool = false, syntheticResponses: Bool = false,
+                            subscriptionWindow: Int = 65_536,
                             _ body: (Self) async throws -> T) async throws -> T {
         let root = FileManager.default.temporaryDirectory.appending(path: "components-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -79,7 +80,7 @@ struct RealComponentFixture {
             guard !syntheticSubscription else { throw SubagentAPI.Failure.invalidFixture }
             service = try await SubagentAPI.service(host)
         } else if syntheticSubscription {
-            service = try await SubscriptionBudgetTests.subscriptionHost(host) { #","context_window":65536"# }
+            service = try await SubscriptionBudgetTests.subscriptionHost(host) { #","context_window":\#(subscriptionWindow)"# }
         } else {
             service = try await AidesService(host:host)
         }
