@@ -9,6 +9,14 @@ struct ClaimedReply: Sendable {
     var chatID: UUID { run.chatID }
     var origin: UUID { run.inputMessageID }
     let reviewModelID: UUID?
+    let isHomeResearch: Bool
+
+    init(owner: AttemptToken, run: Run, reviewModelID: UUID?, isHomeResearch: Bool = false) {
+        self.owner = owner
+        self.run = run
+        self.reviewModelID = reviewModelID
+        self.isHomeResearch = isHomeResearch
+    }
 
     func index(in state: ServerState, status: WorkStatus = .running) throws -> Int {
         guard state.workspaceID == owner.workspaceID,
@@ -37,6 +45,18 @@ struct ClaimedReply: Sendable {
             throw StorageError("The original message, model or approval changed. Send a new message.")
         }
         try state.validateRequest(run, model: model)
+        let pin = state.context.requests[run.id]
+        guard (pin?.homeResearch != nil) == isHomeResearch else { throw ObsoleteAttempt() }
+        if isHomeResearch {
+            // validateRequest checks the frozen grant and exact recipient.
+            // Pausing then restoring a source cannot revive an in-flight call.
+            guard let pin, pin.needsNewApproval != true, state.context.mail[run.id] == nil,
+                  pin.basis?.automaticEpochs == pin.scope.path.map({ state.automaticEpochs?[$0] }),
+                  task.submissionID == run.submissionID, task.submissionDigest == run.submissionDigest else {
+                throw StorageError("The reviewed research request changed.")
+            }
+            try state.validateHomeResearch(pin, model: model)
+        }
     }
 }
 
@@ -98,8 +118,8 @@ extension ServerState {
         runs[index].error = nil
         context.replyRevision = app.revision + 1
         revise()
-        return .init(owner: owner, run: runs[index],
-                     reviewModelID: app.settings.reviewModelID)
+        return .init(owner: owner, run: runs[index], reviewModelID: app.settings.reviewModelID,
+                     isHomeResearch: context.requests[owner.taskID]?.homeResearch != nil)
     }
 
     func consumedLookups(for task: UUID) -> Int {
@@ -115,6 +135,12 @@ extension ServerState {
                               reviewing: ContextPurpose? = nil) throws {
         try Task.checkCancellation()
         guard context.calls[id] == nil else { throw ObsoleteAttempt() }
+        guard (context.requests[claim.run.id]?.homeResearch != nil) == claim.isHomeResearch else {
+            throw ObsoleteAttempt()
+        }
+        if claim.isHomeResearch {
+            try checkHomeResearchCall(claim, purpose: purpose, modelID: modelID, reviewing: reviewing)
+        }
         if context.requests[claim.run.id]?.usesPreferredName == true {
             guard purpose == .reply, reviewing == nil, modelID == claim.run.modelID,
                   !context.calls.values.contains(where: { $0.taskID == claim.run.id }) else {
@@ -137,6 +163,15 @@ extension ServerState {
             context.requests[claim.run.id] = pin
         }
         context.calls[id] = .init(owner: claim.owner, purpose: purpose, modelID: modelID)
+        if claim.isHomeResearch && purpose == .reply {
+            context.requests[claim.run.id]?.homeResearch?.replyCallID = id
+            // The dispatch stamp is set later in this same transaction. Make
+            // the step visible without a client-side timer or a second write.
+            let index = try claim.index(in: self)
+            runs[index].updatedAt = .now
+            context.replyRevision = app.revision + 1
+            revise()
+        }
     }
 
     /// The call may finish after cancellation. Account once, without adopting its text.
@@ -264,7 +299,9 @@ extension ServerState {
             guard context.mail[id]?.active(id,in:self) == true else { throw ObsoleteAttempt() }
         }
         var saved = trace
-        if context.requests[id]?.usesPreferredName == true || context.requests[id]?.sensitiveReply != nil || CloudBoundary.classify(app.chats[chat].messages[message].text) != .ordinary {
+        if claim.isHomeResearch || context.requests[id]?.usesPreferredName == true ||
+            context.requests[id]?.sensitiveReply != nil ||
+            CloudBoundary.classify(app.chats[chat].messages[message].text) != .ordinary {
             saved.restricted = true
             saved.localReplayRevision = nil
             saved.localHistory = nil
@@ -277,12 +314,25 @@ extension ServerState {
             guard prepared?.matches(claim, result) != false,
                   context.calls[result.id]?.purpose == .reply, context.calls[result.id]?.modelID == model.id,
                   receive(result, for: claim.owner) else { throw ObsoleteAttempt() }
-            text = prepared?.validatedText(claim: claim, trace: trace, state: self) ??
-                PresentationProposal.parse(result.output.text, offer: nil).text
-            let cards = prepareChatCards(task: id, trace: trace)
-            presentation = adoptPresentation(prepared, claim: claim, trace: trace, text: text, cards: cards)
+            if claim.isHomeResearch {
+                let report = PresentationProposal.parse(result.output.text, offer: nil)
+                guard prepared == nil, history.isEmpty, report.isPlainAnswer,
+                      !report.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    throw ModelExecutionError.unexpectedResponse
+                }
+                text = report.text
+                guard context.requests[id]?.homeResearch?.replyCallID == result.id else { throw ObsoleteAttempt() }
+                context.requests[id]?.homeResearch?.answerDigest = LocalImport.digest(Data(text.utf8))
+                presentation = nil
+            } else {
+                text = prepared?.validatedText(claim: claim, trace: trace, state: self) ??
+                    PresentationProposal.parse(result.output.text, offer: nil).text
+                let cards = prepareChatCards(task: id, trace: trace)
+                presentation = adoptPresentation(prepared, claim: claim, trace: trace, text: text, cards: cards)
+            }
             saved.inputTokens += result.output.inputTokens ?? 0
         case .clarification(let question):
+            guard !claim.isHomeResearch else { throw ObsoleteAttempt() }
             text = question
             presentation = nil
         }
@@ -325,7 +375,7 @@ extension ServerState {
             saved.localMemory = nil
         }
         context.traces[id] = saved
-        if context.requests[id]?.usesPreferredName != true {
+        if !claim.isHomeResearch, context.requests[id]?.usesPreferredName != true {
             indexCompletedTurn(claim.run)
             maintainMemory(claim.run)
         }

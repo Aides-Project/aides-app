@@ -73,6 +73,12 @@ struct Run: Codable, Identifiable, Sendable {
               authority == Authority(request) else { throw StorageError("The original run authorization is missing or changed.") }
         guard let request else { return }
         try request.validateFormat()
+        if let research = request.homeResearch {
+            guard let submissionID, submissionDigest == research.digest,
+                  inputMessageID == ChatSubmission.messageID(device: request.deviceID, chat: chatID, request: submissionID) else {
+                throw StorageError("The original research submission changed.")
+            }
+        }
         try request.editIntent?.checkSource(request, run: self)
         guard request.origin == inputMessageID, request.taskID == id, request.scope.chatID == chatID,
               request.modelID == modelID else { throw StorageError("The run does not match its original request.") }

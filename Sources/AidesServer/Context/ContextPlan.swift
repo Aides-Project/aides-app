@@ -45,6 +45,7 @@ struct ContextRequest: Codable, Sendable {
     var contextLength: Int?
     var attemptID: UUID?
     var needsNewApproval: Bool?
+    var homeResearch: HomeResearchGrant?
     var basisVersion: Int?
     var basis: TaskBasis?
     var projectWork: ProjectAuthority?
@@ -68,9 +69,13 @@ struct ContextRequest: Codable, Sendable {
     var echoOrigins: [UUID]?
     var echoDigest: String?
 
+    // Older hosts reject an unknown authorization version before scheduling
+    // a restored task. A missing marker must never make it an ordinary reply.
+    var authorizationVersion: Int { homeResearch != nil ? 3 : projectWork == nil ? 1 : 2 }
+
     func accepts(_ current: ResolvedScope) -> Bool {
         if basis == nil { return basisVersion == nil && scope == current }
-        return basisVersion == (projectWork == nil ? 1 : 2) && scope.workspaceID == current.workspaceID && scope.path == current.path
+        return basisVersion == authorizationVersion && scope.workspaceID == current.workspaceID && scope.path == current.path
     }
 }
 

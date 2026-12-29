@@ -523,7 +523,7 @@ extension ContextRequest {
         let reviewer = state.app.models.first { $0.id == reviewModelID }.map(TaskBasis.Model.init)
         guard reviewer?.id == reviewModelID else { throw StorageError("The review model is unavailable.") }
         let refiner = state.app.models.first { $0.id == state.refinementModelID }.map(TaskBasis.Model.init)
-        basisVersion = projectWork == nil ? 1 : 2
+        basisVersion = authorizationVersion
         basis = TaskBasis(target: .init(model), method: state.app.cloudConnection(for: model)?.method,
             reviewer: reviewer, refiner: refiner, refinementEpoch: state.refinementEpoch,
             automaticEpochs: scope.path.map { state.automaticEpochs?[$0] },
@@ -570,6 +570,10 @@ extension ContextRequest {
     }
 
     func validateFormat() throws {
+        guard (basisVersion == 3) == (homeResearch != nil) else {
+            throw StorageError("The research authorization is missing or changed.")
+        }
+        if let homeResearch { try homeResearch.check(self) }
         if let selection, selection.limitedToMessage {
             guard let basis, selection.compatibleWithMessageOnly || selection.compatibleWithPreferredName, selection.revision == scope.revision,
                   selection.preferenceRevision == preferenceRevision, basis.lookupScope == .messageOnly,
@@ -649,7 +653,7 @@ extension ContextRequest {
         } else if basisVersion == 2 { throw CheckpointError() }
         switch (basisVersion, basis) {
         case (nil, nil): return // The old format has no task-specific source ceiling.
-        case (1, let basis?), (2, let basis?):
+        case (1, let basis?), (2, let basis?), (3, let basis?):
             guard basis.target.id == modelID, basis.reviewer?.id == reviewModelID,
                   basis.target.window == contextLength, basis.automaticEpochs.count == scope.path.count,
                   basis.selectionDigest == (try TaskBasis.fingerprint(selection)),

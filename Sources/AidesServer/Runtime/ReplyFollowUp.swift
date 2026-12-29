@@ -25,6 +25,7 @@ actor ReplyFollowUp {
     }
 
     func schedule(_ claim: ClaimedReply) async {
+        guard !claim.isHomeResearch else { return }
         let snapshot = await gateway.store.snapshot()
         guard !Task.isCancelled, let index = try? claim.index(in: snapshot, status: .completed),
               snapshot.runs[index].editInquiry == nil, snapshot.context.requests[claim.run.id]?.usesPreferredName != true,

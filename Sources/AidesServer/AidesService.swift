@@ -17,6 +17,7 @@ struct AidesService: Sendable {
     let chatGPT: ChatGPTConnection
     let localModels: LocalModelLibrary
     let homeCoordinator = HomeCoordinator()
+    let researchReviews = HomeResearchReviews()
     let homeInference: HomeInference
     let cloudCatalog: @Sendable (CloudConnectionMethod, String) async throws -> [CloudModel]
 

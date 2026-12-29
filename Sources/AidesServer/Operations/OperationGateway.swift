@@ -28,7 +28,8 @@ struct Policy: Sendable {
     func scope(for request: ContextRequest, in state: ServerState) throws -> OperationScope {
         try Task.checkCancellation()
         guard let run = state.runs.first(where: { $0.id == request.taskID && $0.status == .running }),
-              let pin = state.context.requests[run.id], let attempt = pin.attemptID,
+              let pin = state.context.requests[run.id], pin.homeResearch == nil, request.homeResearch == nil,
+              let attempt = pin.attemptID,
               attempt == request.attemptID, pin.scope == request.scope, pin.deviceID == request.deviceID,
               pin.origin == request.origin, pin.modelID == request.modelID, pin.cutoff == request.cutoff,
               pin.deviceTurn == request.deviceTurn, pin.basisVersion == request.basisVersion, pin.needsNewApproval != true,
