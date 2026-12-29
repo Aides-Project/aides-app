@@ -48,7 +48,9 @@ def answer(path):
     folder = path / "submitting"
     folder.mkdir(mode=0o700)
     pending = folder / "response"
-    with pending.open("xb") as stream:
+    # Imported callers do not necessarily run main()'s private umask.
+    fd = os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "wb") as stream:
         stream.write(data)
     pending.rename(path / "response.txt")
 
