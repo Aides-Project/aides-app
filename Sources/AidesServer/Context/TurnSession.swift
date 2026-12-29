@@ -202,7 +202,9 @@ struct ReadConditions: Sendable {
             scope = Set(pair.revisions.keys.map(\.id))
             return
         }
-        if recordRestriction?.resolved == false { forbidden = true }
+        if recordRestriction?.resolved == false || (cloudLists && recordRestriction?.boundCloudOutput == false) {
+            forbidden = true
+        }
         defer {
             if cloudLists { bindCloudPages(raw, operations: operations) }
             if let row = recordRestriction, row.resolved {
@@ -2686,6 +2688,7 @@ struct TurnSession: Sendable {
             guard pair.contains(op) else { throw CheckpointError() }
             return .comparedTitles(offset:nil)
         }
+        guard conditions?.recordRestriction?.boundCloudOutput != false else { throw CheckpointError() }
         if let row = conditions?.recordRestriction, row.existenceCheck ||
             row.requestedColumn(for:op.location) != nil || (row.exactTitleRead && empty) {
             return .presence(row)

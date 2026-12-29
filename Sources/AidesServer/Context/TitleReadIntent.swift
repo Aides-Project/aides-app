@@ -14,6 +14,10 @@ struct TitleReadIntent {
     let source: Source
     let title: String
     var presence = false
+    // Set by a complete record action, never by a subject or a field
+    // extractor. A subsequent scalar or existence request takes precedence.
+    var recordAction = false
+    var bodyRequested = false
     // A user can explicitly permit a partial answer from selected lists.
     // This never admits an additional source, predicate or output field.
     var allowAuthorizedSubset = false
@@ -55,7 +59,7 @@ struct TitleReadIntent {
         }
         if let item = text.wholeMatch(of: /(?:please |could you |can you )?(?:check|search|look in) ([a-z0-9 _-]+?) for (.+)/.ignoresCase()),
            let title = name(item.2) {
-            return .init(source:.named([String(item.1)],kind:nil),title:title)
+            return .init(source:.named([String(item.1)],kind:nil),title:title,recordAction:true)
         }
         if let item = text.wholeMatch(of: /(?:(?:could you |can you )?(?:see|check) (?:if|whether) (.+?) is|is (.+?)) in ([a-z0-9 _-]+)/.ignoresCase()),
            let token = item.1 ?? item.2, let title = name(token) {
@@ -67,7 +71,7 @@ struct TitleReadIntent {
         }
         if let item = text.wholeMatch(of: /(?:could you |can you |please )?(?:show|read|pull up|find) (?:me )?the (.+?) ([a-z_-]+)/.ignoresCase()),
            let title = name(item.1) {
-            return .init(source:.collection(item.2.lowercased()),title:title)
+            return .init(source:.collection(item.2.lowercased()),title:title,recordAction:true)
         }
         let question = text.replacing(/^(?:请|帮(?:忙|我))?(?:确认(?:一下)?|看看|查一下)\s*/,with:"")
         if let item = question.wholeMatch(of: /(.+?)\s*(?:在(\p{Han}+?)[里中]吗|这[篇条个张](\p{Han}+?)(?:还)?在不在)/),
@@ -625,7 +629,9 @@ struct TitleReadIntent {
                 guard index == 0 else { return nil }
             case .request(let read):
                 guard request == nil else { return nil }
-                request = read
+                var action = read
+                action.recordAction = true
+                request = action
             case .discard(let literal, let owner):
                 guard rejected == nil, !fallback, request != nil || owner != nil else { return nil }
                 rejected = literal
@@ -640,6 +646,7 @@ struct TitleReadIntent {
             case .content:
                 guard index == parts.count - 1, request != nil, request?.presence == false,
                       request?.column == nil, !fallback else { return nil }
+                request?.bodyRequested = true
             case .column(let field):
                 guard request != nil, request?.presence == false, request?.column == nil else { return nil }
                 request?.column = field
@@ -721,9 +728,9 @@ struct TitleReadIntent {
            let title = literal(read.2) {
             return .request(Self(source:.localized(String(read.1)),title:title))
         }
-        if let read = text.wholeMatch(of: /(?:请|帮我)?(?:看一下|找下|查找|查一下)标题(?:为|叫|是)\s*(.+?)\s*的(\p{Han}{1,32}?)(?:写了什么)?/),
+        if let read = text.wholeMatch(of: /(?:请|帮我)?(?:看一下|找下|查找|查一下)标题(?:为|叫|是)\s*(.+?)\s*的(\p{Han}{1,32}?)(写了什么)?/),
            let title = literal(read.1) {
-            return .request(Self(source:.localized(String(read.2)),title:title))
+            return .request(Self(source:.localized(String(read.2)),title:title,bodyRequested:read.3 != nil))
         }
         guard let search = text.wholeMatch(of: /(?:请)?(?:只查|在)?(\p{Han}{1,32}?)表?[里中](有(?:没有)?|[只仅]?(?:查|搜)(?:索)?)(?:标题为|名为|标题叫)\s*(.+?)\s*的(\p{Han}{1,32}?)吗?/),
               let title = literal(search.3) else { return nil }
