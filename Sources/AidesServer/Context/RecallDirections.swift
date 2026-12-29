@@ -195,7 +195,7 @@ struct RecallDirections {
             limitedExchanges = recent && !negate &&
                 (text.contains(/(?:只|仅)(?:能|可|允许)?(?:读|查|用|看|参考|把)/) ||
                  (model && text.contains(/\b(?:limit|restrict|confine|only)\b/)))
-            omitSource = !negate && text.contains(/^(?:please )?(?:leave out|omit) /) &&
+            omitSource = !negate && text.contains(/^(?:please )?(?:leave out|omit)\s+/) &&
                 !text.contains(/\b(?:from|in|of) (?:the |your |my )?(?:final )?(?:answer|response|reply|output|summary)\b/)
         }
     }
