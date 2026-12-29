@@ -139,7 +139,9 @@ struct ReadConditions: Sendable {
         }
         if method && TaskContext.recalls(text) { prior = true }
 
-        restrictPage(text, operations: operations)
+        if recordRestriction?.existenceCheck != true {
+            restrictPage(text, operations: operations)
+        }
         if text == raw, raw.utf8.count <= 1024, !prior, !revising,
            recordRestriction == nil, !method, !matches(noRead) {
             let direct = text.lowercased()
