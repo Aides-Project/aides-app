@@ -269,6 +269,38 @@ struct SubscriptionHistoryReplayTests {
             stage = "plan"
             let plan = try session.plan(.reply, model: model)
             result["assemblyMS"] = Self.ms(assembly)
+            if lookup, !session.history.recalledGroup.isEmpty {
+                let group = session.history.recalledGroup
+                result["earlierGroup"] = group.compactMap { offsets[$0] }.sorted()
+                guard plan.trace.restricted, let first = prior.first(where: { group.contains($0.id) && $0.role == .user }),
+                      let position = offsets[first.id], prior.indices.contains(position + 1)
+                else { throw Invalid.route }
+                stage = "revalidation"
+                try plan.dependencies.validate(pin, state: state, registry: registry)
+                func rejected(_ change: (inout ServerState) -> Void) -> Bool {
+                    var changed = state
+                    change(&changed)
+                    do {
+                        try plan.dependencies.validate(pin, state: changed, registry: registry)
+                        return false
+                    } catch { return true }
+                }
+                let old = prior[position + 1].id
+                let checks = [
+                    "pause": rejected { $0.disabledMemory = [.chat(id)] },
+                    "newEpoch": rejected { $0.automaticEpochs = [.chat(id): UUID()] },
+                    "exclude": rejected { $0.contextVisibility = [first.id: 0] },
+                    "withdraw": rejected { $0.context.traces[old]?.restricted = true },
+                    "credential": rejected { snapshot in
+                        if let i = snapshot.runs.firstIndex(where: { $0.id == old }) {
+                            snapshot.runs[i].cloudCredentialRevision = nil
+                        }
+                    }
+                ]
+                result["rechecks"] = checks
+                guard checks.values.allSatisfy({ $0 }) else { throw Invalid.route }
+            }
+
             #if DEBUG
             for (phase, ids) in session.debugSelection ?? [:] {
                 result[phase] = ids.compactMap { offsets[$0] }.sorted()
@@ -451,6 +483,30 @@ struct SubscriptionHistoryReplayTests {
         #expect(result["executionWireMatches"] as? Bool == true)
         let sent = try #require(result["sent"] as? [Int])
         #expect(sent == (lookup ? [0,1,2,3,6,7] + Array(34...39) : Array(28...39)))
+    }
+
+    @Test func namedCorrectionsAndExclusionsReachTheReceiverSeparately() async throws {
+        let background = (1...14).map { ["天气记录" + String($0), "阴天。"] }
+        let setup = [["白桦码头的船周一出发。", "知道了。"],
+                     ["白杨码头的船周二出发。", "知道了。"],
+                     ["白桦码头的船改到周五出发。", "已记录。"]]
+        for (text, match) in [
+            ("白桦码头的船目前何时出发？", true),
+            ("白桦码头的船目前何时出发？这次不要使用第1轮。", false),
+            ("把“白桦码头的船目前何时出发？”翻译成法文。", false),
+            ("白杨码头目前由谁管理？", false),
+            ("白杨码头的船目前何时出发？", false),
+            ("What is the current status of the construction?", false)
+        ] {
+            let data = try await replay(Story(id: .label("local"), turns: setup + background, ask: text, peer: false),
+                                        window: 65536, text: false, lookup: true)
+            let result = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+            #expect(result["ok"] as? Bool == true)
+            let sent = try #require(result["sent"] as? [Int])
+            #expect(sent.filter { $0 < 6 } == (match ? [0,1,4,5] : []))
+            #expect(result["calls"] as? Int == 1)
+            #expect(result["executionWireMatches"] as? Bool == true)
+        }
     }
 
     private static func ms(_ start: ContinuousClock.Instant) -> Double {

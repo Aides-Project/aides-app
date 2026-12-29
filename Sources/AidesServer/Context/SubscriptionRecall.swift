@@ -51,12 +51,41 @@ struct SubscriptionRecall {
         originals = Set(matches.flatMap { turns[$0].map(\.id) })
     }
 
+    // First find the longest consecutive run of subject terms, then
+    // require corroboration. Never fall back from a single precise hit to
+    // a shorter shared suffix. Equally strong, inconsistent chains abstain.
+    private static func namedSlots(_ candidates: [Int: String], question: String,
+                                   subject: HistoryQuery) -> Set<Int>? {
+        guard (2...8).contains(candidates.count) else { return nil }
+        let keys = Set(subject.searchTerms)
+        let words = HistoryQuery.orderedWords(question)
+        let sources = candidates.mapValues(HistoryQuery.orderedWords)
+        var best = 0
+        var winner: Set<Int>?
+        for start in words.indices.dropLast() where keys.contains(words[start]) {
+            for length in 2...min(12, words.count - start) {
+                guard keys.contains(words[start + length - 1]) else { break }
+                let span = words[start..<(start+length)]
+                guard length >= best, subject.strongTopic(in: span) else { continue }
+                let slots = Set(sources.compactMap { slot, tokens in
+                    tokens.indices.contains(where: { tokens[$0...].starts(with: span) }) ? slot : nil
+                })
+                if slots.isEmpty { break }
+                if length > best { winner = slots; best = length }
+                else if winner != slots { winner = nil }
+            }
+        }
+        guard let winner, winner.count >= 2 else { return nil }
+        return winner
+    }
+
     /// Use only words supplied directly by the user. An assistant repeating a
     /// code, another identifier sharing its prefix, or a quotation cannot seed a chain.
     static func match(_ question: String, turns: [[Message]], order: [UUID: Int], end: Int) -> Set<Int>? {
         let direct = RecallPolicy.direct(question)
         guard TaskContext.asksCurrent(direct) || TaskContext.recalls(direct) ||
-              TaskContext.historical(direct) || TaskContext.continues(direct) else { return nil }
+              TaskContext.historical(direct) || TaskContext.continues(direct) ||
+              direct.contains(/[?？]/) else { return nil }
         let query = TaskContext.recentSubject(direct)
         let identifiers = query.identifiers
         guard identifiers.count <= 1 else { return nil }
@@ -65,7 +94,7 @@ struct SubscriptionRecall {
 
         var expected = end
         var remaining = 256 * 1024
-        var anchors = [Int: Set<String>]()
+        var candidates = [Int: String]()
         for i in turns.indices.reversed().prefix(256) {
             let user = turns[i][0], answer = turns[i][1]
             guard order[user.id] == expected - 2, order[answer.id] == expected - 1 else { break }
@@ -82,22 +111,25 @@ struct SubscriptionRecall {
                 if hits.isSubset(of: verified) {
                     let ids = HistoryQuery(text).identifiers
                     guard ids == identifiers else { return nil }
-                    anchors[i] = hits
+                    candidates[i] = text
+                    if candidates.count > 8 { return nil }
                 }
             }
             if TaskContext.startsScope(user.text) { break }
         }
-        guard !anchors.isEmpty, anchors.count <= 4 else { return nil }
+        guard !candidates.isEmpty else { return nil }
+        let anchors: Set<Int>
         if identifiers.isEmpty {
-            // Require the same whole subject across independent user
-            // mentions, never the union of unrelated overlapping fragments.
-            let shared = anchors.values.reduce(tokens) { $0.intersection($1) }
-            guard anchors.count >= 2, query.strongTopic(in: shared) else { return nil }
+            guard let named = Self.namedSlots(candidates, question: direct, subject: query) else { return nil }
+            anchors = named
+        } else {
+            anchors = Set(candidates.keys)
         }
-        var matches = Set(anchors.keys)
-        for i in anchors.keys {
+        guard anchors.count <= 4 else { return nil }
+        var matches = anchors
+        for i in anchors {
             var j = i + 1
-            while j < turns.count, anchors[j] == nil {
+            while j < turns.count, !anchors.contains(j) {
                 let text = turns[j][0].text
                 guard text.utf8.count <= 240, RecallPolicy.direct(text) == text,
                       DecisionResponse(text) != nil || TaskContext.amendment(text) else { break }

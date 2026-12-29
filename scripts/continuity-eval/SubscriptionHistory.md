@@ -40,3 +40,9 @@ AIDES_ENABLE_MLX=0 GIT_ALLOW_PROTOCOL=file /Users/yijiang/Desktop/aides/with-aid
 - executionWireMatches 要求接收端实际消息的每一个角色、每段历史、参考资料顺序、当前问题及指令均与本次执行计划逐字节匹配。contentCount、questionBytesMatch、orderedReferenceBytesMatch 分别核对内容块、原问题和参考资料。
 - rawInstructionsMatch 单列另一次预检与本次收到的原指令是否一样。两次都由主机签发单一展示头时，另报 singleIssuedHeaderEach、distinctIssuedNonces 和 instructionsMatchExceptIssuedNonce。仅在各自头与各自计划签发的标识完全一致时，才把两份预检和执行指令里的该段标识等长替换后比较。此对照不放宽本次执行与接收器的原文一致性。用户消息或引用里的类似字样不会作为主机头。可选输入报告对该标识作等长占位。
 - 可以给原命令多次追加 `--review-position 0 sable --review-position 1 sable`，模拟明确选中第 0 条和第 1 条。每个号码必须属于所有样例。使用配对设备的页面搜索查给定检索词，必须在返回页中找到同一聊天、同一消息、可外发的签名条目，最多 8 条。搜索不到、禁用、选错或授权失效的条目均不能由位置直接取正文。selectedPositions 记录所选位置，selectedReferences 记录装配为引用且经接收端验证的位置。此选项不勾选额外检索，不扩大自动重放。
+
+## 对照同一对话中较早的决定
+
+用同一份自拟合成输入分别运行两次，使用不同输出文件。第一遍不加开关，第二遍增加 `--allow-lookups`，模拟这一次明确允许额外查找。不能同时使用 `--review-position`。测试主机仅有当前对话，发送端仅为进程内模拟接收器。出现额外规划调用、未完成或最终请求对不上执行计划均会报错。
+
+在没有其他选择的受支持请求中，主机最多用四对仍有权重放的较早问答替换近期背景，合计最多六对。范围限当前对话、同一模型和接收方。遇到不明确的对象、局部排除或无法复核的许可时放弃补选。查看 `earlierGroup` 中的成组位置，再对照 `sent` 中真正发送的位置。模拟暂停自动记忆、重新启用后的新版本、排除原问答、撤回回复和旧授权失效后，`rechecks` 五项应全部为真，表示原计划已不可用。此处没有真实订阅调用，无法据此判断模型能否答对。

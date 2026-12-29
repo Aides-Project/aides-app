@@ -220,6 +220,9 @@ struct PlanDependencies: Sendable {
             }
         let access = try TurnAccess(request, state: state, registry: registry, local: local,
                                     validating: needed, validatingRecent: direct ? Set(history.keys) : nil)
+        if !local, !decisionGroup.isEmpty, access.history?.recalledGroup != decisionGroup {
+            throw StorageError("The earlier conversation changed. Review the sources and try again.")
+        }
         try access.validate(needed, verifyFiles: verifyFiles, in: state)
         if let replayParents {
             guard let history = access.history,
