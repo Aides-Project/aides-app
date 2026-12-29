@@ -26,6 +26,7 @@ struct FieldObservationTests {
     private static func intake(_ text: String, authorized: Bool) -> Intake {
         guard authorized else { return .off }
         let direct = RecallPolicy.direct(text)
+        if ReadOrder.asksAboutSpeech(direct) { return .restricted }
         if ReadConditions.requiresChoiceBeforeReading(direct) { return .hold }
         let intent = LookupIntent(text)
         guard LookupScope(text).canDiscover, !intent.suspended, !intent.supplied else { return .restricted }
@@ -274,9 +275,35 @@ struct FieldObservationTests {
             }
             let end = await latest()
             try #require(end.context.calls.isEmpty && end.agentReceipts(claim.run.id).isEmpty)
-            print("field-observe n=\(index) action=\(action) preflight=\(stage) binding=\(binding) tables=\(ops.count) menu=\(menu.count) spans=\(spans) unique=\(unique) literalOwner=\(ownerLiteral) schema=\(declared) same=\(same) frames=0 receipts=0")
+            // Overlay, never gate the production menu. Even a perfect
+            // literal match cannot attest polarity or grant execution.
+            let lane = !menu.isEmpty ? "retain" : (fits && !directory.isEmpty ? "review" : "none")
+            let aligned = unique && ownerLiteral && declared && Self.literalColumn(suggestion,operation:choices.first)
+                && Self.distinctAnchors(suggestion,in:q)
+            print("field-observe n=\(index) action=\(action) preflight=\(stage) binding=\(binding) tables=\(ops.count) menu=\(menu.count) spans=\(spans) unique=\(unique) literalOwner=\(ownerLiteral) schema=\(declared) same=\(same) lane=\(lane) aligned=\(aligned) frames=0 receipts=0")
             return same
         }
+    }
+
+    private static func distinctAnchors(_ idea: [String:String], in question: String) -> Bool {
+        let bytes = Data(question.utf8)
+        let direct = Data(RecallPolicy.direct(question,quoteMarker:"\u{fffc}").utf8)
+        var used = [Range<Data.Index>]()
+        for name in ["title","sourceQuote","fieldQuote"] {
+            guard let text = idea[name], !text.isEmpty, let span = bytes.range(of:Data(text.utf8)),
+                  !used.contains(where:{ $0.overlaps(span) }),
+                  name == "title" || direct.range(of:Data(text.utf8)) != nil else { return false }
+            used.append(span)
+        }
+        return true
+    }
+
+    @Test func mentionDoesNotProveAColumn() {
+        let idea = ["title":"Kite","sourceQuote":"Tasks","fieldQuote":"status"]
+        #expect(Self.distinctAnchors(idea,in:"Read the status of “Kite” in Tasks."))
+        #expect(!Self.distinctAnchors(idea,in:"Read the title “Kite status” in Tasks."))
+        #expect(!Self.distinctAnchors(idea,in:"Read the status of “Kite Tasks”."))
+        #expect(Self.intake("任务「Kite」的状态我之前问过吗？",authorized:true) == .restricted)
     }
 
     /// No read handle, binding information or execution method exists
