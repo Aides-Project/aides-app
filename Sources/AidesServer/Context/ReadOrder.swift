@@ -22,7 +22,11 @@ enum ReadOrder {
         let selection = actor.contains(/\b(?:i|we)(?: have|['’]ve)?\s+(?:pick|choos|chos|select|confirm|approv|consent|decid)(?:e|en|ed)?\b|我(?:们)?(?:来|先)?(?:选|挑|决定|确定)/)
         let userAction = selection || permission
         guard userAction else { return false }
-        let required = clause.contains(/\b(?:needs?|needed|requires?|required|necessary|must|subject to|pending|without|until|unless|wait|before|first|prior|after|once|only)\b|等|待|先|须|得|需要|要求|才|前|后|经|允许|未经|没有/)
+        // A numeric row prefix orders records, not actions. Remove only
+        // that 前 from the timing view. The actual limit and every other
+        // prerequisite still apply to the unmodified request.
+        let timing = clause.replacing(/前(?=\s*[0-9零一二两三四五六七八九十百]+\s*[行条笔项份个])/, with: "")
+        let required = timing.contains(/\b(?:needs?|needed|requires?|required|necessary|must|subject to|pending|without|until|unless|wait|before|first|prior|after|once|only)\b|等|待|先|须|得|需要|要求|才|前|后|经|允许|未经|没有/)
         guard required else { return false }
         if laterAction && !selection {
             guard reading else { return false }
@@ -78,6 +82,12 @@ enum ReadOrder {
                 clause.range(of:pattern,options:.regularExpression) != nil
             }
             if found(#"^\s*(?:please\s+)?hold off\s*$"#) { return true }
+            // An uncertainty fallback leaves the existing checks for a
+            // unique source, method, prerequisites and parameters intact.
+            // A separate instruction to wait always wins.
+            if clause.wholeMatch(of: /\s*(?:please )?ask(?: me)? first if (?:in doubt|(?:you are )?(?:unsure|uncertain))\s*/) != nil {
+                continue
+            }
             if let user = clause.range(of:decision, options:.regularExpression) {
                 if found(#"\bbefore\s+(?:you\s+)?(?:start(?:ing)?\s+)?"# + read) { return true }
                 let remainder = String(clause[user.upperBound...])

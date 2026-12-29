@@ -78,6 +78,19 @@ struct ReadOrderTests {
         if pending { #expect(!result.calls.contains { $0.purpose == .lookup }) }
     }
 
+    @Test func recordOrderDoesNotSetTheTimeOfApproval() {
+        for ready in ["我批准了，请查前四条。", "请读我选中的清单的前2行。", "Check the list. Ask me first if unsure."] {
+            #expect(!ReadOrder.pending(ready), "\(ready)")
+            for hold in ["等我同意后才查。", "Ask me first.", "Read only after I approve."] {
+                #expect(ReadOrder.pending(hold + ready))
+                #expect(ReadOrder.pending(ready + hold))
+            }
+        }
+        for wait in ["读前两行也得我批准。", "要先等我选清单，才看前2项。", "Ask me first if I consent."] {
+            #expect(ReadOrder.pending(wait), "\(wait)")
+        }
+    }
+
     @Test func aChoiceIsAReadDependencyRegardlessOfSentenceOrder() {
         let request = "Tell me the status of the note named Cedar."
         for before in ["Make sure we choose the account before reading.",

@@ -2391,7 +2391,7 @@ struct TurnSession: Sendable {
 
     var readConstraint: String? {
         if conditions?.pendingChoice == true {
-            return "Ask the user for the pending choice before any lookup. No result has been verified for this request."
+            return "User input is a prerequisite. Ask the user for the pending choice before any lookup. No result has been verified for this request."
         }
         if readBarrier == .ready, conditions?.recordRestriction?.hasUnverifiedList == true {
             return "Only the explicitly offered list can be checked. Identify the other requested list as unverified, never absent. A message-only assistant cannot verify a missing list."
