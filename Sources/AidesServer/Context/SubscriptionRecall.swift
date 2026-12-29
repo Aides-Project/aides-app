@@ -681,6 +681,60 @@ struct SubscriptionRecall {
 
     /// Use only words supplied directly by the user. An assistant repeating a
     /// code, another identifier sharing its prefix, or a quotation cannot seed a chain.
+    // The request, proposal, selection and any reversal form a single
+    // evidence group. The caller rechecks both sides of every link under
+    // the frozen grant, even for a turn that would also fit in the tail.
+    private static func personalGroup(_ scope: PersonalChoice, candidates: [Int: String],
+                                      turns: [[Message]], order: [UUID: Int]) -> Set<Int>? {
+        var group = Set<Int>()
+        var ambiguous = false
+        for i in candidates.keys.sorted() {
+            let first = turns[i][0]
+            let role = scope.role(first.text, answer: turns[i][1].text)
+            if role == .unrelated { continue }
+            if role == .uncertain {
+                ambiguous = true
+                continue
+            }
+            if group.contains(i) { continue }
+            group.insert(i)
+            emit(.anchors, order[first.id])
+            var options = role == .alternatives
+            var pending = options
+            var comment = false
+            for next in (i + 1)..<turns.count {
+                let user = turns[next][0], answer = turns[next - 1][1]
+                let raw = user.text
+                if candidates[next] != nil { break }
+                guard let line = UserDecision.directStatement(raw),
+                      let reply = PersonalChoice.response(line, hasOptions: options) else {
+                    // An adjacent disposition that cannot be attached is a
+                    // reason to withhold the group, not a vote for its old value.
+                    if scope.unresolvedDisposition(raw) { ambiguous = true }
+                    break
+                }
+                guard TaskContext.adjacentResponse(answer, reply: user, allowingRollback: true),
+                      !HistoryQuery(raw).hasIdentifier, group.count < 4 else { return [] }
+                if reply == .comment {
+                    guard pending, !comment else { return [] }
+                    comment = true
+                } else {
+                    if reply == .revision { options = false }
+                    pending = false
+                }
+                group.insert(next)
+                emit(.linked, order[user.id])
+            }
+            if pending { return [] }
+        }
+        guard !group.isEmpty else { return nil }
+        // Repeated declarations with no proposal still use the original
+        // owner and field checks, including numbered dispositions.
+        if group.count == 1 && candidates.values.filter({ $0.contains(scope.property) && $0.contains(scope.owner) }).count > 1 { return nil }
+        if group.count == 1 && !ambiguous { return nil }
+        return ambiguous ? [] : group
+    }
+
     private static func match(_ question: String, turns: [[Message]], order: [UUID: Int], end: Int,
                               checked: inout Set<Int>) -> Set<Int>? {
         let direct = RecallPolicy.direct(question)
@@ -740,6 +794,12 @@ struct SubscriptionRecall {
             if pendingBoundary?.original == i { break }
         }
         guard !candidates.isEmpty else { emit(.noHit); return nil }
+        if identifiers.isEmpty, pendingBoundary == nil, let personal = PersonalChoice(topic),
+           let group = personalGroup(personal, candidates: candidates, turns: turns, order: order) {
+            guard !group.isEmpty else { emit(.uncertainRevision); return nil }
+            guard group.count <= 4 else { emit(.groupBudget); return nil }
+            return group
+        }
         let anchors: Set<Int>
         if identifiers.isEmpty {
             guard let named = Self.namedSlots(candidates, question: topic, subject: query, turns: turns, order: order, checked: &checked) else { return nil }

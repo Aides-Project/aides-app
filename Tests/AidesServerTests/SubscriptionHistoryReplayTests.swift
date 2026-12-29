@@ -1397,6 +1397,34 @@ struct SubscriptionHistoryReplayTests {
         }
     }
 
+    @Test func selectingAnOptionKeepsTheQuestionAndAnyFinalRevision() async throws {
+        let cases = [
+            ("青藤剧团的幕布材质，最后我本人选的是哪个？", "青藤剧团的幕布材质按麻布办，这是我正式选的。",
+             "蓝藤剧团的幕布材质改成棉布。", "青藤剧团的幕布材质请给两个方案。", "考虑毛毡或者绸缎。",
+             "我选后者。", "撤回刚才的修改，保留最初决定。", "如果合适就用后者。"),
+            ("Which paper did I pick for the Alpine seminar?", "My choice for the paper for the Alpine seminar is card.",
+             "Change the paper for the Alpine seminar annex to cream.", "Suggest two options for the paper for the Alpine seminar.",
+             "Try kraft or linen.", "I pick the latter.", "Undo the last revision. Keep the original choice.", "Someone said “Use the latter.”")
+        ]
+        for (ask, initial, other, request, options, selection, undo, unbound) in cases {
+            for variant in 0..<7 {
+                var pairs = [[initial,"OK."],[other,"OK."],[request,options],[selection,"OK."]]
+                if variant == 1 { pairs.append([undo,"OK."]) }
+                if variant == 2 { pairs[3][0] = unbound }
+                if variant == 3 { pairs[2][1] = "OK." }
+                if variant == 4 { pairs[2][0] = other }
+                if variant == 5 { pairs[3][0] = "Change the price for Sand Hall." }
+                pairs += Array(repeating:["写一个字。","树。"],count:9)
+                let story = Story(id:.number(variant),turns:pairs,ask:ask,peer:true)
+                let raw = try await replay(story,window:32768,text:false,lookup:variant != 6)
+                let row = try #require(JSONSerialization.jsonObject(with:raw) as? [String:Any])
+                let old = row["earlierGroup"] as? [Int] ?? []
+                let wanted = variant == 0 ? [0,1,4,5,6,7] : variant == 1 ? [0,1,4,5,6,7,8,9] : []
+                #expect(old == wanted, "\(ask) \(variant) \(old) \(row["recallStatus"] ?? "-")")
+            }
+        }
+    }
+
     @Test func oneOwnerAndAnExplicitTurnCanDisambiguateSimilarSubjects() async throws {
         let samples = [
             ("我对青叶书店的门牌材质最后选的是什么？",
