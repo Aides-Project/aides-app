@@ -113,6 +113,41 @@ struct SubagentNaturalFieldTests {
         #expect(Set(result.calls.compactMap { $0.subagent?.id }).count == (solo ? 0 : 2))
     }
 
+    /// Both transports must stop once each projected field is covered.
+    /// If a second planning turn is requested, try to omit the previous
+    /// limit exactly as a model might do. Never manufacture an extra read.
+    @Test(arguments:[SubagentFixture.Route.subscription, .openai], [false,true])
+    func completeColumnsCannotBeReadAgainByChangingTheLimit(_ billing: SubagentFixture.Route, split: Bool) async throws {
+        let result = try await SubagentFixture.observe(Request.addressed.text, grants:"both", solo:true,
+            clock:.init(), billing:billing) { data,_ in
+            var http = URLRequest(url:URL(fileURLWithPath:"/"))
+            http.httpBody = data
+            let frame = try Flagship.Frame(http)
+            let refs = frame.blocks.filter { $0.kind == .reference }
+            if !frame.reads.isEmpty {
+                if !refs.isEmpty {
+                    #expect(split && refs.count == 1 && refs[0].text == #"{"matched":true}"#)
+                }
+                let jobs: [[String:Any]] = frame.reads.compactMap { op in
+                    if split && refs.isEmpty && !op.name.contains("Tasks") { return nil }
+                    var args: [String:Any] = ["filter":["title":"Kite"]]
+                    if refs.isEmpty { args["limit"] = 1 }
+                    return ["op":"read_operation","handle":op.handle,"input":args]
+                }
+                return .text(String(decoding:try JSONSerialization.data(withJSONObject:["requests":jobs]),as:UTF8.self))
+            }
+            #expect(refs.count == 2)
+            for table in Flagship.Package.allCases {
+                let ref = try #require(refs.first { $0.label.hasPrefix(table.label) })
+                #expect(ref.text == Request.addressed.projection(table))
+            }
+            return .text("Verified.")
+        }
+        #expect(result.calls.filter { $0.purpose == .lookup }.count == (split ? 2 : 1))
+        #expect(result.receipts.map(\.package).sorted() == ["notes","tasks"])
+        #expect(result.answer == "Verified.")
+    }
+
     @Test func aFieldCannotRepairAMissingOrAmbiguousOwner() async throws {
         try await RealComponentFixture.isolated(syntheticSubscription: true) { f in
             let (claim, sources, _) = try await SubagentFixture.submit(Request.columns.text, fixture: f)
