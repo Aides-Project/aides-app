@@ -357,7 +357,8 @@ extension TurnSession {
                catalog.notes.contains(where: { $0.id == item.source.id && $0.reusableLocalFact }) {
                 dependencies.standing.insert(key)
             }
-            var block = ContextBlock(item.kind, citation:key, label:item.label, text:try modelText(item,planning:lookup))
+            let content = try modelContent(item, planning:lookup)
+            var block = ContextBlock(item.kind, citation:key, label:content.label, text:content.text)
             if lookup && item.kind == .progress && item.source.id == request.taskID &&
                 !isDevice && !offers.isEmpty { block.offers = offers }
             blocks.append(block)

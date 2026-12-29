@@ -41,9 +41,20 @@ enum CloudListView {
     /// Do not interpret a truncated excerpt, an unverified empty page, or
     /// missing columns as proof of absence. Never fall back to a raw preview.
     func render(_ read: VerifiedEvidence.Read, text: String, op: ComponentContextRead, planning: Bool) throws -> String {
+        try block(read, text:text, label:"", op:op, planning:planning).text
+    }
+
+    /// Bind the projection to the user's sole predicate on the wire. Do
+    /// not turn a user literal into an instruction or a storage identifier.
+    func block(_ read: VerifiedEvidence.Read, text: String, label: String, op: ComponentContextRead,
+               planning: Bool) throws -> (label: String, text: String) {
         guard let result = try projection(read, text:text, op:op, planning:planning)
-        else { return #"{"evidence":"incomplete"}"# }
-        return String(decoding: try JSONEncoder.sortedComponent(result),as:UTF8.self)
+        else { return (label, #"{"evidence":"incomplete"}"#) }
+        var source = label
+        if case .presence(let predicate) = self, predicate.singleTitleField != nil {
+            source += " · verified exact title filter from this request"
+        }
+        return (source, String(decoding: try JSONEncoder.sortedComponent(result),as:UTF8.self))
     }
 
     func projection(_ read: VerifiedEvidence.Read, text: String, op: ComponentContextRead, planning: Bool) throws -> CJ? {

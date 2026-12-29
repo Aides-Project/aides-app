@@ -1869,7 +1869,7 @@ struct TurnSession: Sendable {
     var needsLookup: Bool {
         guard request.basis?.blocksDiscovery != true, !request.steering.noLookup,
               completedPageCount == nil, !completeCloudList, !requestedPagesComplete,
-              !allPresenceQuestionsAnswered else { return false }
+              !allTitleQuestionsAnswered else { return false }
         // The user scoped a dashboard to one selected summary. Even a
         // local model must not auto-discover additional data for it.
         if selection?.canvasSummary != nil || selection?.analysisDocuments != nil ||
@@ -2553,11 +2553,11 @@ struct TurnSession: Sendable {
 
     /// All outbound representations of a read pass through the same
     /// evidence check, including the first plan rebuilt from a checkpoint.
-    func modelText(_ item: ContextItem, planning: Bool) throws -> String {
+    func modelContent(_ item: ContextItem, planning: Bool) throws -> (label: String, text: String) {
         guard !local || conditions?.titleComparison != nil, item.kind == .reference,
-              case let .operation(target, revision) = provenance[item.source] else { return item.text }
+              case let .operation(target, revision) = provenance[item.source] else { return (item.label, item.text) }
         let op = try catalog.operation(target)
-        guard ReadConditions.pagedList(op) else { return item.text }
+        guard ReadConditions.pagedList(op) else { return (item.label, item.text) }
         let view: CloudListView
         if let pair = conditions?.titleComparison {
             guard pair.contains(op) else { throw CheckpointError() }
@@ -2573,12 +2573,12 @@ struct TurnSession: Sendable {
             view = .titles
         } else if ListTitleComparison.requested(question, lists: catalog.operations.filter(approvedCloudList)) {
             view = .comparedTitles(offset: try titleSequence(op, through: item.source)?.lastOffset)
-        } else { return item.text }
+        } else { return (item.label, item.text) }
         guard local || approvedCloudList(op), revision == op.revision,
               conditions?.permitsSource(.read_operation,target) == true,
               let read = checked.first(where: { $0.target == target && $0.points.first?.location == item.source })
         else { throw CheckpointError() }
-        return try view.render(read, text:item.text, op:op, planning:planning)
+        return try view.block(read, text:item.text, label:item.label, op:op, planning:planning)
     }
 
     mutating func planningItems() throws -> [ContextItem] {
@@ -2679,7 +2679,8 @@ struct TurnSession: Sendable {
                 }
             } else {
                 let alias = selectedDocuments.first(where: { $0.id == item.source.id }).map { $0.key + " · " } ?? ""
-                evidence.append(alias + item.label + " " + String(try modelText(item,planning:true).prefix(100)))
+                let content = try modelContent(item, planning:true)
+                evidence.append(alias + content.label + " " + String(content.text.prefix(100)))
             }
         }
         consulted.formUnion(displayed)
@@ -2714,11 +2715,11 @@ struct TurnSession: Sendable {
 
     private mutating func add(_ kind: ContextKind, _ source: SourceLocation, _ label: String, _ text: String,
                               use: SourceUse, required: Bool = false, score: Int = 1) {
-        // One tiny, source-bound boolean per list cannot become an optional
-        // excerpt after an absence was accepted. Restoration uses add too.
+        // A terminal title proof must survive fitting. Restore via add too,
+        // and use the same projection for the plan and the final answer.
         var required = required
         if !local, kind == .reference, case let .operation(target, _) = use,
-           let predicate = conditions?.recordRestriction, predicate.existenceCheck,
+           let predicate = conditions?.recordRestriction, predicate.canFinishFromTitle,
            predicate.targets.contains(target) { required = true }
         if let i = items.firstIndex(where: { $0.source == source && $0.kind == kind }) {
             guard !items[i].required, required || text.count > items[i].text.count else { return }
@@ -2873,30 +2874,39 @@ struct TurnSession: Sendable {
         return proof
     }
 
-    // Changing only the page width cannot change a proven yes/no result.
+    // A width change cannot add to verified absence, existence or the sole
+    // complete scalar. A short page and multiple matches are not that proof.
     // The original read key remains the identity of the receipt. A real page,
     // an optional reference or a different target never qualifies.
-    private func presenceReceipt(for source: SourceLocation) -> Read? {
+    private func completedTitleReceipt(for source: SourceLocation) -> Read? {
         guard !local, request.steering.sequence == 0, let row = conditions?.recordRestriction,
-              row.existenceCheck, row.targets.contains(source), !request.steering.noLookup else { return nil }
+              row.canFinishFromTitle, row.targets.contains(source), !request.steering.noLookup else { return nil }
         return checked.first { read in
             guard read.operation == .read_operation, read.target == source,
                   let point = read.points.first,
                   items.contains(where: { $0.required && $0.kind == .reference && $0.source == point.location }),
-                  let value = verifiedTitleProjection(read)?["matched"] else { return false }
-            return value == .bool(true) || value == .bool(false)
+                  let projection = verifiedTitleProjection(read) else { return false }
+            if projection["matched"] == .bool(false) { return true }
+            if row.existenceCheck { return projection["matched"] == .bool(true) }
+            guard let field = row.singleTitleField, let rows = projection["items"]?.arrayValue,
+                  rows.count == 1, let value = rows[0][field] else { return false }
+            switch value {
+            case .bool, .number: return true
+            case .string(let text): return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            default: return false
+            }
         }
     }
 
-    private var allPresenceQuestionsAnswered: Bool {
+    private var allTitleQuestionsAnswered: Bool {
         guard !local, !checked.isEmpty, let conditions, !conditions.forbidden, !conditions.method,
-              let row = conditions.recordRestriction, row.existenceCheck, !row.targets.isEmpty,
+              let row = conditions.recordRestriction, row.canFinishFromTitle, !row.targets.isEmpty,
               request.projectWork == nil, selection?.skill == nil, selection?.reference == nil,
               selection?.record == nil, selection?.documents.isEmpty != false,
               base.attachments.isEmpty, !usedWorkspace, missingCount == 0, readBarrier == .ready,
               checked.allSatisfy({ $0.operation == .read_operation && $0.target.map(row.targets.contains) == true })
         else { return false }
-        return row.targets.allSatisfy { presenceReceipt(for: $0) != nil }
+        return row.targets.allSatisfy { completedTitleReceipt(for: $0) != nil }
     }
 
     private var gaps: [Gap: Read] {
@@ -3504,7 +3514,7 @@ struct TurnSession: Sendable {
             if updated.checked.contains(where: { $0.fingerprint == key }) { continue }
             // Resolve every handle and validate its predicate before considering
             // equivalence, including when a batch also contains a new sibling.
-            if op.op == .read_operation, let target, updated.presenceReceipt(for:target) != nil { continue }
+            if op.op == .read_operation, let target, updated.completedTitleReceipt(for:target) != nil { continue }
             duplicateOnly = false
             // The model can ask for more than the remaining slots. Keep an unresolved
             // check rather than silently claiming coverage for an unexecuted read.
@@ -4251,7 +4261,7 @@ extension TurnSession {
                       delegatedRead(action), let input = read.input, let schema = action.descriptor["input"],
                       (try? ComponentSchema.check(input, schema)) != nil else { throw SubagentProtocol.Invalid() }
                 let submitted = try Read.key(read, target: target)
-                let key = presenceReceipt(for: target)?.fingerprint ?? submitted
+                let key = completedTitleReceipt(for: target)?.fingerprint ?? submitted
                 material = .operation(target, action.revision, key)
                 // One selector per handle per batch. Distinct tasks may share
                 // the same receipt but cannot multiply a page allowance.

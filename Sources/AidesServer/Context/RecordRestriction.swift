@@ -26,6 +26,16 @@ struct RecordRestriction: Equatable, Sendable {
         columns[location] ?? requestedColumn
     }
     private(set) var exactTitleRead = false
+
+    /// A scalar result cannot stand in for a list, a separate target, or
+    /// an unresolved predicate. Only a complete command can finish here.
+    var singleTitleField: String? {
+        guard exactTitleRead, exactRecordCommand, !existenceCheck, let target else { return nil }
+        return requestedColumn(for: target)
+    }
+
+    var canFinishFromTitle: Bool { existenceCheck || singleTitleField != nil }
+
     // The same literal may be requested independently in two named tables.
     // Never collapse that request to whichever single binding is available.
     private(set) var targets = Set<SourceLocation>()
