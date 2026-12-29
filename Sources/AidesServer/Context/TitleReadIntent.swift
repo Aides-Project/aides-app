@@ -1,0 +1,154 @@
+import Foundation
+
+/// A single read plus strictly subordinate clauses. A replacement can discard
+/// one old literal. An instruction for a miss cannot introduce another read.
+/// No title, table, field or permission is inferred from an example.
+struct TitleReadIntent {
+    enum Source {
+        case named([String], kind: String?)
+        case localized(String)
+    }
+    let source: Source
+    let title: String
+    var presence = false
+    var column: String?
+
+    private enum Clause {
+        case request(TitleReadIntent)
+        case discard(String, owner: String?)
+        case column(String)
+        case introduction
+        case onMiss, missing, notify, content
+        case perList
+    }
+
+    static func parse(_ raw: String) -> Self? {
+        guard raw.utf8.count <= 1024 else { return nil }
+        let parts = raw.split { "，,。.!！？?;；\n".contains($0) }
+        guard (1...4).contains(parts.count) else { return nil }
+        var request: Self?
+        var rejected: String?
+        var oldOwner: String?
+        var fallback = false
+        var awaitingResponse = false
+        var separately = false
+        for (index, part) in parts.enumerated() {
+            let text = part.trimmingCharacters(in: .whitespaces)
+            guard let clause = clause(text) else { return nil }
+            if awaitingResponse {
+                guard case .notify = clause else { return nil }
+                awaitingResponse = false
+                continue
+            }
+            switch clause {
+            case .introduction:
+                guard index == 0 else { return nil }
+            case .request(let read):
+                guard request == nil else { return nil }
+                request = read
+            case .discard(let literal, let owner):
+                guard rejected == nil, !fallback else { return nil }
+                rejected = literal
+                oldOwner = owner
+            case .missing:
+                awaitingResponse = true
+                fallthrough
+            case .onMiss:
+                guard request != nil, !fallback else { return nil }
+                fallback = true
+            case .notify: return nil
+            case .content:
+                guard index == parts.count - 1, request != nil, request?.presence == false,
+                      request?.column == nil, !fallback else { return nil }
+            case .column(let field):
+                guard request != nil, request?.presence == false, request?.column == nil else { return nil }
+                request?.column = field
+            case .perList:
+                guard request != nil, !separately else { return nil }
+                separately = true
+            }
+        }
+        guard !awaitingResponse, let request, rejected?.lowercased() != request.title.lowercased() else { return nil }
+        if let oldOwner {
+            guard case let .localized(current) = request.source, current == oldOwner else { return nil }
+        }
+        if case let .named(names, _) = request.source, names.count > 1 {
+            guard separately, request.presence, rejected == nil else { return nil }
+        } else if separately { return nil }
+        return request
+    }
+
+    // Only a literal value slot may contain paired quotes. Splitting before
+    // parsing is safe because all clauses must be consumed and unmatched
+    // quotation marks cannot occur in any other slot.
+    private static func literal(_ raw: Substring) -> String? {
+        let text = raw.trimmingCharacters(in: .whitespaces)
+        if let quoted = text.range(of: RecallPolicy.quotePattern, options: .regularExpression),
+           quoted == text.startIndex..<text.endIndex, let mark = text.first, "「“\"『《‘'".contains(mark) {
+            let value = text.dropFirst().dropLast()
+            return value.wholeMatch(of: /[\p{L}\p{N}_-][\p{L}\p{N}_ -]{0,119}/) == nil ? nil : String(value)
+        }
+        return text.wholeMatch(of: /[\p{L}\p{N}_-]{1,120}/) == nil ? nil : text
+    }
+
+    private static func clause(_ text: String) -> Clause? {
+        if text.wholeMatch(of: /(?:更正一下|我想确认(?:一下)?)/) != nil { return .introduction }
+        if let old = text.wholeMatch(of: /(?:之前|先前|刚才)(?:说|提到)的\s*(.+?)\s*(?:不用|不要|别)查了?/),
+           let title = literal(old.1) { return .discard(title, owner:nil) }
+        if let old = text.wholeMatch(of: /那(?:条|个|篇)(?:叫|名为)\s*(.+?)\s*的(\p{Han}{1,32}?)先放一边/),
+           let title = literal(old.1) { return .discard(title, owner:String(old.2)) }
+        if let old = text.wholeMatch(of: /not (.+)/.ignoresCase()),
+           let title = literal(old.1) { return .discard(title, owner:nil) }
+        if let display = text.wholeMatch(of: /what(?: is|['’]s) its ([a-z_]+)/.ignoresCase()) {
+            return .column(display.1.lowercased())
+        }
+        if text.wholeMatch(of: /tell me which lists have it/.ignoresCase()) != nil { return .perList }
+        if text.wholeMatch(of: /(?:内容|正文)是什么/) != nil { return .content }
+        if text.wholeMatch(of: /(?:let me know|tell me|say so|(?:do not|don['’]t) search anywhere else)/.ignoresCase()) != nil {
+            return .notify
+        }
+        if text.wholeMatch(of: /if (?:nothing matches|there(?: is|['’]s) no match|it isn['’]t there)/.ignoresCase()) != nil {
+            return .missing
+        }
+        if text.wholeMatch(of: /(?:如果|若)?(?:没(?:有|搜到|找到|查到))就(?:告诉我|说)(?:没有|没搜到|没找到|没查到)/) != nil {
+            return .onMiss
+        }
+        return english(text) ?? chinese(text)
+    }
+
+    private static func english(_ text: String) -> Clause? {
+        if let search = text.wholeMatch(of: /(?:please )?(?:look in|check|search) ([a-z0-9 _-]{1,96}?) for (?:the )?exact title (.+)/.ignoresCase()),
+           let title = literal(search.2) {
+            return .request(Self(source:.named([String(search.1)],kind:nil),title:title))
+        }
+        if let search = text.wholeMatch(of: /(?:please )?(?:look in|check|search) ([a-z0-9 _-]{1,96}?) for (?:a|an|the) ([a-z_-]+) (?:titled|called|named) (.+)/.ignoresCase()),
+           let title = literal(search.3) {
+            let kind = search.2.lowercased()
+            if let pair = search.1.wholeMatch(of: /(.+?) and (.+?) separately/.ignoresCase()),
+               ["entry","record","item"].contains(kind) {
+                return .request(Self(source:.named([String(pair.1),String(pair.2)],kind:nil),title:title,presence:true))
+            }
+            return .request(Self(source:.named([String(search.1)],kind:kind),title:title))
+        }
+        guard let action = text.wholeMatch(of: /(?:please )?(?:(?:get|show|check) the ([a-z_]+) of|check(?: (whether) there(?: is|['’]s))?) (?:a|an|the) ([a-z_-]+) (?:titled|named|called) (.+?) in ([a-z0-9 _-]{1,96})/.ignoresCase()),
+              let title = literal(action.4) else { return nil }
+        return .request(Self(source:.named([String(action.5)],kind:action.3.lowercased()),
+                             title:title,presence:action.2 != nil,column:action.1?.lowercased()))
+    }
+
+    private static func chinese(_ text: String) -> Clause? {
+        if let read = text.wholeMatch(of: /(?:我要|请)?查的是(\p{Han}{1,32}?)\s*([「“『"].+)/),
+           let title = literal(read.2) {
+            return .request(Self(source:.localized(String(read.1)),title:title))
+        }
+        if let read = text.wholeMatch(of: /(?:请|帮我)?(?:看一下|找下|查找|查一下)标题(?:为|叫|是)\s*(.+?)\s*的(\p{Han}{1,32}?)(?:写了什么)?/),
+           let title = literal(read.1) {
+            return .request(Self(source:.localized(String(read.2)),title:title))
+        }
+        guard let search = text.wholeMatch(of: /(?:请)?(?:只查|在)?(\p{Han}{1,32}?)表?[里中](有(?:没有)?|[只仅]?(?:查|搜)(?:索)?)(?:标题为|名为|标题叫)\s*(.+?)\s*的(\p{Han}{1,32})/),
+              let title = literal(search.3) else { return nil }
+        let noun = String(search.1)
+        guard String(search.4) == noun || ["条目","记录"].contains(String(search.4)) else { return nil }
+        return .request(Self(source:.localized(noun),title:title,presence:search.2.hasPrefix("有")))
+    }
+}
