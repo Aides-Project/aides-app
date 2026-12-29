@@ -439,6 +439,8 @@ struct SubscriptionHistoryReplayTests {
                 let old = prior[position + 1].id
                 let groupUsers = prior.filter { $0.role == .user && group.contains($0.id) }
                 let checks = [
+                    "forget": group.allSatisfy { key in rejected { $0.context.forgotten[key] = true } },
+                    "removeCaller": rejected { $0.app.devices.removeAll { $0.id == device } },
                     "pause": rejected { $0.disabledMemory = [.chat(id)] },
                     "newEpoch": rejected { $0.automaticEpochs = [.chat(id): UUID()] },
                     "exclude": groupUsers.allSatisfy { user in
@@ -856,6 +858,8 @@ struct SubscriptionHistoryReplayTests {
         let withdrawal = ["I withdraw my previous decision. A grid is only an option. Nothing is settled.", "OK."]
         let revision = ["更正，最终改为浅灰，之前的决定作废。", "好。"]
         let rows: [([[String]], String, [Int])] = [
+            ([en], enAsk, [0,1]),
+            ([en,interlude,["What paper is best?", "Heavy paper."],withdrawal], enAsk, []),
             ([en,withdrawal], enAsk, [0,1,2,3]),
             ([en,interlude,newChoice], enAsk, [0,1,4,5]),
             ([en,interlude,withdrawal], enAsk, [0,1,4,5]),
@@ -879,6 +883,22 @@ struct SubscriptionHistoryReplayTests {
             #expect(sent.count <= 12)
             #expect(result["calls"] as? Int == 1 && result["lookups"] as? Int == 0)
             #expect(result["executionWireMatches"] as? Bool == true)
+        }
+    }
+
+    @Test func aRevisionCannotAuthorizeHistoricalLookup() async throws {
+        let turns = [["I chose two lines for Cedar-51.", "OK."],
+                     ["I withdraw my earlier choice. No final version yet.", "Understood."]] +
+                    (1...10).map { ["Daily log " + String($0), "Noted."] }
+        let query = "Which version did I choose for Cedar-51?"
+        for (lookup, only, suffix) in [(false,false,""), (false,true,""), (true,false," Skip the second turn.")] {
+            let story = Story(id:.label("limited"), turns:turns, ask:query+suffix, peer:true)
+            let data = try await replay(story,window:32768,text:false,lookup:lookup,messageOnly:only)
+            let result = try #require(JSONSerialization.jsonObject(with:data) as? [String:Any])
+            #expect(result["ok"] as? Bool == true)
+            let sent = try #require(result["sent"] as? [Int])
+            #expect(sent.allSatisfy { $0 >= 4 })
+            if only { #expect(sent.isEmpty) }
         }
     }
 

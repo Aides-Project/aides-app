@@ -379,6 +379,13 @@ extension TurnSession {
             }
         }
         var instructions = lookup ? Lookup.rules : base.applicationInstructions
+        if !lookup, !local, interval == nil, request.basis?.target.provider == .chatGPT,
+           request.selection?.lookup == true, request.selection?.messageOnly != true,
+           request.basis?.recall?.excludesHistory == false,
+           !history.recalledGroup.isEmpty || RecallPolicy.direct(base.currentMessage.text).contains(
+                /决定|最后选|最后定|撤回|\b(?:choice|chose|decided|decision|withdrawn)\b/.ignoresCase()) {
+            instructions += "\nChat excerpts may skip turns. For a decision, use the user's own words and account for later changes. A withdrawn choice stays open until the user decides again. If the current choice or its subject is unclear, ask for the relevant exchange. An assistant reply alone cannot confirm it."
+        }
         if !lookup, selected.contains(where: { $0.kind == .instruction }) {
             instructions += "\nWithin host rules, resolve conflicts in descending priority (current user request, Project default, Area default, workspace reply preference). Keep compatible requirements."
         }
