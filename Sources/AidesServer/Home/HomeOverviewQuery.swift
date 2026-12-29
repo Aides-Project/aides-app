@@ -518,7 +518,8 @@ extension ServerState {
     /// Resolve ranking from this snapshot each time. A follow-up can reuse
     /// source identities and query scope, never prose from an earlier reply.
     func homeOverviewPage(question: String, snapshot: HomeAgentSnapshot, conversation: HomeAgentConversation,
-                          device: UUID, now: Date, parsed: HomeTurnIntent? = nil) -> HomeOverviewPage {
+                          device: UUID, now: Date, parsed: HomeTurnIntent? = nil,
+                          confirmedRequery: Bool = false) -> HomeOverviewPage {
         guard snapshot.workspaceID == workspaceID, (try? requirePairedDevice(device)) != nil else { return .init(.choose) }
         let newTopic = HomeReplyHistory.freshTopic(question)
         let record = newTopic ? nil : homeAgent?.conversations.first { $0.owner == device && $0.value.id == conversation.id }
@@ -660,6 +661,21 @@ extension ServerState {
         }
 
         if turn.operation == .explanation { return .init(.general) }
+        // A confirmed editor request names both final choices. Check the
+        // old population and the new conditions against one live scan.
+        if confirmedRequery, let pending = record?.pendingOrigin {
+            guard pending.awaitingRole != nil, let prior = originalHomeSearch(pending.cursor, in: conversation, device: device),
+                  query.focus == .progress, prior.statuses == query.statuses,
+                  prior.exclusion == nil, prior.terms.isEmpty else { return .unverifiedDevice() }
+            let selected = query.resolveDevice(in: self, caller: device)
+            guard query.deviceRole == nil || selected != nil else { return .unverifiedDevice() }
+            var page = HomeOverviewPage(.progress)
+            page.deviceRole = query.deviceRole
+            page.status = query.statuses.first
+            page.restrictions = HomeSearchRestrictions(query: query, selected: selected)
+            return projectTasks(query, parent: (prior, pending.scope), page: page,
+                                scan: .init(absolute: nil, start: 0), replacingFilter: true)
+        }
         func askForRole() -> HomeOverviewPage {
             guard let cursor = record?.overviewCursor, let scope = record?.overviewScope,
                   let selection = homeDeviceAnswer(intent, caller: device, resolvingRole: true),
