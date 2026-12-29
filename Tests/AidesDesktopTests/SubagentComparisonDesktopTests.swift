@@ -251,6 +251,20 @@ struct SubagentComparisonDesktopTests {
         }
     }
 
+    @Test func duplicatePrivateCopyNeverProbesAnOlderHost() async throws {
+        try await isolated { peer in
+            peer.outcome = .unsupported
+            let text = "Keep this private.\nP721.\nQuote A: cost 448, code P721\nQuote B: total 510."
+            let review = try peer.review(text)
+            var edited = review.draft
+            edited.withholdAll()
+            #expect(ChatComparisonGrant(review, edited: edited) == nil)
+            edited.shareAll()
+            #expect(ChatComparisonGrant(review, edited: edited) == nil)
+            #expect(peer.probes.isEmpty && peer.bodies.isEmpty && peer.submissions.isEmpty)
+        }
+    }
+
     @Test func missingRouteNeverFallsBack() async throws {
         try await isolated { peer in
             let grant = try approved(peer.review(original))
@@ -258,6 +272,11 @@ struct SubagentComparisonDesktopTests {
             #expect(await !peer.send(grant))
             #expect(peer.workspace.turnSelections[peer.chat.id]?.subagents == true)
             #expect(peer.workspace.error == ChatComparisonReview.unsupported)
+            let sent = try #require(peer.submissions.first)
+            #expect(sent.text.utf8.elementsEqual(grant.text.utf8))
+            #expect(sent.selection.delivery == grant.delivery)
+            #expect(peer.bodies.count == 1 && !peer.bodies[0].contains("Cedar719"))
+            #expect(peer.bodies.allSatisfy { !$0.contains("withheldIndices") && !$0.contains("originalDigest") })
             #expect(peer.messagePaths == ["/api/v1/chats/\(peer.chat.id.uuidString)/comparison-v2"])
         }
     }
@@ -837,7 +856,13 @@ extension SubagentComparisonDesktopTests {
                 for separate in [false, true] {
                     let prefix = (zh ? "zh-light" : "en-dark") + (separate ? "-separate" : "")
                     try await isolated { peer in
-                        let text = zh ? "比较两份报价。\n上限为 520 元。\n备注 Cedar719。\n报价甲：32 席合计 448 元。\n报价乙：30 席合计 510 元。" : original
+                        let copies = ProcessInfo.processInfo.environment["AIDES_COMPARISON_COPIES"] == "1"
+                        var text = zh ? "比较两份报价。\n上限为 520 元。\n备注 Cedar719。\n报价甲：32 席合计 448 元。\n报价乙：30 席合计 510 元。" : original
+                        if copies {
+                            text = zh
+                                ? "核对席位。\n上限为 520 元。\n含税价。\n报价甲：含税价。32 席合计 448 元。\n报价乙：30 席合计 510 元。"
+                                : "Check capacity.\nKeep the cap at 520.\nTax included.\nQuote A: Tax included. 32 seats total 448.\nQuote B: 30 seats, total 510."
+                        }
                         let review = try peer.review(text, supported: true, separate: separate)
                         var accepted: ChatComparisonGrant?
                         let size = CGSize(width: 368, height: 702)
@@ -940,6 +965,7 @@ extension SubagentComparisonDesktopTests {
                             try await pick(3, 4)
                             try await pick(0, separate ? 1 : 0)
                             try await settle { node("comparison-scope-destinations") != nil }
+                            if copies { try await settle { node("comparison-copy-3") != nil } }
                             try snapshot("reselected")
                             try await press("comparison-send-once")
                             try await settle { accepted != nil }
@@ -953,6 +979,10 @@ extension SubagentComparisonDesktopTests {
                             let second = grant.delivery.question(for: .second)
                             #expect(first.contains(parts[1]) && first.contains(raw[0]) && !first.contains(parts[0]) && !first.contains(raw[1]))
                             #expect(second.contains(parts[0]) && second.contains(raw[1]) && !second.contains(parts[1]) && !second.contains(raw[0]))
+                            if copies {
+                                #expect(first.components(separatedBy: parts[2]).count == 2 && !second.contains(parts[2]))
+                                #expect(grant.text.components(separatedBy: parts[2]).count == 2)
+                            }
                             for part in [parts[0], parts[1]] + raw {
                                 #expect(grant.text.contains(part) && !grant.delivery.question(for: .planning).contains(part))
                             }

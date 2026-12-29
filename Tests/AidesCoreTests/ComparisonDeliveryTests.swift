@@ -181,3 +181,69 @@ extension ComparisonDeliveryTests {
         #expect(draft.partNumbers(for: .answer) == [1,3,4,5])
     }
 }
+
+extension ComparisonDeliveryTests {
+    @Test(arguments: [ComparisonDelivery.Mode.home, .inline])
+    func localChoiceRefersToOneCopyAndCannotWaiveConfidentiality(_ mode: ComparisonDelivery.Mode) throws {
+        let text = "Tax included."
+        let question = ["Check lead times.", text, "Again: " + text, "915"].joined(separator: "\n")
+        let sources = ["Blue: Tax included. Total 9150", "Green: Total 8915"]
+        var draft = ComparisonDraft(question: question, originals: sources, mode: mode)
+        try #require(draft.slots.count == 4)
+        draft.choices = [.checksAndMain, .withheld, .secondAndMain, .withheld]
+        let match = try #require(draft.otherCopies.first)
+        #expect(draft.otherCopies.count == 1 && match.local == 2 && match.originals == [1] && match.sent == [3])
+        let approved = try #require(draft.delivery)
+        #expect(approved.conditions.map(\.text) == ["Check lead times.", "Again: Tax included."])
+        #expect(approved.question(for: .first).contains(text) == (mode == .inline))
+        #expect(approved.question(for: .second).components(separatedBy: text).count == 2)
+        #expect(!approved.question(for: .planning).contains(text))
+        draft.choices[2] = .withheld
+        #expect(draft.otherCopies.first?.sent.isEmpty == true)
+        draft.choices[1] = .main
+        #expect(draft.otherCopies.isEmpty)
+        for veto in ["Keep this private.", "下面的资料必须保密。"] {
+            var protected = ComparisonDraft(question: veto + "\n" + text, originals: sources, mode: mode)
+            protected.withholdAll()
+            #expect(protected.disclosureConflict && protected.delivery == nil)
+            protected.shareAll()
+            #expect(protected.disclosureConflict && protected.delivery == nil)
+            var copies = ComparisonDraft(question: [veto, text, text].joined(separator: "\n"), originals: originals, mode: mode)
+            copies.choices = [.withheld, .withheld, .checksAndMain]
+            #expect(copies.disclosureConflict && copies.delivery == nil)
+            copies.shareAll()
+            #expect(copies.disclosureConflict && copies.delivery == nil)
+            copies.withholdAll()
+            #expect(!copies.disclosureConflict && copies.delivery != nil)
+        }
+    }
+}
+
+extension ComparisonDeliveryTests {
+    @Test(arguments: [ComparisonDelivery.Mode.home, .inline])
+    func copyNoticesAreLocalAndRespectWordBoundaries(_ mode: ComparisonDelivery.Mode) throws {
+        for (local, other) in [
+            ("Tax included.", "Blue: tax   included, delivery Friday"),
+            ("P721.", "Blue: Ｐ７２１"),
+            ("交付日期。", "甲：交付日期，周五")
+        ] {
+            let sources = [other, "Green: cost 600"]
+            for lead in ["Review both confidential agreements.", "比较两份保密协议。", "Keep this private."] {
+                var draft = ComparisonDraft(question: lead + "\n" + local, originals: sources, mode: mode)
+                draft.choices = [.checksAndMain, .withheld]
+                #expect(draft.otherCopies.first?.originals == [1])
+                if lead == "Keep this private." {
+                    #expect(draft.disclosureConflict && draft.delivery == nil)
+                } else {
+                    let delivery = try #require(draft.delivery)
+                    #expect(delivery.conditions.map(\.text) == [lead])
+                    #expect(delivery.originals == (mode == .inline ? sources : []))
+                }
+            }
+        }
+        var unrelated = ComparisonDraft(question: "Compare.\n915.\nP721.\n1", originals:
+            ["Blue: 8915. Note P7219.", "Green: 9150. Note XP721."], mode: mode)
+        unrelated.withholdAll()
+        #expect(unrelated.otherCopies.isEmpty && unrelated.delivery != nil)
+    }
+}

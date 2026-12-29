@@ -114,6 +114,19 @@ struct ComparisonScopeScreensTests {
         changed.choices[4] = .secondAndMain
         try #require(!changed.allPartsShared && !changed.hasWithheld)
         try await editor("no-local", changed)
+        let note = prefix.hasPrefix("zh-") ? "含税交付。" : "Taxes included."
+        let lead = prefix.hasPrefix("zh-") ? "比较总价。" : "Compare prices."
+        var duplicate = ComparisonDraft(question: [lead, note, note].joined(separator: "\n"),
+                                        originals: initial.originals, mode: initial.mode)
+        duplicate.choices = [.checksAndMain, .withheld, .firstAndMain]
+        try #require(duplicate.delivery != nil && duplicate.otherCopies.first?.sent == [3])
+        try await editor("duplicate", duplicate)
+        let privateLead = prefix.hasPrefix("zh-") ? "此条保密。" : "Keep this private."
+        var conflict = ComparisonDraft(question: [privateLead, note, note].joined(separator: "\n"),
+                                       originals: initial.originals, mode: initial.mode)
+        conflict.choices = [.withheld, .withheld, .firstAndMain]
+        try #require(conflict.disclosureConflict && conflict.delivery == nil)
+        try await editor("copy-conflict", conflict)
         changed.choices[4] = .withheld
         try #require(changed.choices.dropLast().allSatisfy { $0 == .checksAndMain })
         try #require(changed.delivery != nil)

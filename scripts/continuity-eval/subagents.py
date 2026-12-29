@@ -334,12 +334,20 @@ def verify_mode(root, expected):
     return True
 
 
-def comparison_input(body, api=False):
+def comparison_json(data):
+    def unique(items):
+        obj = dict(items)
+        if len(obj) != len(items):
+            raise SystemExit("Duplicate comparison field.")
+        return obj
+    return json.loads(data, object_pairs_hook=unique)
+
+
+def comparison_input(body, api=False, *, scoped=False):
+    request = comparison_json(body) if scoped else json.loads(body)
     if api:
         require_api_request(body)
-        request = json.loads(body)
         return request["instructions"], request["input"][0]["content"]
-    request = json.loads(body)
     if (not isinstance(request, dict) or set(request) != {"model", "input", "instructions", "store", "stream"}
             or request["model"] != "gpt-example" or request["stream"] is not True or request["store"] is not False
             or not isinstance(request["instructions"], str)
@@ -406,28 +414,60 @@ class ScopedComparison:
         if rest.decode().strip():
             raise SystemExit("Unaccounted comparison draft text.")
         self.slots = list(zip(parts, args.choices))
+        self.withheld = [text for text, choice in self.slots if choice == "withheld"]
         self.originals = [args.first, args.second] if self.home else parts[-2:]
         if self.originals[0] == self.originals[1]:
             raise SystemExit("Expected distinct comparison originals.")
 
-    def question(self, role):
+    def question_parts(self, role):
+        """Mark only approved user text, keeping generated headings outside those spans."""
         a, b = self.ids
         if role in ("planner", "coordinator"):
-            if self.separate:
-                return f"Read-only comparison of two approved originals {a} and {b}. Separate checks were requested."
-            return f"Read-only comparison of two approved originals {a} and {b}. Decide whether independent checks would help."
+            action = "Separate checks were requested." if self.separate else "Decide whether independent checks would help."
+            yield f"Read-only comparison of two approved originals {a} and {b}. {action}", False
+            return
         answer = role == "answer"
-        pieces = [f"Compare {a} and {b} against the approved requirements." if answer
-                  else f"Check {role} independently."]
+        yield (f"Compare {a} and {b} against the approved requirements." if answer
+               else f"Check {role} independently."), False
         allowed = ("checksAndMain", "firstAndMain" if role == a else "secondAndMain")
-        pieces.extend(text for text, choice in self.slots if choice != "withheld" and (answer or choice in allowed))
+        for text, choice in self.slots:
+            if choice != "withheld" and (answer or choice in allowed):
+                yield text, True
         if not self.home:
-            pieces.extend(f"[{source}]\n{text}" for source, text in zip(self.ids, self.originals)
-                          if answer or source == role)
-        return "\n".join(pieces)
+            for source, text in zip(self.ids, self.originals):
+                if answer or source == role:
+                    yield f"[{source}]", False
+                    yield text, True
+
+    def question(self, role):
+        return "\n".join(text for text, _ in self.question_parts(role))
+
+    def reject_withheld(self, value, depth=0):
+        if not self.withheld:
+            return
+        if depth > 24:
+            raise SystemExit("Excessive nesting in comparison context.")
+        if isinstance(value, str):
+            if any(text in value for text in self.withheld):
+                raise SystemExit("A withheld condition reached the comparison wire.")
+            # Progress text embeds reports as JSON. Check decoded string
+            # values as well as the wire spelling, including escaped quotes.
+            if value.lstrip().startswith(("[", "{", '"')):
+                try:
+                    decoded = comparison_json(value)
+                except ValueError:
+                    return
+                self.reject_withheld(decoded, depth + 1)
+        elif isinstance(value, dict):
+            for key, item in value.items():
+                self.reject_withheld(key, depth + 1)
+                self.reject_withheld(item, depth + 1)
+        elif isinstance(value, list):
+            for item in value:
+                self.reject_withheld(item, depth + 1)
 
     def step(self, body, api=False):
-        rules, content = comparison_input(body, api)
+        rules, content = comparison_input(body, api, scoped=True)
         blocks = []
         if isinstance(content, str):
             question = content
@@ -441,7 +481,7 @@ class ScopedComparison:
             for item in content[:-1]:
                 if not item["text"].startswith(prefix):
                     raise SystemExit("Unexpected comparison context.")
-                block = json.loads(item["text"][len(prefix):])
+                block = comparison_json(item["text"][len(prefix):])
                 if not isinstance(block, dict):
                     raise SystemExit("Invalid comparison context.")
                 blocks.append(block)
@@ -463,7 +503,7 @@ class ScopedComparison:
                     or block["citation"] != "job" or block["label"] != "Team status"
                     or not isinstance(block["text"], str)):
                 raise SystemExit("Unexpected coordinator data.")
-            rows = json.loads(block["text"])
+            rows = comparison_json(block["text"])
             if (not isinstance(rows, list) or len(rows) != 2
                     or any(not isinstance(row, dict) or set(row) != {"id", "source", "status"}
                            or row["id"] != n or row["source"] != f"I{n}" or row["status"] not in
@@ -476,16 +516,22 @@ class ScopedComparison:
             checks = blocks[len(references):]
             if blocks[:len(references)] != references or (checks and (len(checks) != 1
                     or set(checks[0]) != {"kind", "citation", "label", "text"}
-                    or not isinstance(checks[0]["text"], str)
+                    or not isinstance(checks[0]["text"], str) or not isinstance(checks[0]["label"], str)
                     or checks[0].get("kind") != "progress" or checks[0].get("citation") != "checks")):
                 raise SystemExit("Unexpected scoped answer sources.")
         else:
             raise SystemExit("Unexpected scoped comparison role.")
         if question != self.question(role) or any(text in rules for text in self.originals + [t for t, _ in self.slots]):
             raise SystemExit("The wire does not match the approved comparison text.")
-        if any(text in question or any(text in b.get("text", "") or text in b.get("label", "") for b in blocks)
-               for text, choice in self.slots if choice == "withheld"):
-            raise SystemExit("A withheld condition reached the comparison wire.")
+        # Exact question and reference equality above fixes each occurrence
+        # to its approved position. An equal withheld slot grants no new one.
+        for text, approved in self.question_parts(role):
+            if not approved:
+                self.reject_withheld(text)
+        for block in blocks:
+            self.reject_withheld(block["label"])
+            if block["kind"] != "reference":
+                self.reject_withheld(block["text"])
         return role
 
 

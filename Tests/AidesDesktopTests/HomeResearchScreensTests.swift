@@ -431,6 +431,26 @@ struct HomeResearchScreensTests {
             try #require(draft.review?.proposal.delivery == nil && draft.review != nil)
             try await snapshotMode("direct", "review-cost")
             draft.edit()
+            if ProcessInfo.processInfo.environment["AIDES_COMPARISON_COPIES"] == "1" {
+                let repeated = english ? "June 6." : "6 月 6 日。"
+                draft.question = question + "\n" + repeated
+                draft.setSubagents(true, in: workspace)
+                var local = try #require(draft.comparisonDraft)
+                try #require(local.choices.count == 2)
+                local.choices = [.checksAndMain, .withheld]
+                draft.updateComparisonDraft(local, id: draft.sharingID, in: workspace)
+                try #require(local.otherCopies.first?.originals == [1] && draft.canPrepare(in: workspace))
+                try await snapshotMode("duplicate-editor", "usage")
+                await draft.prepare(in: workspace)
+                let prior = try #require(draft.review)
+                try #require(prior.proposal.delivery?.conditions.count == 1)
+                #expect(!prior.proposal.question.contains(repeated) && prior.materials?.first?.text.contains(repeated) == true)
+                try await snapshotMode("duplicate-review", "review-cost")
+                draft.edit()
+                draft.question = question
+                await draft.confirm(prior, in: workspace)
+                #expect(accepted.isEmpty && draft.review == nil)
+            }
             draft.setSubagents(true, in: workspace)
             var consent = try #require(draft.comparisonDraft)
             consent.shareAll()

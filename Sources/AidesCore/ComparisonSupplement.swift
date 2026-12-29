@@ -32,6 +32,15 @@ enum ComparisonSupplement {
         return directive?.firstMatch(in: header, range: NSRange(header.startIndex..., in: header)) != nil
     }
 
+    // Applies only to duplicate text with a second, outbound copy.
+    // An explicit confidentiality request is stronger than a picker.
+    static func forbidsSharing(_ question: String) -> Bool {
+        let text = question.precomposedStringWithCompatibilityMapping.lowercased()
+            .replacingOccurrences(of: CloudDeliveryRestriction.quotedMaterialPattern,
+                                  with: "\u{fffc}", options: .regularExpression)
+        return text.contains(/(?:仅|只)(?:限|留|存)(?:在)?本机|保密(?!协议|条款|合同|义务|期限|费用)|不得外传|不可外传|不要外发|禁止(?:公开|披露|共享)|\b(?:confidential(?! (?:agreements?|clauses?|contracts?|terms?)\b)|keep (?:this|it|the [^,;.]{1,36}) (?:private|secret)|do not (?:disclose|share|forward|reveal)|keep (?:this|it) to yourself)\b/)
+    }
+
     static func permitsOriginalsOnly(question: String, slots: [String], originals: [String]) -> Bool {
         guard originals.count == 2, slots.count >= 2, question.utf8.count <= 32_768,
               !CloudDeliveryRestriction.applies(to: question) else { return false }
