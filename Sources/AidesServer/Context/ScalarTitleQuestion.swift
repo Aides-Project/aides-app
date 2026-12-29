@@ -147,9 +147,13 @@ extension TitleReadIntent {
         }
         func requested(_ raw: Substring) -> String? {
             let field = raw.trimmingCharacters(in: .whitespaces)
-                .replacing(/^(?:(?:现在|目前|当前)(?:是|的)?)?(?:什么|啥|的)?/, with:"")
+                .replacing(/^(?:(?:现在|目前|当前)(?:是|的)?)?(?:是什么|什么|啥|的)?/, with:"")
                 .replacing(/(?:是多少|设的是啥|写的啥|了)?(?:吗)?$/, with:"")
             return outputField(field[...])
+        }
+        if clauses.count == 2, let q = first.wholeMatch(of: /(?:请|麻烦|帮忙|帮我)?(?:翻|看|查|读)(?:一下|下)?\s*(.+?)\s*这[个条篇项张](\p{Han}+)/),
+           let name = proper(q.1), let field = requested(last[...]) {
+            return .bound(Self(source:.localized(String(q.2)),title:name,column:field))
         }
         if clauses.count == 2 {
             if let declaration = first.wholeMatch(of:
@@ -178,8 +182,8 @@ extension TitleReadIntent {
             // Purpose statements carry no title, table, filter or veto.
             // Anything beyond a first-person activity stays unconsumed.
             guard first.wholeMatch(of:
-                /(?:i(?: am|['’]m) (?:planning|organizing|reviewing) my [a-z-]+|for my [a-z-]+|i want to avoid a duplicate)/.ignoresCase()) != nil ||
-                first.wholeMatch(of: /(?:请|帮我|帮忙)?(?:看|查|确认|翻)(?:一下|下)?|我在(?:排|整理|准备)(?:今天的)?(?:工作|资料|计划)|(?:我)?要给同事回话|我怕重复记/) != nil else { return nil }
+                /(?:i(?: am|['’]m) (?:planning|organizing|reviewing) my [a-z-]+|for my (?:check-in|meeting|review|report)|i want to avoid a duplicate)/.ignoresCase()) != nil ||
+                first.wholeMatch(of: /(?:请|帮我|帮忙)?(?:看|查|确认|翻|瞅)(?:一下|下|看|瞅)?|我在(?:排|整理|准备)(?:今天的)?(?:工作|资料|计划)|(?:我)?要给同事回话|我怕重复记/) != nil else { return nil }
         }
         let command = last.replacing(/^(?:(?:can|could|would) you |please )/.ignoresCase(), with:"")
         if let q = command.wholeMatch(of: /(?:check what ([a-z_]+) (.+) is in|mind checking (?:the )?([a-z_]+) on (.+)|what does the ([a-z_]+) of (.+) say)/.ignoresCase()),
@@ -219,7 +223,9 @@ extension TitleReadIntent {
            let name = proper(q.2), let field = requested(q.3) {
             return .bound(Self(source:.named([String(q.1)],kind:nil),title:name,column:field))
         }
-        if let q = body.wholeMatch(of: /(.+?)\s*这[个条篇项张](\p{Han}+)/), let name = proper(q.1) {
+        if let q = body.wholeMatch(of: /名为\s*(.+?)\s*的(\p{Han}+)/) ??
+                body.wholeMatch(of: /(.+?)\s*这[个条篇项张](\p{Han}+)/), let name = proper(q.1) {
+            guard !body.hasPrefix("名为") || last != body else { return nil }
             let owners = Set(lists.compactMap(\.localListNoun)).filter { !$0.isEmpty && q.2.hasPrefix($0) }
             guard owners.count == 1, let owner = owners.first, let key = requested(q.2.dropFirst(owner.count)) else { return nil }
             return .bound(Self(source:.localized(owner),title:name,column:key))

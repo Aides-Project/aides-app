@@ -15,8 +15,20 @@ enum ReadOrder {
         case read, mutation, unresolved
 
         init?(_ text: String) {
-            guard text.utf8.count <= 384, text.contains("before") || text.contains("前") else { return nil }
+            guard text.utf8.count <= 384 else { return nil }
             let clause = text.trimmingCharacters(in:.whitespaces)
+            // A topicalized action has the same effect as a "before"
+            // clause. Consume the whole action, so mixed instructions
+            // and a qualification on the read itself cannot be detached.
+            if let topic = clause.wholeMatch(of: /for (.+?), (?:please )?(?:wait for|get|obtain) (?:my|our) (?:approval|permission|consent|confirmation)/) {
+                self = topic.1.wholeMatch(of: /(?:any )?(?:edits?|changes?|modifications?|writes?|updates?|deletions?)/) != nil ? .mutation : .unresolved
+                return
+            }
+            if let topic = clause.wholeMatch(of: /(?:要|涉及)(.+?)(?:的话)?[，,]?(?:请|得|必须)?(?:先)?等我(?:明确)?(?:同意|批准|许可|确认|说好)/) {
+                self = topic.1.wholeMatch(of: /(?:动笔)?(?:改|改动|修改|编辑|删除|更新|保存)/) != nil ? .mutation : .unresolved
+                return
+            }
+            guard clause.contains("before") || clause.contains("前") else { return nil }
             if clause.contains("前") {
                 guard let split = clause.firstIndex(of:"前") else { return nil }
                 let condition = clause[clause.index(after:split)...]
@@ -42,8 +54,8 @@ enum ReadOrder {
                 condition = clause[..<split.lowerBound]
             }
             guard condition.trimmingCharacters(in:.whitespaces).wholeMatch(of:
-                /(?:please )?(?:(?:ask|check with) (?:me|us)(?: first)?|(?:get|obtain|ask for|wait for) (?:my|our) (?:permission|consent|approval|confirmation|ok|go-ahead))/) != nil else { return nil }
-            let verb = operation.replacing(#/ (?:it|(?:this|the) (?:record|entry|row))$/#, with:"")
+                /(?:please )?(?:(?:(?:ask|check with) (?:me|us)(?: first)?|let (?:me|us) know)|(?:get|obtain|ask for|wait for) (?:my|our) (?:permission|consent|approval|confirmation|ok|go-ahead))/) != nil else { return nil }
+            let verb = operation.replacing(#/ (?:it|anything|(?:this|the) (?:record|entry|row))$/#, with:"")
             // Both sides must be complete. For an explicit subject,
             // require a finite verb rather than treating “you” as a noun.
             if verb.wholeMatch(of: /you (?:edit|change|modify|write|update|delete|save|make (?:any )?(?:edits?|changes?|modifications?|writes?|updates?|deletions?))/) != nil ||
@@ -202,6 +214,8 @@ enum ReadOrder {
         let rules = [
             #"\#(after),? (?:pause and |stop and )?wait for (?:me|us)"#,
             #"\#(permission) (?:read|check|reading|checking)(?: it)?(?: now| only)?(?:,? but (?:don['’]t|do not) \#(change)(?: it)?)?"#,
+            #"i (?:approve|allow) (?:viewing|reading),? but (?:ask|check with) me (?:first )?(?:about|before) \#(mutation)"#,
+            #"(?:我|我们)(?:允许|同意)(?:查看|浏览|读取)[，,]?但(?:修改|改动|编辑|删除)(?:要|必须)(?:先)?等我(?:明确)?(?:确认|同意|批准)"#,
             #"no (?:record |row |entry )?\#(mutation)(?: this time)?"#,
             #"(?:查|看|读|核对)完(?:了|以后|之后)?(?:就|再)?(?:停下|停)[，,]?等我(?:说|确认|决定)下一步"#,
             #"(?:我(?:同意|允许)你(?:现在)?(?:看一眼|查看|读取|查询)|你只有(?:读取|查看|查询)权限)(?:[，,]?但(?:不许|不要|不能)(?:改动?|编辑|修改))?"#,
