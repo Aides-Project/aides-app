@@ -118,6 +118,35 @@ enum HomeReplay {
         let role: String?
         let issue: String?
 
+        /// Compare the saved query with this plan without serializing
+        /// device identities, aliases, request strings or response content.
+        struct Transition: Encodable {
+            enum Delta: String, Encodable { case absent, added, retained, changed, removed, unresolved }
+            let origin: Delta
+            let target: Delta
+            let status: Delta
+            let inherited: Bool
+            let counting: Bool
+
+            init(_ prior: HomeOverviewCursor?, _ next: HomeOverviewPage) {
+                let old = prior?.restrictions
+                let new = next.restrictions
+                inherited = prior != nil && next.refreshedSearch == prior?.search
+                counting = next.countOnly
+                func delta<T:Equatable>(_ before: T?, _ after: T?) -> Delta {
+                    guard new != nil, next.issue == nil else { return .unresolved }
+                    guard let before else { return after == nil ? .absent : .added }
+                    guard let after else { return .removed }
+                    return before == after ? .retained : .changed
+                }
+                origin = delta(old?.role == .origin ? old?.device : nil, new?.role == .origin ? new?.device : nil)
+                target = delta(old?.assignedTarget, new?.assignedTarget)
+                status = delta(old?.states.isEmpty == false ? old?.states : nil,
+                               new?.states.isEmpty == false ? new?.states : nil)
+            }
+        }
+        var transition: Transition?
+
         enum Clarification: String, Encodable {
             case nameNotMatched, nameAmbiguous, roleUnresolved, deviceNotMatched
             case noVerifiedScope, scopeChanged, positionUnavailable, scopeTooBroad
@@ -185,6 +214,10 @@ enum HomeReplay {
                     HomeWorkspaceLanguage.subject(turns[cursor.search].question).label != nil
                 priorAnchor = named && cursor.shown == 1 && prior?.overviewScope?.partial != true ? .selection : .list
             } else { priorAnchor = .none }
+            if ProcessInfo.processInfo.environment["AIDES_HOME_ROUTE_TRACE"] == "1" {
+                let cursor = prior?.pendingOrigin?.cursor ?? prior?.overviewCursor
+                transition = Transition(priorAnchor == .none ? nil : cursor, reply.page)
+            }
             pendingDevice = reply.page.pendingOrigin != nil || reply.page.pendingLookup != nil
             clarification = Self.diagnostic(reply, query: query, anchor: priorAnchor)
             operation = String(describing: query.focus)
