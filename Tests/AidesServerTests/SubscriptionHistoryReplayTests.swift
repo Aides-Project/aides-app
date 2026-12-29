@@ -572,7 +572,7 @@ struct SubscriptionHistoryReplayTests {
     @Test func aConditionDoesNotOverrideOmissionOrPrepareANewTopic() async throws {
         let background = (1...10).map { ["工作记录" + String($0), "晴。"] }
         let start = ["松叶中心的签收要等印章。", "好。"]
-        let end = ["松叶中心的登记员收到了印章。", "收到。"]
+        let end = ["松叶中心的签收登记员收到了印章。", "收到。"]
         for (rule, question, expected) in [
             ("签收需要登记员验过印章才生效。", "松叶中心的签收目前生效了吗？", [0,1,2,3,4,5]),
             ("溪谷中心的签收需要登记员验过印章才生效。", "松叶中心的签收目前生效了吗？", [0,1,4,5]),
