@@ -4272,7 +4272,10 @@ extension TurnSession {
         To delegate, return only {"spawn":[{"goal":"one short, specific check","source":"message"}, ...]} with 1-3 distinct jobs. Each receives the shared question and just its own approved material. State what to verify without copying data or evidence from other sources. No changes, sharing or recursion. You can review results, follow up or cancel before your final answer.
         """
         if !SubagentMessage(question).menu.isEmpty {
-            menu += "\nFor separate sections in the message, replace message with the exact I1, I2, etc. ID shown in the catalog. Previews only identify sections. Each job receives its complete section and shared constraints. No whole-message option."
+            menu += #"""
+
+            For separate sections prefer {"spawn":[{"source":"I1","focus":"requirements"},{"source":"I2","focus":"requirements"}]} to independently check each against all shared requirements, including calculations and gaps. Use only the exact section IDs in the catalog. Each job gets its entire section and shared constraints. For different checks use a short goal instead of focus. Never use source "message" here.
+            """#
         }
         if !tools.isEmpty, titleReadExamples != nil {
             menu += #"""

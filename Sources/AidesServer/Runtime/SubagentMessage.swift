@@ -79,6 +79,9 @@ struct SubagentMessage: Sendable {
               !goal.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
               let visible = try? project(source: source) else { return false }
         if visible.utf8.elementsEqual(original.utf8) { return true }
+        // The source is already bound by project(). A fixed host sentence
+        // has no model-controlled slots, even when its words occur in data.
+        if source?.hasPrefix("I") == true && goal.utf8.elementsEqual(SubagentProtocol.sectionCheck.utf8) { return true }
         return Self.allows(goal, given: visible, withholding: evidence.map { parts[$0] })
     }
 

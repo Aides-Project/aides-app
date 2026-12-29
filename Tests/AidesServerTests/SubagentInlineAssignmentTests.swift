@@ -86,16 +86,30 @@ struct SubagentInlineAssignmentTests {
         #expect(try previous.initialAssignments(valid).map(\.goal) == valid.map(\.goal))
     }
 
-    @Test(.enabled(if: RealComponentFixture.enabled), arguments: Example.allCases)
-    func theActualDispatchContainsOneSourceAndNoDisputedGoal(_ example: Example) async throws {
+    @Test func closedFocusAcceptsNoFreeTextOrNonSectionSelector() throws {
+        for field in [#""source":"D1""#, #""source":"message""#, #""source":"I2","goal":"custom""#,
+                      #""source":"I2","input":{}"#, #""handle":"I1""#, #""source":"I02""#] {
+            let raw = #"{"spawn":[{"focus":"requirements",\#(field)}]}"#
+            #expect(throws: SubagentProtocol.Invalid.self) { _ = try SubagentProtocol.spawn(raw, local: false) }
+        }
+    }
+
+    @Test(.enabled(if: RealComponentFixture.enabled), arguments: Example.allCases, [false, true])
+    func theActualDispatchContainsOneSourceAndNoDisputedGoal(_ example: Example, closed: Bool) async throws {
         let result = try await SubagentFixture.observe(example.question, grants: "none", solo: false,
             clock: .init(), billing: .openai) { body, _ in
                 let envelope = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
                 let rules = try #require(envelope["instructions"] as? String)
                 let wire = String(decoding: body, as: UTF8.self)
-                if rules.contains("\"spawn\"") { return .text(example.proposal) }
+                if rules.contains("\"spawn\"") {
+                    if !closed { return .text(example.proposal) }
+                    let proposal = #"{"spawn":[{"source":"I1","focus":"requirements"},{"source":"I2","focus":"requirements"}]}"#
+                    #expect(rules.contains(proposal))
+                    return .text(proposal)
+                }
                 #expect(!wire.contains(example.marker))
                 if rules.contains("Read-only subagent") {
+                    if closed { #expect(wire.contains(SubagentProtocol.sectionCheck)) }
                     let index = wire.contains(example.privateValues[0][0]) ? 0 : 1
                     for bit in example.privateValues[index] { #expect(wire.contains(bit)) }
                     for bit in example.privateValues[1 - index] { #expect(!wire.contains(bit)) }
