@@ -221,6 +221,79 @@ struct RecordBindingTests {
         #expect(!exact.permitsPage(list, input: selection))
     }
 
+    enum TitleEdit: CaseIterable {
+        case atAdmission, afterReceipt, withFilter, veto, quotation, anotherTable
+        var update: String {
+            switch self {
+            case .atAdmission: "改查「North」。"
+            case .afterReceipt, .withFilter: "Read the record titled North instead."
+            case .veto: "Don't read again. Read the record titled North instead."
+            case .quotation: "Translate “Read the record titled North instead.”"
+            case .anotherTable: "Read the record titled North in Studio Index."
+            }
+        }
+        var changes: Bool { self == .atAdmission || self == .afterReceipt || self == .withFilter }
+    }
+
+    @Test(arguments: TitleEdit.allCases)
+    func pairedTitleEditKeepsTheOriginalFilter(_ edit: TitleEdit) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let old = edit == .withFilter ? "Find the card titled East with the red hue in Harbor Index." :
+            "请在 Harbor Index 中查标题为「East」的记录。"
+        let (seed, claim) = try await prepare(f, old)
+        let store = f.service.store
+        let live: @Sendable () async -> ServerState = { await store.snapshot() }
+        let source = try #require(seed.catalog.operations.first { $0.component == "Harbor Index" })
+        let other = try #require(seed.catalog.operations.first { $0.component == "Studio Index" })
+        func predicate(_ title: String) -> String {
+            let color = edit == .withFilter ? #","hue":"red""# : ""
+            return #","filter":{"title":"\#(title)"\#(color)}"#
+        }
+        var turn = seed
+        var restored = seed
+        let started = edit != .atAdmission
+        if started {
+            _ = try turn.prepareLookup(model: f.model)
+            let offer = try #require(turn.offers.first { $0.op == "read_operation" })
+            _ = try await turn.evaluate(read(offer.handle, predicate("East")), latest: live)
+            #expect(try turn.plan(.reply, model: f.model).input.reviewableText().contains("Harbor-old"))
+        }
+        let proof = try turn.evidence()
+        try await f.sendFollowUp(to: claim, mode: .steer, edit.update)
+        _ = try turn.syncSteering(in: await live())
+        if started { try await restored.restore(proof, latest: live) }
+        else { restored = turn }
+        for var session in [turn, restored] {
+            if edit.changes {
+                #expect(session.needsReplacementRead == started)
+                #expect(try !session.plan(.reply, model: f.model).input.reviewableText().contains("Harbor-old"))
+            } else { #expect(!session.needsReplacementRead) }
+        }
+        if restored.needsLookup { _ = try restored.prepareLookup(model: f.model) }
+        let offers = restored.offers.filter { $0.op == "read_operation" }
+        for item in offers {
+            let wrong = other.handle + String(item.handle.dropFirst(source.handle.count))
+            var bad = [read(wrong, predicate("North")), read(item.handle, #","ids":["Q74"]"#)]
+            if edit.changes { bad.append(read(item.handle, predicate("East"))) }
+            if !edit.changes || edit == .withFilter { bad.append(read(item.handle, #","filter":{"title":"North"}"#)) }
+            for request in bad {
+                var copy = restored
+                await #expect(throws: LookupFailure.self) { try await copy.evaluate(request, latest: live) }
+            }
+        }
+        let priorCount = started ? 1 : 0
+        try #require((await live()).agentReceipts(claim.run.id).count == priorCount)
+        guard edit.changes else { return }
+        try #require(offers.count == 1 && offers[0].handle.hasPrefix(source.handle + "-"))
+        _ = try await restored.evaluate(read(offers[0].handle, predicate("North")), latest: live)
+        let body = try restored.plan(.reply, model: f.model).input.reviewableText()
+        // The red predicate has a valid empty result. The green row must never substitute.
+        #expect(!body.contains("Harbor-old") && !body.contains("Studio-new"))
+        #expect(body.contains("Harbor-new") == (edit != .withFilter))
+        #expect((await live()).agentReceipts(claim.run.id).count == priorCount + 1)
+    }
+
     @Test(arguments: ["Change the ID from Q17 to Q74.", "编号从 Q17 改成 Q74。"])
     func replacementUsesTheSameOperation(_ update: String) async throws {
         let f = try await OperationFixture()
