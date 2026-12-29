@@ -51,9 +51,12 @@ extension HomeListIntent {
 
 extension HomeListIntent {
     /// A short role answer carries neither a new name nor a new status.
-    var suppliedRole: HomeOverviewQuery.DeviceRole? {
-        guard !quoted, !subject.ambiguous else { return nil }
-        let field = language.text
+    static func suppliedRole(_ text: String) -> HomeOverviewQuery.DeviceRole? {
+        // Parse the actual response before a fresh-search parser can
+        // consume "the target device" as an unfilled device argument.
+        guard text.utf8.count <= 256 else { return nil }
+        let field = text.lowercased()
+            .trimmingCharacters(in: .whitespacesAndNewlines.union(.init(charactersIn: "。.!！?？")))
             .replacing(/^(?:(?:i (?:meant|mean)|change|just) )(?:the )?|^the |^(?:我)?(?:是说|说的是|想换的是|改的是)/, with: "")
             .replacing(/\s+only$/, with: "")
         if let role = Self.roleName(field) { return role }
@@ -62,7 +65,7 @@ extension HomeListIntent {
         if field.wholeMatch(of: /submitting (?:computer|device)|(?:computer|device) i submitted (?:them|it) from|(?:从哪台)?(?:提交|发起)(?:任务)?(?:的那台)?/) != nil {
             return .origin
         }
-        if field.wholeMatch(of: /(?:that['’]s )?where i want (?:it|them) to run|(?:交给哪台|负责)(?:执行|跑)(?:任务)?(?:的那台)?/) != nil {
+        if field.wholeMatch(of: /(?:that['’]s )?where (?:i want (?:it|them) to|they (?:are|were) supposed to) run|(?:交给哪台|负责)(?:执行|跑)(?:任务)?(?:的那台)?/) != nil {
             return .target
         }
         return nil

@@ -122,6 +122,19 @@ struct HomeRouteUpdate {
     let field: HomeListAmendment?
     let count: Bool
 
+    /// This is a refusal guard only. It cannot derive a role, device,
+    /// or predicate when a request could not be bound in full.
+    static func attemptedEdit(_ intent: HomeListIntent, in state: ServerState) -> Bool {
+        guard !intent.quoted, !intent.subject.ambiguous else { return false }
+        let text = intent.subject.body.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text.utf8.count <= 512 else { return false }
+        let role = text.contains(/\b(?:origin|target|source|destination|submitting|device|status)\b|发起|提交|目标|设备|执行|状态/)
+        let change = text.contains(/\b(?:change|switch|make|set|drop|remove|filter|include|instead)\b|换|改成|改为|不限定|不再|取消限制/)
+        if role && change { return true }
+        guard change || text.contains(/^(?:what|how) about |^and\s|呢[？?]?$/) else { return false }
+        return HomeCorrectionDevices(in: state).devices.contains { text.contains($0.name.lowercased()) }
+    }
+
     init?(_ text: String, in state: ServerState) {
         guard text.utf8.count <= 512 else { return nil }
         let subject = HomeWorkspaceLanguage.subject(text)
@@ -134,24 +147,46 @@ struct HomeRouteUpdate {
             return
         }
 
-        let clause = raw
+        var clause = raw
             .replacing(/^(?:now |actually,\s*|(?:这次|接下来|先))/, with: "")
             .replacing(/(?:[，,]\s*)?(?:列出来吧?|再查一下|还有多少|有几[项条]|this time)$/, with: "")
             .trimmingCharacters(in: .whitespaces)
+        // A preservation clause must bind the opposite field. "Keep
+        // the origin, include all origins" is not a release.
+        var retained: HomeListAmendment.Role?
+        if let keep = clause.prefixMatch(of: /^keep (?:the )?(\w+),\s*(?:but )?/) {
+            guard let known = HomeListIntent.roleName(String(keep.1)) else { return nil }
+            retained = known
+            clause.removeSubrange(keep.range)
+        }
         // Quantifiers only govern the immediately attached device role.
         // "Both" is not a universal quantifier in a larger inventory.
+        func twoDevices() -> Bool {
+            let paired = state.app.devices.filter { (try? state.requirePairedDevice($0.id)) != nil }
+            return paired.count == 2 && HomeCorrectionDevices(in: state).devices.count == 2
+        }
         let all = clause.replacing(/^(?:include|count)\s+/, with: "")
         if all != clause {
             if all.wholeMatch(of: /(?:all|both) (?:destinations|targets|origins|sources)/) != nil {
-                if all.hasPrefix("both "), HomeCorrectionDevices(in: state).devices.count != 2 { return nil }
-                field = .remove(all.hasSuffix("targets") || all.hasSuffix("destinations") ? .target : .origin)
+                if all.hasPrefix("both "), !twoDevices() { return nil }
+                let role: HomeListAmendment.Role = all.hasSuffix("targets") || all.hasSuffix("destinations") ? .target : .origin
+                guard retained != role else { return nil }
+                field = .remove(role)
                 return
             }
             if all.wholeMatch(of: /(?:submissions|tasks|jobs) from (?:any|either) (?:computer|device)/) != nil {
-                if all.contains("either "), HomeCorrectionDevices(in: state).devices.count != 2 { return nil }
+                guard retained != .origin else { return nil }
+                if all.contains("either "), !twoDevices() { return nil }
                 field = .remove(.origin)
                 return
             }
+        }
+        guard retained == nil else { return nil }
+        let release = clause.replacing(/^(?:drop|remove|clear) (?:the )?(?:filter|restriction) on\s+/, with: "")
+            .replacing(/^(?:what if we )?(?:do not|don['’]t) filter by (?:the )?/, with: "")
+        if release != clause, let role = HomeListIntent.suppliedRole(release) {
+            field = .remove(role)
+            return
         }
         let any = clause.replacing(/^(?:不用管|不再?管|不再?限[定制]?)(?:是)?/, with: "")
             .replacing(/(?:都算呢?|了)$/, with: "")
@@ -169,7 +204,7 @@ struct HomeRouteUpdate {
         let status = HomeWorkspaceLanguage(raw).states
         if status.count == 1, let value = status.first, !raw.contains(HomeListIntent.subsetCue),
            raw.contains(/\binstead\b|same route|其他条件|其余条件|^这次|^再看|^还是这/) {
-            let rest = raw.replacing(/\b(?:instead|same route|let['’]s look at)\b|(?:其他|其余)条件(?:照旧|不变)|还是这两台|这次|再看看|还在/, with: "")
+            let rest = raw.replacing(/\b(?:instead|(?:(?:that|the) )?same route|let['’]s look at)\b|(?:其他|其余)条件(?:照旧|不变)|还是这两台|这次|再看看|还在/, with: "")
                 .replacing(/\b(?:show|list|me|the|ones|jobs|tasks|for|queued|failed|completed)\b|只看|列出|看看|任务|失败|排队|已完成|正在|的|有哪些/, with: "")
             if rest.trimmingCharacters(in: .whitespacesAndNewlines.union(.init(charactersIn: ",，"))).isEmpty {
                 field = .status(value)
@@ -184,7 +219,7 @@ struct HomeRouteUpdate {
         if let pair = clause.wholeMatch(of: /(?:switch|change|set) (?:the )?(.+?) to (.+)/) {
             role = HomeListIntent.roleName(String(pair.1))
             name = String(pair.2)
-        } else if let pair = clause.wholeMatch(of: /make (.+) (?:the )?(\w+)/) {
+        } else if let pair = clause.wholeMatch(of: /make (.+?) (?:the )?(\w+)/) {
             role = HomeListIntent.roleName(String(pair.2))
             name = String(pair.1)
         } else if let pair = clause.wholeMatch(of: /(?:把|将)?(.+?)(?:换成|改成|改为)\s*(.+)/) {

@@ -726,13 +726,14 @@ extension ServerState {
             return projectTasks(changed, parent: (source, anchor.scope), page: page,
                                 scan: .init(absolute: nil, start: 0), replacingFilter: true)
         }
+        let roleAnswer = record?.pendingOrigin?.awaitingRole == nil ? nil : HomeListIntent.suppliedRole(question)
         // Resolve the hole before treating a role description as a new,
         // underspecified target query. Re-bind the prior alias as well as
         // the selected ID. No model text is used as a member or a filter.
         if bound == nil, turn.operation == .progress, turn.writing == .none,
            let pending = record?.pendingOrigin, let selected = pending.awaitingRole,
            pending.cursor.restrictions?.role == .origin, pending.cursor.restrictions?.assignedTarget != nil,
-           let role = intent.suppliedRole {
+           let role = roleAnswer {
             guard conversation.turns.indices.contains(selected.turn),
                   let name = homeOverviewDeviceName(selected.id),
                   case .named(let key) = homeDeviceAnswer(HomeListIntent(conversation.turns[selected.turn].question),
@@ -773,6 +774,13 @@ extension ServerState {
                   let scope = record.overviewScope else { return .unverifiedDevice() }
             return amend(edit, at: conversation.turns.count, anchor: .init(scope: scope, cursor: cursor),
                          countOnly: query.countOnly || intent.language.asksForTotal)
+        }
+        // A fragment that explicitly restricts an earlier selection
+        // cannot become an independent search if that selection was lost.
+        if record?.overviewCursor == nil, record?.previousList == nil,
+           !intent.quoted, turn.writing == .none, !conversation.turns.isEmpty,
+           intent.subject.body.lowercased().contains(/^(?:limit|narrow|restrict) (?:that|those|the list) to\b/) {
+            return .unverifiedDevice()
         }
         if let retained = turn.preservedRole {
             guard let prior = record?.overviewCursor?.restrictions, prior.role == .origin,
@@ -935,7 +943,6 @@ extension ServerState {
             } else if !changeTarget { return .unverifiedDevice() }
         }
         let fixedOrigin = turn.writing == .none && turn.operation == .progress ? intent.sameOriginStatus : nil
-        let roleAnswer = record?.pendingOrigin?.awaitingRole == nil ? nil : intent.suppliedRole
         if fixedOrigin != nil || roleAnswer != nil { query.focus = .progress }
         // A device may itself have a name that looks like a task state.
         // Accept the complete name as an answer only to a pending device
@@ -1244,6 +1251,9 @@ extension ServerState {
         if query.focus == .general && (turn.target == .population || turn.target == .page || turn.target == .single) {
             return .init(.choose)
         }
+        if query.focus == .general, !general, turn.operation == .progress, turn.writing == .none,
+           saved?.restrictions?.role != nil || record?.pendingOrigin?.awaitingRole != nil,
+           HomeRouteUpdate.attemptedEdit(intent, in: self) { return .unverifiedDevice() }
         if query.focus == .general || query.focus == .choose { return .init(query.focus) }
         if query.focus == .change {
             return items.count == 1 ? .init(.change, rows: [row(items[0])]) : .init(.choose)

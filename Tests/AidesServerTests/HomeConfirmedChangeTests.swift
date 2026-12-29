@@ -35,6 +35,55 @@ struct HomeConfirmedChangeTests {
         #expect(Set(plan.page.aggregateTasks.keys) == expected)
     }
 
+    @Test func newRevisionOfTheOriginalListBlocksRoleConfirmation() async throws {
+        let host = try await fixture()
+        defer { host.cleanup() }
+        let state = await host.service.store.snapshot()
+        let id = UUID()
+        var ask = HomeAgentAction(workspaceID: try #require(state.workspaceID), action: .ask)
+        ask.conversationID = id
+        ask.question = "List queued tasks from Studio assigned to Studio"
+        _ = try await host.service.homeAction(ask, device: host.owner)
+        ask.question = "Switch to MacBook."
+        let pending = try await host.service.homeAction(ask, device: host.owner)
+        var edit = try #require(pending.scopeCorrections?[id]?.initial)
+        edit.origin = .device(host.peer)
+        try await HomeReplayTasks.change("cancelTask", task: host.taskID("q00"), on: host.service,
+                                         device: host.owner, value: nil)
+        let now = await host.service.store.snapshot()
+        ask.question = "Origin"
+        let changed = try HomeReplyPlan(ask, in: now, device: host.owner, now: .now)
+        #expect(!changed.supportsGeneration && changed.tasks.isEmpty && changed.page.issue == .changed)
+        ask.question = nil
+        ask.scopeEdit = edit
+        await #expect(throws: (any Error).self) { try await host.service.homeAction(ask, device: host.owner) }
+        let after = try await host.service.homeSnapshot(host.owner)
+        #expect(after.conversations.first?.turns.count == 2)
+        #expect(after.scopeCorrections == nil)
+    }
+
+    @Test func incompleteRoleChangesNeverFallBackToAnAnswerOrUnrelatedTasks() async throws {
+        let host = try await fixture()
+        defer { host.cleanup() }
+        let initial = await host.service.store.snapshot()
+        var ask = HomeAgentAction(workspaceID: try #require(initial.workspaceID), action: .ask)
+        ask.conversationID = UUID()
+        ask.question = "List queued jobs sent from MacBook to Studio"
+        _ = try await host.service.homeAction(ask, device: host.owner)
+        let state = await host.service.store.snapshot()
+        for text in ["Change the target to Studio or MacBook.", "Make MacBook the target unless it failed.",
+                     "Switch the source to MacBook Air.", "换成 Studio 或 MacBook。", "把目标改为 MacBook，再把状态改为已完成。"] {
+            ask.question = text
+            let plan = try HomeReplyPlan(ask, in: state, device: host.owner, now: .now)
+            #expect(!plan.supportsGeneration && plan.tasks.isEmpty && plan.page.totalMatches == nil, "\(text)")
+        }
+        for text in ["What is a queue?", "Explain what a target device means.", "什么是发起端？"] {
+            ask.question = text
+            let general = try HomeReplyPlan(ask, in: state, device: host.owner, now: .now)
+            #expect(general.tasks.isEmpty && general.page.devicePrompt == nil && general.page.focus == .general, "\(text)")
+        }
+    }
+
     @Test(arguments: [false, true])
     func roleEditorRechecksThePriorListAndOnlyActsOnExplicitSubmission(_ origin: Bool) async throws {
         let host = try await fixture()
