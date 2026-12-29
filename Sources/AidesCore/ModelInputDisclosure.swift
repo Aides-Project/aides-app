@@ -70,6 +70,11 @@ extension ModelInputAudience {
             case right = #"权限?|授权|许可|资格|准许|允许|\b(?:permissions?|rights?|authori[zs]ation|clearance|privileges?|access)\b"#
             case sealed = #"密封|拆封|启封|\b(?:sealed|unseal|unsealed)\b"#
             case material = #"附[注记言件]|备注|信息|内容|补充|文本|文字|消息|原文|下文|\b(?:notes?|memos?|addenda|addendum|message|text|supplement|line|contents?|letter)\b"#
+            // A reader may be named by an assignment rather than by a role.
+            case assignee = #"(?:核(?:对|查|验|价)?|看|查|读|审(?:阅|核)?|负责|处理)(?:的|第)?[一二两12](?:份|条|项|张|家)[^，,]{0,10}(?:的|人|员|者)|\b(?:whoever |the (?:one|person) (?:who |responsible for )?)(?:is )?(?:read|check|review|assess|handl|merg|consolidat|combin)\w*\b"#
+            case barred = #"不(?:向|对)[^，,]{1,25}开放|(?:无权|不允许|不能|不准|禁止)(?:打开|启封|拆开|拆阅|开封|阅览)|不(?:予|可)见|\b(?:inaccessible|unreadable|invisible|closed) to\b"#
+            case offer = #"(?:优惠|折扣|促销|补贴|返利|赠品|特价)(?:活动)?(?:只|仅)(?:向|对)"#
+            case limitAudience = #"(?:只|仅)(?:向|对)[^，,]{1,25}开放|(?:避开|排除在外|绕开)|\b(?:to avoid|to exclude|to leave out)\b"#
             case actorException = #"^(?:(?:除(?:了)?[^,，]{1,30}(?:以?外|之外)|[^,，]{1,30}除外)|(?:except(?: for)?|excluding|apart from|with the exception of) [^,，]{1,80})$"#
             case contrast = #"(?:除外|除.{0,24}之外|例外)|\b(?:exceptions?|except|apart from|excluding|everyone (?:else|but)|no one (?:else|but))\b"#
             case sumEdit = #"\b(?:keep|leave|omit|exclude|remove|drop) (?:(?!(?:from|out|off|and|before|then|but|away)\b)[\w'-]+ ){1,10}(?:out of|from|off) (?:the |my |your )?(?:(?:grand|final|numeric(?:al)?|combined|arithmetic|overall|running|cost|price) ){0,3}(?:sum|total|tally|addition|calculation)s?\b"#
@@ -153,18 +158,24 @@ extension ModelInputAudience {
         private var limitedReaders: Set<Recipient> {
             let exception = has(.contrast)
             let scope = has(.visibility) && (has(.exclusive) || has(.scopeLimit))
-            guard scope || exception || has(.revoke) || has(.sealed) else { return [] }
+            let denial = has(.barred) || has(.exclusive) && has(.limitAudience)
+            guard scope || exception || denial || has(.revoke) || has(.sealed) else { return [] }
+            if has(.sealed) && has(.material) { return [.parent, .reviewer] }
             var denied = Set<Recipient>()
             for span in phrases {
-                let actor = has(.reviewer, in: span) || has(.writer, in: span) || has(.delegation, in: span)
+                let actor = has(.reviewer, in: span) || has(.writer, in: span) ||
+                    has(.assignee, in: span) || has(.delegation, in: span)
                 let closed = has(.visibility, in: span) &&
                     (has(.exclusive, in: span) || has(.scopeLimit, in: span))
                 let revoked = has(.revoke, in: span) && has(.readAction, in: span) &&
                     (actor || has(.right, in: span))
-                let sealed = has(.sealed, in: span) && has(.material, in: span)
+                let sealed = has(.sealed, in: span) && has(.release, in: span) && actor
+                let deniedInput = has(.barred, in: span) && (actor || has(.material) || has(.visibility))
+                let excludedActor = actor && has(.exclusive, in: span) && has(.limitAudience, in: span) &&
+                    !has(.process, in: span) && !has(.output, in: span) && !has(.offer, in: span)
                 let publication = has(.publication, in: span) && !has(.input, in: span) && !has(.material, in: span)
                 if (closed && !publication) || sealed { return [.parent, .reviewer] }
-                if revoked {
+                if revoked || deniedInput || excludedActor {
                     if has(.delegation, in: span), !has(.writer, in: span), !has(.reviewer, in: span) {
                         denied.insert(.planner)
                     } else { return [.parent, .reviewer] }
@@ -175,7 +186,7 @@ extension ModelInputAudience {
                     has(.recipientList) || has(.material) && has(.release)
                 // A standalone role exception has no other object. Do not
                 // infer that it refers to pricing, editing or presentation.
-                if exceptionIsReader || has(.actorException) && (has(.reviewer) || has(.writer) || has(.delegation)) {
+                if exceptionIsReader || has(.actorException) && (has(.reviewer) || has(.writer) || has(.assignee) || has(.delegation)) {
                     return [.parent, .reviewer]
                 }
             }
