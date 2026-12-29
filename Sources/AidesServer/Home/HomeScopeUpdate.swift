@@ -63,14 +63,16 @@ struct HomeTurnIntent {
     let writing: HomeWriting
     let releasedRole: HomeOverviewQuery.DeviceRole?
     let preservedRole: HomeOverviewQuery.DeviceRole?
+    let pairedStatus: WorkStatus?
     // Only a previously named, revalidated reference may bridge a
     // clarification. A row count is never a source identity.
     private(set) var replySelection: Int?
 
     init(_ text: String, initial: Bool, devices: [(id: UUID, name: String)] = []) {
-        let preserved = Self.preservedClause(text)
-        preservedRole = preserved?.role
-        let change = preserved?.rest ?? text
+        let modifier = Self.deviceModifier(text)
+        preservedRole = modifier?.role
+        pairedStatus = modifier?.status
+        let change = modifier?.rest ?? text
         let edit = Self.releaseClause(change)
         releasedRole = edit?.role
         let body = edit?.rest ?? change
