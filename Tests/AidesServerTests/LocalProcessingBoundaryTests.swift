@@ -3,6 +3,7 @@
 import AidesCore
 @testable import AidesExecution
 import Synchronization
+import struct Vapor.Abort
 import Foundation
 import Testing
 
@@ -93,6 +94,15 @@ struct LocalProcessingBoundaryTests {
             let state = await service.store.snapshot()
             let workspace = try #require(state.workspaceID)
             let chat = try #require(state.app.chats.first(where: { $0.id == f.chat.id }))
+            let range = try #require(ReviewedInterval(chat: chat, messages: chat.messages[...], route: route))
+            var rangeRequest = OptionsRequest(chat)
+            rangeRequest.reviewInterval = range
+            do {
+                _ = try state.reviewInterval(rangeRequest, device: f.peer)
+                Issue.record("A local-only turn was signed as a cloud interval")
+            } catch let denial as Abort {
+                #expect(denial.status == .conflict && denial.reason == "Review this conversation range again.")
+            }
             let options = OptionsRequest(chat)
             let search = OperationGateway(registry: f.registry)
             func next(_ source: WorkspaceSource?) -> NewMessage {
@@ -113,8 +123,12 @@ struct LocalProcessingBoundaryTests {
                 let source = try #require(page.hits.first(where: { $0.source.id == id })?.source)
                 try #require(source.localOnly && !source.signature.isEmpty)
                 let selected = next(source)
-                await #expect(throws: (any Error).self) {
-                    try await service.message(in: chat.id, input: selected, deviceID: f.peer)
+                do {
+                    _ = try await service.message(in: chat.id, input: selected, deviceID: f.peer)
+                    Issue.record("A signed local-only source was accepted for cloud use")
+                } catch let denial as Abort {
+                    #expect(denial.status == .forbidden)
+                    #expect(denial.reason == "Review the selected workspace sources and model.")
                 }
             }
             let after = await service.store.snapshot()
