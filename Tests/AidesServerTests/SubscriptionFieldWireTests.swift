@@ -9,6 +9,53 @@ import Testing
 /// references are deliberately checked independently.
 @Suite(.serialized, .enabled(if: RealComponentFixture.enabled))
 struct SubscriptionFieldWireTests {
+    // Record kind must still resolve the subject. A verb referring to a
+    // column is neither a column itself nor authority to read the full row.
+    @Test func projectedSubjectKeepsItsField() async throws {
+        let query = "For the Workshop index, could you verify how the title is spelled on the task named Kite?"
+        let samples = [
+            (query, "tasks", "Kite", "T17"),
+            ("Please check how the title is displayed on the note called Lake.", "notes", "Lake", "N42"),
+            (query.replacingOccurrences(of:"task named", with:"entry named"), "", "Kite", ""),
+            (query.replacingOccurrences(of:"Workshop", with:"Other"), "", "Kite", ""),
+            (query.replacingOccurrences(of:"title is", with:"version is"), "", "Kite", ""),
+            (query.replacingOccurrences(of:"title is", with:"unknown is"), "", "Kite", ""),
+            ("Don't verify how the title is spelled on the task named Kite.", "", "Kite", ""),
+            ("Rewrite “how the title is displayed on the note called Lake”.", "", "Lake", "")
+        ]
+        for (text, owner, title, expected) in samples {
+            for mode in owner.isEmpty ? ["refuse"] : ["exact", "broad", "other", "changed"] {
+                let row = Flagship.Single(id:"subject",question:text,skill:"none",tables:["tasks","notes"])
+                let correct = mode == "exact"
+                let result = try await Flagship.run(.tasks,.unrestricted,withSkill:false,single:row) { n,purpose,frame in
+                    #expect(frame.pages.isEmpty)
+                    let refs = frame.blocks.filter { $0.kind == .reference }
+                    if purpose == .reply {
+                        if correct {
+                            let item = try #require(refs.count == 1 ? refs.first : nil)
+                            let projection = try JSONDecoder().decode(CJ.self,from:Data(item.text.utf8))
+                            #expect(projection == .object(["items":.array([.object(["title":.string(title)])])]))
+                        } else { #expect(refs.isEmpty) }
+                        return "Controlled answer."
+                    }
+                    #expect(refs.allSatisfy { $0.text == #"{"matched":true}"# })
+                    guard n == 1 else { return #"{"action":"answer"}"# }
+                    let offered = frame.reads
+                    #expect(!owner.isEmpty && offered.count == 1 && offered[0].name.lowercased().contains(owner))
+                    guard let selected = offered.first(where: {
+                        mode != "other" || !$0.name.lowercased().contains(owner)
+                    }) else { return #"{"action":"answer"}"# }
+                    var args: [String:CJ] = ["limit":.int(2)]
+                    if mode != "broad" { args["filter"] = .object(["title":.string(mode == "changed" ? "Pine" : title)]) }
+                    return try RealComponentFixture.proposal(selected.handle, args)
+                }
+                #expect(result.completed && result.pairedAnswer && result.answerMatchesWire)
+                #expect(result.receipts.count == (correct ? 1 : 0), "\(mode) \(owner)")
+                #expect(result.receipts.flatMap(\.ids) == (correct ? [expected] : []))
+            }
+        }
+    }
+
     @Test(arguments: ["value", "missing", "stale", "broad", "whether"])
     func verifyProjectedColumnAfterAnExclusion(_ mode: String) async throws {
         let title = mode == "missing" ? "Unused" : "Kite"
