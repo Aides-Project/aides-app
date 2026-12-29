@@ -233,16 +233,24 @@ private func registerChatRoutes(_ api: RoutesBuilder, service: AidesService) {
         let input = try decode(ChatFollowUpWithdrawal.self, request)
         return try await json(service.withdrawFollowUp(in: id(request), input: input, deviceID: device))
     }
+    // An older server must reject the path instead of accepting a
+    // message after silently discarding its recipient restrictions.
+    api.on(.POST, ":id", "comparison-v2", body: .collect(maxSize: "768kb")) { request in
+        let device = try await service.authenticatedDevice(request)
+        let input = try chatSubmission(request, comparison: true)
+        // Keep the original value for digest-based lost-ack retries.
+        return try await json(service.message(in: id(request), input: input, deviceID: device))
+    }
     // Separate path so an older host that ignores new JSON fields
     // cannot reinterpret an exclusive submission as an ordinary one.
     api.on(.POST, ":id", "preferred-name", body: .collect(maxSize: "768kb")) { request in
         let device = try await service.authenticatedDevice(request)
-        let input = try decode(NewMessage.self, request)
+        let input = try chatSubmission(request)
         return try await json(service.message(in: id(request), input: input, deviceID: device, preferredNameRoute: true))
     }
     api.on(.POST, ":id", "message-only", body: .collect(maxSize: "768kb")) { request in
         let device = try await service.authenticatedDevice(request)
-        let input = try decode(NewMessage.self, request)
+        let input = try chatSubmission(request)
         guard input.selection?.messageOnly == true else {
             throw Abort(.badRequest, reason: "Only this message cannot be combined with other sources or actions.")
         }
@@ -250,7 +258,7 @@ private func registerChatRoutes(_ api: RoutesBuilder, service: AidesService) {
     }
     api.on(.POST, ":id", "selected-messages", body: .collect(maxSize: "2mb")) { request in
         let device = try await service.authenticatedDevice(request)
-        let input = try decode(NewMessage.self, request)
+        let input = try chatSubmission(request)
         guard input.selection?.selectedOnly == true else {
             throw Abort(.badRequest, reason: "Review the selected materials before sending.")
         }
@@ -258,7 +266,7 @@ private func registerChatRoutes(_ api: RoutesBuilder, service: AidesService) {
     }
     api.on(.POST, ":id", "messages", body: .collect(maxSize: "768kb")) { request in
         let device = try await service.authenticatedDevice(request)
-        let input = try decode(NewMessage.self, request)
+        let input = try chatSubmission(request)
         guard input.selection?.messageOnly != true else {
             throw Abort(.badRequest, reason: "Use the dedicated route for this message.")
         }
@@ -276,7 +284,7 @@ private func registerChatRoutes(_ api: RoutesBuilder, service: AidesService) {
     }
     api.on(.POST, ":id", "attachment-messages", body: .collect(maxSize: "2mb")) { request in
         let device = try await service.authenticatedDevice(request)
-        let input = try decode(NewMessage.self, request)
+        let input = try chatSubmission(request)
         guard input.attachments?.isEmpty == false else {
             throw Abort(.badRequest, reason: "Attach at least one item.")
         }
@@ -286,6 +294,52 @@ private func registerChatRoutes(_ api: RoutesBuilder, service: AidesService) {
         let device = try await service.authenticatedDevice(request)
         return try await json(service.archive(id: id(request), report: decode(ArchiveChat.self, request).report, deviceID: device))
     }
+}
+
+// A missing field and an explicit JSON null decode identically in
+// NewMessage. Only omission is a legacy submission. A misplaced top-level
+// delivery must not silently become a request with no recipient limits.
+private struct ChatSubmissionBody: Decodable {
+    private enum Key: String, CodingKey { case selection, delivery }
+    let value: NewMessage
+    let hasDelivery: Bool
+
+    init(from decoder: Decoder) throws {
+        let root = try decoder.container(keyedBy: Key.self)
+        guard !root.contains(.delivery) else { throw Abort(.badRequest) }
+        value = try NewMessage(from: decoder)
+        if value.selection != nil {
+            let selection = try root.nestedContainer(keyedBy: Key.self, forKey: .selection)
+            hasDelivery = selection.contains(.delivery)
+        } else {
+            hasDelivery = false
+        }
+    }
+}
+
+private func chatSubmission(_ request: Request, comparison: Bool = false) throws -> NewMessage {
+    let body = try decode(ChatSubmissionBody.self, request)
+    let input = body.value
+    guard comparison == body.hasDelivery, comparison == (input.selection?.delivery != nil) else {
+        throw Abort(.badRequest, reason: "Use the dedicated route for this message.")
+    }
+    guard comparison else { return input }
+
+    // Check exclusivity before the ordinary submission handler can stage
+    // attachments, inspect a project action or acknowledge an old request.
+    guard let selection = input.selection, selection.lookup, selection.subagents == true,
+          selection.documents.isEmpty, selection.approved.isEmpty, selection.preferredName == nil,
+          selection.messageOnly != true, selection.selectedOnly != true, selection.approvePreference != true,
+          selection.skill == nil, selection.reference == nil, selection.workspaceSources == nil,
+          selection.reviewedInterval == nil, selection.handoffChatID == nil, selection.record == nil,
+          selection.approveRecord != true, selection.analysisDocuments == nil,
+          selection.analysisConnector == nil, selection.canvasSummary == nil,
+          selection.canvasRevision == nil, selection.reportCanvas == nil,
+          input.requestID != nil, let route = input.expectedRoute, route.modelID == input.modelID,
+          input.attachments?.isEmpty != false, input.operation == nil, input.targetDevice == nil,
+          input.expectedApproval == nil, input.sensitiveReply == nil, input.cloudPreferenceRevision == nil
+    else { throw Abort(.badRequest, reason: "Review the model and sources for these read-only checks.") }
+    return input
 }
 
 func id(_ request: Request) throws -> UUID {

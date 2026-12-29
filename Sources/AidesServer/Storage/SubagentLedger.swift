@@ -51,6 +51,13 @@ enum SubagentEvent: Sendable {
 }
 
 extension TaskLedger {
+    fileprivate static func inlinePair(_ children: [SubagentProgress]) -> Bool {
+        children.count == 2 && children.enumerated().allSatisfy { index, child in
+            child.source == .message && child.ordinal == index + 1 && child.sourceOrdinal == child.ordinal &&
+                child.round == 1 && child.continuation == nil
+        }
+    }
+
     func parent(_ claim: ClaimedReply, in state: ServerState) throws -> TaskSummary {
         let run = state.runs[try claim.index(in: state)]
         guard let previous = try summary(run.id), previous.display.workspaceID == claim.owner.workspaceID,
@@ -60,19 +67,30 @@ extension TaskLedger {
               previous.display.workers == nil, previous.display.operation == nil else { throw ObsoleteAttempt() }
         if let children = previous.display.subagents {
             guard previous.subagentAttempt == claim.owner.attemptID,
+                  state.context.requests[run.id]?.selection?.delivery == nil || Self.inlinePair(children),
                   SubagentProgress.valid(children, status: .running) else { throw ObsoleteAttempt() }
         }
         return previous
     }
 
-    /// Called from the transaction that reserves the outbound call. There
-    /// must be no suspension between observing cancellation and reservation.
-    func requireRunningSubagent(_ claim: ClaimedReply, id: UUID, round: Int, in state: ServerState) throws {
+    fileprivate func runningSubagent(_ claim: ClaimedReply, id: UUID, round: Int,
+                                     in state: ServerState) throws -> SubagentProgress {
         let record = try parent(claim, in: state)
         guard let pin = state.context.requests[claim.run.id], (claim.isHomeResearch ? pin.permitsResearchSubagents : pin.permitsSubagents), pin.steering.sequence == 0,
-              record.display.subagents?.contains(where: {
+              let child = record.display.subagents?.first(where: {
                   $0.id == id && $0.round == round && $0.stage == .running
-              }) == true else { throw ObsoleteAttempt() }
+              }) else { throw ObsoleteAttempt() }
+        return child
+    }
+
+    /// Cancellation and the immutable material assignment must both match
+    /// inside the transaction that charges the review or provider handoff.
+    func requireRunningSubagent(_ claim: ClaimedReply, id: UUID, round: Int,
+                                source: String? = nil, in state: ServerState) throws {
+        let child = try runningSubagent(claim, id: id, round: round, in: state)
+        if state.context.requests[claim.run.id]?.selection?.delivery != nil {
+            guard let index = child.sourceOrdinal, source == "I\(index)" else { throw ObsoleteAttempt() }
+        }
     }
 
     @discardableResult
@@ -146,6 +164,28 @@ extension StateStore where State == ServerState {
                   let pin = state.context.requests[claim.run.id], (claim.isHomeResearch ? pin.permitsResearchSubagents : pin.permitsSubagents), pin.steering.sequence == 0,
                   let model = state.replyProfile(for: claim.run) else { throw ObsoleteAttempt() }
             try claim.validate(in: state, model: model)
+            if pin.selection?.delivery != nil {
+                switch event {
+                case .spawn(let items):
+                    let calls = state.context.calls.values.filter { $0.taskID == claim.run.id }
+                    guard previous.subagentAttempt == nil, previous.display.subagents == nil,
+                          TaskLedger.inlinePair(items), calls.allSatisfy({
+                              $0.attemptID == claim.owner.attemptID && $0.subagent == nil &&
+                              ($0.purpose == .lookup || $0.inlineReviewFor == .lookup)
+                          }), let planner = calls.first(where: { $0.purpose == .lookup }),
+                          planner.modelID == pin.modelID, planner.dispatchedAt != nil, planner.receivedAt != nil,
+                          try InlineComparisonChoice.lookup(digest: planner.inlineResultDigest) == .team
+                    else { throw ObsoleteAttempt() }
+                case .finish(let id, .completed, let round):
+                    guard state.context.calls.values.contains(where: {
+                        $0.taskID == claim.run.id && $0.attemptID == claim.owner.attemptID &&
+                        $0.purpose == .lookup && $0.subagent?.id == id && $0.subagent?.round == round &&
+                        $0.receivedAt != nil && $0.inlineResultDigest != nil
+                    }) else { throw ObsoleteAttempt() }
+                case .nextPage, .followUp: throw ObsoleteAttempt()
+                default: break
+                }
+            }
             if claim.isHomeResearch {
                 switch event {
                 case .spawn(let items):
@@ -183,7 +223,7 @@ extension StateStore where State == ServerState {
                             throw SteeringChanged()
                         }
                         if let id {
-                            try ledger.requireRunningSubagent(claim, id: id, round: round, in: state)
+                            _ = try ledger.runningSubagent(claim, id: id, round: round, in: state)
                         } else {
                             _ = try ledger.parent(claim, in: state)
                         }

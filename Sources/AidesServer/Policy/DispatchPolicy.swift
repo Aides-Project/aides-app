@@ -76,7 +76,17 @@ struct DispatchPolicy: Sendable {
             }
             // A local team still has separate recipients. A steered
             // cloud turn was checked above only for its original question.
-            if !claim.isHomeResearch, let pin = state.context.requests[claim.run.id],
+            if let delivery = state.context.requests[claim.run.id]?.selection?.delivery {
+                guard !claim.isHomeResearch, plan.inlineComparison != nil,
+                      let original = state.app.chats.first(where: { $0.id == claim.chatID })?
+                        .messages.first(where: claim.run.matches),
+                      delivery.permitsInline(original.text, local: model.kind.isLocal) else {
+                    throw StorageError(TurnOmission.audienceNotice)
+                }
+                try validateInlineComparison(in: state)
+            } else if plan.inlineComparison != nil {
+                throw ObsoleteAttempt()
+            } else if !claim.isHomeResearch, let pin = state.context.requests[claim.run.id],
                model.kind.isLocal ? pin.basis?.subagentVersion != nil : !plan.input.userUpdates.isEmpty {
                 guard let original = state.app.chats.first(where: { $0.id == claim.chatID })?
                     .messages.first(where: claim.run.matches),
@@ -227,7 +237,9 @@ struct DispatchPolicy: Sendable {
                       input.blocks.isEmpty, input.attachments.isEmpty, input.userUpdates.isEmpty,
                       input.preference == nil else { throw invalid }
             }
-            guard try matchesAcceptedMessage(state),
+            // The scoped stage has already reconstructed the accepted
+            // original, controls, references and exact role-specific bytes.
+            guard try plan.inlineComparison != nil || matchesAcceptedMessage(state),
                   model.kind.isLocal || (input.attachments.isEmpty && !input.localOnly),
                   pin == nil || (plan.dependencies.taskID == claim.run.id &&
                       plan.dependencies.attemptID == claim.owner.attemptID &&

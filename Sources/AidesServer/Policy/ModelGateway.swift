@@ -55,6 +55,12 @@ struct ModelGateway: Sendable {
             try await policy.verifyLiveWorkspaceSources(host: host, store: store)
             try policy.validate(await store.snapshot())
             try await store.checkedUpdate(check: { state, tx in
+                let delivery = state.context.requests[policy.claim.run.id]?.selection?.delivery
+                guard (delivery != nil) == (policy.plan.inlineComparison != nil) else { throw ObsoleteAttempt() }
+                if let inline = policy.plan.inlineComparison {
+                    try inline.checkLedger(TaskLedger(tx), claim: policy.claim, in: state)
+                    try Task.checkCancellation()
+                }
                 if let comparison = policy.comparison {
                     try comparison.checkLedger(TaskLedger(tx), claim: policy.claim, in: state)
                     try policy.checkDeadline()
@@ -66,7 +72,8 @@ struct ModelGateway: Sendable {
                 // the snapshot. Fence both the local review and the handoff.
                 let ledger = TaskLedger(tx)
                 if let child = dispatch.id {
-                    try ledger.requireRunningSubagent(policy.claim, id: child, round: dispatch.round, in: state)
+                    try ledger.requireRunningSubagent(policy.claim, id: child, round: dispatch.round,
+                                                      source: policy.subagentSource, in: state)
                 } else {
                     guard try ledger.summary(policy.claim.run.id)?.subagentAttempt == policy.claim.owner.attemptID
                     else { throw ObsoleteAttempt() }
@@ -100,7 +107,7 @@ struct ModelGateway: Sendable {
                 }
                 // Only an in-flight plain local reply may be replaced by
                 // a single combined reply. Never infer this on recovery.
-                if purpose == .reply, model.kind.isLocal, policy.plan.sideQuestionID == nil,
+                if purpose == .reply, model.kind.isLocal, policy.plan.inlineComparison == nil, policy.plan.sideQuestionID == nil,
                    policy.plan.presentationOffer == nil, policy.plan.chartClarification == nil,
                    !policy.plan.checksPlainTotal, policy.plan.canvasInput == nil,
                    !policy.plan.dependencies.mail, !policy.plan.dependencies.deviceOperation {

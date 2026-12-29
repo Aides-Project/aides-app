@@ -182,6 +182,11 @@ extension ServerState {
             let sent = context.calls.values.filter { $0.taskID == claim.run.id && $0.purpose == .reply }
             guard sent.count < OperationLimits.replies else { throw StorageError("Reply handoff limit reached.") }
         }
+        if context.requests[claim.run.id]?.selection?.delivery != nil {
+            try reserveInlineCall(id, for: claim, purpose: purpose, modelID: modelID,
+                                  reviewing: reviewing, dispatch: subagent)
+            return
+        }
         if let subagent {
             try reserveSubagentCall(id, for: claim, purpose: purpose, modelID: modelID,
                                     reviewing: reviewing, dispatch: subagent)
@@ -213,6 +218,10 @@ extension ServerState {
         guard receiveUsage(result.id, for: owner, inputTokens: result.output.inputTokens,
                            outputTokens: result.output.outputTokens, networkBytes: result.output.networkBytes)
         else { return false }
+        if context.requests[owner.taskID]?.selection?.delivery != nil, context.calls[result.id]?.purpose == .lookup {
+            context.calls[result.id]?.inlineResultDigest = try? TaskBasis.fingerprint(
+                SubagentProtocol.object(result.output.text))
+        }
         if let row = context.calls[result.id], row.purpose == .lookup, row.subagent?.researchSource != nil {
             // Invalid JSON and rejected proposals still cost a call. Only a
             // well-formed selection can establish a new research phase.
@@ -344,7 +353,8 @@ extension ServerState {
             guard context.mail[id]?.active(id,in:self) == true else { throw ObsoleteAttempt() }
         }
         var saved = trace
-        if claim.isHomeResearch || context.requests[id]?.usesPreferredName == true ||
+        if claim.isHomeResearch || context.requests[id]?.selection?.delivery != nil ||
+            context.requests[id]?.usesPreferredName == true ||
             context.requests[id]?.sensitiveReply != nil ||
             CloudBoundary.classify(app.chats[chat].messages[message].text) != .ordinary {
             saved.restricted = true
@@ -420,7 +430,8 @@ extension ServerState {
             saved.localMemory = nil
         }
         context.traces[id] = saved
-        if !claim.isHomeResearch, context.requests[id]?.usesPreferredName != true {
+        if !claim.isHomeResearch, context.requests[id]?.selection?.delivery == nil,
+           context.requests[id]?.usesPreferredName != true {
             indexCompletedTurn(claim.run)
             maintainMemory(claim.run)
         }

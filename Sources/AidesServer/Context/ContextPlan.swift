@@ -75,6 +75,7 @@ struct ContextRequest: Codable, Sendable {
         if homeResearch?.subagents == .v2 { return 7 }
         if homeResearch?.subagents != nil { return 6 }
         if let homeResearch { return homeResearch.sourceEpoch == nil ? 3 : 4 }
+        if selection?.delivery != nil { return 8 }
         if selection?.subagents == true { return 5 }
         return projectWork == nil ? 1 : 2
     }
@@ -115,6 +116,7 @@ struct ContextPlan: Sendable {
     var queuedClarification: String?
     private var plainInput: ModelContext?
     var canvasInput: CanvasInputGrant?
+    var inlineComparison: InlineComparisonStep?
     var projectDraftsAllowed = false
     var verifiedReport = false
 

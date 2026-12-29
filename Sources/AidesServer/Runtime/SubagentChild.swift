@@ -34,6 +34,16 @@ extension SubagentSession {
             do { return .report(try SubagentProtocol.report(output, sources: sources, local: false)) }
             catch { throw Unverified() }
         }
+        if parent.inlineComparison != nil {
+            let step = InlineComparisonStep.check(job.progress)
+            let policy = try inlinePolicy(step, in: await store.snapshot())
+            let output = try await receive(policy)
+            // Only the assigned original can support a finding. Shared
+            // constraints and the host's own labels are not source quotes.
+            let sources = try step.quoteSources(claim, in: await store.snapshot())
+            do { return .report(try SubagentProtocol.report(output, sources: sources, local: model.kind.isLocal)) }
+            catch { throw Unverified() }
+        }
         let references = try job.references(in: parent)
         var instructions = """
         Read-only subagent. Check just the assigned goal within the original user request.

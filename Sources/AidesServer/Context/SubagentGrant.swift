@@ -22,7 +22,8 @@ extension ContextRequest {
         // A local team has no cloud destination, but still shares the
         // question with separate model calls. Standalone local replies
         // never reach this point unless they are eligible for delegation.
-        if basis?.target.provider.isLocal == true, ModelInputAudience.isRestricted(message.text) {
+        if basis?.target.provider.isLocal == true,
+           ModelInputAudience.isRestricted(message.text, planning: selection?.delivery == nil) {
             throw Abort(.badRequest, reason: TurnOmission.audienceNotice)
         }
         basis?.subagentVersion = SubagentGrant.version
@@ -34,7 +35,7 @@ extension ContextRequest {
     private var eligibleForSubagents: Bool {
         guard let basis, basis.agentVersion == 1, basis.target.provider.supportsChat,
               basis.target.id == modelID, basis.target.connection == connectionID,
-              !basis.blocksDiscovery, !basis.isolated, basis.lookupScope != nil,
+              permitsApprovedInputs(basis), basis.lookupScope != nil,
               basis.attachmentDigest == nil, basis.reference == nil,
               basis.displayWidgetStamp == nil, basis.namedFile == nil,
               sensitiveReply == nil, homeResearch == nil, handoffDigest == nil,
@@ -56,7 +57,8 @@ extension ContextRequest {
     /// Restoration checks only the immutable grant. A run may since have
     /// been cancelled, steered or revoked and still have usage to account for.
     func validateSubagentGrant() throws {
-        guard selection?.delivery == nil, (basisVersion == 5) == (selection?.subagents == true),
+        guard (basisVersion == 8) == (selection?.delivery != nil),
+              (basisVersion == 5 || basisVersion == 8) == (selection?.subagents == true),
               selection?.subagents != true || basis?.subagentVersion != nil,
               basis?.subagentVersion == nil ||
                 (basis?.subagentVersion == SubagentGrant.version && eligibleForSubagents)

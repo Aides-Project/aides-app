@@ -19,6 +19,9 @@ struct OfflineComparisonScope: Sendable {
     private let omitted: [String]
 
     init(_ input: String, home: OfflineHomeComparison?, choices: String) throws {
+        // Apply the device-side veto to the original before any omission,
+        // just as the two cloud editors do, even if its slot is withheld.
+        guard !CloudDeliveryRestriction.applies(to: input) else { throw Refusal.invalidAudience }
         var draft: ComparisonDraft
         if let home {
             draft = ComparisonDraft(question: input, originals: home.quotes, mode: .home)

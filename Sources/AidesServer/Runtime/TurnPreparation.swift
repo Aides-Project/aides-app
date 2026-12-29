@@ -127,6 +127,11 @@ struct TurnPreparation: Sendable {
     }
 
     func prepare(_ model: ModelProfile, state: ServerState) async throws -> ContextPlan {
+        // A reviewed two-original comparison never enters discovery, including
+        // eager reads, automatic fallback and the ordinary planning catalog.
+        if state.context.requests[claim.run.id]?.selection?.delivery != nil {
+            return try await prepareInlineComparison(model, state: state)
+        }
         let base = try ChatContextPreparation.prepare(work: claim.run, model: model, snapshot: state)
         guard let pin = state.context.requests[claim.run.id] else {
             var direct = ContextPlan(purpose: .reply, input: base, trace: .init())
