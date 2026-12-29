@@ -9,6 +9,12 @@ struct HomeOriginClause {
     let blocked: Bool
     let predicate: String
 
+    private init(route: HomeTaskRoute) {
+        name = route.origin
+        blocked = false
+        predicate = route.predicate
+    }
+
     init(_ text: String, aliases: [String]) {
         let english = /\b(?:from|(?:start(?:ed)?|launch(?:ed)?|submit(?:ted)?|creat(?:ed|e)|initiat(?:ed|e)|sent|raised|originat(?:ed|ing))\s+(?:on|by|via|using))\s+(?:my\s+|the\s+)?$/
         let chinese = /(?:从|来自|由|在|发起(?:端|设备)(?:为|是))\s*$/
@@ -166,6 +172,9 @@ extension HomeOriginClause {
     /// Strip only the governed clause. Unconsumed names and unsupported
     /// modifiers must not fall back to matching the union of display names.
     static func assignment(_ text: String, devices: [(id: UUID, name: String)]) -> Assignment? {
+        if let route = HomeTaskRoute(text, devices: devices) {
+            return .resolved(Self(route: route), route.target)
+        }
         let targetCue = text.contains(/\b(?:target(?:ed|ing)?|assigned to|(?:scheduled )?to run on|sent to|both roles)\b|目标|指定|分配给|交给|执行设备/)
         let sites = Self.sites(in: text)
         guard targetCue || !sites.isEmpty else { return nil }
@@ -232,7 +241,7 @@ extension HomeOriginClause {
 
 extension ServerState {
     func homeTurn(_ text: String, initial: Bool) -> HomeTurnIntent {
-        guard text.lowercased().contains(/\b(?:from|start(?:ed)?|launch(?:ed)?|submit(?:ted)?|initiate(?:d)?|created|sent|origin(?:ating)?|assigned|both roles|target(?:ed|ing)?|to run on)\b|来自|发起|提交|发出|创建|目标|指定|执行|运行|分配给|交给/) else {
+        guard text.lowercased().contains(/\b(?:from|start(?:ed)?|launch(?:ed)?|submit(?:ted)?|initiate(?:d)?|created|sent|origin(?:ating)?|assigned|both roles|target(?:ed|ing)?|to run on)\b|来自|发起|提交|发出|创建|目标|指定|执行|运行|分配给|交给|发给/) else {
             return HomeTurnIntent(text, initial: initial)
         }
         let paired = app.devices.compactMap { row -> (id: UUID, name: String)? in

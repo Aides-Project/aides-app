@@ -678,8 +678,10 @@ extension ServerState {
         // Route a replacement with a missing endpoint to the existing
         // two-step question. Never take it as the answer to a different
         // pending prompt or bind it to the caller by default.
-        if turn.operation == .progress, turn.writing == .none, intent.rolelessReplacement != nil,
+        if turn.operation == .progress, turn.writing == .none,
            let record, let cursor = record.overviewCursor, bound == nil,
+           (intent.rolelessReplacement != nil || (cursor.restrictions?.role == .origin &&
+            cursor.restrictions?.assignedTarget != nil && intent.deviceOperand(in: self) != nil)),
            record.generalIndices?.isEmpty != false, (record.generalTail ?? 0) == 0 {
             guard cursor.restrictions?.role == .origin, cursor.restrictions?.assignedTarget != nil,
                   record.pendingLookup == nil, record.pendingOrigin == nil,

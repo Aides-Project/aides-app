@@ -256,6 +256,25 @@ struct HomeListIntent {
         return text.wholeMatch(of: command).map { String($0.1) }
     }
 
+    /// An elliptical question about one device supplies just the value,
+    /// never the role. Require an entire paired alias after the operator.
+    /// Use this only with a verified two-ended list or its saved prompt.
+    func deviceOperand(in state: ServerState) -> String? {
+        guard !quoted, !subject.ambiguous, subject.body.utf8.count <= 512 else { return nil }
+        if let named = rolelessReplacement { return named }
+        let raw = subject.body.lowercased()
+            .trimmingCharacters(in: .whitespacesAndNewlines.union(.init(charactersIn: ".。?!？！")))
+        let value = raw
+            .replacing(/^(?:(?:what|how) about |and |(?:(?:can we |please )?(?:switch|change) to )|那?(?:换成?|改成|改为)\s*)/, with: "")
+            .replacing(/(?: instead|\s*(?:呢|看看))$/, with: "")
+        guard !value.isEmpty, value != raw || endsInQuestion else { return nil }
+        let devices = HomeCorrectionDevices(in: state).devices
+        // A longer literal alias takes precedence over treating part of
+        // its name as an operator.
+        if devices.contains(where: { $0.name.lowercased() == raw }) { return raw }
+        return devices.contains(where: { $0.name.lowercased() == value }) ? value : nil
+    }
+
     /// A topic correction supplies a noun, not a device role. Only the
     /// caller's current search can make the distinction relevant.
     var topicClarification: String? {
@@ -395,7 +414,7 @@ extension ServerState {
         guard !HomeReplyHistory.freshTopic(intent.language.text) else { return nil }
         // While answering a device question, a complete paired alias
         // takes precedence over interpreting any of its words as filters.
-        if let name = intent.rolelessReplacement {
+        if let name = resolvingRole ? intent.deviceOperand(in: self) : intent.rolelessReplacement {
             guard resolvingRole, HomeCorrectionDevices(in: self).devices.contains(where: { $0.name.lowercased() == name })
             else { return nil }
             return .named(HomeOverviewQuery.key(name))
@@ -573,7 +592,7 @@ extension ServerState {
             } else if turn.releasedRole != nil {
                 guard let amended = turn.editing(.origin, of: base, in: self, caller: device) else { return nil }
                 base = amended
-            } else if let answer, turn.request.topicClarification != nil || turn.request.rolelessReplacement != nil {
+            } else if let answer, turn.request.topicClarification != nil || turn.request.deviceOperand(in: self) != nil {
                 guard let amended = HomeMissingDevice(role: .origin, base: base).choosing(answer, in: self, caller: device)
                 else { return nil }
                 base = amended
@@ -600,7 +619,7 @@ extension ServerState {
             } else if update.releasedRole != nil {
                 guard let amended = update.editing(.target, of: base, in: self, caller: device) else { return nil }
                 base = amended
-            } else if update.request.rolelessReplacement != nil || update.request.topicClarification != nil ||
+            } else if update.request.deviceOperand(in: self) != nil || update.request.topicClarification != nil ||
                         (base.assignedTarget != nil && update.request.bareDeviceAnswer(answer)) {
                 guard let answer,
                       let amended = HomeMissingDevice(role: .target, base: base).choosing(answer, in: self, caller: device)
