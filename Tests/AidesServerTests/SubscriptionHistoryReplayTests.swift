@@ -1397,6 +1397,24 @@ struct SubscriptionHistoryReplayTests {
         }
     }
 
+    @Test func aNumberedWithdrawalCannotOpenAnotherTask() async throws {
+        let change = "撤回第2轮的窗框材质决定。"
+        let unrelated = "画个圆。"
+        for (i, item) in [(unrelated,"撤回任务。"), ("换个话题。",change), (unrelated,"撤回第2轮的其他事项。"),
+                          (unrelated,"如果撤回第2轮的窗框材质决定，会怎样？"),
+                          (unrelated,"请不要引用第2轮的窗框材质决定。")].enumerated() {
+            var pairs = Array(repeating: [unrelated, "○"], count:16)
+            pairs[1] = ["翡翠剧院的窗框材质最后选楠木。", "收到。"]
+            pairs[4] = [item.0,"收到。"]
+            pairs[7] = [item.1,"收到。"]
+            let story = Story(id:.number(i), turns:pairs, ask:"请核对翡翠剧院的窗框材质，我最终选了什么？", peer:true)
+            let data = try await replay(story, window:32768, text:false, lookup:true)
+            let row = try #require(JSONSerialization.jsonObject(with:data) as? [String:Any])
+            #expect(row["ok"] as? Bool == true && row["executionWireMatches"] as? Bool == true)
+            #expect(row["earlierGroup"] == nil, "control \(i)")
+        }
+    }
+
     @Test func anOrdinalNeedsTheOriginalChoiceOfTheSameField() async throws {
         let first = [["At Autumn Press, I chose silver for the book cover.", "OK."],
                      ["At Autumn Press, I chose blue for the book cover.", "OK."]]

@@ -313,7 +313,7 @@ struct SubscriptionRecall {
         init?(_ text: String) {
             guard text.contains("轮") || text.localizedCaseInsensitiveContains("turn") ||
                   text.localizedCaseInsensitiveContains("exchange"),
-                  let line = UserDecision.assertion(text) else { return nil }
+                  let line = UserDecision.directStatement(text) else { return nil }
             let body = line.last.map({ "。.!！".contains($0) }) == true ? line.dropLast() : line[...]
             if let ref = body.firstMatch(of: #/第\s*([0-9零一二两三四五六七八九十]+)\s*轮/#),
                let n = TurnOmission.ordinal(ref.1), n > 0 {
@@ -432,9 +432,17 @@ struct SubscriptionRecall {
     /// replace that decision. It never becomes evidence by proximity.
     private enum UserDecision {
         static func assertion(_ text: String) -> String? {
+            guard !TaskContext.startsScope(text) else { return nil }
+            return directStatement(text)
+        }
+
+        // An imperative can end a task or dispose of one named decision.
+        // Only ChoiceReference may defer this distinction to the proven
+        // owner, field and absolute turn check. It grants no access itself.
+        static func directStatement(_ text: String) -> String? {
             guard text.utf8.count <= 512, RecallPolicy.direct(text) == text,
                   !text.contains(where: { "?？\n".contains($0) }),
-                  !TurnOmission.hasNegativeScope(text), !TaskContext.startsScope(text) else { return nil }
+                  !TurnOmission.hasNegativeScope(text) else { return nil }
             let line = text.trimmingCharacters(in: .whitespaces).lowercased()
             // Quotation marks are checked above. A subject can itself be
             // a quote or an example. Reject attribution to a speaker or
@@ -659,6 +667,7 @@ struct SubscriptionRecall {
         var expected = end
         var remaining = 256 * 1024
         var candidates = [Int: String]()
+        var pendingBoundary: (change: Int, original: Int)?
         for i in turns.indices.reversed() {
             guard turns.count - i <= 256 else { emit(.pairBudget); break }
             let user = turns[i][0], answer = turns[i][1]
@@ -685,12 +694,26 @@ struct SubscriptionRecall {
                     if candidates.count > 8 { emit(.tooManyHits); return nil }
                 } else { emit(.quotedHit, expected) }
             }
-            if TaskContext.startsScope(user.text) { emit(.topicBoundary, expected); break }
+            if TaskContext.startsScope(user.text) {
+                // Do not treat "withdraw" as a general continuation. Inspect
+                // back only as far as one explicitly referenced field choice.
+                guard identifiers.isEmpty, pendingBoundary == nil, candidates[i] != nil,
+                      let change = ChoiceReference(user.text), !change.implicit, change.slot < i
+                else { emit(.topicBoundary, expected); break }
+                pendingBoundary = (i, change.slot)
+            }
+            if pendingBoundary?.original == i { break }
         }
         guard !candidates.isEmpty else { emit(.noHit); return nil }
         let anchors: Set<Int>
         if identifiers.isEmpty {
             guard let named = Self.namedSlots(candidates, question: topic, subject: query, turns: turns, order: order, checked: &checked) else { return nil }
+            if let boundary = pendingBoundary {
+                guard named.contains(boundary.original), named.contains(boundary.change) else {
+                    emit(.uncertainRevision)
+                    return nil
+                }
+            }
             anchors = named
         } else {
             anchors = Set(candidates.keys)
