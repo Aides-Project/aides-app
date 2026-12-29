@@ -493,11 +493,38 @@ struct ScopedInlineTests {
         let restored = await reopened.store.snapshot()
         #expect(Set(restored.context.calls.keys) == Set(end.context.calls.keys))
         #expect(restored.runs.map(\.id) == [claim.run.id])
+        // This checkout only adds the reader. Exercise a newer host's row
+        // shape on an in-memory copy, never on the live or reopened store.
+        if scenario == .solo {
+            try Self.checkCapacityReader(restored, task: claim.run.id)
+        }
         for snapshot in [end, restored] {
             let view = try #require(snapshot.chatState(for: peer).chats.first { $0.id == chat.id })
             #expect(view.messages.map(\.text) == (complete ? [text, Self.answer] : [text]))
             #expect(view.messages.allSatisfy { !$0.text.contains(Self.withheld) })
         }
+    }
+
+    private static func checkCapacityReader(_ original: ServerState, task: UUID) throws {
+        let pin = try #require(original.context.requests[task])
+        let answer = try #require(original.context.calls.first { $0.value.purpose == .reply })
+        let id = answer.key
+        #expect(original.context.calls.values.allSatisfy { $0.inlineCapacitySeal == nil })
+        var onlyReply = original
+        onlyReply.context.calls = [id:answer.value]
+        #expect(throws: (any Error).self) { try onlyReply.validateSubagentCalls() }
+        let stamp = try answer.value.capacitySeal(id:id,pin:pin)
+        onlyReply.context.calls[id]?.inlineCapacitySeal = stamp
+        try onlyReply.validateSubagentCalls()
+        var copy = try AppJSON.decoder().decode(ServerState.self,from:onlyReply.workspaceSnapshot())
+        try copy.restoreRows(onlyReply.workspaceRows())
+        try copy.validateSubagentCalls()
+        #expect(copy.context.calls[id]?.inlineCapacitySeal == stamp)
+        copy.context.calls[id]?.inlineCapacitySeal = "changed"
+        #expect(throws: (any Error).self) { try copy.validateSubagentCalls() }
+        var mixed = original
+        mixed.context.calls[id]?.inlineCapacitySeal = stamp
+        #expect(throws: (any Error).self) { try mixed.validateSubagentCalls() }
     }
 
     /// Simulate process shutdown only after both outgoing requests reached
