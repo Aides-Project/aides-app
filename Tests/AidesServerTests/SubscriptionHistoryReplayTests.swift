@@ -1163,6 +1163,42 @@ struct SubscriptionHistoryReplayTests {
         }
     }
 
+    @Test func personalChoicesBindBothSubjectAndField() async throws {
+        let zh = "我暂定松塔剧场的侧门颜色用银灰，等我确认。"
+        let choice = "松塔剧场最后选深蓝，这是侧门颜色的新决定，先不要下单。"
+        let ask = "请核对松塔剧场的侧门颜色，我最后亲自选定的是什么？订单已经提交了吗？分别说决定和进度。"
+        let en = "I tentatively chose silver for the side entrance at Cedar Theatre. Wait for confirmation."
+        let selected = "At Cedar Theatre I chose navy for the side entrance. Do not order yet."
+        let check = "For the side entrance at Cedar Theatre, what did I choose? Was anything ordered?"
+        let scenarios: [(String, String, String, Bool, Bool)] = [
+            (zh, choice, ask, true, true),
+            (en, selected, check, true, true),
+            (zh, choice, ask, false, false),
+            (zh, choice, ask + "别用第2轮。", true, false),
+            (zh, "松塔剧场东区最后选深蓝，这是侧门颜色的新决定。", ask, true, false),
+            (zh, "松塔剧场最后选深蓝，这是侧门颜色标签的新决定。", ask, true, false),
+            (zh, "松塔剧场最后选深蓝，这是南区的侧门颜色的新决定。", ask, true, false),
+            (zh, "松塔剧场负责人说：“侧门颜色最后选深蓝。”", ask, true, false),
+            (zh, "如果松塔剧场最后选深蓝，这是侧门颜色的新决定。", ask, true, false),
+            (zh, "把刚才的建议翻译一下。", ask, true, false),
+            (zh, choice, ask.replacingOccurrences(of: "松塔剧场", with: "新松塔剧场"), true, false),
+            (zh, choice, ask.replacingOccurrences(of: "侧门颜色", with: "侧门颜色标签"), true, false),
+            (en, "West Theatre chose navy for the side entrance.", check, true, false)
+        ]
+        for (index, scenario) in scenarios.enumerated() {
+            let (early, later, question, allowed, selected) = scenario
+            let filler = (1...9).map { ["练习第\($0)题。", "The order was placed. 已提交银灰订单。"] }
+            let story = Story(id: .number(index), turns: [[early, "收到。"], [later, "好。"]] + filler,
+                              ask: question, peer: false)
+            let raw = try await replay(story, window: 32768, text: false, lookup: allowed)
+            let row = try #require(JSONSerialization.jsonObject(with: raw) as? [String: Any])
+            let sent = try #require(row["sent"] as? [Int])
+            #expect(row["ok"] as? Bool == true && row["executionWireMatches"] as? Bool == true)
+            #expect(sent.count <= 12 && row["calls"] as? Int == 1)
+            #expect(sent.filter { $0 < 4 } == (selected ? [0,1,2,3] : []), "scenario \(index)")
+        }
+    }
+
     @Test func namedCorrectionsAndExclusionsReachTheReceiverSeparately() async throws {
         let background = (1...14).map { ["天气记录" + String($0), "阴天。"] }
         let setup = [["白桦码头的船周一出发。", "知道了。"],
