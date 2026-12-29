@@ -3,9 +3,9 @@ import Foundation
 // Compatibility for the Home client and existing reviewed comparison grants.
 package typealias HomeComparisonAudience = ModelInputAudience
 
-/// The question is sent whole to the main model and, if enabled, the planner.
-/// These limits are vetoes. They never select a route or grant permission to
-/// a reviewer. Only a separately reviewed, direct request can omit planning.
+/// Resolve restrictions on free text before the first handoff. A planner
+/// is an input recipient on the whole-message route, but never on a scoped
+/// comparison. These vetoes cannot grant or widen any recipient's access.
 package enum ModelInputAudience {
     package static let notice = "Remove restricted notes before comparing these messages."
     package static let planningNotice = "Review the full question before sharing it with the comparison planner."
@@ -124,8 +124,8 @@ package enum ModelInputAudience {
         return try? patterns.map { try NSRegularExpression(pattern: $0) }
     }()
 
-    /// A phase is not an additional recipient. The optional planning call is
-    /// nevertheless a separate submission and always includes the question.
+    /// A separate planning submission only needs this veto when it would
+    /// include the user's text. Structured comparisons use fixed metadata.
     private static let planning: [NSRegularExpression]? = {
         let phase = #"(?:规划|计划阶段|分派|派发|分配任务|分工时|分工前|决定是否分工)"#
         let use = #"(?:\#(read)|带上|附带|附上|包含|包括|使用|用到|传入|传递|发送|出现|放入|加入|交给|给)"#

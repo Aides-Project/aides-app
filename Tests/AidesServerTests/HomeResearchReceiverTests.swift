@@ -2499,3 +2499,247 @@ extension HomeResearchReceiverTests {
     }
 }
 #endif
+
+#if DEBUG
+extension HomeResearchReceiverTests {
+    // Every approval below really authorizes sharing. It cannot override a
+    // narrower audience named in the same message. These are input limits,
+    // not instructions to leave something out of the published answer.
+    private static let excludeAnswer = [
+        "主答不能看两份原文，只能拿到核对结果。",
+        "The model writing the final answer must not receive either original."
+    ]
+    private static let excludeReviewers = [
+        "我的备注仅供主答阅读，两位核对助手都不应收到。",
+        "Only the person preparing the final answer may read my note. Neither reviewer may see it."
+    ]
+    private static let excludePlanning = [
+        "规划阶段不得使用交货代号。",
+        "Keep the delivery code out of the planning prompt."
+    ]
+    private static let vetoMarker = "FirBrook"
+    private static let inlinePair = [
+        "WillowPort promises delivery on June 6.",
+        "ElmBridge promises delivery on June 9."
+    ]
+
+    // Model an older paired client via the wire format. Start with a real
+    // valid, approved pair. Keep both source bindings, the version and the
+    // actual audience intact. Only the selected requirement changes.
+    private func reviewerVetoPacket(_ approved: ComparisonDelivery, instruction: String) throws -> ComparisonDelivery {
+        let encoded = try AppJSON.encoder().encode(approved)
+        var packet = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        var rows = try #require(packet["conditions"] as? [[String: String]])
+        try #require(rows.count == 1 && rows[0]["audience"] == "checksAndMain")
+        rows[0]["text"] = instruction
+        packet["conditions"] = rows
+        let bytes = try JSONSerialization.data(withJSONObject: packet)
+        let changed = try AppJSON.decoder().decode(ComparisonDelivery.self, from: bytes)
+        for role: ComparisonDelivery.Role in [.first, .second, .answer] {
+            try #require(changed.question(for: role).contains(instruction))
+        }
+        return changed
+    }
+
+    @Test func reviewerVetoHomeChecksBothPreviewAndConfirmation() async throws {
+        let receiver = Receiver()
+        try await isolated(jobClient: receiver.client(.text), setupComparison: true) { f in
+            let base = try await HomeResearchComparisonTests.approvedReview(service: f.service,
+                owner: f.owner.deviceID, destination: f.target.id, modelID: f.route.modelID,
+                question: ComparisonWire.question)
+            let before = await f.service.store.snapshot()
+            let originals = try #require(base.materials).map(\.text)
+            func proposal(_ id: UUID, _ question: String, _ delivery: ComparisonDelivery?) -> HomeResearchProposal {
+                .init(workspaceID: base.proposal.workspaceID, requestID: id, chatID: f.target.id,
+                      modelID: f.route.modelID, question: question, sources: base.proposal.sources,
+                      subagents: delivery == nil ? nil : .v2, delivery: delivery)
+            }
+            var reviews = [base]
+            for separate in [false, true] {
+                var draft = ComparisonDraft(question: "Compare delivery for FirBrook.", originals: originals, mode: .home)
+                draft.separateChecks = separate
+                draft.shareAll()
+                let approved = try #require(draft.delivery)
+                let input = proposal(UUID(), approved.question(for: .answer), approved)
+                let review = try await f.read(f.post("compare/scoped/preview", input), as: HomeResearchReview.self)
+                try #require(review.proposal == input && review.materials == base.materials)
+                reviews.append(review)
+            }
+            for review in reviews {
+                let granted = review.proposal.delivery
+                let prefix = granted == nil ? "compare/" : "compare/scoped/"
+                let vetoes = Self.excludeAnswer + (granted == nil ? [] : Self.excludeReviewers)
+                for veto in vetoes {
+                    let instruction = veto + "\nCompare delivery for FirBrook."
+                    let updated = try granted.map { try reviewerVetoPacket($0, instruction: instruction) }
+                    let text = updated?.question(for: .answer) ?? instruction
+                    let changed = proposal(review.proposal.requestID, text, updated)
+                    let preview = try await f.post(prefix + "preview", changed)
+                    let confirmation = try await f.post(prefix + "confirm", recipientReview(review, changed))
+                    for denied in [preview, confirmation] {
+                        // A stale approval (409) would not demonstrate that
+                        // the host checked the changed audience at confirm.
+                        #expect(denied.status == .unprocessableEntity, "\(prefix) \(veto)")
+                        #expect(denied.body.string?.contains(HomeComparisonAudience.notice) == true, "\(veto)")
+                        for marker in [Self.vetoMarker, "June 6", "June 9"] {
+                            #expect(denied.body.string?.contains(marker) != true)
+                        }
+                    }
+                }
+            }
+            let after = await f.service.store.snapshot()
+            #expect(after.runs.map(\.id) == before.runs.map(\.id))
+            #expect(Set(after.context.calls.keys) == Set(before.context.calls.keys))
+            let previous = before.app.chats.first { $0.id == f.target.id }?.messages.map(\.id)
+            let current = after.app.chats.first { $0.id == f.target.id }?.messages.map(\.id)
+            #expect(current == previous)
+            #expect(receiver.sent.isEmpty)
+            #expect(try await f.service.store.claimQueuedReply() == nil)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func reviewerVetoHomeAllowsAPlannerWithoutUserText(_ separate: Bool) async throws {
+        try await isolated(setupComparison: true) { f in
+            let base = try await HomeResearchComparisonTests.approvedReview(service: f.service,
+                owner: f.owner.deviceID, destination: f.target.id, modelID: f.route.modelID,
+                question: ComparisonWire.question)
+            let instruction = Self.excludePlanning[separate ? 0 : 1]
+            let originals = try #require(base.materials).map(\.text)
+            let question = Self.scopedQuestion + "\n" + instruction + "\nCheck the delivery code FirBrook."
+            var draft = ComparisonDraft(question: question, originals: originals, mode: .home)
+            draft.separateChecks = separate
+            draft.choices = [.firstAndMain, .secondAndMain, .checksAndMain, .main, .withheld, .checksAndMain, .checksAndMain]
+            let delivery = try #require(draft.delivery)
+            let proposal = HomeResearchProposal(workspaceID: base.proposal.workspaceID, requestID: UUID(),
+                chatID: f.target.id, modelID: f.route.modelID, question: delivery.question(for: .answer),
+                sources: base.proposal.sources, subagents: .v2, delivery: delivery)
+            let review = try await f.read(f.post("compare/scoped/preview", proposal), as: HomeResearchReview.self)
+            let wire = try ScopedWire(review, solo: false)
+            await wire.release(1)
+            await wire.release(2)
+            let receiver = Receiver(handoff: { data in
+                let fields = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+                let rules = try #require(fields["instructions"] as? String)
+                let planning = rules == HomeComparison.scopedPlanner
+                if planning { try #require(!separate) }
+                #expect(String(decoding: data, as: UTF8.self).contains(Self.vetoMarker) == !planning)
+                // The existing receiver also verifies exact per-source text,
+                // no source blocks in planning and both grounded reports.
+                return try await wire.reply(data)
+            })
+            let summary = try await f.read(f.post("compare/scoped/confirm", review), as: HomeResearchSummary.self)
+            let status = try await f.execute(receiver.client(.text))
+            try #require(status == .completed)
+            let detail = try await f.detail(summary.reference)
+            #expect(detail.comparisonRecord == .both && detail.answer == ComparisonWire.answer)
+            #expect(receiver.sent.count == (separate ? 3 : 4))
+        }
+    }
+
+    private func reviewerVetoSubmit(_ f: Fixture, text: String, delivery: ComparisonDelivery?) async throws -> Response {
+        let state = await f.service.store.snapshot()
+        var selection = TurnSelection(revision: state.contextRevision ?? 0)
+        selection.lookup = true
+        selection.subagents = true
+        selection.connectionID = f.route.connectionID
+        selection.modelID = f.route.modelID
+        selection.credentialRevision = f.route.credentialRevision
+        selection.preferenceRevision = state.app.settings.preferenceRevision
+        if let delivery { selection.delivery = delivery }
+        else { selection.sharedSubagentInput = SharedSubagentInput(text) }
+        let input = NewMessage(text: text, modelID: f.route.modelID, approveCloud: true,
+            cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
+            toolkitResourceID: nil, toolkitMailAccountID: nil, selection: selection,
+            expectedRoute: f.route, requestID: UUID())
+        let action = delivery == nil ? "shared-checks" : "comparison-v2"
+        return try await WorkspaceSessionTests.send(f.app, .POST, "/api/v1/chats/\(f.other.id)/\(action)",
+            token: f.peer.token, body: AppJSON.encoder().encode(input))
+    }
+
+    @Test func reviewerVetoOrdinaryWholeAndScopedCannotBeOverriddenBySharing() async throws {
+        let receiver = Receiver()
+        try await isolated(jobClient: receiver.client(.text), setupComparison: true) { f in
+            var packets: [ComparisonDelivery?] = [nil]
+            for separate in [false, true] {
+                var draft = ComparisonDraft(question: "Check delivery.", originals: Self.inlinePair, mode: .inline)
+                draft.separateChecks = separate
+                draft.shareAll()
+                let delivery = try #require(draft.delivery)
+                packets.append(delivery)
+            }
+            for approved in packets {
+                let vetoes = Self.excludeAnswer + Self.excludeReviewers + (approved == nil ? Self.excludePlanning : [])
+                for veto in vetoes {
+                    let instruction = "Check delivery for FirBrook.\n" + veto
+                    let changed = try approved.map { try reviewerVetoPacket($0, instruction: instruction) }
+                    let text = changed?.question(for: .answer) ?? instruction
+                    if changed == nil { try #require(ComparisonDraft.inline(text) == nil) }
+                    let response = try await reviewerVetoSubmit(f, text: text, delivery: changed)
+                    #expect(response.status == .badRequest, "\(veto)")
+                    #expect(response.body.string?.contains(TurnOmission.audienceNotice) == true, "\(veto)")
+                    #expect(response.body.string?.contains(Self.vetoMarker) != true)
+                }
+            }
+            let after = await f.service.store.snapshot()
+            #expect(after.runs.isEmpty && after.context.calls.isEmpty && receiver.sent.isEmpty)
+            #expect(after.app.chats.first { $0.id == f.other.id }?.messages.isEmpty == true)
+            #expect(try await f.service.store.claimQueuedReply() == nil)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func reviewerVetoOrdinaryKeepsUserTextOutOfPlanning(_ separate: Bool) async throws {
+        try await isolated(setupComparison: true) { f in
+            let question = Self.excludePlanning[separate ? 1 : 0] + "\nCheck delivery for FirBrook."
+            var draft = ComparisonDraft(question: question, originals: Self.inlinePair, mode: .inline)
+            draft.separateChecks = separate
+            draft.shareAll()
+            let delivery = try #require(draft.delivery)
+            let response = try await reviewerVetoSubmit(f, text: delivery.question(for: .answer), delivery: delivery)
+            try #require(response.status == .ok)
+            let receiver = Receiver(handoff: { body in
+                let fields = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+                let rules = try #require(fields["instructions"] as? String)
+                let encoded = String(decoding: body, as: UTF8.self)
+                let planning = rules.contains("Inline comparison planner")
+                let coordinating = rules.contains("Subagent coordinator")
+                if planning || coordinating {
+                    let input = try #require(fields["input"] as? [[String: Any]])
+                    try #require(input.count == 1)
+                    let parts = input[0]["content"] as? [[String: String]]
+                    let current = input[0]["content"] as? String ?? parts?.last?["text"]
+                    #expect(current == delivery.question(for: .planning))
+                    for marker in [Self.vetoMarker, "WillowPort", "ElmBridge", "June 6", "June 9"] {
+                        #expect(!encoded.contains(marker))
+                    }
+                    if coordinating { return #"{"action":"wait"}"# }
+                    try #require(!separate)
+                    return #"{"spawn":[{"source":"I2","focus":"requirements"},{"source":"I1","focus":"requirements"}]}"#
+                }
+                #expect(encoded.contains(Self.vetoMarker))
+                if rules.contains("Read-only subagent") {
+                    let first = rules.contains("original I1")
+                    #expect(encoded.contains("WillowPort") == first)
+                    #expect(encoded.contains("ElmBridge") != first)
+                    return first ? #"{"report":"WillowFinding","quotes":["June 6"]}"#
+                        : #"{"report":"ElmFinding","quotes":["June 9"]}"#
+                }
+                try #require(rules.contains("Inline comparison answer"))
+                #expect(encoded.contains("WillowFinding") && encoded.contains("ElmFinding"))
+                #expect(encoded.contains("WillowPort") && encoded.contains("ElmBridge"))
+                return "WillowPort promises June 6 and ElmBridge June 9."
+            })
+            let status = try await f.execute(receiver.client(.text))
+            try #require(status == .completed)
+            let rules = try receiver.sent.map { data in
+                let fields = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+                return try #require(fields["instructions"] as? String)
+            }
+            #expect(rules.filter { $0.contains("Inline comparison planner") }.count == (separate ? 0 : 1))
+            #expect(rules.filter { $0.contains("Read-only subagent") }.count == 2)
+            #expect(rules.filter { $0.contains("Inline comparison answer") }.count == 1)
+        }
+    }
+}
+#endif

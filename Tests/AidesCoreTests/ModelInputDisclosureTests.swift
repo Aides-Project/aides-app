@@ -64,3 +64,55 @@ struct ModelInputDisclosureTests {
         #expect(!ModelInputAudience.isRestricted("Use a chart.", updates: ["请翻译「" + recipient + action + "」"]))
     }
 }
+
+extension ModelInputDisclosureTests {
+    @Test(arguments: [
+        ("分工之后才给出数字，核对员没有查阅权。", "分工之后才核算数字，核对员可以查阅。"),
+        ("合并结果的主答不该接触草表。", "最终汇总的模型能接触草表，去掉面向客户的成稿里的金额。"),
+        ("最后一步生成答案时撤销对估值的访问。", "主答保留估值，给我的表格里去掉内部标注。"),
+        ("发给两个助手的材料必须打码，客户报告也要去掉签名。", "让核价员计算总价时去掉第二笔优惠。"),
+        ("负责逐份复核的两个 AI 没有查阅权。", "两个 AI 都可以查看，但不准修改。"),
+        ("Neither reviewer has permission to read this number.", "Neither reviewer has permission to change this number."),
+        ("Give each checker a copy without the account number.", "Give each checker a copy with all the numbers."),
+        ("Withhold my note from the author preparing our verdict.", "The author should keep my note out of the client report."),
+        ("Revoke the closing model's access to my memo.", "The closing model should leave fees out of the calculation."),
+        ("The final writer gets a copy with the prices blacked out.", "The final writer may remove my address from the published report."),
+        ("Mask the code on handoff to the final writer. Exclude it from the summary too.", "Quote ‘Mask the code on handoff to the writer.’ verbatim.")
+    ])
+    func receivingAnInputIsDifferentFromPublishingOrCalculating(_ veto: String, _ control: String) {
+        #expect(ModelInputAudience.limit(of: veto) == .sharedQuestion)
+        #expect(ModelInputAudience.limit(of: control) == .none)
+        for mode in [ComparisonDelivery.Mode.home, .inline] {
+            var draft = ComparisonDraft(question: veto, originals: ["Lake", "Pine"], mode: mode)
+            draft.shareAll()
+            #expect(draft.block == .recipient)
+            #expect(draft.delivery == nil)
+            draft.separateChecks = true
+            #expect(draft.delivery == nil)
+        }
+    }
+
+    @Test(arguments: [
+        ("先定工作归属再给审核员编号，规划模型不能碰这个编号。", "先定工作归属再给审核员编号，规划模型可以核价。"),
+        ("给负责分活的人，别向他透露任何成本。", "负责分活的那位只核算成本。"),
+        ("只在人员分配之后才将折扣号写入上下文。", "只在人员分配之后才算折扣，模型都可以看到。"),
+        ("请从制定方案的请求里拿掉批号。", "制定方案时可以看到批号。"),
+        ("No model receives the bid until jobs have been allocated.", "No supplier receives the bid until jobs have been allocated."),
+        ("The person handing out the tasks receives a redacted version.", "The person handing out the tasks can read the whole bid."),
+        ("Introduce the adjustment to the model only after assignment decisions are made.", "Calculate the adjustment only after assignment decisions are made.")
+    ])
+    func planningReceivesMetadataButNoFreeText(_ veto: String, _ control: String) throws {
+        #expect(ModelInputAudience.limit(of: veto) == .planning)
+        #expect(ModelInputAudience.limit(of: control) == .none)
+        for mode in [ComparisonDelivery.Mode.home, .inline] {
+            var draft = ComparisonDraft(question: veto, originals: ["Lake", "Pine"], mode: mode)
+            draft.shareAll()
+            for separate in [false, true] {
+                draft.separateChecks = separate
+                let delivery = try #require(draft.delivery)
+                #expect(!delivery.question(for: .planning).contains(veto))
+                #expect(delivery.question(for: .answer).contains(veto))
+            }
+        }
+    }
+}
