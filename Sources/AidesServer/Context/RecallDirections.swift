@@ -21,16 +21,29 @@ struct RecallDirections {
             .precomposedStringWithCompatibilityMapping.lowercased()
             .replacing(/[\u{200B}\u{2060}\u{FEFF}]/, with: "")
             .replacing(/[ \t\r\n]+/, with: " ")
+        // Repeated pasted rows cannot change a clause-local veto. Keep
+        // the read clauses in order, even when evaluating them only once.
+        var evaluated = [String: Bool]()
         for part in plain.split(whereSeparator: { "。！？；，,;!?.\n".contains($0) }) {
             let clause = String(part).trimmingCharacters(in: .whitespaces)
             guard !clause.isEmpty else { continue }
+            if let read = evaluated[clause] {
+                if read { readClauses.append(clause) }
+                continue
+            }
+            if clause.rangeOfCharacter(from: .letters) == nil {
+                readClauses.append(clause)
+                continue
+            }
             // A write veto can coexist with an independent read ban.
             // Remove a clause from read analysis only if the entire
             // prohibition was proven to apply to mutation alone.
             if clause.contains(/(?:别|不要|禁止|不得|请勿|不能|不许)(?:再)?(?:记下|保存|记录|记住|存下|写入|存入|留存)|\b(?:do not|don['’]t|never|without|no) (?:record|store|save|retain|remember|log|recording|saving|storing|retaining)\b/) {
                 prohibitSave = true
             }
-            if Self.onlyRestrictsSaving(clause) {
+            let writeOnly = Self.onlyRestrictsSaving(clause)
+            if evaluated.count < 512 { evaluated[clause] = !writeOnly }
+            if writeOnly {
                 prohibitSave = true
                 continue
             }
