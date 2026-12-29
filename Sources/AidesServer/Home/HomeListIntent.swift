@@ -522,7 +522,7 @@ extension ServerState {
             guard conversation.turns.indices.contains(index) else { return false }
             let text = conversation.turns[index].question
             if let edit = HomeListAmendment(text, in: self), edit.role == nil {
-                guard let changed = edit.applying(to: base, in: self, caller: device) else { return false }
+                guard let changed = edit.applying(to: base, in: self, caller: device, restoring: restrictions) else { return false }
                 base = changed
                 return true
             }
@@ -552,7 +552,7 @@ extension ServerState {
                 answer = .named(HomeOverviewQuery.key(name))
             }
             if let edit = HomeListAmendment(amendment, in: self) {
-                guard edit.role == .origin, let changed = edit.applying(to: base, in: self, caller: device)
+                guard edit.role == .origin, let changed = edit.applying(to: base, in: self, caller: device, restoring: restrictions)
                 else { return nil }
                 base = changed
             } else if turn.releasedRole != nil {
@@ -579,7 +579,7 @@ extension ServerState {
             let update = homeTurn(conversation.turns[index].question, initial: false)
             let answer = homeDeviceAnswer(update.request, caller: device)
             if let edit = HomeListAmendment(conversation.turns[index].question, in: self) {
-                guard edit.role == .target, let changed = edit.applying(to: base, in: self, caller: device)
+                guard edit.role == .target, let changed = edit.applying(to: base, in: self, caller: device, restoring: restrictions)
                 else { return nil }
                 base = changed
             } else if update.releasedRole != nil {
