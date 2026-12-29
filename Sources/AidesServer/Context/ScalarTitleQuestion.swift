@@ -6,6 +6,31 @@ import Foundation
 extension TitleReadIntent {
     static func scalar(_ raw: String, lists: [ComponentContextRead]) -> Resolution? {
         guard raw.utf8.count <= 768 else { return nil }
+        if let item = beforeFollowUp(raw,lists:lists) { return .bound(item) }
+        return scalarRequest(raw,lists:lists)
+    }
+
+    // Separating the next conversational step cannot authorize anything.
+    // Accept only a single, complete field request followed by a closed
+    // question about continuation. A second instruction, new source, or
+    // unresolved suffix stays with the full request for the usual checks.
+    private static func beforeFollowUp(_ text: String, lists: [ComponentContextRead]) -> Self? {
+        let end = text.trimmingCharacters(in: CharacterSet(charactersIn:"。.!！？?").union(.whitespacesAndNewlines))
+        guard let split = end.lastIndex(where: { ".!?;。！？；，,\n".contains($0) }) else { return nil }
+        let next = end[end.index(after:split)...].trimmingCharacters(in:.whitespacesAndNewlines)
+        guard next.wholeMatch(of:
+            /(?:(?:and )?then|after(?:ward(?:s)?| that)|once done) (?:please )?ask (?:me|us)(?: (?:what to do next|(?:if|whether) (?:to (?:continue|proceed)|(?:i|we) (?:want|need) (?:more|anything else|to (?:continue|proceed)))))?/.ignoresCase()) != nil ||
+            next.wholeMatch(of: /(?:查完|读完|核对完|看完)(?:之|以)?后再?问我(?:(?:是否|要不要)继续|接下来怎么做)?/) != nil
+        else { return nil }
+        let first = end[..<split].trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !first.isEmpty, !ReadConditions.requiresChoiceBeforeReading(RecallPolicy.direct(first)) else { return nil }
+        let intent = projected(first).map(Resolution.bound) ?? scalarRequest(first,lists:lists)
+        guard case let .bound(item) = intent, item.column != nil || item.presence,
+              item.projections.isEmpty, !item.allowAuthorizedSubset else { return nil }
+        return item
+    }
+
+    private static func scalarRequest(_ raw: String, lists: [ComponentContextRead]) -> Resolution? {
         let outer = RecallPolicy.direct(raw)
         // A named item in a hypothetical or a question about an earlier
         // action is not a request to inspect the current row. Do not let the

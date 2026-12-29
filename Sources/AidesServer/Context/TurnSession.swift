@@ -121,8 +121,7 @@ struct ReadConditions: Sendable {
 
     static func requiresChoiceBeforeReading(_ direct: String) -> Bool {
         let text = direct.lowercased()
-        guard text.contains("ask ") || text.contains("with me") || text.contains("with us") ||
-              text.contains("let me") || text.contains("let us") ||
+        guard text.contains("ask") || text.contains("with") || text.contains("let") || text.contains("wait") ||
               text.contains("问") || text.contains("确认") || text.contains("选") else { return false }
         let consult = #"\b(?:ask\s+(?:me|us)|(?:check|confirm|clarify)\s+with\s+(?:me|us)|let\s+(?:me|us)\s+(?:choose|pick|select|decide|confirm))\b"#
         let read = #"\b(?:look(?:ing)?\s*up|check(?:ing)?|read(?:ing)?|open(?:ing)?|fetch(?:ing)?|access(?:ing)?|search(?:ing)?|retriev(?:e|ing)|inspect(?:ing)?|query(?:ing)?|us(?:e|ing) (?:a |the )?tools?)\b"#
@@ -135,11 +134,16 @@ struct ReadConditions: Sendable {
             func found(_ pattern: String) -> Bool {
                 clause.range(of:pattern,options:.regularExpression) != nil
             }
+            // An explicit ordering can be a complete sentence on either
+            // side of the request. It does not expire at the full stop.
+            if found(#"^\s*(?:please\s+)?wait\s+for\s+(?:me|us)\s+to\s+(?:choose|select|decide|confirm|approve|pick)\b"#) ||
+               found(#"^\s*(?:请)?(?:先|等|待)"# + ask) { return true }
             if let choice = clause.range(of:consult,options:.regularExpression) {
                 if found(#"\bbefore\s+(?:you\s+)?(?:start(?:ing)?\s+)?"# + read) { return true }
                 let rest = String(clause[choice.upperBound...])
                 if rest.range(of:#"\bthen\s+"# + read,options:.regularExpression) != nil { return true }
-                if found(#"^\s*(?:please\s+)?"# + consult + #"\s+first\b"#) { return true }
+                if found(#"^\s*(?:please\s+)?first[,\s]+"# + consult) ||
+                   (found(#"^\s*(?:please\s+)?"# + consult) && rest.contains(/\bfirst\b/)) { return true }
             }
             if let choice = clause.range(of:ask,options:.regularExpression) {
                 let rest = String(clause[choice.upperBound...])
