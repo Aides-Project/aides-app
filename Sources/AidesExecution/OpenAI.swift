@@ -36,7 +36,9 @@ extension ModelClient {
             maxOutputTokens: nil, stream: true
         ))
         let events = OpenAIStream(onText: onText)
-        let bytes = try await exchangeLines(http) { line in try await events.consume(line) }
+        let bytes = try await exchangeLines(http) { line in
+            try await events.consume(line, rejectRefusal: request.rejectsProviderRefusal)
+        }
         return try await events.result(networkBytes: bytes + (http.httpBody?.count ?? 0))
     }
 }
@@ -54,15 +56,31 @@ private actor OpenAIStream {
 
     init(onText: @escaping @Sendable (String) async -> Void) { self.onText = onText }
 
-    func consume(_ line: Data) async throws {
+    func consume(_ line: Data, rejectRefusal: Bool) async throws {
         let prefix = Data("data:".utf8)
         guard line.starts(with: prefix) else { return }
         let payload = Data(line.dropFirst(prefix.count))
         if String(decoding: payload, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) == "[DONE]" { return }
         let event = try JSONDecoder().decode(Event.self, from: payload)
+        if rejectRefusal {
+            // Check before flattening blocks. A later text chunk or completed
+            // response cannot turn a typed refusal into a research report.
+            guard !event.type.hasPrefix("response.refusal."),
+                  event.response?.output?.contains(where: \.refused) != true else {
+                throw ModelExecutionError.rejected
+            }
+            if event.type.hasPrefix("response.content_part.") || event.type.hasPrefix("response.output_item.") {
+                struct Fragment: Decodable {
+                    let part: OpenAIOutput.Item.Content?
+                    let item: OpenAIOutput.Item?
+                }
+                let fragment = try JSONDecoder().decode(Fragment.self, from: payload)
+                if fragment.part?.refused == true || fragment.item?.refused == true { throw ModelExecutionError.rejected }
+            }
+        }
         switch event.type {
         case "response.output_text.delta", "response.refusal.delta":
-            if let delta = event.delta { await onText(delta) }
+            if !rejectRefusal, let delta = event.delta { await onText(delta) }
         case "response.completed":
             guard let response = event.response else { throw ModelExecutionError.unexpectedResponse }
             completed = response
@@ -107,11 +125,13 @@ private struct OpenAIOutput: Decodable {
             let type: String
             let text: String?
             let refusal: String?
+            var refused: Bool { type == "refusal" || refusal != nil }
         }
 
         let type: String
         let role: String?
         let content: [Content]?
+        var refused: Bool { type == "refusal" || content?.contains(where: \.refused) == true }
     }
 
     struct IncompleteDetails: Decodable {

@@ -8,6 +8,8 @@ extension ServerState {
     static let homeResearchInstructions = """
     Analyze only the question below. Give a plain text report in the user's language.
     Distinguish what the question establishes from assumptions and missing evidence.
+    If it refers to unavailable material, name what is missing and ask for the relevant
+    details instead of guessing or treating the analysis as complete.
     You have no tools, browsing, other messages or workspace access. Do not delegate,
     perform actions or claim to have executed or verified an external action.
     """

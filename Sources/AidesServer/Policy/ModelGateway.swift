@@ -160,8 +160,10 @@ struct ModelGateway: Sendable {
             key = try host.apiKey(for: current.keyFiles(for: connection).id(for: model))
         }
         try Task.checkCancellation()
-        return ModelRequest(provider: method.executionProvider, endpoint: url, model: model.model, apiKey: key,
+        var request = ModelRequest(provider: method.executionProvider, endpoint: url, model: model.model, apiKey: key,
             context: input, maxOutputTokens: policy.outputLimit(for: purpose), cloudMethod: method, requiresCompleteOutput: purpose != .reply)
+        request.rejectsProviderRefusal = policy.claim.isHomeResearch && purpose == .reply
+        return request
     }
 
     func account(_ usage: StoppedLocalDraft, id: UUID, owner: AttemptToken) async throws {
