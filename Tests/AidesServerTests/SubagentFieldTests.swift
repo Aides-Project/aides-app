@@ -89,7 +89,11 @@ struct SubagentFieldTests {
         var final = false
         var evidence = [String: ContextBlock]()
 
-        init(_ mode: Scenario) { self.mode = mode }
+        let question: String
+        init(_ mode: Scenario, question: String) {
+            self.mode = mode
+            self.question = question
+        }
 
         private func spawn(_ frame: Flagship.Frame) throws -> String {
             #expect(frame.reads.count == mode.targets.count)
@@ -126,7 +130,7 @@ struct SubagentFieldTests {
             if mode != .titles {
                 // An exact predicate can repeat the literal already in the
                 // question. Neither a sibling nor the coordinator gets extra rows.
-                for title in Flagship.Package.allCases.flatMap(\.titles) where !mode.question.contains(title) {
+                for title in Flagship.Package.allCases.flatMap(\.titles) where !question.contains(title) {
                     #expect(!wire.contains(title))
                 }
             }
@@ -204,8 +208,20 @@ struct SubagentFieldTests {
 
     @Test(arguments: Scenario.allCases)
     func projectEachDelegatedReadBeforeSending(_ mode: Scenario) async throws {
-        let receiver = Receiver(mode)
-        let result = try await SubagentFixture.run(mode.question, grants: "both") {
+        try await exercise(mode, question: mode.question)
+    }
+
+    @Test(arguments: [Scenario.status, .staleStatus, .broadStatus], [
+        "What is the status of the Kite task?",
+        "在任务里查「Kite」。只告诉我它的状态。"
+    ])
+    func sameFieldWhenTheReadIsDelegated(_ mode: Scenario, _ question: String) async throws {
+        try await exercise(mode, question: question)
+    }
+
+    private func exercise(_ mode: Scenario, question: String) async throws {
+        let receiver = Receiver(mode, question: question)
+        let result = try await SubagentFixture.run(question, grants: "both") {
             try await receiver.respond($0)
         }
         #expect(await receiver.planned)
