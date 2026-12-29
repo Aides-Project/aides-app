@@ -1397,6 +1397,35 @@ struct SubscriptionHistoryReplayTests {
         }
     }
 
+    @Test func oneOwnerAndAnExplicitTurnCanDisambiguateSimilarSubjects() async throws {
+        let samples = [
+            ("我对青叶书店的门牌材质最后选的是什么？",
+             ["青叶书店的门牌材质最后选玻璃。", "青叶旅店的门牌材质最后选松木。", "青叶书店的标识颜色最后选红色。"],
+             ["保留我在第2轮选定的门牌材质。", "撤回我在第2轮选定的门牌材质。", "撤回我在第4轮选定的门牌材质。",
+              "保留我在第6轮选定的标识颜色。", "改写“保留我在第2轮选定的门牌材质。”"]),
+            ("What is my final choice of sign material for Cedar Hall?",
+             ["For Cedar Hall, I chose glass for the sign material.", "For Cedar Court, I chose wood for the sign material.",
+              "For Cedar Hall, I chose red for the trim colour."],
+             ["My choice of sign material in the second exchange is still current.",
+              "My choice of sign material in the second exchange no longer applies.",
+              "I keep my sign material choice from turn 4.", "I withdraw my trim colour choice from turn 6.",
+              "Translate “I keep my sign material choice from turn 2.”"])
+        ]
+        for (question, names, changes) in samples {
+            for (i, change) in changes.enumerated() {
+                var pairs = Array(repeating: ["Draw a circle.", "Done."], count:16)
+                for (n, name) in names.enumerated() { pairs[n*2+1] = [name,"OK."] }
+                pairs[8] = [change,"Noted."]
+                let story = Story(id:.number(i), turns:pairs, ask:question, peer:true)
+                let data = try await replay(story,window:131072,text:false,lookup:true)
+                let row = try #require(JSONSerialization.jsonObject(with:data) as? [String:Any])
+                #expect(row["ok"] as? Bool == true && row["executionWireMatches"] as? Bool == true)
+                let sent = try #require(row["sent"] as? [Int])
+                #expect(sent.filter { $0 < 20 } == (i < 2 ? [2,3,16,17] : []), "\(question) \(i)")
+            }
+        }
+    }
+
     @Test func aNumberedWithdrawalCannotOpenAnotherTask() async throws {
         let change = "撤回第2轮的窗框材质决定。"
         let unrelated = "画个圆。"

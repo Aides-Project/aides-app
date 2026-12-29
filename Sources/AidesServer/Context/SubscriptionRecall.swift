@@ -164,7 +164,9 @@ struct SubscriptionRecall {
         // candidate owners. The original still needs an independently matched
         // owner and a first-person decision on this field.
         let needsWitness = winner.count == 1
-        guard !needsWitness || candidates.count == 2 else { emit(.uniqueExactHit); return nil }
+        // Count evidence *for this owner and field*, not all lexical
+        // matches. Other properties and unrelated owners cannot supply a
+        // witness. A numbered reference must point back to this exact slot.
 
         // A reference need not repeat enough terms to rank as a topic hit.
         // Resolve it only against an independently verified user choice,
@@ -214,8 +216,8 @@ struct SubscriptionRecall {
             let parts = text.split(separator: "的")
             guard parts.count == 2, parts.allSatisfy({ $0.count >= 2 }), !text.contains(/[和与或]/),
                   let range = question.range(of: text),
-                  question[..<range.lowerBound].contains(/(?:^|[，,。！？?]|关于|(?:核对|确认|查看|查|回顾|问)(?:一下|一遍)?)\s*$/),
-                  question[range.upperBound...].contains(/^\s*(?:$|[，,。！？?]|我|是|选|定)/) else { return nil }
+                  question[..<range.lowerBound].contains(/(?:^|[，,。！？?]|^我(?:们)?对|关于|(?:核对|确认|查看|查|回顾|问)(?:一下|一遍)?)\s*$/),
+                  question[range.upperBound...].contains(/^\s*(?:$|[，,。！？?]|我|是|选|定|(?:最后|最终)(?:是|选|定))/) else { return nil }
             name = String(parts[0])
             field = String(parts[1])
         }
@@ -279,7 +281,10 @@ struct SubscriptionRecall {
                 let lead = line[..<owner.lowerBound].trimmingCharacters(in: .whitespaces)
                 let directive = lead.wholeMatch(of: /(?:请)?(?:先|暂时)?[把将]/) != nil
                 let personal = lead.wholeMatch(of: /我(?:们)?(?:想|要|决定|已经|已)?(?:先|暂时|暂|最初|原来)?(?:定|选|把|将|让|为|给)/) != nil
-                guard lead.isEmpty || directive || personal else { continue }
+                // A stand-alone correction preamble modifies the following
+                // declaration. It cannot erase an attribution or condition.
+                let correction = lead.wholeMatch(of: /(?:我(?:们)?(?:要|想)?)?(?:修正|更正|改正)(?:一下)?[，,]/) != nil
+                guard lead.isEmpty || directive || personal || correction else { continue }
                 let after = line[owner.upperBound...]
                 guard !after.contains(name), !line.contains("、") else { return nil }
                 if exact.contains(i), after.hasPrefix("的" + field) {
@@ -323,12 +328,12 @@ struct SubscriptionRecall {
                 let lead = body[..<ref.range.lowerBound]
                 var rest = body[ref.range.upperBound...]
                 if lead.isEmpty {
-                    guard let action = rest.firstMatch(of: #/(?:我(?:们)?)?(?:已(?:经)?|先|现在)?(?:(?:保持|维持)?不变|保留|撤回|取消|撤销|作废|收回)$/#) else { return nil }
+                    guard let action = rest.firstMatch(of: #/[，,]?(?:我(?:们)?)?(?:已(?:经)?|先|现在|仍然?|还是)?(?:(?:保持|维持)?不变|有效的?|不算了?|保留|撤回|取消|撤销|作废|收回)$/#) else { return nil }
                     rest = rest[..<action.range.lowerBound]
                 } else {
                     guard lead.wholeMatch(of: #/(?:请|我(?:们)?)?(?:保持|维持|保留|撤回|取消|撤销|收回)(?:我(?:们)?在)?/#) != nil else { return nil }
                 }
-                if let qualifier = rest.prefixMatch(of: #/(?:我(?:们)?)?(?:选定|决定|定下|选择)的|关于|的/#) {
+                if let qualifier = rest.prefixMatch(of: #/(?:我(?:们)?)?(?:选定|决定|定下|选择|定)的|关于|的/#) {
                     rest = rest[qualifier.range.upperBound...]
                 }
                 guard !rest.isEmpty else { return nil }
@@ -339,7 +344,7 @@ struct SubscriptionRecall {
                 let phrase: Substring
                 if let op = body.prefixMatch(of: #/^(?:please |i |we )?(?:keep|retain|maintain|withdraw|retract|cancel|revoke) /#) {
                     phrase = body[op.range.upperBound...]
-                } else if let op = body.firstMatch(of: #/ (?:stands|remains unchanged|is (?:unchanged|withdrawn|revoked|cancelled))$/#) {
+                } else if let op = body.firstMatch(of: #/ (?:stands|remains unchanged|no longer applies|is (?:still current|unchanged|withdrawn|revoked|cancelled))$/#) {
                     phrase = body[..<op.range.lowerBound]
                 } else { return nil }
                 guard let ref = phrase.firstMatch(of: #/ (?:from|in|on) (?:(?:turn|exchange) #?([0-9]+)|the ([a-z]+) (?:turn|exchange))\b/#),
