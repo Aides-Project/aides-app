@@ -308,10 +308,13 @@ struct SubscriptionHistoryReplayTests {
                     } catch { return true }
                 }
                 let old = prior[position + 1].id
+                let groupUsers = prior.filter { $0.role == .user && group.contains($0.id) }
                 let checks = [
                     "pause": rejected { $0.disabledMemory = [.chat(id)] },
                     "newEpoch": rejected { $0.automaticEpochs = [.chat(id): UUID()] },
-                    "exclude": rejected { $0.contextVisibility = [first.id: 0] },
+                    "exclude": groupUsers.allSatisfy { user in
+                        rejected { $0.contextVisibility = [user.id: 0] }
+                    },
                     "withdraw": rejected { $0.context.traces[old]?.restricted = true },
                     "credential": rejected { snapshot in
                         if let i = snapshot.runs.firstIndex(where: { $0.id == old }) {
@@ -536,6 +539,53 @@ struct SubscriptionHistoryReplayTests {
             let sent = try #require(result["sent"] as? [Int])
             #expect(sent.filter { $0 < 6 } == (match ? [0,1,4,5] : []))
             #expect(result["calls"] as? Int == 1)
+            #expect(result["executionWireMatches"] as? Bool == true)
+        }
+    }
+
+    @Test func oneInterveningUserRuleNeedsEvidenceFromBothNeighbours() async throws {
+        let histories = (1...12).map { ["Garden notes for day " + String($0), "Cloudy."] }
+        let start = ["For Mira-901, the delivery is tentative until we receive a seal.", "Noted."]
+        let end = ["For Mira-901, the registrar sent the seal on Thursday.", "Noted."]
+        let question = "Is the delivery now final for Mira-901?"
+        for (rule, include) in [
+            ("The delivery only becomes final when the registrar verifies the seal.", true),
+            ("The delivery remains provisional until the registrar accepts the seal.", true),
+            ("The nursery delivery only becomes final when the registrar verifies the seal.", false),
+            ("Only water the seedlings after sunset.", false),
+            ("The delivery truck for the nursery only arrives after sunset.", false),
+            ("The delivery for Mira-902 becomes final after the registrar verifies the seal.", false),
+            ("Translate “The delivery only becomes final when the registrar verifies the seal.”", false)
+        ] {
+            let row = Story(id: .label("bridge"), turns: [start, [rule, "Noted."], end] + histories,
+                            ask: question, peer: true)
+            let data = try await replay(row, window: 32768, text: false, lookup: true)
+            let result = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+            #expect(result["ok"] as? Bool == true)
+            let sent = try #require(result["sent"] as? [Int])
+            #expect(sent.filter { $0 < 6 } == (include ? [0,1,2,3,4,5] : [0,1,4,5]))
+            #expect(result["executionWireMatches"] as? Bool == true)
+            #expect(result["calls"] as? Int == 1)
+        }
+    }
+
+    @Test func aConditionDoesNotOverrideOmissionOrPrepareANewTopic() async throws {
+        let background = (1...10).map { ["工作记录" + String($0), "晴。"] }
+        let start = ["松叶中心的签收要等印章。", "好。"]
+        let end = ["松叶中心的登记员收到了印章。", "收到。"]
+        for (rule, question, expected) in [
+            ("签收需要登记员验过印章才生效。", "松叶中心的签收目前生效了吗？", [0,1,2,3,4,5]),
+            ("溪谷中心的签收需要登记员验过印章才生效。", "松叶中心的签收目前生效了吗？", [0,1,4,5]),
+            ("签收需要登记员验过印章才生效。", "松叶中心的签收目前生效了吗？不要使用第2轮。", []),
+            ("新任务：签收需要登记员验过印章才生效。", "松叶中心的签收目前生效了吗？", [])
+        ] {
+            let row = Story(id: .label("predicate"), turns: [start, [rule, "好。"], end] + background,
+                            ask: question, peer: false)
+            let data = try await replay(row, window: 65536, text: false, lookup: true)
+            let result = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+            #expect(result["ok"] as? Bool == true)
+            let sent = try #require(result["sent"] as? [Int])
+            #expect(sent.filter { $0 < 6 } == expected)
             #expect(result["executionWireMatches"] as? Bool == true)
         }
     }
