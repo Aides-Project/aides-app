@@ -258,6 +258,107 @@ class SubagentRelay(TestCase):
         with self.assertRaises(FileExistsError):
             relay.submit(step, b"replacement")
 
+    def test_unscoped_team_requires_explicit_mode_and_never_exposes_old_question_file(self):
+        cases = [("run", [], "reviewRequired", "sharedInputRequired"),
+                 ("run", ["--team"], "reviewRequired", "sharedInputRequired"),
+                 ("home", ["--subagents"], "reviewRequired", "scopedComparisonRequired"),
+                 ("run", ["--team", "--shared"], "sharedInput", "grantRejected"),
+                 ("run", ["--team", "--legacy-replay"], "legacyReplay", "sourceConflict"),
+                 ("home", ["--subagents", "--legacy-replay"], "legacyReplay", "delegationDeclined")]
+        for cmd, flags, marker, kind in cases:
+            question = "Never echo this synthetic team question."
+            args = ["subagents.py", cmd, "--bundle", "/fixture", "--sha256", "f"*64,
+                    "--question", question, "--show-bodies", *flags]
+            if cmd == "run":
+                args.extend(["--grants", "tasks", "--repos", str(self.root)])
+            def launch(command, **kwargs):
+                env = kwargs["env"]
+                self.assertEqual(env["AIDES_SUBAGENT_INPUT"], marker)
+                self.assertNotIn("AIDES_SUBAGENT_AUDIENCE", env)
+                self.assertEqual(env["AIDES_SUBAGENT_GRANTS"], "none" if cmd == "home" else "tasks")
+                root = Path(env["TMPDIR"])
+                self.assertEqual((root / "team-input.txt").read_text(), question)
+                for legacy in ("question.txt", "draft.txt", "choices.json"):
+                    self.assertFalse((root / legacy).exists())
+                mode = dict(realtime=False, noLookup=False)
+                mode[marker] = True
+                if cmd == "home":
+                    mode.update(home=True, team=True, withdrawS1=False, withdrawS2=False)
+                write(root / "mode.json", json.dumps(mode).encode())
+                write(root / "started.txt", b"started")
+                write(root / "diagnostic.json", json.dumps(dict(kind=kind, frames=[], dispatched=0)).encode())
+                child = mock.Mock(returncode=0)
+                child.poll.return_value = 0
+                return child
+            output = StringIO()
+            with mock.patch.object(relay.os, "umask"), mock.patch.object(relay.sys, "argv", args), \
+                 mock.patch.object(relay.home, "verified_binary", return_value="dummy"), \
+                 mock.patch.object(relay.shutil, "which", return_value="node"), mock.patch.object(relay.subprocess, "run"), \
+                 mock.patch.object(relay.subprocess, "Popen", side_effect=launch) as called, \
+                 redirect_stdout(output), self.assertRaises(relay.Diagnostic) as error:
+                relay.main()
+            called.assert_called_once()
+            self.assertEqual(error.exception.fields, dict(kind=kind, dispatched=0))
+            prefix, json_line = output.getvalue().strip().split(" ", 1)
+            self.assertEqual(prefix, "DIAGNOSTIC")
+            self.assertNotIn(question, json_line)
+            self.assertTrue(json.loads(json_line)[marker])
+
+    def test_shared_and_legacy_options_never_imply_a_grant_or_override_scoped_inputs(self):
+        invalid = dict(run=[["--shared"], ["--legacy-replay"], ["--team", "--shared", "--legacy-replay"],
+                            ["--team", "--share"], ["--team", "--shared", "--solo"],
+                            ["--team", "--legacy-replay", "--no-lookup"],
+                            ["--team", "--shared", "--grants", "none", "--choices", "main"],
+                            ["--team", "--legacy-replay", "--grants", "none", "--choices", "main"]],
+                       home=[["--legacy-replay"], ["--subagents", "--shared"],
+                             ["--subagents", "--legacy-replay", "--choices", "main"]])
+        with mock.patch.object(relay.os, "umask"), mock.patch.object(relay.sys, "stderr", StringIO()), \
+             mock.patch.object(relay, "run") as run:
+            for cmd, items in invalid.items():
+                for flags in items:
+                    args = ["subagents.py", cmd, "--bundle", "/fixture", "--sha256", "f"*64,
+                            "--question", "Synthetic question.", *flags]
+                    with mock.patch.object(relay.sys, "argv", args), self.assertRaises(SystemExit):
+                        relay.main()
+            run.assert_not_called()
+
+    def test_team_marker_must_match_before_step_and_on_receipt(self):
+        child = mock.Mock(returncode=0)
+        child.poll.return_value = 0
+        mode = dict(realtime=False, noLookup=False)
+        for marker in relay.INPUT_MODES:
+            for fields in (mode, dict(mode, sharedInput=True, legacyReplay=True), dict(mode, reviewRequired=True)):
+                write(self.root / "mode.json", json.dumps(fields).encode())
+                output = StringIO()
+                with redirect_stdout(output), self.assertRaises(SystemExit):
+                    relay.monitor(child, self.root, 1, True, input_mode=marker)
+                self.assertEqual(output.getvalue(), "")
+        expected = dict(mode, sharedInput=True)
+        write(self.root / "mode.json", json.dumps(expected).encode())
+        row = self.report()
+        for fields in (mode, dict(mode, legacyReplay=True), dict(expected, legacyReplay=True)):
+            write(self.root / "summary.json", json.dumps(dict(row, **fields)).encode())
+            with redirect_stdout(StringIO()), self.assertRaises(SystemExit):
+                relay.monitor(child, self.root, 1, False, input_mode="sharedInput")
+        write(self.root / "summary.json", json.dumps(dict(row, **expected)).encode())
+        with redirect_stdout(StringIO()):
+            self.assertTrue(relay.monitor(child, self.root, 1, False, input_mode="sharedInput")["sharedInput"])
+
+    def test_review_refusals_bound_to_mode_and_origin(self):
+        self.no_requests()
+        with relay.directory(self.root) as root:
+            for home in (True, False):
+                kind = "scopedComparisonRequired" if home else "sharedInputRequired"
+                row = dict(kind=kind, dispatched=0, frames=[])
+                for comparison, required, data in ((home, False, row), (not home, True, row),
+                                                   (home, True, dict(row, reason="private")),
+                                                   (home, True, dict(row, dispatched=1))):
+                    write(self.root / "diagnostic.json", json.dumps(data).encode())
+                    with self.assertRaises(SystemExit) as err:
+                        relay.verified_diagnostic(root, {}, comparison=comparison, team=True, review_required=required)
+                    self.assertNotIsInstance(err.exception, relay.Diagnostic)
+                    self.assertNotIn("private", str(err.exception))
+
     def test_home_runs_without_components_and_never_selects_api(self):
         argv = ["subagents.py", "home", "--bundle", "/fixture", "--sha256", "f"*64,
                 "--question", "Which quote?", "--first", 'Alpha "Q"\n13 units', "--second", "Beta 14"]
@@ -274,8 +375,9 @@ class SubagentRelay(TestCase):
             self.assertEqual((root / "source-1.txt").read_bytes(), b'Alpha "Q"\n13 units')
             self.assertEqual((root / "source-2.txt").read_bytes(), b"Beta 14")
             write(root / "started.txt", b"started")
+            self.assertEqual(env["AIDES_SUBAGENT_INPUT"], "legacyReplay")
             write(root / "mode.json", b'{"home":true,"team":true,"withdrawS1":false,"withdrawS2":true,'
-                                      b'"realtime":true,"noLookup":false}')
+                                      b'"realtime":true,"noLookup":false,"legacyReplay":true}')
             write(root / "diagnostic.json", b'{"kind":"notClaimed","frames":[],"dispatched":0}')
             child = mock.Mock(returncode=0)
             child.poll.return_value = 0
@@ -288,11 +390,13 @@ class SubagentRelay(TestCase):
                 with mock.patch.object(relay.sys, "argv", argv + extra), self.assertRaises(SystemExit):
                     relay.main()
             launch.assert_not_called()
-            extra = ["--subagents", "--withdraw", "S2", "--realtime"]
+            extra = ["--subagents", "--withdraw", "S2", "--realtime", "--legacy-replay"]
             output = StringIO()
             with mock.patch.object(relay.sys, "argv", argv + extra), redirect_stdout(output), self.assertRaises(relay.Diagnostic):
                 relay.main()
             self.assertIn('"home": true', output.getvalue())
+            self.assertIn('"legacyReplay": true', output.getvalue())
+            self.assertIn('"kind": "notClaimed"', output.getvalue())
             self.assertNotIn("Alpha", output.getvalue())
             launch.assert_called_once()
             node.assert_not_called()
@@ -512,7 +616,7 @@ class SubagentRelay(TestCase):
             if separate:
                 invalid.append(grant)
             if not home:
-                invalid.extend([grant, grant + ["--solo", "--choices", "main"],
+                invalid.extend([grant + ["--solo", "--choices", "main"],
                                 ["--team", "--grants", "both", "--choices", "main"]])
             def launch(command, **params):
                 env = params["env"]
@@ -869,13 +973,14 @@ class SubagentRelay(TestCase):
     def test_cli_rejection_never_retries_or_prints_private_content(self):
         def rejected(command, **kwargs):
             root = Path(kwargs["env"]["TMPDIR"])
+            write(root / "mode.json", b'{"realtime":false,"noLookup":false,"sharedInput":true}')
             write(root / "started.txt", b"started")
             write(root / "diagnostic.json", b'{"kind":"grantRejected","frames":[],"dispatched":0}')
             child = mock.Mock(returncode=0)
             child.poll.return_value = 0
             return child
         args = ["subagents.py", "run", "--bundle", "/fixture", "--sha256", "f" * 64,
-                "--question", "Never echo this.", "--repos", str(self.root)]
+                "--question", "Never echo this.", "--repos", str(self.root), "--team", "--shared"]
         output = StringIO()
         with mock.patch.object(relay.sys, "argv", args), mock.patch.object(relay.os, "umask"), \
              mock.patch.object(relay.home, "verified_binary", return_value="dummy"), \
@@ -891,7 +996,7 @@ class SubagentRelay(TestCase):
         self.assertNotIn("SUMMARY", output.getvalue())
         prefix, data = output.getvalue().split(" ", 1)
         self.assertEqual(prefix, "DIAGNOSTIC")
-        self.assertEqual(json.loads(data), dict(kind="grantRejected", authorization="synthetic",
+        self.assertEqual(json.loads(data), dict(kind="grantRejected", authorization="synthetic", sharedInput=True,
                                                dispatched=0, grants="both", solo=False, binarySHA256="f" * 64))
 
     def test_timeout_before_first_request(self):

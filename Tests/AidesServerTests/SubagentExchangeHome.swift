@@ -26,6 +26,7 @@ struct OfflineHomeReport: Encodable {
     let realtime: Bool
     let scoped: Bool?
     let separate: Bool?
+    let legacyReplay: Bool?
     let team: Bool
     let withdrawS1: Bool
     let withdrawS2: Bool
@@ -141,6 +142,14 @@ struct HomeSubagentExchange {
 
     @Test func handoff() async throws {
         guard let session = try OfflineSubagentSession.start(home: true) else { return }
+        if session.inputMode == .legacyReplay {
+            try await HomeLegacyComparison.$allowReplay.withValue(true) { try await run(session) }
+        } else {
+            try await run(session)
+        }
+    }
+
+    private func run(_ session: OfflineSubagentSession) async throws {
         let input = try #require(session.comparison)
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -180,7 +189,10 @@ struct HomeSubagentExchange {
             review = try await service.researchPreview(proposal, device: owner)
         } catch let refusal as Abort {
             let reason: OfflineSubagentSession.HomeRefusal
-            if refusal.status == .badRequest, refusal.reason == TurnOmission.cloudRangeNotice {
+            if session.inputMode == .reviewRequired, proposal.subagents == .v1, proposal.delivery == nil,
+               refusal.status == .conflict, refusal.reason == HomeLegacyComparison.notice {
+                reason = .scopedComparisonRequired
+            } else if refusal.status == .badRequest, refusal.reason == TurnOmission.cloudRangeNotice {
                 reason = .cloudRangeReview
             } else if refusal.status == .badRequest, refusal.reason == TurnOmission.localProcessingNotice {
                 reason = .localProcessingOnly
@@ -202,9 +214,11 @@ struct HomeSubagentExchange {
             let after = await service.store.snapshot()
             try #require(after.runs.count == setup.runs.count && after.context.calls.count == setup.context.calls.count)
             try #require(!after.runs.contains { $0.submissionID == proposal.requestID })
+            try #require(after.app.chats.first { $0.id == destination }?.messages.isEmpty == true)
             try session.refusedHomeRequest(reason)
             return
         }
+        guard session.inputMode != .reviewRequired else { throw OfflineSubagentSession.Failure.invalidSession }
         try #require(review.proposal == proposal && review.materials == originals)
         try #require(review.route.method == .chatGPTSubscription && review.route.modelID == model.id)
         let receipt: HomeResearchSummary
@@ -280,7 +294,8 @@ struct HomeSubagentExchange {
             comparisonRecord = detail.comparisonRecord
         }
         try session.finishHome(.init(realtime: session.realtime, scoped: delivery == nil ? nil : true,
-            separate: separate ? true : nil, team: input.team,
+            separate: separate ? true : nil, legacyReplay: session.inputMode == .legacyReplay ? true : nil,
+            team: input.team,
             withdrawS1: input.withdrawal == "S1", withdrawS2: input.withdrawal == "S2",
             withdrawn: withdrawal.complete ? input.withdrawal : nil, taskID: receipt.id, status: status, answer: answer,
             comparisonRecord: comparisonRecord, subagents: receipt.subagents, requestsSent: calls.count,

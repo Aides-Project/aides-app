@@ -13,6 +13,9 @@ offer independent checks. 'refuse STEP_DIRECTORY' simulates a typed refusal.
 For scoped comparisons use 'run --team --grants none' or 'home --subagents'
 with --choices, one comma-separated audience per condition in the draft.
 Add --separate to request both checks directly without a planning frame.
+For ordinary run --team, use --shared only if the complete synthetic question
+is approved for every assistant. --legacy-replay is a test-only historical
+control. Without a choice, unscoped team requests test the real host rejection.
 DIAGNOSTIC with a nonzero exit is not a verified model exchange. In particular,
 grantRejected means the host refused the synthetic read-only authorization.
 No alternative permissions or model will be tried.
@@ -44,6 +47,21 @@ RAW_LIMIT = 2 * 1_048_576  # ModelTransport.maximumResponseBytes
 API_MODEL = "gpt-6.3-astra"
 SANDBOX = ["/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)(deny network*)"]
 AUDIENCES = ("firstAndMain", "secondAndMain", "checksAndMain", "main", "withheld")
+INPUT_MODES = ("reviewRequired", "sharedInput", "legacyReplay")
+
+
+def team_input(args):
+    """Bind each whole-question experiment to a distinct host acknowledgement."""
+    if getattr(args, "choices", None) is not None:
+        return None
+    if getattr(args, "cmd", "run") == "home":
+        if not args.subagents:
+            return None
+    elif args.solo or getattr(args, "no_lookup", False):
+        return None
+    if getattr(args, "shared", False):
+        return "sharedInput"
+    return "legacyReplay" if getattr(args, "legacy_replay", False) else "reviewRequired"
 
 
 def audiences(value):
@@ -254,13 +272,19 @@ def verified_summary(root, requests):
     return summary
 
 
-def verified_diagnostic(root, requests, *, comparison=False, team=False, scoped=False):
+def verified_diagnostic(root, requests, *, comparison=False, team=False, scoped=False, review_required=False):
     # Never echo diagnostic.json. Only constrained enums, counts and flags may leave the session.
     row = json.loads(read_file(root, "diagnostic.json"))
     if not isinstance(row, dict) or type(row.get("dispatched")) is not int or row["dispatched"] != len(requests):
         raise SystemExit("Invalid diagnostic receipt.")
     kind = row.get("kind")
     verify_frames(root, requests, row.get("frames"), timed_out=kind == "operatorTimeout")
+    if kind in ("sharedInputRequired", "scopedComparisonRequired"):
+        expected = "scopedComparisonRequired" if comparison else "sharedInputRequired"
+        if (not review_required or scoped or kind != expected or (comparison and not team)
+                or requests or set(row) != {"kind", "frames", "dispatched"}):
+            raise SystemExit("Invalid team input refusal.")
+        return Diagnostic(kind, dispatched=0)
     if kind in ("noOriginalPair", "incompleteAudience", "invalidAudience"):
         if (not scoped or (comparison and kind == "noOriginalPair")
                 or requests or set(row) != {"kind", "frames", "dispatched"}):
@@ -458,10 +482,16 @@ class ScopedComparison:
         return role
 
 
-def monitor(child, path, timeout, show_bodies, *, api=False, realtime=False, no_lookup=False, comparison=None, scope=None):
+def monitor(child, path, timeout, show_bodies, *, api=False, realtime=False, no_lookup=False, comparison=None,
+            scope=None, input_mode=None):
     requests = {}
     steps = {}
     mode = dict(realtime=realtime, noLookup=no_lookup)
+    if input_mode:
+        if (input_mode not in INPUT_MODES or scope or no_lookup
+                or (comparison and (not comparison.subagents or input_mode == "sharedInput"))):
+            raise SystemExit("Invalid team input mode.")
+        mode[input_mode] = True
     scoped = None
     if scope:
         mode["scoped"] = True
@@ -481,6 +511,8 @@ def monitor(child, path, timeout, show_bodies, *, api=False, realtime=False, no_
                     if "request.json" not in os.listdir(fd):
                         continue  # Published atomically after progress.json.
                     verify_mode(root, mode)
+                    if input_mode == "reviewRequired":
+                        raise SystemExit("A request escaped the required team input review.")
                     body = read_file(fd, "request.json")
                     if api:
                         require_api_request(body)
@@ -511,8 +543,10 @@ def monitor(child, path, timeout, show_bodies, *, api=False, realtime=False, no_
             if "summary.json" in files or home.read_file(root, "started.txt") != b"started":
                 raise SystemExit("Conflicting or unbound reports.")
             raise verified_diagnostic(root, requests, comparison=comparison is not None, team=mode.get("team", False),
-                                      scoped=scope is not None)
+                                      scoped=scope is not None, review_required=input_mode == "reviewRequired")
         summary = verified_summary(root, requests)
+        if any(summary.get(key) is not mode.get(key) for key in INPUT_MODES):
+            raise SystemExit("The reported team input mode differs from this run.")
         if summary.get("route", "subscription") != ("openai" if api else "subscription"):
             raise SystemExit("The reported route differs from this run.")
         if any(summary.get(key, None if bound else False) is not value for key, value in mode.items()):
@@ -611,6 +645,7 @@ def run(args):
         raise Diagnostic("binaryInvalid") from None
     question = args.question.encode("utf-8")
     scoped = getattr(args, "choices", None) is not None
+    input_mode = team_input(args)
     limit = 32768 if scoped else 4096
     if not valid_text(question, limit) or not 1 <= args.timeout <= 600:
         raise SystemExit(f"Supply 1 to {limit} bytes of synthetic text and a timeout of 1 to 600 seconds.")
@@ -653,8 +688,11 @@ def run(args):
             env["AIDES_SUBAGENT_AUDIENCE"] = "3" if getattr(args, "separate", False) else "2"
             with os.fdopen(os.open(root / "choices.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as out:
                 out.write(json.dumps(args.choices).encode())
-        # Older bundles must never be able to submit the unsent draft.
-        name = "draft.txt" if scoped else "question.txt"
+        # Old bundles understand neither the scopes nor the shared-input
+        # marker. Never give them an ordinary question to submit instead.
+        if input_mode:
+            env["AIDES_SUBAGENT_INPUT"] = input_mode
+        name = "draft.txt" if scoped else ("team-input.txt" if input_mode else "question.txt")
         with os.fdopen(os.open(root / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as out:
             out.write(question)
         api = getattr(args, "api", False)
@@ -677,7 +715,8 @@ def run(args):
         try:
             summary = monitor(child, root, args.timeout, args.show_bodies,
                               api=api, realtime=realtime, no_lookup=no_lookup,
-                              **({"comparison": args} if comparison else {}), **({"scope": args} if scoped else {}))
+                              **({"comparison": args} if comparison else {}), **({"scope": args} if scoped else {}),
+                              **({"input_mode": input_mode} if input_mode else {}))
         finally:
             if child.poll() is None:
                 (root / "cancel").touch(mode=0o600)
@@ -697,14 +736,15 @@ def main():
     os.umask(0o077)
     cli = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     actions = cli.add_subparsers(dest="cmd", required=True)
-    runner = actions.add_parser("run")
+    runner = actions.add_parser("run", allow_abbrev=False)
     runner.add_argument("--bundle", type=Path, required=True)
     runner.add_argument("--sha256", required=True)
     runner.add_argument("--question", required=True)
     runner.add_argument("--grants", choices=["both", "tasks", "notes", "none"],
                         help="Default: both, or none when --no-lookup is set.")
     runner.add_argument("--solo", action="store_true")
-    runner.add_argument("--team", action="store_true", help="Use --grants none and --choices for two inline originals.")
+    runner.add_argument("--team", action="store_true", help="Request read-only checks. No implicit input approval.")
+    runner.add_argument("--shared", action="store_true", help="Confirm all assistants may see the full synthetic question.")
     runner.add_argument("--choices", type=audiences, help="One approved audience per comparison condition.")
     runner.add_argument("--api", action="store_true", help="Use the offline OpenAI Responses API fixture.")
     runner.add_argument("--realtime", action="store_true", help="Keep lookup deadlines running during handoffs.")
@@ -712,7 +752,7 @@ def main():
     runner.add_argument("--timeout", type=int, default=300)
     runner.add_argument("--repos", type=Path, default=Path(home.LOCK).parent)
     runner.add_argument("--show-bodies", action="store_true")
-    comparison = actions.add_parser("home", help="Run an isolated two-source ChatGPT subscription comparison.")
+    comparison = actions.add_parser("home", allow_abbrev=False, help="Run an isolated two-source ChatGPT subscription comparison.")
     comparison.add_argument("--bundle", type=Path, required=True)
     comparison.add_argument("--sha256", required=True)
     comparison.add_argument("--question", required=True)
@@ -726,6 +766,7 @@ def main():
     comparison.add_argument("--show-bodies", action="store_true")
     comparison.set_defaults(api=False, no_lookup=False, grants="none", solo=False)
     for action in (runner, comparison):
+        action.add_argument("--legacy-replay", action="store_true", help="Test-only replay of pre-review team behavior.")
         action.add_argument("--separate", action="store_true", help="Request both checks directly. Requires --choices.")
     actions.add_parser("fail").add_argument("step", type=Path)
     actions.add_parser("refuse").add_argument("step", type=Path)
@@ -736,9 +777,15 @@ def main():
     if args.cmd in ("run", "home"):
         if args.separate and args.choices is None:
             cli.error("--separate requires explicit --choices.")
-        if args.cmd == "run" and (args.team != (args.choices is not None) or
-                                  (args.team and (args.grants != "none" or args.solo or args.no_lookup))):
-            runner.error("Scoped inline checks require --team --grants none --choices without --solo or --no-lookup.")
+        if args.legacy_replay and (args.choices is not None or not (args.team if args.cmd == "run" else args.subagents)):
+            cli.error("--legacy-replay requires run --team or home --subagents without --choices.")
+        if args.cmd == "run":
+            if args.team and (args.solo or args.no_lookup):
+                runner.error("--team conflicts with --solo and --no-lookup.")
+            if args.choices is not None and (not args.team or args.grants != "none"):
+                runner.error("Scoped inline checks require --team --grants none --choices.")
+            if args.shared and (not args.team or args.choices is not None or args.legacy_replay):
+                runner.error("--shared requires --team without --choices or --legacy-replay.")
         if args.cmd == "home" and args.choices is not None and not args.subagents:
             comparison.error("--choices requires --subagents.")
         if args.cmd == "home" and args.withdraw and not args.subagents:
@@ -760,6 +807,9 @@ def main():
                 fields["scoped"] = True
             if args.separate:
                 fields["separate"] = True
+            input_mode = team_input(args)
+            if input_mode:
+                fields[input_mode] = True
             if args.realtime or args.no_lookup:
                 fields.update(realtime=args.realtime, noLookup=args.no_lookup)
             if fields["kind"] != "binaryInvalid":
