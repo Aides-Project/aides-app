@@ -1,0 +1,134 @@
+#if DEBUG
+import AidesCore
+import Foundation
+import Testing
+@testable import AidesServer
+
+/// The host test supplies a confirmed enum and UUID, never a model proposal.
+/// The real page scanner is local to homeOverviewPage. Until it accepts an
+/// edit directly, compare its fixed text transport with the typed mutation
+/// and require identical cursor positions, scope, rows and persisted pins.
+struct HomeConfirmedChangeTests {
+    private func fixture() async throws -> HomeReplayHost {
+        var tasks = [[String: String]]()
+        for status in ["failed", "queued"] {
+            for (from, origin) in ["owner", "peer"].enumerated() {
+                for (to, target) in ["owner", "peer"].enumerated() {
+                    tasks.append(["id": "\(status.prefix(1))\(from)\(to)", "title": "Parcel",
+                                  "status": status, "device": origin, "target": target])
+                }
+            }
+        }
+        let data = try JSONSerialization.data(withJSONObject: [
+            "id": "confirmed-field", "fixture": "tasks", "tasks": tasks, "events": []
+        ])
+        return try await HomeReplayHost(JSONDecoder().decode(HomeReplay.Story.self, from: data))
+    }
+
+    private func members(_ plan: HomeReplyPlan, _ ids: [String], _ host: HomeReplayHost) throws {
+        let expected = try Set(ids.map { try host.taskID($0) })
+        try #require(!plan.supportsGeneration && plan.page.issue == nil && plan.page.scope != nil)
+        #expect(plan.page.totalMatches == expected.count && plan.tasks.count == expected.count)
+        #expect(Set(plan.tasks.map(\.taskID)) == expected)
+        #expect(Set(plan.page.aggregateTasks.keys) == expected)
+    }
+
+    @Test(arguments: [false, true])
+    func confirmedEditsKeepTheOtherFieldsAfterReopen(_ asPeer: Bool) async throws {
+        let host = try await fixture()
+        defer { host.cleanup() }
+        let caller = asPeer ? host.peer : host.owner
+        let other = asPeer ? host.owner : host.peer
+        var service = host.service
+        let initial = await service.store.snapshot()
+        var ask = HomeAgentAction(workspaceID: try #require(initial.workspaceID), action: .ask)
+        let thread = UUID()
+        ask.conversationID = thread
+        ask.question = "List failed tasks from Studio assigned to Studio"
+        let start = try HomeReplyPlan(ask, in: initial, device: caller, now: .now)
+        try members(start, ["f00"], host)
+        _ = try await service.homeAction(ask, device: caller)
+
+        // Excluding a device has its own production path. Seed that
+        // predicate independently and prove later edits keep it, even
+        // when it contradicts the sole selected target and produces zero.
+        let exclusion: HomeExclusion? = asPeer ? .target(host.peer) : nil
+        if asPeer {
+            ask.question = "Except those assigned to MacBook."
+            let state = await service.store.snapshot()
+            let omit = try HomeReplyPlan(ask, in: state, device: caller, now: .now)
+            try members(omit, ["f00"], host)
+            try #require(omit.page.restrictions?.exclusion == exclusion)
+            _ = try await service.homeAction(ask, device: caller)
+        }
+        let edits: [(HomeListAmendment, String, [String])] = [
+            (.replace(.target, host.peer), "Keep everything else, change the target to MacBook.", ["f01"]),
+            (.replace(.origin, host.peer), "Keep the other filters, switch the origin device to MacBook.", ["f11"]),
+            (.status(.queued), "重新查询，把状态改为排队。", ["q11"]),
+            (.remove(.origin), "其余条件不变，解除发起端限制。", ["q01", "q11"]),
+            (.remove(.target), "Clear the target filter, keep the other filters.", ["q00", "q01", "q10", "q11"])
+        ]
+        for (edit, command, unrestricted) in edits {
+            let state = await service.store.snapshot()
+            ask.question = command
+            let probe = try #require(try HomeControlReplay(ask, id: "edit", state: state, device: caller, now: .now))
+            let foreign = try HomeControlReplay(ask, id: "edit", state: state, device: other, now: .now)
+            #expect(foreign == nil)
+            let changed = try #require(edit.applying(to: probe.base, in: state, caller: caller))
+            let expected = HomeSearchRestrictions(query: changed, selected: changed.resolveDevice(in: state, caller: caller))
+            #expect(expected.exclusion == exclusion)
+            try #require(HomeListAmendment(command, in: state) == edit)
+            let plan = try HomeReplyPlan(ask, in: state, device: caller, now: .now)
+            let next = plan.conversation.turns.count
+            try #require(plan.page.refreshedSearch == probe.cursor.search && plan.page.restrictions == expected)
+            #expect(plan.page.originFilter == (edit.role == .origin ? next : probe.cursor.originFilter))
+            #expect(plan.page.targetFilter == (edit.role == .target ? next : probe.cursor.targetFilter))
+            #expect(plan.page.statusFilter == (edit.role == nil ? next : probe.cursor.statusFilter))
+            let ids = asPeer ? unrestricted.filter { $0.hasSuffix("0") } : unrestricted
+            try members(plan, ids, host)
+            try #require(probe.stillValid(plan, in: state, now: .now))
+            let saved = try await service.homeAction(ask, device: caller)
+            let turn = try #require(saved.conversations.first(where: { $0.id == thread })?.turns.last)
+            #expect((turn.tasks ?? []) == plan.tasks)
+
+            service = try await AidesService(host: service.host)
+            try await service.homeTick(now: .now)
+            let reopened = await service.store.snapshot()
+            ask.question = "How many in total?"
+            let count = try HomeReplyPlan(ask, in: reopened, device: caller, now: .now)
+            #expect(count.page.countOnly && count.page.scope == plan.page.scope && count.page.restrictions == expected)
+            try members(count, ids, host)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func losingTheOriginalProofStopsADisjointChange(_ revokeDevice: Bool) async throws {
+        let host = try await fixture()
+        defer { host.cleanup() }
+        let service = host.service
+        let initial = await service.store.snapshot()
+        var ask = HomeAgentAction(workspaceID: try #require(initial.workspaceID), action: .ask)
+        ask.conversationID = UUID()
+        ask.question = "List failed tasks from Studio assigned to MacBook"
+        _ = try await service.homeAction(ask, device: host.owner)
+        ask.question = "Keep everything else, change the target to Studio."
+        let state = await service.store.snapshot()
+        let offer = try #require(try HomeControlReplay(ask, id: "offer", state: state, device: host.owner, now: .now))
+        let plan = try HomeReplyPlan(ask, in: state, device: host.owner, now: .now)
+        try members(plan, ["f00"], host)
+        try #require(offer.stillValid(plan, in: state, now: .now))
+        if revokeDevice {
+            _ = try await service.revoke(host.peer, deviceID: host.owner)
+        } else {
+            try await HomeReplayTasks.change("pauseTaskSource", task: host.taskID("f01"), on: service,
+                                             device: host.owner, value: true)
+        }
+        let current = await service.store.snapshot()
+        #expect(!offer.stillValid(plan, in: current, now: .now))
+        let renewed = try HomeControlReplay(ask, id: "renew", state: current, device: host.owner, now: .now)
+        #expect(renewed == nil)
+        let blocked = try HomeReplyPlan(ask, in: current, device: host.owner, now: .now)
+        #expect(blocked.tasks.isEmpty && blocked.page.totalMatches == nil && !blocked.supportsGeneration)
+    }
+}
+#endif
