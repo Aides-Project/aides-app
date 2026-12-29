@@ -89,11 +89,12 @@ struct RecallDirections {
         guard here else { return false }
         // "For this turn alone" is an expiry on attached material.
         // A negated request to rely on a single source is not an order.
-        guard !clause.contains(/\bfor (?:this|the current) turn (?:only|alone)\b|\b(?:did not|didn['’]t|never) (?:ask|tell|instruct) you to (?:rely|focus|use|consider)\b/) else { return false }
+        let source = clause.replacing(/\bfor (?:this|the current) turn (?:only|alone)\b/,with:" ")
+            .replacing(/\b(?:(?:did not|didn['’]t|never) (?:ask|tell|instruct)|never (?:asked|told|instructed)) you to (?:rely on|focus on|use|consider) this (?:message|question|input) alone\b/,with:" ")
         if clause.contains(/(?:唯一(?:的)?(?:来源|材料|资料|依据)|(?:只有|仅有)(?:我)?(?:本|这|当前)|(?:仅|只)(?:能|可)?(?:按|用|从|凭|根据|看|参考|给模型看|传|提交)(?:我)?(?:本|这|当前|我(?:刚|现在)写的)|(?:单独|仅仅?)把(?:本条|这条|当前问题)|(?:以外|之外)的?(?:任何|其他)(?:资料|来源|信息))/) {
             return !clause.contains(/(?:外|以外|之外)(?:也|还)|(?:和|以及|加上)(?:所选|附件|已有|项目|保存|历史)/)
         }
-        return clause.contains(/\b(?:sole|only|exclusive) (?:source|input|material|evidence)\b|\bis all (?:that )?you (?:may|can|should) (?:use|see|consult)\b|\b(?:only|solely|exclusively) (?:consider|use|consult|read|refer to|look at) (?:the (?:words|text|information|content) (?:in|of) )?(?:this|the current|what i)\b|\b(?:message|question|input|note|prompt|turn) (?:and nothing else|by itself|alone)\b/)
+        return source.contains(/\b(?:sole|only|exclusive) (?:source|input|material|evidence)\b|\bis all (?:that )?you (?:may|can|should) (?:use|see|consult)\b|\b(?:only|solely|exclusively) (?:consider|use|consult|read|refer to|look at) (?:the (?:words|text|information|content) (?:in|of) )?(?:this|the current|what i)\b|\b(?:message|question|input|note|prompt|turn) (?:and nothing else|by itself|alone)\b/)
     }
 
     // Discard a complete write-only clause from the legacy memory veto,
