@@ -77,12 +77,12 @@ struct SubscriptionGuideScopeTests {
             let input = NewMessage(text:question,modelID:model.id,approveCloud:true,cloudPreferenceRevision:nil,
                 computerObservation:nil,attachments:nil,toolkitResourceID:nil,toolkitMailAccountID:nil,selection:selection)
             let prefix = "GuideScope \(table.rawValue) \(variation.rawValue)"
-            func open(_ claim: ClaimedReply) async throws -> TurnSession {
+            func open(_ claim: ClaimedReply, recovering: Bool = false) async throws -> TurnSession {
                 let initial = await latest()
                 let request = try #require(initial.context.requests[claim.run.id])
                 let base = try ChatContextPreparation.prepare(work:claim.run,model:model,snapshot:initial)
                 return try await TurnSession(request,latest:latest,work:claim.run,model:model,
-                    registry:f.registry,base:base,componentStore:store,componentHost:service.host)
+                    registry:f.registry,base:base,recovering:recovering,componentStore:store,componentHost:service.host)
             }
             let claim: ClaimedReply
             var turn: TurnSession
@@ -116,7 +116,8 @@ struct SubscriptionGuideScopeTests {
             #expect(!keys.contains(other.connector))
             if [.otherOnly,.opposite,.ambiguousBindings].contains(variation) {
                 #expect(offers.isEmpty)
-                var reopened = try await open(claim)
+                var reopened = try await open(claim,recovering:true)
+                try await reopened.restore(try turn.evidence(),latest:latest)
                 let again = try reads(&reopened)
                 #expect(again.isEmpty)
                 #expect(await latest().agentReceipts(claim.run.id).isEmpty)
@@ -142,6 +143,16 @@ struct SubscriptionGuideScopeTests {
             for (_,row) in rows {
                 let page = try AppJSON.decoder().decode(RealComponentFixture.Page.self,from:Data(row.field("preview").utf8))
                 #expect(page.ids == (hasTwin ? ["OTHER"] : Array(table.ids.prefix(2))))
+            }
+            if !shouldRevoke {
+                let saved = try turn.evidence()
+                var restored = try await open(claim,recovering:true)
+                try await restored.restore(saved,latest:latest)
+                let reply = try restored.plan(.reply,model:model)
+                let recovered = try #require(rows.first?.1["preview"]?.text)
+                #expect(reply.input.blocks.contains { $0.text == recovered })
+                #expect(await latest().agentReceipts(claim.run.id).count == 1)
+                print("\(prefix) restored=true")
             }
             print("\(prefix) offers=\(offers.count) target=\(keys == [target]) receipts=\(rows.count)")
         }
