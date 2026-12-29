@@ -9,13 +9,19 @@ struct RecordRestriction: Equatable, Sendable {
     #if DEBUG
     var probeKind: String { kind.rawValue }
     #endif
-    private var value: String
+    private var value = ""
     private var qualifier: [String: String] = [:]
     var singleID: Bool { kind == .identifier && resolved }
     var ordered: Bool { kind == .order && resolved }
     private(set) var needsExactList = false
     private(set) var exactRecordCommand = false
-    private(set) var target: SourceLocation?
+    // The same literal may be requested independently in two named tables.
+    // Never collapse that request to whichever single binding is available.
+    private(set) var targets = Set<SourceLocation>()
+    private(set) var target: SourceLocation? {
+        get { targets.count == 1 ? targets.first : nil }
+        set { targets = Set([newValue].compactMap { $0 }) }
+    }
 
     init?(_ raw: String, direct: String, operations: [ComponentContextRead]) {
         var lists = operations.filter(ReadConditions.pagedList)
@@ -30,6 +36,12 @@ struct RecordRestriction: Equatable, Sendable {
         let header = /\b(?:(?:entry|item|record) (?:titled|called|named)|\p{L}+ (?:titled|called|named)(?=\s+[^.!?\n]+\s+(?:in|from)\s+)|\p{L}+ titled(?=\s+[^.!?\n]+\s+with\s+)|(?:with|matching) (?:the )?title|whose title is)\b\s*|\btitle\s*[:=]\s*|标题(?:正好|恰好)?(?:为|是|[:：=])\s*|[里中]\s*叫\s*/.ignoresCase()
         let specified = direct.contains(identifier) && direct.split(whereSeparator: { ".。!！?？;\n".contains($0) }).contains {
             $0.contains(identifier) && $0.trimmingCharacters(in: .whitespaces).wholeMatch(of: columns) == nil
+        }
+        if !specified, let lookup = Self.rowLookup(raw, direct: direct, lists: lists) {
+            value = lookup.title
+            targets = lookup.locations
+            needsExactList = !value.isEmpty && targets.isEmpty
+            return
         }
         // A quoted title in a description is still a predicate. Never let
         // an unresolved source, missing command, or extra condition fall
@@ -318,6 +330,59 @@ struct RecordRestriction: Equatable, Sendable {
         return (op?.location, String(literal))
     }
 
+    // Parse the owner(s), projection and row as separate slots. The only
+    // evidence of a field/table is the installed schema of a granted list.
+    // Unbound slots deny a page, they never fall through to a generic read.
+    private struct RowLookup {
+        var title = ""
+        var locations = Set<SourceLocation>()
+    }
+
+    private static func rowLookup(_ raw: String, direct: String, lists: [ComponentContextRead]) -> RowLookup? {
+        let marked = direct == raw ? raw : RecallPolicy.direct(raw, quoteMarker: "\u{fffc}")
+        let chinese = /[里中]\s*(?:都)?查(?:一下)?\s+[\p{L}\p{N}_-]+|[里中]\s*有没有(?:一条)?(?:正好)?叫/
+        let field = /\b([\p{L}_-]+)\s+of\s+(?:my|the)\s+(\p{Lu}[\p{L}\p{N}_-]{0,119}|\u{fffc})\s+([a-z][a-z_-]{0,63})\b/
+        let names: [String]
+        let title: String
+        let owners: (ComponentContextRead, String) -> Bool
+        if marked.contains(chinese) {
+            guard raw == direct, raw.utf8.count <= 2048,
+                  let match = marked.wholeMatch(of: /\s*(?:请|帮我)?(?:查一下[，,])?[只仅]?在?\s*([\p{L}]{1,48})[里中]\s*(?:都?查(?:一下)?\s+|有没有(?:一条)?(?:正好)?叫\s*)([A-Za-z][A-Za-z0-9_-]{0,119})\s*的?(?:[，,]\s*(?:分别)?告诉我有没有)?[。？?]?\s*/)
+            else { return RowLookup() }
+            names = match.1.components(separatedBy: "和")
+            title = String(match.2)
+            owners = { op, name in op.localListNoun == name }
+        } else if let item = marked.firstMatch(of: field) {
+            guard raw.utf8.count <= 2048, marked.matches(of: field).count == 1,
+                  marked[..<item.range.lowerBound].wholeMatch(of: /(?:(?:what(?: is|['’]s)|(?:(?:could|can) you |please )?(?:check|show|read)(?: me)?)\s+)(?:the )?(?:current )?/.ignoresCase()) != nil,
+                  marked[item.range.upperBound...].wholeMatch(of: /[.?!]?\s*/) != nil,
+                  let literal = literalName(String(item.2), raw:raw, marked:marked)
+            else { return RowLookup() }
+            let attribute = item.1.lowercased()
+            names = [String(item.3)]
+            title = literal
+            owners = { op, noun in
+                guard let collection = op.descriptor["execution"]?["collection"]?.text.lowercased(),
+                      collection == noun || collection == noun + "s" else { return false }
+                return op.listStringFields.contains(attribute) || op.listFieldNames.contains(attribute)
+            }
+        } else { return nil }
+
+        var lookup = RowLookup(title: title)
+        guard (1...2).contains(names.count), !names.contains("") else { return lookup }
+        for name in names {
+            let eligible = lists.filter { owners($0, name) }
+            guard eligible.count == 1, let op = eligible.first,
+                  op.effects == "read", !op.mutatingAction, op.listStringFields.contains("title"),
+                  !op.listStringFields.contains("name"),
+                  let fields = op.descriptor["input"]?["properties"],
+                  fields["filter"]?["type"] == .string("object") || fields["where"]?["type"] == .string("array"),
+                  lookup.locations.insert(op.location).inserted
+            else { return RowLookup(title: title) }
+        }
+        return lookup
+    }
+
     private static func fieldSubject(_ raw: String, direct: String, lists: [ComponentContextRead])
         -> (address: SourceLocation?, title: String)? {
         let uncertain: (SourceLocation?, String) = (nil, "")
@@ -545,7 +610,7 @@ struct RecordRestriction: Equatable, Sendable {
         return result
     }
 
-    var resolved: Bool { !value.isEmpty && target != nil }
+    var resolved: Bool { !value.isEmpty && !targets.isEmpty }
 
     func matches(_ input: CJ?) -> Bool {
         guard resolved, let args = input?.objectValue else { return false }

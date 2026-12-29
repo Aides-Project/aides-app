@@ -94,9 +94,10 @@ struct ReadConditions: Sendable {
         recordRestriction = RecordRestriction(raw, direct: text, operations: operations)
         if recordRestriction?.resolved == false { forbidden = true }
         defer {
-            if let named = recordRestriction?.target {
-                scope = scope?.intersection([named.id]) ?? [named.id]
-                if scope?.isEmpty == true { forbidden = true }
+            if let row = recordRestriction, row.resolved {
+                let required = Set(row.targets.map(\.id))
+                scope = scope?.intersection(required) ?? required
+                if scope != required { forbidden = true }
             }
         }
         // A request for a plan or a future decision is not current consent.
@@ -568,7 +569,7 @@ struct ReadConditions: Sendable {
     }
 
     private func excludes(_ action: ComponentContextRead) -> Bool {
-        if let recordRestriction, recordRestriction.target != action.location { return true }
+        if let recordRestriction, !recordRestriction.targets.contains(action.location) { return true }
         if let target = methodPages.target, target != action.location { return true }
         if scope?.contains(action.binding.id) == false { return true }
         if !requestedPages.isEmpty && requestedPages[action.location] == nil { return true }
@@ -874,7 +875,7 @@ struct ReadConditions: Sendable {
 
     func permitsPage(_ action: ComponentContextRead, input: CJ?, next: (offset: Int, limit: Int)? = nil) -> Bool {
         guard Self.pagedList(action) else { return true }
-        if let recordRestriction, recordRestriction.target != action.location || !recordRestriction.matches(input) { return false }
+        if let recordRestriction, !recordRestriction.targets.contains(action.location) || !recordRestriction.matches(input) { return false }
         let cap = pageLimit(action.location)
         let branch = methodPages.selected
         guard cap != nil || branch != nil else { return !needsCount }
@@ -890,7 +891,7 @@ struct ReadConditions: Sendable {
     // applies to every step, even if a result suggests another kind of read.
     func permitsSource(_ operation: Lookup.Operation, _ target: SourceLocation?) -> Bool {
         guard !forbidden else { return false }
-        if operation == .read_operation, let recordRestriction, target != recordRestriction.target { return false }
+        if operation == .read_operation, let recordRestriction, target.map(recordRestriction.targets.contains) != true { return false }
         if operation == .read_operation, let required = methodPages.target, target != required { return false }
         guard let scope else { return true }
         switch operation {
@@ -2566,6 +2567,15 @@ struct TurnSession: Sendable {
     // for a separate, explicitly requested first page.
     var pendingPage: Bool {
         if nextPage != nil { return true }
+        if let required = conditions?.recordRestriction?.targets, required.count > 1 {
+            // Two addresses with one literal still need independent evidence.
+            // An absent result for one cannot be answered using its namesake.
+            return !required.isSubset(of: Set(checked.compactMap { read -> SourceLocation? in
+                guard read.operation == .read_operation, read.titleRestriction != nil,
+                      read.outcome == .hit || read.outcome == .noMatch else { return nil }
+                return read.target
+            }))
+        }
         guard local, (calls > 0 || (request.lookupCount ?? 0) > 0),
               let conditions, !conditions.forbidden, let limit = conditions.rowCeiling, limit > 0 else { return false }
         if conditions.requestedPages.count > 1 {

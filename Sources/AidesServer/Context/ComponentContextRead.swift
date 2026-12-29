@@ -32,6 +32,7 @@ struct ComponentContextRead: Sendable {
     // Host-side selector validation only. Never expose the collection schema
     // or inspect record values to infer a filter before approval.
     var listStringFields = Set<String>()
+    var listFieldNames = Set<String>()
     // Local parsing aids from the installed component, never prompt text.
     var localListNoun: String?
     var localListFields = Set<String>()
@@ -204,6 +205,7 @@ struct ComponentContextRead: Sendable {
             let revision: Int?
             var strings = Set<String>()
             var displayFields = Set<String>()
+            var fieldNames = Set<String>()
             var noun: String?
             if execution["adapter"] == .string("storage") {
                 let dataset = try? state.grantedDataset(binding, execution: execution)
@@ -221,6 +223,7 @@ struct ComponentContextRead: Sendable {
                             }
                         }
                     }
+                    fieldNames = Set(properties.keys).subtracting(["id", "version"])
                     strings = Set(properties.compactMap { $1["type"] == .string("string") ? $0 : nil })
                 }
             } else if execution["adapter"] == .string("javascript") {
@@ -236,7 +239,7 @@ struct ComponentContextRead: Sendable {
                 title: title, parameters: String(fields.joined(separator: ",").prefix(240)), revision: revision,
                 choiceTitle: display, component: component, searchable: searchable,
                 effects: (op["effects"]?.strings ?? []).joined(separator: ","), descriptor: op, explicit: explicit, privateDataset: privateDataset,
-                connectorName: hostNames ? connector?.name : nil, listStringFields: strings,
+                connectorName: hostNames ? connector?.name : nil, listStringFields: strings, listFieldNames: hostNames ? fieldNames : [],
                 localListNoun: hostNames ? noun : nil, localListFields: hostNames ? displayFields : [],
                 localAreaName: hostNames ? state.app.areas.first(where: { $0.id == binding.area })?.name : nil))
         }

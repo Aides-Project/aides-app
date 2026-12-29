@@ -92,6 +92,43 @@ struct RecordBindingTests {
         #expect(ReadConditions("List all cards and show each title.", operations:[source]).recordRestriction == nil)
     }
 
+    @Test func everyAddressAndTheSameSelectorAreCheckedTogether() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let (seed, _) = try await prepare(f, "Check the two indexes.")
+        var lists = seed.catalog.operations.filter(\.explicit)
+        try #require(lists.count == 2)
+        lists[0].localListNoun = "卡片"
+        lists[1].localListNoun = "徽章"
+        let exact: CJ = .object(["limit": .int(1), "filter": .object(["title": .string("North")])])
+        let other: CJ = .object(["limit": .int(1), "filter": .object(["title": .string("East")])])
+        let broad: CJ = .object(["limit": .int(2)])
+        for question in ["只在卡片里查一下 North。", "卡片里有没有一条叫 North 的？",
+                         "卡片和徽章里都查一下 North。"] {
+            let both = question.contains("徽章")
+            let scope = ReadConditions(question, operations:lists)
+            #expect(!scope.forbidden)
+            for (i, op) in lists.enumerated() {
+                #expect(scope.permitsSource(.read_operation, op.location) == (i == 0 || both))
+                #expect(scope.permitsPage(op, input:exact) == (i == 0 || both))
+                #expect(!scope.permitsPage(op, input:other))
+                #expect(!scope.permitsPage(op, input:broad))
+            }
+            #expect(ReadConditions(question, operations:[lists[1]]).forbidden)
+        }
+        for question in ["What is the hue of the North card?", "Could you check the note of my North card?"] {
+            let scope = ReadConditions(question, operations: [lists[0]])
+            #expect(!scope.forbidden && scope.permitsPage(lists[0], input: exact))
+            #expect(!scope.permitsPage(lists[0], input:other))
+            #expect(!scope.permitsPage(lists[0], input:broad))
+            #expect(ReadConditions(question, operations:lists).forbidden)
+        }
+        for question in ["Check the weight of the North card.", "Never check the note of my North card.",
+                         "What is the hue of the North card if it is new?", "不要在卡片里查一下 North。"] {
+            #expect(ReadConditions(question, operations:[lists[0]]).forbidden)
+        }
+    }
+
     enum Query: CaseIterable {
         case introduction, introductionQuotes, separateSource
         case englishID, chineseID, addressFirst, areaThenSource, title, named, titleAndHue, chineseTitle, projection, general
