@@ -32,6 +32,7 @@ extension TitleReadIntent {
             read.column = passive.1.lowercased()
             return .bound(read)
         }
+        if let field = separateRead(parts, lists:lists) { return field }
         if let query = presenceByOwner(parts) { return query }
         if let allocation = allocatedFields(parts) { return allocation }
         if let comparison = comparePresence(parts) { return comparison }
@@ -60,6 +61,30 @@ extension TitleReadIntent {
         if let result = addressedQuestion(parts, lists: lists) { return result }
         if parts.count == 1, let read = englishScalar(parts[0]) { return read }
         return localizedScalar(parts, lists: lists)
+    }
+
+    /// A read can be a separate imperative before or after a scalar
+    /// question. Account for both clauses in full. The imperative must
+    /// carry no operand or precondition. Never trim a suffix and send
+    /// the remaining fragment through the general list fallback.
+    private static func separateRead(_ clauses: [String], lists: [ComponentContextRead]) -> Resolution? {
+        guard clauses.count == 2 else { return nil }
+        func action(_ clause: String) -> Bool {
+            clause.wholeMatch(of:
+                /(?:请|麻烦|帮我)?(?:你)?(?:现在)?(?:核对|查(?:看|询)?|看|读取)(?:一下|下)?|(?:please )?(?:check|verify|look it up|read it)(?: now)?/.ignoresCase()) != nil
+        }
+        let first = action(clauses[0])
+        guard first != action(clauses[1]) else { return nil }
+        let phrase = clauses[first ? 1 : 0]
+        if let item = attribute(phrase, address:nil, localized:false, lists:lists), item.column != nil {
+            return .bound(item)
+        }
+        // A bare title needs a word boundary. Quoted titles use the
+        // same whole literal check as other explicit list requests.
+        guard let field = phrase.wholeMatch(of:
+            /(?:我(?:想|要|需要)知道)?(\p{Han}{1,32}?)(\s+[a-zA-Z0-9_-]+|\s*[「“『"《‘'].+?[」”』"》’'])\s*的(\p{Han}+)/),
+              let name = literal(field.2), let key = outputField(field.3) else { return nil }
+        return .bound(Self(source:.localized(String(field.1)),title:name,column:key))
     }
 
     /// Reduce only a complete single-record question. A contrast must carry
