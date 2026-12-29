@@ -5,9 +5,14 @@ import AidesCore
 import Foundation
 import Testing
 import Synchronization
+import struct Vapor.Abort
 
 /// Only the provider transport, subscription and data are synthetic.
 enum SubagentFixture {
+    // Only report an admission rejection when the disposable host has neither
+    // accepted a run nor dispatched anything. Never retry with weaker consent.
+    enum AdmissionFailure: String, Error { case grantRejected, sourceConflict, notAdmitted, notClaimed }
+
     struct Receipt: Encodable, Sendable {
         let id: UUID
         let package: String
@@ -54,8 +59,28 @@ enum SubagentFixture {
         let input = NewMessage(text: question, modelID: route.modelID, approveCloud: true,
             cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil, toolkitResourceID: nil,
             toolkitMailAccountID: nil, selection: consent, expectedRoute: route, requestID: UUID())
-        _ = try await service.message(in: f.chat.id, input: input, deviceID: f.peer)
-        let claim = try #require(try await service.store.claimQueuedReply())
+        do {
+            _ = try await service.message(in: f.chat.id, input: input, deviceID: f.peer)
+        } catch {
+            let end = await service.store.snapshot()
+            guard end.runs.isEmpty, end.context.calls.isEmpty,
+                  end.app.chats.first(where: { $0.id == f.chat.id })?.messages.isEmpty == true else { throw error }
+            // Match only the host's explicit read-only refusal. A generic
+            // conflict (e.g. stale route) must never count as a grant check.
+            if let abort = error as? Abort {
+                if consent.subagents == true, abort.status.code == 409,
+                   ["Remove the read-only checks or review this message and its sources.",
+                    "Review the model and sources for these read-only checks."].contains(abort.reason) {
+                    throw AdmissionFailure.grantRejected
+                }
+                if abort.status.code == 400,
+                   abort.reason == "Remove conflicting sources or clarify which materials to use." {
+                    throw AdmissionFailure.sourceConflict
+                }
+            }
+            throw AdmissionFailure.notAdmitted
+        }
+        guard let claim = try await service.store.claimQueuedReply() else { throw AdmissionFailure.notClaimed }
         return (claim, sources, initial)
     }
 

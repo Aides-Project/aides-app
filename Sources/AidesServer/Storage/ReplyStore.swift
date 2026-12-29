@@ -414,7 +414,18 @@ extension ServerState {
         transitionRun(at: index, to: status)
         runs[index].updatedAt = .now
         runs[index].error = reason
-        if needsApproval { context.requests[claim.run.id]?.needsNewApproval = true }
+        if needsApproval {
+            let task = claim.run.id
+            context.requests[task]?.needsNewApproval = true
+            if context.requests[task]?.basis?.subagentVersion != nil {
+                // Resumption is disallowed. No withdrawn private excerpt
+                // should remain available for a later turn.
+                for (id, row) in agentReceipts(task) where row["status"] == .string("excerpt") {
+                    components.receipts[id] = nil
+                }
+                context.pendingChatCards[task] = nil
+            }
+        }
         if status.isTerminal { discardChatAttachments(for: claim.run.id) }
         context.replyRevision = app.revision + 1
         revise()
