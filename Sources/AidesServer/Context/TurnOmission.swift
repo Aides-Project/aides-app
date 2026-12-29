@@ -31,6 +31,9 @@ struct TurnOmission {
         let negative = #"(?:请勿|不要|禁止|不许|不准|不得|别|不能|不可|不再|不想|不)"#
         let noDelivery = #"(?:\#(negative)(?:再)?(?:(?:把|将)[^。！？；\n]{1,256}?)?(?:\#(forwarding)|(?:向|往)?外发|发过去|发到|发出|给(?=\s*\#(receiver)))|\b(?:do not|don['’]t|never|must not|should not|shouldn['’]t)\s+(?:even\s+)?(?:send|forward|share|pass|upload|transmit)\b|\b(?:must|should)\s+not\s+be\s+(?:sent|forwarded|shared|uploaded|transmitted)\b)"#
         let noAccess = #"(?:\#(negative)(?:让|允许)|\b(?:(?:do not|don['’]t|never)\s+(?:let|allow|want|include(?=[^.!?\n]*\b(?:model input|prompt|request to|cloud)\b))|send no)\b)"#
+        // Either direction can withhold material: the sender must keep it
+        // away from a recipient, or the recipient must not receive it.
+        let deniedRecipient = #"\b(?:keep|leave)\b[^.!?;\n]+?\b(?:off|away from|hidden from)\s+(?:(?:the|this|our|your)\s+)?\#(receiver)|\#(receiver)(?:\s+model)?\s+(?:does not|doesn['’]t|must not|should not|won['’]t|cannot|can['’]t)\s+(?:get|receive|see|access)\b"#
         let subtraction = #"(?:排除|剔除|去掉|移除|删去|去除|\b(?:omit|exclude|leave\b.+\bout|remove)\b)"#
         let localOnly = #"(?:(?:只(?:能)?(?:保留|留|放|保存)|(?:必须|需要|都)留)在(?:本机|本地|这台)|\b(?:(?:must|should|needs? to|has to) (?:stay|remain|be kept)|(?:keep|leave) [^.!?;\n]+?)\s+(?:local(?:ly)?(?=\s*(?:$|[,;.!?。！？]))|on (?:my|this) (?:mac|computer|device))\b)"#
         // A request can be the grammatical object of a restriction, rather
@@ -50,6 +53,7 @@ struct TurnOmission {
                 clause.range(of: pattern, options: .regularExpression) != nil
             }
             if has(localOnly) || has(#"(?:应当|必须|需要|只|都)?留在(?:本机|这台设备|本地)(?:[，。,.；;]|$)"#) { return true }
+            if has(deniedRecipient) { return true }
             let destination = has(receiver)
             // Permission for a set minus an exception is not permission
             // for the whole set. A topic cannot certify which messages,
@@ -77,7 +81,7 @@ struct TurnOmission {
     private static func inputScope(_ sentence: String) -> String {
         // Keep adversative clauses joined when checking recipient and
         // subtraction. Otherwise a comma can make the object invisible.
-        let parts = sentence.replacingOccurrences(of: #"\bbut\b(?!\s+not\b)|但(?:是)?"#,
+        let parts = sentence.replacingOccurrences(of: #"\bbut\b(?!\s+not\b)|但(?:是)?|\band\b(?=\s+(?:leave|exclude|omit|remove)\b)"#,
             with: ",", options: .regularExpression).split { $0 == "," || $0 == "，" }
         let kept = parts.filter { !explicitOutputLimit(String($0)) }
         return kept.count == parts.count ? sentence : kept.joined(separator: ",")
@@ -88,6 +92,7 @@ struct TurnOmission {
         guard body.utf8.count <= 512,
               !body.contains(/\b(?:prompt|input|request|context|cloud|model|provider|share|send|upload|forward|pass|receive|locally|except|and|or|but)\b|模型|云|请求|输入|传|发给|交给|本机|本地|另外|同时|除了/) else { return false }
         return body.wholeMatch(of: /(?:please )?(?:leave .+? out of|(?:exclude|omit|remove) .+? from) (?:your|the|this) (?:final )?(?:answer|reply|response)/) != nil ||
+            body.wholeMatch(of: /(?:please )?(?:leave out|omit|exclude) [^,;]+ when (?:you (?:answer|reply|respond)|answering|replying|responding)/) != nil ||
             body.wholeMatch(of: /(?:请)?(?:从(?:最终)?(?:回复|回答|答案|答复)(?:里|中)(?:去掉|移除|删去|排除)|(?:回复|回答|答案|答复)(?:里|中)(?:请)?(?:略过|省略|去掉|排除)).+/) != nil
     }
 
