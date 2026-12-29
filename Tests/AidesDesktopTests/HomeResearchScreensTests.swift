@@ -14,6 +14,7 @@ struct HomeResearchScreensTests {
         let path = try #require(ProcessInfo.processInfo.environment["AIDES_HOME_RESEARCH_EVIDENCE"])
         try #require(path.hasPrefix("/") && !CloudPreviewData.isPreview)
         let directory = URL(fileURLWithPath: path, isDirectory: true)
+        let onlyComparisons = ProcessInfo.processInfo.environment["AIDES_HOME_RESEARCH_COMPARISONS_ONLY"] == "1"
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let app = AXUIElementCreateApplication(getpid())
         var windows: CFTypeRef?
@@ -32,6 +33,7 @@ struct HomeResearchScreensTests {
             domain["aides.language"] = language.rawValue
             arguments.setVolatileDomain(domain, forName: UserDefaults.argumentDomain)
             for compact in [true, false] {
+                if onlyComparisons && !compact { continue }
                 let suite = "home-research-\(UUID().uuidString)"
                 let defaults = try #require(UserDefaults(suiteName: suite))
                 defer { defaults.removePersistentDomain(forName: suite) }
@@ -42,20 +44,23 @@ struct HomeResearchScreensTests {
                 let localization = DesktopLocalization(preferences: defaults)
                 localization.language = language
                 try await DesktopLocalization.$shared.withValue(localization) {
-                    try await exercise(english: english, compact: compact, defaults: defaults, in: directory)
+                    if !onlyComparisons {
+                        try await exercise(english: english, compact: compact, defaults: defaults, in: directory)
+                        if compact {
+                            try await exercise(english: english, compact: true, defaults: defaults,
+                                               in: directory, cancelAfterConfirmation: true)
+                        }
+                    }
                     if compact {
-                        try await exercise(english: english, compact: true, defaults: defaults,
-                                           in: directory, cancelAfterConfirmation: true)
+                        try await compare(english: english, defaults: defaults, in: directory)
                     }
                 }
             }
         }
     }
 
-    private func exercise(english: Bool, compact: Bool, defaults: UserDefaults, in directory: URL,
-                          cancelAfterConfirmation: Bool = false) async throws {
+    private func isolatedWorkspace(_ id: UUID, device: PairedDevice) throws -> Workspace {
         let workspace = Workspace(preview: true)
-        let id = UUID(), device = PairedDevice(name: "Studio")
         // Only install a routing identity. Disable transport before mounting
         // any views so even incidental server requests cannot run.
         let requests = ConnectionRequests(revoked: {})
@@ -64,6 +69,13 @@ struct HomeResearchScreensTests {
                                 credential: .init(token: "synthetic", deviceID: device.id), requests: requests)
         workspace.previewPeer(peer, cursor: .init(workspaceID: id, generation: UUID(), position: 0))
         try #require(workspace.isPreview && workspace.currentWorkspaceID == id)
+        return workspace
+    }
+
+    private func exercise(english: Bool, compact: Bool, defaults: UserDefaults, in directory: URL,
+                          cancelAfterConfirmation: Bool = false) async throws {
+        let id = UUID(), device = PairedDevice(name: "Studio")
+        let workspace = try isolatedWorkspace(id, device: device)
         var state = AppState()
         state.devices = [device]
         state.revision = 1
@@ -245,6 +257,222 @@ struct HomeResearchScreensTests {
         #expect(reading.draft == privateDraft && confirmations == 1 && workspace.state.metrics.requests == 0)
     }
 
+    /// The two messages have identical titles and opening lines. The dates
+    /// at the very end decide which quote can meet the deadline.
+    private func compare(english: Bool, defaults: UserDefaults, in directory: URL) async throws {
+        let id = UUID(), device = PairedDevice(name: "Studio")
+        let workspace = try isolatedWorkspace(id, device: device)
+        let question = english ? "Which quote leaves a full day to set up before June 8?"
+                               : "6 月 8 日开幕，哪份报价能给布展留出一整天？"
+        let query = english ? "lamps" : "展灯"
+        let opening = english
+            ? "The quote covers six lamps, stands and delivery to the main hall. Allow one full day for setup. Final delivery date"
+            : "这份报价包括六盏展灯、配套支架和送货入馆的费用。收货后需要一整天完成布展。供应商最后确认的到货日期为"
+        let answer = english ? "The first quote leaves June 7 for setup. The second arrives on opening day."
+                             : "第一份报价给布展留出了 6 月 7 日一整天。第二份要到开幕当天才到货。"
+        let target = Chat(title: english ? "Opening day" : "开幕筹备", role: .task)
+        var state = AppState()
+        state.revision = 10
+        state.devices = [device]
+        state.chats = [target]
+        let connection = CloudPreviewData.save(.chatGPTSubscription, to: &state)
+        try #require(state.enableCloudConnection(connection) == true)
+        let model = try #require(state.chatModels.first)
+        let route = try #require(ChatModelRoute(model, in: state))
+        let area = Area(name: english ? "Gallery" : "展馆", icon: .hammer, sortOrder: 0)
+        state.areas = [area]
+        var examples = [HomeResearchMaterial]()
+        for index in 0..<2 {
+            var chat = Chat(title: english ? "Lighting quote" : "照明报价",
+                            role: .task, areaID: index == 0 ? nil : area.id)
+            let suffix = english ? " June \(6 + index * 2)." : " 6 月 \(6 + index * 2) 日。"
+            let message = Message(opening + suffix, role: .user)
+            chat.messages = [message]
+            state.chats.append(chat)
+            var source = WorkspaceSource(workspace: id, area: chat.areaID, chat: chat.id, kind: .message,
+                id: message.id, version: 7 + index, position: MessageRole.user.rawValue,
+                fingerprint: "synthetic-\(index)", localOnly: false)
+            source.signature = "synthetic-\(index)"
+            examples.append(.init(source: source, title: chat.title, text: message.text))
+        }
+        let materials = examples
+        workspace.state = state
+        var visible = true
+        var searches = 0
+        var previews = [HomeResearchReview]()
+        var accepted = [HomeResearchSummary]()
+        func snapshot() -> HomeAgentSnapshot {
+            var home = HomeAgentSnapshot(workspaceID: id, revision: workspace.state.revision + (visible ? 0 : 1))
+            home.researchComparison = true
+            home.research = visible ? accepted : []
+            return home
+        }
+        let research = HomeResearchAPI(preview: { _ in
+            Issue.record("Unexpected standalone preview")
+            throw CancellationError()
+        }, confirm: { _ in
+            Issue.record("Unexpected standalone submission")
+            throw CancellationError()
+        }, detail: { reference in
+            let summary = try #require(snapshot().research?.first)
+            try #require(summary.reference == reference)
+            return HomeResearchDetail(summary: summary, question: question, answer: answer, materials: materials)
+        }, cancel: { _ in throw CancellationError() }, search: { input in
+            try #require(input.query == query && input.modelID == model.id)
+            try #require(input.chatID == target.id && input.workspaceID == id)
+            searches += 1
+            return visible ? materials : []
+        }, comparePreview: { input in
+            try #require(visible && input.chatID == target.id && input.question == question)
+            try #require(input.sources == materials.map(\.source) && input.modelID == model.id)
+            let review = HomeResearchReview(proposal: input, token: UUID(), chatTitle: target.title,
+                route: route, contextRevision: workspace.state.revision,
+                preferenceRevision: workspace.state.settings.preferenceRevision, materials: materials)
+            previews.append(review)
+            return review
+        }, compareConfirm: { review in
+            try #require(visible && review == previews.last && accepted.isEmpty)
+            let request = review.proposal.requestID
+            let input = ChatSubmission.messageID(device: device.id, chat: target.id, request: request)
+            var task = RunSummary(title: question, chatID: target.id, modelID: model.id, inputMessageID: input)
+            task.status = .completed
+            workspace.state.tasks = [task]
+            workspace.state.chats[0].messages = [Message(question, role: .user, id: input),
+                                                  Message(answer, role: .assistant, id: task.id)]
+            workspace.state.revision += 1
+            let reference = HomeResearchReference(workspaceID: id, taskID: task.id, requestID: request)
+            let summary = HomeResearchSummary(reference: reference, chatID: target.id, chatTitle: target.title,
+                inputMessageID: input, route: route, contextRevision: review.contextRevision,
+                status: .completed, dispatched: true, updatedAt: task.updatedAt, questionTitle: question)
+            accepted.append(summary)
+            return summary
+        })
+        let api = HomeAgentAPI(fetch: { snapshot() }, action: { _ in throw CancellationError() },
+                               claim: { _ in throw CancellationError() }, research: research)
+        workspace.home.connect(workspaceID: id, deviceID: device.id, revision: state.revision, api: api, notices: .disabled)
+        defer { workspace.home.disconnect() }
+        await workspace.home.refresh()
+
+        let reader = HomeAgentReading()
+        let privateDraft = english ? "Private Home draft" : "留在主页的私人草稿"
+        reader.draft = privateDraft
+        let draft = reader.research
+        draft.show(in: workspace)
+        draft.question = question
+        draft.chatID = target.id
+        draft.modelID = model.id
+        let destination = DestinationProbe()
+        let content = HomeResearchSheet(workspace: workspace, draft: draft)
+            .environment(\.chatMessageNavigation, ChatMessageNavigation { destination.opened.append($0) })
+        let sheet = mount(content, size: .init(width: 390, height: 455), defaults: defaults)
+        defer { sheet.close() }
+        func save(_ name: String, _ button: String) async throws {
+            let prefix = english ? "en-compact-compare-" : "zh-compact-compare-"
+            try await capture(sheet, in: directory, name: prefix + name, control: "home-research-" + button)
+        }
+        func press(_ button: String, at site: Testing.SourceLocation = #_sourceLocation) async throws {
+            let id = "home-research-" + button
+            try await waitFor({ control(id, in: sheet, enabled: true) }, at: site)
+            try #require(control(id, in: sheet, press: true), "Couldn't press \(id)", sourceLocation: site)
+        }
+        func search() async throws {
+            draft.query = query
+            let start = searches
+            try await waitFor { draft.canSearch(in: workspace) }
+            try await press("search")
+            try await waitFor { searches == start + 1 && draft.candidates(in: workspace) == materials }
+        }
+        func choose(_ index: Int) async throws {
+            let item = materials[index]
+            try await press("choose-" + item.source.id.uuidString)
+            try await waitFor { draft.selection(in: workspace).contains(item) }
+        }
+        try #require(!draft.comparing && draft.canPrepare(in: workspace))
+        try await save("question", "compare")
+        try await press("compare")
+        try await waitFor { draft.comparing }
+        try #require(searches == 0 && !draft.canPrepare(in: workspace))
+        try await search()
+        try await save("search", "selection-count")
+        try await press("expand-" + materials[0].source.id.uuidString)
+        try await save("expanded", "selection-count")
+        try await choose(0)
+        try #require(!draft.canPrepare(in: workspace))
+        try await save("one", "remove-0")
+        try await choose(1)
+        try await save("two", "remove-1")
+        try #require(draft.selection(in: workspace) == materials && draft.canPrepare(in: workspace))
+        try await press("remove-0")
+        try await waitFor { draft.selection(in: workspace) == [materials[1]] }
+        try await save("removed", "remove-0")
+        try #require(!draft.canPrepare(in: workspace))
+        try await press("stop-comparison")
+        try await waitFor { !draft.comparing }
+        try #require(draft.question == question && draft.selection(in: workspace).isEmpty && previews.isEmpty)
+        try await press("compare")
+        try await waitFor { draft.comparing }
+        try await search()
+        try await choose(0)
+        try await choose(1)
+        try await press("edit-question")
+        try await waitFor { control("home-research-compare", in: sheet) }
+        try #require(draft.comparing && draft.selection(in: workspace) == materials)
+        try await press("compare")
+        try await waitFor { control("home-research-selection-count", in: sheet) }
+        try await press("preview")
+        try await waitFor { draft.review != nil }
+        let stale = try #require(draft.review)
+        try await save("preview", "confirm")
+        try #require(draft.canConfirm(stale, in: workspace) && accepted.isEmpty)
+        // Remove permission while the review is visible. The ordinary chats
+        // still contain both originals. The Home sheet must not show them.
+        visible = false
+        workspace.state.revision += 1
+        await workspace.home.refresh()
+        try await waitFor { draft.review == nil && draft.failure != nil }
+        try #require(!draft.canConfirm(stale, in: workspace) && !draft.canPrepare(in: workspace))
+        try #require(draft.comparing && draft.selection(in: workspace).isEmpty && draft.question == question)
+        try await save("expired", "search")
+        #expect(!control("home-research-confirm", in: sheet))
+        #expect(!control("home-research-remove-0", in: sheet))
+        #expect(!control("home-research-reviewed-question", in: sheet))
+
+        visible = true
+        workspace.state.revision += 1
+        await workspace.home.refresh()
+        try #require(draft.selection(in: workspace).isEmpty && accepted.isEmpty)
+        try await search()
+        try await choose(0)
+        try await choose(1)
+        try await press("preview")
+        try await waitFor { draft.review != nil }
+        try #require(previews.count == 2 && draft.review?.token != stale.token)
+        try await press("confirm")
+        try await waitFor { draft.report(in: workspace)?.answer == answer && !draft.busy }
+        try #require(accepted.count == 1 && draft.report(in: workspace)?.materials == materials)
+        try await save("report", "source-0")
+        let task = try #require(accepted.first)
+        for (index, item) in materials.enumerated() {
+            let chat = try #require(item.source.chat)
+            try await press("source-\(index)")
+            try await waitFor { destination.opened.count == index + 1 }
+            try #require(destination.opened.last == .init(chat: chat, message: item.source.id))
+            try #require(!draft.presented)
+            draft.show(in: workspace)
+            try await press("detail-" + task.id.uuidString)
+            try await waitFor { draft.report(in: workspace)?.materials == materials }
+        }
+        // The next link was current at render time. A fresh host check
+        // withdraws its source before navigation can use the cached link.
+        visible = false
+        try await press("source-1")
+        try await waitFor { draft.selected(in: workspace) == nil && !draft.busy }
+        try await save("withdrawn", "close")
+        #expect(!control("home-research-source-0", in: sheet) && !control("home-research-answer", in: sheet))
+        #expect(destination.opened.count == 2 && accepted.count == 1)
+        #expect(reader.draft == privateDraft && workspace.state.metrics.requests == 0)
+    }
+
     @MainActor private final class CancellationProbe {
         var inspect: (@MainActor () async throws -> Void)?
         var recorded = false
@@ -302,7 +530,7 @@ struct HomeResearchScreensTests {
             let previous = clip.bounds.origin
             try #require(clip.bounds.height > 0)
             let end = document.bounds.maxY - clip.bounds.height
-            let steps = min(6, max(1, Int(ceil(end / (clip.bounds.height * 0.9)))))
+            let steps = min(14, max(1, Int(ceil(end / (clip.bounds.height * 0.9)))))
             for index in 1...steps {
                 let offset = end * CGFloat(index) / CGFloat(steps)
                 clip.scroll(to: .init(x: 0, y: offset))
@@ -323,7 +551,7 @@ struct HomeResearchScreensTests {
         #expect(self.control(control, in: window, diagnose: true), "Missing \(control) in \(name)")
     }
 
-    private func control(_ id: String, in window: NSWindow, press: Bool = false, diagnose: Bool = false) -> Bool {
+    private func control(_ id: String, in window: NSWindow, press: Bool = false, diagnose: Bool = false, enabled: Bool = false) -> Bool {
         guard let host = window.contentView else { return false }
         var windows: CFTypeRef?
         _ = AXUIElementCopyAttributeValue(AXUIElementCreateApplication(getpid()), kAXWindowsAttribute as CFString, &windows)
@@ -336,7 +564,8 @@ struct HomeResearchScreensTests {
                 print("Synthetic research control", String(describing: type(of: node)),
                       node.accessibilityIdentifier?() ?? "-", node.accessibilityLabel?() ?? "-")
             }
-            if node.accessibilityIdentifier?() == id, !press || node.accessibilityPerformPress?() == true { return true }
+            if node.accessibilityIdentifier?() == id, !enabled || node.isAccessibilityEnabled?() != false,
+               !press || node.accessibilityPerformPress?() == true { return true }
             pending += (node.accessibilityChildren?() ?? []).map { $0 as AnyObject }
         }
         return false
