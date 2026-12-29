@@ -116,3 +116,42 @@ extension ModelInputDisclosureTests {
         }
     }
 }
+
+extension ModelInputDisclosureTests {
+    // A note and the instruction controlling it need not be the same
+    // paragraph. A grant for the later paragraph never waives the former.
+    @Test(arguments: [
+        ("两位助手能读附记，最后撰写报告的模型连读都不行。", "两位助手能读附记，最后撰写报告的模型无需在信中标注。"),
+        ("后面的批注仅供负责最后整合的人阅读。", "附加服务折扣仅对负责最后整合的人有效。"),
+        ("我未授权两位核对员查看后面的批注。", "我未授权两位核对员修改后面的批注。"),
+        ("后面的编号不得列入主答的上下文。", "后面的编号不能出现在核对员提交的小结里。"),
+        ("下面的内容不给负责写答复的人。", "这次只给核对助手安排只读任务。"),
+        ("The memo is for the lead writer’s eyes only.", "Only the lead writer qualifies for the extra rebate."),
+        ("I authorize the writer but neither of the two readers to see the identifier.", "I authorize the writer but neither of the two readers to edit the identifier."),
+        ("The person assigned the other quote has no access to my supplement.", "The person assigned the other quote need not count the discount twice."),
+        ("This addendum must be withheld from both assistants.", "This addendum may be read by both assistants."),
+        ("The model composing the final summary must not access the note.", "Don't print the code in the final summary.")
+    ])
+    func directionDoesNotComeFromTheFirstMentionedRole(_ veto: String, _ control: String) throws {
+        let item = "Optional reference Orchard915."
+        let lead = "Compare these offers."
+        let question = [lead, veto, item].joined(separator: "\n")
+        #expect(ModelInputAudience.isRestricted(lead, updates: [veto, item]))
+        #expect(ModelInputAudience.limit(of: question) == .sharedQuestion)
+        #expect(ModelInputAudience.limit(of: [lead, control, item].joined(separator: "\n")) == .none)
+        #expect(ModelInputAudience.limit(of: "Translate «example» “" + veto + "”") == .none)
+        for mode in [ComparisonDelivery.Mode.inline, .home] {
+            var draft = ComparisonDraft(question: question, originals: ["First offer", "Second offer"], mode: mode)
+            try #require(draft.slots.count == 3)
+            for separate in [true, false] {
+                draft.separateChecks = separate
+                draft.shareAll()
+                #expect(draft.delivery == nil)
+                draft.choices[1] = .withheld
+                #expect(draft.delivery == nil)
+                draft.choices[2] = .secondAndMain
+                #expect(draft.delivery == nil)
+            }
+        }
+    }
+}
