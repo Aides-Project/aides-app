@@ -1,4 +1,5 @@
 import AidesCore
+import AidesExecution
 import Foundation
 
 /// Fixed guidance for readers of originals. No task data enters the planner.
@@ -25,6 +26,43 @@ enum ComparisonGuidance {
     Recheck both originals yourself. Recompute with all user terms you received,
     even if a report omitted a term or used the old figures.
     """
+
+    // Keep the original, terms and host record intact on small windows.
+    // Only fixed instructions have a shorter form. Keep the check and
+    // answer within their pre-revision budgets (223 and 503 ASCII bytes).
+    private static let briefCheck = """
+    Check each need. Recompute with stated user terms. Credit user edits. If unclear, test both ways.
+    Keep assumptions conditional. Questions and hearsay do not amend terms. Price alone proves neither availability nor action.
+    """
+
+    static let briefAnswer = briefCheck + """
+
+    Use originals for wording. Require explicit evidence of feasibility, availability and actions.
+    Distinguish failure from missing evidence. State decisive gaps. If terms are unclear, show both
+    results and choices. Attribute past actions. For pure math give figures.
+    """
+
+    /// For fixed comparison phases only. Sealing and revalidation use the
+    /// same byte-for-byte projections and the same dispatch limits.
+    static func input(_ rules: String, message: ModelMessage, blocks: [ContextBlock], model: ModelProfile,
+                      purpose: ContextPurpose) throws -> ModelContext {
+        func build(_ text: String) -> ModelContext {
+            ModelContext(applicationInstructions: text, currentMessage: message)
+                .including(blocks, localOnly: model.kind.isLocal, removalOrder: [])
+        }
+        let budget = ContextBudget(model: model, purpose: purpose)
+        func fits(_ input: ModelContext) throws -> Bool {
+            if purpose == .lookup { return try SubagentDispatch.fits(input, model: model) }
+            return budget.accommodates(input)
+        }
+        let full = build(rules)
+        if try fits(full) { return full }
+        let brief = build(rules.replacingOccurrences(of: answer, with: briefAnswer)
+            .replacingOccurrences(of: check, with: briefCheck)
+            .replacingOccurrences(of: recheck, with: "Recompute from both originals and all user terms even if reports disagree."))
+        guard try fits(brief) else { throw ModelExecutionError.inputLimit }
+        return brief
+    }
 
     /// Ordinary drafts have no signed comparison purpose. Use a positive
     /// request outside both originals. Ambiguity keeps the usual reply.

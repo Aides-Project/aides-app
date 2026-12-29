@@ -46,11 +46,11 @@ extension TurnPreparation {
         if delivery.separateChecks {
             // Explicitly approved pair. There is no planner reservation or
             // model decision to infer, account for or replay on recovery.
-            results = try await team.runInlineChecks()
+            results = try await team.runInlineChecks(delivery)
         } else {
             switch try await team.inlineChoice(in: state) {
             case .solo: results = []
-            case .team: results = try await team.runInlineChecks()
+            case .team: results = try await team.runInlineChecks(delivery)
             }
         }
         try Task.checkCancellation()
@@ -100,7 +100,8 @@ extension SubagentSession {
 
     /// No ordinary TurnSession exists in this mode. The two workers use the
     /// same monitored runtime as other checks, with no paging or follow-ups.
-    func runInlineChecks() async throws -> [SubagentJob] {
+    func runInlineChecks(_ delivery: ComparisonDelivery) async throws -> [SubagentJob] {
+        try InlineComparisonStep.preflightPair(delivery, origin: claim.origin, model: model)
         let initial = (1...2).map { ordinal in
             SubagentJob(progress: .init(id: UUID(), ordinal: ordinal, local: model.kind.isLocal,
                                          source: .message, sourceOrdinal: ordinal),

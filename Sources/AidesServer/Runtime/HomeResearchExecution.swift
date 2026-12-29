@@ -36,9 +36,12 @@ extension ServerState {
 
     static func researchInput(question: String, id: UUID, materials: [HomeResearchMaterial]?,
                               model: ModelProfile) throws -> ModelContext {
-        let input = ModelContext(applicationInstructions: materials == nil ? homeResearchInstructions : comparisonInstructions,
-            currentMessage: .init(role: .user, text: question, sourceMessageID: id))
-            .including(researchBlocks(materials), localOnly: false, removalOrder: [])
+        let message = ModelMessage(role: .user, text: question, sourceMessageID: id)
+        if let materials {
+            return try ComparisonGuidance.input(comparisonInstructions, message: message,
+                blocks: researchBlocks(materials), model: model, purpose: .reply)
+        }
+        let input = ModelContext(applicationInstructions: homeResearchInstructions, currentMessage: message)
         guard ContextBudget(model: model, purpose: .reply).accommodates(input) else {
             throw ModelExecutionError.inputLimit
         }
@@ -52,6 +55,11 @@ extension ServerState {
               let message = chat.messages.first(where: claim.run.matches) else { throw ObsoleteAttempt() }
         let materials = try reviewedResearchMaterials(pin)
         let input = try Self.researchInput(question: message.text, id: message.id, materials: materials, model: model)
+        // A queued comparison can predate the current host instructions.
+        // Recheck the frozen projections before spending even a planner call.
+        if pin.homeResearch?.subagents != nil {
+            try HomeComparison.preflight(input, model: model, delivery: pin.homeResearch?.delivery)
+        }
         var trace = ContextTrace()
         trace.approved = true
         trace.restricted = true
@@ -98,11 +106,12 @@ extension DispatchPolicy {
             try comparison.validate(self, in: state)
         } else {
             let materials = try state.reviewedResearchMaterials(pin)
-            let instructions = materials == nil ? ServerState.homeResearchInstructions : ServerState.comparisonInstructions
             guard pin.homeResearch?.subagents == nil, subagent == nil else { throw ObsoleteAttempt() }
+            let expected = try ServerState.researchInput(question: plan.input.currentMessage.text, id: claim.origin,
+                                                         materials: materials, model: model)
             guard plan.purpose == .reply,
-                  plan.input.applicationInstructions.utf8.elementsEqual(instructions.utf8),
-                  try TaskBasis.fingerprint(plan.input.blocks) == TaskBasis.fingerprint(ServerState.researchBlocks(materials))
+                  plan.input.applicationInstructions.utf8.elementsEqual(expected.applicationInstructions.utf8),
+                  try TaskBasis.fingerprint(plan.input.blocks) == TaskBasis.fingerprint(expected.blocks)
             else { throw StorageError("Only the reviewed research question can be sent.") }
         }
         guard plan.sideQuestionID == nil, refinement == nil,

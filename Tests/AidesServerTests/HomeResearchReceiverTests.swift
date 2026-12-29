@@ -80,7 +80,8 @@ struct HomeResearchReceiverTests {
             }
         }
 
-        func execute(_ client: ModelClient, claim: ClaimedReply? = nil) async throws -> WorkStatus {
+        func execute(_ client: ModelClient, claim: ClaimedReply? = nil, reopened: AidesService? = nil) async throws -> WorkStatus {
+            let service = reopened ?? self.service
             let active: ClaimedReply
             if let claim { active = claim }
             else { active = try #require(try await service.store.claimQueuedReply()) }
@@ -121,6 +122,7 @@ struct HomeResearchReceiverTests {
     }
 
     private func isolated(jobClient: ModelClient = Receiver().client(), setupComparison: Bool = false,
+                          subscriptionWindow: Int? = nil,
                           _ body: (Fixture) async throws -> Void) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -128,7 +130,9 @@ struct HomeResearchReceiverTests {
             "AIDES_DATA_DIR": root.appending(path: "workspace").path,
             "AIDES_MODEL_CACHE_DIR": root.appending(path: "models").path
         ])
-        let service = try await SubscriptionBudgetTests.subscriptionHost(host, jobClient: jobClient) { "" }
+        let service = try await SubscriptionBudgetTests.subscriptionHost(host, jobClient: jobClient) {
+            subscriptionWindow.map { #","context_window":\#($0)"# } ?? ""
+        }
         let owner = try await service.pair(code: host.createInvite(), name: "Studio")
         let peer = try await service.pair(code: host.createInvite(), name: "Studio")
         let sub = try await SubscriptionBudgetTests.authorize(service, device: owner.deviceID)
@@ -1621,7 +1625,7 @@ extension HomeResearchReceiverTests {
         }
     }
 
-    // Model a previously accepted version 4/6 task. Freeze the original question,
+    // Model a previously accepted task. Freeze the original question,
     // source versions and digest together instead of corrupting a modern queue row.
     private func enqueueEarlierReview(_ review: HomeResearchReview, in f: Fixture) async throws -> UUID {
         let p = review.proposal
@@ -1634,7 +1638,7 @@ extension HomeResearchReceiverTests {
             let scope = try state.resolve(state.app.chats[index])
             let model = try #require(state.app.models.first { $0.id == p.modelID })
             let grant = HomeResearchGrant(route: review.route, digest: digest,
-                sourceEpoch: try state.researchEpoch(sources), subagents: p.subagents)
+                sourceEpoch: try state.researchEpoch(sources), subagents: p.subagents, delivery: p.delivery)
             var selection = TurnSelection(revision: review.contextRevision)
             selection.workspaceSources = sources
             selection.modelID = review.route.modelID
@@ -1652,6 +1656,91 @@ extension HomeResearchReceiverTests {
             state.revise()
         }
         return task
+    }
+
+    // a040d86ce reserved 5491 of 5632 for the first case. On 332e4ac74 it
+    // reserved 5700, and an already queued pair could spend both checks then
+    // fail at 5633. The larger case only simulates admission under a direct
+    // comparison budget. It did not pass a040d86ce's team preflight.
+    @Test(arguments: [357, 358, 1170, 1262])
+    func recheckQueuedComparisonCapacityBeforeEitherHandoff(_ length: Int) async throws {
+        try await isolated(setupComparison: true, subscriptionWindow: 8192) { f in
+            let owner = f.owner.deviceID, p = f.proposal
+            let originals = ["Quote A:", "Quote B:"].map { $0 + String(repeating: " fee", count: 1022) }
+            for text in originals {
+                _ = try await HomeResearchComparisonTests.ordinarySource(text, service: f.service, owner: owner, modelID: p.modelID)
+            }
+            let hits = try await f.service.researchSources(.init(workspaceID: p.workspaceID, chatID: p.chatID,
+                modelID: p.modelID, query: "Quote"), device: owner)
+            let sources = try originals.map { text in try #require(hits.first { $0.text == text }).source }
+            let terms = String(repeating: "Compare the totals and verify the costs ", count: 36)
+            let condition = String(terms.prefix(length - 1)) + "."
+            if length == 1262 {
+                let direct = HomeResearchProposal(workspaceID: p.workspaceID, requestID: p.requestID,
+                    chatID: p.chatID, modelID: p.modelID, question: condition, sources: sources)
+                let review = try await f.service.researchPreview(direct, device: owner)
+                let summary = try await f.service.researchConfirm(review, device: owner)
+                let receiver = Receiver()
+                let outcome = try await f.execute(receiver.client(.text, answer: "Compared."), reopened: f.reopen())
+                try #require(outcome == .completed && receiver.sent.count == 1)
+                var wire = URLRequest(url: URL(fileURLWithPath: "/"))
+                wire.httpBody = receiver.sent.first
+                let frame = try Flagship.Frame(wire)
+                #expect(frame.blocks.map(\.text) == originals)
+                #expect(frame.roles.range(of: Data(condition.utf8)) != nil)
+                let detail = try await f.reopen().researchDetail(summary.reference, device: owner)
+                #expect(detail.summary.requestsSent == nil && detail.comparisonRecord == .direct)
+                #expect(detail.answer == "Compared.")
+                return
+            }
+            var draft = ComparisonDraft(question: condition, originals: originals, mode: .home)
+            draft.shareAll()
+            draft.separateChecks = true
+            let delivery = try #require(draft.delivery)
+            let request = HomeResearchProposal(workspaceID: p.workspaceID, requestID: p.requestID, chatID: p.chatID,
+                modelID: p.modelID, question: delivery.question(for: .answer), sources: sources,
+                subagents: .v2, delivery: delivery)
+            let fits = length != 1170
+            let task: UUID
+            if length == 358 {
+                let review = try await f.service.researchPreview(request, device: owner)
+                task = try await f.service.researchConfirm(review, device: owner).id
+            } else {
+                let direct = HomeResearchProposal(workspaceID: p.workspaceID, requestID: p.requestID,
+                    chatID: p.chatID, modelID: p.modelID, question: request.question, sources: sources)
+                let base = try await f.service.researchPreview(direct, device: owner)
+                task = try await enqueueEarlierReview(recipientReview(base, request), in: f)
+            }
+            let service = try await f.reopen()
+            let claim = try #require(try await service.store.claimQueuedReply())
+            let state = await service.store.snapshot()
+            let model = try #require(state.replyProfile(for: claim.run))
+            try #require(claim.run.id == task && model.contextLength == 8192)
+            try claim.validate(in: state, model: model)
+            let receiver = Receiver { body in
+                var wire = URLRequest(url: URL(fileURLWithPath: "/"))
+                wire.httpBody = body
+                let frame = try Flagship.Frame(wire)
+                let texts = frame.blocks.filter { $0.kind == .reference }.map(\.text)
+                #expect(body.range(of: Data(condition.utf8)) != nil)
+                if texts.count == 1 {
+                    try #require(originals.contains(texts[0]))
+                    return #"{"report":"Checked.","quotes":["\#(texts[0].prefix(100))"]}"#
+                }
+                #expect(texts == originals)
+                return "Compared."
+            }
+            let outcome = try await f.execute(receiver.client(.text), claim: claim, reopened: service)
+            #expect(outcome == (fits ? .completed : .failed))
+            let again = try await f.reopen()
+            let ref = HomeResearchReference(workspaceID: p.workspaceID, taskID: task, requestID: p.requestID)
+            let detail = try await again.researchDetail(ref, device: owner)
+            #expect(detail.summary.requestsSent == (fits ? 3 : 0))
+            #expect(receiver.sent.count == (fits ? 3 : 0))
+            #expect(detail.comparisonRecord == (fits ? .both : nil))
+            #expect(detail.answer == (fits ? "Compared." : nil))
+            #expect(try await again.store.claimQueuedReply() == nil)
+        }
     }
 
     enum EarlierRecipient: CaseIterable, Sendable {

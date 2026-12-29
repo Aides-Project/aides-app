@@ -72,6 +72,7 @@ enum HomeComparisonStep: Sendable {
         } else if HomeComparison.hasAdditionalSources(message.text, originals: materials.map(\.text)) {
             throw ObsoleteAttempt()
         }
+        guard let model = state.replyProfile(for: claim.run) else { throw ObsoleteAttempt() }
         let originals = ServerState.researchBlocks(materials)
         let calls = state.context.calls.values.filter {
             $0.taskID == claim.run.id && $0.attemptID == claim.owner.attemptID && $0.modelID == pin.modelID
@@ -101,7 +102,6 @@ enum HomeComparisonStep: Sendable {
             rules = HomeComparison.synthesis(jobs)
             question = message.text
             blocks = try team.results(jobs, originals: originals, calls: calls)
-            guard let model = state.replyProfile(for: claim.run) else { throw ObsoleteAttempt() }
             let proposed = ModelContext(applicationInstructions: rules,
                 currentMessage: .init(role: .user, text: message.text, sourceMessageID: message.id))
                 .including(blocks, localOnly: false, removalOrder: [])
@@ -109,9 +109,8 @@ enum HomeComparisonStep: Sendable {
                 blocks = try HomeComparison.compact(jobs, originals: originals)
             }
         }
-        return ModelContext(applicationInstructions: rules,
-            currentMessage: .init(role: .user, text: question, sourceMessageID: message.id))
-            .including(blocks, localOnly: false, removalOrder: [])
+        return try ComparisonGuidance.input(rules, message: .init(role: .user, text: question, sourceMessageID: message.id),
+            blocks: blocks, model: model, purpose: source == nil ? .reply : .lookup)
     }
 
     func validate(_ policy: DispatchPolicy, in state: ServerState) throws {

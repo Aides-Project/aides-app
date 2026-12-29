@@ -103,7 +103,7 @@ struct HomeComparison: Sendable {
             let raw: [String: CJ] = ["report": .string(report.report),
                 "quotes": .array(report.quotes.map { .string($0.text) })]
             let digest = try TaskBasis.fingerprint(raw)
-            guard report.quotes.allSatisfy({ $0.citation == source.citation &&
+            guard (1...3).contains(report.quotes.count), report.quotes.allSatisfy({ $0.citation == source.citation &&
                 Data(source.text.utf8).range(of: Data($0.text.utf8)) != nil }),
                 calls.contains(where: {
                     $0.purpose == .lookup && $0.subagent?.id == job.progress.id &&
@@ -310,37 +310,27 @@ extension HomeComparison {
               !hasAdditionalSources(question.text, originals: original.blocks.map(\.text), planning: delivery == nil) else {
             throw StorageError("Review the question and the read-only checks together.")
         }
-        let lookup = ContextBudget(model: model, purpose: .lookup)
-        func validate(_ input: ModelContext) throws {
-            guard lookup.accommodates(input),
-                  try ContextPurpose.estimatedCost(input.reviewableText()) <= 16_000 else {
-                throw ModelExecutionError.inputLimit
-            }
-        }
         func message(_ role: ComparisonDelivery.Role) -> ModelMessage {
             guard let delivery else { return question }
             return .init(role: .user, text: delivery.question(for: role), sourceMessageID: question.sourceMessageID)
         }
         let separate = delivery?.separateChecks == true
         if !separate {
-            try validate(ModelContext(applicationInstructions: delivery == nil ? planner : scopedPlanner,
-                                      currentMessage: message(.planning)))
+            let plan = ModelContext(applicationInstructions: delivery == nil ? planner : scopedPlanner,
+                                    currentMessage: message(.planning))
+            guard try SubagentDispatch.fits(plan, model: model) else { throw ModelExecutionError.inputLimit }
         }
         for (index, block) in original.blocks.enumerated() {
             for focus in Focus.allCases where !separate || focus == .constraints {
-                try validate(ModelContext(applicationInstructions: instructions + "\n" + focus.instruction,
-                    currentMessage: message(index == 0 ? .first : .second))
-                    .including([block], localOnly: false, removalOrder: []))
+                _ = try ComparisonGuidance.input(instructions + "\n" + focus.instruction,
+                    message: message(index == 0 ? .first : .second), blocks: [block], model: model, purpose: .lookup)
             }
         }
         // Two statuses with at most three byte ranges each (sources <= 4096
         // bytes). Include room for the longest host record in the same reserve.
         let envelope = ContextBlock(.progress, citation: "checks", label: "Compact checks",
                                     text: String(repeating: "0", count: 768))
-        let final = ModelContext(applicationInstructions: synthesis([]), currentMessage: question)
-            .including(original.blocks + [envelope], localOnly: false, removalOrder: [])
-        guard ContextBudget(model: model, purpose: .reply).accommodates(final) else {
-            throw ModelExecutionError.inputLimit
-        }
+        _ = try ComparisonGuidance.input(synthesis([]), message: question,
+            blocks: original.blocks + [envelope], model: model, purpose: .reply)
     }
 }
