@@ -1,0 +1,125 @@
+#if DEBUG
+import AidesCore
+@testable import AidesExecution
+@testable import AidesServer
+import Foundation
+import Testing
+
+/// Only the provider transport, subscription and data are synthetic.
+enum SubagentFixture {
+    struct Receipt: Encodable, Sendable {
+        let id: UUID
+        let package: String
+        let status: String
+    }
+
+    struct Report: Sendable {
+        let taskID: UUID
+        let status: WorkStatus
+        let answer: String?
+        let calls: [ModelCallRecord]
+        let receipts: [Receipt]
+        let events: [TaskProgress]
+        let snapshot: ServerState
+    }
+
+    static func run(_ question: String, grants: String = "both", solo: Bool = false, clock: LookupClock = .init(),
+                    setup: @escaping @Sendable (RealComponentFixture, ClaimedReply) async throws -> Void = { _, _ in },
+                    provider: @escaping @Sendable (Data) async throws -> String) async throws -> Report {
+        try await observe(question, grants: grants, solo: solo, clock: clock, setup: setup) { body, _ in try await provider(body) }
+    }
+
+    static func submit(_ question: String, fixture f: RealComponentFixture, grants: String = "both", solo: Bool = false)
+        async throws -> (ClaimedReply, [RealComponentFixture.Enabled], ServerState) {
+        try #require(["both", "tasks", "notes", "none"].contains(grants))
+        let tasks = try await f.install(.tasks, eligibleForSubscription: true)
+        let notes = try await f.install(.notes, eligibleForSubscription: true)
+        let sources = [tasks, notes]
+        let selected = sources.filter { grants == "both" || grants == $0.package.rawValue }
+        let service = f.service
+        let profile = try await SubscriptionBudgetTests.authorize(service, device: f.owner)
+        let connection = try #require(profile.connectionID)
+        let enabled = try await service.enableCloudConnection(connection, deviceID: f.owner)
+        let route = try #require(ChatModelRoute(profile, in: enabled))
+        let initial = await service.store.snapshot()
+        var consent = TurnSelection(revision: initial.contextRevision ?? 0)
+        consent.modelID = route.modelID
+        consent.connectionID = route.connectionID
+        consent.credentialRevision = route.credentialRevision
+        consent.preferenceRevision = initial.app.settings.preferenceRevision
+        consent.lookup = true
+        consent.approved = selected.map(\.connector)
+        if !solo { consent.subagents = true }
+        let input = NewMessage(text: question, modelID: route.modelID, approveCloud: true,
+            cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil, toolkitResourceID: nil,
+            toolkitMailAccountID: nil, selection: consent, expectedRoute: route, requestID: UUID())
+        _ = try await service.message(in: f.chat.id, input: input, deviceID: f.peer)
+        let claim = try #require(try await service.store.claimQueuedReply())
+        return (claim, sources, initial)
+    }
+
+    static func observe(_ question: String, grants: String, solo: Bool, clock: LookupClock,
+                        setup: @escaping @Sendable (RealComponentFixture, ClaimedReply) async throws -> Void = { _, _ in },
+                        provider: @escaping @Sendable (Data, TaskProgressPage) async throws -> String) async throws -> Report {
+        return try await RealComponentFixture.isolated(syntheticSubscription: true) { f in
+            let (claim, sources, initial) = try await submit(question, fixture: f, grants: grants, solo: solo)
+            let selected = sources.filter { grants == "both" || grants == $0.package.rawValue }
+            let service = f.service
+            try await setup(f, claim)
+            let task = claim.run.id
+            let device = f.peer
+            let client = ModelClient(exchange: { _ in
+                Issue.record("Unexpected non-subscription transport")
+                throw ModelExecutionError.unavailable
+            }, exchangeLines: { request, receive in
+                let body = try #require(request.httpBody)
+                try #require(request.url?.absoluteString == ChatGPTPlan.resource + "/responses")
+                try #require(request.httpMethod == "POST")
+                let fields = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+                try #require(Set(fields.keys) == ["model", "input", "instructions", "stream", "store"])
+                try #require(fields["model"] as? String == "gpt-example")
+                try #require(fields["store"] as? Bool == false)
+                _ = try Flagship.Frame(request) // Validate role data. Export original bytes.
+                let progress = try await service.taskProgress(task, after: 0, deviceID: device)
+                let answer = try await provider(body, progress)
+                try Task.checkCancellation()
+                var count = 0
+                for line in try HomeResearchReceiverTests.ProviderReply.text.events(answer: answer) {
+                    try await receive(line)
+                    count += line.count
+                }
+                return count
+            })
+            let gateway = ModelGateway(host: service.host, store: service.store, chatGPT: service.chatGPT,
+                                       localModels: service.localModels, client: client)
+            let status = await AgentRuntime(claim, gateway: gateway, notifications: ReplyNotifications(),
+                registry: f.registry, clock: clock, useLoop: true).run()
+            let end = await service.store.snapshot()
+            for item in sources {
+                let original = try #require(initial.components.datasets[item.dataset])
+                let current = try #require(end.components.datasets[item.dataset])
+                try #require(original.revision == current.revision && original.records == current.records)
+            }
+            let progress = try await service.taskProgress(task, after: 0, deviceID: device)
+            let bindings = Dictionary(uniqueKeysWithValues: selected.map { ($0.connector, $0.package.rawValue) })
+            let receipts = try end.agentReceipts(task).map { id, row in
+                let binding = try #require(row["binding"]?.uuid)
+                let name = try #require(bindings[binding])
+                let state = try #require(row["status"]?.text)
+                try #require(state == "excerpt")
+                return Receipt(id: id, package: name, status: state)
+            }
+            let calls = end.context.calls.values.filter { $0.taskID == task && $0.dispatchedAt != nil }
+                .sorted { $0.reservedAt < $1.reservedAt }
+            let chat = try #require(end.chatState(for: device).chats.first { $0.id == claim.chatID })
+            let message = chat.messages.last
+            let answer = message?.role == .assistant ? message?.text : nil
+            try #require(status != .completed || answer != nil)
+            try #require(end.runs.map(\.id) == [task])
+            try #require(calls.allSatisfy { $0.attemptID == claim.owner.attemptID && $0.modelID == claim.run.modelID })
+            return Report(taskID: task, status: status, answer: answer, calls: calls,
+                          receipts: receipts, events: progress.events, snapshot: end)
+        }
+    }
+}
+#endif
