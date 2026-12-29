@@ -213,8 +213,9 @@ struct SubscriptionRecall {
         var address: String { name + "的" + field }
 
         init?(personalQuestion question: String) {
-            guard let pair = question.prefixMatch(of:
-                /^我(?:们)?对(\p{Han}{2,16})的(\p{Han}{2,12}?)(?:最后|最终)(?:是)?(?:怎么|如何)?(?:定|选|决定)/),
+            let clause = question.prefix { !"。！？?；;\n".contains($0) }
+            guard let pair = clause.wholeMatch(of:
+                /(?:我(?:们)?对)?(\p{Han}{2,16})的(\p{Han}{2,12}?)(?:最后|最终)(?:是)?(?:怎么|如何)?(?:定|选|决定)(?:的|了)?(?:是)?(?:什么|哪个|哪一个)?/),
                   !pair.1.contains(/[的和与或]/), !pair.2.contains(/[的和与或]/) else { return nil }
             name = String(pair.1)
             field = String(pair.2)
@@ -277,6 +278,26 @@ struct SubscriptionRecall {
             return !decision.1.contains(/前者|后者|上次|之前|原来|第|这个|那个|照旧/)
         }
 
+        // In “my choice for X”, the verb and its speaker come before
+        // the owner. The head after it must be exactly this property.
+        // Restating a decision cannot promote a provisional value or an
+        // assistant recommendation to a prior user choice.
+        private func personalDisposition(before: String, after: Substring) -> Bool {
+            guard before.wholeMatch(of:
+                /我(?:们)?(?:现在|仍然|决定)?(?:撤回|撤销|取消|收回|保留|维持)我(?:们)?(?:之前|先前|原先)?(?:给|为)/) != nil,
+                  let verb = after.prefixMatch(of: /(?:选[定择]?|定下|决定)的/) else { return false }
+            return after[verb.range.upperBound...].trimmingCharacters(in:CharacterSet(charactersIn:"。！!")) == field
+        }
+
+        private func establishesChoice(_ statement: String) -> Bool {
+            guard let match = statement.range(of:address),
+                  !statement.contains(/暂定|待定|备选|建议|还没|未定|待我|等我|尚未|不确定|没选|不选|选项|可能|考虑|或者|还是/),
+                  !statement.contains(/[和与或、]/) else { return false }
+            let value = statement[match.upperBound...]
+            return value.wholeMatch(of:
+                /(?:我(?:们)?)?(?:最后|最终|正式|已经|已)?(?:选[择定]?|定[成为]|决定用|改[成为用])[\p{L}\p{N}]{1,24}[。！!]?/) != nil
+        }
+
         func slots(exact: Set<Int>, hits: Dictionary<Int, String>.Keys, in turns: [[Message]], order: [UUID: Int]) -> Set<Int>? {
             var verified = Set<Int>()
             for i in hits.sorted() {
@@ -296,8 +317,18 @@ struct SubscriptionRecall {
                 // A stand-alone correction preamble modifies the following
                 // declaration. It cannot erase an attribution or condition.
                 let correction = lead.wholeMatch(of: /(?:我(?:们)?(?:要|想)?)?(?:修正|更正|改正)(?:一下)?[，,]/) != nil
-                guard lead.isEmpty || directive || personal || correction else { continue }
                 let after = line[owner.upperBound...]
+                if personalDisposition(before:lead,after:after) {
+                    guard let previous = verified.max(), exact.contains(previous),
+                          let original = UserDecision.assertion(turns[previous][0].text),
+                          establishesChoice(original),
+                          (0...86400).contains(turns[i][0].createdAt.timeIntervalSince(turns[previous][1].createdAt))
+                    else { return nil }
+                    verified.insert(i)
+                    emit(.qualifiedRevision, order[turns[i][0].id])
+                    continue
+                }
+                guard lead.isEmpty || directive || personal || correction else { continue }
                 guard !after.contains(name), !line.contains("、") else { return nil }
                 if exact.contains(i), after.hasPrefix("的" + field) {
                     let end = after.dropFirst(field.count + 1)

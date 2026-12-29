@@ -1397,6 +1397,37 @@ struct SubscriptionHistoryReplayTests {
         }
     }
 
+    @Test func aPersonalDispositionRequiresAnEarlierUserChoiceOfThatProperty() async throws {
+        let final = "星岭艺术馆的灯罩材质最后选亚麻。"
+        let proposal = "星岭艺术馆的灯罩材质有哪些备选？"
+        let provisional = "先把星岭艺术馆的灯罩材质暂定成玻璃，等我确认。"
+        let undo = "我撤销我为星岭艺术馆选定的灯罩材质。"
+        for (i, item) in [
+            (final, undo, true),
+            (final, "我保留我给星岭艺术馆选的灯罩材质。", true),
+            (proposal, undo, false),
+            (final, "我撤销我为星岭艺术馆分馆选定的灯罩材质。", false),
+            (final, "我撤销我为星岭艺术馆选定的灯罩材质报价。", false),
+            (final, "翻译“" + undo + "”", false),
+            (final, "如果" + undo + "后果是什么？", false)
+        ].enumerated() {
+            for early in [true,false] {
+                var turns = Array(repeating:["写一个汉字。","舟。"],count:16)
+                if early { turns[0] = [provisional,"待确认。"] }
+                turns[1] = [item.0,i == 2 ? "建议亚麻。" : "收到。"]
+                turns[8] = [item.1,"好。"]
+                let q = early ? "我对星岭艺术馆的灯罩材质最后是怎么定的？" : "星岭艺术馆的灯罩材质最后选什么？"
+                let story = Story(id:.number(i),turns:turns,ask:q,peer:true)
+                let raw = try await replay(story,window:131072,text:false,lookup:true)
+                let row = try #require(JSONSerialization.jsonObject(with:raw) as? [String:Any])
+                let old = row["earlierGroup"] as? [Int] ?? []
+                #expect(old.contains(16) == item.2, "case \(i) \(early) \(old)")
+                if item.2 { #expect(old.contains(2) && old.contains(3) && old.contains(17)) }
+                if i == 2 { #expect(old.isEmpty) }
+            }
+        }
+    }
+
     @Test func selectingAnOptionKeepsTheQuestionAndAnyFinalRevision() async throws {
         let cases = [
             ("青藤剧团的幕布材质，最后我本人选的是哪个？", "青藤剧团的幕布材质按麻布办，这是我正式选的。",
