@@ -222,7 +222,7 @@ struct ChatSubagentProgressTests {
             #expect(ChatSubagentProgress.status(interrupted) == "第 1 轮，请求未完成")
             #expect(ChatSubagentProgress.status(cancelled) == "第 1 轮，已取消")
             #expect(ChatSubagentProgress.status(stopped) == "第 1 轮，已停止等待")
-            #expect(ChatSubagentProgress.stopNotice(stopped) == "主机已停止等待此项结果。请求已发出，仍可能消耗用量。")
+            #expect(ChatSubagentProgress.stopNotice(stopped) == "主机已停止等待此项结果。请求已发出，仍可能占用额度或产生费用。")
             #expect(ChatSubagentProgress.summary([cancelled, stopped]) == "2 项子任务，1 项已取消，1 项已停止等待")
 
             localization.language = .english
@@ -271,8 +271,8 @@ struct ChatSubagentProgressTests {
             localization.language = .simplifiedChinese
             #expect(ChatSubagentConsent.scope == "最多 3 项，只使用本条消息和已选且获准发给此模型的材料。常规检索最多 3 次。所有子任务连同协调和追问，合计最多再向同一模型请求 6 次。")
             #expect(ChatSubagentProgress.summary(agents) == "3 项子任务，1 项失败，1 项超时，1 项已取消")
-            #expect(ChatSubagentProgress.summary(agents, replyRunning: true).hasSuffix("正在生成回复…"))
-            #expect(ChatSubagentProgress.title(notes) == "2. 笔记（云端）")
+            #expect(ChatSubagentProgress.summary(agents, replyRunning: true).hasPrefix("正在生成回复…"))
+            #expect(ChatSubagentProgress.title(notes) == "第 2 项　笔记（云端）")
             #expect(ChatSubagentProgress.status(tasks) == "第 2 轮，失败")
             #expect(ChatSubagentProgress.status(notes) == "第 1 轮，已超时")
             #expect(ChatSubagentProgress.stopLabel(notes, stopping: false) == "停止第 2 项")
@@ -280,8 +280,8 @@ struct ChatSubagentProgressTests {
             localization.language = .english
             #expect(ChatSubagentConsent.scope.contains("up to 6 additional requests in total to the same model"))
             #expect(ChatSubagentProgress.summary(agents) == "3 subtasks, 1 failed, 1 timed out, 1 cancelled")
-            #expect(ChatSubagentProgress.summary(agents, replyRunning: true).hasSuffix("Generating your reply…"))
-            #expect(ChatSubagentProgress.title(tasks) == "1. Tasks (Cloud)")
+            #expect(ChatSubagentProgress.summary(agents, replyRunning: true).hasPrefix("Generating your reply…"))
+            #expect(ChatSubagentProgress.title(tasks) == "Subtask 1, Tasks (Cloud)")
             #expect(ChatSubagentProgress.status(notes) == "Round 1, Timed out")
             #expect(ChatSubagentProgress.stopLabel(notes, stopping: false) == "Stop #2")
             #expect(ChatSubagentProgress.stopLabel(notes, stopping: true) == "Stopping #2…")

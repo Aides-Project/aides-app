@@ -69,7 +69,7 @@ struct ChatSubagentProgress: View {
         }
         let counts = parts.joined(separator: ccText(", ", "，"))
         guard replyRunning && agents.allSatisfy(\.isFinished) else { return counts }
-        return counts + ccText(". Generating your reply…", "。正在生成回复…")
+        return ccText("Generating your reply… ", "正在生成回复… ") + counts
     }
 
     static func title(_ agent: SubagentProgress) -> String {
@@ -94,7 +94,7 @@ struct ChatSubagentProgress: View {
         case .tasks: ccText("Tasks", "任务")
         case .notes: ccText("Notes", "笔记")
         }
-        return "\(agent.ordinal). \(source)" + ccText(" (\(route))", "（\(route)）")
+        return ccText("Subtask \(agent.ordinal), \(source) (\(route))", "第 \(agent.ordinal) 项　\(source)（\(route)）")
     }
 
     static func status(_ agent: SubagentProgress) -> String {
@@ -125,7 +125,7 @@ struct ChatSubagentProgress: View {
         guard agent.stage == .cancelled, agent.sentToCloud == true else { return nil }
         return ccText(
             "The host stopped waiting for this result. The request was already sent and may still count toward your plan’s usage limit or incur charges.",
-            "主机已停止等待此项结果。请求已发出，仍可能消耗用量。")
+            "主机已停止等待此项结果。请求已发出，仍可能占用额度或产生费用。")
     }
 
     static func stopLabel(_ agent: SubagentProgress, stopping: Bool) -> String {
@@ -167,14 +167,15 @@ struct ChatSubagentProgress: View {
     private func details(_ agent: SubagentProgress) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(verbatim: Self.title(agent)).fontWeight(.medium)
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(verbatim: Self.status(agent))
+            Group {
                 if let start = agent.started {
                     if let end = agent.ended {
-                        duration(start, end)
+                        timedStatus(agent, start, end)
                     } else {
-                        TimelineView(.periodic(from: .now, by: 1)) { duration(start, $0.date) }
+                        TimelineView(.periodic(from: .now, by: 1)) { timedStatus(agent, start, $0.date) }
                     }
+                } else {
+                    Text(verbatim: Self.status(agent))
                 }
             }
             .desktopUIFont(.caption)
@@ -189,8 +190,9 @@ struct ChatSubagentProgress: View {
         .accessibilityElement(children: .combine)
     }
 
-    private func duration(_ start: Date, _ end: Date) -> some View {
-        Text(L10n.text("\(max(0, Int(end.timeIntervalSince(start))))s"))
-            .monospacedDigit().fixedSize()
+    private func timedStatus(_ agent: SubagentProgress, _ start: Date, _ end: Date) -> some View {
+        let seconds = max(0, Int(end.timeIntervalSince(start)))
+        let elapsed = ccText(" (\(seconds)s)", "（用\u{2060}时\u{00A0}\(seconds)\u{00A0}秒）")
+        return Text(verbatim: Self.status(agent) + elapsed).monospacedDigit()
     }
 }
