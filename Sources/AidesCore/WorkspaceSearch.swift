@@ -21,6 +21,9 @@ public struct WorkspaceSource: Codable, Hashable, Sendable {
     public let account: UUID?
     public let device: UUID?
     public let localOnly: Bool
+    // Part of the authenticated locator. Old decoders drop the flag and
+    // consequently cannot validate this as a normal additional reference.
+    package var intervalOnly: Bool?
     public package(set) var signature: String
 
     public init(workspace: UUID, area: UUID?, project: UUID? = nil, chat: UUID? = nil,

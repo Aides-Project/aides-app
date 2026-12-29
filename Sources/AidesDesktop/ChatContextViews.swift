@@ -286,10 +286,10 @@ struct ChatContextPicker: View {
                     if selection.reviewedInterval != nil || choosingInterval ||
                        (model.kind == .chatGPT && options.supportsReviewedInterval == true &&
                         !attached && origin == nil && !selection.hasChoices && !workspace.nameDrafts.contains(chat.id) &&
-                        chat.messages.count >= 2 * ReviewedInterval.turns.lowerBound) {
+                        chat.messages.count >= 2 * (options.supportsShortInterval == true ? 1 : ReviewedInterval.legacyMinimum)) {
                         ConversationRangePicker(workspace: workspace, chat: chat, target: target,
                             revision: options.revision, recipient: workspace.state.billingLabel(for: model),
-                            selection: $selection, choosing: $choosingInterval)
+                            allowsShort: options.supportsShortInterval == true, selection: $selection, choosing: $choosingInterval)
                     }
                     if !choosingInterval && selection.reviewedInterval == nil &&
                         origin == nil && selection.preferredName == nil && !workspace.nameDrafts.contains(chat.id) {
@@ -303,6 +303,12 @@ struct ChatContextPicker: View {
                         if let sources = selection.workspaceSources {
                             let ordered = WorkspaceMessageOrder.resolve(sources, in: workspace.state)
                             Section {
+                                if model.kind == .chatGPT && sources.contains(where: { $0.kind == .message }) {
+                                    Text(ccText("These references are added to the message. Recent chat history may also be sent. To send just a range, remove the references and choose a range instead.",
+                                                "这里选的是附加引用，仍可能发送近期聊天。要只发一段原文，请移除引用后选择连续问答。"))
+                                        .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
                                 if ordered != nil {
                                     Text(ccText("Selected messages in original chat order. Other messages may be missing.",
                                                 "已选消息按原对话顺序排列，可能不连续。"))

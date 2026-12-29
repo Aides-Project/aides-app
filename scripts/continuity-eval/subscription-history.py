@@ -28,9 +28,9 @@ def main():
     parser.add_argument("--review-position", nargs=2, action="append", metavar=("OFFSET", "QUERY"),
                         help="Simulate choosing an exact eligible earlier message from page search in each case")
     parser.add_argument("--review-interval", nargs=2, type=int, metavar=("START", "END"),
-                        help="Explicit synthetic contiguous turns, zero-based, END exclusive (5 to 18 turns)")
+                        help="Explicit synthetic contiguous turns, zero-based, END exclusive (1 to 18 turns)")
     parser.add_argument("--review-whole-chat", action="store_true",
-                        help="Explicitly select all 5 to 18 complete turns in each synthetic case")
+                        help="Explicitly select all 1 to 18 complete turns in each synthetic case")
     parser.add_argument("--allow-lookups", action="store_true",
                         help="Explicitly approve this turn's lookups on the synthetic subscription only")
     args = parser.parse_args()
@@ -64,8 +64,8 @@ def main():
         if args.review_interval or args.review_whole_chat:
             for row in rows:
                 first, end = args.review_interval or (0, len(row["turns"]))
-                if not (0 <= first < end <= len(row["turns"]) and 5 <= end - first <= 18):
-                    parser.error("All intervals must be consecutive slices of 5 to 18 turns")
+                if not (0 <= first < end <= len(row["turns"]) and 1 <= end - first <= 18):
+                    parser.error("All intervals must be consecutive slices of 1 to 18 turns")
             env["AIDES_SUBSCRIPTION_INTERVAL"] = "all" if args.review_whole_chat else f"{first}:{end}"
         if args.review_position:
             picks = [{"position": int(i), "query": q} for i, q in args.review_position]

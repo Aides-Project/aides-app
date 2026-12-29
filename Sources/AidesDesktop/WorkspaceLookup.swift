@@ -11,8 +11,13 @@ enum WorkspaceLookup {
         guard let sources = selection.workspaceSources else {
             return selection.handoffChatID == nil && selection.reviewedInterval == nil
         }
-        let validSize = selection.reviewedInterval == nil ? (1...maximumSources).contains(sources.count)
-            : (!local && options.supportsReviewedInterval == true && selection.validIntervalPicks)
+        let validSize: Bool
+        if let range = selection.reviewedInterval {
+            validSize = !local && options.supportsReviewedInterval == true &&
+                (!range.shortSelection || options.supportsShortInterval == true) && selection.validIntervalPicks
+        } else {
+            validSize = (1...maximumSources).contains(sources.count) && sources.allSatisfy { $0.intervalOnly == nil }
+        }
         guard options.supportsWorkspaceSearch == true, let workspace,
               validSize, Set(sources).count == sources.count,
               selection.handoffChatID == nil || sources.count == 1,
@@ -63,7 +68,9 @@ enum WorkspaceLookup {
                   interval.start(in: current) != nil else { return false }
         }
         guard let sources = selection.workspaceSources else { return selection.handoffChatID == nil }
-        guard !sources.isEmpty, sources.allSatisfy({ owns($0, in: state) }) else { return false }
+        guard !sources.isEmpty, sources.allSatisfy({
+            (selection.reviewedInterval != nil || $0.intervalOnly == nil) && owns($0, in: state)
+        }) else { return false }
         guard let id = selection.handoffChatID else { return true }
         return sources.count == 1 && destinations(for: sources[0], from: area, in: state).contains { $0.id == id }
     }
@@ -72,7 +79,7 @@ enum WorkspaceLookup {
     /// specified destination requires clearing that choice first.
     static func attaching(_ source: WorkspaceSource, to selection: TurnSelection, destination: UUID?,
                           from area: UUID?, in state: AppState) -> TurnSelection? {
-        guard selection.reviewedInterval == nil, wellFormed(source) else { return nil }
+        guard selection.reviewedInterval == nil, source.intervalOnly == nil, wellFormed(source) else { return nil }
         var copy = selection
         if let prior = selection.workspaceSources {
             guard selection.handoffChatID == destination, !prior.isEmpty else { return nil }
@@ -118,6 +125,9 @@ extension ReviewedInterval {
         }
         let lower = chat.messages.prefix(index).filter { $0.role == .user }.count + 1
         let upper = lower + ids.count / 2 - 1
+        if lower == upper {
+            return ccText("Only turn \(lower) from this chat", "仅本聊天第 \(lower) 轮")
+        }
         return ccText("This chat, turns \(lower)–\(upper)", "本聊天第 \(lower) 至 \(upper) 轮")
     }
 }

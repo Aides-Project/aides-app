@@ -5,7 +5,11 @@ import CryptoKit
 /// The digest checks the local preview. Authority comes from the existing
 /// signed per-message sources, route and device checks.
 package struct ReviewedInterval: Codable, Equatable, Sendable {
-    package static let turns = 5...18
+    package static let turns = 1...18
+    // Older hosts supported at least five pairs. Below that threshold
+    // the count no longer distinguishes a range from ordinary citations.
+    package static let legacyMinimum = 5
+    package var shortSelection: Bool { ids.count < Self.legacyMinimum * 2 }
     package static let messageBytes = 4096
     package let chat: UUID
     package let route: ChatModelRoute
@@ -53,7 +57,8 @@ extension TurnSelection {
         rest.workspaceSources = nil
         rest.reviewedInterval = nil
         return rest.compatibleWithMessageOnly && sources.enumerated().allSatisfy { n, source in
-            source.chat == range.chat && !source.localOnly &&
+            (source.intervalOnly == true) == range.shortSelection &&
+                source.chat == range.chat && !source.localOnly &&
                 source.messageAuthor == (n.isMultiple(of: 2) ? .user : .assistant)
         }
     }

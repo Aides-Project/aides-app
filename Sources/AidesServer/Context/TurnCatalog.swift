@@ -293,7 +293,8 @@ extension ServerState {
             else { throw Abort(.conflict, reason: "Review this conversation range again.") }
         }
         if let sources = selection.workspaceSources {
-            guard selection.reviewedInterval != nil || (1...8).contains(sources.count), Set(sources).count == sources.count,
+            guard selection.reviewedInterval != nil ||
+                    ((1...8).contains(sources.count) && sources.allSatisfy({ $0.intervalOnly == nil })), Set(sources).count == sources.count,
                   selection.analysisDocuments == nil, selection.canvasSummary == nil,
                   selection.canvasRevision == nil, selection.record == nil,
                   sources.allSatisfy({ model.kind.isLocal || !$0.localOnly }) else {
@@ -437,6 +438,7 @@ func registerTurnRoutes(_ api: RoutesBuilder, service: AidesService) {
                                        analysisWorkerLimit: analysisWorkerLimit(project: catalog.scope.projectID),
                                        supportsSelectedOnly: true, supportsMessageOnly: true)
         options.supportsReviewedInterval = options.supportsWorkspaceSearch
+        options.supportsShortInterval = options.supportsReviewedInterval
         if draft.reviewInterval != nil {
             options.intervalSources = try state.reviewInterval(draft, device: device)
         }

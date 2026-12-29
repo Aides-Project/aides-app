@@ -1307,7 +1307,7 @@ struct TurnSession: Sendable {
         if let sources = selection?.workspaceSources {
             let interval = selection?.reviewedInterval
             guard request.sensitiveReply == nil, Set(sources).count == sources.count,
-                  interval == nil ? (1...8).contains(sources.count) :
+                  interval == nil ? ((1...8).contains(sources.count) && sources.allSatisfy { $0.intervalOnly == nil }) :
                     (!local && selection?.validIntervalPicks == true && interval?.chat == request.scope.chatID),
                   selection?.record == nil, selection?.analysisDocuments == nil,
                   selection?.canvasSummary == nil, selection?.canvasRevision == nil else {

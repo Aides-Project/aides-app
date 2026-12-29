@@ -38,7 +38,8 @@ struct DesktopWorkspaceLookupTests {
         #expect(ReviewedInterval(chat: chat, messages: chat.messages[0..<38], route: route) == nil)
         #expect(ReviewedInterval(chat: chat, messages: chat.messages[1..<21], route: route) == nil)
         #expect(ReviewedInterval(chat: chat, messages: chat.messages[0..<19], route: route) == nil)
-        #expect(ReviewedInterval(chat: chat, messages: chat.messages[0..<8], route: route) == nil)
+        #expect(ReviewedInterval(chat: chat, messages: chat.messages[0..<0], route: route) == nil)
+        #expect(ReviewedInterval(chat: chat, messages: chat.messages[0..<8], route: route)?.shortSelection == true)
         var long = chat
         long.messages[5] = Message(String(repeating: "字", count: 1366), role: .assistant)
         #expect(ReviewedInterval(chat: long, messages: long.messages[0..<20], route: route) == nil)
@@ -60,6 +61,20 @@ struct DesktopWorkspaceLookupTests {
         #expect(WorkspaceLookup.accepts(next, in: newHost, workspace: workspace, local: false))
         #expect(!WorkspaceLookup.accepts(next, in: newHost, workspace: workspace, local: true))
         #expect(WorkspaceLookup.available(next, from: work.id, in: state))
+        var short = next
+        short.reviewedInterval = ReviewedInterval(chat:chat, messages: chat.messages[2..<4], route:route)
+        short.workspaceSources = Array(picks.prefix(2))
+        #expect(!short.validIntervalPicks)
+        short.workspaceSources?[0].intervalOnly = true
+        short.workspaceSources?[1].intervalOnly = true
+        #expect(short.validIntervalPicks)
+        #expect(!WorkspaceLookup.accepts(short, in:newHost, workspace:workspace, local:false))
+        newHost.supportsShortInterval = true
+        #expect(WorkspaceLookup.accepts(short, in:newHost, workspace:workspace, local:false))
+        #expect(WorkspaceLookup.available(short, from:work.id, in:state))
+        short.reviewedInterval = nil
+        #expect(!WorkspaceLookup.accepts(short, in:newHost, workspace:workspace, local:false))
+        #expect(!WorkspaceLookup.available(short, from:work.id, in:state))
         var changed = next
         changed.workspaceSources?.swapAt(0, 2)
         #expect(!changed.validIntervalPicks)

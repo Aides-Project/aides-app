@@ -281,7 +281,9 @@ struct MemoryWorkspaceAdapter: WorkspaceSearchAdapter {
                       state.context.forgotten[message.id] == nil else { throw unavailable }
                 let entry = try messageEntry(message, pair: pair, chat: chat, showTitle: showTitle,
                                              scope: scope, state: state)
-                sources.append(try auth.issue(entry.source))
+                var address = entry.source
+                if interval.shortSelection { address.intervalOnly = true }
+                sources.append(try auth.issue(address))
             }
         }
         return sources
@@ -384,7 +386,11 @@ struct MemoryWorkspaceAdapter: WorkspaceSearchAdapter {
             }
         }
         if let note { entry = try noteEntry(note, state: state, origin: origin) }
-        guard let entry, entry.source == source.unsigned else { throw unavailable }
+        // Restore the underlying message address only for comparison with
+        // the live entry. Verification always uses the full signed locator.
+        var address = source.unsigned
+        if address.kind == .message { address.intervalOnly = nil }
+        guard let entry, entry.source == address else { throw unavailable }
         return entry
     }
 

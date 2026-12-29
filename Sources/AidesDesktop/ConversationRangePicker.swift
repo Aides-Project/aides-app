@@ -9,10 +9,11 @@ struct ConversationRangePicker: View {
     let target: ChatTurnTarget
     let revision: Int
     let recipient: String
+    let allowsShort: Bool
     @Binding var selection: TurnSelection
     @Binding var choosing: Bool
     @ViewState private var startID: UUID?
-    @ViewState private var count = 10
+    @ViewState private var count = 1
     @ViewState private var checking = false
     @ViewState private var failed = false
     @ViewState private var tooLarge = false
@@ -29,8 +30,8 @@ struct ConversationRangePicker: View {
             if choosing || selection.reviewedInterval != nil {
                 Text(verbatim: ccText("Send once to \(recipient) with \(target.route.model).",
                                       "仅本次发送给 \(recipient)，使用 \(target.route.model)。"))
-                Text(ccText("This replaces automatic chat history. If a turn is unavailable or the full range won't fit, nothing is sent. Choose a shorter range.",
-                            "这段原文将替代自动选取的聊天历史。若有一轮不可用或整段超限，本次不会发送。可缩短范围重选。"))
+                Text(ccText("Only the selected exchanges and your new message will be sent as chat content. No other turns will be added. If the range is unavailable or too long, nothing is sent.",
+                            "聊天内容只包含所选问答和新消息，不会自动加入其他轮次。整段不可用或超限时不会发送。"))
                     .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                     .fixedSize(horizontal: false, vertical: true)
                 if workspace.state.settings.reviewModelID != nil {
@@ -84,7 +85,8 @@ struct ConversationRangePicker: View {
                     startID = nil
                 }
             } else {
-                Button(ccText("Select consecutive turns from this chat…", "选择本聊天连续一段…")) {
+                Button(ccText("Use only a range from this chat…", "只用本聊天的一段原文…")) {
+                    count = allowsShort ? 1 : ReviewedInterval.legacyMinimum
                     choosing = true
                 }.accessibilityIdentifier("chat-select-interval")
             }
@@ -102,7 +104,7 @@ struct ConversationRangePicker: View {
         })
         .onChange(of: startID) { _, _ in failed = false; tooLarge = false }
         DesktopPicker(ccText("Number of turns", "连续轮数"), selection: $count,
-                      options: ReviewedInterval.turns.map { DesktopOption($0, String($0)) })
+                      options: ReviewedInterval.turns.filter { allowsShort || $0 >= ReviewedInterval.legacyMinimum }.map { DesktopOption($0, String($0)) })
             .onChange(of: count) { _, _ in failed = false; tooLarge = false }
     }
 
