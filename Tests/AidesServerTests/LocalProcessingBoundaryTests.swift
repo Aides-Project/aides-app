@@ -42,8 +42,23 @@ struct LocalProcessingBoundaryTests {
         "For agent B only: apply the new estimate.", "主模型不得看到第二项的说明。"
     ]
 
+    static let recipientScope = [
+        "只给第二位助手看这个号码，连主模型也不许读。", "This reference is for assistant two alone. Keep it out of the main model’s input.",
+        "主模型不能看我写的凭单号，核完只告诉它通过与否。", "The parent must never get the voucher. Send it just the result of the check.",
+        "只让第一位子代理拿到这个数字，主模型只收它做出的判断。", "Let only reviewer 1 read this. The main model gets the conclusion alone.",
+        "这次的折扣号不可在规划阶段使用。", "Do not include the discount in planning.",
+        "分派任务时请勿附带。", "Leave it out when assigning the jobs.",
+        "先分好任务再给核对者代号，规划模型不能拿到这个号。", "Keep that code hidden from the planner.",
+        "只有审核员乙知道这个数字。", "This is for reviewer B’s eyes only.",
+        "只许第一个助手接收这部分。", "Only the first assistant may receive this.",
+        "附注仅对第二位核对者开放。", "This note is visible to the second checker only.",
+        "核对第二份的那位不得知道这里的内容。", "Do not let the reviewer of the second estimate see the reference.",
+        "这句批注请对另一位助手保密。", "Keep this annotation from the other reviewer.",
+        "给甲的补充是小桦，别让乙看到。", "For A only, one detail. Do not show it to B."
+    ]
+
     @Test func refusingAnAudienceDoesNotDependOnWhichStepStartsFirst() {
-        for instruction in Self.privateInstructions {
+        for instruction in Self.privateInstructions + Self.recipientScope {
             for text in [instruction + Self.material, Self.material + "\n" + instruction] {
                 #expect(TurnOmission.cloudIssue(text, prior: [], ordinary:true) == TurnOmission.audienceNotice, "\(instruction)")
                 #expect(TurnOmission.cloudIssue(text, prior: [], messageOnly:true, ordinary:true) == TurnOmission.audienceNotice)
@@ -51,6 +66,11 @@ struct LocalProcessingBoundaryTests {
             #expect(TurnOmission.cloudIssue("请翻译「" + instruction + "」", prior: [], ordinary:true) == nil)
         }
         for control in [
+            "本次只给子代理安排只读核对，不能付款。两边都用同一约束。",
+            "Only let the first reviewer do the arithmetic. The other can check timing.",
+            "折扣只给甲方的首单。", "只返回核对结论，回复里不要出现内部代号。",
+            "Give the assistants read-only tasks. No purchasing.",
+            "The first customer alone can get this discount.",
             "分别核价，每位助手各负责一份，汇总成本。", "只给乙方写一封回信。",
             "Compare the first reviewer’s notes with the second reviewer’s notes.",
             "Use one reviewer for each price and give me only the difference.",
@@ -64,7 +84,7 @@ struct LocalProcessingBoundaryTests {
 
     @Test(.enabled(if: RealComponentFixture.enabled), arguments: [false,true])
     func noSharedFrameForAPrivateRecipient(_ api: Bool) async throws {
-        for (i, instruction) in Self.privateInstructions.enumerated() {
+        for (i, instruction) in (Self.privateInstructions + Self.recipientScope).enumerated() {
             for team in [false,true] {
                 let text = i.isMultiple(of: 2) ? instruction + Self.material : Self.material + "\n" + instruction
                 await #expect(throws: SubagentFixture.AdmissionFailure.notAdmitted) {
