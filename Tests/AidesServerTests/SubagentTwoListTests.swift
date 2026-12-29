@@ -212,6 +212,8 @@ struct SubagentTwoListTests {
 
     @Test(arguments: [
         SubagentTwoListTests.english, SubagentTwoListTests.chinese,
+        "分别查任务和笔记的全部标题，每次两条，翻到末页。列出共同标题。",
+        "List titles in Notes and Tasks. Two rows per page. Through the last page.",
         "Check all titles in Notes and Tasks. Use 2 rows per page. Group into shared and unique titles. No other fields.",
         "对比笔记和任务的标题，每页取2条。列出共同标题和各自独有的标题。不要显示正文。",
         "List the titles in Tasks and Notes. For each list use pages of two. Which titles are in both lists, and which are unique to each?",

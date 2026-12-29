@@ -155,6 +155,7 @@ struct SubagentPartialGrantTests {
                 let ref = try #require(refs.first { $0.label.hasPrefix(table.label) })
                 if mode == .parentStatus {
                     #expect(ref.text == #"{"items":[{"status":"open"}]}"#)
+                    #expect(ref.label.contains("verified exact title filter from this request"))
                 } else {
                     let expected = mode.partialGrant || table == .tasks
                     #expect(ref.text == (expected ? #"{"matched":true}"# : #"{"matched":false}"#))

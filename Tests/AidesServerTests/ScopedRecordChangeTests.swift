@@ -21,7 +21,18 @@ struct ScopedRecordChangeTests {
         ] {
             let row = Flagship.Single(id:"scope", question:text, skill:skill, tables:proposal == .other || new == "Kite" ? ["tasks","notes"] : ["notes"])
             let result = try await Flagship.run(.notes,.unrestricted,withSkill:false,single:row) { n,purpose,frame in
-                if purpose == .reply { return "Controlled reply." }
+                if purpose == .reply {
+                    if proposal == .exact && !text.hasPrefix("Please") && !text.hasPrefix("Check") {
+                        let refs = frame.blocks.filter { $0.kind == .reference }
+                        let table = RealComponentFixture.Package.notes
+                        let index = try #require(table.titles.firstIndex(of:new))
+                        let body = try #require(table.records[index]["body"])
+                        let visible = CJ.object(["items":.array([.object(["body":body])])])
+                        let ref = try #require(refs.count == 1 ? refs.first : nil)
+                        #expect(try JSONDecoder().decode(CJ.self, from:Data(ref.text.utf8)) == visible)
+                    }
+                    return "Controlled reply."
+                }
                 guard n == 1, let action = frame.reads.first(where:{
                     $0.name.lowercased().contains(proposal == .other ? "tasks" : "notes")
                 }) else { return #"{"action":"answer"}"# }
@@ -43,7 +54,7 @@ struct ScopedRecordChangeTests {
                     #expect(final.isEmpty && result.steps.last?.wireMatches == [!ids.isEmpty])
                     #expect(!result.events.contains("completed/insufficientEvidence"))
                 } else {
-                    #expect(final.count == 1 && final.flatMap(\.ids) == ids)
+                    #expect(final.isEmpty) // No raw record. The sole projected body is checked above.
                 }
             } else {
                 #expect(received.isEmpty && result.receipts.isEmpty && final.isEmpty)
