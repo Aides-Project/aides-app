@@ -166,10 +166,25 @@ struct SubscriptionRecall {
             field = String(parts[1])
         }
 
+        // A complete, repeated subject is evidence even when the
+        // predicate retracts a choice. Do not require an affirmative
+        // value, or equate a shared prefix with a complete field name.
+        private func endsField(_ suffix: Substring) -> Bool {
+            if suffix.contains(/^(?:$|[，,。；;]|先|暂|最|选|定|用|为|是|改|已)/) { return true }
+            if suffix.contains(/^的(?:原|新|最终|最新)?(?:决定|选择|调整|改动)/) { return true }
+            let predicate = suffix.replacing(/^(?:不再|不|重新|仍然|仍|再)/, with: "")
+            return predicate.contains(/^(?:取消|作废|撤销|撤回|收回|改|选|定)/) ||
+                predicate.contains(/^(?:按(?:照)?|依照|照)[^，,。；;、]{1,32}(?:办|处理|执行|来|走)(?:$|[，,。；;])/)
+        }
+
         func slots(exact: Set<Int>, hits: Dictionary<Int, String>.Keys, in turns: [[Message]]) -> Set<Int>? {
             var verified = Set<Int>()
             for i in hits.sorted() {
                 let text = turns[i][0].text
+                // An addressed exclusion cannot be sent as a decision
+                // or ignored while its predecessors are presented alone.
+                if !verified.isEmpty, exact.contains(i), text.hasPrefix(address),
+                   TurnOmission.hasNegativeScope(text) { return nil }
                 guard let line = UserDecision.assertion(text), let owner = line.range(of: name) else { continue }
                 // A direct 把/将 instruction can omit the speaker. Require
                 // the entire lead-in, so a reporter, owner modifier or
@@ -182,7 +197,7 @@ struct SubscriptionRecall {
                 guard !after.contains(name), !line.contains("、") else { return nil }
                 if exact.contains(i), after.hasPrefix("的" + field) {
                     let end = after.dropFirst(field.count + 1)
-                    if end.contains(/^(?:$|[，,。；;]|先|暂|最|选|定|用|为|是|改|已)/) { verified.insert(i) }
+                    if endsField(end) { verified.insert(i) }
                     continue
                 }
                 guard let previous = verified.max(), let property = after.range(of: field) else { continue }
