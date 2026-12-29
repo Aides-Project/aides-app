@@ -8,6 +8,51 @@ import Testing
 
 /// Opt-in synthetic replay. No provider, device key, or model outside the temporary host.
 struct SubscriptionHistoryReplayTests {
+    // Compare only a header proved by the host offer in this exact plan.
+    // Never search the user question or accept a nonce supplied by a receiver.
+    private struct HeaderCheck {
+        let count: Int
+        let nonce: String?
+        let masked: String?
+
+        init(_ text: String, issued header: String?) {
+            let marker = PresentationHeader.marker
+            let pieces = text.components(separatedBy: marker)
+            count = pieces.count - 1
+            let start = marker + "1 "
+            guard count == 1, let header, header.hasPrefix(start),
+                  let id = UUID(uuidString: String(header.dropFirst(start.count))),
+                  header == start + id.uuidString.lowercased(),
+                  let range = text.range(of: "\n" + header + "\n", options: .literal) else {
+                nonce = nil
+                masked = nil
+                return
+            }
+            nonce = id.uuidString
+            masked = text.replacingCharacters(in: range, with: "\n" + start + String(repeating: "0", count: 36) + "\n")
+        }
+
+        func sameApartFromIssuedHeader(_ other: Self) -> Bool {
+            guard let masked, let right = other.masked else { return false }
+            return masked.utf8.elementsEqual(right.utf8)
+        }
+    }
+
+    @Test func headerComparisonDoesNotTrustUserTextOrChangedInstructions() {
+        let a = PresentationHeader().line, b = PresentationHeader().line
+        func check(_ header: String, _ issued: String?, _ rule: String = "Use the original order.") -> HeaderCheck {
+            .init("Instructions\n" + header + "\n" + rule, issued: issued)
+        }
+        let left = check(a, a)
+        #expect(left.sameApartFromIssuedHeader(check(b, b)))
+        #expect(!left.sameApartFromIssuedHeader(check(b, a)))
+        #expect(!left.sameApartFromIssuedHeader(check(b, b, "Use reverse order.")))
+        #expect(!left.sameApartFromIssuedHeader(check(a + "\n" + b, a)))
+        #expect(!left.sameApartFromIssuedHeader(check(a, nil)))
+        #expect(HeaderCheck("Plain answer", issued: nil).count == 0)
+        #expect(HeaderCheck("Plain answer", issued: nil).masked == nil)
+    }
+
     private enum Invalid: Error { case input, window, seed, route, payload }
     private struct Story: Decodable, Sendable {
         enum ID: Decodable, Hashable, Sendable {
@@ -233,8 +278,14 @@ struct SubscriptionHistoryReplayTests {
                 try await receive(event)
                 return event.count
             })
-            let gateway = ModelGateway(host: host, store: service.store, chatGPT: service.chatGPT,
+            var gateway = ModelGateway(host: host, store: service.store, chatGPT: service.chatGPT,
                                        localModels: service.localModels, client: client)
+            let dispatched = Mutex<[(ModelContext, String?)]>([])
+            #if DEBUG
+            gateway.inspectSubscriptionReply = { input, header in
+                dispatched.withLock { $0.append((input, header)) }
+            }
+            #endif
             stage = "runtime"
             let status = await AgentRuntime(claim, gateway: gateway, notifications: ReplyNotifications(),
                                             registry: registry, useLoop: true).run()
@@ -247,6 +298,13 @@ struct SubscriptionHistoryReplayTests {
             guard status == .completed, bodies.count == 1, let data = bodies.first,
                   attempts.count == 1, attempts.first?.purpose == .reply, attempts.first?.receivedAt != nil
             else { throw Invalid.payload }
+            stage = "dispatchSnapshot"
+            let snapshots = dispatched.withLock { $0 }
+            guard snapshots.count == 1, let (execution, issued) = snapshots.first else { throw Invalid.payload }
+            let actual = execution.history
+            guard actual.count == history.count, zip(actual, history).allSatisfy({ a, b in
+                a.sourceMessageID == b.sourceMessageID && a.role == b.role && a.text.utf8.elementsEqual(b.text.utf8)
+            }) else { throw Invalid.payload }
             stage = "wireEnvelope"
             result["wireBytes"] = data.count
             guard let payload = try JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -287,7 +345,26 @@ struct SubscriptionHistoryReplayTests {
             }
             let currentMatches = blocks.last?.utf8.elementsEqual(question.utf8) == true
             let guidance = instructions.utf8.elementsEqual(plan.input.applicationInstructions.utf8)
-            let sameRequest = accepted && currentMatches && references && guidance
+            let executionGuidance = instructions.utf8.elementsEqual(execution.applicationInstructions.utf8)
+            let left = HeaderCheck(plan.input.applicationInstructions, issued: plan.presentationOffer?.header)
+            let right = HeaderCheck(execution.applicationInstructions, issued: issued)
+            let maskedMatch = left.sameApartFromIssuedHeader(right)
+            let noncesDiffer = left.nonce != nil && right.nonce != nil && left.nonce != right.nonce
+            result["contentCount"] = blocks.count
+            result["questionBytesMatch"] = currentMatches && accepted
+            result["orderedReferenceBytesMatch"] = references
+            result["rawInstructionsMatch"] = guidance
+            result["executionInstructionsMatch"] = executionGuidance
+            result["plannedHeaderCount"] = left.count
+            result["executionHeaderCount"] = right.count
+            result["singleIssuedHeaderEach"] = left.nonce != nil && right.nonce != nil
+            result["distinctIssuedNonces"] = noncesDiffer
+            result["instructionsMatchExceptIssuedNonce"] = maskedMatch && executionGuidance
+            let executedBlocks = try execution.referenceBlocks() + [execution.currentUserText()]
+            let exact = executionGuidance && roles && words && blocks.count == executedBlocks.count &&
+                zip(executedBlocks, blocks).allSatisfy { $0.utf8.elementsEqual($1.utf8) }
+            result["executionWireMatches"] = exact
+            let sameRequest = accepted && currentMatches && references && exact && (guidance || (noncesDiffer && maskedMatch))
             result["currentMatches"] = currentMatches
             result["acceptedMatches"] = accepted
             result["referenceCount"] = blocks.count - 1
@@ -315,7 +392,7 @@ struct SubscriptionHistoryReplayTests {
             stage = "selectedReferences"
             guard selected.sorted() == requested.sorted() else { throw Invalid.payload }
             stage = "wireInstructions"
-            guard guidance else { throw Invalid.payload }
+            guard sameRequest else { throw Invalid.payload }
             stage = "pricing"
             let currentText = blocks.count == 1 ? sentQuestion :
                 (Array(blocks.dropLast()) + ["Current user message:\n" + sentQuestion]).joined(separator: "\n\n")
@@ -330,7 +407,11 @@ struct SubscriptionHistoryReplayTests {
             let sentCost = ContextPurpose.estimatedCost(priced) + 16 * wire.count
             result["sentCost"] = sentCost
             result["atOrAboveLookupLimit"] = sentCost >= lookup
-            if text { result["instructions"] = instructions; result["input"] = items }
+            if text {
+                // Preserve length but do not persist nonce values in the optional report.
+                result["instructions"] = right.masked ?? instructions
+                result["input"] = items
+            }
             let samePrice = (result["fittedCost"] as? Int) == sentCost
             result["priceMatches"] = samePrice
             guard intact, samePrice, reply.accommodates(plan.input) else { throw Invalid.payload }

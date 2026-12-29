@@ -32,3 +32,11 @@ AIDES_ENABLE_MLX=0 GIT_ALLOW_PROTOCOL=file /Users/yijiang/Desktop/aides/with-aid
   swift test --disable-automatic-resolution -j 2 --no-parallel \
   --filter 'SubscriptionBudgetTests|SubscriptionProfileSwitchTests|WorkspaceLookupCloudTests'
 ```
+
+## 区分预检与本次实际指令
+
+测试在 DEBUG 下给这一个模拟网关装入只读观察器。它在发出前完成权限复验后接收正文结构，不接触令牌、请求头或回答。普通自动历史仍限最近六对合格的云端问答。eligible 只表示通过初筛，recent、prepared、fitted、sent 依次给出各步位置。earlier 记录自动可补的更早消息，lookupAuthorized 和 lookupNeeded 记录本轮查找授权与规划决定。omittedUserPositions、unresolvedOmission 及 sinceGap 单列局部排除、无法定位和历史中断。
+
+- executionWireMatches 要求接收端实际消息的每一个角色、每段历史、参考资料顺序、当前问题及指令均与本次执行计划逐字节匹配。contentCount、questionBytesMatch、orderedReferenceBytesMatch 分别核对内容块、原问题和参考资料。
+- rawInstructionsMatch 单列另一次预检与本次收到的原指令是否一样。两次都由主机签发单一展示头时，另报 singleIssuedHeaderEach、distinctIssuedNonces 和 instructionsMatchExceptIssuedNonce。仅在各自头与各自计划签发的标识完全一致时，才把两份预检和执行指令里的该段标识等长替换后比较。此对照不放宽本次执行与接收器的原文一致性。用户消息或引用里的类似字样不会作为主机头。可选输入报告对该标识作等长占位。
+- 可以给原命令多次追加 `--review-position 0 sable --review-position 1 sable`，模拟明确选中第 0 条和第 1 条。每个号码必须属于所有样例。使用配对设备的页面搜索查给定检索词，必须在返回页中找到同一聊天、同一消息、可外发的签名条目，最多 8 条。搜索不到、禁用、选错或授权失效的条目均不能由位置直接取正文。selectedPositions 记录所选位置，selectedReferences 记录装配为引用且经接收端验证的位置。此选项不勾选额外检索，不扩大自动重放。

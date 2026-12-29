@@ -10,6 +10,9 @@ struct ModelGateway: Sendable {
     let client: ModelClient
     #if DEBUG
     var completeBenchmarkReply = false
+    // Only installed by the in-process synthetic receiver on its own gateway.
+    // No environment switch, headers, credentials, or generated text.
+    var inspectSubscriptionReply: (@Sendable (ModelContext, String?) -> Void)? = nil
     #endif
 
     func invoke(_ policy: DispatchPolicy, localDraft: LocalReplyDraft? = nil,
@@ -83,6 +86,11 @@ struct ModelGateway: Sendable {
                     state.context.calls[id]?.allowsCombinedQuestion = true
                 }
             }
+            #if DEBUG
+            if purpose == .reply && model.kind == .chatGPT {
+                inspectSubscriptionReply?(input, policy.plan.presentationOffer?.header)
+            }
+            #endif
         }
         let output: ModelOutput
         if model.kind == .mlx {
