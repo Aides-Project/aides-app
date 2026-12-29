@@ -102,7 +102,7 @@ struct HomeReplyPlan: Sendable {
         suppliedReceipt = coverage == true
         var candidate = coverage != nil ? HomeOverviewPage(.general) :
             state.homeOverviewPage(question: question, snapshot: snapshot, conversation: conversation,
-                                   device: device, now: now, parsed: turn)
+                                   device: device, now: now, parsed: turn, confirmedRequery: action.scopeEdit != nil)
         var verification = coverage == false || (coverage == nil && turn.needsOutcomeEvidence(for: candidate))
         missingReceipt = verification && candidate.focus == .general
         if missingReceipt { candidate = .receiptGuidance() }

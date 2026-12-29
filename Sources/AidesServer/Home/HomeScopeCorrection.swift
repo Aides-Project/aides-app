@@ -44,8 +44,32 @@ extension ServerState {
                              choices: inout HomeCorrectionDevices?) -> HomeScopeCorrection? {
         let conversation = record.value
         guard record.owner == caller, !conversation.archived, conversation.itemID == nil,
-              conversation.itemVersion == nil, record.pendingOrigin == nil,
-              let index = record.pendingLookup, conversation.turns.indices.contains(index),
+              conversation.itemVersion == nil else { return nil }
+        if let pending = record.pendingOrigin {
+            // Neither role has been selected for the proposed device.
+            // Display the last confirmed filters, never guess a new one.
+            guard record.pendingLookup == nil, let awaiting = pending.awaitingRole,
+                  awaiting.turn == conversation.turns.indices.last,
+                  !pending.cursor.exceptions, !pending.scope.partial,
+                  let source = originalHomeSearch(pending.cursor, in: conversation, device: caller),
+                  source.repeatableSearch, source.exclusion == nil, !source.exact,
+                  source.intersectingTarget == nil, source.deviceRole == .origin,
+                  let origin = source.resolveDevice(in: self, caller: caller),
+                  let target = source.assignedTarget,
+                  let name = homeOverviewDeviceName(awaiting.id),
+                  let answer = homeDeviceAnswer(HomeListIntent(conversation.turns[awaiting.turn].question),
+                                                caller: caller, resolvingRole: true),
+                  case .named(let key) = answer, HomeOverviewQuery.key(name) == key else { return nil }
+            if choices == nil { choices = HomeCorrectionDevices(in: self) }
+            guard let choices, let version = choices.version,
+                  Set([awaiting.id, origin, target]).isSubset(of: Set(choices.devices.map(\.id))) else { return nil }
+            var edit = HomeScopeCorrection.Edit(revision: app.revision, turn: awaiting.turn,
+                                                origin: .device(origin), target: .device(target))
+            edit.devicesVersion = version
+            return HomeScopeCorrection(title: nil, statuses: Array(source.statuses),
+                                       devices: choices.devices, initial: edit)
+        }
+        guard let index = record.pendingLookup, conversation.turns.indices.contains(index),
               conversation.turns.count - index >= 2 else { return nil }
 
         let requested = homeTurn(conversation.turns[index].question, initial: index == 0)
@@ -88,6 +112,7 @@ extension ServerState {
         var ask = HomeAgentAction(workspaceID: action.workspaceID, action: .ask)
         ask.conversationID = id
         ask.question = question
+        ask.scopeEdit = edit
         ask.language = action.language
         let plan = try HomeReplyPlan(ask, in: self, device: device, now: current)
         guard offered.verifies(plan, for: edit, in: self) else { throw Abort(.conflict) }

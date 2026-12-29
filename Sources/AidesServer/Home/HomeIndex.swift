@@ -359,7 +359,7 @@ extension ServerState {
             guard let current = homeOverviewHistory(record, now: now, cache: &cache),
                   current.values.allSatisfy({ $0.status != .waiting || visibleTasks.contains($0.reference.taskID) })
             else { return nil }
-            if record.pendingLookup != nil,
+            if record.pendingLookup != nil || record.pendingOrigin?.awaitingRole != nil,
                let edit = homeScopeCorrection(record, caller: device, choices: &choices) {
                 corrections[record.value.id] = edit
             }

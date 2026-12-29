@@ -28,10 +28,72 @@ struct HomeConfirmedChangeTests {
 
     private func members(_ plan: HomeReplyPlan, _ ids: [String], _ host: HomeReplayHost) throws {
         let expected = try Set(ids.map { try host.taskID($0) })
-        try #require(!plan.supportsGeneration && plan.page.issue == nil && plan.page.scope != nil)
+        try #require(!plan.supportsGeneration && plan.page.issue == nil && plan.page.scope != nil,
+                     "turn \(plan.conversation.turns.count), expected \(ids), got \(plan.page.focus)")
         #expect(plan.page.totalMatches == expected.count && plan.tasks.count == expected.count)
         #expect(Set(plan.tasks.map(\.taskID)) == expected)
         #expect(Set(plan.page.aggregateTasks.keys) == expected)
+    }
+
+    @Test(arguments: [false, true])
+    func roleEditorRechecksThePriorListAndOnlyActsOnExplicitSubmission(_ origin: Bool) async throws {
+        let host = try await fixture()
+        defer { host.cleanup() }
+        let state = await host.service.store.snapshot()
+        let workspace = try #require(state.workspaceID)
+        let thread = UUID()
+        var ask = HomeAgentAction(workspaceID: workspace, action: .ask)
+        ask.conversationID = thread
+        ask.question = "List failed tasks from Studio assigned to Studio"
+        _ = try await host.service.homeAction(ask, device: host.owner)
+        ask.question = "Change the device to MacBook."
+        let pending = try await host.service.homeAction(ask, device: host.owner)
+        #expect(pending.conversations.first?.turns.last?.tasks == nil)
+        let service = try await AidesService(host: host.service.host)
+        let reopened = try await service.homeSnapshot(host.owner)
+        let offered = try #require(reopened.scopeCorrections?[thread])
+        #expect(offered.initial.origin == .device(host.owner) && offered.initial.target == .device(host.owner))
+        #expect(offered.statuses == [.failed])
+        let foreign = try await service.homeSnapshot(host.peer)
+        #expect(foreign.scopeCorrections == nil)
+        var edit = offered.initial
+        if origin { edit.origin = .device(host.peer) }
+        else { edit.target = .device(host.peer) }
+        var submit = HomeAgentAction(workspaceID: workspace, action: .ask)
+        submit.language = origin ? "zh" : "en"
+        submit.conversationID = thread
+        submit.scopeEdit = edit
+        await #expect(throws: (any Error).self) { try await service.homeAction(submit, device: host.peer) }
+        let saved = try await service.homeAction(submit, device: host.owner)
+        let result = try #require(saved.conversations.first?.turns.last)
+        let matching = try host.taskID(origin ? "f10" : "f01")
+        #expect(result.tasks?.map(\.taskID) == [matching] && saved.scopeCorrections == nil)
+        #expect(result.question == offered.question(for: edit, chinese: origin))
+        await #expect(throws: (any Error).self) { try await service.homeAction(submit, device: host.owner) }
+        ask.question = "How many in total?"
+        let counted = try await service.homeAction(ask, device: host.owner)
+        #expect(counted.conversations.first?.turns.last?.tasks?.map(\.taskID) == [matching])
+    }
+
+    @Test func aLostDeviceCannotBecomeAnUnrestrictedEditor() async throws {
+        let host = try await fixture()
+        defer { host.cleanup() }
+        let state = await host.service.store.snapshot()
+        let id = UUID()
+        var ask = HomeAgentAction(workspaceID: try #require(state.workspaceID), action: .ask)
+        ask.conversationID = id
+        ask.question = "List failed tasks from Studio assigned to Studio"
+        _ = try await host.service.homeAction(ask, device: host.owner)
+        ask.question = "Change the device to MacBook."
+        let pending = try await host.service.homeAction(ask, device: host.owner)
+        var edit = try #require(pending.scopeCorrections?[id]?.initial)
+        edit.target = .device(host.peer)
+        _ = try await host.service.revoke(host.peer, deviceID: host.owner)
+        let after = try await host.service.homeSnapshot(host.owner)
+        #expect(after.scopeCorrections == nil)
+        ask.question = nil
+        ask.scopeEdit = edit
+        await #expect(throws: (any Error).self) { try await host.service.homeAction(ask, device: host.owner) }
     }
 
     @Test(arguments: [false, true])
