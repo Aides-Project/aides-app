@@ -64,6 +64,7 @@ struct FollowUpCloudTests {
         await #expect(throws:(any Error).self) { try await submit("No review VG41", allow:true,revision:nil) }
         await #expect(throws:(any Error).self) { try await submit("Outdated NG83", allow:true,revision:preference + 1) }
         await #expect(throws:(any Error).self) { try await submit(secret, allow:true,revision:preference) }
+        await #expect(throws:(any Error).self) { try await submit("这段信息只用本机处理。", allow:true, revision:preference) }
         #expect(await store.snapshot().chatState(for:f.owner).chatFollowUps.isEmpty)
         if ["lookup", "source", "stale"].contains(change) {
             await #expect(throws:(any Error).self) { try await submit(text,allow:true,revision:preference) }
