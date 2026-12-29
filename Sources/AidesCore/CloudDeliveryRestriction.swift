@@ -22,18 +22,29 @@ public enum CloudDeliveryRestriction {
 
     // "Local" must qualify the processor, a computation, or the residence
     // of user-provided data. Local goods and delivery are not routes.
-    private static let machine = #"(?:on (?:my|this|the current) (?:mac|computer|device|machine)|on-device)"#
+    private static let machine = #"(?:on (?:my|this|the current) (?:mac|computer|device|machine|laptop)|on-device)"#
     private static let device = #"(?:本地|本机|这台(?:设备|电脑|机器)|本设备)"#
     private static let computation = #"(?:处理|分析|阅读|查看|使用|运行|核对|核算|计算|算|比较|对比|完成|推理|执行|操作|检查|审查|审核)"#
     private static let item = #"(?:第?[一二两三四五六七八九十0-9甲乙]+份|[甲乙]方|这[些条份两段]|材料|资料|信息|原文|内容|数据|文本|文件|附件|消息|\x{fffc})"#
-    private static let object = #"\b(?:passages?|materials?|texts?|messages?|documents?|offers?|quotes?|data|information|files?|inputs?|attachments?|sections?|parts?|second|first|it|this|these|either|both)\b"#
+    private static let object = #"\b(?:passages?|materials?|texts?|messages?|documents?|summar(?:y|ies)|offers?|quotes?|data|information|files?|inputs?|attachments?|sections?|parts?|second|first|it|this|these|either|both)\b"#
 
     private static var localDestination: [String] {
         let only = #"(?:必须|务必|(?:只|仅)(?:能|可|限|允许|同意|授权|准许|准)?)\s*"#
         let model = #"(?:local|on-device|offline) model"#
-        let onDevice = #"(?:locally|offline|\#(machine)|(?:with|using|in|by) (?:a |an |the )?\#(model))"#
+        let request = #"(?:^|[，,：:])\s*(?:这次|本次|此次)?(?:请|麻烦)?\s*"#
+        let imperative = #"(?:^|[,：:])\s*(?:(?:can|could|would) you )?(?:please )?"#
+        // "Offline" can modify the model being compared. When it is
+        // attributive, require a verb or preposition that chooses the model.
+        let onDevice = #"(?:locally|(?:offline|\#(machine))(?!\s+(?:model|service|system|application)s?\b)|(?:with|using|in|by) (?:a |an |the )?\#(model))"#
         let compute = #"(?:process|analy[sz]e|compare|review|run|calculate|compute|work|check|handle|evaluate)"#
         return [
+            // A processing instruction can specify the destination without
+            // an exclusivity word. Keep descriptions of a model, delivery
+            // terms and questions about how to use one out of this rule.
+            #"\#(request)(?:在|由)\#(device)(?:上|内)?(?:来|进行)?\#(computation)\s*(?:[，,]|$)"#,
+            #"\#(request)(?:用|使用|通过|调用|交给)(?:本机|本地|离线)(?:的)?模型(?=\s*(?:\#(computation)|来|[，,]|$))"#,
+            #"\#(imperative)use (?:a |an |the |my |this )?\#(model)(?=\s*(?:for\b|to \#(compute)\b|,|$))"#,
+            #"\b(?:local|offline|on-device) (?:processing|inference|execution) only(?:\s*[,]|$)"#,
             #"\#(only)(?:在|由|用|使用|通过|交给|让)?\s*\#(device)\s*(?:(?:的)?模型|(?:上|内)?(?:来|进行)?\s*\#(computation)|[，,]|$)"#,
             #"\#(only)(?:允许|同意|授权)?[^，,]{0,28}(?:由|在|交给)\s*\#(device)(?:上|内)?(?:来|进行)?\#(computation)"#,
             #"离线(?:进行)?\#(computation)|(?:全程|必须|保持|只允许|只用|仅限|要求)离线(?:[，,]|$)"#,
@@ -46,7 +57,7 @@ public enum CloudDeliveryRestriction {
             #"\b(?:keep|stay|remain|work|run)\s+(?:fully |entirely )?offline\b"#,
             #"\b\#(compute)\b[^,]{0,96}?\b(?:only |entirely |strictly |exclusively )?\#(onDevice)\b"#,
             #"\b(?:\#(onDevice)|local (?:processing|inference)) only\b"#,
-            #"\#(object)[^,]{0,32}\b(?:must|should|can|may|shall)(?: not leave (?:my|this) (?:computer|machine|device|mac)| (?:stay|remain|be processed) (?:only )?\#(onDevice))\b"#
+            #"\#(object)[^,]{0,32}\b(?:must|should|can|may|shall)(?: not leave (?:my|this) (?:computer|machine|device|mac|laptop)| (?:stay|remain|be processed) (?:only )?\#(onDevice))\b"#
         ]
     }
 
@@ -54,13 +65,20 @@ public enum CloudDeliveryRestriction {
     // An unnamed destination is relevant only to a transfer of the material
     // itself, never to a separate prohibition on purchasing or messaging.
     private static var remoteDenial: [String] {
-        let no = #"(?:请勿|不要|禁止|不许|不准|不得|别|不能|不可|不再|避免|不允许|不同意|拒绝|严禁|切勿|勿)\s*(?:再)?\s*"#
-        let cloud = #"(?:云(?:端|上)(?:模型|服务)?|云(?:模型|服务)|远(?:程|端)(?:模型|服务)|外部(?:模型|服务)|云(?=[，,]|$))"#
-        let action = #"(?:请求|调用|联系|交给|发往|发送?[到给]?|传[到给]?|上传[到至]?|用|使用|访问|提交|走|上|连接)"#
+        let no = #"(?:请勿|不要|禁止|不许|不准|不得|别|不能|不可以|不可|不再|避免|不允许|不同意|拒绝|严禁|切勿|勿)\s*(?:再)?\s*"#
+        let cloud = #"(?:云(?:端|上)(?:模型|服务)?|云(?:模型|服务)|(?:远程|远端|外部|在线)(?:模型|服务)|云(?=[，,]|$))"#
+        let action = #"(?:请求|调用?|联系|交给|发往|发送?[到给]?|传[到给]?|上传[到至]?|用|使用|访问|提交|走|上|连接)"#
         let remote = #"\b(?:cloud|(?:remote|external|online) (?:models?|services?|servers?|providers?))\b"#
         let negative = #"\b(?:do not|don['’]t|never|must not|may not|should not|cannot|can['’]t|no|without)\s+"#
         let transfer = #"(?:send|pass|upload|forward|transmit|share|release)"#
+        // A negative subject scopes the movement, including an indirect
+        // argument such as a summary, even without a negated verb.
+        let movement = #"(?:may|can|should|must|shall|is to|are to)\s+"#
+        let endpoint = #"(?:(?:go|be (?:sent|shared|uploaded|passed|transmitted)) (?:to|with) (?:any |the |a |an )?\#(remote)|leave (?:my|this|the) (?:laptop|machine|computer|mac|device)\b)"#
         return [
+            #"\b(?:neither|no)\s+[^,]{0,48}?\#(object)\s+\#(movement)\#(endpoint)"#,
+            #"(?:^|,)\s*(?:please )?no (?:uploads?|(?:network|internet|cloud) access)\s*(?:,|$)"#,
+            #"(?:^|[,：:])\s*(?:please )?(?:(?:answer|respond|work|process|review|check|compare|calculate)(?: (?:this|these|it|the following))? )?without (?:any )?(?:internet|network|cloud) access\b"#,
             #"\#(no)(?:(?:向|往|给|让|由|到)?\#(cloud)|(?:外发|外传|上传|联网|上云)(?:[，,]|$)|\#(action)\s*\#(cloud))"#,
             #"\#(no)(?:把|将|让)?[^，,]{0,48}\#(item)[^，,]{0,18}(?:出本机|传出|外发|外传|上传|上云|(?:发|交|传|送)[到给往]?\#(cloud))"#,
             #"\#(item)[^，,]{0,22}\#(no)(?:发|发送|传|传送|上传|转发|共享|传出|外发|外传)(?:出去|给任何人)?\s*(?:[，,]|$)"#,

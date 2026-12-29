@@ -68,6 +68,13 @@ struct TurnOmission {
             // "This message only" removes history, but not a literal in
             // the draft. A quote can be the object of an outer veto. A
             // quoted veto by itself has been removed by direct() above.
+            // "Cloud" as a modifier of a cost is not a model recipient.
+            // This complete pricing statement cannot swallow a qualifier,
+            // exclusion or transfer in another clause.
+            if clause.trimmingCharacters(in: .whitespaces).wholeMatch(of:
+                /(?:the |both |these )?(?:bids?|quotes?|offers?|prices?|estimates?) (?:both )?excludes? (?:the )?cloud (?:costs?|fees?|charges?)/) != nil {
+                continue
+            }
             let destination = has(receiver)
             let denial = has(noDelivery) || has(noAccess) || has(deniedRecipient) ||
                 has(subtraction) || has(withheldInput)
