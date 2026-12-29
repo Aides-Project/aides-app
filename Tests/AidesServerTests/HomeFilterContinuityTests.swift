@@ -394,6 +394,40 @@ struct HomeRoleIntersectionTests {
         }
     }
 
+    @Test(arguments: [false, true], [false, true])
+    func twoExplicitReplacementsComposeLikeSeparateTurns(_ zh: Bool, _ target: Bool) async throws {
+        let start = target ? "List failed tasks from Studio assigned to Studio" :
+            "List failed tasks from MacBook assigned to MacBook"
+        let device = target ? (zh ? "把目标改为 MacBook" : "Change the target filter to MacBook") :
+            (zh ? "将发起端改为 Studio" : "Change the origin filter to Studio")
+        let state = zh ? "状态改为排队" : "Set the status filter to queued"
+        let replacements = target ? [state, device] : [device, state]
+        for edits in [replacements, [replacements.joined(separator: zh ? "，" : ", ")]] {
+            // The sole queued row is owner -> peer. The other four have
+            // identical titles. Replacing only status later must keep
+            // both ends, and replay must not reapply the old status.
+            let from = ["op":"snapshot", "task":"extra", "device":zh ? "peer" : "owner"]
+            let steps = try await grid([start] + edits + ["", "How many in total?",
+                "Change the status filter to failed.", "", "How many in total?"], peer: zh, afterFirst: [from])
+            let i = edits.count + 1
+            try members(steps, 0, [target ? 0 : 3], start)
+            for j in [i, i + 2] { try members(steps, j, [5], edits.joined(separator: " / ")) }
+            for j in [i + 3, i + 5] { try members(steps, j, [1], "later status change") }
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func anUnclearSecondEditNeverAppliesJustTheFirst(_ zh: Bool) async throws {
+        let edit = zh ? "状态改为排队，发起端改为 Studio Annex。" :
+            "Change the origin filter to Studio, set the status filter to failed or queued."
+        let steps = try await grid(["List failed tasks from MacBook assigned to MacBook", edit,
+                                    "", "How many in total?"], peer: zh)
+        for i in [5, 7] {
+            let plan = try #require(steps[i].plan)
+            #expect(plan.shown == 0 && plan.totalMatches == nil && !plan.permitsGeneration && steps[i].calls == 0)
+        }
+    }
+
     @Test(arguments: [false, true])
     func anUnresolvedEditCannotReuseTheOtherEnd(_ zh: Bool) async throws {
         let edits = zh ? ["把发起端改成 MacBook Annex，列出失败任务。", "把目标设备改成 MacBook Annex，列出失败任务。"] :
