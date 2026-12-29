@@ -44,15 +44,35 @@ struct WorkspaceLookupCloudTests {
 
     @Test(.timeLimit(.minutes(1)), arguments: [false, true])
     func unselectedMatchingBodiesNeverLeaveTheHost(_ open: Bool) async throws {
+        try await check(open:open, window:nil)
+    }
+
+    @Test(arguments: [32768,65536,131072], [false,true])
+    func subscriptionDirectoryAndReadHaveSeparateReceipts(_ window: Int, _ open: Bool) async throws {
+        try await check(open:open, window:window)
+    }
+
+    private func check(open: Bool, window: Int?) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let host = try Host(environment: ["AIDES_DATA_DIR": root.appending(path: "workspace").path,
                                           "AIDES_MODEL_CACHE_DIR": root.appending(path: "cache").path])
-        let service = try await AidesService(host: host, cloudCatalog: { _, _ in [.init(id: "gpt-test", name: "Fixture")] })
+        let service: AidesService
+        if let window {
+            service = try await SubscriptionBudgetTests.subscriptionHost(host) { #","context_window":\#(window)"# }
+        } else {
+            service = try await AidesService(host:host, cloudCatalog:{ _,_ in [.init(id:"gpt-test",name:"Fixture")] })
+        }
         let device = try await service.pair(code: host.createInvite(), name: "Synthetic").deviceID
-        let saved = try await service.saveCloudKey(.init(apiKey: "fixture-key", replace: false),
-                                                   method: .openAIKey, deviceID: device)
-        let connection = try #require(saved.cloudConnections?.first?.id)
+        let connection: UUID
+        if window != nil {
+            let model = try await SubscriptionBudgetTests.authorize(service,device:device)
+            connection = try #require(model.connectionID)
+        } else {
+            let saved = try await service.saveCloudKey(.init(apiKey:"fixture-key",replace:false),
+                                                        method:.openAIKey,deviceID:device)
+            connection = try #require(saved.cloudConnections?.first?.id)
+        }
         let enabled = try await service.enableCloudConnection(connection, deviceID: device)
         let model = try #require(enabled.chatModels.first)
         let finance = Area(name: "Finance", icon: .book, sortOrder: 0)
@@ -78,8 +98,16 @@ struct WorkspaceLookupCloudTests {
         _ = try await service.message(in: chat.id, input: input, deviceID: device)
         let claim = try #require(try await service.store.claimQueuedReply())
         let wire = Wire()
-        let client = ModelClient(exchange: { try await wire.respond($0, open: open) },
-                                 exchangeLines: { _, _ in throw ModelExecutionError.unavailable })
+        let client = ModelClient(exchange: { request in
+            guard window == nil else { throw ModelExecutionError.unavailable }
+            return try await wire.respond(request, open: open)
+        }, exchangeLines: { request,receive in
+            guard window != nil else { throw ModelExecutionError.unavailable }
+            let payload = try await wire.respond(request,open:open)
+            let line = Data(#"data: {"type":"response.completed","response":"#.utf8) + payload.body + Data("}".utf8)
+            try await receive(line)
+            return line.count
+        })
         let gateway = ModelGateway(host: host, store: service.store, chatGPT: service.chatGPT,
                                    localModels: service.localModels, client: client)
         let outcome = await AgentRuntime(claim, gateway: gateway, notifications: ReplyNotifications(),
@@ -96,5 +124,15 @@ struct WorkspaceLookupCloudTests {
         let final = await service.store.snapshot()
         let used = final.context.traces[claim.run.id]?.sources.compactMap(\.location.workspaceSource)
         #expect(used?.count == (open ? 1 : 0))
+        let calls = final.context.calls.values.filter { $0.taskID == claim.run.id && $0.dispatchedAt != nil }
+        #expect(calls.count == bodies.count)
+        #expect(calls.allSatisfy { $0.inputTokens == 18 && $0.outputTokens == 3 })
+        if let window {
+            #expect(model.kind == .chatGPT)
+            let planning = ContextBudget(model:model,purpose:.lookup)
+            let lookups = calls.filter { $0.purpose == .lookup }.count
+            #expect(lookups == calls.count-1 && lookups <= 3)
+            print("subscriptionLookup catalog=\(window) budget=\(planning.limit) opened=\(open) planning=\(lookups) sent=\(bodies.count) sources=\(used?.count ?? -1)")
+        }
     }
 }
