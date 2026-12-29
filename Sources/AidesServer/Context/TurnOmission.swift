@@ -29,10 +29,14 @@ struct TurnOmission {
         let receiver = #"(?:云端|云上|云服务|模型|订阅端|接收方|\b(?:cloud|model|chatgpt|openai|provider)\b)"#
         let passage = #"(?:[那这该某上前]一?(?:小?段|部分|轮|组问答|条消息)|片段|对话记录|聊天记录|\b(?:passage|paragraph|section|excerpt|part|segment|conversation|history|exchange|turn|(?:earlier|previous|that) messages?)\b)"#
         let negative = #"(?:请勿|不要|禁止|不许|不准|不得|别|不能|不可|不再|不想|不)"#
-        let noDelivery = #"(?:\#(negative)(?:再)?(?:(?:把|将)[^。！？；\n]{1,256}?)?(?:\#(forwarding)|发到|发出|给(?=\s*\#(receiver)))|\b(?:do not|don['’]t|never|must not|should not|shouldn['’]t)\s+(?:send|forward|share|pass|upload|transmit)\b|\b(?:must|should)\s+not\s+be\s+(?:sent|forwarded|shared|uploaded|transmitted)\b)"#
+        let noDelivery = #"(?:\#(negative)(?:再)?(?:(?:把|将)[^。！？；\n]{1,256}?)?(?:\#(forwarding)|(?:向|往)?外发|发过去|发到|发出|给(?=\s*\#(receiver)))|\b(?:do not|don['’]t|never|must not|should not|shouldn['’]t)\s+(?:even\s+)?(?:send|forward|share|pass|upload|transmit)\b|\b(?:must|should)\s+not\s+be\s+(?:sent|forwarded|shared|uploaded|transmitted)\b)"#
         let noAccess = #"(?:\#(negative)(?:让|允许)|\b(?:(?:do not|don['’]t|never)\s+(?:let|allow|want|include(?=[^.!?\n]*\b(?:model input|prompt|request to|cloud)\b))|send no)\b)"#
         let subtraction = #"(?:排除|剔除|去掉|移除|删去|去除|\b(?:omit|exclude|leave\b.+\bout|remove)\b)"#
-        let localOnly = #"(?:只(?:能)?(?:保留|留|放|保存)在(?:本机|本地|这台)|\b(?:(?:must|should) (?:stay|remain|be kept)|keep .+?)\s+(?:local(?:ly)?(?=\s*(?:$|[,;.!?。！？]))|on (?:my|this) (?:mac|computer|device))\b)"#
+        let localOnly = #"(?:(?:只(?:能)?(?:保留|留|放|保存)|(?:必须|需要|都)留)在(?:本机|本地|这台)|\b(?:(?:must|should|needs? to|has to) (?:stay|remain|be kept)|(?:keep|leave) [^.!?;\n]+?)\s+(?:local(?:ly)?(?=\s*(?:$|[,;.!?。！？]))|on (?:my|this) (?:mac|computer|device))\b)"#
+        // A request can be the grammatical object of a restriction, rather
+        // than the recipient of a sending verb. Distinguish a model input
+        // from a restriction on the answer or on contacting another person.
+        let withheldInput = #"(?:\#(receiver)[^，。！？,;；\n]{0,40}(?:输入|请求|内容|提示)[^，。！？,;；\n]{0,24}(?:\#(negative)\s*(?:带|附|包含|加|放|写)|略过|跳过)|\b(?:keep|leave)\b[^.!?;\n]*\bout of (?:the |this |your )?(?:request|input|prompt)\b|\b(?:without|not)\s+(?:giving|granting)\b[^.!?;\n]{1,64}\baccess\b)"#
         // A quote can name a topic, never impose a restriction by itself.
         guard outer.range(of: receiver, options: .regularExpression) != nil ||
               outer.range(of: passage, options: .regularExpression) != nil ||
@@ -42,11 +46,11 @@ struct TurnOmission {
             func has(_ pattern: String) -> Bool {
                 clause.range(of: pattern, options: .regularExpression) != nil
             }
-            if has(localOnly) { return true }
+            if has(localOnly) || has(#"(?:应当|必须|需要|只|都)?留在(?:本机|这台设备|本地)(?:[，。,.；;]|$)"#) { return true }
             let destination = has(receiver)
             let transfer = clause.range(of: noDelivery, options: .regularExpression)
             guard (transfer != nil && (destination || has(passage))) ||
-                  (destination && (has(noAccess) || has(subtraction))) else { continue }
+                  (destination && (has(noAccess) || has(subtraction) || has(withheldInput))) else { continue }
             // A compound veto cannot be discharged by locating some
             // other, numbered exchange in the same message.
             if let transfer, clause[transfer.upperBound...].range(of: noDelivery, options: .regularExpression) != nil {
@@ -58,6 +62,14 @@ struct TurnOmission {
                   requested.isSubset(of: excluded) else { return true }
         }
         return false
+    }
+
+    private static func outputOnly(_ clause: String) -> Bool {
+        let body = clause.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !body.contains(/模型|云端|输入|另|不要|勿|不得|\b(?:input|context|model|provider|cloud|send|forward|pass|except|and|or)\b/),
+              body.matches(of: /\b(?:without|exclude|ignore|omit|skip)\b|略过|跳过|忽略|排除/).count == 1 else { return false }
+        return body.wholeMatch(of: /(?:这次|本次)?(?:回答|答复|回复)(?:里|中)?请?(?:略过|跳过|忽略)[^，,；;]{1,128}/) != nil ||
+            body.wholeMatch(of: /without (?:quoting|mentioning|repeating) [^,;]{1,160} in (?:the|your) (?:answer|reply|response)/) != nil
     }
 
     init?(_ text: String) {
@@ -73,6 +85,9 @@ struct TurnOmission {
         let address = #"(?:第\s*[0-9一二两三四五六七八九十百零〇、和及至到第\s-]+|上一?|前一)(?:轮|回合|条消息)|\b(?:turns?|exchanges?|messages?)\s*(?:number\s*)?#?\s*\d+|\b(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|last|previous|\d+(?:st|nd|rd|th))\s+(?:turn|exchange|message)\b"#
         for piece in clauses.split(whereSeparator: { "。.!！?？;；\n".contains($0) }) {
             let clause = String(piece)
+            // Omission explicitly addressed to the output alone does not
+            // hide its input evidence. Never ignore a second instruction.
+            if Self.outputOnly(clause) { continue }
             let targets: String
             if let denial = clause.range(of: Self.veto, options: .regularExpression) {
                 let object = String(clause[denial.upperBound...])

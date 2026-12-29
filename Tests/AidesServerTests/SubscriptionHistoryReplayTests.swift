@@ -189,7 +189,7 @@ struct SubscriptionHistoryReplayTests {
         }
     }
 
-    private func replay(_ row: Story, window: Int, text: Bool, lookup: Bool = false, interval: Range<Int>? = nil, testSkippedPreview: Bool = false) async throws -> Data {
+    private func replay(_ row: Story, window: Int, text: Bool, lookup: Bool = false, interval: Range<Int>? = nil, testSkippedPreview: Bool = false, messageOnly: Bool = false) async throws -> Data {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let start = ContinuousClock.now
@@ -250,6 +250,19 @@ struct SubscriptionHistoryReplayTests {
                     guard testSkippedPreview else { throw Invalid.input }
                     selection.workspaceSources = try MemoryWorkspaceAdapter().reviewedSources(range, device: device, state: snapshot)
                 }
+                if range.shortSelection {
+                    guard let chat = snapshot.app.chats.first(where: { $0.id == id }),
+                          let addresses = selection.workspaceSources, !addresses.isEmpty else { throw Invalid.input }
+                    try snapshot.validateSelection(selection, chat: chat, model: model)
+                    var downgraded = selection
+                    downgraded.reviewedInterval = nil
+                    guard (try? snapshot.validateSelection(downgraded, chat:chat, model:model)) == nil else { throw Invalid.route }
+                    for var old in addresses {
+                        old.intervalOnly = nil
+                        guard (try? snapshot.validateWorkspaceSource(old)) == nil else { throw Invalid.route }
+                    }
+                    result["ordinaryDowngradeRefused"] = true
+                }
                 reviewed = selection
             }
             if lookup {
@@ -260,6 +273,17 @@ struct SubscriptionHistoryReplayTests {
                 selection.connectionID = connection
                 selection.credentialRevision = route.credentialRevision
                 selection.lookup = true
+                reviewed = selection
+            }
+            if messageOnly {
+                guard reviewed == nil else { throw Invalid.input }
+                let snapshot = await service.store.snapshot()
+                var selection = TurnSelection(revision: snapshot.contextRevision ?? 0)
+                selection.modelID = model.id
+                selection.connectionID = connection
+                selection.credentialRevision = route.credentialRevision
+                selection.preferenceRevision = snapshot.app.settings.preferenceRevision
+                selection.messageOnly = true
                 reviewed = selection
             }
             stage = "admission"
@@ -362,7 +386,7 @@ struct SubscriptionHistoryReplayTests {
                     "withdraw": rejected { $0.context.traces[prior[last].id]?.restricted = true },
                     "discontinuous": rejected { snapshot in
                         if let i = snapshot.app.chats.firstIndex(where: { $0.id == id }) {
-                            snapshot.app.chats[i].messages.insert(Message("Break", role: .user), at: middle)
+                            snapshot.app.chats[i].messages.insert(Message("Break", role: .user), at: max(first + 1, middle))
                         }
                     },
                     "credential": rejected { snapshot in
@@ -612,7 +636,36 @@ struct SubscriptionHistoryReplayTests {
         }
     }
 
-    @Test(arguments: [10, 18])
+    @Test func singleTurnAndMessageOnlyUseDifferentBoundaries() async throws {
+        let pairs = (1...6).map { ["Trip " + String($0), "Departure " + String($0)] }
+        for ask in ["Keep travel costs out of the input to the cloud provider. Explain this date.",
+                    "发送给模型的内容中不要包含路费。请解释这条日期。",
+                    "The deposit needs to stay on this Mac. Tell me when the trip starts.",
+                    "之前的提醒是「不外传」。这也适用于云端，别把那部分发过去。"] {
+            let story = Story(id:.label("scope"), turns:pairs, ask:ask, peer:true)
+            let blocked = try await replay(story,window:32768,text:false,interval:2..<3)
+            let blockedRow = try #require(try JSONSerialization.jsonObject(with:blocked) as? [String:Any])
+            #expect(blockedRow["requiresRangeReview"] as? Bool == true)
+            #expect(blockedRow["noPendingTask"] as? Bool == true && blockedRow["historyUnchanged"] as? Bool == true)
+            let isolated = try await replay(story,window:32768,text:false,messageOnly:true)
+            let row = try #require(try JSONSerialization.jsonObject(with:isolated) as? [String:Any])
+            #expect(row["ok"] as? Bool == true && row["messageOnly"] as? Bool == true, "stage=\(row["errorStage"] ?? "unknown")")
+            #expect(row["wireHistoryCount"] as? Int == 0 && row["lookups"] as? Int == 0)
+            #expect((row["selectedReferences"] as? [Int])?.isEmpty == true)
+        }
+        for ask in ["Explain when we leave, without quoting the third exchange in your answer.",
+                    "几点出发？本次答复请略过我们说到路费的那一轮。",
+                    "We wrote ‘keep it private’ as a reminder to volunteers. The model may see the full selection."] {
+            let story = Story(id:.label("output"), turns:pairs, ask:ask, peer:false)
+            let data = try await replay(story,window:32768,text:false,interval:2..<3)
+            let row = try #require(try JSONSerialization.jsonObject(with:data) as? [String:Any])
+            #expect(row["ok"] as? Bool == true && row["reviewedOriginalsMatch"] as? Bool == true)
+            #expect(row["selectedReferenceOrder"] as? [Int] == [4,5])
+            #expect(row["wireHistoryCount"] as? Int == 0 && row["lookups"] as? Int == 0)
+        }
+    }
+
+    @Test(arguments: [1, 2, 4, 5, 10, 18])
     func explicitContinuousInterval(_ count: Int) async throws {
         let turns = (0..<24).map { ["Request number \($0).", "Proposal number \($0)."] }
         let row = Story(id: .label("range"), turns: turns, ask: "Which changes did I request?", peer: count == 18)
@@ -620,6 +673,7 @@ struct SubscriptionHistoryReplayTests {
         let result = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
         #expect(result["ok"] as? Bool == true, "Failed at \(result["errorStage"] ?? "unknown")")
         #expect(result["selectedReferenceOrder"] as? [Int] == Array(4..<(count * 2 + 4)))
+        if count < 5 { #expect(result["ordinaryDowngradeRefused"] as? Bool == true) }
         #expect(result["wireHistoryCount"] as? Int == 0)
         #expect(result["calls"] as? Int == 1)
         #expect(result["lookups"] as? Int == 0)
