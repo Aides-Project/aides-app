@@ -95,7 +95,8 @@ struct SubscriptionHistoryReplayTests {
         for (index, story) in cases.enumerated() {
             for window in windows {
                 try Task.checkCancellation()
-                let data = try await replay(story, window: window, text: env["AIDES_SUBSCRIPTION_HISTORY_TEXT"] == "1")
+                let data = try await replay(story, window: window, text: env["AIDES_SUBSCRIPTION_HISTORY_TEXT"] == "1",
+                                            lookup: env["AIDES_SUBSCRIPTION_HISTORY_LOOKUP"] == "1")
                 try file.write(contentsOf: data)
                 try file.write(contentsOf: Data([10]))
                 if (try JSONSerialization.jsonObject(with: data) as? [String: Any])?["ok"] as? Bool != true {
@@ -180,7 +181,7 @@ struct SubscriptionHistoryReplayTests {
         }
     }
 
-    private func replay(_ row: Story, window: Int, text: Bool) async throws -> Data {
+    private func replay(_ row: Story, window: Int, text: Bool, lookup: Bool = false) async throws -> Data {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let start = ContinuousClock.now
@@ -199,11 +200,11 @@ struct SubscriptionHistoryReplayTests {
             guard let connection = model.connectionID, let usable = model.contextLength else { throw Invalid.route }
             let app = try await service.enableCloudConnection(connection, deviceID: owner)
             guard let route = ChatModelRoute(model, in: app) else { throw Invalid.route }
-            let lookup = ContextBudget(model: model, purpose: .lookup).limit
+            let lookupBudget = ContextBudget(model: model, purpose: .lookup).limit
             let reply = ContextBudget(model: model, purpose: .reply)
             result["usable"] = usable
-            result["lookupLimit"] = lookup
-            result["lookupCapped"] = lookup == 31_744
+            result["lookupLimit"] = lookupBudget
+            result["lookupCapped"] = lookupBudget == 31_744
             result["replyLimit"] = reply.limit
             let created = try await service.createChat(
                 .init(title: "Replay", role: .task, projectID: nil, areaID: nil, id: nil), deviceID: owner)
@@ -215,8 +216,18 @@ struct SubscriptionHistoryReplayTests {
             stage = "reviewSelection"
             let registry = ComponentRegistry(workspace: host.directory)
             let device = row.peer == true ? peer : owner
-            let reviewed = try await reviewedSelection(in: await service.store.snapshot(), chatID: id,
+            var reviewed = try await reviewedSelection(in: await service.store.snapshot(), chatID: id,
                                                        device: device, model: model, registry: registry)
+            if lookup {
+                guard reviewed == nil else { throw Invalid.input }
+                let snapshot = await service.store.snapshot()
+                var selection = TurnSelection(revision: snapshot.contextRevision ?? 0)
+                selection.modelID = model.id
+                selection.connectionID = connection
+                selection.credentialRevision = route.credentialRevision
+                selection.lookup = true
+                reviewed = selection
+            }
             stage = "admission"
             _ = try await service.message(in: id, input: Self.message(row.ask, route: route, selection: reviewed),
                                           deviceID: device)
@@ -406,7 +417,7 @@ struct SubscriptionHistoryReplayTests {
                           ["user:\n" + currentText]).joined(separator: "\n\n")
             let sentCost = ContextPurpose.estimatedCost(priced) + 16 * wire.count
             result["sentCost"] = sentCost
-            result["atOrAboveLookupLimit"] = sentCost >= lookup
+            result["atOrAboveLookupLimit"] = sentCost >= lookupBudget
             if text {
                 // Preserve length but do not persist nonce values in the optional report.
                 result["instructions"] = right.masked ?? instructions
@@ -420,6 +431,26 @@ struct SubscriptionHistoryReplayTests {
         catch { result["errorStage"] = stage }
         result["elapsedMS"] = Self.ms(start)
         return try JSONSerialization.data(withJSONObject: result, options: [.sortedKeys])
+    }
+
+    @Test(arguments: [false, true])
+    func longConversationDispatch(_ lookup: Bool) async throws {
+        let setup = [["Which dock for Larch-41?", "I propose red."],
+                     ["I accept your proposal.", "Recorded."],
+                     ["Larch-410 changes to orange.", "Acknowledged."],
+                     ["For Larch-41 change the dock to green.", "Recorded the change."]]
+        let background = (1...16).map { ["Independent weather discussion " + String($0), "Cloudy."] }
+        let row = Story(id: .label("paired"), turns: setup + background,
+                        ask: "What is the current dock for Larch-41?", peer: true)
+        let data = try await replay(row, window: 32768, text: false, lookup: lookup)
+        let result = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(result["ok"] as? Bool == true)
+        #expect(result["lookupAuthorized"] as? Bool == lookup)
+        #expect(result["calls"] as? Int == 1)
+        #expect(result["lookups"] as? Int == 0)
+        #expect(result["executionWireMatches"] as? Bool == true)
+        let sent = try #require(result["sent"] as? [Int])
+        #expect(sent == (lookup ? [0,1,2,3,6,7] + Array(34...39) : Array(28...39)))
     }
 
     private static func ms(_ start: ContinuousClock.Instant) -> Double {
