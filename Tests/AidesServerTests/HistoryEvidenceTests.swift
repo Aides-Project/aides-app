@@ -367,6 +367,36 @@ extension HistoryEvidenceTests {
         }
     }
 
+    @Test func ownActivityBeforeAnApprovedLookupIsNotAFileInstruction() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let f = try LookupFixture(root)
+        var pin = f.pin
+        var choice = TurnSelection(revision: 0)
+        choice.lookup = true
+        choice.approved = [f.first.binding]
+        pin.selection = choice
+        func resolve(_ text: String, target: UUID? = nil) throws -> DeviceTurn {
+            try Policy().resolveTurn(pin, text: text, selected: target, cloud: true, in: f.state)
+        }
+        for q in ["我在整理资料。查一下活动安排。", "我们正在整理夏季计划。请确认预算。",
+                  "I organize conferences. Find the approved schedule."] {
+            let turn = try resolve(q)
+            #expect(turn.action == nil && turn.target == nil && !turn.clarify)
+            #expect(try resolve(q, target: pin.deviceID).action == .organize)
+        }
+        for q in ["请整理资料。查一下活动安排。", "我在整理资料。请你也整理一下。",
+                  "我在整理资料，请下载文件。", "我在整理材料。另请保存到桌面。",
+                  "我在整理文件。查一下安排。", "我在整理工作。保存一份结果。",
+                  "我在整理 /tmp/x。查一下活动安排。", "我在整理资料。列出文件。",
+                  "I organize conferences. Rename it.", "Organize conferences. Check the plan.",
+                  "I organize conferences. Check report.pdf.", "I organize files. Check the plan."] {
+            #expect(try resolve(q).action == .organize)
+        }
+        pin.selection = nil
+        #expect(try resolve("我在整理资料。检查下一项。").action == .organize)
+    }
+
     @Test func suffixOverridesGeneralDefaultAfterRepeatedInstructions() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }

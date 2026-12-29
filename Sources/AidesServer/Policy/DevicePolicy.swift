@@ -67,6 +67,21 @@ extension Policy {
         board.storeAlias(DeviceAlias(target, value: value, editor: device))
     }
 
+    // A complete first-person statement can precede an independent
+    // request. Only discard that one occurrence for device routing.
+    // All source, method and operation checks still see the original.
+    private static func reportsOwnActivity(_ text: String) -> Bool {
+        guard let end = text.firstIndex(where: { "。.\n".contains($0) }) else { return false }
+        let first = text[..<end].trimmingCharacters(in: .whitespaces)
+        let rest = text[text.index(after: end)...].trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !rest.isEmpty, FileAction.intent(rest) == nil else { return false }
+        let subject = first.prefixMatch(of: /(?:我(?:们)?正?在整理|(?:i|we) organize\s+)/)
+        guard let subject else { return false }
+        let object = first[subject.range.upperBound...].trimmingCharacters(in: .whitespaces)
+        return object.wholeMatch(of: /[\p{L}\p{N} _-]{1,96}/) != nil &&
+            !object.contains(/[请你您]|\b(?:you|please)\b/) && FileAction.intent(object) == nil
+    }
+
     func resolveTurn(_ request:ContextRequest,text:String,selected:UUID?,cloud:Bool,
                      sender:DeviceDescription? = nil, hostInfo:DeviceDescription = .current,
                      in state:ServerState) throws -> DeviceTurn {
@@ -105,19 +120,26 @@ extension Policy {
                 matches.formUnion(candidates)
             }
         }
-        // Narrow only unbound local conversation before freezing its scope.
+        // Only unbound text before freezing the device scope.
         // Explicit targets, paths, aliases and mixed requests retain their checks.
-        if action == .organize || action == .save, !cloud, matches.isEmpty, !host, !here,
-           request.selection == nil, request.projectWork == nil, request.handoffDigest == nil,
+        if action == .organize || action == .save, matches.isEmpty, !host, !here,
+           request.projectWork == nil, request.handoffDigest == nil,
            request.sensitiveReply == nil, state.pendingChatAttachments?[request.taskID] == nil,
            q.range(of: #"桌面|磁盘|硬盘|下载|电脑|设备|路径|[/\\]|\.[a-z0-9]{1,12}\b|\b(?:desktop|downloads?|drive|disk|device|computer|mac|pc)\b"#,
                    options: .regularExpression) == nil {
             let document = #"文件|文档|目录|\b(?:files?|folders?|director(?:y|ies)|documents?)\b"#
             let mentionsDocument = q.range(of: document, options: .regularExpression) != nil
-            if action == .organize, !mentionsDocument {
+            let localChat = !cloud && request.selection == nil
+            if let choice = request.selection, choice.lookup, !choice.limitedToMessage,
+               action == .organize, !mentionsDocument, Self.reportsOwnActivity(q),
+               state.bindings?.contains(where: {
+                   $0.kind == .connector && $0.area == request.scope.areaID && choice.approved.contains($0.id)
+               }) == true {
+                action = nil
+            } else if localChat, action == .organize, !mentionsDocument {
                 let other = q.replacingOccurrences(of: "整理", with: " ").replacingOccurrences(of: "organize", with: " ")
                 if FileAction.intent(other) == nil { action = nil }
-            } else if action == .save, FileAction.onlyReportsCompletedSave(q) {
+            } else if localChat, action == .save, FileAction.onlyReportsCompletedSave(q) {
                 // A catalog in a separate completed statement need not be
                 // the object of the save. Require a full sentence boundary
                 // and no action in that statement. Paths stay global above.
@@ -129,7 +151,7 @@ extension Policy {
                 }) {
                     action = nil
                 }
-            } else if !mentionsDocument {
+            } else if localChat, !mentionsDocument {
                 // A single attributed quotation at the end can describe
                 // a notice. Never remove an action outside the quotation
                 // or infer that the described operation actually happened.
