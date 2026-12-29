@@ -436,7 +436,13 @@ struct SubscriptionRecall {
             guard phrase.hasPrefix(field) else { return .other }
             let tail = phrase.dropFirst(field.count)
                 .trimmingCharacters(in:CharacterSet(charactersIn:"。！!"))
-            if actor.1 != nil { return tail.isEmpty ? .sameChoice : .incomplete }
+            if actor.1 != nil {
+                if tail.isEmpty { return .sameChoice }
+                // In verb-first order the noun phrase is the object, not
+                // a predicate. A longer property is not an ambiguous change
+                // of its prefix. Still withhold a genuinely unfinished edit.
+                return endsField(phrase.dropFirst(field.count)) ? .incomplete : .other
+            }
 
             // Restrict to a single intransitive predicate. An extra noun,
             // addressee, assignment or condition is not evidence of this

@@ -1428,6 +1428,9 @@ struct SubscriptionHistoryReplayTests {
                 #expect(old.contains(16) == item.2, "case \(i) \(early) \(old)")
                 if item.2 { #expect(old.contains(2) && old.contains(3) && old.contains(17)) }
                 if i == 2 { #expect(old.isEmpty) }
+                if i == 4 && early && q.hasPrefix("我对") {
+                    #expect(old == [0,1,2,3], "A different property must not invalidate the requested one")
+                }
             }
         }
     }
