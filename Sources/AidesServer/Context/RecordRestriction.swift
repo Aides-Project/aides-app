@@ -552,8 +552,9 @@ struct RecordRestriction: Equatable, Sendable {
             }
             if let label = lookup.column { lookup.column = op.projectionKey(label) }
             if let domain = read?.choices {
-                let keys = op.listFieldChoices.filter { $0.value == domain }.keys
-                guard names.count == 1, lookup.column == nil, keys.count == 1, let key = keys.first,
+                let keys = op.listFieldChoices.filter { domain.isSubset(of: $0.value) }.keys
+                guard names.count == 1, lookup.column == nil, !domain.isEmpty,
+                      keys.count == 1, let key = keys.first, domain.count == 2 || key == "status",
                       op.projectionKey(key) == key else { return RowLookup(title: title) }
                 lookup.column = key
             }

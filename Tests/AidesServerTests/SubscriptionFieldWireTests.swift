@@ -102,7 +102,8 @@ struct SubscriptionFieldWireTests {
             ("我只想看笔记「Kite」的正文，日期不用，说正文就好。", "notes", "body"),
             ("任务也有同名的。我要的是笔记「Kite」的内容。", "notes", "body"),
             ("任务清单中有标题为「Kite」的那一项吗？", "tasks", "matched"),
-            ("笔记里有叫「Kite」的记录吗？", "notes", "matched")
+            ("笔记里有叫「Kite」的记录吗？", "notes", "matched"),
+            ("In Tasks, is Kite still open?", "tasks", "status")
         ]
         for (index, example) in examples.enumerated() {
             let (question, owner, field) = example
@@ -129,6 +130,10 @@ struct SubscriptionFieldWireTests {
 
     @Test func aColumnCannotResolveAnUnprovenOwner() async throws {
         let controls = [
+            "In Notes, is Kite still open?",
+            "In Tasks, is Kite still pending?",
+            "In Tasks, is it still open?",
+            "任务清单中有标题为「Kite」的笔记吗？",
             "Check Notes, not Notes. What does Kite say?",
             "Check Tasks, not Notes. What is the status of Kite if it is due?",
             "What priority does the task named Kite have? No priority.",

@@ -52,7 +52,7 @@ extension TitleReadIntent {
             parts.removeLast()
         }
         if let question = focusedField(parts) { return question }
-        if let result = addressedQuestion(parts) { return result }
+        if let result = addressedQuestion(parts, lists: lists) { return result }
         if parts.count == 1, let read = englishScalar(parts[0]) { return read }
         return localizedScalar(parts, lists: lists)
     }
@@ -237,7 +237,7 @@ extension TitleReadIntent {
     // Treat the collection, the literal and the question as independent
     // operands. A leading address and a trailing address cannot override
     // each other. Reuse subject() for agreement with the declared kind.
-    private static func addressedQuestion(_ parts: [String]) -> Resolution? {
+    private static func addressedQuestion(_ parts: [String], lists: [ComponentContextRead]) -> Resolution? {
         guard (1...2).contains(parts.count), let first = parts.first, let last = parts.last else { return nil }
         var address: String?
         if parts.count == 2, let scope = first.wholeMatch(of: /in ([a-z0-9 _-]{1,96})/.ignoresCase()) {
@@ -252,6 +252,15 @@ extension TitleReadIntent {
                 item.presence = false
                 return .bound(item)
             }
+            // A present-state predicate can project only a declared enum
+            // value. Resolve the table independently in RecordRestriction.
+            // This supplies the current state, never evidence of past changes.
+            if let address, let state = last.wholeMatch(of:
+                /[Ii]s (\p{Lu}[\p{L}\p{N}_-]{0,119}|[“"‘'].+?[”"’']) still ([a-z_-]+)/),
+               let title = literal(state.1),
+               !["it","that","this","there"].contains(title.lowercased()) {
+                return .bound(Self(source:.named([address],kind:nil), title:title, choices:[String(state.2)]))
+            }
             if let address, let test = last.wholeMatch(of: /is there (.+)/.ignoresCase()) {
                 return subject(String(test.1), address:address, choices:nil)
             }
@@ -265,7 +274,18 @@ extension TitleReadIntent {
         guard let scope = first.wholeMatch(of:
             /(\p{Han}{1,32}?)[里中](有(?:没有)?)?(?:标题(?:为|是)|题为|名为|叫)\s*(.+?)\s*的(\p{Han}{1,32}?)(?:的(\p{Han}{1,24})是什么)?/),
               let title = literal(scope.3) else { return nil }
-        let owner = String(scope.1)
+        var owner = String(scope.1)
+        // Accept a generic container after a signed component noun only
+        // within this locative. An exact competing label vetoes shortening.
+        if let container = owner.wholeMatch(of: /(\p{Han}+?)(?:清单|列表)/) {
+            let base = String(container.1)
+            if lists.contains(where: { $0.localListNoun == base }) {
+                guard !lists.contains(where: { $0.localListNoun == owner || $0.hasListName(owner) }) else {
+                    return .conflict
+                }
+                owner = base
+            }
+        }
         let kind = String(scope.4)
         if let test = scope.2, parts.count == 1, scope.5 == nil {
             guard test == "有没有" || kind.hasSuffix("吗") else { return nil }
