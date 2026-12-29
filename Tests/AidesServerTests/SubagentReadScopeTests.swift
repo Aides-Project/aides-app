@@ -48,6 +48,20 @@ struct SubagentReadScopeTests {
         }
     }
 
+    @Test(arguments: [true, false], ["tasks", "notes"])
+    func aMissingNamedSourceDoesNotGrantAPartialComparison(_ solo: Bool, _ grants: String) async throws {
+        let worker = Worker(solo, grants == "tasks" ? "other" : "exact")
+        let report = try await SubagentFixture.run(SubagentIntegrationTests.question, grants: grants, solo: solo) {
+            try await worker.reply($0)
+        }
+        let proposed = await worker.proposed
+        let child = await worker.child
+        #expect(!proposed && !child)
+        #expect(report.calls.allSatisfy { $0.purpose != .lookup && $0.subagent == nil })
+        #expect(report.events.allSatisfy { $0.subagents == nil })
+        #expect(report.receipts.isEmpty)
+    }
+
     @Test(arguments: [true,false], ["exact","broad","different","other","unclear"])
     func checkTheSameReadBeforeDelegation(_ solo: Bool, _ mode: String) async throws {
         let worker = Worker(solo,mode)

@@ -219,13 +219,21 @@ struct SubagentIntegrationTests {
         }
     }
 
-    private func exercise(_ scenario: Scenario) async throws -> SubagentFixture.Report {
+    private func exercise(_ scenario: Scenario, singleAuthorizedList: Bool = false) async throws -> SubagentFixture.Report {
         let receiver = Receiver(scenario)
-        let question = scenario == .projected ? Flagship.Question.directCap.text(.tasks) : Self.question
+        let question = scenario == .projected ? Flagship.Question.directCap.text(.tasks)
+            : (singleAuthorizedList ? "Check Tasks." : Self.question)
         let grants = scenario == .unauthorized || scenario == .projected ? "tasks" : "both"
         let result = try await SubagentFixture.run(question, grants: grants, solo: scenario == .solo,
             clock: receiver.clock, setup: { await receiver.prepare($0, $1) }) { try await receiver.respond($0) }
-        #expect(await receiver.planned)
+        let planned = await receiver.planned
+        if scenario == .unauthorized && !singleAuthorizedList {
+            // A comparison naming both tables cannot be offered as a single-table job.
+            #expect(!planned)
+            #expect(result.calls.allSatisfy { $0.purpose != .lookup })
+        } else {
+            #expect(planned)
+        }
         if [.peerStop, .parentStop, .revoke].contains(scenario) { #expect(await receiver.acted) }
         #expect(result.calls.filter { $0.subagent != nil }.count <= SubagentDispatch.callsPerRun)
         #expect(result.calls.filter { $0.purpose == .lookup && $0.subagent == nil }.count <= LookupLimits.callsPerRun)
@@ -313,6 +321,16 @@ struct SubagentIntegrationTests {
     @Test(arguments: [Scenario.stale, .unauthorized])
     func invalidBatchCannotStartOneSibling(_ scenario: Scenario) async throws {
         let result = try await exercise(scenario)
+        #expect(result.calls.allSatisfy { $0.subagent == nil })
+        #expect(result.events.allSatisfy { $0.subagents == nil })
+        #expect(result.receipts.isEmpty)
+    }
+
+    @Test func oneIssuedHandleCannotAuthorizeAnExtraSibling() async throws {
+        // Force the receiver to exercise the mixed batch as well as the
+        // upstream refusal. The single requested table has a valid handle.
+        let result = try await exercise(.unauthorized, singleAuthorizedList: true)
+        #expect(result.calls.contains { $0.purpose == .lookup })
         #expect(result.calls.allSatisfy { $0.subagent == nil })
         #expect(result.events.allSatisfy { $0.subagents == nil })
         #expect(result.receipts.isEmpty)
