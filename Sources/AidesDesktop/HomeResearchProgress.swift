@@ -10,7 +10,7 @@ struct HomeResearchSubagentChoice: View {
         VStack(alignment: .leading, spacing: 5) {
             if draft.subagentsAvailable(in: workspace) {
                 Toggle(L10n.text("Allow read-only subtasks this time"), isOn: Binding(
-                    get: { draft.subagents == .v1 },
+                    get: { draft.subagents == .v2 },
                     set: { draft.setSubagents($0, in: workspace) }))
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("home-research-subagents")
@@ -20,7 +20,7 @@ struct HomeResearchSubagentChoice: View {
                         focused = true
                         AccessibilityNotification.Announcement(warning).post()
                     }
-                Text(L10n.text("Off uses 1 request. With this on, the total is 2 requests if the model works alone, or up to 4 if it splits the work. The same subscription model sees the full question at every step. It first sees source numbers, then one message per subtask. The final comparison uses both."))
+                Text(L10n.text("Off sends the full question and both messages once. On lets you choose who sees each part. Planning sees only source numbers. The same subscription model uses 2 requests alone, up to 4 with checks."))
                     .desktopUIFont(.caption)
                     .foregroundStyle(DesktopSecondary())
                     .fixedSize(horizontal: false, vertical: true)
@@ -30,11 +30,28 @@ struct HomeResearchSubagentChoice: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("home-research-usage")
             } else {
-                Text(L10n.text("This host doesn’t support research subtasks. Direct comparison uses 1 request."))
+                Text(L10n.text("This host doesn’t support separate sharing for subtasks. Direct comparison sends the full question and both messages in 1 request."))
                     .desktopUIFont(.caption)
                     .foregroundStyle(DesktopSecondary())
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("home-research-subagents-unavailable")
+            }
+            if draft.needsSharingChoice && !draft.localDeliveryConflict && !draft.audienceConflict {
+                Text(L10n.text("Choose sharing again before continuing."))
+                    .desktopUIFont(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button(L10n.text("Use the full question for direct comparison")) {
+                    draft.setSubagents(false, in: workspace)
+                }
+                .desktopLink()
+                .accessibilityIdentifier("home-research-use-direct")
+            } else if !draft.localDeliveryConflict, !draft.audienceConflict,
+                      draft.subagentsAvailable(in: workspace), let scope = draft.comparisonDraft {
+                let id = draft.sharingID
+                ComparisonScopeEditor(draft: Binding(
+                    get: { draft.comparisonDraft ?? scope },
+                    set: { draft.updateComparisonDraft($0, id: id, in: workspace) }))
+                    .id(id)
             }
         }
     }
@@ -44,10 +61,11 @@ extension HomeResearchSummary {
     /// An ordinary task can expose different tools, sources and follow-up rounds.
     /// In Home, only show checks bound to the two originals in this reviewed turn.
     func checks(_ event: TaskProgress, task: RunSummary, workspace: UUID?) -> [SubagentProgress]? {
-        guard subagents == .v1, reference.workspaceID == workspace, task.id == id, task.chatID == chatID,
+        guard let subagents, subagents.supportsChecks, reference.workspaceID == workspace,
+              task.id == id, task.chatID == chatID,
               task.status == status, task.inputMessageID == inputMessageID,
               event.belongs(to: task, workspace: workspace, origin: inputMessageID),
-              let items = event.validatedSubagents(for: task), items.count <= HomeSubagentConsent.v1.maximumChildren,
+              let items = event.validatedSubagents(for: task), items.count <= subagents.maximumChildren,
               items.allSatisfy({ !$0.local && $0.round == 1 && $0.source == .document }),
               Set(items.compactMap(\.sourceOrdinal)) == [1, 2] else { return nil }
         return items
@@ -65,7 +83,8 @@ struct HomeResearchProgress: View {
         let restore = !workspace.isPreview && current == nil && summary.status.isTerminal &&
             workspace.replyOrigins?[summary.id] == summary.inputMessageID
         VStack(alignment: .leading, spacing: 6) {
-            if let count = summary.requestsSent, (0...(HomeSubagentConsent.v1.additionalRequests + 1)).contains(count) {
+            if let consent = summary.subagents, consent.supportsChecks,
+               let count = summary.requestsSent, (0...(consent.additionalRequests + 1)).contains(count) {
                 Text(count == 1 ? L10n.text("1 request sent") : L10n.text("\(count) requests sent"))
                     .desktopUIFont(.callout).accessibilityIdentifier("home-research-requests")
             }

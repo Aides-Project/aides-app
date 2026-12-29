@@ -1,0 +1,319 @@
+import AidesCore
+import Foundation
+import SwiftUI
+
+/// The draft stays in the editor. Only the reviewed delivery may supply
+/// model-facing text to a preview, including when the model works alone.
+struct ComparisonScopeEditor: View {
+    @Binding var draft: ComparisonDraft
+    @ViewState private var expanded = false
+
+    private typealias Audience = ComparisonDelivery.Audience
+
+    var body: some View {
+        let shown = draft
+        let prefix = shown.mode == .home ? "S" : "I"
+        VStack(alignment: .leading, spacing: 10) {
+            scope(prefix)
+            if shown.slots.count == shown.choices.count {
+                if !shown.slots.isEmpty {
+                    Divider()
+                    assignments(shown, prefix: prefix)
+                        // Dismantle a pending picker if the text or order changes.
+                        .id(([shown.question] + shown.originals).map { Data($0.utf8) })
+                }
+                if let block = shown.block {
+                    warning(block)
+                } else if let delivery = shown.delivery {
+                    DisclosureGroup(isExpanded: $expanded) {
+                        if expanded {
+                            ComparisonScopePreview(delivery: delivery, originals: shown.originals)
+                                .padding(.top, 6)
+                        }
+                    } label: {
+                        Text(verbatim: ccText("Preview each step", "预览每一步收到的文字"))
+                            .desktopUIFont(.body, weight: .medium)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .accessibilityIdentifier("comparison-scope-disclosure")
+                } else if shown.choices.contains(nil) {
+                    explanation(ccText(
+                        "Choose who gets each unassigned part or keep it in the local draft.",
+                        "请为尚未分配的段落选择接收方，或选择仅留本机草稿。"))
+                        .accessibilityIdentifier("comparison-scope-incomplete")
+                } else {
+                    unavailable
+                }
+            } else {
+                unavailable
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .lineLimit(nil)
+        .privacySensitive()
+        .onChange(of: draft.question) { _, _ in expanded = false }
+        .onChange(of: draft.originals) { _, _ in expanded = false }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("comparison-scope-editor")
+    }
+
+    private func scope(_ prefix: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            heading(ccText("Who gets the originals?", "原文的发送范围"))
+            explanation(ccText(
+                "Planning and coordination receive neither original nor any of your additional text.",
+                "规划与协调不接收原文或补充条件。"))
+            explanation(ccText(
+                "If assigned, the \(prefix)1 and \(prefix)2 assistants each get their own original and the parts you select for them. They can’t see each other’s work.",
+                "如有分工，\(prefix)1 和 \(prefix)2 助手各看对应的原文和你分给它的条件，彼此不能互看。"))
+            explanation(ccText(
+                "The main model always gets both originals and every part you send, plus any reports with verified quotes.",
+                "无论是否分工，主答都会收到两条原文和你允许发送的所有段落。如有附核实引文的报告，也会交给主答。"))
+        }
+    }
+
+    private func heading(_ text: String) -> some View {
+        Text(verbatim: text)
+            .desktopUIFont(.body, weight: .semibold)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private func assignments(_ shown: ComparisonDraft, prefix: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            heading(ccText("Choose recipients for each part", "每段条件发给谁"))
+            Text(verbatim: summary(shown.choices))
+                .desktopUIFont(.body, weight: .medium)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("comparison-scope-summary")
+            if shown.choices.allSatisfy({ $0 == nil }) {
+                explanation(ccText("Both assistants and the main model receive shared criteria.",
+                                   "共同条件会发给两位助手和主答。"))
+                SettingsActions {
+                    Button {
+                        if current(shown) { draft.shareAll() }
+                    } label: {
+                        action(ccText("Use all as shared criteria", "全部作为共同条件"))
+                    }
+                    .accessibilityIdentifier("comparison-scope-share-all")
+                    Button {
+                        if current(shown) { draft.withholdAll() }
+                    } label: {
+                        action(ccText("Check originals only, keep all criteria on this Mac", "只核对原文，全部条件留在本机"))
+                    }
+                    .accessibilityIdentifier("comparison-scope-originals")
+                }
+            } else {
+                SettingsActions {
+                    Button {
+                        guard current(shown) else { return }
+                        expanded = false
+                        draft.choices = Array(repeating: nil, count: shown.choices.count)
+                    } label: {
+                        action(ccText("Reset all choices", "重置全部选择"))
+                    }
+                    .accessibilityIdentifier("comparison-scope-reset")
+                }
+                explanation(ccText("Change any part below. Reset all choices to use a bulk option.",
+                                   "可逐段修改。要批量设置，请先重置全部选择。"))
+            }
+            ForEach(shown.slots.indices, id: \.self) { index in
+                Divider()
+                slot(index, in: shown, prefix: prefix)
+            }
+        }
+    }
+
+    private func action(_ title: String) -> some View {
+        Text(verbatim: title)
+            .desktopUIFont(.body)
+            .fixedSize(horizontal: false, vertical: true)
+            .multilineTextAlignment(.leading)
+            .padding(.vertical, 4)
+    }
+
+    private func summary(_ choices: [Audience?]) -> String {
+        let total = choices.count
+        let pending = choices.filter { $0 == nil }.count
+        let local = choices.filter { $0 == .withheld }.count
+        let sent = total - pending - local
+        let parts = total == 1 ? "1 part" : "\(total) parts"
+        if pending > 0 {
+            return ccText("\(parts), \(pending) undecided", "共 \(total) 段，\(pending) 段未决定")
+        }
+        return ccText("\(parts), \(sent) to send, \(local) to keep on this Mac",
+                      "共 \(total) 段，\(sent) 段发送，\(local) 段仅留本机")
+    }
+
+    // A menu callback can outlive the question or source order that opened
+    // it. Never move a choice to replacement text at the same index.
+    private func current(_ snapshot: ComparisonDraft) -> Bool {
+        draft.mode == snapshot.mode && draft.choices == snapshot.choices &&
+            draft.question.utf8.elementsEqual(snapshot.question.utf8) &&
+            draft.originals.elementsEqual(snapshot.originals, by: { $0.utf8.elementsEqual($1.utf8) }) &&
+            draft.slots.elementsEqual(snapshot.slots, by: { $0.utf8.elementsEqual($1.utf8) })
+    }
+
+    private func slot(_ index: Int, in snapshot: ComparisonDraft, prefix: String) -> some View {
+        let number = index + 1
+        let selection = Binding<Audience?>(get: {
+            snapshot.choices[index]
+        }, set: { next in
+            guard current(snapshot) else { return }
+            draft.choices[index] = next
+        })
+        let options: [DesktopOption<Audience?>] = [
+            .init(.firstAndMain, ccText("\(prefix)1 assistant and main", "\(prefix)1 助手和主答")),
+            .init(.secondAndMain, ccText("\(prefix)2 assistant and main", "\(prefix)2 助手和主答")),
+            .init(.main, ccText("Main only", "仅主答")),
+            .init(.checksAndMain, ccText("Both assistants and main", "两位助手和主答")),
+            .init(.withheld, ccText("Local draft only", "仅留本机草稿"))
+        ]
+        return VStack(alignment: .leading, spacing: 6) {
+            ComparisonScopePart(number: number, text: snapshot.slots[index])
+            DesktopPicker(ccText("Recipients for part \(number)", "第 \(number) 段接收方"),
+                          selection: selection, options: options,
+                          placeholder: ccText("Choose recipients", "选择接收方"), showsLabel: false)
+                .accessibilityIdentifier("comparison-scope-choice-\(number)")
+        }
+    }
+
+    private func explanation(_ text: String) -> some View {
+        Text(verbatim: text)
+            .desktopUIFont(.callout)
+            .foregroundStyle(DesktopSecondary())
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var unavailable: some View {
+        Text(verbatim: ccText("Go back and check the question and both originals.", "请返回核对问题和两条原文。"))
+            .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func warning(_ block: ComparisonDraft.Block) -> some View {
+        let message = switch block {
+        case .recipient:
+            ccText("The selected recipients conflict with the sharing instructions. Change the recipients or go back and edit the question.",
+                   "所选接收方与问题中的分享限制冲突。请调整接收方，或返回修改问题。")
+        case .delegation:
+            ccText("The question may rule out subtasks. Go back to edit it or review a comparison by the main model alone.",
+                   "问题可能不允许分工。请返回修改问题，或关闭子任务，复核由主模型独自完成的比较。")
+        }
+        return Text(verbatim: message)
+            .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier("comparison-scope-conflict")
+    }
+}
+
+private struct ComparisonScopePart: View {
+    let number: Int
+    let text: String
+    @ViewState private var expanded = false
+
+    var body: some View {
+        DisclosureGroup(isExpanded: $expanded) {
+            Text(verbatim: text)
+                .desktopContentFont()
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityIdentifier("comparison-scope-part-\(number)")
+        } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(verbatim: ccText("Part \(number)", "第 \(number) 段"))
+                    .desktopUIFont(.body, weight: .medium)
+                if !expanded {
+                    Text(verbatim: text.trimmingCharacters(in: .whitespacesAndNewlines))
+                        .desktopUIFont(.callout)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .accessibilityIdentifier("comparison-scope-expand-\(number)")
+    }
+}
+
+struct ComparisonScopePreview: View {
+    let delivery: ComparisonDelivery
+    let originals: [String]
+
+    var body: some View {
+        let prefix = delivery.mode == .home ? "S" : "I"
+        VStack(alignment: .leading, spacing: 10) {
+            if delivery.mode == .home && originals.count != 2 {
+                Text(verbatim: ccText("Go back and select both original messages again.", "请返回重新选择两条原文。"))
+                    .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                stage(ccText("Planning and coordination", "规划与协调"),
+                      text: delivery.question(for: .planning), id: "planning")
+                Text(verbatim: ccText(
+                    "Planning and coordination receive neither the originals nor your additional text.",
+                    "规划和协调不会收到两条原文或你补充的文字。"))
+                    .desktopUIFont(.callout)
+                    .foregroundStyle(DesktopSecondary())
+                    .fixedSize(horizontal: false, vertical: true)
+                Divider()
+                stage(ccText("\(prefix)1 assistant, if assigned", "\(prefix)1 助手（如分工）"),
+                      text: delivery.question(for: .first), id: "first", sources: [0])
+                Divider()
+                stage(ccText("\(prefix)2 assistant, if assigned", "\(prefix)2 助手（如分工）"),
+                      text: delivery.question(for: .second), id: "second", sources: [1])
+                Divider()
+                stage(ccText("Main answer", "主答"),
+                      text: delivery.question(for: .answer), id: "answer", sources: [0, 1])
+                Text(verbatim: ccText(
+                    "The main model also receives any reports with verified quotes. If it works alone, it still receives both originals and the same selected text.",
+                    "如有附核实引文的报告，主答还会收到这些报告。即使没有分工，主答仍会收到两条原文和相同的已选文字。"))
+                    .desktopUIFont(.callout)
+                    .foregroundStyle(DesktopSecondary())
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .lineLimit(nil)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .privacySensitive()
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("comparison-scope-preview")
+    }
+
+    private func stage(_ title: String, text: String, id: String, sources: [Int] = []) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(verbatim: title)
+                .desktopUIFont(.body, weight: .semibold)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.isHeader)
+            if text.isEmpty {
+                Text(verbatim: ccText("No question text.", "不发送问题正文。"))
+                    .desktopUIFont(.callout)
+                    .foregroundStyle(DesktopSecondary())
+            } else {
+                passage(text, id: id)
+            }
+            // Inline questions already contain their assigned originals.
+            // Home sends them separately, in the original selection order.
+            if delivery.mode == .home {
+                ForEach(sources, id: \.self) { index in
+                    if originals.indices.contains(index) {
+                        Text(verbatim: ccText("Original S\(index + 1)", "原文 S\(index + 1)"))
+                            .desktopUIFont(.callout, weight: .medium)
+                            .foregroundStyle(DesktopSecondary())
+                        passage(originals[index], id: "\(id)-original-\(index + 1)")
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func passage(_ text: String, id: String) -> some View {
+        Text(verbatim: text)
+            .desktopContentFont()
+            .textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier("comparison-scope-\(id)")
+    }
+}

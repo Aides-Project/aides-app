@@ -147,7 +147,9 @@ struct HomeResearchSheet: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             if validReview && draft.review?.materials != nil {
-                Label(L10n.text("Scroll to review both messages"), systemImage: "chevron.down")
+                Label(draft.review?.proposal.delivery == nil ? L10n.text("Scroll to review both messages")
+                                                            : L10n.text("Scroll to review each recipient and both messages"),
+                      systemImage: "chevron.down")
                     .desktopUIFont(.caption).foregroundStyle(palette.secondary.color)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity)
@@ -268,6 +270,14 @@ struct HomeResearchSheet: View {
                 if selected == 2 { HomeResearchSubagentChoice(workspace: workspace, draft: draft) }
                 if draft.comparing { stopComparing }
             }
+            if draft.needsSharingChoice && !draft.comparing {
+                Text(L10n.text("Continuing without a comparison sends the full draft, including any parts you left out."))
+                    .desktopUIFont(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button(L10n.text("Use the full question for research")) { draft.useWholeDraft(in: workspace) }
+                    .desktopLink()
+                    .accessibilityIdentifier("home-research-use-whole-draft")
+            }
             visibility
         }
         .disabled(draft.busy)
@@ -305,20 +315,37 @@ struct HomeResearchSheet: View {
         }
         SettingsDetail(L10n.text("Model"), value: review.route.model)
         Divider()
-        Text(verbatim: review.proposal.question)
-            .desktopContentFont().fixedSize(horizontal: false, vertical: true)
-            .textSelection(.enabled)
-            .accessibilityIdentifier("home-research-reviewed-question")
-        if let materials = review.materials {
+        if let delivery = review.proposal.delivery, let materials = review.materials {
+            if draft.comparisonDraft?.hasWithheld == true {
+                Text(L10n.text("Unselected parts stay in this window. Check that each step has the conditions it needs."))
+                    .desktopUIFont(.callout, weight: .medium)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("home-research-withheld")
+            }
+            ComparisonScopePreview(delivery: delivery, originals: materials.map(\.text))
+            Text(L10n.text("The final comparison also uses any subtask suggestions and verified quotes. No other history, memory, browsing or tools."))
+                .desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
+                .fixedSize(horizontal: false, vertical: true)
+            ForEach(Array(materials.enumerated()), id: \.element.source) { index, material in
+                ResearchMessage(material: material, number: index + 1, state: workspace.state,
+                                numbered: true, headingOnly: true)
+            }
+        } else {
+            Text(verbatim: review.proposal.question)
+                .desktopContentFont().fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+                .accessibilityIdentifier("home-research-reviewed-question")
+            if let materials = review.materials {
+                Text(L10n.text("Only your question and both full messages are sent. No other history, memory, browsing or tools."))
+                    .desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
+                    .fixedSize(horizontal: false, vertical: true)
+                sources(materials, canOpen: false, numbered: false)
+            }
+        }
+        if review.materials != nil {
             Text(L10n.text("Paired devices with access can cancel and see the question and report, including quotes."))
                 .desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
                 .fixedSize(horizontal: false, vertical: true)
-            Text(review.proposal.subagents == .v1
-                 ? L10n.text("Every step uses the full question. Planning adds only source numbers. Each of up to 2 subtasks gets one message. The final comparison uses both messages and any subtask suggestions and verified quotes. No other history, memory, browsing or tools.")
-                 : L10n.text("Only your question and both full messages are sent. No other history, memory, browsing or tools."))
-                .desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
-                .fixedSize(horizontal: false, vertical: true)
-            sources(materials, canOpen: false, numbered: review.proposal.subagents == .v1)
         }
         routeVersion(review.route, context: review.contextRevision)
     }
@@ -343,7 +370,10 @@ struct HomeResearchSheet: View {
         } else {
             Text(L10n.text("No confirmation yet. Check the original task before starting another request. Refreshing won’t send it again."))
         }
-        Text(verbatim: draft.question).desktopContentFont().textSelection(.enabled)
+        if let submitted = draft.submittedQuestion {
+            Text(verbatim: submitted).desktopContentFont().textSelection(.enabled)
+                .accessibilityIdentifier("home-research-submitted-question")
+        }
     }
 
     @ViewBuilder private var taskList: some View {
@@ -376,7 +406,7 @@ struct HomeResearchSheet: View {
         Text(draft.cancelling ? L10n.text("Cancelling research…") : summary.progressLabel)
             .desktopUIFont(.body, weight: .semibold)
             .accessibilityIdentifier("home-research-progress")
-        if summary.subagents == .v1 {
+        if summary.subagents?.supportsChecks == true {
             HomeResearchProgress(workspace: workspace, summary: summary)
                 .disabled(draft.busy)
         }
@@ -412,7 +442,7 @@ struct HomeResearchSheet: View {
         Text(verbatim: detail?.question ?? summary.questionTitle)
             .desktopContentFont().fixedSize(horizontal: false, vertical: true)
             .textSelection(.enabled)
-        if let materials = detail?.materials { sources(materials, canOpen: true, numbered: summary.subagents == .v1) }
+        if let materials = detail?.materials { sources(materials, canOpen: true, numbered: summary.subagents?.supportsChecks == true) }
         SettingsDetail(L10n.text("Chat"), value: chatLabel(summary.chatID))
         SettingsDetail(L10n.text("Model"), value: provider(summary.route) + " / " + summary.route.model)
         routeVersion(summary.route, context: summary.contextRevision)
@@ -478,7 +508,7 @@ struct HomeResearchSheet: View {
 
     private func reviewScope(_ review: HomeResearchReview) -> String {
         let receiver = provider(review.route)
-        if review.proposal.subagents == .v1 {
+        if review.proposal.subagents == .v2 {
             return L10n.text("Read-only subtasks allowed. 2 to 4 requests in total to \(receiver) using the same model.")
         }
         if review.materials != nil {
@@ -491,7 +521,10 @@ struct HomeResearchSheet: View {
         if let review = draft.review {
             Button(L10n.text("Back")) { draft.edit(keepingSubagents: true) }
                 .accessibilityIdentifier("home-research-back")
-            Button(review.materials == nil ? L10n.text("Send and start research") : L10n.text("Send and compare")) {
+            let title = if review.materials == nil { L10n.text("Send and start research") }
+                else if draft.comparisonDraft?.hasWithheld == true { L10n.text("Send selected parts and compare") }
+                else { L10n.text("Send and compare") }
+            Button(title) {
                 Task { await draft.confirm(review, in: workspace) }
             }
             .buttonStyle(.desktopFlatProminent)
@@ -557,6 +590,7 @@ private struct ResearchMessage: View {
     let state: AppState
     var compact = false
     var numbered = false
+    var headingOnly = false
     @ViewState private var expanded = false
     @Environment(\.desktopPalette) private var palette
 
@@ -573,11 +607,13 @@ private struct ResearchMessage: View {
             Text(verbatim: version)
                 .desktopUIFont(.caption).foregroundStyle(palette.secondary.color)
                 .fixedSize(horizontal: false, vertical: true)
-            Text(verbatim: material.text).desktopContentFont()
-                .lineLimit(compact && !expanded ? 3 : nil)
-                .truncationMode(.middle)
-                .fixedSize(horizontal: false, vertical: true)
-                .textSelection(.enabled)
+            if !headingOnly {
+                Text(verbatim: material.text).desktopContentFont()
+                    .lineLimit(compact && !expanded ? 3 : nil)
+                    .truncationMode(.middle)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+            }
             if compact {
                 Button(expanded ? L10n.text("Collapse message") : L10n.text("Show full message")) {
                     expanded.toggle()
@@ -616,7 +652,7 @@ private struct HomeResearchChoices: View {
             }
             ForEach(Array(selected.enumerated()), id: \.element.source) { index, item in
                 ResearchMessage(material: item, number: index + 1, state: workspace.state, compact: true,
-                                numbered: draft.subagents == .v1)
+                                numbered: draft.subagents == .v2)
                 Button(L10n.text("Remove message \(index + 1) from comparison")) { draft.toggle(item, in: workspace) }
                     .desktopLink()
                     .accessibilityIdentifier("home-research-remove-\(index)")

@@ -17,7 +17,7 @@ struct HomeResearchAPI {
     static func server(_ client: ServerClient) -> Self {
         let path = ["home", "research"]
         let compare = path + ["compare"]
-        let subagents = compare + ["subagents"]
+        let subagents = compare + ["scoped"]
         return Self(preview: { try await client.post(path + ["preview"], body: $0) },
                     confirm: { try await client.post(path + ["confirm"], body: $0) },
                     detail: { try await client.post(path + ["detail"], body: $0) },
@@ -97,6 +97,14 @@ final class HomeResearchDraft {
     var modelID: UUID? { didSet { if modelID != oldValue { clearSources() } } }
     private(set) var comparing = false
     private(set) var subagents: HomeSubagentConsent?
+    // This copy never crosses the connection. Only the explicitly routed
+    // selections can appear in a request or in an acceptance receipt.
+    private(set) var comparisonDraft: ComparisonDraft? {
+        didSet { routedSelection = comparisonDraft?.delivery }
+    }
+    private var routedSelection: ComparisonDelivery?
+    private(set) var sharingID = UUID()
+    private(set) var needsSharingChoice = false
     var query = "" {
         didSet {
             if !query.utf8.elementsEqual(oldValue.utf8) {
@@ -110,14 +118,19 @@ final class HomeResearchDraft {
     // Keep a host-only restriction on the unchanged question even if the user
     // reselects a source, edits the search or switches delegation off.
     private var restrictedQuestion = false
-    var audienceConflict: Bool { restrictedQuestion && comparing && page == .compose }
+    var audienceConflict: Bool {
+        guard comparing && page == .compose else { return false }
+        if let comparisonDraft { return comparisonDraft.block == .recipient }
+        return restrictedQuestion
+    }
     private var otherFailure: String?
     private(set) var failure: String? {
         get {
             guard audienceConflict, otherFailure == nil else { return otherFailure }
-            return subagents == .v1
-                ? L10n.text("No request was sent to the model. You can’t choose who sees each part of your question. Go back and remove private details. Even with subtasks off, the main model would see the full question and both messages. Planning and any subtasks would also use the full question.")
-                : L10n.text("No request was sent to the model. You can’t choose who sees each part of your question. Go back and remove private details. Even with subtasks off, the main model would see the full question and both messages.")
+            if subagents != nil {
+                return L10n.text("No model request was sent. Review who can see each part and remove anything that cannot be sent to the main model.")
+            }
+            return L10n.text("No request was sent to the model. Direct comparison sends the full question and both messages. Go back and remove text meant for a specific recipient.")
         }
         set { otherFailure = newValue }
     }
@@ -129,7 +142,11 @@ final class HomeResearchDraft {
         let route: ChatModelRoute
         let contextRevision: Int
         let subagents: HomeSubagentConsent?
+        let submittedQuestion: String
+        let originalQuestion: String
+        let withheld: Bool
     }
+    var submittedQuestion: String? { submission?.submittedQuestion }
     private var submission: Submission?
     var pending: UUID? { submission?.requestID }
     private(set) var busy = false
@@ -182,19 +199,62 @@ final class HomeResearchDraft {
 
     func subagentsAvailable(in workspace: Workspace) -> Bool {
         guard let stamp = projection(in: workspace), stamp.comparison,
-              stamp.subagentVersion == HomeSubagentConsent.v1.version, let lease,
+              stamp.subagentVersion == HomeSubagentConsent.v2.version, let lease,
               let api = workspace.home.researchAPI(for: lease) else { return false }
         return api.subagentPreview != nil && api.subagentConfirm != nil
     }
 
     func setSubagents(_ enabled: Bool, in workspace: Workspace) {
         guard !busy, pending == nil, presented, page == .compose, comparing,
-              !enabled || (subagentsAvailable(in: workspace) && selection(in: workspace).count == 2)
-        else { return }
+              !enabled || selection(in: workspace).count == 2 else { return }
+        guard !enabled || subagentsAvailable(in: workspace) else {
+            requireScopedHost()
+            return
+        }
         let blocked = localDeliveryConflict
+        let fullQuestionNeedsReview = comparisonDraft.map { $0.hasWithheld || routedSelection == nil } ?? false
         edit()
-        subagents = enabled ? .v1 : nil
+        needsSharingChoice = !enabled && fullQuestionNeedsReview
+        if enabled {
+            subagents = .v2
+            comparisonDraft = ComparisonDraft(question: question, originals: selection(in: workspace).map(\.text), mode: .home)
+        }
+        if blocked || CloudDeliveryRestriction.applies(to: question.trimmed) {
+            requireLocalProcessing()
+        } else if !enabled, HomeComparisonAudience.isRestricted(question.trimmed, planning: false) {
+            restrictedQuestion = true
+        }
+    }
+
+    func updateComparisonDraft(_ value: ComparisonDraft, id: UUID, in workspace: Workspace) {
+        guard id == sharingID, !busy, pending == nil, presented, page == .compose,
+              subagents == .v2, comparing, subagentsAvailable(in: workspace),
+              comparisonDraft != nil, matchesDraft(value, in: workspace) else { return }
+        let blocked = localDeliveryConflict
+        edit(keepingSubagents: true)
+        comparisonDraft = value
         if blocked { requireLocalProcessing() }
+    }
+
+    private func matchesDraft(_ value: ComparisonDraft, in workspace: Workspace) -> Bool {
+        let selected = selection(in: workspace)
+        return value.mode == .home && selected.count == 2 && value.originals.count == 2 &&
+            value.question.utf8.elementsEqual(question.utf8) &&
+            zip(value.originals, selected).allSatisfy { $0.0.utf8.elementsEqual($0.1.text.utf8) }
+    }
+
+    private func selectedDelivery(in workspace: Workspace) -> ComparisonDelivery? {
+        guard comparing, subagents == .v2, subagentsAvailable(in: workspace), let comparisonDraft,
+              matchesDraft(comparisonDraft, in: workspace) else { return nil }
+        return routedSelection
+    }
+
+    // Compare every role and its exact bytes, including canonically equivalent
+    // Unicode. A changed reviewer scope can leave the final question untouched.
+    private func matchesDelivery(_ proposed: ComparisonDelivery?, in workspace: Workspace) -> Bool {
+        guard subagents != nil else { return proposed == nil }
+        guard let proposed, let expected = selectedDelivery(in: workspace), proposed == expected else { return false }
+        return zip(proposed.conditions, expected.conditions).allSatisfy { $0.0.text.utf8.elementsEqual($0.1.text.utf8) }
     }
 
     private func clearSources() {
@@ -209,8 +269,27 @@ final class HomeResearchDraft {
     func setComparing(_ enabled: Bool, in workspace: Workspace) {
         guard presented, current(in: workspace), page == .compose, pending == nil, comparing != enabled,
               !enabled || comparisonAvailable(in: workspace) else { return }
+        let protectDraft = needsSharingChoice || comparisonDraft != nil
         clearSources()
         comparing = enabled
+        if !enabled { needsSharingChoice = protectDraft }
+    }
+
+    // Cancelling a comparison is not authorization to send an excluded note
+    // as the next standalone question. Require a deliberate new choice.
+    func useWholeDraft(in workspace: Workspace) {
+        guard needsSharingChoice, !busy, pending == nil, presented, current(in: workspace),
+              page == .compose, !comparing else { return }
+        guard !CloudDeliveryRestriction.applies(to: question.trimmed) else {
+            requireLocalProcessing()
+            return
+        }
+        guard !restrictedQuestion, !HomeComparisonAudience.isRestricted(question.trimmed, planning: false) else {
+            failure = L10n.text("Remove text that cannot be shared with the main model before reviewing the full draft.")
+            return
+        }
+        edit()
+        needsSharingChoice = false
     }
 
     private func searchScope(in workspace: Workspace) -> SearchScope? {
@@ -331,6 +410,8 @@ final class HomeResearchDraft {
             question = ""
             chatID = nil
             modelID = nil
+            subagents = nil
+            needsSharingChoice = false
         }
         if next != lease {
             busy = false
@@ -355,7 +436,13 @@ final class HomeResearchDraft {
         review = nil
         delegationConflict = false
         localDeliveryConflict = false
-        if !keepingSubagents { subagents = nil }
+        if !keepingSubagents {
+            // A stale approval must not turn into a full-question preview.
+            if subagents != nil { needsSharingChoice = true }
+            sharingID = UUID()
+            comparisonDraft = nil
+            subagents = nil
+        }
         failure = nil
     }
 
@@ -382,10 +469,10 @@ final class HomeResearchDraft {
 
     func canPrepare(in workspace: Workspace) -> Bool {
         presented && !busy && pending == nil && current(in: workspace) && page == .compose &&
-            review == nil && !delegationConflict && !localDeliveryConflict && !audienceConflict &&
+            review == nil && !needsSharingChoice && !delegationConflict && !localDeliveryConflict && !audienceConflict &&
             (1...20_000).contains(question.trimmed.count) &&
             (!comparing || selection(in: workspace).count == 2) &&
-            (subagents == nil || (comparing && subagentsAvailable(in: workspace))) &&
+            (subagents == nil || selectedDelivery(in: workspace) != nil) &&
             workspace.state.researchChat(chatID) != nil && workspace.state.researchRoute(modelID) != nil
     }
 
@@ -393,16 +480,17 @@ final class HomeResearchDraft {
         let proposal = value.proposal
         guard current(in: workspace), proposal.workspaceID == lease?.workspaceID,
               proposal.chatID == chatID, proposal.modelID == modelID,
-              proposal.subagents == subagents,
-              subagents == nil || (comparing && subagentsAvailable(in: workspace)),
+              !needsSharingChoice, proposal.subagents == subagents, matchesDelivery(proposal.delivery, in: workspace),
+              !CloudDeliveryRestriction.applies(to: question.trimmed),
               !CloudDeliveryRestriction.applies(to: proposal.question),
-              proposal.question.utf8.elementsEqual(question.trimmed.utf8),
+              proposal.question.utf8.elementsEqual((proposal.delivery?.question(for: .answer) ?? question.trimmed).utf8),
               let chat = workspace.state.researchChat(chatID),
               chat.title.utf8.elementsEqual(value.chatTitle.utf8),
               value.route == workspace.state.researchRoute(modelID),
               value.preferenceRevision == workspace.state.settings.preferenceRevision else { return false }
         if !comparing { return proposal.sources == nil && value.materials == nil }
-        guard !audienceConflict, !HomeComparisonAudience.isRestricted(proposal.question, planning: proposal.subagents != nil) else { return false }
+        guard !audienceConflict, proposal.delivery != nil ||
+            !HomeComparisonAudience.isRestricted(proposal.question, planning: false) else { return false }
         let expected = selection(in: workspace)
         guard expected.count == 2, proposal.sources == expected.map(\.source),
               let materials = value.materials, materials.count == expected.count,
@@ -438,7 +526,21 @@ final class HomeResearchDraft {
 
     private func requireDirectReview() {
         delegationConflict = true
-        failure = L10n.text("No request was sent to the model. Planning needs your full question. Go back and remove private details or turn off subtasks. Direct comparison skips planning but still sends the full question and both messages.")
+        failure = L10n.text("No model request was sent. This host requires the question for planning. Update the host or choose direct comparison with the full question and both messages.")
+    }
+
+    private func requireScopedHost() {
+        edit()
+        needsSharingChoice = true
+        failure = L10n.text("This host can’t verify separate sharing choices. Update the host or explicitly choose direct comparison. No research was submitted.")
+    }
+
+    private func requireAudienceChange(scoped: Bool) {
+        restrictedQuestion = true
+        if scoped {
+            delegationConflict = true
+            failure = L10n.text("No model request was sent. Review who can see each part and remove anything that cannot be sent to the main model.")
+        }
     }
 
     func prepare(in workspace: Workspace) async {
@@ -448,17 +550,31 @@ final class HomeResearchDraft {
             requireLocalProcessing()
             return
         }
-        if comparing {
-            switch HomeComparisonAudience.limit(of: question.trimmed) {
-            case .sharedQuestion:
-                failure = nil
-                restrictedQuestion = true
+        let delivery = selectedDelivery(in: workspace)
+        guard subagents == nil || delivery != nil else { return }
+        let submitted = delivery?.question(for: .answer) ?? question.trimmed
+        if let delivery {
+            guard submitted.count <= 20_000 else {
+                failure = L10n.text("Use 20,000 characters or fewer.")
                 return
-            case .planning where subagents != nil:
-                requireDirectReview()
-                return
-            default: break
             }
+            let questions = [submitted, delivery.question(for: .first), delivery.question(for: .second)]
+            for text in questions + delivery.conditions.map(\.text) {
+                guard allowsPreview(text) else { return }
+                guard !CloudDeliveryRestriction.applies(to: text) else {
+                    requireLocalProcessing()
+                    return
+                }
+            }
+        }
+        if delivery != nil, restrictedQuestion, comparisonDraft?.hasWithheld != true {
+            requireAudienceChange(scoped: true)
+            return
+        }
+        if comparing, delivery == nil, HomeComparisonAudience.isRestricted(submitted, planning: false) {
+            failure = nil
+            restrictedQuestion = true
+            return
         }
         let selected = selection(in: workspace)
         if comparing && !valid(selected, destination: chatID, in: workspace) {
@@ -468,8 +584,8 @@ final class HomeResearchDraft {
         }
         let sources = comparing ? selected.map(\.source) : nil
         let input = HomeResearchProposal(workspaceID: lease.workspaceID, requestID: UUID(),
-                                         chatID: chatID, modelID: modelID, question: question.trimmed, sources: sources,
-                                         subagents: subagents)
+                                         chatID: chatID, modelID: modelID, question: submitted, sources: sources,
+                                         subagents: subagents, delivery: delivery)
         previewID = input.requestID
         busy = true
         failure = nil
@@ -488,6 +604,10 @@ final class HomeResearchDraft {
             expires = expiry
         } catch {
             if self.lease == lease && presented && previewID == input.requestID {
+                if delivery != nil, case ServerError.response(let status, _) = error, status == 404 || status == 405 {
+                    requireScopedHost()
+                    return
+                }
                 if comparing, case ServerError.response(400,
                     "Select a local model to process this message.") = error {
                     requireLocalProcessing()
@@ -498,13 +618,13 @@ final class HomeResearchDraft {
                     return
                 }
                 if comparing, case ServerError.response(422, HomeComparisonAudience.notice) = error {
-                    restrictedQuestion = true
+                    requireAudienceChange(scoped: delivery != nil)
                     return
                 }
                 if input.subagents != nil, case ServerError.response(422,
                     "Separate the shared question from additional material before using comparison subtasks.") = error {
                     delegationConflict = true
-                    failure = L10n.text("Each subtask sees the full question. Go back and remove the extra material from the question, or turn off subtasks. Direct comparison still sends the full question and both messages. No request was sent to the model.")
+                    failure = L10n.text("No model request was sent. Keep extra source material out of the shared question. Review the two originals and what each recipient will see.")
                     return
                 }
                 if input.subagents != nil, case ServerError.response(422,
@@ -537,16 +657,20 @@ final class HomeResearchDraft {
             if hadSelection { failure = L10n.text("These sources are no longer verified. Search again before comparing.") }
         }
         if let loaded, loaded != detailKey(in: workspace) { clearDetail() }
-        guard let submission, let summary = summaries(in: workspace).first(where: {
-            $0.reference.requestID == submission.requestID && $0.chatID == chatID &&
+        guard let lease, let submission, let summary = summaries(in: workspace).first(where: {
+            $0.belongs(workspace: lease.workspaceID, device: lease.deviceID) &&
+                $0.reference.requestID == submission.requestID && $0.chatID == chatID &&
                 $0.route == submission.route && $0.contextRevision == submission.contextRevision &&
                 $0.subagents == submission.subagents
         }) else { return }
         self.submission = nil
-        comparing = false
-        question = ""
-        chatID = nil
-        modelID = nil
+        if !submission.withheld && question.utf8.elementsEqual(submission.originalQuestion.utf8) {
+            comparing = false
+            question = ""
+            chatID = nil
+            modelID = nil
+            needsSharingChoice = false
+        }
         failure = nil
         if page == .compose { page = .task(summary.reference) }
     }
@@ -558,6 +682,7 @@ final class HomeResearchDraft {
         question = ""
         chatID = nil
         modelID = nil
+        needsSharingChoice = false
     }
 
     func confirm(_ value: HomeResearchReview, in workspace: Workspace) async {
@@ -566,9 +691,13 @@ final class HomeResearchDraft {
         else { return }
         busy = true
         let reviewedScope = scope
+        let configured = comparisonDraft
+        let originalQuestion = question
         clearSources()
         submission = Submission(requestID: value.proposal.requestID, route: value.route,
-                                contextRevision: value.contextRevision, subagents: value.proposal.subagents)
+                                contextRevision: value.contextRevision, subagents: value.proposal.subagents,
+                                submittedQuestion: value.proposal.question, originalQuestion: originalQuestion,
+                                withheld: configured?.hasWithheld == true)
         defer { if self.lease == lease { busy = false } }
         do {
             let receipt = try await confirm(value)
@@ -580,10 +709,14 @@ final class HomeResearchDraft {
         } catch ServerError.response(let status, let message) where (400...499).contains(status) && status != 408 {
             if self.lease == lease, pending == value.proposal.requestID {
                 submission = nil
+                if value.proposal.delivery != nil, status == 404 || status == 405 {
+                    requireScopedHost()
+                    return
+                }
                 let blocksPlan = value.proposal.subagents != nil && message == HomeComparisonAudience.planningNotice
                 if status == 422, message == HomeComparisonAudience.notice || blocksPlan,
                    let reviewedScope, reviewedScope == searchScope(in: workspace),
-                   question.trimmed.utf8.elementsEqual(value.proposal.question.utf8),
+                   question.utf8.elementsEqual(originalQuestion.utf8),
                    let materials = value.materials, materials.count == 2,
                    valid(materials, destination: value.proposal.chatID, in: workspace) {
                     // A newer host can detect a restriction this client missed.
@@ -591,7 +724,9 @@ final class HomeResearchDraft {
                     scope = reviewedScope
                     chosen = materials
                     subagents = value.proposal.subagents
-                    if blocksPlan { requireDirectReview() } else { restrictedQuestion = true }
+                    comparisonDraft = configured
+                    needsSharingChoice = false
+                    if blocksPlan { requireDirectReview() } else { requireAudienceChange(scoped: configured != nil) }
                     return
                 }
                 failure = L10n.text("The host declined this request. Review the chat and model again.")
@@ -660,7 +795,11 @@ final class HomeResearchDraft {
                   value.summary == key.summary, key == detailKey(in: workspace),
                   value.answer == nil || value.summary.status == .completed else { throw ServerError.invalidResponse }
             if let consent = value.summary.subagents {
-                guard consent == .v1, key.projection.subagentVersion == consent.version,
+                // A scoped host can still show older receipts. An older host cannot
+                // validate a scoped receipt, and future versions need their own check.
+                guard consent.supportsChecks,
+                      key.projection.subagentVersion == consent.version ||
+                        key.projection.subagentVersion == HomeSubagentConsent.v2.version,
                       value.materials != nil else { throw ServerError.invalidResponse }
             }
             if let materials = value.materials {
