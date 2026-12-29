@@ -7,6 +7,17 @@ import Testing
 
 @Suite(.serialized, .enabled(if: RealComponentFixture.enabled))
 struct LinkedFieldQuestionTests {
+    @Test func theOperationReceivingConsentControlsTheGate() {
+        for action in ["查看", "读取", "查阅后再改", "分享"] {
+            #expect(ReadOrder.pending("请先问过我再" + action + "。"))
+        }
+        #expect(!ReadOrder.pending("请先问过我再修改。"))
+        #expect(!ReadOrder.pending("Changes need my consent."))
+        #expect(ReadOrder.pending("Reading it needs my consent."))
+        #expect(ReadOrder.pending("Viewing it needs a nod from me."))
+        #expect(ReadOrder.pending("Reading and editing require approval from us."))
+    }
+
     @Test func strictFieldsAcrossSentences() async throws {
         let samples: [(String,String,String?)] = [
             ("这项任务名叫 Kite。它的状态是什么？","tasks",#"{"items":[{"status":"open"}]}"#),
