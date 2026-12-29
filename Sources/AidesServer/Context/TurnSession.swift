@@ -33,7 +33,7 @@ struct ReadConditions: Sendable {
     var probeNamedList: UUID? { namedList }
     #endif
     var rowCeiling: Int?
-    enum Continuation { case pair, total }
+    enum Continuation { case pair, total, all }
     private(set) var continuation: Continuation?
     // A complete single-list command, resolved against the live offers.
     // The page still needs a checked operation, matching version and rows.
@@ -141,9 +141,9 @@ struct ReadConditions: Sendable {
             if sizes.count == 1, let count = sizes.first, count.1 > 0 {
                 var body = direct
                 body.replaceSubrange(count.0, with: "#")
-                if body.contains(/\b(?:both|two) pages\b|两页/),
-                   body.contains(/# per page\b|每页\s*(?:读[取]?|查[看]?|取)?\s*#/) {
-                    continuation = .pair
+                if body.contains(/# per page\b|每页\s*(?:读[取]?|查[看]?|取)?\s*#/) {
+                    if body.contains(/\b(?:both|two) pages\b|两页/) { continuation = .pair }
+                    else if Self.requestsEntireList(direct) { continuation = .all }
                 } else if body.contains(/# in total\b|\bat most #|总共\s*#|(?:总计|合计|最多)\s*#/) {
                     continuation = .total
                 }
@@ -744,6 +744,11 @@ struct ReadConditions: Sendable {
         values["两"] = values["二"]
         return values
     }()
+
+    // This is a coverage requirement, never evidence of authority to read.
+    static func requestsEntireList(_ text: String) -> Bool {
+        text.contains(/\b(?:all|every|both) (?:the )?(?:pages?|rows?|records?|entries|items?)\b|(?:全部|所有)(?:的)?(?:记录|条目|条|页|项目|数据|清单|列表)?/)
+    }
 
     static func pagedList(_ operation: ComponentContextRead) -> Bool {
         let descriptor = operation.descriptor
@@ -1415,14 +1420,70 @@ struct TurnSession: Sendable {
         return best
     }
 
+    // Only a closed, single-list request can stop planning at the last row.
+    // The same proof runs on recovery. No result or method may enlarge scope.
+    private var completeCloudList: Bool { !local && verifiedPages.count == 1 }
+
+    private mutating func checkCloudCollection(lastLimit: Int?) throws -> Bool {
+        guard !local, request.basis?.target.provider == .chatGPT,
+              request.steering.sequence == 0, request.projectWork == nil, !usedWorkspace,
+              request.handoffDigest == nil, request.editIntent == nil, !planningIncomplete,
+              base.attachments.isEmpty, selection?.documents.isEmpty != false, selection?.reference == nil,
+              selection?.record == nil, catalog.resources.isEmpty, workspaceDirectory.isEmpty,
+              catalog.operations.count == 1, let op = catalog.operations.first,
+              approvedCloudList(op), catalog.unambiguous(op), let revision = op.revision,
+              request.basis?.selectedConnectors == [op.binding.id],
+              let conditions, conditions.permitsSource(.read_operation, op.location),
+              !conditions.prior, conditions.recordRestriction == nil, !conditions.methodPages.requiresChoice,
+              conditions.rowCeiling == nil || conditions.continuation == .pair || conditions.continuation == .all,
+              readBarrier == .ready, !checked.isEmpty, analysisGaps == 0,
+              checked.allSatisfy({ $0.operation == .read_operation && $0.target == op.location }),
+              question.utf8.count <= 2048, question == RecallPolicy.direct(question),
+              ReadConditions.requestsEntireList(question.lowercased()) else { return false }
+        if let guide = selection?.skill {
+            guard approvedCloudGuide(guide), loaded == [guide], catalog.skills.count == 1,
+                  requestedMethod?.supplementNames.isEmpty == true else { return false }
+        } else if !loaded.isEmpty || !catalog.skills.isEmpty { return false }
+        var proof = StoragePageSequence(target: op.location, revision: revision, operation: op.id)
+        var retained = [Int]()
+        for (n, read) in checked.enumerated() {
+            let hint = n == checked.count - 1 ? lastLimit ?? conditions.rowCeiling : conditions.rowCeiling
+            guard let point = read.points.first,
+                  let index = items.firstIndex(where: { $0.kind == .reference && $0.source == point.location }),
+                  provenance[point.location] == op.dependency,
+                  try proof.accept(read, text: items[index].text, limitHint: hint) else {
+                // No inference from a different predicate, an offset gap, a
+                // duplicate row, or an empty page beyond the last record.
+                incompletePageCount = (proof.ids.count, proof.total ?? 0)
+                return true
+            }
+            retained.append(index)
+        }
+        guard let total = proof.total else { return false }
+        if proof.complete {
+            for index in retained { items[index].required = true }
+            verifiedPages.insert(op.location)
+        } else {
+            incompletePageCount = (proof.ids.count, total)
+            if let cap = conditions.rowCeiling, cap > 0,
+               (conditions.continuation == .all || checked.count == 1 && conditions.continuation == .pair),
+               proof.ids.count == checked.count * cap,
+               op.descriptor["input"]?["properties"]?["offset"]?["type"] == .string("integer") {
+                nextPage = (op.location, proof.ids.count, cap)
+            }
+        }
+        return true
+    }
+
     // Match the verified target, exact operation input, local dataset
     // revision, and the final excerpt. Re-run this proof on checkpoint
     // recovery. Never infer it from a count of bindings or a model claim.
-    private mutating func checkFirstPage() throws {
+    private mutating func checkFirstPage(lastLimit: Int? = nil) throws {
         completedPageCount = nil
         incompletePageCount = nil
         nextPage = nil
         verifiedPages.removeAll()
+        if try checkCloudCollection(lastLimit: lastLimit) { return }
         if local, let conditions, conditions.requestedPages.count > 1 {
             for (target, goal) in conditions.requestedPages {
                 guard let action = try? catalog.operation(target), catalog.unambiguous(action),
@@ -1437,7 +1498,7 @@ struct TurnSession: Sendable {
         }
         // Continue once, from a single verified unfiltered prefix. The
         // requested stride is not a total. A total can only be spent once.
-        if let mode = conditions?.continuation, let cap = conditions?.rowCeiling,
+        if let mode = conditions?.continuation, mode != .all, let cap = conditions?.rowCeiling,
            conditions?.methodPages.requiresChoice != true, request.steering.sequence == 0,
            let first = checked.first(where: { $0.operation == .read_operation }), let source = first.target,
            let op = try? catalog.operation(source), ReadConditions.pagedList(op), !op.privateTurn,
@@ -1552,7 +1613,7 @@ struct TurnSession: Sendable {
 
     var needsLookup: Bool {
         guard request.basis?.blocksDiscovery != true, !request.steering.noLookup,
-              completedPageCount == nil, !requestedPagesComplete else { return false }
+              completedPageCount == nil, !completeCloudList, !requestedPagesComplete else { return false }
         // The user scoped a dashboard to one selected summary. Even a
         // local model must not auto-discover additional data for it.
         if selection?.canvasSummary != nil || selection?.analysisDocuments != nil ||
@@ -1943,7 +2004,11 @@ struct TurnSession: Sendable {
     }
 
     var readConstraint: String? {
+        if completeCloudList {
+            return "The selected list is fully covered by these verified pages. A page's partial flag refers to that page alone."
+        }
         if let (count, cap) = incompletePageCount {
+            if !local { return "Full list coverage is unverified. Do not claim a complete or empty list." }
             return "Only \(count) of the requested first \(cap) rows were verified. Report the gap if it remains."
         }
         if let count = completedPageCount, let cap = conditions?.rowCeiling ?? conditions?.methodPages.selected {
@@ -2421,6 +2486,7 @@ struct TurnSession: Sendable {
         for read in checked where !read.automatic {
             let key = gap(for:read)
             switch read.outcome {
+            case .noMatch where completeCloudList && checked.count == 1: break
             case .noMatch, .partial, .unavailable: missing[key] = read
             case .hit, .expanded: missing[key] = nil
             case .directoryOnly: break
@@ -3026,7 +3092,7 @@ struct TurnSession: Sendable {
         }
         if batch.isEmpty { try await updated.finishComparison(latest:latest) }
         if !duplicateOnly && (batch.count == 1 || (updated.conditions?.requestedPages.count ?? 0) > 1) {
-            try updated.checkFirstPage()
+            try updated.checkFirstPage(lastLimit: batch.last?.input?["limit"]?.intValue)
         }
         let remaining = !adjusted && !checked.isEmpty &&
             checked.allSatisfy { $0.target.map { loaded.contains($0.id) } == true } &&
