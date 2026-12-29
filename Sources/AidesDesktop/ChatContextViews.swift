@@ -17,6 +17,15 @@ struct ChatReviewBaseline {
     }
 }
 
+enum ChatHistoryReview {
+    static func permitsEarlier(_ selection: TurnSelection, subscription: Bool, attached: Bool) -> Bool {
+        guard subscription, !attached, selection.lookup, selection.messageOnly != true else { return false }
+        var other = selection
+        other.lookup = false
+        return other.compatibleWithMessageOnly
+    }
+}
+
 struct ChatContextPicker: View {
     let workspace: Workspace
     let chat: Chat
@@ -183,8 +192,17 @@ struct ChatContextPicker: View {
                         .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 }
                 if selection.selectedOnly != true && selection.canvasSummary == nil {
-                    Text(ccText("An ordinary follow-up can also include eligible recent messages from this chat with the same model.",
-                                "普通追问还可能包含本对话中使用同一模型、符合条件的近期问答。"))
+                    let earlier = ChatHistoryReview.permitsEarlier(selection, subscription: model.kind == .chatGPT,
+                                                                  attached: attached || reference != nil)
+                    Text(earlier
+                         ? L10n.text("This cloud model may receive up to 6 eligible exchanges from this chat. For a follow-up, up to 4 may come from earlier in the chat.")
+                         : ccText("An ordinary follow-up can also include eligible recent messages from this chat with the same model.",
+                                  "普通追问还可能包含本对话中使用同一模型、符合条件的近期问答。"))
+                        .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if workspace.state.settings.reviewModelID != nil {
+                    Text(L10n.text("Your local review model checks the proposed text before it goes to the cloud and can block sending."))
                         .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                         .fixedSize(horizontal: false, vertical: true)
                 }

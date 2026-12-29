@@ -5,6 +5,28 @@ import Testing
 
 @MainActor
 struct ChatTurnSourceTests {
+    @Test func subscriptionHistoryShowsOnlyTheApplicableScope() {
+        var choice = TurnSelection(revision: 1)
+        #expect(!ChatHistoryReview.permitsEarlier(choice, subscription: true, attached: false))
+        choice.lookup = true
+        #expect(ChatHistoryReview.permitsEarlier(choice, subscription: true, attached: false))
+        #expect(!ChatHistoryReview.permitsEarlier(choice, subscription: false, attached: false))
+        #expect(!ChatHistoryReview.permitsEarlier(choice, subscription: true, attached: true))
+        choice.approved = [UUID()]
+        #expect(!ChatHistoryReview.permitsEarlier(choice, subscription: true, attached: false))
+        choice.approved = []
+        choice.selectedOnly = true
+        #expect(!ChatHistoryReview.permitsEarlier(choice, subscription: true, attached: false))
+        for key in [
+            "This cloud model may receive up to 6 eligible exchanges from this chat. For a follow-up, up to 4 may come from earlier in the chat.",
+            "Your local review model checks the proposed text before it goes to the cloud and can block sending.",
+            "The cloud model received earlier exchanges from this chat in place of some recent ones.",
+        ] {
+            #expect(L10n.lookup(key, language: .english) == key)
+            #expect(L10n.lookup(key, language: .simplifiedChinese) != key)
+        }
+    }
+
     @Test func helpOnlyBeginsFromTypedWordBoundaries() throws {
         func mention(_ line: String, typed: String?, prior: ComposerMention? = nil) -> ComposerMention? {
             .parse(line, caret: NSRange(location: line.utf16.count, length: 0), typed: typed, prior: prior)

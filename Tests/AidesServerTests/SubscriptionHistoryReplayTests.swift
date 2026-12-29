@@ -366,6 +366,9 @@ struct SubscriptionHistoryReplayTests {
             guard status == .completed, bodies.count == 1, let data = bodies.first,
                   attempts.count == 1, attempts.first?.purpose == .reply, attempts.first?.receivedAt != nil
             else { throw Invalid.payload }
+            guard let saved = end.context.traces[claim.run.id],
+                  saved.omissions.filter({ $0 == PlanDependencies.olderChatNotice }).count ==
+                      (plan.dependencies.decisionGroup.isEmpty ? 0 : 1) else { throw Invalid.route }
             stage = "dispatchSnapshot"
             let snapshots = dispatched.withLock { $0 }
             guard snapshots.count == 1, let (execution, issued) = snapshots.first else { throw Invalid.payload }

@@ -56,6 +56,7 @@ struct PlanDependencies: Sendable {
     // proposal retains its role and the original pair dependency.
     typealias CompactEntry = (source: SourceLocation, text: String, label: String, role: MessageRole, choice: UUID?)
     var authored = [CompactEntry]()
+    static let olderChatNotice = "The cloud model received earlier exchanges from this chat in place of some recent ones."
     var decisionGroup = Set<UUID>()
 
     mutating func compactTask(in input: ModelContext, trace: inout ContextTrace,
@@ -121,6 +122,11 @@ struct PlanDependencies: Sendable {
             // A retry can drop the complete group, never one side of it.
             guard kept.isEmpty || kept == decisionGroup else { throw ModelExecutionError.inputLimit }
             decisionGroup = kept
+        }
+        if !local {
+            // Describe what survived fitting, never an earlier draft of a retry.
+            trace.omissions.removeAll { $0 == Self.olderChatNotice }
+            if !decisionGroup.isEmpty { trace.omissions.append(Self.olderChatNotice) }
         }
         let inheritedRestriction = !inherited.isDisjoint(with: messages)
         let oneTurn = explicitReference != nil || !lookup.isEmpty || !input.attachments.isEmpty ||
