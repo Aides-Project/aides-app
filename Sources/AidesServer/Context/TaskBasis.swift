@@ -413,10 +413,10 @@ extension ContextRequest {
         if restrictions.requiresRange && lookup != .messageOnly {
             throw Abort(.badRequest, reason: "Review the exact turns to use, or use only this message.")
         }
-        if restrictions.projectFactsOnly {
+        if restrictions.exclusiveRecall {
             guard !supplied, selection?.skill == nil, selection?.workspaceSources?.isEmpty != false,
                   !lookup.named, homeResearch == nil, selection?.reference == nil else {
-                throw Abort(.badRequest, reason: "Review the sources for this project.")
+                throw Abort(.badRequest, reason: "Review the selected sources for this message.")
             }
             if lookup.canDiscover { lookup = .noToolsOrMethods }
         }

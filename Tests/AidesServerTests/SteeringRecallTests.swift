@@ -118,9 +118,10 @@ struct SteeringRecallTests {
 
 extension SteeringRecallTests {
     enum SourceUse: CaseIterable, Sendable {
-        case history, fact, neither
+        case history, fact, neither, chatOnly
         var question: String {
             switch self {
+            case .chatOnly: return "Use only our chat history. What colour is the invitation ribbon?"
             case .history: return "可以查看聊天记录，不要读取已保存的项目记忆。邀请函系带是什么颜色？"
             case .fact: return "Use project memory. Do not read the previous messages. What color is the invitation ribbon?"
             case .neither: return "这回模型能看的就只有我现在发的这条。邀请函系带是什么颜色？"
@@ -176,11 +177,12 @@ extension SteeringRecallTests {
         try #require(!sent.isEmpty)
         let input = try #require(sent.last)
         #expect(input.currentMessage.text == use.question)
-        #expect(input.history.map { Data($0.text.utf8) } == (use == .history ? turns.map { Data($0.utf8) } : []))
+        let usingHistory = use == .history || use == .chatOnly
+        #expect(input.history.map { Data($0.text.utf8) } == (usingHistory ? turns.map { Data($0.utf8) } : []))
         #expect(try input.reviewableText().contains("RN64") == (use == .fact))
         for frame in sent {
             let wire = try frame.reviewableText()
-            if use != .history {
+            if !usingHistory {
                 #expect(frame.history.isEmpty)
                 #expect(!wire.contains("HT1") && !wire.contains("BR3"))
             }

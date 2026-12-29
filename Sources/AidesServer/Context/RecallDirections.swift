@@ -12,6 +12,8 @@ struct RecallDirections {
     private(set) var consultHistory = false
     private(set) var consultFacts = false
     private(set) var projectFactsOnly = false
+    private(set) var chatOnly = false
+    var exclusiveRecall: Bool { projectFactsOnly || chatOnly }
     private(set) var requiresRange = false
     private(set) var excludePreferences = false
     private(set) var readClauses = [String]()
@@ -108,6 +110,15 @@ struct RecallDirections {
                 excludePreferences = true
             }
             guard chat || saved else { continue }
+            // The operand of "only" must be the source itself. A
+            // placement, format, or duration attached to the answer
+            // doesn't authorize or exclude an independent input.
+            if chat && !saved && !refusal && !subset && Self.soleChatOperand(direct) {
+                chatOnly = true
+                consultHistory = true
+                excludeSaved = true
+                excludePreferences = true
+            }
             if saved && !chat && !refusal && access &&
                 direct.contains(/(?:只|仅)(?:从|用|参考|看|查阅)(?:我们|已经|已|确认|过|的|保存)*项目记忆|\b(?:(?:consult|use|read) only|only (?:consult|use|read)) (?:the |our |my )?(?:confirmed |saved )*project memor(?:y|ies)\b/) {
                 projectFactsOnly = true
@@ -142,6 +153,12 @@ struct RecallDirections {
                 if direct.contains(/偏好|\bpreferences?\b/) { excludePreferences = true }
             }
         }
+    }
+
+    private static func soleChatOperand(_ text: String) -> Bool {
+        let command = text.replacing(/^(?:这次|本次|本轮|请|这回|这一问|(?:for (?:this|the current) (?:question|request|answer) |please |(?:you|the model) (?:may|can) ))/, with:"")
+        if command.wholeMatch(of: /(?:只|仅)(?:能|可)?(?:读取?|使用|用|参考|查阅|查看|从|根据|依据)(?:我们|本次|这个|本|之前|先前|的)*(?:聊天记录|聊天历史|对话记录|上文|前文|之前的消息)(?:中|里)?(?:找依据|回答|作答|作为依据)?/) != nil { return true }
+        return command.wholeMatch(of: /(?:(?:only|solely) (?:consult|use|read|refer to)|(?:consult|use|read|refer to) (?:only|solely)) (?:the |our |this )?(?:chat history|conversation history|previous messages|earlier messages|previous exchanges)(?: to answer(?: this question)?)?/) != nil
     }
 
     private static func consult(_ text: String) -> Bool {
@@ -246,7 +263,7 @@ extension ContextRequest {
                   return !limit.excludePreferences && note.type == .instruction && note.source == nil
               }) else { throw changed }
         if limit.requiresRange && basis.lookupScope != .messageOnly { throw changed }
-        if limit.projectFactsOnly {
+        if limit.exclusiveRecall {
             guard basis.workspaceRead == nil, basis.bindings.isEmpty, basis.packages.isEmpty,
                   basis.attachmentDigest == nil, basis.documents.isEmpty,
                   basis.operationGrants?.isEmpty != false else { throw changed }
