@@ -180,7 +180,12 @@ struct ChatContextPicker: View {
                 Text(verbatim: ccText("Recipient · ", "接收方 · ") + workspace.state.billingLabel(for: model))
                     .desktopUIFont(.body, weight: .semibold)
                     .fixedSize(horizontal: false, vertical: true)
-                Toggle(L10n.text("Allow up to 3 additional lookup requests"), isOn: $selection.lookup)
+                Toggle(L10n.text("Allow up to 3 additional lookup requests"), isOn: Binding(
+                    get: { selection.lookup },
+                    set: { enabled in
+                        selection.lookup = enabled
+                        if !enabled { selection.subagents = nil }
+                    }))
                     .accessibilityIdentifier("chat-context-lookup")
                     .disabled(required || selection.canvasSummary != nil || selection.selectedOnly == true)
                 Text(selection.lookup
@@ -193,6 +198,10 @@ struct ChatContextPicker: View {
                     Text(ccText("Deselect components and document analysis before turning lookups off.",
                                 "如需关闭额外检索，请先取消所选组件和文档分析。"))
                         .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                }
+                if target.supportsCloudSubagents(in: options) && selection.selectedOnly != true {
+                    ChatSubagentConsent(selection: $selection,
+                        compatible: workspace.canUseMessageOnly(in: chat.id, attached: attached))
                 }
                 if selection.selectedOnly != true && selection.canvasSummary == nil {
                     let earlier = ChatHistoryReview.permitsEarlier(selection, subscription: model.kind == .chatGPT,
@@ -214,7 +223,10 @@ struct ChatContextPicker: View {
                 VStack(alignment: .leading, spacing: 6) {
                     let safe = ModelContent.classify(preference) != .credential
                     Toggle(L10n.text("Global reply preference"), isOn: Binding(
-                        get: { selection.approvePreference == true }, set: { selection.approvePreference = $0 }))
+                        get: { selection.approvePreference == true }, set: {
+                            selection.subagents = nil
+                            selection.approvePreference = $0
+                        }))
                         .disabled(!safe && selection.approvePreference != true)
                     Text(verbatim: safe ? preference : ccText("Remove credentials in Reply preferences first.",
                                                                "请先在回复偏好中移除凭据。"))
@@ -554,6 +566,7 @@ struct ChatContextPicker: View {
                     isOn: Binding(get: {
                         selection.skill == item.id || selection.documents.contains(item.id)
                     }, set: { on in
+                        selection.subagents = nil
                         if item.kind == .skill { selection.skill = on ? item.id : nil }
                         else {
                             selection.documents.removeAll { $0 == item.id }
@@ -650,6 +663,7 @@ struct ChatContextPicker: View {
                 return
             }
             guard selection.messageOnly != true else { return }
+            selection.subagents = nil
             if selection.selectedOnly == true && item.kind != .reference && item.kind != .skill { return }
             if item.kind == .skill && model.kind.isLocal {
                 let old = selection.skill

@@ -1695,6 +1695,17 @@ final class Workspace {
         return saved
     }
 
+    func cancelSubagent(_ agent: SubagentProgress, displayed: TaskProgress, session: ChatSession) async {
+        await perform {
+            guard !isPreview, session == ChatSession(self),
+                  let task = state.tasks.first(where: { $0.id == displayed.taskID }),
+                  state.chats.contains(where: { $0.id == task.chatID && $0.archivedAt == nil }),
+                  let body = taskProgress?[task.id]?.cancellation(of: agent, displayed: displayed,
+                      task: task, workspace: currentWorkspaceID) else { return }
+            try await update(["tasks", task.id.uuidString, "subagents", agent.id.uuidString, "cancel"], body)
+        }
+    }
+
     func cancel(_ taskID: UUID) async {
         await perform { try await update(["tasks", taskID.uuidString, "cancel"], EmptyRequest()) }
     }
