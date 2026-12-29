@@ -25,7 +25,9 @@ struct SubscriptionQueueUpgradeTests {
             if !writer { try #require(FileManager.default.fileExists(atPath:data.path)) }
             let host = try Host(environment:["AIDES_DATA_DIR": data.path, "AIDES_MODEL_CACHE_DIR": base.appending(path:"cache").path])
             let service = try await SubscriptionBudgetTests.subscriptionHost(host) { #","context_window":32768"# }
-            let ask = "Keep the earlier travel discussion out of the request to the model. Is the meeting Friday?"
+            let ask = env["AIDES_TEST_UPGRADE_CASE"] == "except" ?
+                "Share our conversation with the cloud model except for the earlier trip notes. Is the meeting Friday?" :
+                "Keep the earlier travel discussion out of the request to the model. Is the meeting Friday?"
             if writer {
                 let device = try await service.pair(code: host.createInvite(), name:"Fixture").deviceID
                 let model = try await SubscriptionBudgetTests.authorize(service, device:device)
