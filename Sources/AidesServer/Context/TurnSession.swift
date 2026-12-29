@@ -2909,7 +2909,8 @@ struct TurnSession: Sendable {
                 }
             }
         }
-        if direct.range(of: ReadConditions.deferred, options: [.regularExpression, .caseInsensitive]) != nil {
+        let singleRead = direct == text && lists.count == 1 && lists[0].effects == "read" && !lists[0].mutatingAction
+        if ReadOrder.guideRequiresConfirmation(direct, condition: ReadConditions.deferred, singleRead: singleRead) {
             methodNeedsConfirmation = true
         }
     }

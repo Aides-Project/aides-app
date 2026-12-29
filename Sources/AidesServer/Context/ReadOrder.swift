@@ -42,6 +42,26 @@ enum ReadOrder {
         return true
     }
 
+    // A selected guide can contain instructions for both reading and
+    // changing records. Narrow an existing hold only when the entire
+    // condition has one explicit mutation as its object. A second hold,
+    // a coordinated action or an unspecified object remains a veto.
+    static func guideRequiresConfirmation(_ text: String, condition: String, singleRead: Bool) -> Bool {
+        let options: String.CompareOptions = [.regularExpression, .caseInsensitive]
+        guard text.range(of: condition, options: options) != nil else { return false }
+        guard singleRead else { return true }
+        for sentence in text.split(whereSeparator: { ".!?。！？;；".contains($0) }) {
+            let clause = sentence.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard let hold = clause.range(of: condition, options: options) else { continue }
+            guard hold.lowerBound == clause.startIndex else { return true }
+            let action = clause[hold.upperBound...].trimmingCharacters(in: .whitespaces)
+            if action.wholeMatch(of: /(?:before (?:editing|changing|deleting|updating|saving)|,?\s*(?:edit|change|delete|update|save)) (?:the )?(?:records?|entries|rows?)/) != nil ||
+               action.wholeMatch(of: /[，,]?再?(?:编辑|修改|删除|更新|保存)(?:记录|条目|数据行)/) != nil { continue }
+            return true
+        }
+        return false
+    }
+
     // The object of "before" matters. Waiting before changing a record
     // does not postpone an independent request to inspect it.
     static func pending(_ direct: String) -> Bool {
