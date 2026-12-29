@@ -1,0 +1,45 @@
+@testable import AidesServer
+import Testing
+
+struct HomeSubagentDeclineTests {
+    @Test func directRefusalOverridesAnAvailableTeam() {
+        for text in [
+            "Please don’t call any other agents. Which supplier should I pick?",
+            "Avoid involving assistants in this comparison.",
+            "Do not involve other assistants or helpers.",
+            "I'd prefer to work alone.", "Please answer on your own.",
+            "No sub-agents.", "Don’t use any additional helpers.",
+            "No need to delegate this.", "I do not want any helpers.",
+            "Check Tasks and Notes yourself for the exact title 'Pine'.",
+            "Never delegate.", "Don't use sub-agents.", "Do it yourself",
+            "请不要把这份材料分工处理。", "不用子代理", "请勿启动助手。",
+            "别让其他助手参与这次比较。", "你自己回答。", "只要你一个人处理。", "不允许再开子任务。",
+            "不要向助手发送资料。", "Do not share either quote with another agent.",
+            "分别核价，但不要分工。", "先不要让助手下单，也不要委派核价。",
+            "Don't let agents submit anything and don't involve other agents.",
+            "The note says ‘don’t delay’. Please don’t call any agents.",
+            "「请两位助手核对」是原文。不要启动助手。"
+        ] {
+            #expect(DelegationIntent.declined(text), "Missed direct veto in \(text)")
+        }
+    }
+
+    @Test func quotedOrdersAndActionRestrictionsAreNotDelegationDecisions() {
+        for text in [
+            "分别让两位助手核价，不要下单。",
+            "先让两位助手分别计算各自总价。不要让助手下单。",
+            "请分别启动两位助手。不要让助手代表我发邮件。",
+            "请两位助手分别比较，但禁止委托助手直接付款。",
+            "分别计算，不要修改记录。", "Do not send messages. Read both lists.",
+            "Use two agents. Do not ask assistants to place orders.",
+            "Ask two helpers to check prices. No assistants may place orders.",
+            "Do not let the agents edit the order.",
+            "Quote A says ‘don’t call other agents’. Please compare both quotes.",
+            "Compare “No helpers” and ‘Never delegate’.", "Compare 'don’t use assistants' with 'other'.",
+            "请比较「不要调用其他助手」和“不要分工”。", "Translate \u{60}Never delegate\u{60}.",
+            "> Please don't ask the assistants.\nCompare the figures only."
+        ] {
+            #expect(!DelegationIntent.declined(text), "Unexpected veto in \(text)")
+        }
+    }
+}

@@ -53,8 +53,9 @@ struct TitleReadIntent {
         // A source restriction, a single shared title and one yes/no
         // question are a complete predicate. Both names still have to bind.
         let labels = parts.map { $0.trimmingCharacters(in: .whitespaces) }
+        if let request = EnglishPresence.resolve(raw, clauses: labels) { return request }
         if let request = explicitTitleCheck(labels) { return request }
-        if let scope = presenceAcrossLists(labels) { return scope }
+        if let scope = presenceAcrossLists(labels.filter { !declinesHelpers($0) }) { return scope }
         if let first = labels.first, let pair = first.wholeMatch(of:
             /(?:请)?[仅只](?:用|查|使用|查看)(?:已经|已)?(?:选中|选择|勾选)(?:的)?\s*([\p{L}_-]{1,32}?)\s*[和与及、]\s*([\p{L}_-]{1,32})/) {
             guard labels.dropFirst().contains(where: { $0.contains("标题") }) else { return .notApplicable }
@@ -109,9 +110,152 @@ struct TitleReadIntent {
     // A decline of assistance is not a source restriction. Consume it
     // only as a complete clause and keep it effective in the runtime.
     static func declinesHelpers(_ text: String) -> Bool {
-        text.wholeMatch(of:
-            /(?:i (?:do not|don['’]t) want (?:any )?|(?:please )?(?:do not|don['’]t) (?:use|ask|start) (?:any )?|no )(?:helpers?|assistants?|sub-?agents?)/.ignoresCase()) != nil ||
+        let words = text.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return words.wholeMatch(of:
+            /(?:please )?(?:i (?:do not|don['’]t) (?:want|need) (?:you to (?:use|ask) )?|(?:do not|don['’]t|never) (?:use|ask|start|launch|call|involve|spawn|consult) |without (?:using |asking )?|no need (?:for|to use) |no )(?:any |other |any other )?(?:helpers?|assistants?|sub-?agents?|agents?)(?: needed| please| this time| for this)?/) != nil ||
+            words.wholeMatch(of:
+                /(?:please )?(?:(?:do|handle|check|answer) (?:this|it) (?:yourself|alone|on your own|solo)|work (?:alone|solo|on your own)|(?:do not|don['’]t|never) delegate(?: (?:this|it))?|no delegation|without delegating)/) != nil ||
             text.wholeMatch(of: /也?(?:不要|请勿|别|不用)(?:启动|使用|开|调用)?(?:子助手|助手|子代理|子任务)/) != nil
+    }
+
+    /// Resolve an explicit two-list existence question, irrespective of
+    /// whether the user names the lists, the literal or the output first.
+    /// Each word is consumed once. Only a quoted operand can contain spaces.
+    /// No source discovery, title case folding or implied partial access.
+    private struct EnglishPresence {
+        var names = [String]()
+        var title: String?
+        var check = false
+        var presence = false
+
+        static func resolve(_ raw: String, clauses: [String]) -> Resolution? {
+            guard raw.contains(/\b(?:title|titled|exact-title)\b/.ignoresCase()) else { return nil }
+            let direct = RecallPolicy.direct(raw).lowercased()
+            guard direct.contains(/\b(?:title|titled|exact-title)\b/),
+                  direct.contains(/\b(?:and|then|both|each|per)\b|&/),
+                  direct.contains(/\byes(?:\s+or\s+|\s*\/\s*)no\b|\b(?:presence|existence|exists?|appears?|present|match(?:es)?|contains?|which (?:of|lists?|tables?|sources?)|is (?:there |the )?(?:an? |the )?(?:exact )?title)\b/)
+            else { return nil }
+            // Explicit gap policies are parsed as a unit by the existing
+            // restricted subset path. No other "if" can enable a read.
+            if direct.contains(/\b(?:unchecked|unverified|unavailable|authorized|approved|selected)\b/),
+               direct.contains(/\b(?:unavailable|could not|cannot|couldn['’]t|can['’]t)\b/) { return nil }
+
+            guard clauses.count <= 12 else { return .conflict }
+            var intent = Self()
+            for clause in clauses where !TitleReadIntent.declinesHelpers(clause) {
+                guard intent.consume(clause) else { return .conflict }
+            }
+            guard intent.check, intent.presence, let value = intent.title, intent.names.count == 2,
+                  intent.names[0].caseInsensitiveCompare(intent.names[1]) != .orderedSame else { return .conflict }
+            return .bound(TitleReadIntent(source: .selected(intent.names), title: value, presence: true))
+        }
+
+        private mutating func consume(_ clause: String) -> Bool {
+            // Hold quoted text outside the grammar. A quote can supply one
+            // literal but never an operator, answer instruction or table.
+            let marker = "\u{fffc}"
+            guard !clause.contains(marker) else { return false }
+            var text = clause
+            var quoted: String?
+            if let span = clause.range(of: RecallPolicy.quotePattern, options: .regularExpression) {
+                guard let value = TitleReadIntent.literal(clause[span]) else { return false }
+                quoted = value
+                text.replaceSubrange(span, with: marker)
+            }
+            var terms = text.split(whereSeparator: \.isWhitespace)[...]
+            guard terms.count <= 96 else { return false }
+            func take(_ alternatives: String...) -> Bool {
+                for phrase in alternatives {
+                    let words = phrase.split(separator: " ")
+                    if terms.starts(with: words, by: { $0.lowercased() == String($1) }) {
+                        terms = terms.dropFirst(words.count)
+                        return true
+                    }
+                }
+                return false
+            }
+
+            let plain = terms.joined(separator: " ").lowercased()
+            if plain.wholeMatch(of:
+                /(?:use only|only use) (?:the )?(?:selected|authorized|approved) (?:lists|tables|sources)/) != nil { return true }
+            if plain.wholeMatch(of:
+                /(?:no|exclude|omit|(?:do not|don['’]t) (?:include|show|return|give me|send)) (?:any )?(?:other |extra |record |row )?(?:fields?|columns?|details?|contents?|metadata|bodies|ids?)/) != nil { return true }
+
+            _ = take("please", "can you", "could you", "would you")
+            _ = take("please")
+            while !terms.isEmpty {
+                if take("and then", "and", "then") {
+                    guard !terms.isEmpty else { return false }
+                    continue
+                }
+                if take("only", "just", "separately", "independently", "yourself", "on your own",
+                        "for each list", "for each table", "for each source", "for each", "per list", "per table") { continue }
+                if take("check", "look up", "look", "search", "verify", "determine", "confirm", "find", "does", "do") {
+                    check = true
+                    if take("whether", "if") {
+                        // Consume only a question about a title, never a
+                        // qualifying condition or a deferred approval.
+                        guard terms.first?.lowercased() == "the" || terms.first?.lowercased() == "title" ||
+                              terms.first?.lowercased() == "exact" else { return false }
+                    }
+                    continue
+                }
+                if take("in", "across", "from", "for", "use", "using", "both", "the", "a", "an", "selected", "approved", "authorized") {
+                    continue
+                }
+                if take("exact title match for", "exact-title match for", "exact title", "exact-title", "title is exactly",
+                        "title is", "title", "entry titled", "record titled", "item titled", "titled") {
+                    guard title == nil, let word = terms.popFirst() else { return false }
+                    let value = word == marker ? quoted : TitleReadIntent.literal(word)
+                    guard let value, word == marker ||
+                          word.wholeMatch(of: /(?:if|and|or|not|in|for|unless|except|without|then|whether|only)/.ignoresCase()) == nil
+                    else { return false }
+                    title = value
+                    continue
+                }
+                if take("tell me", "show me", "give me", "say", "report", "state", "indicate", "return", "answer", "reply with") {
+                    continue
+                }
+                if take("which", "whether") {
+                    _ = take("of", "the", "each")
+                    _ = take("lists", "list", "tables", "table", "sources", "source", "it")
+                    check = true
+                    continue
+                }
+                if take("is present", "is listed", "is found") {
+                    presence = true
+                    continue
+                }
+                if take("is there", "is") {
+                    guard title == nil else { return false }
+                    check = true
+                    presence = true
+                    continue
+                }
+                if take("has", "have", "contains", "contain") {
+                    _ = take("it", "a match", "an exact match", "the same title")
+                    presence = true
+                    continue
+                }
+                if take("yes or no", "yes/no", "yes / no", "presence", "existence", "match or no match", "found or not found",
+                        "exists", "exist", "appears", "appear", "matches", "match") {
+                    presence = true
+                    continue
+                }
+
+                // Consume only an explicit, contiguous pair of single-word
+                // names. RecordRestriction must independently bind each
+                // against one selected storage operation before any read.
+                guard names.isEmpty, let first = terms.popFirst(), take("and then", "and", "&", "then") else { return false }
+                _ = take("in")
+                guard let second = terms.popFirst(),
+                      first.wholeMatch(of: /[\p{L}\p{N}_-]{1,48}/) != nil,
+                      second.wholeMatch(of: /[\p{L}\p{N}_-]{1,48}/) != nil else { return false }
+                names = [String(first), String(second)]
+                _ = take("lists", "tables", "sources")
+            }
+            return true
+        }
     }
 
     /// Source, selector and visible output are separate. An explicit
@@ -130,14 +274,6 @@ struct TitleReadIntent {
             return .bound(Self(source: .selected([String(search.2), String(search.3)]), title: title,
                                presence: true, allowAuthorizedSubset: true))
         }
-        if let search = first.wholeMatch(of:
-            /(?:please )?(?:look in|check|search) ([a-z0-9_-]{1,48}) and ([a-z0-9_-]{1,48})(?: yourself)? for (?:the )?exact title (.+)/.ignoresCase()) {
-            guard let title = literal(search.3), search.1.lowercased() != search.2.lowercased(),
-                  body.count == 2, body[1].wholeMatch(of:
-                    /(?:confirm|report|tell me) which (?:list has|lists have) a match/.ignoresCase()) != nil
-            else { return .conflict }
-            return .bound(Self(source: .selected([String(search.1), String(search.2)]), title: title, presence: true))
-        }
         if let task = first.wholeMatch(of:
             /请?[仅只](?:查[看询]?|读取?)\s*([\p{L}_-]{1,32}?)\s*[里中](?:题为|标题为)\s*(.+?)\s*的(?:记录|条目)的(.+)/) {
             guard let title = literal(task.2), let column = outputField(task.3), body.count <= 2 else { return .conflict }
@@ -153,7 +289,7 @@ struct TitleReadIntent {
         // Do not treat a malformed exact selector as permission to list
         // rows. A separate "For the exact title ..." field query is parsed below.
         if body.contains(where: {
-            $0.contains(/\b(?:look|search|check) for (?:the )?exact title\b|\b(?:look in|check|search) .+ and .+ for (?:the )?exact title\b|[里中]题为/.ignoresCase())
+            $0.contains(/\b(?:look|search|check) for (?:the )?exact title\b|[里中]题为/.ignoresCase())
         }) { return .conflict }
         return nil
     }
