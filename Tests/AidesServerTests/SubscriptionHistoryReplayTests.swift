@@ -1709,6 +1709,30 @@ struct SubscriptionHistoryReplayTests {
         }
     }
 
+    @Test func adverbBeforeAReferenceIsNotAProhibition() async throws {
+        let turns = [["The colour is blue.", "OK."], ["The ribbon is jade.", "Noted."],
+                     ["Print three copies.", "Agreed."]]
+        for positive in ["请特别参考第二轮。","请分别参考第二轮和第三轮。","请特别引用第二轮。"] {
+            #expect(TurnOmission(positive) == nil)
+            #expect(!TurnOmission.hasNegativeScope(positive))
+            for q in [positive + "系带是什么颜色？","系带是什么颜色？" + positive] {
+                let data = try await replay(Story(id:.number(0), turns:turns, ask:q, peer:true),
+                                            window:32768, text:false, lookup:false)
+                let row = try #require(try JSONSerialization.jsonObject(with:data) as? [String:Any])
+                #expect(row["sent"] as? [Int] == [0,1,2,3,4,5])
+                #expect(row["executionWireMatches"] as? Bool == true)
+            }
+        }
+        for veto in ["请特别注意，别参考第二轮。","请分别参考第一轮和第三轮。别引用第二轮。","这部分别参考第二轮。"] {
+            #expect(TurnOmission.hasNegativeScope(veto))
+            let data = try await replay(Story(id:.number(0), turns:turns, ask:veto + "还有几份？",peer:true),
+                                        window:32768, text:false, lookup:true)
+            let row = try #require(try JSONSerialization.jsonObject(with:data) as? [String:Any])
+            let sent = try #require(row["sent"] as? [Int])
+            #expect(!sent.contains(2) && !sent.contains(3))
+        }
+    }
+
     @Test func thematicOmissionRequiresAnAddressBeforeSending() {
         for text in ["忽略之前有关车次的消息。", "Ignore prior exchanges concerning furniture.",
                      "Use the other topic but don't send the sections about transport."] {
