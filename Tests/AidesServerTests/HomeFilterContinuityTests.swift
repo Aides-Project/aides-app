@@ -496,6 +496,25 @@ struct HomeRoleIntersectionTests {
         }
     }
 
+    @Test func shorthandAndRoleAnswersStillDependOnTheOriginalGroup() async throws {
+        let initial = "List failed tasks from Studio assigned to MacBook"
+        let direct = "List failed tasks from Studio assigned to Studio"
+        let changes = [["op":"startTask", "task":"extra"], ["op":"failTask", "task":"extra"]]
+        let name = ["op":"ask", "conversation":"q", "text":"我指的是 Studio。", "language":"zh", "device":"peer"]
+        for (follow, before) in [("Same device, queued instead.", changes),
+                                 ("Across both devices, how many?", changes),
+                                 ("目标设备", [name] + changes)] {
+            let steps = try await grid([initial, follow], peer: true, control: direct, afterFirst: before)
+            try members(steps, 0, [1], initial)
+            let i = 1 + before.count
+            let result = try #require(steps[4 + i].plan)
+            #expect(result.clarification == .scopeChanged && result.shown == 0 &&
+                    result.totalMatches == nil && !result.permitsGeneration, "\(follow)")
+            // Losing the earlier proof never forbids a separate fresh search.
+            try members(steps, i + 1, [0], direct)
+        }
+    }
+
     @Test(arguments: [false, true])
     func aReplacementKeepsTheExclusionUntilItIsExplicitlyLifted(_ zh: Bool) async throws {
         let omit = zh ? "分配给 MacBook 的除外。" : "Except those assigned to MacBook."
