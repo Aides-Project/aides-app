@@ -46,6 +46,7 @@ extension ServerState {
         reply.handoffID = handoff?.id
         reply.handoffDigest = try handoff?.digest()
         if let selection = input.selection {
+            guard selection.delivery == nil else { throw Abort(.conflict) }
             if selection.subagents == true {
                 guard let route = input.expectedRoute, route == ChatModelRoute(model, in: app),
                       input.modelID == model.id, attachments.isEmpty, input.targetDevice == nil,

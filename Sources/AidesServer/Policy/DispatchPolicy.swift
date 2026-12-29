@@ -167,6 +167,25 @@ struct DispatchPolicy: Sendable {
     private func matchesAcceptedMessage(_ state: ServerState) throws -> Bool {
         let message = plan.input.currentMessage
         guard message.sourceMessageID == claim.origin else { return false }
+        if claim.isHomeResearch, let comparison, let pin = state.context.requests[claim.run.id],
+           let delivery = pin.homeResearch?.delivery {
+            // Derive each input again from the frozen grant and original.
+            guard pin.comparisonConsent == .v2, subagentSource == nil,
+                  let chat = state.app.chats.first(where: { $0.id == claim.chatID }),
+                  let accepted = chat.messages.first(where: claim.run.matches),
+                  LocalImport.digest(Data(accepted.text.utf8)) == claim.run.inputDigest,
+                  accepted.text.utf8.elementsEqual(delivery.question(for: .answer).utf8)
+            else { return false }
+            let role: ComparisonDelivery.Role
+            switch comparison.source {
+            case 0: role = .planning
+            case 1: role = .first
+            case 2: role = .second
+            case nil: role = .answer
+            default: return false
+            }
+            return delivery.question(for: role).utf8.elementsEqual(message.text.utf8)
+        }
         guard !claim.isHomeResearch, subagent?.id != nil else {
             return subagentSource == nil && LocalImport.digest(Data(message.text.utf8)) == claim.run.inputDigest
         }

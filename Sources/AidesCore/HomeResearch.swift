@@ -30,6 +30,8 @@ package struct HomeResearchMaterial: Codable, Equatable, Sendable {
 /// Bound to one comparison and included in its review digest. These are
 /// ceilings for the entire task, including planning, not per-source budgets.
 package struct HomeSubagentConsent: Codable, Equatable, Sendable {
+    package static let v2 = HomeSubagentConsent(version: 2, maximumChildren: 2, additionalRequests: 3)
+    package var supportsChecks: Bool { self == .v1 || self == .v2 }
     package static let v1 = HomeSubagentConsent(version: 1, maximumChildren: 2, additionalRequests: 3)
 
     package let version: Int
@@ -52,10 +54,11 @@ package struct HomeResearchProposal: Codable, Equatable, Sendable {
     package let question: String
     package let sources: [WorkspaceSource]?
     package let subagents: HomeSubagentConsent?
+    package let delivery: ComparisonDelivery?
 
     package init(workspaceID: UUID, requestID: UUID, chatID: UUID,
                  modelID: UUID, question: String, sources: [WorkspaceSource]? = nil,
-                 subagents: HomeSubagentConsent? = nil) {
+                 subagents: HomeSubagentConsent? = nil, delivery: ComparisonDelivery? = nil) {
         self.workspaceID = workspaceID
         self.requestID = requestID
         self.chatID = chatID
@@ -63,6 +66,7 @@ package struct HomeResearchProposal: Codable, Equatable, Sendable {
         self.question = question
         self.sources = sources
         self.subagents = subagents
+        self.delivery = delivery
     }
 }
 

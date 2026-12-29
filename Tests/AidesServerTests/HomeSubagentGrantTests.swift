@@ -64,7 +64,7 @@ struct HomeSubagentGrantTests {
         try await isolated { f in
             let before = await f.service.store.snapshot()
             let snapshot = try await f.service.homeSnapshot(f.owner.deviceID)
-            #expect(snapshot.researchSubagentVersion == 1)
+            #expect(snapshot.researchSubagentVersion == HomeSubagentConsent.v2.version)
             let old = f.comparison
             let sources = try #require(old.proposal.sources)
             let input = f.proposal(.v1, sources: sources)

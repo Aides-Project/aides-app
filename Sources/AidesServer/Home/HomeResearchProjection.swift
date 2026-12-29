@@ -13,10 +13,10 @@ extension ServerState {
             guard runs.indices.contains(index) else { return nil }
             let run = runs[index]
             guard let pin = context.requests[run.id], pin.homeResearch != nil, pin.deviceID == device else { return nil }
-            if pin.homeResearch?.subagents == .v1, checks == nil {
+            if pin.comparisonConsent != nil, checks == nil {
                 let rows = context.calls.values.lazy.filter { call in
                     call.subagent != nil && call.purpose == .lookup &&
-                        context.requests[call.taskID]?.homeResearch?.subagents == .v1
+                        context.requests[call.taskID]?.comparisonConsent != nil
                 }
                 checks = Dictionary(grouping: rows, by: \.taskID)
             }

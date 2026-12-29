@@ -623,8 +623,8 @@ extension ContextRequest {
 
     func validateFormat() throws {
         try validateSubagentGrant()
-        guard (basisVersion == 6) == (basis?.researchSubagentDigest != nil),
-              (basisVersion == 3 || basisVersion == 4 || basisVersion == 6) == (homeResearch != nil),
+        guard (basisVersion == 6 || basisVersion == 7) == (basis?.researchSubagentDigest != nil),
+              (basisVersion == 3 || basisVersion == 4 || basisVersion == 6 || basisVersion == 7) == (homeResearch != nil),
               homeResearch == nil || basisVersion == authorizationVersion else {
             throw StorageError("The research authorization is missing or changed.")
         }
@@ -708,7 +708,7 @@ extension ContextRequest {
         } else if basisVersion == 2 { throw CheckpointError() }
         switch (basisVersion, basis) {
         case (nil, nil): return // The old format has no task-specific source ceiling.
-        case (1, let basis?), (2, let basis?), (3, let basis?), (4, let basis?), (5, let basis?), (6, let basis?):
+        case (1, let basis?), (2, let basis?), (3, let basis?), (4, let basis?), (5, let basis?), (6, let basis?), (7, let basis?):
             guard basis.target.id == modelID, basis.reviewer?.id == reviewModelID,
                   basis.target.window == contextLength, basis.automaticEpochs.count == scope.path.count,
                   basis.selectionDigest == (try TaskBasis.fingerprint(selection)),

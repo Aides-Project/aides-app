@@ -6,7 +6,7 @@ extension ServerState {
     /// the same stage, and can never occupy a provider slot.
     private func checkComparisonCalls(_ rows: [ModelCallRecord], pin: ContextRequest) throws {
         let invalid = StorageError("The comparison request or its authorization changed.")
-        guard pin.basisVersion == 6, let consent = pin.homeResearch?.subagents, consent == .v1,
+        guard let consent = pin.comparisonConsent,
               rows.count <= (consent.additionalRequests + 1) * 2 else { throw invalid }
         var cloud = Set<Int>()
         var reviews = Set<Int>()
@@ -92,7 +92,10 @@ extension ServerState {
             groups[row.taskID, default: []].append(row)
         }
         for (task, rows) in groups {
-            guard let pin = context.requests[task] else { throw ObsoleteAttempt() }
+            guard let pin = context.requests[task], let grant = pin.homeResearch else { throw ObsoleteAttempt() }
+            // Check immutable consent even if access to the originals has
+            // since been withdrawn. A closed run needs no live authorization.
+            if grant.delivery != nil { try grant.check(pin) }
             try checkComparisonCalls(rows, pin: pin)
         }
     }

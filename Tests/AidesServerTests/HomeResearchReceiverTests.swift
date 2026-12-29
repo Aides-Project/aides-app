@@ -1699,3 +1699,339 @@ extension HomeResearchReceiverTests {
     }
 }
 #endif
+
+extension HomeResearchReceiverTests {
+    private static let scopedQuestion = """
+    Review installation timing for CedarWave.
+    Verify setup terms for MapleBrook.
+    Check delivery before the JuniperGate opening.
+    Compare both and identify gaps for OrchardPath.
+    Check costs for CanopyLane.
+    """
+
+    private func scopedProposal(_ base: HomeResearchReview, swap: Bool = false) throws -> HomeResearchProposal {
+        let p = base.proposal
+        let originals = try #require(base.materials).map(\.text)
+        try #require(originals.count == 2)
+        var draft = ComparisonDraft(question: Self.scopedQuestion, originals: originals, mode: .home)
+        draft.choices = swap
+            ? [.secondAndMain, .firstAndMain, .checksAndMain, .main, .withheld]
+            : [.firstAndMain, .secondAndMain, .checksAndMain, .main, .withheld]
+        let delivery = try #require(draft.delivery)
+        let question = delivery.question(for: .answer)
+        try #require(!question.contains("CanopyLane"))
+        return HomeResearchProposal(workspaceID: p.workspaceID, requestID: p.requestID, chatID: p.chatID,
+            modelID: p.modelID, question: question, sources: p.sources, subagents: .v2, delivery: delivery)
+    }
+
+    private func scopedPair(_ f: Fixture) async throws -> HomeResearchReview {
+        let base = try await HomeResearchComparisonTests.approvedReview(service: f.service, owner: f.owner.deviceID,
+            destination: f.target.id, modelID: f.route.modelID, question: ComparisonWire.question)
+        let proposal = try scopedProposal(base)
+        let preview = try await f.read(f.post("compare/scoped/preview", proposal), as: HomeResearchReview.self)
+        try #require(preview.proposal == proposal && preview.materials == base.materials && preview.route == f.route)
+        #expect(!String(decoding: try AppJSON.encoder().encode(preview), as: UTF8.self).contains("CanopyLane"))
+        return preview
+    }
+
+    /// Stop inside both real subscription encoders, after the dispatch record
+    /// and before any provider response. No inference, extra service or URL.
+    private actor ScopedWire {
+        let delivery: ComparisonDelivery
+        let originals: [String]
+        let solo: Bool
+        var waiting = Set<Int>()
+        private var released = Set<Int>()
+
+        init(_ review: HomeResearchReview, solo: Bool) throws {
+            self.delivery = try #require(review.proposal.delivery)
+            self.originals = try #require(review.materials).map(\.text)
+            self.solo = solo
+        }
+
+        func release(_ source: Int) { released.insert(source) }
+
+        func reply(_ body: Data) async throws -> String {
+            let json = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+            try #require(Set(json.keys) == ["model", "input", "instructions", "stream", "store"])
+            #expect(json["model"] as? String == "gpt-example" && json["store"] as? Bool == false)
+            let rules = try #require(json["instructions"] as? String)
+            let messages = try #require(json["input"] as? [[String: Any]])
+            try #require(messages.count == 1 && messages[0]["role"] as? String == "user")
+            var request = URLRequest(url: URL(fileURLWithPath: "/"))
+            request.httpBody = body
+            let frame = try Flagship.Frame(request)
+            try #require(frame.offers.isEmpty)
+            let text = String(decoding: body, as: UTF8.self)
+            for hidden in ["CanopyLane", "QR32", "KM71", "TW83", "WM73", "PV54", "JD42"] {
+                #expect(!text.contains(hidden))
+            }
+            let current: String
+            if let question = messages[0]["content"] as? String {
+                try #require(frame.blocks.isEmpty)
+                current = question
+            } else {
+                let parts = try #require(messages[0]["content"] as? [[String: String]])
+                try #require(parts.count == frame.blocks.count + 1)
+                current = try #require(parts.last?["text"])
+            }
+            // Check actual free text independently of the projection function.
+            // Comparing only to delivery.question would repeat a grant bug.
+            func verify(_ question: String, _ markers: Set<String>) {
+                #expect(current.utf8.elementsEqual(question.utf8))
+                for name in ["CedarWave", "MapleBrook", "JuniperGate", "OrchardPath"] {
+                    #expect(current.contains(name) == markers.contains(name))
+                    #expect(text.contains(name) == markers.contains(name))
+                }
+            }
+            let sources = frame.blocks.filter { $0.kind == .reference }
+            if rules == HomeComparison.scopedPlanner {
+                verify(delivery.question(for: .planning), [])
+                try #require(frame.blocks.isEmpty)
+                #expect(!text.contains("June 6") && !text.contains("June 9"))
+                return solo ? #"{"action":"solo"}"#
+                    : #"{"spawn":[{"source":"S2","focus":"schedule"},{"source":"S1","focus":"schedule"}]}"#
+            }
+            if rules.hasPrefix(HomeComparison.instructions) {
+                try #require(!solo && sources.count == 1 && frame.blocks.count == 1)
+                let first = sources[0].citation == "S1"
+                let index = first ? 1 : 2
+                try #require(sources[0].citation == "S\(index)" && sources[0].text == originals[index - 1])
+                verify(delivery.question(for: first ? .first : .second),
+                       [first ? "CedarWave" : "MapleBrook", "JuniperGate"])
+                #expect(!text.contains(first ? "June 9" : "June 6"))
+                #expect(!text.contains(first ? "setup included" : "installation time not confirmed"))
+                #expect(!text.contains("FirstFinding") && !text.contains("SecondFinding"))
+                let inserted = waiting.insert(index).inserted
+                try #require(inserted)
+                defer { waiting.remove(index) }
+                let deadline = ContinuousClock.now + .seconds(20)
+                while !released.contains(index) {
+                    try #require(ContinuousClock.now < deadline)
+                    try await Task.sleep(for: .milliseconds(5))
+                }
+                try Task.checkCancellation()
+                return first ? #"{"report":"FirstFinding","quotes":["delivery June 6"]}"#
+                             : #"{"report":"SecondFinding","quotes":["delivery June 9"]}"#
+            }
+            try #require(rules.hasPrefix(ServerState.comparisonRules))
+            verify(delivery.question(for: .answer), ["CedarWave", "MapleBrook", "JuniperGate", "OrchardPath"])
+            #expect(sources.map(\.citation) == ["S1", "S2"] && sources.map(\.text) == originals)
+            if solo {
+                #expect(rules.contains("Zero subtasks ran") && frame.blocks.count == 2)
+                #expect(!text.contains("FirstFinding") && !text.contains("SecondFinding"))
+            } else {
+                try #require(rules.contains("2 of 2 subtask reports") && frame.blocks.count == 3)
+                let checks = try #require(frame.blocks.first { $0.kind == .progress && $0.citation == "checks" })
+                let rows = try #require(JSONSerialization.jsonObject(with: Data(checks.text.utf8)) as? [[String: Any]])
+                try #require(rows.count == 2 && Set(rows.compactMap { $0["sourceOrdinal"] as? Int }) == [1, 2])
+                for row in rows {
+                    let first = row["sourceOrdinal"] as? Int == 1
+                    let result = try #require(row["result"] as? [String: Any])
+                    #expect(result["report"] as? String == (first ? "FirstFinding" : "SecondFinding"))
+                    let quotes = try #require(result["quotes"] as? [[String: String]])
+                    #expect(quotes == [["citation": first ? "S1" : "S2", "text": first ? "delivery June 6" : "delivery June 9"]])
+                }
+            }
+            return HomeResearchReceiverTests.ComparisonWire.answer
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func scopedComparisonKeepsEveryRoleInsideItsReviewedInput(_ solo: Bool) async throws {
+        try await isolated(setupComparison: true) { f in
+            let review = try await scopedPair(f)
+            let wire = try ScopedWire(review, solo: solo)
+            let receiver = Receiver(handoff: { try await wire.reply($0) })
+            let baseline = await f.service.store.snapshot()
+            let receipt = try await f.read(f.post("compare/scoped/confirm", review), as: HomeResearchSummary.self)
+            let id = receipt.id
+            try #require(receipt.subagents == .v2 && receipt.status == .queued && receipt.requestsSent == 0)
+            let state = await f.service.store.snapshot()
+            let request = try #require(state.context.requests[id])
+            #expect(request.homeResearch?.delivery == review.proposal.delivery && request.basisVersion == 7)
+            #expect(state.runs.count == baseline.runs.count + 1 && receiver.sent.isEmpty)
+            #expect(state.context.calls.values.allSatisfy { $0.taskID != id })
+            let task = Task { try await f.execute(receiver.client(.text)) }
+            do {
+                if !solo {
+                    try await waitUntil { await wire.waiting == [1, 2] }
+                    let progress = try await f.service.taskProgress(id, after: 0, deviceID: f.owner.deviceID)
+                    let rows = try #require(progress.summary?.subagents)
+                    try #require(rows.map(\.sourceOrdinal) == [2, 1] && rows.map(\.stage) == [.running, .running])
+                    let active = await f.service.store.snapshot()
+                    let pending = active.context.calls.values.filter { $0.taskID == id && $0.receivedAt == nil }
+                    try #require(pending.count == 2 && Set(pending.compactMap { $0.subagent?.id }) == Set(rows.map(\.id)))
+                    await wire.release(1)
+                    try await waitUntil {
+                        let live = await f.service.store.snapshot()
+                        return live.context.calls.values.contains {
+                            $0.taskID == id && $0.subagent?.id == rows[1].id && $0.receivedAt != nil
+                        }
+                    }
+                    #expect(await wire.waiting == [2])
+                    await wire.release(2)
+                }
+                try #require(try await task.value == .completed)
+            } catch {
+                task.cancel()
+                _ = try? await task.value
+                throw error
+            }
+
+            let count = solo ? 2 : 4
+            let reopened = try await f.reopen()
+            let repeated = try await reopened.researchConfirm(review, device: f.owner.deviceID)
+            #expect(repeated.reference == receipt.reference && repeated.status == .completed && repeated.subagents == .v2)
+            #expect(repeated.requestsSent == count && receiver.sent.count == count)
+            let detail = try await reopened.researchDetail(receipt.reference, device: f.owner.deviceID)
+            #expect(detail.question == review.proposal.question && detail.answer == ComparisonWire.answer)
+            #expect(detail.comparisonRecord == (solo ? .solo : .both))
+            let saved = await reopened.store.snapshot()
+            let calls = saved.context.calls.values.filter { $0.taskID == id }
+            #expect(calls.count == count && calls.allSatisfy { $0.dispatchedAt != nil && $0.receivedAt != nil &&
+                $0.modelID == review.route.modelID && $0.inputTokens == 41 && $0.outputTokens == 12 })
+            #expect(calls.filter { $0.purpose == .lookup && $0.subagent?.researchSource == 0 }.count == 1)
+            #expect(calls.filter { $0.purpose == .reply }.count == 1)
+            #expect(saved.agentReceipts(id).isEmpty && saved.handoffs == nil)
+            #expect(saved.runs.count == baseline.runs.count + 1)
+            #expect(try await reopened.store.claimQueuedReply() == nil)
+            for device in [f.owner, f.peer] {
+                let view = saved.chatState(for: device.deviceID)
+                let chat = try #require(view.chats.first { $0.id == f.target.id })
+                #expect(chat.messages.first { $0.id == receipt.inputMessageID }?.text == review.proposal.question)
+                #expect(chat.messages.first { $0.id == id }?.text == ComparisonWire.answer)
+                #expect(!chat.messages.contains { $0.text.contains("CanopyLane") })
+            }
+            let row = try #require(try saved.workspaceRows()["request:" + id.uuidString])
+            #expect(!String(decoding: row, as: UTF8.self).contains("CanopyLane"))
+        }
+    }
+}
+
+extension HomeResearchReceiverTests {
+    @Test func scopedComparisonNeverDowngradesOrTransfersItsReview() async throws {
+        let receiver = Receiver()
+        try await isolated(jobClient: receiver.client(.text), setupComparison: true) { f in
+            let original = try await scopedPair(f)
+            let p = original.proposal
+            let before = await f.service.store.snapshot()
+            // Only the versioned endpoint may handle a review with per-role inputs.
+            for path in ["", "compare/", "compare/subagents/"] {
+                let preview = try await f.post(path + "preview", p)
+                let confirm = try await f.post(path + "confirm", original)
+                #expect(preview.status == .badRequest && confirm.status == .badRequest)
+            }
+            func altered(_ consent: HomeSubagentConsent?, _ delivery: ComparisonDelivery?,
+                         _ question: String) -> HomeResearchProposal {
+                .init(workspaceID: p.workspaceID, requestID: p.requestID, chatID: p.chatID, modelID: p.modelID,
+                      question: question, sources: p.sources, subagents: consent, delivery: delivery)
+            }
+            for invalid in [altered(.v1, nil, p.question), altered(.v1, p.delivery, p.question),
+                            altered(nil, p.delivery, p.question), altered(.v2, nil, p.question),
+                            altered(.v2, p.delivery, p.question + " An unreviewed remark.")] {
+                let preview = try await f.post("compare/scoped/preview", invalid)
+                let confirm = try await f.post("compare/scoped/confirm", recipientReview(original, invalid))
+                #expect((400..<500).contains(preview.status.code) && (400..<500).contains(confirm.status.code))
+            }
+
+            // The replacement is independently valid. Swapping which helper
+            // reads two conditions cannot reuse the old device's review seal.
+            let swapped = try scopedProposal(original, swap: true)
+            try #require(swapped.delivery != p.delivery && swapped.sources == p.sources)
+            let forged = recipientReview(original, swapped)
+            let changed = try await f.post("compare/scoped/confirm", forged)
+            let peer = try await f.post("compare/scoped/confirm", original, as: f.peer)
+            #expect((400..<500).contains(changed.status.code) && (400..<500).contains(peer.status.code))
+            let fresh = try await f.read(f.post("compare/scoped/preview", swapped), as: HomeResearchReview.self)
+            try #require(fresh.proposal == swapped && fresh.materials == original.materials)
+            let denied = await f.service.store.snapshot()
+            #expect(denied.runs.map(\.id) == before.runs.map(\.id))
+            #expect(Set(denied.context.calls.keys) == Set(before.context.calls.keys))
+            #expect(denied.app.chats.first { $0.id == f.target.id }?.messages ==
+                    before.app.chats.first { $0.id == f.target.id }?.messages)
+            #expect(try await f.service.store.claimQueuedReply() == nil && receiver.sent.isEmpty)
+
+            let accepted = try await f.read(f.post("compare/scoped/confirm", fresh), as: HomeResearchSummary.self)
+            try #require(accepted.status == .queued && accepted.subagents == .v2)
+            let stale = try await f.post("compare/scoped/confirm", original)
+            #expect(stale.status == .conflict)
+            let persisted = try #require(try StateStore<ServerState>.readExisting(directory: f.service.host.directory))
+            var replay = persisted
+            let claim = try #require(try replay.claimReply())
+            let model = try #require(replay.replyProfile(for: claim.run))
+            try #require(claim.run.id == accepted.id)
+            try claim.validate(in: replay, model: model)
+            replay.context.requests[accepted.id]?.homeResearch?.delivery = p.delivery
+            #expect(throws: (any Error).self) { try claim.validate(in: replay, model: model) }
+            #expect(persisted.runs.count == before.runs.count + 1 && receiver.sent.isEmpty)
+        }
+    }
+
+    // Zero interrupts the worker. The other cases revoke an individual
+    // original and then restore access before either pending answer returns.
+    @Test(arguments: [0, 1, 2])
+    func scopedComparisonCannotResumeWithAnInterruptedOrWithdrawnPair(_ source: Int) async throws {
+        let selected = Mutex<ScopedWire?>(nil)
+        let receiver = Receiver(handoff: { body in
+            let wire = try #require(selected.withLock { $0 })
+            return try await wire.reply(body)
+        })
+        try await isolated(jobClient: receiver.client(.text), setupComparison: true) { f in
+            let review = try await scopedPair(f)
+            let wire = try ScopedWire(review, solo: false)
+            selected.withLock { $0 = wire }
+            let summary = try await f.read(f.post("compare/scoped/confirm", review), as: HomeResearchSummary.self)
+            let id = summary.id
+            let worker = Task { await f.service.jobs.start() }
+            do {
+                try await waitUntil { await wire.waiting == [1, 2] }
+                let live = try await f.detail(summary.reference)
+                #expect(live.summary.requestsSent == 3 && live.summary.status == .running && live.answer == nil)
+                if source != 0 {
+                    let pair = try #require(review.proposal.sources)
+                    let chat = try #require(pair[source - 1].chat)
+                    for enabled in [false, true] {
+                        try await f.service.store.update { state in
+                            try state.editMemory(.init(state.contextRevision ?? 0, .automatic(.chat(chat), enabled)),
+                                                 device: f.peer.deviceID)
+                        }
+                    }
+                    await wire.release(2)
+                    await wire.release(1)
+                    try await waitUntil {
+                        await f.service.store.snapshot().runs.first { $0.id == id }?.status.isTerminal == true
+                    }
+                }
+            } catch {
+                worker.cancel()
+                await worker.value
+                throw error
+            }
+            worker.cancel()
+            await worker.value
+            try await waitUntil { await wire.waiting.isEmpty }
+            let reopened = try await f.reopen()
+            if source == 0 {
+                let repeated = try await reopened.researchConfirm(review, device: f.owner.deviceID)
+                #expect(repeated.reference == summary.reference && repeated.status == .failed)
+                #expect(repeated.outcomeUnknown == true && repeated.requestsSent == 3)
+                let detail = try await reopened.researchDetail(summary.reference, device: f.owner.deviceID)
+                #expect(detail.answer == nil && detail.comparisonRecord == nil)
+            } else {
+                await #expect(throws: (any Error).self) { try await reopened.researchConfirm(review, device: f.owner.deviceID) }
+                await #expect(throws: (any Error).self) { try await reopened.researchDetail(summary.reference, device: f.owner.deviceID) }
+            }
+            #expect(try await reopened.store.claimQueuedReply() == nil)
+            let state = await reopened.store.snapshot()
+            let calls = state.context.calls.values.filter { $0.taskID == id }
+            #expect(calls.count == 3 && receiver.sent.count == 3)
+            #expect(calls.allSatisfy { $0.purpose == .lookup && $0.dispatchedAt != nil })
+            #expect(Set(calls.compactMap { $0.subagent?.researchSource }) == [0, 1, 2])
+            #expect(state.runs.filter { $0.submissionID == review.proposal.requestID }.map(\.id) == [id])
+            #expect(state.context.requests[id]?.homeResearch?.answerDigest == nil)
+            let chat = try #require(state.app.chats.first { $0.id == f.target.id })
+            #expect(!chat.messages.contains { $0.id == id || $0.text.contains("CanopyLane") })
+        }
+    }
+}

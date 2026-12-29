@@ -34,6 +34,14 @@ struct HomeComparison: Sendable {
     Only the JSON object. Do not answer, use tools or suggest actions.
     """
 
+    static let scopedPlanner = """
+    Home comparison planner. Only the comparison type and the two original IDs are available at this stage.
+    Decide whether independent checks of each original would help. For a direct comparison return
+    {"action":"solo"}. For two independent checks return only
+    {"spawn":[{"source":"S1","focus":"constraints"},{"source":"S2","focus":"constraints"}]}.
+    Choose a focus from terms, amounts, schedule, constraints, evidence. Do not supply free text.
+    """
+
     init(_ output: String) throws {
         let fields = try SubagentProtocol.object(output)
         receipt = try TaskBasis.fingerprint(fields)
@@ -214,8 +222,8 @@ extension HomeComparison {
     /// Every worker sees the entire question. A pasted original must not
     /// become shared instructions. Plain limits and questions about the
     /// two selected originals remain part of the shared question.
-    static func hasAdditionalSources(_ question: String, originals: [String]) -> Bool {
-        guard let labels = sourceHeadings, !HomeComparisonAudience.isRestricted(question) else { return true }
+    static func hasAdditionalSources(_ question: String, originals: [String], planning: Bool = true) -> Bool {
+        guard let labels = sourceHeadings, !HomeComparisonAudience.isRestricted(question, planning: planning) else { return true }
         let full = NSRange(location: 0, length: question.utf16.count)
         return labels.firstMatch(in: question, range: full) != nil
             || containsOriginal(question, originals: originals)
@@ -265,10 +273,10 @@ extension HomeComparison {
 
     /// Fail at preview, before the planner learns the question, if a required
     /// original could not be sent whole. No independent clip or broad fallback.
-    static func preflight(_ original: ModelContext, model: ModelProfile) throws {
+    static func preflight(_ original: ModelContext, model: ModelProfile, delivery: ComparisonDelivery? = nil) throws {
         let question = original.currentMessage
         guard original.blocks.count == 2, !SubagentMessage.declined(question.text),
-              !hasAdditionalSources(question.text, originals: original.blocks.map(\.text)) else {
+              !hasAdditionalSources(question.text, originals: original.blocks.map(\.text), planning: delivery == nil) else {
             throw StorageError("Review the question and the read-only checks together.")
         }
         let lookup = ContextBudget(model: model, purpose: .lookup)
@@ -278,11 +286,17 @@ extension HomeComparison {
                 throw ModelExecutionError.inputLimit
             }
         }
-        try validate(ModelContext(applicationInstructions: planner, currentMessage: question))
-        for block in original.blocks {
+        func message(_ role: ComparisonDelivery.Role) -> ModelMessage {
+            guard let delivery else { return question }
+            return .init(role: .user, text: delivery.question(for: role), sourceMessageID: question.sourceMessageID)
+        }
+        try validate(ModelContext(applicationInstructions: delivery == nil ? planner : scopedPlanner,
+                                  currentMessage: message(.planning)))
+        for (index, block) in original.blocks.enumerated() {
             for focus in Focus.allCases {
                 try validate(ModelContext(applicationInstructions: instructions + "\n" + focus.instruction,
-                    currentMessage: question).including([block], localOnly: false, removalOrder: []))
+                    currentMessage: message(index == 0 ? .first : .second))
+                    .including([block], localOnly: false, removalOrder: []))
             }
         }
         // Two statuses with at most three byte ranges each (sources <= 4096

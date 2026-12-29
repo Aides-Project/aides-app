@@ -89,7 +89,7 @@ extension ServerState {
                   researchDelivery(research.taskID).pending else { return nil }
             // One check may still be under local review while the other
             // awaits the provider. Reconsider after the next store write.
-            if pin.reviewModelID != nil, pin.homeResearch?.subagents == .v1,
+            if pin.reviewModelID != nil, pin.comparisonConsent != nil,
                pin.homeResearch?.replyCallID == nil, context.calls.values.contains(where: {
                    $0.taskID == research.taskID && $0.attemptID == research.attemptID &&
                        $0.purpose == .review && $0.dispatchedAt != nil && $0.receivedAt == nil

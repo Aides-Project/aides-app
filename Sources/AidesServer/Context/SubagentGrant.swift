@@ -56,7 +56,7 @@ extension ContextRequest {
     /// Restoration checks only the immutable grant. A run may since have
     /// been cancelled, steered or revoked and still have usage to account for.
     func validateSubagentGrant() throws {
-        guard (basisVersion == 5) == (selection?.subagents == true),
+        guard selection?.delivery == nil, (basisVersion == 5) == (selection?.subagents == true),
               selection?.subagents != true || basis?.subagentVersion != nil,
               basis?.subagentVersion == nil ||
                 (basis?.subagentVersion == SubagentGrant.version && eligibleForSubagents)

@@ -24,10 +24,22 @@ enum HomeComparisonStep: Sendable {
 
     func context(_ claim: ClaimedReply, in state: ServerState) throws -> ModelContext {
         guard claim.isHomeResearch, let pin = state.context.requests[claim.run.id], pin.permitsResearchSubagents,
+              let grant = pin.homeResearch,
               let chat = state.app.chats.first(where: { $0.id == claim.chatID }),
               let message = chat.messages.first(where: claim.run.matches), !SubagentMessage.declined(message.text),
-              let materials = try state.reviewedResearchMaterials(pin), materials.count == 2,
-              !HomeComparison.hasAdditionalSources(message.text, originals: materials.map(\.text)) else {
+              let materials = try state.reviewedResearchMaterials(pin), materials.count == 2 else {
+            throw ObsoleteAttempt()
+        }
+        // Claim validation has already rechecked all recipient restrictions.
+        // Reconstruct each projection from the frozen, ordered delivery.
+        // The planner can choose an original but cannot choose its audience.
+        let delivery = grant.delivery
+        if let delivery {
+            guard delivery.isValid(question: message.text, originals: materials.map(\.text), mode: .home),
+                  delivery.question(for: .answer).utf8.elementsEqual(message.text.utf8) else {
+                throw ObsoleteAttempt()
+            }
+        } else if HomeComparison.hasAdditionalSources(message.text, originals: materials.map(\.text)) {
             throw ObsoleteAttempt()
         }
         let originals = ServerState.researchBlocks(materials)
@@ -35,10 +47,12 @@ enum HomeComparisonStep: Sendable {
             $0.taskID == claim.run.id && $0.attemptID == claim.owner.attemptID && $0.modelID == pin.modelID
         }
         let rules: String
+        let question: String
         var blocks: [ContextBlock]
         switch self {
         case .plan:
-            rules = HomeComparison.planner
+            rules = delivery == nil ? HomeComparison.planner : HomeComparison.scopedPlanner
+            question = delivery?.question(for: .planning) ?? message.text
             blocks = []
         case .check(let team, let job):
             try team.validateReceipt(calls)
@@ -46,10 +60,12 @@ enum HomeComparisonStep: Sendable {
             guard job.progress.stage == .running, job.result == nil,
                   job.material == .document(materials[check.source - 1].source.id) else { throw ObsoleteAttempt() }
             rules = HomeComparison.instructions + "\n" + check.focus.instruction
+            question = delivery?.question(for: check.source == 1 ? .first : .second) ?? message.text
             blocks = [originals[check.source - 1]]
         case .answer(let team, let jobs):
             try team.validateReceipt(calls)
             rules = HomeComparison.synthesis(jobs)
+            question = message.text
             blocks = try team.results(jobs, originals: originals, calls: calls)
             guard let model = state.replyProfile(for: claim.run) else { throw ObsoleteAttempt() }
             let proposed = ModelContext(applicationInstructions: rules,
@@ -60,7 +76,7 @@ enum HomeComparisonStep: Sendable {
             }
         }
         return ModelContext(applicationInstructions: rules,
-            currentMessage: .init(role: .user, text: message.text, sourceMessageID: message.id))
+            currentMessage: .init(role: .user, text: question, sourceMessageID: message.id))
             .including(blocks, localOnly: false, removalOrder: [])
     }
 
@@ -69,6 +85,9 @@ enum HomeComparisonStep: Sendable {
         let expected = try context(policy.claim, in: state)
         guard policy.subagentSource == nil, policy.plan.dependencies.scopeRevision ==
             state.context.requests[policy.claim.run.id]?.scope.revision,
+            input.currentMessage.sourceMessageID == expected.currentMessage.sourceMessageID,
+            input.currentMessage.role == .user,
+            input.currentMessage.text.utf8.elementsEqual(expected.currentMessage.text.utf8),
             input.applicationInstructions.utf8.elementsEqual(expected.applicationInstructions.utf8),
             try TaskBasis.fingerprint(input.blocks) == TaskBasis.fingerprint(expected.blocks),
             try input.reviewableText().utf8.elementsEqual(expected.reviewableText().utf8),
