@@ -199,7 +199,9 @@ struct DispatchPolicy: Sendable {
                 guard plan.purpose == .reply, state.hasCanvasInput(pin),
                       CanvasInputGrant.isSchemaOnly(plan) else { throw invalid }
             }
-            if let pin, let turn = pin.deviceTurn, pin.basis?.deviceDigest != nil {
+            if subagent != nil {
+                guard !input.blocks.contains(where: { $0.citation == DeviceTurn.citation }) else { throw invalid }
+            } else if let pin, let turn = pin.deviceTurn, pin.basis?.deviceDigest != nil {
                 let blocks = input.blocks.filter { $0.citation == DeviceTurn.citation }
                 let available = model.kind.isLocal && turn.hasFileAccess(in: state, scope: pin.scope)
                 guard blocks.count == 1, let text = blocks.first?.text,

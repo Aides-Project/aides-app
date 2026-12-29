@@ -7,7 +7,7 @@
 在本次独占工作树的包根运行。需 macOS、Xcode、可运行 `.mts` 的 Node、工作区本地 components、comp-tasks 和 comp-notes 仓库。先核验本版本 CPU DEBUG 测试包及可执行文件的 SHA-256。已有私有副本时直接使用其绝对路径和已核验的摘要。若从本次源码准备，下面的命令使用工作区的锁保护工具和 native 构建。只复制自己的测试文件。
 
 ~~~sh
-AIDES_ENABLE_MLX=0 AIDES_ENABLE_SPARKLE=0 /Users/yijiang/Desktop/aides/with-aides-lock swift build --build-tests --build-system native --skip-update -j 3
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer AIDES_ENABLE_MLX=0 AIDES_ENABLE_SPARKLE=0 GIT_ALLOW_PROTOCOL=file GIT_NO_LAZY_FETCH=1 GIT_TERMINAL_PROMPT=0 /Users/yijiang/Desktop/aides/with-aides-lock python3 -B -c 'import sys,os; sys.path.insert(0,"scripts/continuity-eval"); import flagship; os.execv(sys.executable, flagship.CPU+sys.argv[1:])' build --build-tests --skip-update --build-system native -j 4
 D=$(mktemp -d /private/tmp/aides-checks.XXXXXXXX)
 B="$D/AidesServerTests.xctest"
 mkdir -p "$B/Contents/MacOS"
@@ -28,6 +28,14 @@ python3 -B "$F" run --bundle "$B" --sha256 "$H" \
 - `--solo` 保留同一问题和来源授权，省略本轮的云端子任务授权。可用作单模型对照。
 - `--show-bodies` 会在每个 `STEP` 后输出一行 `BODY`。默认只显示路径和最后的回执，回执含合成主答。不要将内容转发给线上服务。
 - `--timeout` 为每帧的实际等待秒数，默认 300，允许 1 至 600。问题上限为 4096 个 UTF-8 字节。
+
+## 观察普通聊天行为
+
+- 云端先允许普通检索，再单独开启「仅本条允许按需分配只读子任务」。模型、连接、凭证和所选来源在提交时固定。改选来源后需要重新开启。旧主机不可开启。不开启时仍可普通检索。普通本机聊天可直接由本机模型判断，始终留在本机。
+- 主模型可直接回答，按正常检索步骤处理，或提交 1 至 3 项独立检查。没有独立工作、用户要求独做或需要用户澄清时，适合直接处理。主机复核整组选择器，依据现有条件检查来源、版本、字段、页数与总量。三次普通规划之外，子任务和协调合计最多额外六次模型调用。每项至多两轮。补读与补问共用第二轮。90 秒协作时间内每次模型请求最多等待 35 秒，工具还受原检索限额约束。
+- 普通问题可用本条消息，能分辨多份材料时显示 I1、I2 等本条编号。另一种选择是 D1、D2 等已选获准文档，或某个实际列出的只读列表。助手只收到本项所需的投影。只有主机核证存有下一页且原问题允许时才提供一次继续读取的选择，助手不能指定其他句柄或范围。
+- 首份报告到达后，主模型可以等待收齐并直接汇总、要求收齐后再次复核、停止指定项或提前结束、向已完成的助手补问。没有空余额度时直接合成。引用必须逐字出现在所选原件中，主模型负责核实推论。中断后只使用恢复出的原件，不重发先前的助手请求。子任务的回答不能充当外部操作完成的回执。
+- 子任务和主回复属于同一条聊天。展开查看主机的状态、材料类型、轮次和时长。单项停止和停止整条回复分别生效。历史记录只读。主机不把模型的原始回答、材料或自由文本目标写入跨设备进度。
 
 ## 按帧回答
 

@@ -8,11 +8,14 @@ struct TitleReadIntent {
         case collection(String)
         case named([String], kind: String?)
         case localized(String)
+        case selected([String])
     }
     let source: Source
     let title: String
     var presence = false
     var column: String?
+    // Each named list may have a different permitted output column.
+    var projections: [(field: String, kind: String?)] = []
 
     private enum Clause {
         case request(TitleReadIntent)
@@ -69,6 +72,42 @@ struct TitleReadIntent {
     static func parse(_ raw: String) -> Resolution {
         guard raw.utf8.count <= 1024 else { return .notApplicable }
         let parts = raw.split { "，,。.!！？?;；\n".contains($0) }
+        // A source restriction, a single shared title and one yes/no
+        // question are a complete predicate. Both names still have to bind.
+        let labels = parts.map { $0.trimmingCharacters(in: .whitespaces) }
+        if let first = labels.first, let pair = first.wholeMatch(of:
+            /(?:请)?[仅只](?:用|查|使用|查看)(?:已经|已)?(?:选中|选择|勾选)(?:的)?\s*([\p{L}_-]{1,32}?)\s*[和与及、]\s*([\p{L}_-]{1,32})/) {
+            guard labels.dropFirst().contains(where: { $0.contains("标题") }) else { return .notApplicable }
+            guard labels.count == 3,
+                  let read = labels[1].wholeMatch(of:
+                    /(?:请|让|请让)?(?:(?:两|二|2)(?:名|位|个)?(?:助手|子任务|子代理))?(?:分别|各自|独立|分头|并行)?(?:查|查找|查询|核对|检查|搜索)(?:一下)?标题(?:为|是|叫)?\s*(.+)/),
+                  let title = literal(read.1),
+                  labels[2].wholeMatch(of: /(?:请)?(?:分别|逐一|各自)?(?:告诉我|回答|说明|确认|报告|说一下|列出)?(?:有没有|有无|是否存在|是否有)(?:这个标题|该条目|这条记录)?/) != nil
+            else { return .conflict }
+            return .bound(Self(source: .selected([String(pair.1), String(pair.2)]), title: title, presence: true))
+        }
+        if let index = labels.firstIndex(where: { $0.lowercased().hasPrefix("for the exact title ") }) {
+            // A work-division preamble supplies no authority or operands.
+            let prefix = labels.prefix(index).joined(separator: ", ")
+            let suffix = labels.dropFirst(index + 2)
+            guard (index == 0 || prefix.wholeMatch(of:
+                /(?:please )?(?:use|ask) (?:two|2) (?:assistants|subagents|sub-agents)(?:, one per (?:table|list|source))?/.ignoresCase()) != nil),
+                labels.indices.contains(index + 1),
+                suffix.isEmpty || (suffix.count == 1 && suffix.first?.lowercased() == "no other fields"),
+                let title = literal(labels[index].dropFirst("for the exact title ".count)),
+                let action = labels[index + 1].wholeMatch(of:
+                    /(?:give me|show me|return|list|report) (.+?) and (.+)/.ignoresCase()) else { return .conflict }
+            var lists = [String]()
+            var projections = [(String, String?)]()
+            for part in [action.1, action.2] {
+                guard let item = part.wholeMatch(of:
+                    /(?:(?:its|the) )?([a-z_]+)(?: of the ([a-z_-]+))? in ([a-z0-9 _-]{1,64})/.ignoresCase())
+                else { return .conflict }
+                lists.append(String(item.3))
+                projections.append((item.1.lowercased(), item.2?.lowercased()))
+            }
+            return .bound(Self(source: .named(lists, kind: nil), title: title, projections: projections))
+        }
         let clauses = parts.map { clause($0.trimmingCharacters(in: .whitespaces)) }
         // A recognized action with conflicting or unaccounted operands
         // must not be retried as a generic list request.

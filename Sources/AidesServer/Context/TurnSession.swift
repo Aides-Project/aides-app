@@ -1009,7 +1009,8 @@ struct ReadConditions: Sendable {
     func permitsPage(_ action: ComponentContextRead, input: CJ?, next: (offset: Int, limit: Int)? = nil) -> Bool {
         guard Self.pagedList(action) else { return true }
         guard !excludedCloudPages.contains(action.location) else { return false }
-        if let recordRestriction, !recordRestriction.targets.contains(action.location) || !recordRestriction.matches(input) { return false }
+        if let recordRestriction, !recordRestriction.targets.contains(action.location) ||
+           !recordRestriction.matches(input, target: action.location) { return false }
         if let projection {
             guard action.location == projection.source, let args = input?.objectValue,
                   args.keys.allSatisfy({ $0 == "offset" || $0 == "limit" }) else { return false }
@@ -2456,7 +2457,7 @@ struct TurnSession: Sendable {
         let op = try catalog.operation(target)
         guard ReadConditions.pagedList(op) else { return item.text }
         let view: CloudListView
-        if let row = conditions?.recordRestriction, row.existenceCheck || row.requestedColumn != nil ||
+        if let row = conditions?.recordRestriction, row.existenceCheck || row.requestedColumn(for: target) != nil ||
             (row.exactTitleRead && checked.contains { $0.target == target && $0.outcome == .noMatch &&
                 $0.points.first?.location == item.source }) {
             view = .presence(row)
@@ -3289,7 +3290,8 @@ struct TurnSession: Sendable {
         }
     }
 
-    private mutating func runBatch(_ batch: [Lookup], latest: @Sendable () async -> ServerState) async throws -> BatchObservation {
+    private mutating func runBatch(_ batch: [Lookup], latest: @Sendable () async -> ServerState,
+                                   accepting: (@Sendable (String) async throws -> Bool)? = nil) async throws -> BatchObservation {
         guard request.basis?.blocksDiscovery != true, calls > 0, calls + (request.lookupCount ?? 0) <= LookupLimits.callsPerRun else {
             throw LookupFailure.invalidResponse
         }
@@ -3360,6 +3362,7 @@ struct TurnSession: Sendable {
                 throw SteeringChanged()
             }
             guard now() < deadline else { updated.checked.append(incomplete); continue }
+            if let accepting, try await !accepting(key) { continue }
             updated.reads += 1
             var candidate = updated
             let read: Read
@@ -3375,6 +3378,8 @@ struct TurnSession: Sendable {
                 updated.checked.append(incomplete)
                 continue
             }
+            // Drop a late answer without reducing the read budget already spent.
+            if let accepting, try await !accepting(key) { continue }
             if gaps[gap(for:read)] != nil { adjusted = true }
             let previous = Set(updated.checked.flatMap(\.points))
             if [.search_operations,.search_components,.describe_operation].contains(op.op) && read.outcome == .directoryOnly { gained = true }
@@ -4104,12 +4109,34 @@ extension TurnSession {
             guard inputMessage.allows(goal: assignment.goal, source: inline),
                   !jobs.contains(where: { $0.material == material && $0.messageSource == inline && $0.goal == assignment.goal })
             else { throw SubagentProtocol.Invalid() }
-            jobs.append(.init(progress: .init(id: UUID(), ordinal: jobs.count + 1, local: local, source: source),
+            let number = assignment.source.flatMap { Int($0.dropFirst()) }
+            jobs.append(.init(progress: .init(id: UUID(), ordinal: jobs.count + 1, local: local,
+                                               source: source, sourceOrdinal: number),
                               material: material, goal: assignment.goal, messageSource: inline))
         }
         guard let componentStore else { throw ObsoleteAttempt() }
         try await componentStore.updateSubagent(claim, event: .spawn(jobs.map(\.progress)))
-        if !reads.isEmpty { _ = try await runBatch(reads, latest: latest) }
+        if !reads.isEmpty {
+            do {
+                _ = try await runBatch(reads, latest: latest) { [jobs] key in
+                    let live = try await componentStore.subagents(claim)
+                    // Identical first reads share a receipt. One cancellation
+                    // cannot revoke another child's independent assignment.
+                    return jobs.contains { job in
+                        guard case let .operation(_, _, expected) = job.material, expected == key else { return false }
+                        return live.contains { $0.id == job.progress.id && $0.round == 1 && $0.stage == .queued }
+                    }
+                }
+            } catch {
+                for job in jobs {
+                    try await componentStore.updateSubagent(claim, event: .finish(job.progress.id, .cancelled))
+                }
+                // Invalid delegated selectors must never trigger a wider
+                // ordinary fallback after a batch has been published.
+                if error is LookupFailure || error is LookupTimedOut { throw SubagentProtocol.Invalid() }
+                throw error
+            }
+        }
         reasoningOnly = checked.isEmpty && jobs.allSatisfy { $0.material == .message }
         for index in jobs.indices {
             if case let .operation(target, _, key) = jobs[index].material,
@@ -4166,7 +4193,11 @@ extension TurnSession {
                   $0.id == job.progress.id && $0.round == 1 && $0.stage == .running
               }) else { return nil }
         let key = try Read.key(read, target: target)
-        _ = try await runBatch([read], latest: latest)
+        _ = try await runBatch([read], latest: latest) { _ in
+            try await componentStore.subagents(claim).contains {
+                $0.id == job.progress.id && $0.round == 1 && $0.stage == .running
+            }
+        }
         guard let receipt = checked.first(where: { $0.target == target && $0.fingerprint == key }),
               receipt.outcome == .hit, !receipt.points.isEmpty else { return nil }
         return Set(receipt.points.map(\.location))

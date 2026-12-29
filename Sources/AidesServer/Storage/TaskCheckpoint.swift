@@ -115,6 +115,7 @@ extension StateStore where State == ServerState {
                         verified: Int = 0, missing: Int = 0, reason: ProgressReason? = nil,
                         checkpoint: TaskCheckpoint? = nil, now: Date = .now,
                         operation: OperationEntry? = nil, workers: [AnalysisWorkerProgress]? = nil,
+                        continuingSubagent: UUID? = nil,
                         check: @Sendable (ServerState) throws -> Void = { _ in }) throws -> TaskProgress {
         try auxiliary { state, tx in
             try Task.checkCancellation()
@@ -179,8 +180,14 @@ extension StateStore where State == ServerState {
             if let children = previous.display.subagents {
                 guard workers == nil, operation == nil, previous.subagentAttempt == claim.owner.attemptID,
                       SubagentProgress.valid(children, status: .running) else { throw ObsoleteAttempt() }
-                event.subagents = children
-            }
+                if let id = continuingSubagent {
+                    guard pin.steering.sequence == 0, pin.pendingQuestion == nil else { throw SteeringChanged() }
+                    guard pin.permitsSubagents, checkpoint != nil else { throw ObsoleteAttempt() }
+                    // Losing a race to stop must roll back both the checkpoint
+                    // and the next round in the same transaction.
+                    event.subagents = try SubagentEvent.nextPage(id).advancing(children, at: now)
+                } else { event.subagents = children }
+            } else if continuingSubagent != nil { throw ObsoleteAttempt() }
             if let workers {
                 // A verified project operation may precede delegation. The
                 // attempt and monotonic step were checked above. Only the

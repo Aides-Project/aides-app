@@ -41,6 +41,24 @@ struct SubagentJob: Sendable {
         return blocks
     }
 
+    func permitsGoal(_ candidate: String, in parent: ContextPlan, otherReports: [String] = []) -> Bool {
+        let input = SubagentMessage(parent.input.currentMessage.text)
+        guard input.allows(goal: candidate, source: messageSource),
+              let message = try? input.project(source: messageSource),
+              let assigned = try? references(in: parent) else { return false }
+        let citations = Set(assigned.map(\.citation))
+        let visible = [message] + assigned.flatMap { [$0.label, $0.text] } +
+            [previous?.report, result?.report].compactMap { $0 }
+        var other = otherReports
+        for block in parent.input.blocks where !citations.contains(block.citation) && block.kind != .progress {
+            other.append(block.text)
+        }
+        other += parent.input.history.map(\.text)
+        other += parent.input.excerpts.map(\.text)
+        if let preference = parent.input.preference { other.append(preference.text) }
+        return SubagentMessage.allows(candidate, given: visible.joined(separator: "\n"), withholding: other)
+    }
+
     struct Update: Encodable {
         let id: Int
         let round: Int
@@ -71,7 +89,7 @@ struct SubagentSession: Sendable {
         // Include all parent dependencies in the private authorization check.
         // Never include them in the request to a child.
         deps.lookup = parent.dependencies.uses
-        var blocks = parent.input.blocks.filter { $0.citation == DeviceTurn.citation }
+        var blocks = [ContextBlock]()
         blocks.append(.init(.progress, citation: "job", label: job == nil ? "Team status" : "Assigned check", text: packet))
         for block in references {
             guard let uses = parent.dependencies.blocks[block.citation], !uses.isEmpty else { throw ObsoleteAttempt() }
@@ -81,7 +99,7 @@ struct SubagentSession: Sendable {
         var message = parent.input.currentMessage
         if let job {
             let input = SubagentMessage(message.text)
-            guard input.allows(goal: job.goal, source: job.messageSource) else { throw SubagentProtocol.Invalid() }
+            guard job.permitsGoal(job.goal, in: parent) else { throw SubagentProtocol.Invalid() }
             message = .init(role: .user, text: try input.project(source: job.messageSource),
                             localOnly: message.localOnly, sourceMessageID: message.sourceMessageID)
         }

@@ -10,6 +10,9 @@ public struct SubagentProgress: Codable, Equatable, Identifiable, Sendable {
         case queued, running, completed, failed, timedOut, cancelled
     }
 
+    public enum Continuation: String, Codable, Sendable { case page, followUp }
+    public enum Failure: String, Codable, Sendable { case unverified, missingSource, request }
+
     package static let maximumCount = 3
     package static let maximumRounds = 2
 
@@ -17,16 +20,21 @@ public struct SubagentProgress: Codable, Equatable, Identifiable, Sendable {
     public let ordinal: Int
     public let local: Bool
     public let source: Source
+    public let sourceOrdinal: Int?
+    public private(set) var continuation: Continuation?
+    public private(set) var failure: Failure?
+    public private(set) var sentToCloud: Bool?
     public private(set) var round: Int
     public private(set) var stage: Stage
     public private(set) var started: Date?
     public private(set) var ended: Date?
 
-    package init(id: UUID, ordinal: Int, local: Bool, source: Source) {
+    package init(id: UUID, ordinal: Int, local: Bool, source: Source, sourceOrdinal: Int? = nil) {
         self.id = id
         self.ordinal = ordinal
         self.local = local
         self.source = source
+        self.sourceOrdinal = sourceOrdinal
         round = 1
         stage = .queued
     }
@@ -44,11 +52,14 @@ public struct SubagentProgress: Codable, Equatable, Identifiable, Sendable {
         stage = .running
     }
 
-    package mutating func finish(_ result: Stage, at now: Date) {
+    package mutating func finish(_ result: Stage, at now: Date,
+                                 failure: Failure? = nil, sentToCloud: Bool = false) {
         guard stage == .running || (stage == .queued && result == .cancelled),
               result != .queued, result != .running else { return }
         let time = Self.timestamp(now)
         ended = max(started ?? time, time)
+        self.failure = result == .failed ? failure : nil
+        self.sentToCloud = !local && sentToCloud && stage == .running && result == .cancelled ? true : nil
         stage = result
     }
 
@@ -62,6 +73,7 @@ public struct SubagentProgress: Codable, Equatable, Identifiable, Sendable {
 
     private mutating func enqueueNextRound(after expected: Stage) {
         guard stage == expected, round < Self.maximumRounds else { return }
+        continuation = expected == .running ? .page : .followUp
         round += 1
         stage = .queued
         started = nil
@@ -74,7 +86,13 @@ public struct SubagentProgress: Codable, Equatable, Identifiable, Sendable {
               status == .running || status == .waiting || status.isTerminal else { return false }
         for (index, item) in items.enumerated() {
             guard item.ordinal == index + 1, (1...maximumRounds).contains(item.round),
-                  item.local == items.first?.local else { return false }
+                  item.local == items.first?.local, item.failure == nil || item.stage == .failed,
+                  item.continuation == nil || item.round == 2,
+                  item.sentToCloud == nil || (item.stage == .cancelled && !item.local && item.started != nil)
+            else { return false }
+            if let index = item.sourceOrdinal {
+                guard item.source == .document || item.source == .message, (1...64).contains(index) else { return false }
+            }
             switch item.stage {
             case .queued, .running:
                 guard status == .running, item.ended == nil,

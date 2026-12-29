@@ -27,7 +27,7 @@ struct SubagentDispatchTests {
                     }
                     return count
                 }, localGenerate: { request, _, _ in
-                    let allowed = try #require(review)
+                    let allowed = try #require(review as Bool?)
                     #expect(request.provider == .mlx && request.apiKey == nil)
                     #expect(request.context.currentMessage.text.contains("TQ53"))
                     return ModelOutput(text: allowed ? #"{"allowed":true}"# : #"{"allowed":false}"#,
@@ -95,11 +95,7 @@ struct SubagentDispatchTests {
         }
 
         func policy(_ id: UUID?, round: Int = 1, extra: [ContextBlock] = []) -> DispatchPolicy {
-            var blocks = extra
-            if let device = pin.deviceTurn {
-                blocks.append(.init(.progress, citation: DeviceTurn.citation, label: "Device scope",
-                                    text: device.modelFacts(available: false)))
-            }
+            let blocks = extra
             let local = model.kind.isLocal
             let input = ModelContext(applicationInstructions: "Read-only analysis TQ53.", currentMessage: message)
                 .including(blocks, localOnly: local, removalOrder: [])

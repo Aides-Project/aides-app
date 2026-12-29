@@ -64,7 +64,7 @@ enum CloudListView {
                   try predicate.proof(for:read.fingerprint) == read.titleRestriction,
                   rows.allSatisfy(predicate.verifiesTitle),
                   page["partial"] == .bool(rows.count < total) else { return nil }
-            if !rows.isEmpty, let field = predicate.requestedColumn {
+            if !rows.isEmpty, let field = predicate.requestedColumn(for: op.location) {
                 guard op.listFieldNames.contains(field), rows.count == total,
                       rows.allSatisfy({ $0[field] != nil }) else { return nil }
                 result = planning ? .object(["matched":.bool(true)]) :
