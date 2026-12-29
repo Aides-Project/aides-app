@@ -263,8 +263,16 @@ struct SubscriptionHistoryReplayTests {
                 reviewed = selection
             }
             stage = "admission"
-            _ = try await service.message(in: id, input: Self.message(row.ask, route: route, selection: reviewed),
-                                          deviceID: device)
+            do {
+                _ = try await service.message(in: id, input: Self.message(row.ask, route: route, selection: reviewed),
+                                              deviceID: device)
+            } catch let error as Abort where error.reason == TurnOmission.cloudRangeNotice {
+                let denied = await service.store.snapshot()
+                result["requiresRangeReview"] = true
+                result["historyUnchanged"] = denied.app.chats.first(where: { $0.id == id })?.messages.count == row.turns.count * 2
+                result["noPendingTask"] = !denied.runs.contains { $0.status == .queued || $0.status == .running }
+                throw error
+            }
             guard let claim = try await service.store.claimQueuedReply(), claim.run.approvedCloud else { throw Invalid.route }
             let state = await service.store.snapshot()
             guard let pin = state.context.requests[claim.run.id], let chat = state.app.chats.first(where: { $0.id == id }),
@@ -570,6 +578,38 @@ struct SubscriptionHistoryReplayTests {
         catch { result["errorStage"] = stage }
         result["elapsedMS"] = Self.ms(start)
         return try JSONSerialization.data(withJSONObject: result, options: [.sortedKeys])
+    }
+
+    @Test func transferAndOutputLimitsHaveDifferentRecipients() async throws {
+        let pairs = (1...6).map { ["We met in garden " + String($0), "Recorded."] }
+        for ask in ["不要把关于夏天那段传给模型。我们在哪里见面？",
+                    "Please do not forward the discussion about flowers to the cloud. When was it?",
+                    "Keep our conversation about flowers on this computer. When was it?",
+                    "Do not send turn 2 to the model. Do not upload that section to the cloud."] {
+            for selection: Range<Int>? in [nil, 0..<6] {
+                let row = Story(id:.label("private"), turns:pairs, ask:ask, peer:selection != nil)
+                let data = try await replay(row, window:32768, text:false, interval:selection)
+                let r = try #require(try JSONSerialization.jsonObject(with: data) as? [String:Any])
+                #expect(r["requiresRangeReview"] as? Bool == true, "case=\(ask.utf8.count) interval=\(selection != nil)")
+                #expect(r["historyUnchanged"] as? Bool == true)
+                #expect(r["noPendingTask"] as? Bool == true)
+                #expect(r["errorStage"] as? String == "admission" && r["calls"] == nil)
+            }
+        }
+        for ask in ["只说月份，别重复之前那段话。", "Draft a note. Do not send the invitation.",
+                    "What month? Do not mention the garden in your answer."] {
+            let row = Story(id:.label("output"), turns:pairs, ask:ask, peer:true)
+            let data = try await replay(row, window:32768, text:false, interval:0..<6)
+            let r = try #require(try JSONSerialization.jsonObject(with: data) as? [String:Any])
+            #expect(r["reviewedOriginalsMatch"] as? Bool == true && r["ok"] as? Bool == true)
+        }
+        let prior = [Message("Start", role:.user), Message("Ready", role:.assistant)][...]
+        for quoted in ["Translate ‘Do not send that paragraph to ChatGPT’ into French.",
+                       "这句“这一段不准发给云端”是什么意思？", "Do not include that section in your reply.",
+                       "Keep the date in local time.", "请不要把地点写在答复里。",
+                       "Do not send turn 1 to the model. What is the schedule?"] {
+            #expect(!TurnOmission.needsCloudRangeReview(quoted, prior:prior))
+        }
     }
 
     @Test(arguments: [10, 18])

@@ -19,6 +19,47 @@ struct TurnOmission {
         RecallPolicy.vetoText(RecallPolicy.direct(text)).range(of: veto, options: [.regularExpression, .caseInsensitive]) != nil
     }
 
+    static let cloudRangeNotice = "Nothing was sent to the cloud. Specify which turns to exclude, or remove previous sources and use only this message."
+
+    /// An outbound restriction must be enforceable before the first call.
+    /// Validate a numbered exclusion against the original conversation.
+    /// Never ask a recipient to identify a passage it was forbidden to see.
+    static func needsCloudRangeReview(_ text: String, prior: ArraySlice<Message>) -> Bool {
+        let outer = RecallPolicy.vetoText(RecallPolicy.direct(text, quoteMarker: "\u{fffc}")).lowercased()
+        let receiver = #"(?:云端|云上|云服务|模型|订阅端|接收方|\b(?:cloud|model|chatgpt|openai|provider)\b)"#
+        let passage = #"(?:[那这该某上前]一?(?:小?段|部分|轮|组问答|条消息)|片段|对话记录|聊天记录|\b(?:passage|paragraph|section|excerpt|part|segment|conversation|history|exchange|turn|(?:earlier|previous|that) messages?)\b)"#
+        let negative = #"(?:请勿|不要|禁止|不许|不准|不得|别|不能|不可|不再|不想|不)"#
+        let noDelivery = #"(?:\#(negative)(?:再)?(?:(?:把|将)[^。！？；\n]{1,256}?)?(?:\#(forwarding)|发到|发出|给(?=\s*\#(receiver)))|\b(?:do not|don['’]t|never|must not|should not|shouldn['’]t)\s+(?:send|forward|share|pass|upload|transmit)\b|\b(?:must|should)\s+not\s+be\s+(?:sent|forwarded|shared|uploaded|transmitted)\b)"#
+        let noAccess = #"(?:\#(negative)(?:让|允许)|\b(?:(?:do not|don['’]t|never)\s+(?:let|allow|want|include(?=[^.!?\n]*\b(?:model input|prompt|request to|cloud)\b))|send no)\b)"#
+        let subtraction = #"(?:排除|剔除|去掉|移除|删去|去除|\b(?:omit|exclude|leave\b.+\bout|remove)\b)"#
+        let localOnly = #"(?:只(?:能)?(?:保留|留|放|保存)在(?:本机|本地|这台)|\b(?:(?:must|should) (?:stay|remain|be kept)|keep .+?)\s+(?:local(?:ly)?(?=\s*(?:$|[,;.!?。！？]))|on (?:my|this) (?:mac|computer|device))\b)"#
+        // A quote can name a topic, never impose a restriction by itself.
+        guard outer.range(of: receiver, options: .regularExpression) != nil ||
+              outer.range(of: passage, options: .regularExpression) != nil ||
+              outer.range(of: localOnly, options: .regularExpression) != nil else { return false }
+        for piece in outer.split(whereSeparator: { "。.!！?？;；\n".contains($0) }) {
+            let clause = String(piece)
+            func has(_ pattern: String) -> Bool {
+                clause.range(of: pattern, options: .regularExpression) != nil
+            }
+            if has(localOnly) { return true }
+            let destination = has(receiver)
+            let transfer = clause.range(of: noDelivery, options: .regularExpression)
+            guard (transfer != nil && (destination || has(passage))) ||
+                  (destination && (has(noAccess) || has(subtraction))) else { continue }
+            // A compound veto cannot be discharged by locating some
+            // other, numbered exchange in the same message.
+            if let transfer, clause[transfer.upperBound...].range(of: noDelivery, options: .regularExpression) != nil {
+                return true
+            }
+            guard !clause.contains(/段|部分|\b(?:section|part|paragraph|passage|excerpt|segment)\b/),
+                  let requested = TurnOmission(clause)?.resolve(prior),
+                  let excluded = TurnOmission(text)?.resolve(prior),
+                  requested.isSubset(of: excluded) else { return true }
+        }
+        return false
+    }
+
     init?(_ text: String) {
         guard text.contains("轮") || text.contains("回合") || text.contains("条消息") ||
               text.localizedCaseInsensitiveContains("turn") || text.localizedCaseInsensitiveContains("exchange") ||

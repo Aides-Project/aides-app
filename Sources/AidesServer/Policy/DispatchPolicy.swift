@@ -47,6 +47,16 @@ struct DispatchPolicy: Sendable {
                 throw StorageError("Private access expired. Select the source again.")
             }
             try claim.validate(in: state, model: model, status: status)
+            // An older host may have admitted this turn before the current
+            // transfer checks. Validate the user's original, not a model
+            // prompt, summary or output instruction, on restart as well.
+            if !model.kind.isLocal, let pin = state.context.requests[claim.run.id],
+               pin.basis?.lookupScope != .messageOnly,
+               let chat = state.app.chats.first(where: { $0.id == pin.scope.chatID }),
+               let index = chat.messages.firstIndex(where: { $0.id == pin.origin }),
+               TurnOmission.needsCloudRangeReview(chat.messages[index].text, prior: chat.messages[..<index]) {
+                throw StorageError(TurnOmission.cloudRangeNotice)
+            }
             if let pin = state.context.requests[claim.run.id], pin.usesPreferredName {
                 try validatePreferredName(pin, in: state)
             }

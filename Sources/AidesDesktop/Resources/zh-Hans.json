@@ -358,6 +358,7 @@
   "This reply uses only attachments and selected documents. It skips history, saved preferences and additional lookups. A selected skill may guide formatting.": "本轮只使用附件和所选文档，不加入历史对话、已存偏好或补充查阅。所选技能可用于指导排版。",
   "When enabled, this reply uses only attachments and selected documents. It skips history, saved preferences and additional lookups. A selected skill may guide formatting.": "开启后，本轮只使用附件和所选文档，不加入历史对话、已存偏好或补充查阅。所选技能可用于指导排版。",
   "This host cannot guarantee a reply limited to selected material.": "此主机无法保证本轮仅使用所选资料。",
+  "Nothing was sent to the cloud. Specify which turns to exclude, or remove previous sources and use only this message.": "未发送到云端。请注明要排除的轮次，或移除历史来源后选择仅用本条消息。",
   "Remove the prior source or clarify which material to use.": "请移除以前的来源，或明确说明要使用的资料。",
   "Local review only. Row and cell positions (x, y) are not sent.": "仅供本机核对。行号和各单元格的位置 (x, y) 不会发送。",
   "Focus on matching IDs in dense tables (text only)": "密集表格优先摘录匹配编号的行（仅文字）",
