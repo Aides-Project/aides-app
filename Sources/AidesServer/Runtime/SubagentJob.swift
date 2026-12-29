@@ -14,6 +14,8 @@ struct SubagentJob: Sendable {
     var goal: String
     var messageSource: String?
     var locations = Set<SourceLocation>()
+    enum Verification: String, Encodable, Sendable { case exactTitleFilter }
+    var verification: Verification?
     var mayReadNext = false
     var requestedPage = false
     var previous: SubagentProtocol.Report?
@@ -65,6 +67,7 @@ struct SubagentJob: Sendable {
         let goal: String
         let status: String
         let reason: SubagentProgress.Failure?
+        let verification: Verification?
         let source: SubagentProgress.Source
         let sourceOrdinal: Int?
         let result: SubagentProtocol.Report?
@@ -72,7 +75,7 @@ struct SubagentJob: Sendable {
     }
     var update: Update {
         .init(id: progress.ordinal, round: progress.round, goal: goal, status: progress.stage.rawValue,
-              reason: progress.failure, source: progress.source, sourceOrdinal: progress.sourceOrdinal,
+              reason: progress.failure, verification: verification, source: progress.source, sourceOrdinal: progress.sourceOrdinal,
               result: result, previous: previous)
     }
 }

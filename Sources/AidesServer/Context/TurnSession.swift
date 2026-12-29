@@ -2729,15 +2729,19 @@ struct TurnSession: Sendable {
     // existence question. Rebuild exactly the same proof used on the wire.
     // A missing page, a different list, or a failing sibling stays a gap.
     private func verifiedAbsence(_ read: Read) -> Bool {
-        guard !local, read.outcome == .noMatch, let restriction = conditions?.recordRestriction,
+        read.outcome == .noMatch && verifiedTitleProjection(read)?["matched"] == .bool(false)
+    }
+
+    private func verifiedTitleProjection(_ read: Read) -> CJ? {
+        guard !local, let restriction = conditions?.recordRestriction,
               restriction.existenceCheck || restriction.exactTitleRead, let source = read.target,
               let op = try? catalog.operation(source), approvedCloudList(op),
               conditions?.permitsSource(.read_operation, source) == true,
               let point = read.points.first, provenance[point.location] == op.dependency,
               let item = items.first(where: { $0.kind == .reference && $0.source == point.location }),
               let proof = try? CloudListView.presence(restriction).projection(read, text:item.text, op:op, planning:false)
-        else { return false }
-        return proof["matched"] == .bool(false)
+        else { return nil }
+        return proof
     }
 
     private var gaps: [Gap: Read] {
@@ -4123,6 +4127,10 @@ extension TurnSession {
                let read = checked.first(where: { $0.target == target && $0.fingerprint == key }),
                read.outcome == .hit || verifiedAbsence(read) {
                 jobs[index].locations = Set(read.points.map(\.location))
+                // Keep a typed predicate receipt, not its operands or private
+                // row. This is derived from the same verified page as the
+                // limited wire projection and cannot be set by the planner.
+                if verifiedTitleProjection(read) != nil { jobs[index].verification = .exactTitleFilter }
                 jobs[index].mayReadNext = try nextRead(for: jobs[index]) != nil
             }
         }

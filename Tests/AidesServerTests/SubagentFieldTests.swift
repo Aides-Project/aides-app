@@ -151,6 +151,8 @@ struct SubagentFieldTests {
                 let table = try source(ref)
                 #expect(frame.blocks.allSatisfy { $0.kind == .reference || $0.kind == .progress })
                 #expect(wire.contains(mode.goal(for: table)))
+                #expect(wire.contains("exactTitleFilter") == (mode != .titles))
+                #expect(instructions.contains("Host verification:") == (mode != .titles))
                 if mode.exactPair {
                     #expect(wire.contains(mode.title))
                     #expect(hasStatus == (mode.readsBody && table == .tasks))

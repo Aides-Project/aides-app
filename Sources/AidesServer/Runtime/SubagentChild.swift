@@ -35,6 +35,14 @@ extension SubagentSession {
         Copy 1-3 short verbatim fragments from the reference (or the user message when no reference).
         No invented citations, extra fields or Markdown. Keep report under 300 characters.
         """
+        if job.verification == .exactTitleFilter {
+            instructions += """
+
+            Host verification: this list was filtered by the exact title in the user request.
+            The host checked the original result before exposing this limited projection.
+            You can rely on the match without seeing hidden columns. Do not infer uniqueness or any other fields.
+            """
+        }
         if job.mayReadNext {
             instructions += """
 
