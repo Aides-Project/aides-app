@@ -33,6 +33,7 @@ extension TitleReadIntent {
             return .bound(read)
         }
         if let field = separateRead(parts, lists:lists) { return field }
+        if let query = singleField(parts, lists:lists) { return query }
         if let query = presenceByOwner(parts) { return query }
         if let allocation = allocatedFields(parts) { return allocation }
         if let comparison = comparePresence(parts) { return comparison }
@@ -134,6 +135,102 @@ extension TitleReadIntent {
         return .bound(item)
     }
 
+    // One affirmative question may distribute its operands over two
+    // clauses. Keep the declaration and the projection separate. A field
+    // cannot select the collection, or disambiguate a missing record.
+    private static func singleField(_ clauses: [String], lists: [ComponentContextRead]) -> Resolution? {
+        guard (1...2).contains(clauses.count), let first = clauses.first,
+              let last = clauses.last else { return nil }
+        func proper(_ token: Substring) -> String? {
+            guard let name = literal(token), name != token || name.first?.isUppercase == true else { return nil }
+            return name
+        }
+        func requested(_ raw: Substring) -> String? {
+            let field = raw.trimmingCharacters(in: .whitespaces)
+                .replacing(/^(?:(?:现在|目前|当前)(?:是|的)?)?(?:什么|啥|的)?/, with:"")
+                .replacing(/(?:是多少|设的是啥|写的啥|了)?(?:吗)?$/, with:"")
+            return outputField(field[...])
+        }
+        if clauses.count == 2 {
+            if let declaration = first.wholeMatch(of:
+                /(?:the|my) ([a-z_-]+)(?: name is| is (?:called|named|titled)) (.+)/.ignoresCase()),
+               let name = proper(declaration.2) {
+                let source = Source.collection(declaration.1.lowercased())
+                if last.wholeMatch(of: /is it (?:in|on) (?:the|my) list/.ignoresCase()) != nil {
+                    return .bound(Self(source: source, title: name, presence: true))
+                }
+                guard let field = last.wholeMatch(of:
+                    /(?:all i need is|i (?:only )?need|(?:please )?(?:give|tell|show) me) its (?:current )?([a-z_]+)/.ignoresCase()) else { return .conflict }
+                return .bound(Self(source: source, title: name, column:field.1.lowercased()))
+            }
+            if let declaration = first.wholeMatch(of:
+                /(?:有一[项个条篇])?(\p{Han}{1,12}?)(?:的标题是|名是|名为|叫)\s*(.+)/),
+               let name = proper(declaration.2) {
+                let source = Source.localized(String(declaration.1))
+                if last.wholeMatch(of: /它在(?:我的)?(?:清单|列表)里吗/) != nil {
+                    return .bound(Self(source:source,title:name,presence:true))
+                }
+                guard let output = last.wholeMatch(of:
+                    /(?:我只?需[要]?|我想知道|请(?:把|告诉我)|给我)(?:它的?)?(.+?)(?:给我)?/),
+                      let key = requested(output.1) else { return .conflict }
+                return .bound(Self(source:source,title:name,column:key))
+            }
+            // Purpose statements carry no title, table, filter or veto.
+            // Anything beyond a first-person activity stays unconsumed.
+            guard first.wholeMatch(of:
+                /(?:i(?: am|['’]m) (?:planning|organizing|reviewing) my [a-z-]+|for my [a-z-]+|i want to avoid a duplicate)/.ignoresCase()) != nil ||
+                first.wholeMatch(of: /(?:请|帮我|帮忙)?(?:看|查|确认|翻)(?:一下|下)?|我在(?:排|整理|准备)(?:今天的)?(?:工作|资料|计划)|(?:我)?要给同事回话|我怕重复记/) != nil else { return nil }
+        }
+        let command = last.replacing(/^(?:(?:can|could|would) you |please )/.ignoresCase(), with:"")
+        if let q = command.wholeMatch(of: /(?:check what ([a-z_]+) (.+) is in|mind checking (?:the )?([a-z_]+) on (.+)|what does the ([a-z_]+) of (.+) say)/.ignoresCase()),
+           let field = q.1 ?? q.3 ?? q.5, let phrase = q.2 ?? q.4 ?? q.6,
+           let item = projectedSubject(String(phrase)) {
+            return .bound(Self(source:item.source,title:item.title,column:field.lowercased()))
+        }
+        if let q = command.wholeMatch(of: /(?:look up|read|get|pull up|find|check) the (?:current )?([a-z_]+) of (.+) (?:from|in) ([a-z_-]+)/.ignoresCase()),
+           let name = proper(q.2) {
+            return .bound(Self(source:.named([String(q.3)],kind:nil),title:name,column:q.1.lowercased()))
+        }
+        if let q = command.wholeMatch(of: /(?:do (?:i|we) (?:already )?have|is there) (.+)/.ignoresCase()) {
+            return subject(String(q.1),address:nil,choices:nil)
+        }
+        if let q = command.wholeMatch(of: /(?:check|see|confirm) whether (.+) is (?:on|in) (?:my|the) ([a-z_-]+) list/.ignoresCase()),
+           let name = proper(q.1) {
+            return .bound(Self(source:.collection(q.2.lowercased()),title:name,presence:true))
+        }
+        if let q = command.wholeMatch(of: /(?:check|see|confirm) whether ([a-z_-]+) has (.+)/.ignoresCase()) {
+            return subject(String(q.2),address:String(q.1),choices:nil)
+        }
+        if clauses.count == 2, let item = attribute(last,address:nil,localized:false,lists:lists) {
+            return .bound(item)
+        }
+        let body = last.replacing(/^(?:请|麻烦|帮我|帮忙|能)?(?:查|看|翻|瞄|瞅|找出|确认)(?:一下|一眼|下|看|瞅)?\s*/,with:"")
+        if let q = body.wholeMatch(of: /(.+?)\s*在(?:我的)?(\p{Han}+?)[里中]吗/),
+           let name = proper(q.1) { return .bound(Self(source:.localized(String(q.2)),title:name,presence:true)) }
+        if let q = body.wholeMatch(of: /有没有叫\s*(.+?)\s*的(\p{Han}+)/),
+           let name = proper(q.1) { return .bound(Self(source:.localized(String(q.2)),title:name,presence:true)) }
+        if let q = body.wholeMatch(of: /([a-zA-Z_-]+)\s*[里中](?:有无|有没有)名为\s*(.+?)\s*的(\p{Han}+)/),
+           let name = proper(q.2) {
+            let eligible = lists.filter { $0.hasListName(String(q.1)) }
+            guard eligible.count == 1, eligible.first?.localListNoun == q.3 else { return .conflict }
+            return .bound(Self(source:.named([String(q.1)],kind:nil),title:name,presence:true))
+        }
+        if let q = last.wholeMatch(of: /(?:请|帮我)?从\s*([a-zA-Z_-]+)\s*[里中]?查(?:一下|下)?\s*(.+?)\s*的(\p{Han}+)/),
+           let name = proper(q.2), let field = requested(q.3) {
+            return .bound(Self(source:.named([String(q.1)],kind:nil),title:name,column:field))
+        }
+        if let q = body.wholeMatch(of: /(.+?)\s*这[个条篇项张](\p{Han}+)/), let name = proper(q.1) {
+            let owners = Set(lists.compactMap(\.localListNoun)).filter { !$0.isEmpty && q.2.hasPrefix($0) }
+            guard owners.count == 1, let owner = owners.first, let key = requested(q.2.dropFirst(owner.count)) else { return nil }
+            return .bound(Self(source:.localized(owner),title:name,column:key))
+        }
+        if let q = body.wholeMatch(of: /(\p{Han}{1,16}?)\s*(\p{Lu}[a-zA-Z0-9_-]*|[「“『"].+?[」”』"])\s*(?:现在|目前|的)(.+?)(?:给我)?/),
+           let name = proper(q.2), let key = requested(q.3), lists.contains(where: { $0.localListNoun == q.1 }) {
+            return .bound(Self(source:.localized(String(q.1)), title:name, column:key))
+        }
+        return nil
+    }
+
     private static func attribute(_ text: String, address: String?, localized: Bool, lists: [ComponentContextRead]) -> Self? {
         func named(_ subjectText: Substring, _ field: String) -> Self? {
             if let address {
@@ -158,7 +255,7 @@ extension TitleReadIntent {
         // The field and the addressed subject are independent operands.
         // An explicit collection noun must agree with an explicit list.
         let command = text.replacing(/^(?:(?:can|could|would) you |please )/.ignoresCase(), with:"")
-        if let query = command.wholeMatch(of: /(?:look up|read|check|tell me) the (?:current )?([a-z_]+) (?:of|for) (.+)/.ignoresCase()) {
+        if let query = command.wholeMatch(of: /(?:look up|read|check|find|get|pull up|confirm|tell|show)(?: me)? the (?:current )?([a-z_]+) (?:of|for) (.+)/.ignoresCase()) {
             return named(query.2,query.1.lowercased())
         }
         if let query = text.wholeMatch(of: /what ([a-z_]+) does (.+) have/.ignoresCase()) {

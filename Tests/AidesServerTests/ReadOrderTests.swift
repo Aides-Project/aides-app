@@ -117,6 +117,10 @@ struct ReadOrderTests {
 
     @Test func approvalBelongsToTheGovernedAction() {
         for (lookup, edit, read, mixed) in [
+            ("The note is named Kite.", "Wait for our OK before you change this entry.",
+             "Wait for our OK before you read this entry.", "Wait for our OK before you open or update this entry."),
+            ("看看笔记「Orchid」的正文。", "改动这条记录之前记得征求我的意见。",
+             "访问这条记录之前记得征求我的意见。", "读写之前记得征求我的意见。"),
             ("Show the body of the note named Kite.", "Wait for my approval before editing this record.",
              "Wait for my approval before reading this record.", "Wait for my approval before reading or editing this record."),
             ("What is the priority of the task named Kite?", "Before changing it, ask me first.",
@@ -140,6 +144,10 @@ struct ReadOrderTests {
     @Test(arguments:[SubagentFixture.Route.openai, .subscription])
     func anEditConditionKeepsTheExactProjectionAndDoesNotSelectATable(_ route: SubagentFixture.Route) async throws {
         for (question, table, expected) in [
+            ("The note is named Kite. Give me its body.", "notes", #"{"items":[{"body":"Quartz"}]}"#),
+            ("Check with me before you make any changes. Find the priority of the task called Kite.", "tasks",
+             #"{"items":[{"priority":"high"}]}"#),
+            ("任务名为 Kite。我想知道优先级。", "tasks", #"{"items":[{"priority":"high"}]}"#),
             ("Wait for my approval before editing this record. Show only the body of the note called Kite.", "notes",
              #"{"items":[{"body":"Quartz"}]}"#),
             ("任务 Kite 的优先级是什么？改动这条记录前必须先等我同意。", "tasks",
