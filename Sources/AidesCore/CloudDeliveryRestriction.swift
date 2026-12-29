@@ -8,30 +8,73 @@ public enum CloudDeliveryRestriction {
     package static let quotedMaterialPattern = #"(?m)^\s*>[^\n]*|“[^”]*”|‘[^’]*’|「[^」]*」|『[^』]*』|《[^》]*》|"[^"]*"|(?<![A-Za-z])'(?:[^']|(?<=[A-Za-z])'(?=[A-Za-z]))*'|\x60[^\x60]*\x60"#
 
     public static func applies(to text: String) -> Bool {
+        guard let rules else { return true }
         let outer = text.replacingOccurrences(of: quotedMaterialPattern, with: "\u{fffc}",
                                                options: .regularExpression).lowercased()
-        // Bind exclusivity to a processing destination, or a prohibition
-        // directly to a cloud call. Local currency, delivery, production and
-        // "don't contact the supplier" say nothing about the model route.
-        let local = #"(?:本地|本机|这台(?:设备|电脑))"#
-        let exclusive = #"(?:只|仅)(?:能|可|限|允许)?\s*(?:在|由|用|使用|通过|交给)?\s*"#
-        let compute = #"(?:处理|分析|阅读|查看|使用|运行|核对|计算|比较|对比|完成)"#
-        let cloud = #"(?:云(?:端|上)(?:模型|服务)?|云(?:模型|服务)|云(?=[，。！？,;.!?；\s]|$))"#
-        let deny = #"(?:请勿|不要|禁止|不许|不准|不得|别|不能|不可|不再|避免)\s*(?:再)?\s*"#
-        let call = #"(?:请求|调用|联系|交给|发往|发送?[到给]?|传[到给]?|上传[到至]?|用|使用)"#
+        // No join across material lines. A veto can precede or follow its
+        // object, and a subsequent positive clause cannot silently erase it.
+        return outer.split { "。！？；.!?;\n".contains($0) }.contains { part in
+            let clause = String(part).trimmingCharacters(in: .whitespaces)
+            let range = NSRange(clause.startIndex..., in: clause)
+            return rules.contains { $0.firstMatch(in: clause, range: range) != nil }
+        }
+    }
+
+    // "Local" must qualify the processor, a computation, or the residence
+    // of user-provided data. Local goods and delivery are not routes.
+    private static let machine = #"(?:on (?:my|this|the current) (?:mac|computer|device|machine)|on-device)"#
+    private static let device = #"(?:本地|本机|这台(?:设备|电脑|机器)|本设备)"#
+    private static let computation = #"(?:处理|分析|阅读|查看|使用|运行|核对|核算|计算|算|比较|对比|完成|推理|执行|操作|检查|审查|审核)"#
+    private static let item = #"(?:第?[一二两三四五六七八九十0-9甲乙]+份|[甲乙]方|这[些条份两段]|材料|资料|信息|原文|内容|数据|文本|文件|附件|消息|\x{fffc})"#
+    private static let object = #"\b(?:passages?|materials?|texts?|messages?|documents?|offers?|quotes?|data|information|files?|inputs?|attachments?|sections?|parts?|second|first|it|this|these|either|both)\b"#
+
+    private static var localDestination: [String] {
+        let only = #"(?:必须|务必|(?:只|仅)(?:能|可|限|允许|同意|授权|准许|准)?)\s*"#
         let model = #"(?:local|on-device|offline) model"#
-        let machine = #"(?:on (?:my|this|the current) (?:mac|computer|device|machine))"#
-        let onDevice = #"(?:locally|\#(machine)|(?:with|using|in) (?:a |an |the )?\#(model))"#
-        let constraints = [
-            #"\#(exclusive)\#(local)\s*(?:(?:的)?模型|(?:来|进行)?\s*\#(compute))"#,
-            #"\#(deny)(?:外发(?=[，。！？,;.!?；\n]|$)|\#(call)\s*\#(cloud))"#,
-            #"\b(?:only (?:use|using)|(?:use|using) only)\s+(?:a |an |the |my |this )?\#(model)\b"#,
+        let onDevice = #"(?:locally|offline|\#(machine)|(?:with|using|in|by) (?:a |an |the )?\#(model))"#
+        let compute = #"(?:process|analy[sz]e|compare|review|run|calculate|compute|work|check|handle|evaluate)"#
+        return [
+            #"\#(only)(?:在|由|用|使用|通过|交给|让)?\s*\#(device)\s*(?:(?:的)?模型|(?:上|内)?(?:来|进行)?\s*\#(computation)|[，,]|$)"#,
+            #"\#(only)(?:允许|同意|授权)?[^，,]{0,28}(?:由|在|交给)\s*\#(device)(?:上|内)?(?:来|进行)?\#(computation)"#,
+            #"离线(?:进行)?\#(computation)|(?:全程|必须|保持|只允许|只用|仅限|要求)离线(?:[，,]|$)"#,
+            #"(?:^|[，,])\s*(?:请)?(?:仅|只)?(?:限)?离线\s*(?:[，,]|$)|\boffline (?:only|processing)\b"#,
+            #"\#(item)[^，,]{0,18}(?:不得|不准|不能|不可|禁止|不许|别|不要)(?:离开|出)\#(device)"#,
+            #"\#(item)[^，,]{0,12}(?:只|仅|必须)(?:能|可)?(?:留|保留|存放)在\#(device)"#,
+            #"\b(?:only (?:use|using|allow|authorize)|(?:use|using|allow|authorize) only)\s+(?:a |an |the |my |this )?\#(model)\b"#,
             #"\b(?:use|using) (?:a |an |the |my |this )?\#(model) only\b"#,
-            #"\b(?:keep|leave)\s+[^.!?;\n]{0,96}?\b(?:passages?|materials?|text|messages?|documents?|offers?|quotes?|data|information|it|this|these)\s+(?:\#(machine)|local(?:ly)?(?=\s*[,;.!?\n]|$))\b"#,
-            #"\b(?:process|analy[sz]e|compare|review|run)\b[^.!?;\n]{0,96}?\bonly\s+\#(onDevice)\b"#,
-            #"\b(?:only (?:process|analy[sz]e|compare|review|run)\b[^.!?;\n]{0,96}?\s+\#(onDevice)|\#(onDevice) only)\b"#,
-            #"\b(?:do not|don['’]t|never|must not|cannot)\s+(?:(?:ask|request|use|contact|call|invoke|query)|(?:send|pass|upload|forward|transmit)(?: (?:it|this|these|anything))? to)\s+(?:any |the |a )?(?:cloud|remote model|external model)\b"#
+            #"\b(?:keep|leave)\s+[^,]{0,96}?\#(object)\s+(?:\#(machine)|(?:offline|local(?:ly)?)(?=\s*[,]|$))"#,
+            #"\b(?:keep|stay|remain|work|run)\s+(?:fully |entirely )?offline\b"#,
+            #"\b\#(compute)\b[^,]{0,96}?\b(?:only |entirely |strictly |exclusively )?\#(onDevice)\b"#,
+            #"\b(?:\#(onDevice)|local (?:processing|inference)) only\b"#,
+            #"\#(object)[^,]{0,32}\b(?:must|should|can|may|shall)(?: not leave (?:my|this) (?:computer|machine|device|mac)| (?:stay|remain|be processed) (?:only )?\#(onDevice))\b"#
         ]
-        return constraints.contains { outer.range(of: $0, options: .regularExpression) != nil }
+    }
+
+    // Keep the prohibited action and the recipient in the same directive.
+    // An unnamed destination is relevant only to a transfer of the material
+    // itself, never to a separate prohibition on purchasing or messaging.
+    private static var remoteDenial: [String] {
+        let no = #"(?:请勿|不要|禁止|不许|不准|不得|别|不能|不可|不再|避免|不允许|不同意|拒绝|严禁|切勿|勿)\s*(?:再)?\s*"#
+        let cloud = #"(?:云(?:端|上)(?:模型|服务)?|云(?:模型|服务)|远(?:程|端)(?:模型|服务)|外部(?:模型|服务)|云(?=[，,]|$))"#
+        let action = #"(?:请求|调用|联系|交给|发往|发送?[到给]?|传[到给]?|上传[到至]?|用|使用|访问|提交|走|上|连接)"#
+        let remote = #"\b(?:cloud|(?:remote|external|online) (?:models?|services?|servers?|providers?))\b"#
+        let negative = #"\b(?:do not|don['’]t|never|must not|may not|should not|cannot|can['’]t|no|without)\s+"#
+        let transfer = #"(?:send|pass|upload|forward|transmit|share|release)"#
+        return [
+            #"\#(no)(?:(?:向|往|给|让|由|到)?\#(cloud)|(?:外发|外传|上传|联网|上云)(?:[，,]|$)|\#(action)\s*\#(cloud))"#,
+            #"\#(no)(?:把|将|让)?[^，,]{0,48}\#(item)[^，,]{0,18}(?:出本机|传出|外发|外传|上传|上云|(?:发|交|传|送)[到给往]?\#(cloud))"#,
+            #"\#(item)[^，,]{0,22}\#(no)(?:发|发送|传|传送|上传|转发|共享|传出|外发|外传)(?:出去|给任何人)?\s*(?:[，,]|$)"#,
+            #"(?:取消|撤销|撤回|收回|不再)[^，,]{0,24}\#(cloud)[^，,]{0,20}(?:授权|许可|同意|权限|请求|调用|处理)|\#(cloud)[^，,]{0,16}(?:授权|许可|同意)[^，,]{0,8}(?:取消|收回|撤回|撤销|失效)"#,
+            #"\#(negative)(?:(?:ask|request|use|contact|call|invoke|query|access|allow|involve|use of|calling|using)\s+)?(?:any |the |a |an )?\#(remote)"#,
+            #"\#(negative)\#(transfer)(?:\s+(?:it|this|these|anything))?\s+(?:to|with)\s+(?:any |the |a |an )?\#(remote)"#,
+            #"\#(negative)\#(transfer)\s+[^,]{0,48}?\#(object)(?:\s+(?:externally|off[- ]device|online|outside|anywhere))?\s*(?:,|$)"#,
+            #"\#(object)[^,]{0,40}\#(negative)(?:be )?(?:sent|shared|uploaded|transmitted|forwarded)\b"#,
+            #"\b(?:withdraw|revoke|cancel|rescind)\b[^,]{0,60}\#(remote)|\#(remote)[^,]{0,40}\b(?:consent|permission|approval|authorization)\b[^,]{0,20}\b(?:withdrawn|revoked|cancelled)\b"#
+        ]
+    }
+
+    private static let rules: [NSRegularExpression]? = try? (localDestination + remoteDenial).map { pattern in
+        // Static grammar only. Never accept a user-supplied expression.
+        try NSRegularExpression(pattern: pattern)
     }
 }
