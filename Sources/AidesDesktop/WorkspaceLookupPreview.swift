@@ -36,9 +36,18 @@ struct WorkspaceSourceDetails {
 }
 
 extension WorkspaceSource {
-    func lookupLabel(in state: AppState) -> String {
+    func lookupLabel(in state: AppState, among sources: [WorkspaceSource]? = nil) -> String {
         let location = WorkspaceSourceDetails(self, in: state).location
-        let title = localOnly ? "\(L10n.text("Local only"))  \(kind.lookupTitle)" : kind.lookupTitle
+        var title = kind.lookupTitle
+        if kind == .message, let index = sources?.firstIndex(of: self) {
+            switch MessageRole(rawValue: position) {
+            case .user: title = ccText("Your message", "你的消息")
+            case .assistant: title = ccText("Assistant reply", "助手回复")
+            default: break
+            }
+            title = "\(index + 1). \(title)"
+        }
+        if localOnly { title = "\(L10n.text("Local only"))  \(title)" }
         return location.map { "\(title) (\($0))" } ?? title
     }
 }
@@ -122,12 +131,17 @@ struct WorkspaceLookupReference: View {
     let source: WorkspaceSource
     let chat: Chat
     let targetID: UUID?
+    let sources: [WorkspaceSource]
     let remove: () -> Void
     @ViewState private var expanded = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            WorkspaceSourceCaption(details: .init(source, in: workspace.state), readOnly: true)
+            if source.kind == .message {
+                Text(verbatim: source.lookupLabel(in: workspace.state, among: sources)).desktopUIFont(.callout)
+            } else {
+                WorkspaceSourceCaption(details: .init(source, in: workspace.state), readOnly: true)
+            }
             if let targetID {
                 let targets = WorkspaceLookup.destinations(for: source, from: chat.areaID, in: workspace.state)
                 if let destination = targets.first(where: { $0.id == targetID }) {
@@ -172,6 +186,7 @@ struct WorkspaceLookupActions: View {
     let current: () -> Bool
     let close: () -> Void
     let openChat: (UUID) -> Void
+    let backToResults: () -> Void
     @Environment(\.chatMessageNavigation) private var messageNavigation
     @ViewState private var requesting = false
     @ViewState private var destination: UUID?
@@ -216,13 +231,20 @@ struct WorkspaceLookupActions: View {
                 if source.localOnly && !target.route.kind.isLocal {
                     Text(L10n.text("Choose a local model to use this source."))
                 } else if choice == nil {
-                    Text(L10n.text("Clear this workspace reference and search again."))
+                    if source.kind == .message, let prior = workspace.turnSelections[draft.id]?.workspaceSources,
+                       prior.count >= WorkspaceLookup.maximumSources {
+                        Text(ccText("You’ve selected 8 messages. Remove one in the chat to choose another.",
+                                    "已选 8 条消息。请在对话中移除一条后再选。"))
+                    } else {
+                        Text(L10n.text("Clear this workspace reference and search again."))
+                    }
                 } else {
                     VStack(alignment: .leading, spacing: 4) {
                         Label(draft.title.trimmed.isEmpty ? L10n.text("New Chat") : chatTitle(draft),
                               systemImage: "bubble.left")
                         Label(model.localPickerName, systemImage: target.route.kind.isLocal ? "desktopcomputer" : "cloud")
                         if !target.route.kind.isLocal {
+                            Text(verbatim: workspace.state.billingLabel(for: model))
                             Text(ccText("Sending may share this reference with the cloud model.",
                                         "发送消息时，云端模型可能收到此引用的内容。"))
                         }
@@ -230,9 +252,27 @@ struct WorkspaceLookupActions: View {
                     if requesting {
                         requestControls(target)
                     } else {
-                        Button(L10n.text("Reference in current chat")) { attach() }
-                            .buttonStyle(.desktopFlatProminent)
-                            .accessibilityIdentifier("workspace-reference")
+                        if source.kind == .message, let picks = choice?.workspaceSources {
+                            let selected = workspace.turnSelections[draft.id]?.workspaceSources?.contains(source) == true
+                            Text(verbatim: source.lookupLabel(in: workspace.state, among: picks))
+                                .desktopUIFont(.callout)
+                            if selected {
+                                Text(ccText("Already selected for this turn.", "本次已选用这条消息。"))
+                                Button(L10n.text("Done"), action: close)
+                            } else {
+                                referenceButton
+                                if picks.count < WorkspaceLookup.maximumSources {
+                                    Button(ccText("Add and keep selecting", "加入并继续选择")) {
+                                        attach(keepingOpen: true)
+                                    }.accessibilityIdentifier("workspace-reference-next")
+                                }
+                            }
+                            Text(ccText("Choose up to 8 messages from one chat for this turn. Long messages may be excerpted.",
+                                        "本次可从同一对话选用最多 8 条消息。较长的消息可能只使用节选。"))
+                                .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+                        } else {
+                            referenceButton
+                        }
                         if WorkspaceLookup.canRequest(source, from: target.area) {
                             Button(L10n.text("Request a change…")) { requesting = true }
                                 .accessibilityIdentifier("workspace-request")
@@ -269,9 +309,15 @@ struct WorkspaceLookupActions: View {
         Button(L10n.text("Continue in chat")) { attach() }.buttonStyle(.desktopFlatProminent)
     }
 
-    private func attach() {
+    private var referenceButton: some View {
+        Button(L10n.text("Reference in current chat")) { attach() }
+            .buttonStyle(.desktopFlatProminent)
+            .accessibilityIdentifier("workspace-reference")
+    }
+
+    private func attach(keepingOpen: Bool = false) {
         guard let choice, !workspace.isWorking else { return }
         workspace.turnSelections[draft.id] = choice
-        close()
+        if keepingOpen { backToResults() } else { close() }
     }
 }

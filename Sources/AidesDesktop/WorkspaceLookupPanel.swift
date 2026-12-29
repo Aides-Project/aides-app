@@ -153,7 +153,7 @@ private struct WorkspaceLookupBrowser: View {
                     WorkspaceLookupPreview(workspace: workspace, source: hit.source, chat: draft) {
                         WorkspaceLookupActions(workspace: workspace, source: hit.source, draft: draft,
                                                composing: composing, options: options, current: current,
-                                               close: close, openChat: openChat)
+                                               close: close, openChat: openChat, backToResults: back)
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(6)
             }
@@ -302,6 +302,11 @@ private struct WorkspaceLookupBrowser: View {
                     WorkspaceSourceCaption(details: .init(hit.source, in: workspace.state,
                                                           areaFilter: area, kindFilter: kind))
                 }.frame(maxWidth: .infinity, alignment: .leading)
+                if hit.source.kind == .message,
+                   let index = workspace.turnSelections[draft.id]?.workspaceSources?.firstIndex(of: hit.source) {
+                    Label("\(index + 1)", systemImage: "checkmark").desktopUIFont(.caption)
+                        .accessibilityLabel(ccText("Selected message \(index + 1)", "已选第 \(index + 1) 条消息"))
+                }
                 Image(systemName: "chevron.right").desktopUIFont(.caption)
                     .foregroundStyle(DesktopSecondary()).accessibilityHidden(true)
             }.padding(9)

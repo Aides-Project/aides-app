@@ -291,7 +291,7 @@ struct ChatContextPicker: View {
                             Section {
                                 ForEach(sources, id: \.self) { source in
                                     WorkspaceLookupReference(workspace: workspace, source: source, chat: chat,
-                                                             targetID: selection.handoffChatID) {
+                                                             targetID: selection.handoffChatID, sources: sources) {
                                         selection.removeWorkspaceSource(source)
                                     }
                                 }
