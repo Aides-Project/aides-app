@@ -88,6 +88,44 @@ struct LocalProcessingBoundaryTests {
         "Answer without internet access or cloud services."
     ]
 
+    static let destinations = [
+        "For this calculation, nothing may leave my device.", "必须在我的 Mac 上处理。",
+        "我只授权你在设备端做分析，别把内容传到外部。",
+        "I authorize analysis on the device only. No external transmission.",
+        "不要向 OpenAI 或其他在线模型提供以下文字。", "不要发往我的 ChatGPT 订阅。",
+        "这次不要使用 API。只在本机生成答案。",
+        "Keep the second one private on this device, even if you send the first.",
+        "You can post a conclusion but the original bids may not be shared with the cloud model.",
+        "以上两份报价不得用于云端推理。", "Neither quote is approved for cloud processing."
+    ]
+
+    @Test func permissionToTransmitAnOutputDoesNotCoverTheInput() {
+        for instruction in Self.destinations + [
+            "只授权在此设备上进行推理。", "只准把结论发给远端模型。", "不要把文件发给 ChatGPT。",
+            "No external transmission.", "Never forward these materials to OpenAI.",
+            "Only the result may be sent to the cloud.", "Do not call the API.",
+            "Neither item is authorized for remote processing.", "Both estimates must remain on this device.",
+            "Keep the first one on my Mac.", "Process on this computer only."
+        ] {
+            for text in [instruction + Self.material, Self.material + "\n" + instruction] {
+                #expect(CloudDeliveryRestriction.applies(to:text), "\(instruction)")
+                #expect(TurnOmission.cloudIssue(text, prior:[], messageOnly:true, ordinary:true) == TurnOmission.localProcessingNotice)
+                #expect(!HomeResearchReader.accepts(text))
+            }
+            #expect(!CloudDeliveryRestriction.applies(to:"请翻译「" + instruction + "」"))
+        }
+        for control in [
+            "请解释 OpenAI API 的计费方式。", "只告诉我结论。", "不要在答案里提及 ChatGPT。",
+            "不要把报价发给供货商。", "只能在我的 Mac 上安装吗？", "设备端软件的定价是多少？",
+            "The contract covers transmission. Just give me the conclusion.",
+            "Show the result only.", "Compare subscription costs for ChatGPT and other tools.",
+            "Do not discuss the remote server.", "Do not send a report to a supplier.",
+            "Explain what the sticker “No external transmission” means.", "The device only has one port."
+        ] {
+            #expect(!CloudDeliveryRestriction.applies(to:control), "\(control)")
+        }
+    }
+
     @Test func guardProcessingIndependentlyOfPresentationAndOrder() {
         let other = [
             "这次请在这台电脑上完成。", "请使用离线模型处理下面的资料。", "此项不得调用在线服务。",
@@ -255,7 +293,7 @@ struct LocalProcessingBoundaryTests {
 
     @Test(.enabled(if: RealComponentFixture.enabled), arguments: [false, true])
     func noFirstFrameWithOrWithoutDelegation(api: Bool) async throws {
-        for restriction in Self.restrictions.prefix(4) + Self.directed {
+        for restriction in Self.restrictions.prefix(4) + Self.directed + Self.destinations {
             for (noLookup, solo) in [(true, true), (false, true), (false, false)] {
                 await #expect(throws: SubagentFixture.AdmissionFailure.notAdmitted) {
                     try await SubagentFixture.observe(restriction + Self.material, grants: "none", solo: solo,
