@@ -410,6 +410,16 @@ extension ContextRequest {
             if lookup.canDiscover && !lookup.named { lookup = .noToolsOrMethods }
         }
         if restrictions.currentOnly { lookup = .messageOnly }
+        if restrictions.requiresRange && lookup != .messageOnly {
+            throw Abort(.badRequest, reason: "Review the exact turns to use, or use only this message.")
+        }
+        if restrictions.projectFactsOnly {
+            guard !supplied, selection?.skill == nil, selection?.workspaceSources?.isEmpty != false,
+                  !lookup.named, homeResearch == nil, selection?.reference == nil else {
+                throw Abort(.badRequest, reason: "Review the sources for this project.")
+            }
+            if lookup.canDiscover { lookup = .noToolsOrMethods }
+        }
         let comparison = homeResearch?.sourceEpoch != nil
         if comparison {
             guard lookup.canDiscover || lookup == .noDiscovery else { throw Abort(.badRequest) }
@@ -480,7 +490,7 @@ extension ContextRequest {
         let priorText = lookup == .noToolsOrMethods && LookupScope.priorTextClause(in: instruction) != nil
         for note in state.context.notes.values where !priorText && scope.path.contains(note.scope) &&
             (!omitTurns || note.source == nil) &&
-            sourceLimits.permits(note) &&
+            sourceLimits.permits(note) && (!restrictions.projectFactsOnly || note.scope == scope.projectID.map(ContextScope.project)) &&
             note.availableForRead(through: cutoff) &&
             (local || (note.eligible && approved.contains(note.id))) {
             notes[note.id.uuidString] = try TaskBasis.fingerprint(note)

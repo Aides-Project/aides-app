@@ -165,6 +165,46 @@ struct RecallDirectionsTests {
         try DispatchPolicy(claim:claim,model:f.model,plan:plan,registry:chat.registry).validate(restored)
     }
 
+    @Test func aPronounCarriesOnlyTheVeto() {
+        let noFacts = RecallDirections("Keep our project memories on file, but don't show them to the model.")
+        #expect(noFacts.excludeSaved && !noFacts.consultFacts)
+        let noTurns = RecallDirections("Neither the earlier questions nor your replies should be available to the model.")
+        #expect(noTurns.excludeChat)
+        #expect(RecallDirections("这回只发我现在写的这条。").currentOnly)
+        #expect(RecallDirections("这次模型能看的只有我刚发的这一条。").currentOnly)
+        #expect(!RecallDirections("只看这条笔记的正文。").currentOnly)
+        #expect(!RecallDirections("把“这次只发我这条”翻译为英文。").currentOnly)
+        #expect(RecallDirections("Only let the model see the last three turns.").requiresRange)
+        #expect(RecallDirections("只把最近两轮问答交给模型。").requiresRange)
+        #expect(!RecallDirections("The model suggested ‘only send the last three turns’.").requiresRange)
+    }
+
+    @Test(arguments: [
+        "不要转交之前的聊天，这次只从已确认的项目记忆里找依据。",
+        "Leave out every message we've exchanged. The model may consult only confirmed project memories."
+    ])
+    func projectFactsCannotImportOtherDefaults(_ query: String) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture:f)
+        try await chat.reply("The banner is teal. CB11",answer:"OK")
+        let question = query + " What colour is the banner?"
+        try await chat.service.store.update { state in
+            for note in [ContextNote(scope:.global,type:.fact,topic:"Banner", value:"The banner is red. CB12"),
+                         ContextNote(scope:.project(f.project.id),type:.instruction,value:"Show the colour. CB13"),
+                         ContextNote(scope:.project(f.project.id),type:.fact,topic:"Banner",value:"The banner is green. CB14")] {
+                try state.editMemory(.init(state.contextRevision ?? 0,.save(note)), device:f.owner)
+            }
+        }
+        let claim = try await chat.submit(question,peer:true)
+        let snap = await chat.service.store.snapshot()
+        let pin = try #require(snap.context.requests[claim.run.id])
+        try pin.validateRecall(of:question, state:snap)
+        #expect(RecallDirections(question).projectFactsOnly)
+        let values = pin.basis?.notes.keys.compactMap { UUID(uuidString:$0) }.compactMap { snap.context.notes[$0]?.value } ?? []
+        #expect(values == ["The banner is green. CB14"])
+    }
+
     @Test func syntheticCapture() async throws {
         guard let file = ProcessInfo.processInfo.environment["AIDES_SYNTHETIC_CAPTURE"] else { return }
         struct Row: Decodable { let question: String }

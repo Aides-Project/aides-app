@@ -11,6 +11,8 @@ struct RecallDirections {
     private(set) var prohibitSave = false
     private(set) var consultHistory = false
     private(set) var consultFacts = false
+    private(set) var projectFactsOnly = false
+    private(set) var requiresRange = false
     private(set) var excludePreferences = false
     private(set) var readClauses = [String]()
     private(set) var hasOutputScope = false
@@ -31,15 +33,20 @@ struct RecallDirections {
             .replacing(/[ \t\r\n]+/, with: " ")
             // A fronted object can be separated by a comma from its
             // governing prohibition. Do not join independent clauses.
-            .replacingOccurrences(of: #"((?:已保存的|保存的)?(?:项目|长期)?(?:记忆|偏好|事实)|聊天(?:记录|历史)|上文|前文),\s*(?=(?:请|这次|本轮|本次|先){0,2}(?:不要|别|勿|不能|禁止|不许|不准|不用|不看|不读))"#, with: "$1", options: .regularExpression)
+            .replacingOccurrences(of: #"((?:^|[。!?；;,！?])\s*(?:(?:已保存的|保存的|之前的)?(?:项目|长期)?(?:记忆|偏好|事实|聊天记录|聊天历史|上文|前文))),\s*(?=(?:请|这次|本轮|本次|先){0,2}(?:不要|别|勿|不能|禁止|不许|不准|不用|不看|不读))"#, with: "$1", options: .regularExpression)
             .replacing(/\b(?:and|but) (?=(?:skip|ignore|exclude|do not|never|don['’]t|use|read|consult)\b)/,with:";")
         // Repeated pasted rows cannot change a clause-local veto. Keep
         // the read clauses in order, even when evaluating them only once.
         var evaluated = [String: Bool]()
+        // A pronoun may carry a veto across a clause boundary. Never
+        // propagate consent, or an antecedent through quoted material.
+        var antecedent: (chat: Bool, facts: Bool)?
         for part in plain.split(whereSeparator: { "。！？；，,;!?.\n".contains($0) }) {
             let clause = String(part).trimmingCharacters(in: .whitespaces)
             guard !clause.isEmpty else { continue }
-            if let read = evaluated[clause] {
+            let previous = antecedent
+            antecedent = nil
+            if let read = evaluated[clause], previous == nil, !clause.contains(/记忆|聊天|memor|history/) {
                 if read { readClauses.append(clause) }
                 continue
             }
@@ -77,9 +84,37 @@ struct RecallDirections {
             readClauses.append(clause)
             if Self.exclusiveSource(clause) { currentOnly = true }
             let direct = RecallPolicy.vetoText(clause)
-            let chat = direct.contains(/(?:前文|上文|聊天历史|聊天记录|对话记录|(?:前面?|上|最近)[一二两三四五六七八九十0-9]+轮(?:问答|对话|聊天)|(?:先前|前面|之前|以前|上次|过去|此前|早先)(?:的|聊过?的)?(?:内容|消息|聊天|对话|问答|记录|几轮)|\b(?:(?:earlier|prior|previous|past|preceding|old|last (?:one|two|three|four|five|six|\d+)) (?:chat|conversation|message|exchange|turn)s?|(?:conversation|chat) (?:history|log)|conversation so far)\b)/)
-            let saved = direct.contains(/记忆|(?:已?保存(?:的|过的?)?|存储的|长期)(?:项目)?(?:偏好|事实|资料)|\b(?:memor(?:y|ies)|(?:saved|stored) (?:project )?(?:preferences?|facts?|notes?))\b/)
+            let conversation = direct.contains(/(?:从|自)(?:开聊|开始(?:聊天|对话)?|第一轮)(?:到现在|以来)|\bmessages? (?:we(?: have|['’]ve) )?(?:exchanged|sent)\b|\b(?:earlier|previous|prior) (?:questions?|replies|responses?)\b/)
+            let namedChat = conversation || direct.contains(/(?:前文|上文|聊天历史|聊天记录|对话记录|(?:前面?|上|最近)[一二两三四五六七八九十0-9]+轮(?:问答|对话|聊天)|(?:先前|前面|之前|以前|上次|过去|此前|早先)(?:的|聊过?的)?(?:内容|消息|聊天|对话|问答|记录|几轮)|\b(?:(?:earlier|prior|previous|past|preceding|old|last (?:one|two|three|four|five|six|\d+)) (?:chat|conversation|message|exchange|turn)s?|(?:conversation|chat) (?:history|log)|conversation so far)\b)/)
+            let namedFacts = direct.contains(/记忆|(?:已?保存(?:的|过的?)?|存储的|长期)(?:项目)?(?:偏好|事实|资料)|\b(?:memor(?:y|ies)|(?:saved|stored) (?:project )?(?:preferences?|facts?|notes?))\b/)
+            let exposure = direct.contains(/模型|输入|请求里|接收方|\b(?:model|input|prompt|recipient)\b/)
+            let access = direct.contains(/(?:参考|查|读|看|使用|依据|交给|转给|展示|对外|传给)|\b(?:consult|show|pass|access|read|use|see|send|available|rely)\b/)
+            let refusal = direct.contains(/(?:不要|别|勿|不许|不能|不得|不用|不可)(?:再)?(?:让|给|转|传|交|发|展|读|查|看|用)|\b(?:may not|should not|cannot|must not|neither|do not|never|don['’]t|leave out)\b/)
+            let anaphoric = !namedChat && !namedFacts && refusal &&
+                (exposure || access) && direct.contains(/(?:它|这些|那些|上述)|\b(?:it|them|these|those|either)\b/)
+            let chat = namedChat || (anaphoric && previous?.chat == true)
+            let saved = namedFacts || (anaphoric && previous?.facts == true)
+            if !clause.contains("\u{fffc}"), namedChat || namedFacts {
+                antecedent = (namedChat, namedFacts)
+            }
+            // A requested subrange is not a license for our usual six.
+            // Until a reviewed selection can establish that interval, stop.
+            let subset = direct.contains(/(?:最近|之前|前面|最后)[零一二两三四五六七八九十0-9]+轮|\b(?:last|latest|most recent) (?:one|two|three|four|five|six|\d+) (?:rounds?|turns?|messages?|exchanges?)\b/)
+            let sole = direct.contains(/(?:只|仅)(?:把|从|能用|能看|可用|用|允许)|\b(?:only|solely|exclusively)\b/)
+            if subset && sole && (access || exposure) && !refusal {
+                requiresRange = true
+                excludeChat = true
+                excludeSaved = true
+                excludePreferences = true
+            }
             guard chat || saved else { continue }
+            if saved && !chat && !refusal && access &&
+                direct.contains(/(?:只|仅)(?:从|用|参考|看|查阅)(?:我们|已经|已|确认|过|的|保存)*项目记忆|\b(?:(?:consult|use|read) only|only (?:consult|use|read)) (?:the |our |my )?(?:confirmed |saved )*project memor(?:y|ies)\b/) {
+                projectFactsOnly = true
+                consultFacts = true
+                excludeChat = true
+                excludePreferences = true
+            }
 
             // A restriction on sending a source applies even when nothing
             // forbids reading it locally. Do not conflate a prohibition on
@@ -87,7 +122,7 @@ struct RecallDirections {
             let staysHere = direct.contains(/(?:禁止|不能|不许|不可|不得)(?:离开|离机|外发|出境)|(?:只能|只许|必须)?留在(?:这|本)|\b(?:off[- ]limits|must (?:remain|stay)|(?:may|must|can) not leave|cannot leave|keep .+ on this|none of .+ (?:may|can|should) leave)\b/)
             let noRead = direct.contains(/(?:禁(?:止|用)|不能|不许|不准|不可以|不可|不要|不得|请勿|别|一律不)(?:再)?(?:参考|查|读|看|使用|用|取|调取|翻|检索|传|交|发|带|将|把)|(?:排除|忽略)(?:在|掉)?|(?:这次|本次|本轮|这轮|暂时|先|都|一律)?不(?:再)?(?:读|查|取用|参考|翻看|看|使用)|\b(?:exclude|skip|disregard|without|ignore|no (?:conversation|chat|earlier|prior|past|previous)|(?:keep|leave) .+ out of|(?:do not|don['’]t|never) (?:look|read|search|retrieve|check|consult|include|send|forward|pass|share|use|rely|access))\b/)
             let withheld = direct.contains(/(?:请)?(?:先)?放一边|不用(?:再)?(?:读|查|看|使用)|\b(?:leaving|keeping) .+ out of\b|^not (?:our |the |my )?/)
-            guard staysHere || noRead || withheld else {
+            guard staysHere || noRead || withheld || (refusal && (exposure || anaphoric || conversation)) else {
                 // Preserve a separately requested source only on a direct
                 // instruction to consult it. Neither a mention, a contrast
                 // inside a quotation nor a negative is an affirmative read.
@@ -123,6 +158,8 @@ struct RecallDirections {
         // A negated request to rely on a single source is not an order.
         let source = clause.replacing(/\bfor (?:this|the current) turn (?:only|alone)\b/,with:" ")
             .replacing(/\b(?:(?:did not|didn['’]t|never) (?:ask|tell|instruct)|never (?:asked|told|instructed)) you to (?:rely on|focus on|use|consider) this (?:message|question|input) alone\b/,with:" ")
+        let onlyThis = /(?:只有|仅有|只能(?:看|读|用)|只(?:发|传|读|看|用))(?:我)?(?:刚刚?|现在)?(?:发|写|提交|输入)?的?(?:本|这)(?:一)?(?:条消息|条|句|次输入)(?:$|就|给模型|作为|当作)/
+        if clause.contains(onlyThis), !clause.contains(/(?:和|以及|加上|连同)(?:所选|附件|已有|项目|保存|历史)/) { return true }
         if clause.contains(/(?:唯一(?:的)?(?:来源|材料|资料|依据)|(?:只有|仅有)(?:我)?(?:本|这|当前)|(?:仅|只)(?:能|可)?(?:按|用|从|凭|根据|看|参考|给模型看|传|提交)(?:我)?(?:本|这|当前|我(?:刚|现在)写的)|(?:单独|仅仅?)把(?:本条|这条|当前问题)|(?:以外|之外)的?(?:任何|其他)(?:资料|来源|信息))/) {
             return !clause.contains(/(?:外|以外|之外)(?:也|还)|(?:和|以及|加上)(?:所选|附件|已有|项目|保存|历史)/)
         }
@@ -201,9 +238,16 @@ extension ContextRequest {
               basis.notes.keys.allSatisfy({ key in
                   guard let id = UUID(uuidString: key),
                         let note = state.context.notes[id] else { return false }
+                  if limit.projectFactsOnly && note.scope != scope.projectID.map(ContextScope.project) { return false }
                   if let limits = basis.sourceLimits { return limits.permits(note) }
                   return !limit.excludePreferences && note.type == .instruction && note.source == nil
               }) else { throw changed }
+        if limit.requiresRange && basis.lookupScope != .messageOnly { throw changed }
+        if limit.projectFactsOnly {
+            guard basis.workspaceRead == nil, basis.bindings.isEmpty, basis.packages.isEmpty,
+                  basis.attachmentDigest == nil, basis.documents.isEmpty,
+                  basis.operationGrants?.isEmpty != false else { throw changed }
+        }
         if limit.currentOnly {
             guard basis.lookupScope == .messageOnly, basis.notes.isEmpty, basis.workspaceRead == nil,
                   basis.bindings.isEmpty, basis.attachmentDigest == nil, basis.documents.isEmpty,
