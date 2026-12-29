@@ -246,6 +246,16 @@ struct HomeListIntent {
         return HomeOverviewQuery.key(String(value.1))
     }
 
+    /// A device slot without an endpoint cannot be an origin correction.
+    /// Keep the entire operand. Only the live alias table can bind it.
+    var rolelessReplacement: String? {
+        guard !quoted, !subject.ambiguous, subject.body.utf8.count <= 512 else { return nil }
+        let text = subject.body.lowercased()
+            .trimmingCharacters(in: .whitespacesAndNewlines.union(.init(charactersIn: ".。?!？！")))
+        let command = /(?:(?:please )?(?:set|change|switch) (?:the )?device(?: filter)? to\s+|请?(?:把|将)?设备(?:条件|筛选)?(?:改为|改成|换成)\s*)(.+)/
+        return text.wholeMatch(of: command).map { String($0.1) }
+    }
+
     /// A topic correction supplies a noun, not a device role. Only the
     /// caller's current search can make the distinction relevant.
     var topicClarification: String? {
@@ -381,10 +391,15 @@ struct HomeListIntent {
 extension ServerState {
     /// Match a short answer only when the caller has a pending question.
     /// Do not resolve partial aliases, a second filter or a changed topic.
-    func homeDeviceAnswer(_ intent: HomeListIntent, caller: UUID) -> HomeOverviewQuery.Participant? {
+    func homeDeviceAnswer(_ intent: HomeListIntent, caller: UUID, resolvingRole: Bool = false) -> HomeOverviewQuery.Participant? {
         guard !HomeReplyHistory.freshTopic(intent.language.text) else { return nil }
         // While answering a device question, a complete paired alias
         // takes precedence over interpreting any of its words as filters.
+        if let name = intent.rolelessReplacement {
+            guard resolvingRole, HomeCorrectionDevices(in: self).devices.contains(where: { $0.name.lowercased() == name })
+            else { return nil }
+            return .named(HomeOverviewQuery.key(name))
+        }
         let raw = intent.subject.body.trimmingCharacters(in: .whitespacesAndNewlines)
         if !intent.quoted, !raw.isEmpty, !intent.subject.ambiguous {
             let names = app.devices.filter { device in
@@ -547,7 +562,7 @@ extension ServerState {
             guard conversation.turns.indices.contains(index) else { return nil }
             let amendment = conversation.turns[index].question
             let turn = homeTurn(amendment, initial: false)
-            var answer = homeDeviceAnswer(turn.request, caller: device)
+            var answer = homeDeviceAnswer(turn.request, caller: device, resolvingRole: true)
             if turn.updatesTarget(), let id = turn.request.assignedTarget, let name = homeOverviewDeviceName(id) {
                 answer = .named(HomeOverviewQuery.key(name))
             }
@@ -558,7 +573,7 @@ extension ServerState {
             } else if turn.releasedRole != nil {
                 guard let amended = turn.editing(.origin, of: base, in: self, caller: device) else { return nil }
                 base = amended
-            } else if let answer, turn.request.topicClarification != nil {
+            } else if let answer, turn.request.topicClarification != nil || turn.request.rolelessReplacement != nil {
                 guard let amended = HomeMissingDevice(role: .origin, base: base).choosing(answer, in: self, caller: device)
                 else { return nil }
                 base = amended
@@ -577,7 +592,7 @@ extension ServerState {
         if let index = cursor.targetFilter {
             guard conversation.turns.indices.contains(index) else { return nil }
             let update = homeTurn(conversation.turns[index].question, initial: false)
-            let answer = homeDeviceAnswer(update.request, caller: device)
+            let answer = homeDeviceAnswer(update.request, caller: device, resolvingRole: true)
             if let edit = HomeListAmendment(conversation.turns[index].question, in: self) {
                 guard edit.role == .target, let changed = edit.applying(to: base, in: self, caller: device, restoring: restrictions)
                 else { return nil }
@@ -585,7 +600,7 @@ extension ServerState {
             } else if update.releasedRole != nil {
                 guard let amended = update.editing(.target, of: base, in: self, caller: device) else { return nil }
                 base = amended
-            } else if update.request.topicClarification != nil ||
+            } else if update.request.rolelessReplacement != nil || update.request.topicClarification != nil ||
                         (base.assignedTarget != nil && update.request.bareDeviceAnswer(answer)) {
                 guard let answer,
                       let amended = HomeMissingDevice(role: .target, base: base).choosing(answer, in: self, caller: device)

@@ -660,6 +660,33 @@ extension ServerState {
         }
 
         if turn.operation == .explanation { return .init(.general) }
+        func askForRole() -> HomeOverviewPage {
+            guard let cursor = record?.overviewCursor, let scope = record?.overviewScope,
+                  let selection = homeDeviceAnswer(intent, caller: device, resolvingRole: true),
+                  let source = originalHomeSearch(cursor, in: conversation, device: device),
+                  !cursor.exceptions,
+                  HomeMissingDevice(role: .origin, base: source).choosing(selection, in: self, caller: device) != nil,
+                  HomeMissingDevice(role: .target, base: source).choosing(selection, in: self, caller: device) != nil
+            else { return .unverifiedDevice() }
+            query.participant = selection
+            guard let id = query.resolveDevice(in: self, caller: device) else { return .init(.choose) }
+            var waiting = HomeOverviewPage(.choose)
+            waiting.devicePrompt = .previous(.init(scope: scope, cursor: cursor,
+                awaitingRole: .init(turn: conversation.turns.count, id: id)))
+            return waiting
+        }
+        // Route a replacement with a missing endpoint to the existing
+        // two-step question. Never take it as the answer to a different
+        // pending prompt or bind it to the caller by default.
+        if turn.operation == .progress, turn.writing == .none, intent.rolelessReplacement != nil,
+           let record, let cursor = record.overviewCursor, bound == nil,
+           record.generalIndices?.isEmpty != false, (record.generalTail ?? 0) == 0 {
+            guard cursor.restrictions?.role == .origin, cursor.restrictions?.assignedTarget != nil,
+                  record.pendingLookup == nil, record.pendingOrigin == nil,
+                  record.previousList == nil, record.lastWasDraft != true
+            else { return .unverifiedDevice() }
+            return askForRole()
+        }
         if let record, bound == nil, let cursor = record.overviewCursor,
            turn.operation == .progress, turn.writing == .none,
            let edit = HomeListAmendment(question, in: self) {
@@ -899,19 +926,7 @@ extension ServerState {
            !intent.bareDeviceAnswer(directDevice) { return .unverifiedDevice() }
         if !newTopic, !awaitingDevice, query.focus == .general || (dual && intent.nominalCorrection != nil),
            intent.topicClarification != nil || (dual && intent.bareDeviceAnswer(directDevice)) {
-            guard let cursor = saved, let scope = record?.overviewScope,
-                  let selection = homeDeviceAnswer(intent, caller: device),
-                  let source = originalHomeSearch(cursor, in: conversation, device: device),
-                  !cursor.exceptions,
-                  HomeMissingDevice(role: .origin, base: source).choosing(selection, in: self, caller: device) != nil,
-                  HomeMissingDevice(role: .target, base: source).choosing(selection, in: self, caller: device) != nil
-            else { return .unverifiedDevice() }
-            query.participant = selection
-            guard let id = query.resolveDevice(in: self, caller: device) else { return .init(.choose) }
-            var waiting = HomeOverviewPage(.choose)
-            waiting.devicePrompt = .previous(.init(scope: scope, cursor: cursor,
-                awaitingRole: .init(turn: conversation.turns.count, id: id)))
-            return waiting
+            return askForRole()
         }
         let answering = awaitingDevice || (saved != nil && intent.deviceAnswerOnly &&
             (query.focus == .general || intent.originCorrection != nil))
@@ -977,7 +992,7 @@ extension ServerState {
             let cursor = pending.cursor
             guard conversation.turns.indices.contains(selected.turn),
                   let source = originalHomeSearch(cursor, in: conversation, device: device),
-                  let name = homeDeviceAnswer(HomeListIntent(conversation.turns[selected.turn].question), caller: device),
+                  let name = homeDeviceAnswer(HomeListIntent(conversation.turns[selected.turn].question), caller: device, resolvingRole: true),
                   let amended = HomeMissingDevice(role: roleAnswer, base: source).choosing(name, in: self, caller: device),
                   (roleAnswer == .target ? amended.assignedTarget : amended.resolveDevice(in: self, caller: device)) == selected.id
             else { return .unverifiedDevice() }
