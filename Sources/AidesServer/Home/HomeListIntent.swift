@@ -25,7 +25,14 @@ struct HomeListIntent {
 
     init(_ question: String, devices: [(id: UUID, name: String)] = []) {
         let input = HomeReplyHistory.afterTopicBoundary(question) ?? question
-        let remainder = HomeOriginClause.unfilledOperand(in: input)
+        // A role noun can be the predicate of a named device. Only a
+        // complete two-role route proven against the current inventory
+        // takes precedence over an otherwise unbound description.
+        let missing = HomeOriginClause.unfilledOperand(in: input)
+        let pair = missing == nil || devices.isEmpty ? nil : HomeOriginClause.route(
+            input.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.init(charactersIn: ".?!。！？"))),
+            devices: devices)
+        let remainder = pair == nil ? missing : nil
         unfilledRole = remainder?.role
         let parsed = HomeWorkspaceLanguage.subject(remainder?.text ?? input)
         subject = parsed
@@ -45,7 +52,7 @@ struct HomeListIntent {
             // so both the full device name and every qualifier must parse.
             raw.replaceSubrange(prefix.range, with: origin ? "from " : "assigned to ")
         } else { changedDevice = nil }
-        let assignment = devices.isEmpty ? nil : HomeOriginClause.assignment(raw, devices: devices)
+        let assignment = pair ?? (devices.isEmpty ? nil : HomeOriginClause.assignment(raw, devices: devices))
         switch assignment {
         case let .resolved(source, id):
             originClause = source

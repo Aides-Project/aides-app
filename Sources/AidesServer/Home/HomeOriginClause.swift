@@ -171,10 +171,13 @@ extension HomeOriginClause {
     /// ("X as origin and target") contributes two independent constraints.
     /// Strip only the governed clause. Unconsumed names and unsupported
     /// modifiers must not fall back to matching the union of display names.
+    static func route(_ text: String, devices: [HomeTaskRoute.Device]) -> Assignment? {
+        guard let route = HomeTaskRoute(text, devices: devices) else { return nil }
+        return .resolved(Self(route: route), route.target)
+    }
+
     static func assignment(_ text: String, devices: [(id: UUID, name: String)]) -> Assignment? {
-        if let route = HomeTaskRoute(text, devices: devices) {
-            return .resolved(Self(route: route), route.target)
-        }
+        if let pair = route(text, devices: devices) { return pair }
         let targetCue = text.contains(/\b(?:target(?:ed|ing)?|assigned to|(?:scheduled )?to run on|sent to|both roles)\b|目标|指定|分配给|交给|执行设备/)
         let sites = Self.sites(in: text)
         guard targetCue || !sites.isEmpty else { return nil }
