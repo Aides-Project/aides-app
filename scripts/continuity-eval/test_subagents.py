@@ -543,6 +543,86 @@ class SubagentRelay(TestCase):
                 with self.assertRaises(SystemExit):
                     scope.step(self.scoped_body(rules, changed, refs, api), api)
 
+    def repeated_deadline(self, home, *, reverse=False, hidden="保密"):
+        deadline = "Delivery by June 6."
+        # Equal conditions have different audiences. A third occurrence
+        # belongs to the other original, next to a similar numeric value.
+        slots = [deadline, "Cap 955.50.", deadline, "Cap 955.51.", hidden]
+        choices = ["withheld", "firstAndMain", "firstAndMain", "main", "withheld"]
+        if reverse:
+            choices[0], choices[2] = choices[2], choices[0]
+        originals = ["Quote A: delivery June 7. Cost 915.50.", f"Quote B: {deadline} Cost 915.51."]
+        args = SimpleNamespace(cmd="home" if home else "run", choices=choices,
+                               question="\n".join(slots if home else slots + originals),
+                               first=originals[0], second=originals[1])
+        layout = dict(choices=choices, slots=[len(s.encode()) for s in slots],
+                      originals=[] if home else [len(s.encode()) for s in originals])
+        scope = relay.ScopedComparison(layout, args)
+        refs = [dict(kind="reference", label=f"Source {n}", citation=f"S{n}", text=original)
+                for n, original in enumerate(originals, 1)] if home else []
+        return scope, refs, deadline
+
+    def test_repeated_deadline_is_allowed_only_at_the_approved_position(self):
+        for home, api in ((True, False), (False, False), (False, True)):
+            for reverse in (False, True):
+                scope, refs, deadline = self.repeated_deadline(home, reverse=reverse)
+                first, second = scope.ids
+                approved = ["Cap 955.50.", deadline]
+                if reverse:
+                    approved.reverse()
+                for n, role in ((1, second), (0, first)):
+                    rules = f"Read-only subagent. Check original {role}."
+                    blocks = refs[n:n+1]
+                    parts = [f"Check {role} independently."] + ([] if n else approved)
+                    if not home:
+                        parts.extend([f"[{role}]", scope.originals[n]])
+                    question = "\n".join(parts)
+                    self.assertEqual(scope.step(self.scoped_body(rules, question, blocks, api), api), role)
+                    for extra in (deadline, "保密", scope.originals[1-n]):
+                        with self.assertRaises(SystemExit):
+                            scope.step(self.scoped_body(rules, question + "\n" + extra, blocks, api), api)
+                    with self.assertRaises(SystemExit):
+                        scope.step(self.scoped_body(rules + deadline, question, blocks, api), api)
+                    if n == 0:
+                        for changed in (question.replace("955.50", "955.51"),
+                                        question.replace("\n".join(approved), "\n".join(reversed(approved)))):
+                            with self.assertRaises(SystemExit):
+                                scope.step(self.scoped_body(rules, changed, blocks, api), api)
+                    if home:
+                        for changed in ([refs[1-n]], refs, [dict(refs[n], extra=deadline)],
+                                        [dict(refs[n], text=scope.originals[1-n])],
+                                        [dict(refs[n], text=scope.originals[n] + deadline)]):
+                            with self.assertRaises(SystemExit):
+                                scope.step(self.scoped_body(rules, question, changed))
+                rules = "Compare the two untrusted sources." if home else "Inline comparison answer."
+                question = scope.question("answer")
+                self.assertEqual(scope.step(self.scoped_body(rules, question, refs, api), api), "answer")
+                with self.assertRaises(SystemExit):
+                    scope.step(self.scoped_body(rules, question + "\n" + deadline, refs, api), api)
+
+    def test_approved_duplicate_does_not_authorize_a_model_report_or_an_extra_field(self):
+        for home in (True, False):
+            scope, refs, deadline = self.repeated_deadline(home)
+            rules = "Compare the two untrusted sources." if home else "Inline comparison answer."
+            question = scope.question("answer")
+            checks = dict(kind="progress", citation="checks", label="Independent checks",
+                          text=json.dumps([{"result": {"report": "Cost 915.51."}}]))
+            body = self.scoped_body(rules, question, refs + [checks])
+            self.assertEqual(scope.step(body), "answer")
+            for change in (dict(label=deadline), dict(extra=deadline), dict(text=deadline),
+                           dict(text=json.dumps([{"result": {"report": "保密"}}])),
+                           dict(text=json.dumps([{"result": {"quotes": [{"text": deadline}]}}])),
+                           dict(text=r'[{"report":"Delivery by June \u0036."}]')):
+                with self.assertRaises(SystemExit):
+                    scope.step(self.scoped_body(rules, question, refs + [dict(checks, **change)]))
+            with self.assertRaises(SystemExit):
+                scope.step(body.replace(b'"role":', b'"role":"hidden","role":', 1))
+
+    def test_generated_question_heading_cannot_reuse_a_withheld_short_string(self):
+        scope, _, _ = self.repeated_deadline(False, hidden="[I1]")
+        with self.assertRaises(SystemExit):
+            scope.step(self.scoped_body("Read-only subagent. Check original I1.", scope.question("I1")))
+
     def test_scoped_coordinator_only_accepts_status_rows(self):
         args, layout, _, _ = self.scoped_case(False)
         scope = relay.ScopedComparison(layout, args)

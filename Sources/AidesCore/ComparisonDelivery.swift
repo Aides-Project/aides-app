@@ -102,6 +102,7 @@ package struct ComparisonDraft: Equatable, Sendable {
     package let slots: [String]
     package var choices: [ComparisonDelivery.Audience?]
     package let block: Block?
+    private let matches: [OtherCopies]
     /// Local decision only. It cannot be encoded into a request or grant.
     package let requiresWithholding: Bool
     package var separateChecks = false
@@ -111,6 +112,7 @@ package struct ComparisonDraft: Equatable, Sendable {
         self.originals = originals
         self.mode = mode
         slots = Self.paragraphs(question)
+        matches = Self.locations(slots, originals: originals)
         choices = Array(repeating: nil, count: slots.count)
         let excluded = ModelInputAudience.isRestricted(question, planning: false)
         // Home reopens the sources independently. Don't let a question
@@ -154,6 +156,7 @@ package struct ComparisonDraft: Equatable, Sendable {
     package var delivery: ComparisonDelivery? {
         guard block == nil, choices.count == slots.count, !choices.contains(nil),
               !requiresWithholding || choices.allSatisfy({ $0 == .withheld }) else { return nil }
+        guard !disclosureConflict else { return nil }
         let selected: [ComparisonDelivery.Condition] = zip(slots, choices).compactMap { text, choice in
             guard let choice, choice != .withheld else { return nil }
             return .init(text: text, audience: choice)
@@ -185,5 +188,74 @@ package struct ComparisonDraft: Equatable, Sendable {
         let last = text[start...].trimmingCharacters(in: .whitespacesAndNewlines)
         if !last.isEmpty { sections.append(last) }
         return sections
+    }
+}
+
+extension ComparisonDraft {
+    /// The location of another copy is editor state. Neither its label nor
+    /// the local part itself is sent to the host for duplicate detection.
+    package struct OtherCopies: Equatable, Sendable {
+        package let local: Int
+        package let originals: [Int]
+        package let sent: [Int]
+    }
+
+    package var otherCopies: [OtherCopies] {
+        guard hasWithheld, slots.count == choices.count else { return [] }
+        return matches.compactMap { copy in
+            guard choices[copy.local - 1] == .withheld else { return nil }
+            let destinations = copy.sent.filter { isSent($0) }
+            guard !copy.originals.isEmpty || !destinations.isEmpty else { return nil }
+            return OtherCopies(local: copy.local, originals: copy.originals, sent: destinations)
+        }
+    }
+
+    private func isSent(_ number: Int) -> Bool {
+        choices[number - 1] != nil && choices[number - 1] != .withheld
+    }
+
+    /// Compare on this device only. Preserve all original bytes for preview,
+    /// signature and delivery. A sentence may end differently inside a quote.
+    private static func locations(_ slots: [String], originals: [String]) -> [OtherCopies] {
+        func key(_ text: String) -> String {
+            text.precomposedStringWithCompatibilityMapping.lowercased()
+                .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        }
+        let sources = originals.map(key)
+        let parts = slots.map(key)
+        return parts.indices.compactMap { index in
+            var part = parts[index]
+            while let last = part.last, ".。!?;".contains(last) { part.removeLast() }
+            if part.isEmpty { part = parts[index] }
+            let messages = sources.indices.filter { includes(part, in: sources[$0]) }
+            let others = parts.indices.filter { $0 != index && includes(part, in: parts[$0]) }
+            guard !messages.isEmpty || !others.isEmpty else { return nil }
+            return OtherCopies(local: index + 1, originals: messages.map { $0 + 1 }, sent: others.map { $0 + 1 })
+        }
+    }
+
+    private static func includes(_ part: String, in text: String) -> Bool {
+        guard let first = part.first, let last = part.last else { return false }
+        // Don't match 915 inside 8915 or a reference inside a longer code.
+        func token(_ c: Character) -> Bool { c.isASCII && (c.isLetter || c.isNumber || c == "_") }
+        var start = text.startIndex
+        while start < text.endIndex,
+              let range = text.range(of: part, options: .literal, range: start..<text.endIndex) {
+            let left = range.lowerBound
+            let right = range.upperBound
+            let joinsLeft = left != text.startIndex && token(first) && token(text[text.index(before: left)])
+            let joinsRight = right != text.endIndex && token(last) && token(text[right])
+            if !joinsLeft && !joinsRight { return true }
+            start = right
+        }
+        return false
+    }
+
+    package var disclosureConflict: Bool {
+        guard slots.count == choices.count else { return true }
+        if block == .recipient || requiresWithholding { return !otherCopies.isEmpty }
+        // Changing a picker cannot erase a confidentiality instruction.
+        guard !matches.isEmpty, ComparisonSupplement.forbidsSharing(question) else { return false }
+        return matches.contains { !$0.originals.isEmpty || $0.sent.contains(where: isSent) }
     }
 }

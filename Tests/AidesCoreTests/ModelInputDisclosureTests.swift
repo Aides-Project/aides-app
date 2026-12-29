@@ -234,3 +234,21 @@ extension ModelInputDisclosureTests {
         }
     }
 }
+
+extension ModelInputDisclosureTests {
+    @Test(arguments: [
+        ("此段只向负责合并的人开放，不对两个协作者开放。", "本次折扣只向负责合并的人开放。"),
+        ("请交给主答一份密封件，负责核查的人无权打开。", "核查人员只核对密封件的采购金额。"),
+        ("负责核第一份的除外。", "首单不计运费，偏远地区除外。"),
+        ("第二份的核价员除外。", "请给核价员显示两份的含税价。"),
+        ("看第一份的助手是唯一需要避开的。", "看第一份的助手是唯一获准修改格式的人。"),
+        ("这个编号对主答可见，对两位助手不可见。", "最后的总计对用户可见。"),
+        ("The addendum is accessible to the writer, but inaccessible to both helpers.", "This rebate is available to the writer, but not to the helpers."),
+        ("Except whoever checks the second bid.", "Check every expense except delivery."),
+        ("The line is invisible to the first reviewer.", "The supplier cannot open the sealed carton."),
+        ("The second assistant is the only one to avoid.", "Have the second assistant avoid double counting tax.")
+    ])
+    func visibilityDependsOnTheReaderNotTheirTitle(_ veto: String, _ positive: String) throws {
+        try directionDoesNotComeFromTheFirstMentionedRole(veto, positive)
+    }
+}

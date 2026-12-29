@@ -6,7 +6,46 @@ extension ComparisonDraft {
     var allPartsShared: Bool { !choices.isEmpty && choices.allSatisfy { $0 == .checksAndMain } }
 
     var reviewedSummary: String {
+        let copies = otherCopies
+        guard let first = copies.first else { return countSummary }
+        let notice = copies.count == 1 && first.originals.count + first.sent.count <= 3
+            ? copyNotice(first)
+            : ccText("Other copies of local text will also be sent. Check each part.",
+                     "留在本机的文字另有副本会发送，请核对各段去向。")
+        return notice + "\n" + countSummary
+    }
+
+    func copyNotice(_ copy: OtherCopies, blocked: Bool = false) -> String {
+        let prefix = mode == .home ? "S" : "I"
+        let originals = copy.originals.map { prefix + String($0) }
+        let parts = copy.sent.map(String.init)
+        let locations = ccText(
+            (originals + parts.map { "part " + $0 }).joined(separator: ", "),
+            (originals + parts.map { "第 " + $0 + " 段" }).joined(separator: "、"))
+        if blocked {
+            return ccText(
+                "Can’t send. Restricted text from part \(copy.local) also appears in \(locations). Edit the draft or change your selection.",
+                "暂不能发送。\(locations) 也包含第 \(copy.local) 段的受限文字。请修改草稿或调整选择。")
+        }
+        if originals.count == 1, parts.isEmpty {
+            return ccText(
+                "Part \(copy.local)’s text will be sent with \(locations). This copy stays on this Mac.",
+                "第 \(copy.local) 段的文字仍会随原文 \(locations) 发送。这份副本留在本机。")
+        }
+        return ccText(
+            "Part \(copy.local)’s text also goes with \(locations). This copy stays on this Mac.",
+            "第 \(copy.local) 段的文字也在 \(locations) 中，会按各自范围发送。这份副本留在本机。")
+    }
+
+    private var countSummary: String {
         if allPartsShared {
+            if choices.count == 1 {
+                return separateChecks ? ccText(
+                    "The main model and both assistants get this part. Change recipients to limit access.",
+                    "主答和两位助手都会收到这段补充。要限制谁能看到，请改选接收方。") : ccText(
+                    "The main model and any assigned assistant get this part. Change recipients to limit access.",
+                    "主答会收到这段补充。如有分工，每位助手也会收到。要限制谁能看到，请改选接收方。")
+            }
             let count = choices.count
             let parts = count == 1 ? "the one extra part" : "all \(count) extra parts"
             let who = separateChecks ? ccText(
@@ -74,6 +113,17 @@ struct ComparisonScopeEditor: View {
                 }
                 if let block = shown.block {
                     warning(block)
+                } else if shown.disclosureConflict, let copy = shown.otherCopies.first {
+                    Text(verbatim: shown.copyNotice(copy, blocked: true))
+                        .desktopUIFont(.callout, weight: .medium)
+                        .foregroundStyle(DesktopWarning())
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("comparison-copy-conflict")
+                } else if shown.disclosureConflict {
+                    Text(verbatim: ccText("Restricted text appears more than once. Review the originals and all copies before sending.",
+                                          "受限文字有多份副本。请核对原文和各段去向，移除受限内容后再发送。"))
+                        .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+                        .fixedSize(horizontal: false, vertical: true)
                 } else if let delivery = shown.delivery {
                     if shown.allPartsShared && shown.mode == .home {
                         explanation(shown.reviewedSummary)
@@ -228,9 +278,17 @@ struct ComparisonScopeEditor: View {
                 explanation(ccText("Change any part below. Reset all choices to use a bulk option.",
                                    "可逐段修改。要批量设置，请先重置全部选择。"))
             }
+            let copies = shown.otherCopies
+            let blocked = shown.disclosureConflict
             ForEach(shown.slots.indices, id: \.self) { index in
                 Divider()
                 slot(index, in: shown, prefix: prefix)
+                if !blocked, let copy = copies.first(where: { $0.local == index + 1 }) {
+                    Text(verbatim: shown.copyNotice(copy))
+                        .desktopUIFont(.callout, weight: .medium)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("comparison-copy-\(index + 1)")
+                }
             }
         }
     }
@@ -248,7 +306,10 @@ struct ComparisonScopeEditor: View {
         return VStack(alignment: .leading, spacing: 6) {
             Divider()
             heading(ccText("Who gets each part", "补充段落的去向"))
-            if shown.hasWithheld {
+            if !shown.otherCopies.isEmpty {
+                explanation(ccText("A local choice applies to this copy. Other copies follow their own recipients.",
+                                   "留在本机的选择只针对这一份。其他副本仍会按各自范围发送。"))
+            } else if shown.hasWithheld {
                 explanation(ccText(
                     "The model won’t see parts kept on this Mac or the instructions in them. Check that each step has what it needs.",
                     "仅留本机的段落不会发给模型，模型看不到其中的要求。请核对各项所需的条件是否齐全。"))
