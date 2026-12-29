@@ -9,6 +9,7 @@ struct TitleReadIntent {
         case named([String], kind: String?)
         case localized(String)
         case selected([String])
+        case localizedPair(String, String)
     }
     let source: Source
     let title: String

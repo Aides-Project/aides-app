@@ -15,6 +15,7 @@ extension TitleReadIntent {
             return .conflict
         }
         var parts = raw.split { "，,。.!！？?;；\n".contains($0) }.map { $0.trimmingCharacters(in: .whitespaces) }
+        if let comparison = comparePresence(parts) { return comparison }
         guard (1...4).contains(parts.count) else { return nil }
         if parts.count > 1, parts.last?.lowercased() == "please" { parts.removeLast() }
         // A repeated output restriction must agree with the requested column.
@@ -33,6 +34,34 @@ extension TitleReadIntent {
         }
         if parts.count == 1, let read = englishScalar(parts[0]) { return read }
         return localizedScalar(parts, lists: lists)
+    }
+
+    // Resolve the two list names separately against approved schema labels.
+    // An excluded title is a consistency check, never a second search.
+    private static func comparePresence(_ parts: [String]) -> Resolution? {
+        guard (3...5).contains(parts.count),
+              let owners = parts[0].wholeMatch(of: /(?:请)?(?:查|查询|查看|核对)(\p{Han}{1,32}?)[和与、](\p{Han}{1,32}?)(?:两[个张份])?(?:清单|列表|表)/)
+        else { return nil }
+        var clauses = parts.dropFirst()
+        if clauses.last?.wholeMatch(of: /(?:不用|无需|不要)(?:告诉我|给出|展示|列出)(?:具体)?(?:内容|正文|详情)/) != nil {
+            clauses = clauses.dropLast()
+        }
+        guard owners.1 != owners.2,
+              clauses.last?.wholeMatch(of: /分别(?:说|确认|告诉我|说明)(?:有没有|是否存在)/) != nil
+        else { return .conflict }
+        var title: String?
+        var excluded: String?
+        for part in clauses.dropLast() {
+            if let positive = part.wholeMatch(of: /(?:(?:想|要)?查的(?:标题)?|标题)[是为]\s*(.+)/),
+               let value = literal(positive.1), title == nil {
+                title = value
+            } else if let negative = part.wholeMatch(of: /不是\s*(.+)/),
+                      let value = literal(negative.1), excluded == nil {
+                excluded = value
+            } else { return .conflict }
+        }
+        guard let title, title != excluded else { return .conflict }
+        return .bound(Self(source:.localizedPair(String(owners.1), String(owners.2)), title:title, presence:true))
     }
 
     private static func englishScalar(_ phrase: String) -> Resolution? {

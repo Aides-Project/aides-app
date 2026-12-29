@@ -384,6 +384,9 @@ struct RecordRestriction: Equatable, Sendable {
             case .selected(let labels):
                 names = labels
                 owners = { op, name in op.explicit && (op.localListNoun == name || Self.names(op, name)) }
+            case .localizedPair(let left, let right):
+                names = [left, right]
+                owners = { op, name in op.localListNoun == name }
             case .localized(let noun):
                 names = [noun]
                 owners = { op, name in op.localListNoun == name }
