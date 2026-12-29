@@ -150,7 +150,13 @@ struct SubscriptionGuideScopeTests {
                 try await restored.restore(saved,latest:latest)
                 let reply = try restored.plan(.reply,model:model)
                 let recovered = try #require(rows.first?.1["preview"]?.text)
-                #expect(reply.input.blocks.contains { $0.text == recovered })
+                let page = try AppJSON.decoder().decode(RealComponentFixture.Page.self,from:Data(recovered.utf8))
+                let titles = page.items.compactMap { $0["title"]?.text }
+                let references = reply.input.blocks.filter { $0.kind == .reference }
+                #expect(!titles.isEmpty && references.count == 1)
+                #expect(!reply.input.blocks.contains { $0.text == recovered })
+                let visible = try JSONDecoder().decode([String:[String]].self,from:Data(try #require(references.first).text.utf8))
+                #expect(visible == ["titles":titles])
                 #expect(await latest().agentReceipts(claim.run.id).count == 1)
                 print("\(prefix) restored=true")
             }
