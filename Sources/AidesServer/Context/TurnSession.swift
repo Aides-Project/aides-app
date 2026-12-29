@@ -44,8 +44,9 @@ struct ReadConditions: Sendable {
         guard pages.contains(where: { $0.listStringFields.contains("title") }) else { return }
         let allowed: Set<SourceLocation>
         if let projection {
+            guard let field = projection.field else { forbidden = true; return }
             allowed = [projection.source]
-            pageViews[projection.source] = projection.field == "title" ? .titles : .pageField(projection.field)
+            pageViews[projection.source] = field == "title" ? .titles : .pageField(field)
         } else {
             var population = CloudListPopulation(lists: pages)
             allowed = population.resolve(raw)
@@ -78,7 +79,7 @@ struct ReadConditions: Sendable {
         let maximum: Int?
         enum Extent { case entire, prefix, firstPage }
         let extent: Extent
-        let field: String
+        let field: String?
         var entire: Bool { extent == .entire }
     }
     private(set) var projection: Projection?
@@ -215,7 +216,10 @@ struct ReadConditions: Sendable {
                     }
                     guard matches.count == 1, let op = matches.first,
                           width > 0, request.maximum != 0 else { forbidden = true; return }
-                    guard let column = request.column(op) else { forbidden = true; return }
+                    // Local views can be rendered with display-only labels.
+                    // An outbound projection needs one concrete schema key.
+                    let column = request.column(op)
+                    if cloudLists && column == nil { forbidden = true; return }
                     let goal = Projection(source: op.location, stride: width,
                                           maximum: request.maximum, extent: request.extent,
                                           field: column)

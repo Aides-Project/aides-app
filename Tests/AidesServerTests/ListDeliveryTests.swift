@@ -34,6 +34,54 @@ struct ListDeliveryTests {
         }
     }
 
+    @Test(arguments: [Example.field, .key])
+    func resumeUsesTheSameVerifiedOutput(_ sample: Example) async throws {
+        try await RealComponentFixture.isolated(syntheticSubscription:true) { f in
+            let (claim,sources,_) = try await SubagentFixture.submit(sample.question,fixture:f,solo:true)
+            let store = f.service.store
+            let latest: @Sendable () async -> ServerState = { await store.snapshot() }
+            let state = await latest()
+            let model = try #require(state.replyProfile(for:claim.run))
+            let request = try #require(state.context.requests[claim.run.id])
+            let base = try ChatContextPreparation.prepare(work:claim.run,model:model,snapshot:state)
+            func open(_ recovering: Bool) async throws -> TurnSession {
+                try await TurnSession(request,latest:latest,work:claim.run,model:model,registry:f.registry,
+                    base:base,recovering:recovering,componentStore:store,componentHost:f.service.host)
+            }
+            var turn = try await open(false)
+            _ = try turn.prepareLookup(model:model)
+            let offer = try #require(turn.offers.first { $0.op == "read_operation" })
+            let args: [String:CJ] = sample == .key ? ["ids":.array([.string("T42")])] :
+                ["filter":.object(["title":.string("Kite")])]
+            _ = try await turn.evaluate(RealComponentFixture.proposal(offer.handle,args),latest:latest)
+            let bytes = try AppJSON.encoder().encode(turn.evidence())
+            let saved = try AppJSON.decoder().decode(VerifiedEvidence.self,from:bytes)
+            let original = try turn.plan(.reply,model:model).input.blocks.filter { $0.kind == .reference }
+            var restored = try await open(true)
+            try await restored.restore(saved, latest:latest)
+            let reply = try restored.plan(.reply,model:model).input.blocks.filter { $0.kind == .reference }
+            #expect(reply == original && reply.map(\.text) == [sample.projection])
+            let conditions = ReadConditions(sample.question,operations:restored.catalog.operations,cloudLists:true)
+            let predicate = try #require(conditions.recordRestriction)
+            let op = try #require(restored.catalog.operations.first { $0.location == predicate.target })
+            let view = CloudListView.presence(predicate)
+            let record = try saved.checked(for:request)
+            var read = try #require(record.operations.first { $0.operation == .read_operation })
+            let rows = await latest().agentReceipts(claim.run.id)
+            let text = try #require(rows.first?.1["preview"]?.text)
+            let preview = try view.block(read,text:text,label:"Tasks",op:op,planning:true)
+            #expect(preview.text == #"{"matched":true}"# && preview.label.contains("verified exact"))
+            read.titleRestriction = nil
+            let unbound = try view.block(read,text:text,label:"Tasks",op:op,planning:true)
+            #expect(unbound.text == #"{"evidence":"incomplete"}"# && unbound.label == "Tasks")
+            let binding = try #require(sources.first { $0.package == .tasks })
+            var pending = try await open(true)
+            try await f.manage("remove",["binding":.id(binding.connector)])
+            await #expect(throws:(any Error).self) { try await pending.restore(saved,latest:latest) }
+            #expect(await latest().agentReceipts(claim.run.id).count == 1)
+        }
+    }
+
     private actor Receiver {
         let sample: Example
         let direct: Bool
