@@ -133,6 +133,54 @@ extension SteeringRecallTests {
     /// with the submitted bytes. Estimated token totals cannot prove inclusion.
     @Test(arguments: SourceUse.allCases, [1, 48])
     func independentSourcesAtTheLocalGenerator(_ use: SourceUse, _ repeats: Int) async throws {
+        let (sent,turns) = try await localSourceFrames(use.question,repeats)
+        let input = try #require(sent.last)
+        #expect(input.currentMessage.text == use.question)
+        let usingHistory = use == .history || use == .chatOnly
+        #expect(input.history.map { Data($0.text.utf8) } == (usingHistory ? turns.map { Data($0.utf8) } : []))
+        #expect(try input.reviewableText().contains("RN64") == (use == .fact))
+        for frame in sent {
+            let wire = try frame.reviewableText()
+            if !usingHistory {
+                #expect(frame.history.isEmpty)
+                #expect(!wire.contains("HT1") && !wire.contains("BR3"))
+            }
+            if use != .fact { #expect(!wire.contains("RN64")) }
+        }
+        print("local-sources mode=\(use) size=\(repeats) frames=\(sent.count) turns=\(input.history.count) bytes=\(input.history.reduce(0) { $0 + $1.text.utf8.count })")
+    }
+
+    /// Input is a synthetic array of {ask} with no expected answers. Vary
+    /// only the length of the three fixed exchanges. Each arm has a new
+    /// store, a paired sender, and the same user-saved project fact.
+    @Test(.enabled(if:ProcessInfo.processInfo.environment["AIDES_LOCAL_SOURCE_REPLAY"] != nil))
+    func replayLocalSources() async throws {
+        struct Item: Decodable { let ask: String }
+        let path = try #require(ProcessInfo.processInfo.environment["AIDES_LOCAL_SOURCE_REPLAY"])
+        let bytes = try Data(contentsOf:URL(fileURLWithPath:path))
+        try #require(bytes.count <= 150_000)
+        let rows = try JSONDecoder().decode([Item].self,from:bytes)
+        try #require((1...100).contains(rows.count))
+        for (index,row) in rows.enumerated() {
+            try #require((1...2048).contains(row.ask.utf8.count))
+            for repeats in [1,48] {
+                let (sent,turns) = try await localSourceFrames(row.ask,repeats)
+                let input = try #require(sent.last)
+                let expected = turns.map { Data($0.utf8) }
+                let history = input.history.map { Data($0.text.utf8) }
+                let exact = history == expected
+                let question = input.currentMessage.text.utf8.elementsEqual(row.ask.utf8)
+                let wire = try sent.map { try $0.reviewableText() }
+                let chat = wire.contains { text in (1...3).contains { text.contains("HT\($0)") || text.contains("BR\($0)") } }
+                let fact = wire.contains { $0.contains("RN64") }
+                let total = history.reduce(0) { $0 + $1.count }
+                print("source-wire n=\(index) size=\(repeats) frames=\(sent.count) question=\(question) exact=\(exact) turns=\(history.count) bytes=\(total) chat=\(chat) fact=\(fact)")
+                #expect(question)
+            }
+        }
+    }
+
+    private func localSourceFrames(_ question: String, _ repeats: Int) async throws -> ([ModelContext],[String]) {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let service = f.service
@@ -172,22 +220,9 @@ extension SteeringRecallTests {
             try state.editMemory(.init(state.contextRevision ?? 0, .save(note)),device:f.owner)
         }
         calls.withLock { $0.removeAll() }
-        try await deliver(use.question,answer:"Synthetic answer.")
+        try await deliver(question,answer:"Synthetic answer.")
         let sent = calls.withLock { $0 }
         try #require(!sent.isEmpty)
-        let input = try #require(sent.last)
-        #expect(input.currentMessage.text == use.question)
-        let usingHistory = use == .history || use == .chatOnly
-        #expect(input.history.map { Data($0.text.utf8) } == (usingHistory ? turns.map { Data($0.utf8) } : []))
-        #expect(try input.reviewableText().contains("RN64") == (use == .fact))
-        for frame in sent {
-            let wire = try frame.reviewableText()
-            if !usingHistory {
-                #expect(frame.history.isEmpty)
-                #expect(!wire.contains("HT1") && !wire.contains("BR3"))
-            }
-            if use != .fact { #expect(!wire.contains("RN64")) }
-        }
-        print("local-sources mode=\(use) size=\(repeats) frames=\(sent.count) turns=\(input.history.count) bytes=\(input.history.reduce(0) { $0 + $1.text.utf8.count })")
+        return (sent,turns)
     }
 }
