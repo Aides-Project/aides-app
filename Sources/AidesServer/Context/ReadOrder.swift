@@ -43,7 +43,7 @@ enum ReadOrder {
             }
             guard condition.trimmingCharacters(in:.whitespaces).wholeMatch(of:
                 /(?:please )?(?:ask (?:me|us)(?: first)?|(?:get|obtain|ask for|wait for) (?:my|our) (?:permission|consent|approval|confirmation))/) != nil else { return nil }
-            let verb = operation.replacing(/ (?:it|(?:this|the) (?:record|entry|row))$/,with:"")
+            let verb = operation.replacing(#/ (?:it|(?:this|the) (?:record|entry|row))$/#, with:"")
             if verb.wholeMatch(of: /(?:editing|changing|modifying|writing|updating|deleting|saving|making (?:any )?(?:edits?|changes?|modifications?|writes?|updates?|deletions?))/) != nil {
                 self = .mutation
             } else if verb.wholeMatch(of: /(?:checking|reading|opening|accessing|fetching|looking up)/) != nil {
