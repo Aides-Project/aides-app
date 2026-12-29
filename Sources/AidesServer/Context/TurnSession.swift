@@ -32,6 +32,9 @@ struct ReadConditions: Sendable {
     // A failed population proof excludes those storage operations only.
     // No instruction may restore them by changing a handle or a method.
     private var excludedCloudPages = Set<SourceLocation>()
+    // Resolve the output when the authorized addresses are known. The
+    // planner, delegated readers and final answer consume these same views.
+    fileprivate private(set) var pageViews = [SourceLocation: CloudListView]()
 
     private mutating func bindCloudPages(_ raw: String, operations: [ComponentContextRead]) {
         guard !forbidden, recordRestriction == nil else { return }
@@ -42,8 +45,17 @@ struct ReadConditions: Sendable {
         let allowed: Set<SourceLocation>
         if let projection {
             allowed = [projection.source]
+            pageViews[projection.source] = projection.field == "title" ? .titles : .pageField(projection.field)
         } else {
-            allowed = CloudListPopulation(lists: pages).resolve(raw)
+            var population = CloudListPopulation(lists: pages)
+            allowed = population.resolve(raw)
+            let compare = ListTitleComparison.requested(raw, lists: pages)
+            for op in pages where allowed.contains(op.location) {
+                if compare { pageViews[op.location] = .comparedTitles(offset: nil) }
+                else if population.titlesOnly || CloudListView.asksForTitles(raw, from: op) {
+                    pageViews[op.location] = .titles
+                }
+            }
         }
         excludedCloudPages.formUnion(pages.map(\.location).filter { !allowed.contains($0) })
         if operations.allSatisfy({ excludedCloudPages.contains($0.location) }) { forbidden = true }
@@ -66,7 +78,7 @@ struct ReadConditions: Sendable {
         let maximum: Int?
         enum Extent { case entire, prefix, firstPage }
         let extent: Extent
-        let titlesOnly: Bool
+        let field: String
         var entire: Bool { extent == .entire }
     }
     private(set) var projection: Projection?
@@ -203,9 +215,10 @@ struct ReadConditions: Sendable {
                     }
                     guard matches.count == 1, let op = matches.first,
                           width > 0, request.maximum != 0 else { forbidden = true; return }
+                    guard let column = request.column(op) else { forbidden = true; return }
                     let goal = Projection(source: op.location, stride: width,
                                           maximum: request.maximum, extent: request.extent,
-                                          titlesOnly: request.titlesOnly(op))
+                                          field: column)
                     rowCeiling = min(rowCeiling ?? width, goal.maximum ?? width)
                     projection = goal
                     continuation = .all
@@ -881,13 +894,12 @@ struct ReadConditions: Sendable {
         let maximum: Int?
         let extent: Projection.Extent
 
-        func titlesOnly(_ op: ComponentContextRead) -> Bool {
-            guard op.listStringFields.contains("title") else { return false }
+        func column(_ op: ComponentContextRead) -> String? {
             switch field {
-            case .named(_, let column): return column == "title"
+            case .named(_, let column): return op.projectionKey(column)
             case .localized(let label):
-                guard let noun = op.localListNoun, let title = op.localTitleLabel else { return false }
-                return label == noun + title
+                guard let noun = op.localListNoun, label.hasPrefix(noun) else { return nil }
+                return op.projectionKey(String(label.dropFirst(noun.count)))
             }
         }
 
@@ -1931,7 +1943,7 @@ struct TurnSession: Sendable {
             // A short question about two selected files still fits one local
             // reply. Extra sources alone should not trigger a planning pass.
             let selectedRead = available && (conditions?.recordRestriction != nil ||
-                catalog.operations.contains { $0.explicit && CloudListView.asksForTitles(question, from: $0) })
+                conditions?.titleComparison != nil || conditions?.pageViews.isEmpty == false)
             if !local && selection?.subagents == true && (selectedRead || question.utf8.count >= 120)
                 || question.utf8.count >= 240 || (severalDocuments && question.count >= 32)
                 || !SubagentMessage(question).menu.isEmpty { return true }
@@ -2566,13 +2578,10 @@ struct TurnSession: Sendable {
             (row.exactTitleRead && checked.contains { $0.target == target && $0.outcome == .noMatch &&
                 $0.points.first?.location == item.source }) {
             view = .presence(row)
-        } else if let goal = conditions?.projection, goal.titlesOnly {
-            guard goal.source == target else { throw CheckpointError() }
-            view = .titles
-        } else if CloudListView.asksForTitles(question, from:op) {
-            view = .titles
-        } else if ListTitleComparison.requested(question, lists: catalog.operations.filter(approvedCloudList)) {
-            view = .comparedTitles(offset: try titleSequence(op, through: item.source)?.lastOffset)
+        } else if let selected = conditions?.pageViews[target] {
+            if case .comparedTitles = selected {
+                view = .comparedTitles(offset: try titleSequence(op, through: item.source)?.lastOffset)
+            } else { view = selected }
         } else { return (item.label, item.text) }
         guard local || approvedCloudList(op), revision == op.revision,
               conditions?.permitsSource(.read_operation,target) == true,
@@ -2864,7 +2873,8 @@ struct TurnSession: Sendable {
 
     private func verifiedTitleProjection(_ read: Read) -> CJ? {
         guard !local, let restriction = conditions?.recordRestriction,
-              restriction.existenceCheck || restriction.exactTitleRead, let source = read.target,
+              restriction.existenceCheck || restriction.exactTitleRead ||
+              (restriction.singleID && restriction.requestedColumn != nil), let source = read.target,
               let op = try? catalog.operation(source), approvedCloudList(op),
               conditions?.permitsSource(.read_operation, source) == true,
               let point = read.points.first, provenance[point.location] == op.dependency,

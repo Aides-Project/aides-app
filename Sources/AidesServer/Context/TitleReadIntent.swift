@@ -174,7 +174,7 @@ struct TitleReadIntent {
         // question are a complete predicate. Both names still have to bind.
         let labels = parts.map { $0.trimmingCharacters(in: .whitespaces) }
         if let request = explicitTitleCheck(labels) { return request }
-        if let scope = presenceAcrossLists(labels) { return scope }
+        if let scope = presenceAcrossLists(labels.filter { !declinesHelpers($0) }) { return scope }
         if let first = labels.first, let pair = first.wholeMatch(of:
             /(?:请)?[仅只](?:用|查|使用|查看)(?:已经|已)?(?:选中|选择|勾选)(?:的)?\s*([\p{L}_-]{1,32}?)\s*[和与及、]\s*([\p{L}_-]{1,32})/) {
             guard labels.dropFirst().contains(where: { $0.contains("标题") }) else { return .notApplicable }
@@ -241,6 +241,9 @@ struct TitleReadIntent {
             /(?:please )?(?:(?:have|ask|let) (?:separate|two|2) (?:assistants|helpers|sub-?agents) (?:to )?)?(?:look|search|check) for (?:the )?exact title (.+?) in ([a-z0-9_-]{1,48}) and (?:in )?([a-z0-9_-]{1,48})/.ignoresCase()) {
             guard let title = literal(search.1), search.2.lowercased() != search.3.lowercased() else { return .conflict }
             let gap = body.dropFirst().joined(separator: " ").lowercased()
+            if gap.wholeMatch(of: /(?:confirm|report|tell me) which (?:list has|lists have) a match/) != nil {
+                return .bound(Self(source: .selected([String(search.2), String(search.3)]), title: title, presence: true))
+            }
             guard gap.wholeMatch(of:
                 /if (?:a|either) (?:list|table) is unavailable (?:leave it marked|mark it) (?:unchecked|unverified)/) != nil
             else { return .conflict }

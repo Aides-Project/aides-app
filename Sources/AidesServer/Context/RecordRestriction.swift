@@ -82,6 +82,12 @@ struct RecordRestriction: Equatable, Sendable {
             target = subject.address
             needsExactList = subject.address == nil
             exactRecordCommand = !needsExactList
+            if cloudLists, let field = subject.column {
+                guard let key = lists.first(where: { $0.location == subject.address })?.projectionKey(field)
+                else { target = nil; return }
+                requestedColumn = key
+                exactTitleRead = true
+            }
             return
         }
         // A key in a record slot is a restriction even when the user omits
@@ -138,6 +144,10 @@ struct RecordRestriction: Equatable, Sendable {
             lists.removeAll { !Self.names($0, name) }
             if lists.count == 1, let op = lists.first, op.effects == "read", !op.mutatingAction,
                op.descriptor["input"]?["properties"]?["ids"]?["type"] == .string("array") {
+                if cloudLists, body.contains(/\btitle of\b|\bits title[.?!]?$|标题吗?[。？?]?$/.ignoresCase()) {
+                    guard op.projectionKey("title") == "title" else { value = ""; return }
+                    requestedColumn = "title"
+                }
                 target = op.location
                 exactRecordCommand = true
             }
@@ -212,6 +222,7 @@ struct RecordRestriction: Equatable, Sendable {
                 tail.removeSubrange(clause.range)
             }
         }
+        var displayField: String?
         var addressed = false
         let chinese = marker.output.hasPrefix("标题") || marker.output.contains("叫")
         if chinese {
@@ -220,7 +231,8 @@ struct RecordRestriction: Equatable, Sendable {
             // projection of a field on this same installed collection.
             if let output = tail.firstMatch(of: /[，,。]\s*请?(?:告诉我|给我|列出|显示)(?:它的|该条的|当前)?(\p{L}{1,24})$/) {
                 let field = String(output.1)
-                lists.removeAll { !$0.localListFields.contains(field) }
+                // A field can never disambiguate two owners.
+                displayField = field
                 tail.removeSubrange(output.range)
             }
             // A delimited literal can precede a noun. Keep only the quoted
@@ -301,6 +313,14 @@ struct RecordRestriction: Equatable, Sendable {
         guard tail.wholeMatch(of: /[\p{L}\p{N} _-]{1,120}/) != nil, lists.count == 1,
               let action = lists.first, action.effects == "read", !action.mutatingAction,
               action.listStringFields.isEmpty || action.listStringFields.contains("title") else { value = ""; return }
+        if let displayField {
+            guard action.localListFields.contains(displayField) else { value = ""; return }
+            if cloudLists {
+                guard let key = action.projectionKey(displayField) else { value = ""; return }
+                requestedColumn = key
+                exactTitleRead = true
+            }
+        }
         if let (name, literal) = field {
             let keys = action.listStringFields.filter {
                 $0.lowercased() == name || $0.lowercased() == name + "s"
@@ -340,7 +360,7 @@ struct RecordRestriction: Equatable, Sendable {
     /// The literal may occupy only the title slot. Neither the localized
     /// noun nor a field name can identify a list or supply a missing grant.
     private static func describedRecord(_ raw: String, lists: [ComponentContextRead])
-        -> (address: SourceLocation?, title: String)? {
+        -> (address: SourceLocation?, title: String, column: String?)? {
         let slots = RecallPolicy.direct(raw, quoteMarker: "\u{fffc}")
         guard !raw.contains("\u{fffc}"), slots.filter({ $0 == "\u{fffc}" }).count == 1,
               let quoted = raw.firstMatch(of: /「([^」]+)」|“([^”]+)”|"([^"]+)"|『([^』]+)』/),
@@ -367,11 +387,13 @@ struct RecordRestriction: Equatable, Sendable {
         // Do not turn a missing table into a no-match result on some
         // other binding. Only a well-formed command needs a source prompt.
         let op = matches.count == 1 ? matches.first : nil
+        var column: String?
         if parts.count == 2 {
             guard let field = parts[1].wholeMatch(of: /\s*把(?:它的)?(\p{L}{1,24}?)(?:原样)?(?:抄|列|写|显示)给我\s*/),
                   op?.localListFields.contains(String(field.1)) != false else { return nil }
+            column = String(field.1)
         }
-        return (op?.location, String(literal))
+        return (op?.location, String(literal), column)
     }
 
     // Parse the owner(s), projection and row as separate slots. The only
@@ -397,6 +419,7 @@ struct RecordRestriction: Equatable, Sendable {
         var existence = false
         let owners: (ComponentContextRead, String) -> Bool
         var complete = false
+        var displayField: String?
         let read: TitleReadIntent?
         let explicitCloud = cloudLists && lists.allSatisfy(\.explicit)
         let project = explicitCloud ? TitleReadIntent.projected(raw) : nil
@@ -445,6 +468,7 @@ struct RecordRestriction: Equatable, Sendable {
                   source.localListFields.contains(String(edit.4)) else { return RowLookup() }
             names = [noun]
             title = String(edit.3)
+            if cloudLists { displayField = String(edit.4) }
             complete = true
             owners = { op, name in op.localListNoun == name }
         // An instruction about what to report on an empty result does
@@ -479,6 +503,7 @@ struct RecordRestriction: Equatable, Sendable {
                   let literal = literalName(String(item.2), raw:raw, marked:marked)
             else { return RowLookup() }
             let attribute = item.1.lowercased()
+            if cloudLists { displayField = attribute }
             names = [String(item.3)]
             title = literal
             owners = { op, noun in
@@ -488,7 +513,7 @@ struct RecordRestriction: Equatable, Sendable {
             }
         } else { return nil }
 
-        var lookup = RowLookup(title: title, existence: existence, complete: complete, column: read?.column, scoped: read != nil)
+        var lookup = RowLookup(title: title, existence: existence, complete: complete, column: read?.column ?? displayField, scoped: read != nil || displayField != nil)
         guard (1...2).contains(names.count), !names.contains("") else { return lookup }
         for (index, name) in names.enumerated() {
             let eligible = lists.filter { owners($0, name) }
@@ -816,6 +841,8 @@ struct RecordRestriction: Equatable, Sendable {
             tests.contains(.object(["field": .string(field), "op": .string("eq"), "value": literal]))
         }
     }
+
+    func verifiesID(_ row: CJ) -> Bool { singleID && row["id"] == .string(value) }
 
     func verifiesTitle(_ row: CJ) -> Bool {
         resolved && kind == .title && row["title"] == .string(value) &&

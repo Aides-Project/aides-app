@@ -71,10 +71,18 @@ enum ListTitleComparison {
             // recognized only in the assignment, never as page counts.
             var sources: [String]?
             var count: Int?
+            var throughEnd = false
             for part in text.split(whereSeparator: { ".,!?;，。！？；\n".contains($0) }) {
                 let clause = part.trimmingCharacters(in: .whitespaces)
                 // “列出共同标题和各自独有的标题” describes the output.
                 // Its two groups are not connector names.
+                if clause.wholeMatch(of: /(?:一直)?(?:翻|读|查|列)(?:到|至)(?:末页|最后一页)|(?:through|until) the last page/) != nil {
+                    // An end marker only refines an already complete pair
+                    // and width. It cannot supply either missing operand.
+                    guard !throughEnd else { return nil }
+                    throughEnd = true
+                    continue
+                }
                 if Self.output(clause) { continue }
                 if let names = Self.pair(clause) {
                     guard sources == nil else { return nil }

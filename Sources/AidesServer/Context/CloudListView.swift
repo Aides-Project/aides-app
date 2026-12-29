@@ -6,6 +6,7 @@ import Foundation
 enum CloudListView {
     case presence(RecordRestriction)
     case titles
+    case pageField(String)
     case comparedTitles(offset: Int?)
 
     /// A short read instruction and a single display column can be separate
@@ -53,6 +54,8 @@ enum CloudListView {
         var source = label
         if case .presence(let predicate) = self, predicate.singleTitleField != nil {
             source += " · verified exact title filter from this request"
+        } else if case .presence(let predicate) = self, predicate.singleID {
+            source += " · verified exact ID filter from this request"
         }
         return (source, String(decoding: try JSONEncoder.sortedComponent(result),as:UTF8.self))
     }
@@ -72,9 +75,10 @@ enum CloudListView {
         let result: CJ
         switch self {
         case .presence(let predicate):
-            guard predicate.existenceCheck || predicate.exactTitleRead, predicate.targets.contains(op.location),
+            let byID = predicate.singleID && predicate.requestedColumn(for: op.location) != nil
+            guard predicate.existenceCheck || predicate.exactTitleRead || byID, predicate.targets.contains(op.location),
                   try predicate.proof(for:read.fingerprint) == read.titleRestriction,
-                  rows.allSatisfy(predicate.verifiesTitle),
+                  byID ? total <= 1 && rows.allSatisfy(predicate.verifiesID) : rows.allSatisfy(predicate.verifiesTitle),
                   page["partial"] == .bool(rows.count < total) else { return nil }
             if !rows.isEmpty, let field = predicate.requestedColumn(for: op.location) {
                 guard op.listFieldNames.contains(field), rows.count == total,
@@ -85,6 +89,10 @@ enum CloudListView {
                 guard rows.isEmpty || predicate.existenceCheck else { return nil }
                 result = .object(["matched":.bool(!rows.isEmpty)])
             }
+        case .pageField(let key):
+            guard op.projectionKey(key) == key, rows.allSatisfy({ $0[key] != nil }) else { return nil }
+            result = planning ? .object(["returned":.int(rows.count)]) :
+                .object(["items":.array(rows.compactMap { row in row[key].map { .object([key:$0]) } })])
         case .titles, .comparedTitles:
             let titles = rows.compactMap { $0["title"]?.stringValue }
             guard titles.count == rows.count else { return nil }
