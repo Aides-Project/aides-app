@@ -122,10 +122,48 @@ struct HomeResearchStorageTests {
         #expect(state.context.calls.isEmpty)
     }
 
+    @Test func comparisonGrantCannotBeReadAsQuestionOnlyOrOrdinaryLookup() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let service = try await SubscriptionBudgetTests.subscriptionHost(f.service.host) { "" }
+        let model = try await SubscriptionBudgetTests.authorize(service, device: f.owner)
+        _ = try await service.enableCloudConnection(#require(model.connectionID), deviceID: f.owner)
+        let review = try await HomeResearchComparisonTests.approvedReview(service: service, owner: f.owner,
+            destination: f.chat.id, modelID: model.id, question: "Compare both quotes.")
+        try inspectEarlierHost(f, shouldRead: true, comparison: true)
+        let receipt = try await service.researchConfirm(review, device: f.owner)
+        try inspectEarlierHost(f, shouldRead: false, comparison: true)
+        let reopened = try await SubscriptionBudgetTests.subscriptionHost(f.service.host) { "" }
+        let state = await reopened.store.snapshot()
+        let pin = try #require(state.context.requests[receipt.id])
+        try pin.validateFormat()
+        #expect(pin.basisVersion == 4)
+        #expect(pin.basis?.workspaceRead?.hasSearchTargets == false)
+        #expect(try state.researchDetail(receipt.reference, device: f.owner).materials == review.materials)
+        for version in [1, 3] {
+            var downgraded = pin
+            downgraded.basisVersion = version
+            #expect(throws: (any Error).self) { try downgraded.validateFormat() }
+        }
+        var unbound = pin
+        unbound.homeResearch?.sourceEpoch = nil
+        #expect(throws: (any Error).self) { try unbound.validateFormat() }
+        var missing = pin
+        missing.selection?.workspaceSources = nil
+        #expect(throws: (any Error).self) { try missing.validateFormat() }
+        var reversed = pin
+        reversed.selection?.workspaceSources?.reverse()
+        #expect(throws: (any Error).self) { try reversed.validateFormat() }
+        var extra = pin
+        extra.selection?.lookup = true
+        #expect(throws: (any Error).self) { try extra.validateFormat() }
+    }
+
     /// Optional compatibility probe against an existing pre-feature binary.
     /// Its offline inspector opens SQLite read-only, without starting a server.
-    private func inspectEarlierHost(_ f: OperationFixture, shouldRead: Bool) throws {
-        guard let path = ProcessInfo.processInfo.environment["AIDES_HOME_RESEARCH_PREVIOUS_HOST"] else { return }
+    private func inspectEarlierHost(_ f: OperationFixture, shouldRead: Bool, comparison: Bool = false) throws {
+        let host = comparison ? "AIDES_HOME_COMPARISON_PREVIOUS_HOST" : "AIDES_HOME_RESEARCH_PREVIOUS_HOST"
+        guard let path = ProcessInfo.processInfo.environment[host] else { return }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: path)
         process.arguments = ["workspace-identity", "inspect"]
@@ -142,7 +180,10 @@ struct HomeResearchStorageTests {
         process.waitUntilExit()
         let reason = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
         #expect((process.terminationStatus == 0) == shouldRead)
-        if !shouldRead { #expect(reason.contains("Unsupported or incomplete context authorization record")) }
+        if !shouldRead {
+            #expect(reason.contains(comparison ? "research authorization is missing or changed" :
+                "Unsupported or incomplete context authorization record"))
+        }
         print("HomeResearch previous offline inspector, before confirmation", shouldRead,
               "exit", process.terminationStatus, reason)
     }

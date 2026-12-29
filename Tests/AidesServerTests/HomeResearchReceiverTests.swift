@@ -1,6 +1,7 @@
 import AidesCore
 @testable import AidesExecution
 @testable import AidesServer
+import Darwin
 import Foundation
 import Synchronization
 import Testing
@@ -119,7 +120,8 @@ struct HomeResearchReceiverTests {
         }
     }
 
-    private func isolated(jobClient: ModelClient = Receiver().client(), _ body: (Fixture) async throws -> Void) async throws {
+    private func isolated(jobClient: ModelClient = Receiver().client(), setupComparison: Bool = false,
+                          _ body: (Fixture) async throws -> Void) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let host = try AidesServer.Host(environment: [
@@ -141,6 +143,8 @@ struct HomeResearchReceiverTests {
             var chat = target
             chat.messages = [Message("Private note QR32.", role: .user), Message("Draft KM71.", role: .assistant)]
             state.app.chats = [chat, other]
+            // Ordinary source turns must not inherit private global defaults.
+            if setupComparison { return }
             state.app.settings.preference = "Prefer style PV54."
             state.app.settings.preferenceRevision += 1
             let note = ContextNote(scope: .global, topic: "Tides", value: "Use tide station JD42.")
@@ -216,6 +220,11 @@ struct HomeResearchReceiverTests {
     private final class Receiver: Sendable {
         private let bodies = Mutex<[Data]>([])
         var sent: [Data] { bodies.withLock { $0 } }
+        private let handoff: (@Sendable (Data) async throws -> String)?
+
+        init(handoff: (@Sendable (Data) async throws -> String)? = nil) {
+            self.handoff = handoff
+        }
 
         func client(_ reply: ProviderReply = .textWithTool,
                     answer: String = HomeResearchReceiverTests.report,
@@ -227,10 +236,12 @@ struct HomeResearchReceiverTests {
             }, exchangeLines: { request, receive in
                 let body = try #require(request.httpBody)
                 self.bodies.withLock { $0.append(body) }
-                #expect(request.url?.absoluteString == ChatGPTPlan.resource + "/responses")
+                try #require(request.url?.absoluteString == ChatGPTPlan.resource + "/responses")
+                try #require(request.httpMethod == "POST")
                 try await beforeReply()
+                let text = try await self.handoff?(body) ?? answer
                 var count = 0
-                for line in try reply.events(answer: answer) {
+                for line in try reply.events(answer: text) {
                     try await receive(line)
                     count += line.count
                 }
@@ -362,11 +373,12 @@ struct HomeResearchReceiverTests {
         func release() { gate.continuation.finish() }
     }
 
-    private func waitUntil(_ condition: () async -> Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(10)
+    private func waitUntil(seconds: Int = 10, interval: Duration = .milliseconds(10),
+                           _ condition: () async -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(seconds)
         while !(await condition()) {
             try #require(ContinuousClock.now < deadline, "Timed out waiting for a runner transition")
-            try await Task.sleep(for: .milliseconds(10))
+            try await Task.sleep(for: interval)
         }
     }
 
@@ -455,6 +467,42 @@ struct HomeResearchReceiverTests {
 }
 
 extension HomeResearchReceiverTests {
+    @Test func noComparisonDowngradeAndNoSourceDiscoveryForTheOtherDevice() async throws {
+        try await isolated(setupComparison: true) { f in
+            let preview = try await HomeResearchComparisonTests.approvedReview(service: f.service,
+                owner: f.owner.deviceID, destination: f.target.id, modelID: f.route.modelID, question: "Compare both quotes.")
+            let proposal = preview.proposal
+            let request = HomeResearchSourceRequest(workspaceID: proposal.workspaceID, chatID: proposal.chatID,
+                                                    modelID: proposal.modelID, query: "Quote")
+            let before = await f.service.store.snapshot()
+            let materials = try await f.read(f.post("compare/search", request), as: [HomeResearchMaterial].self)
+            let others = try await f.read(f.post("compare/search", request, as: f.peer), as: [HomeResearchMaterial].self)
+            #expect(others.isEmpty)
+            #expect(Set(materials.map(\.source)) == Set(proposal.sources ?? []))
+            let single = try await f.preview()
+            let denied = try await [
+                f.post("preview", proposal), f.post("confirm", preview),
+                f.post("compare/preview", f.proposal), f.post("compare/confirm", single),
+                f.post("compare/preview", proposal, as: f.peer), f.post("compare/confirm", preview, as: f.peer)
+            ]
+            for response in denied {
+                #expect(response.status.code >= 400 && response.status.code < 500)
+            }
+            let review = try await f.read(f.post("compare/preview", proposal), as: HomeResearchReview.self)
+            let after = await f.service.store.snapshot()
+            #expect(before.runs.count == after.runs.count && before.context.calls.count == after.context.calls.count)
+            let receipt = try await f.read(f.post("compare/confirm", review), as: HomeResearchSummary.self)
+            let retry = try await f.read(f.post("compare/confirm", review), as: HomeResearchSummary.self)
+            #expect(receipt.reference == retry.reference)
+            let state = await f.service.store.snapshot()
+            #expect(state.runs.count == before.runs.count + 1 && state.context.calls.count == before.context.calls.count)
+            let peerDetail = try await f.post("detail", receipt.reference, as: f.peer)
+            #expect(peerDetail.status != .ok)
+            let cancelled = try await f.read(f.post("cancel", receipt.reference), as: HomeResearchSummary.self)
+            #expect(cancelled.status == .cancelled && !cancelled.dispatched)
+        }
+    }
+
     @Test func forgedOrReplayedReviewsCannotChangeAnyApprovedField() async throws {
         try await isolated { f in
             let base = f.proposal
@@ -912,3 +960,183 @@ extension HomeResearchReceiverTests {
         }
     }
 }
+
+#if DEBUG && !canImport(MLX)
+extension HomeResearchReceiverTests {
+    /// The caller creates a new private session and runs this test under a
+    /// network-denying sandbox. Nothing here accepts a caller-supplied question.
+    private final class OfflineSession: Sendable {
+        enum Failure: Error { case invalidSession, invalidFile, expired }
+        let comparison: Bool
+        let timeout: Int
+        let answer = Mutex<Data?>(nil)
+        private let directory: Int32
+        var question: String {
+            comparison
+                ? "The exhibition opens June 8. Which quote leaves at least one full day for setup and what still needs confirmation?"
+                : HomeResearchReceiverTests.question
+        }
+        var materials: [String] {
+            comparison ? ["Quote A: delivery June 6, installation time not confirmed.",
+                          "Quote B: delivery June 9, setup included."] : []
+        }
+
+        init() throws {
+            let env = ProcessInfo.processInfo.environment
+            guard let path = env["AIDES_RESEARCH_SESSION"],
+                  path.wholeMatch(of: #/\/private\/tmp\/aides-home-research-[a-zA-Z0-9_-]{8,64}/#) != nil,
+                  env["TMPDIR"] == path + "/", env["AIDES_ENABLE_MLX"] == "0",
+                  let mode = env["AIDES_RESEARCH_CASE"], ["single", "comparison"].contains(mode),
+                  let seconds = Int(env["AIDES_RESEARCH_TIMEOUT"] ?? ""), (1...600).contains(seconds)
+            else { throw Failure.invalidSession }
+            let fd = open(path, O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_RDONLY)
+            guard fd >= 0 else { throw Failure.invalidSession }
+            var info = stat()
+            guard fstat(fd, &info) == 0, info.st_uid == getuid(), info.st_mode == (S_IFDIR | 0o700) else {
+                close(fd)
+                throw Failure.invalidSession
+            }
+            directory = fd
+            comparison = mode == "comparison"
+            timeout = seconds
+        }
+
+        deinit { close(directory) }
+
+        // Compare every wire field with an independently constructed fixture.
+        // Publish the original bytes, without headers or reserialization.
+        private func validate(_ request: Data) throws {
+            let blocks = materials.enumerated().map {
+                ContextBlock(.reference, citation: "S\($0.offset + 1)", label: "Source \($0.offset + 1)", text: $0.element)
+            }
+            let instructions = comparison ? ServerState.comparisonInstructions : ServerState.homeResearchInstructions
+            let context = ModelContext(applicationInstructions: instructions,
+                currentMessage: .init(role: .user, text: question)).including(blocks, localOnly: false, removalOrder: [])
+            let messages = try WireMessage.encodeConversation(context, textBlockType: .inputText)
+            let input = try JSONSerialization.jsonObject(with: JSONEncoder().encode(messages))
+            let expected: [String: Any] = ["model": "gpt-example", "stream": true, "store": false,
+                                            "instructions": context.applicationInstructions, "input": input]
+            let actual = try JSONSerialization.jsonObject(with: request)
+            guard try JSONSerialization.data(withJSONObject: actual, options: .sortedKeys) ==
+                    JSONSerialization.data(withJSONObject: expected, options: .sortedKeys)
+            else { throw Failure.invalidFile }
+        }
+
+        func publish(_ data: Data, as name: String) throws {
+            let staging = UUID().uuidString
+            let fd = openat(directory, staging, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+            guard fd >= 0 else { throw Failure.invalidFile }
+            let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            try file.write(contentsOf: data)
+            try file.close()
+            guard renameatx_np(directory, staging, directory, name, UInt32(RENAME_EXCL)) == 0 else {
+                throw Failure.invalidFile
+            }
+        }
+
+        func submit(_ request: Data) async throws -> String {
+            try validate(request)
+            var info = stat()
+            guard fstatat(directory, "response.txt", &info, AT_SYMLINK_NOFOLLOW) != 0, errno == ENOENT else {
+                throw Failure.invalidFile
+            }
+            try publish(request, as: "request.json")
+            let deadline = ContinuousClock.now + .seconds(timeout)
+            while ContinuousClock.now < deadline {
+                try Task.checkCancellation()
+                guard fstatat(directory, "cancel", &info, AT_SYMLINK_NOFOLLOW) != 0, errno == ENOENT else {
+                    throw Failure.expired
+                }
+                let fd = openat(directory, "response.txt", O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW)
+                if fd < 0 {
+                    guard errno == ENOENT else { throw Failure.invalidFile }
+                    try await Task.sleep(for: .milliseconds(75))
+                    continue
+                }
+                let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+                defer { try? file.close() }
+                guard fstat(fd, &info) == 0, info.st_uid == getuid(), info.st_mode == (S_IFREG | 0o600),
+                      info.st_nlink == 1, (1...16_384).contains(info.st_size),
+                      let bytes = try file.read(upToCount: 16_385), bytes.count == info.st_size,
+                      !bytes.contains(0), let text = String(data: bytes, encoding: .utf8),
+                      text.utf8.elementsEqual(bytes), !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                else { throw Failure.invalidFile }
+                answer.withLock { $0 = bytes }
+                return text
+            }
+            throw Failure.expired
+        }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_RESEARCH_HANDOFF"] == "synthetic"))
+    func offlineResearchHandoff() async throws {
+        let session = try OfflineSession()
+        let receiver = Receiver(handoff: { try await session.submit($0) })
+        try await isolated(jobClient: receiver.client(.text), setupComparison: session.comparison) { f in
+            let path = session.comparison ? "compare/" : ""
+            let proposal: HomeResearchProposal
+            if session.comparison {
+                let prepared = try await HomeResearchComparisonTests.approvedReview(service: f.service,
+                    owner: f.owner.deviceID, destination: f.target.id, modelID: f.route.modelID, question: session.question)
+                proposal = prepared.proposal
+            } else {
+                proposal = f.proposal
+            }
+            let initial = await f.service.store.snapshot()
+            let review = try await f.read(f.post(path + "preview", proposal), as: HomeResearchReview.self)
+            try #require(review.proposal == proposal && review.proposal.question == session.question)
+            try #require(review.route == f.route && review.route.method == .chatGPTSubscription)
+            try #require((review.materials ?? []).map(\.text) == session.materials)
+            try #require(review.materials?.map(\.source) == proposal.sources)
+            let checked = await f.service.store.snapshot()
+            try #require(checked.runs.count == initial.runs.count && checked.context.calls.count == initial.context.calls.count)
+            let receipt = try await f.read(f.post(path + "confirm", review), as: HomeResearchSummary.self)
+            let ref = receipt.reference
+            try #require(ref.requestID == proposal.requestID && receipt.chatID == f.target.id)
+            try #require(receipt.status == .queued && !receipt.dispatched && receiver.sent.isEmpty)
+            let worker = Task { await f.service.jobs.start() }
+            do {
+                try await waitUntil(seconds: session.timeout + 10, interval: .milliseconds(100)) {
+                    await f.service.store.snapshot().runs.first { $0.id == ref.taskID }?.status.isTerminal == true
+                }
+            } catch {
+                worker.cancel()
+                await worker.value
+                throw error
+            }
+            worker.cancel()
+            await worker.value
+            let detail = try await f.detail(ref)
+            try #require(detail.summary.status == .completed && detail.summary.dispatched)
+            try #require(detail.summary.reference == ref && detail.question == proposal.question)
+            try #require(detail.materials == review.materials)
+            try #require(receiver.sent.count == 1)
+            let request = try #require(receiver.sent.first)
+            let answer = try #require(session.answer.withLock { $0 })
+            try #require(detail.answer?.utf8.elementsEqual(answer) == true)
+
+            // Reopen and read the original receipt. Do not confirm, retry or
+            // start another runner. The two fixture setup turns are separate.
+            let reopened = try await f.reopen()
+            let recovered = try await reopened.researchDetail(ref, device: f.owner.deviceID)
+            try #require(recovered.summary.reference == ref && recovered.summary.status == .completed)
+            try #require(recovered.summary.inputMessageID == receipt.inputMessageID && recovered.summary.route == f.route)
+            try #require(recovered.materials == review.materials && recovered.question == proposal.question)
+            try #require(recovered.answer?.utf8.elementsEqual(answer) == true)
+            let state = await reopened.store.snapshot()
+            try #require(state.runs.count == initial.runs.count + 1 && state.context.calls.count == initial.context.calls.count + 1)
+            let calls = state.context.calls.values.filter { $0.taskID == ref.taskID }
+            try #require(calls.count == 1 && calls.first?.purpose == .reply && calls.first?.modelID == f.route.modelID)
+            try #require(calls.first?.dispatchedAt != nil && calls.first?.receivedAt != nil)
+            let report: [String: Any] = [
+                "status": "completed", "taskID": ref.taskID.uuidString, "requestID": ref.requestID.uuidString,
+                "inputMessageID": receipt.inputMessageID.uuidString, "reopenedSameTask": true,
+                "sources": session.materials.count, "calls": calls.count, "setupCalls": initial.context.calls.count,
+                "requestSHA256": LocalImport.digest(request), "responseSHA256": LocalImport.digest(answer),
+                "requestBytes": request.count, "responseBytes": answer.count
+            ]
+            try session.publish(JSONSerialization.data(withJSONObject: report), as: "summary.json")
+        }
+    }
+}
+#endif
