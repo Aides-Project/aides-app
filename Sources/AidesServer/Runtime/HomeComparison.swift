@@ -5,7 +5,7 @@ import Foundation
 /// The planner sees the shared question and opaque source numbers. Only a
 /// closed vocabulary can cross into the two single-source requests.
 struct HomeComparison: Sendable {
-    enum Focus: String, Sendable {
+    enum Focus: String, Sendable, CaseIterable {
         case terms, amounts, schedule, constraints, evidence
         var instruction: String {
             switch self {
@@ -162,5 +162,35 @@ extension SubagentSession {
         }
         try policy.validate(state)
         return policy
+    }
+}
+
+extension HomeComparison {
+    /// Fail at preview, before the planner learns the question, if a required
+    /// original could not be sent whole. No independent clip or broad fallback.
+    static func preflight(_ original: ModelContext, model: ModelProfile) throws {
+        let question = original.currentMessage
+        guard original.blocks.count == 2, !SubagentMessage.declined(question.text) else {
+            throw StorageError("Review the question and the read-only checks together.")
+        }
+        let lookup = ContextBudget(model: model, purpose: .lookup)
+        func validate(_ input: ModelContext) throws {
+            guard lookup.accommodates(input),
+                  try ContextPurpose.estimatedCost(input.reviewableText()) <= 16_000 else {
+                throw ModelExecutionError.inputLimit
+            }
+        }
+        try validate(ModelContext(applicationInstructions: planner, currentMessage: question))
+        for block in original.blocks {
+            for focus in Focus.allCases {
+                try validate(ModelContext(applicationInstructions: instructions + "\n" + focus.instruction,
+                    currentMessage: question).including([block], localOnly: false, removalOrder: []))
+            }
+        }
+        let final = ModelContext(applicationInstructions: synthesis, currentMessage: question)
+            .including(original.blocks, localOnly: false, removalOrder: [])
+        guard ContextBudget(model: model, purpose: .reply).accommodates(final) else {
+            throw ModelExecutionError.inputLimit
+        }
     }
 }

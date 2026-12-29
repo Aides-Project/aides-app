@@ -214,8 +214,14 @@ extension ServerState {
                            outputTokens: result.output.outputTokens, networkBytes: result.output.networkBytes)
         else { return false }
         if let row = context.calls[result.id], row.purpose == .lookup, row.subagent?.researchSource != nil {
-            context.calls[result.id]?.researchResultDigest = try? TaskBasis.fingerprint(
-                SubagentProtocol.object(result.output.text))
+            // Invalid JSON and rejected proposals still cost a call. Only a
+            // well-formed selection can establish a new research phase.
+            if row.subagent?.researchSource == 0 {
+                context.calls[result.id]?.researchResultDigest = try? HomeComparison(result.output.text).receipt
+            } else {
+                context.calls[result.id]?.researchResultDigest = try? TaskBasis.fingerprint(
+                    SubagentProtocol.object(result.output.text))
+            }
         }
         return true
     }

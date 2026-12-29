@@ -152,3 +152,78 @@ struct HomeSubagentGrantTests {
         }
     }
 }
+
+extension HomeSubagentGrantTests {
+    @Test func thePlannerCannotOverrideADeclineOrAChangedLimit() async throws {
+        try await isolated { f in
+            let original = f.comparison.proposal
+            let denied = HomeResearchProposal(workspaceID: original.workspaceID, requestID: UUID(),
+                chatID: original.chatID, modelID: original.modelID,
+                question: "Compare these yourself. Do not use assistants.", sources: original.sources, subagents: .v1)
+            let before = await f.service.store.snapshot()
+            await #expect(throws: (any Error).self) {
+                try await f.service.researchPreview(denied, device: f.owner.deviceID)
+            }
+            let after = await f.service.store.snapshot()
+            #expect(before.context.calls.count == after.context.calls.count && after.runs.count == before.runs.count)
+        }
+    }
+
+    @Test func everyReservationConsumesItsOwnBudgetAndIdentityEvenOnInterruption() async throws {
+        try await isolated { f in
+            let proposal = f.proposal(.v1, sources: try #require(f.comparison.proposal.sources))
+            let review = try await f.service.researchPreview(proposal, device: f.owner.deviceID)
+            let receipt = try await f.service.researchConfirm(review, device: f.owner.deviceID)
+            let claim = try #require(try await f.service.store.claimQueuedReply())
+            var state = await f.service.store.snapshot()
+            let model = claim.run.modelID
+            let planner = SubagentDispatch(id: nil, round: 1, digest: String(repeating: "a", count: 64), researchSource: 0)
+            func check(_ source: Int, id: UUID = UUID(), round: Int = 1) -> SubagentDispatch {
+                .init(id: id, round: round, digest: planner.digest, researchSource: source)
+            }
+            func reserve(_ job: SubagentDispatch?, to target: UUID? = nil) throws -> UUID {
+                let id = UUID()
+                try state.reserveCall(id, for: claim, purpose: job == nil ? .reply : .lookup,
+                                      modelID: target ?? model, subagent: job)
+                state.context.calls[id]?.dispatchedAt = .now
+                return id
+            }
+            #expect(throws: (any Error).self) { try reserve(check(1)) }
+            #expect(throws: (any Error).self) { try reserve(nil) }
+            #expect(throws: (any Error).self) { try reserve(planner, to: UUID()) }
+            let call = try reserve(planner)
+            #expect(throws: (any Error).self) { try reserve(planner) }
+            #expect(throws: (any Error).self) { try reserve(check(1)) }
+            for decision in [#"{"action":"solo"}"#, #"{"unexpected":"content"}"#] {
+                let original = state
+                let text = ModelOutput(text: decision, inputTokens: 12, outputTokens: 6)
+                let received = state.receive(.init(id: call, output: text), for: claim.owner)
+                #expect(received)
+                #expect(throws: (any Error).self) { try reserve(check(1)) }
+                if decision.contains("unexpected") {
+                    #expect(throws: (any Error).self) { try reserve(nil) }
+                }
+                state = original
+            }
+            let output = ModelOutput(text: #"{"spawn":[{"source":"S1","focus":"terms"},{"source":"S2","focus":"terms"}]}"#,
+                                     inputTokens: 13, outputTokens: 11)
+            let received = state.receive(.init(id: call, output: output), for: claim.owner)
+            #expect(received)
+            let first = UUID()
+            _ = try reserve(check(1, id: first))
+            #expect(throws: (any Error).self) { try reserve(check(1)) }
+            #expect(throws: (any Error).self) { try reserve(check(2, id: first)) }
+            #expect(throws: (any Error).self) { try reserve(check(2, round: 2)) }
+            #expect(throws: (any Error).self) { try reserve(check(3)) }
+            _ = try reserve(check(2))
+            _ = try reserve(nil)
+            #expect(throws: (any Error).self) { try reserve(nil) }
+            #expect(throws: (any Error).self) { try reserve(planner) }
+            #expect(state.researchDelivery(receipt.id).requestsSent == 4)
+            #expect(state.consumedLookups(for: receipt.id) == 0)
+            try state.validateSubagentCalls()
+            state.context.calls[call] = nil
+            #expect(throws: (any Error).self) { try state.validateSubagentCalls() }
+        }
+    }
+}

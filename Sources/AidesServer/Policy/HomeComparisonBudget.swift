@@ -31,6 +31,10 @@ extension ServerState {
             if slot != 0 {
                 guard planner?.receivedAt != nil, planner?.researchResultDigest != nil else { throw invalid }
             }
+            if (1...consent.maximumChildren).contains(slot) {
+                let solo = try TaskBasis.fingerprint(["action": "solo"])
+                guard planner?.researchResultDigest != solo else { throw invalid }
+            }
             if row.purpose == .review {
                 guard let reviewer = pin.basis?.reviewer, reviewer.provider.isLocal, row.modelID == reviewer.id,
                       reviews.insert(slot).inserted else { throw invalid }

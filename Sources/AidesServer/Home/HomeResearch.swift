@@ -208,7 +208,11 @@ extension ServerState {
             try researchMaterials($0, for: chat.id, device: device, route: route)
         }
         if let materials {
-            _ = try Self.researchInput(question: text, id: proposal.requestID, materials: materials, model: model)
+            let original = try Self.researchInput(question: text, id: proposal.requestID, materials: materials, model: model)
+            if proposal.subagents != nil {
+                do { try HomeComparison.preflight(original, model: model) }
+                catch { throw Abort(.badRequest, reason: "Check the question, approved originals and model capacity.") }
+            }
         }
         let review = HomeResearchReview(proposal: proposal, token: token, chatTitle: chat.title, route: route,
             contextRevision: scope.revision, preferenceRevision: app.settings.preferenceRevision, materials: materials)
