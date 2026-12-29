@@ -89,7 +89,8 @@ struct SubscriptionRecall {
     // require corroboration. Never fall back from a single precise hit to
     // a shorter shared suffix. Equally strong, inconsistent chains abstain.
     private static func namedSlots(_ candidates: [Int: String], question: String,
-                                   subject: HistoryQuery, turns: [[Message]], order: [UUID: Int]) -> Set<Int>? {
+                                   subject: HistoryQuery, turns: [[Message]], order: [UUID: Int],
+                                   checked: inout Set<Int>) -> Set<Int>? {
         guard (2...8).contains(candidates.count) else { emit(.singleNameHit); return nil }
         let keys = Set(subject.searchTerms)
         let words = HistoryQuery.orderedWords(question)
@@ -138,6 +139,16 @@ struct SubscriptionRecall {
                 emit(.uncertainRevision)
                 return nil
             }
+            // The earlier occurrence may establish the subject without
+            // being a decision by this user. Keep it out of the request.
+            if verified.count < 2, candidates.count == 2,
+               let first = candidates.keys.min(), let last = candidates.keys.max(),
+               last == first + 1, winner.contains(first), !verified.contains(first),
+               TaskContext.adjacentResponse(turns[first][1], reply: turns[last][0]),
+               address.independentChoice(turns[last][0].text, after: turns[first][0].text) {
+                checked.insert(first)
+                return [last]
+            }
             winner = verified
         }
         guard winner.count >= 2 else { emit(.uniqueExactHit); return nil }
@@ -181,6 +192,32 @@ struct SubscriptionRecall {
         // itself a word boundary (e.g. a document with a similar name).
         private static func decisionPredicate(_ suffix: Substring) -> Bool {
             suffix.contains(/^的?(?:原|新|最终|最新)?(?:决定|选择|调整|改动)(?:$|[，,。；;]|(?:我(?:们)?)?(?:现在|已(?:经)?|先|暂时)?(?:撤回|取消|撤销|作废|收回|改|定|选|是|为))/)
+        }
+
+        // An attributed statement and a later first-hand choice can be
+        // about exactly the same thing. Use the former only for a second
+        // independently authorized address match. The latter must name its
+        // own subject, field and final value, not adopt an earlier proposal.
+        func independentChoice(_ text: String, after earlier: String) -> Bool {
+            let prior = RecallPolicy.direct(earlier)
+            guard let hit = prior.range(of: address), !prior[hit.upperBound...].contains(address),
+                  prior[..<hit.lowerBound].contains(/(?:^|[，,。；;把将])\s*$/),
+                  endsField(prior[hit.upperBound...]), let line = UserDecision.assertion(text),
+                  line.hasPrefix(name), !line.dropFirst(name.count).contains(name) else { return false }
+            let body = line.dropFirst(name.count)
+            let action: Substring
+            if body.hasPrefix("的" + field) {
+                action = body.dropFirst(field.count + 1)
+            } else {
+                guard let property = body.range(of: field),
+                      body[..<property.lowerBound].contains(/[，,。；;]这是$/),
+                      Self.decisionPredicate(body[property.upperBound...]) else { return false }
+                action = body[..<property.lowerBound]
+            }
+            guard let clause = action.split(whereSeparator: { "，,。；;".contains($0) }).first,
+                  let decision = clause.wholeMatch(of:
+                    /(?:我(?:本人|们)?)?(?:最终|最后)(?:选[定择]?|决定用|定[为成])([^的和与或、]{1,32})/) else { return false }
+            return !decision.1.contains(/前者|后者|上次|之前|原来|第|这个|那个|照旧/)
         }
 
         // Ordinals count original complete exchanges, never a filtered
@@ -541,7 +578,7 @@ struct SubscriptionRecall {
         guard !candidates.isEmpty else { emit(.noHit); return nil }
         let anchors: Set<Int>
         if identifiers.isEmpty {
-            guard let named = Self.namedSlots(candidates, question: topic, subject: query, turns: turns, order: order) else { return nil }
+            guard let named = Self.namedSlots(candidates, question: topic, subject: query, turns: turns, order: order, checked: &checked) else { return nil }
             anchors = named
         } else {
             anchors = Set(candidates.keys)

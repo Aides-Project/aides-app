@@ -1182,15 +1182,12 @@ struct SubscriptionHistoryReplayTests {
             (instructionByValue, "松塔剧场的侧门颜色的决定作废，还没重新选。", own, true, true),
             (instructionByValue, "松塔剧场的侧门颜色不再按银灰办，最终选择待定。", own, true, true),
             (instructionByValue, together, own, false, false),
-            ("客户说，" + instructionByValue, together, own, true, false),
             ("西" + instructionByValue, together, own, true, false),
             ("松塔剧场的侧门颜色标签按照样稿制作。", together, own, true, false),
             ("松塔剧场的侧门颜色按钮设为灰色。", together, own, true, false),
             (instruction, together, ask, true, true),
             (instruction, choice, ask, true, true),
             ("我" + instruction, choice, ask, true, true),
-            ("负责人的意见是，" + instruction, choice, ask, true, false),
-            ("同事说，" + instruction, together, ask, true, false),
             ("转述『" + instruction + "』", choice, ask, true, false),
             (en, selected, check, true, true),
             (en, selected, "Check my final choice of side entrance for Cedar Theatre. Report any cancellation.", true, true),
@@ -1261,6 +1258,35 @@ struct SubscriptionHistoryReplayTests {
             #expect(data["ok"] as? Bool == true && data["executionWireMatches"] as? Bool == true)
             #expect(sent.filter { $0 < 12 } == (include ? [0,1,2,3,10,11] : [0,1,2,3]), "scenario \(index)")
             #expect(sent.count <= 12 && data["calls"] as? Int == 1)
+        }
+    }
+
+    @Test func aReportedChoiceAndAnIndependentPersonalChoiceAreDifferentEvidence() async throws {
+        let prior = "先把松塔剧场的侧门颜色定成银灰，等我确认。"
+        let own = "松塔剧场的侧门颜色，最后我本人定的是哪一个？"
+        let question = "请核对松塔剧场的侧门颜色，我最后亲自选定的是什么？订单已经提交了吗？分别说决定和进度。"
+        let final = "松塔剧场的侧门颜色最后选深蓝，这是新决定，先不要下单。"
+        let restated = "松塔剧场最后选深蓝，这是侧门颜色的新决定，先不要下单。"
+        let cases = [
+            ("客户说，松塔剧场的侧门颜色按银灰办，这是我正式选的。先别动手。", final, own, true, true),
+            ("负责人的意见是，" + prior, restated, question, true, true),
+            ("同事说，" + prior, final, question, true, true),
+            ("同事说，" + prior, final, question, false, false),
+            ("同事说，" + prior, "同事说，" + final, question, true, false),
+            ("同事说，" + prior, "如果" + final, question, true, false),
+            ("同事说，" + prior, "松塔剧场的侧门颜色最后选后者。", question, true, false),
+            ("同事说，" + prior, "松塔剧场的侧门颜色标签最后选深蓝。", question, true, false),
+            ("同事说，" + prior, "松塔剧场最后选深蓝，这是后门颜色的新决定。", question, true, false)
+        ]
+        for (index, item) in cases.enumerated() {
+            let story = Story(id:.number(index), turns:[[item.0, "好。"],[item.1, "收到。"]] +
+                Array(repeating:["换个数字。","订单已提交。"], count:9), ask:item.2, peer:false)
+            let raw = try await replay(story, window:32768, text:false, lookup:item.3)
+            let row = try #require(JSONSerialization.jsonObject(with:raw) as? [String:Any])
+            let sent = try #require(row["sent"] as? [Int])
+            #expect(row["ok"] as? Bool == true && row["executionWireMatches"] as? Bool == true)
+            #expect(!sent.contains(0) && !sent.contains(1))
+            #expect(sent.filter { $0 < 4 } == (item.4 ? [2,3] : []), "case \(index)")
         }
     }
 
