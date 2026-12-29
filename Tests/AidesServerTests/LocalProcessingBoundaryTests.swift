@@ -14,14 +14,28 @@ enum ArithmeticScope {
         "Both reviewers may proceed.",
         "Reference TX571."
     ].joined(separator: "\n")
+
+    static func verifySharing(_ delivery: ComparisonDelivery) {
+        let parts = question.components(separatedBy: "\n")
+        #expect(delivery.conditions.map(\.text) == parts)
+        #expect(delivery.conditions.allSatisfy { $0.audience == .checksAndMain })
+        for role: ComparisonDelivery.Role in [.first, .second, .answer] {
+            let text = delivery.question(for: role)
+            #expect(parts.allSatisfy(text.contains))
+        }
+        let plan = delivery.question(for: .planning)
+        #expect(!parts.contains(where: plan.contains))
+    }
 }
 
 struct LocalProcessingBoundaryTests {
     @Test(.enabled(if: RealComponentFixture.enabled), arguments: [SubagentFixture.Route.openai, .subscription])
     func arithmeticLimitsInline(_ route: SubagentFixture.Route) async throws {
-        var draft = ComparisonDraft(question: ArithmeticScope.question, originals: ["Lark costs 870 credits.", "Finch costs 910 credits."], mode: .inline)
+        var draft = ComparisonDraft(question: ArithmeticScope.question,
+            originals: ["Lark costs 870 credits.", "Finch costs 910 credits."], mode: .inline)
         draft.shareAll()
         let delivery = try #require(draft.delivery)
+        ArithmeticScope.verifySharing(delivery)
         let question = delivery.question(for: .answer)
         try await RealComponentFixture.isolated(syntheticSubscription: route == .subscription,
                                                 syntheticResponses: route == .openai) { f in

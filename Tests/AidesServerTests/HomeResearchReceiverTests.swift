@@ -2514,13 +2514,15 @@ extension HomeResearchReceiverTests {
     private static let excludeAnswer = [
         "主答不能看两份原文，只能拿到核对结果。",
         "The model writing the final answer must not receive either original.",
+        "The model writing the final answer must not receive this code. Leave it out of the numerical sum.",
         "核对员能看附记，最后撰写报告的模型连看都不可以。"
     ]
     private static let excludeReviewers = [
         "我的备注仅供主答阅读，两位核对助手都不应收到。",
         "Only the person preparing the final answer may read my note. Neither reviewer may see it.",
         "I authorize the writer but neither of the two assistants to read this addendum.",
-        "The person assigned the first offer has no access to my supplement."
+        "The person assigned the first offer has no access to my supplement.",
+        "Leave this code out of the numerical sum. Neither reviewer may see it."
     ]
     private static let excludePlanning = [
         "规划阶段不得使用交货代号。",
@@ -2770,10 +2772,11 @@ extension HomeResearchReceiverTests {
     }
 
     @Test func arithmeticLimitsHome() async throws {
-        try await checkComparisonAdmission(ArithmeticScope.question, allowed: true)
+        try await checkComparisonAdmission(ArithmeticScope.question, allowed: true, inspect: ArithmeticScope.verifySharing)
     }
 
-    private func checkComparisonAdmission(_ question: String, allowed: Bool) async throws {
+    private func checkComparisonAdmission(_ question: String, allowed: Bool,
+                                          inspect: @escaping @Sendable (ComparisonDelivery) -> Void = { _ in }) async throws {
         try await isolated(setupComparison: true) { f in
             let base = try await HomeResearchComparisonTests.approvedReview(service: f.service,
                 owner: f.owner.deviceID, destination: f.target.id, modelID: f.route.modelID,
@@ -2795,6 +2798,7 @@ extension HomeResearchReceiverTests {
                 let pin = try #require(state.context.requests[summary.id])
                 #expect(pin.basis?.lookupScope == .noDiscovery)
                 #expect(pin.homeResearch?.delivery == delivery)
+                inspect(try #require(pin.homeResearch?.delivery))
                 #expect(summary.status == .queued && summary.requestsSent == 0)
             } else {
                 #expect(response.status == .badRequest)
