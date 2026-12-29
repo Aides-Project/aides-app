@@ -356,6 +356,7 @@ struct RecordBindingTests {
             "只查卡片表里有没有标题为 North 的卡片，没有就说没有。",
             "我想确认，卡片里有名为「North」的记录吗？",
             "Check the card titled North in \(name), not East. What is its hue?",
+            "Please check \(name) for a card titled North and tell me if there is no match.",
             "Look in \(name) for a card titled North. If it isn't there, don't search anywhere else.",
             "Please look in \(name) for the exact title North. If nothing matches, let me know."
         ] {
@@ -375,6 +376,17 @@ struct RecordBindingTests {
             #expect(both.permitsPage(op,input:input("North")))
             #expect(!both.permitsPage(op,input:input("East")))
             #expect(ReadConditions(pair,operations:[op]).forbidden)
+        }
+        let reversed = ReadConditions("Check \(lists[1].component) and \(name) separately for a record titled North. Tell me which lists have it.",operations:lists)
+        #expect(reversed.recordRestriction?.existenceCheck == true)
+        for op in lists { #expect(reversed.permitsPage(op,input:input("North"))) }
+        for unsafe in [
+            "Check \(name) for a task titled North and tell me if there is no match.",
+            pair + " Check East too.",
+            "Check \(name) and \(name) separately for an entry titled North. Tell me which lists have it."
+        ] {
+            let rejected = ReadConditions(unsafe,operations:lists)
+            #expect(rejected.forbidden, "\(unsafe)")
         }
         let field = ReadConditions("Get the hue of the card titled East in \(name).",operations:lists)
         #expect(field.recordRestriction?.requestedColumn == "hue")

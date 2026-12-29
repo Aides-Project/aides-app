@@ -477,22 +477,6 @@ struct RecordRestriction: Equatable, Sendable {
             if cloudLists { displayField = String(edit.4) }
             complete = true
             owners = { op, name in op.localListNoun == name }
-        // An instruction about what to report on an empty result does
-        // not condition the read. Check the named table AND record kind.
-        } else if raw == direct, raw.utf8.count <= 1024,
-                  let query = marked.wholeMatch(of: /\s*(?:please )?(?:check|search|look in) ([\p{L}\p{N}_ -]{1,96}?) for (?:a|an|the) ([a-z_-]+) (?:titled|called|named) ([\p{L}\p{N}_-]{1,120})(?:[,.]\s*|\s+and\s+)(?:tell me|let me know|say so) if (?:there(?:['’]s| is) no match|nothing matches)[.!?]?\s*/.ignoresCase()) {
-            let address = String(query.1)
-            guard !address.contains(/\b(?:or|and|not|except|if|unless|without|instead)\b/.ignoresCase()) else { return RowLookup() }
-            names = [address]
-            title = String(query.3)
-            existence = true
-            complete = true
-            let noun = query.2.lowercased()
-            owners = { op, name in
-                guard let collection = op.descriptor["execution"]?["collection"]?.text.lowercased(),
-                      collection == noun || collection == noun + "s" else { return false }
-                return Self.names(op,name)
-            }
         } else if marked.contains(chinese) {
             guard raw == direct, raw.utf8.count <= 2048,
                   let match = marked.wholeMatch(of: /\s*(?:请|帮我)?(?:查一下[，,])?[只仅]?在?\s*([\p{L}]{1,48})[里中]\s*(?:都?查(?:一下)?\s+|(有没有)(?:一条)?(?:正好)?叫\s*)([A-Za-z][A-Za-z0-9_-]{0,119})\s*的?(?:[，,]\s*(?:分别)?告诉我有没有)?[。？?]?\s*/)

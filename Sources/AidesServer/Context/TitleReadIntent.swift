@@ -177,10 +177,24 @@ struct TitleReadIntent {
             let pair = direct.contains(/\b(?:exists?|appears?)\s+in\s+(?:both\s+)?[\p{L}\p{N}_-]{1,48}\s+and\b|在\s*[\p{L}\p{N}_-]{1,48}\s*[和与及、]\s*[\p{L}\p{N}_-]{1,48}\s*(?:是否存在|有没有|是否有)/.ignoresCase())
             return title || pair ? .conflict : .notApplicable
         }
+        // Bind a complete request before interpreting conjunctions as
+        // list separators. A response on a miss supplies no second target.
+        if let query = raw.wholeMatch(of: /\s*(?:please )?(?:check|search|look in) ([\p{L}\p{N}_ -]{1,96}?) for (?:a|an|the) ([a-z_-]+) (?:titled|called|named) ([\p{L}\p{N}_-]{1,120})(?:[,.]\s*|\s+and\s+)(?:tell me|let me know|say so) if (?:there(?:['’]s| is) no match|nothing matches)[.!?]?\s*/.ignoresCase()), raw == RecallPolicy.direct(raw) {
+            let address = String(query.1)
+            guard !address.contains(/\b(?:or|and|not|except|if|unless|without|instead)\b/.ignoresCase()) else { return .conflict }
+            return .bound(Self(source: .named([address], kind: query.2.lowercased()),
+                               title: String(query.3), presence: true))
+        }
         let parts = raw.split { "，,。.!！？?;；\n".contains($0) }
         // A source restriction, a single shared title and one yes/no
         // question are a complete predicate. Both names still have to bind.
         let labels = parts.map { $0.trimmingCharacters(in: .whitespaces) }
+        // The complete per-list construction has explicit address
+        // boundaries. Preserve multiword names for exact host binding.
+        if labels.count == 2, case .perList = clause(labels[1]),
+           let pair = combine([clause(labels[0]), .perList]) {
+            return .bound(pair)
+        }
         if let request = EnglishPresence.resolve(raw, clauses: labels) { return request }
         if let request = explicitTitleCheck(labels) { return request }
         if let scope = presenceAcrossLists(labels.filter { !declinesHelpers($0) }) { return scope }
