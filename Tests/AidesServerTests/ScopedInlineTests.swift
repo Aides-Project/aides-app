@@ -522,7 +522,32 @@ struct ScopedInlineTests {
 #endif
 
 #if DEBUG
+enum ArithmeticScope {
+    static let question = [
+        "Check the prices and compare the two offers.",
+        "The model that synthesizes the reports must leave this code out of the numerical sum.",
+        "Both reviewers may proceed.",
+        "Reference TX571."
+    ].joined(separator: "\n")
+}
+
 extension ScopedInlineTests {
+    @Test(arguments: [SubagentFixture.Route.openai, .subscription])
+    func arithmeticLimitsInline(_ route: SubagentFixture.Route) async throws {
+        var draft = ComparisonDraft(question: ArithmeticScope.question, originals: Self.originals, mode: .inline)
+        draft.shareAll()
+        let delivery = try #require(draft.delivery)
+        let question = delivery.question(for: .answer)
+        try await RealComponentFixture.isolated(syntheticSubscription: route == .subscription,
+                                                syntheticResponses: route == .openai) { f in
+            let (claim, _, _) = try await SubagentFixture.submit(question, fixture: f, grants: "none",
+                                                                billing: route, delivery: delivery)
+            let state = await f.service.store.snapshot()
+            #expect(state.context.requests[claim.run.id]?.selection?.delivery == delivery)
+            #expect(state.context.calls.isEmpty)
+        }
+    }
+
     private static let privateSupplements = [
         "Compare delivery dates.", "Do not show the following supplement to either reviewer.", "CedarDraft719."
     ]

@@ -2765,12 +2765,20 @@ extension HomeResearchReceiverTests {
         ("Use this line only when computing the total. Use only this message.", false)
     ])
     func comparisonConditionIsNotTheOnlySource(_ condition: String, _ allowed: Bool) async throws {
+        let question = ["Check the costs and compare these two estimates.", condition, "Reference TX571."].joined(separator: "\n")
+        try await checkComparisonAdmission(question, allowed: allowed)
+    }
+
+    @Test func arithmeticLimitsHome() async throws {
+        try await checkComparisonAdmission(ArithmeticScope.question, allowed: true)
+    }
+
+    private func checkComparisonAdmission(_ question: String, allowed: Bool) async throws {
         try await isolated(setupComparison: true) { f in
             let base = try await HomeResearchComparisonTests.approvedReview(service: f.service,
                 owner: f.owner.deviceID, destination: f.target.id, modelID: f.route.modelID,
                 question: ComparisonWire.question)
             let originals = try #require(base.materials).map(\.text)
-            let question = ["Check the costs and compare these two estimates.", condition, "Reference TX571."].joined(separator: "\n")
             var draft = ComparisonDraft(question: question, originals: originals, mode: .home)
             draft.shareAll()
             let delivery = try #require(draft.delivery)
