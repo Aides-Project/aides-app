@@ -18,20 +18,9 @@ struct SubagentMessage: Sendable {
 
     init(_ text: String) {
         original = text
-        // A fully parsed exact-title question has a single shared literal.
-        // In particular, quotes around the shared selector are not records.
-        if case .bound = TitleReadIntent.parse(text) {
-            parts = [text]
-            evidence = 0..<0
-            return
-        }
-        let rows = Self.clauses(text)
-        parts = rows
-        // Only short, explicit directives at the outside edges can be
-        // shared. An instruction embedded between two records stays private.
-        let first = rows.firstIndex { !Self.directive($0) } ?? rows.endIndex
-        let last = rows.lastIndex { !Self.directive($0) }.map { $0 + 1 } ?? rows.endIndex
-        evidence = first..<last
+        let layout = Self.sections(text)
+        parts = layout.parts
+        evidence = layout.evidence
     }
 
     var canProject: Bool { !parts.isEmpty && (evidence.count <= 1 || !menu.isEmpty) }
@@ -55,7 +44,7 @@ struct SubagentMessage: Sendable {
             guard evidence.count <= 1 else { throw SubagentProtocol.Invalid() }
             return original
         }
-        if source == nil && (evidence.isEmpty || (parts.count == 1 && !Self.hasFields(parts[0]))) {
+        if source == nil && evidence.isEmpty {
             return original
         }
         var chosen: Int?
@@ -124,70 +113,67 @@ struct SubagentMessage: Sendable {
         String(fold(text).filter { $0.isLetter || $0.isNumber })
     }
 
-    private static func hasFields(_ text: String) -> Bool {
-        text.contains(where: { ":：=「“\"{[|".contains($0) })
-    }
-
-    private static func directive(_ text: String) -> Bool {
-        var line = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if line.last == ":" || line.last == "：" { line.removeLast() }
-        guard line.utf8.count <= 300, !hasFields(line) else { return false }
-        // Two declarative values prefixed by the same imperative are still
-        // two payloads. Restrict shared numeric text to overt constraints.
-        if line.contains(where: \.isNumber) {
-            return line.lowercased().contains(/^(?:only|limit|at most|no more than|do not|never|最多|不得|不要|仅限|不超过)/)
+    /// A section starts only at a source marker. All intervening text belongs
+    /// to that source, including revisions, continued lines and internal
+    /// punctuation. A sentence boundary alone never creates a source ID.
+    private static func sections(_ text: String) -> (parts: [String], evidence: Range<Int>) {
+        let empty = ([String](), 0..<0)
+        guard text.utf8.count <= 32_768, !text.utf8.contains(0),
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return empty }
+        let original = ([text], 0..<0)
+        if case .bound = TitleReadIntent.parse(text) { return original }
+        let value = text as NSString
+        let all = NSRange(location: 0, length: value.length)
+        func matches(_ pattern: String) -> [NSRange] {
+            guard let expression = try? NSRegularExpression(pattern: pattern) else { return [] }
+            return expression.matches(in: text, range: all).map { $0.range(at: 1) }
         }
-        return line.lowercased().contains(/^(?:(?:please\s+)?(?:check|read|look up|tell|compare|compute|verify|review|analy[sz]e|show|find|report|list|summari[sz]e|identify|explain|cite|return|give|use|only|never|do not|don't|avoid|without|respect|which|what|how|can you|could you)\b|请|只[能允许用看读需查列要]|仅|不得|不要|禁止|勿|别|不能|核对|比较|对比|分别|分析|检查|验证|指出|计算|列出|总结|说明|找出|给出|判断|根据|用中文|用英文)/)
-    }
-
-    private static func clauses(_ text: String) -> [String] {
-        guard text.utf8.count <= 32_768, !text.utf8.contains(0) else { return [] }
-        var rows = [String]()
-        var start = text.startIndex
-        var position = start
-        func emit(_ end: String.Index) {
-            let row = String(text[start..<end]).trimmingCharacters(in: .whitespacesAndNewlines)
-            if !row.isEmpty { rows.append(row) }
-            start = end
+        let boundary = #"(?:^|[\r\n。；;:：!?！？|，,]|[.][ \t]+)[ \t]*"#
+        let list = #"(?:[-*•][ \t]+|#{1,5}[ \t]+)?"#
+        let stem = #"(?:(?i:vendor|supplier|quote|offer|quotation|project|source|material|bid|record|option|case|plan|proposal|document|team|contract|report|item)[ \t]+|报价单?|供应商|项目|资料|材料|文档|方案|记录|报告|合同|团队|标书|来源)"#
+        let index = #"(?:[A-Z甲乙丙丁一二三四五六七八九十]|\d{1,2})"#
+        let mark = #"(?:[【\[(（]?[ \t]*"# + index + #"[ \t]*[】\])）]?)"#
+        let name = #"(?:\p{L}[\p{L}\d_-]{0,24})"#
+        let end = #"(?=[ \t]*(?:[，,:：=、.。|（(【\-—\r\n]|$)|[ \t]+(?i:rev(?:ision)?|v\d|version|报价|修订))"#
+        let numbered = #"(?:\d{1,2}[.、)][ \t]+|[①②③④⑤⑥⑦⑧])"#
+        let label = "(?:" + stem + "[ \t]*(?:" + mark + "|" + name + ")" + end +
+            "|" + index + "(?:方|组|队|公司|号|家|厂商|报价单?|方案)" + end +
+            "|" + mark + #"(?=[ \t]*[:：=、\r\n]|[ \t]*$)"# +
+            #"|[【\[(（]"# + index + #"[】\])）]|"# + numbered + ")"
+        var records = matches(boundary + "(" + list + label + ")")
+        if records.count < 2 {
+            // Parallel rows need a repeated shape, not just a separator.
+            // Prefer explicit headings over fields inside their sections.
+            let field = #"(?:(?i:rev(?:ision)?|version|tax|tax rate|price|unit price|budget|shared budget|total|amount|quantity|cost|freight|title|date|name|owner|status|notes?|fields?|scope|limit|deadline|instructions?|requirements?)|版本|修订号?|税率?|单价|价格|数量|运费|总价|金额|预算|共同预算|要求|说明|限制|日期|截止时间|标题|姓名)"#
+            let keyed = boundary + "(" + list + "(?!" + field + #"[ \t]*[:：=])"# +
+                name + #"(?:[ \t]+(?i:rev(?:ision)?)[ \t]*\d+)?[ \t]*[:：=])"#
+            let labels = matches(keyed)
+            let ratio = matches(boundary + #"([A-Z][\p{L}-]{1,32}[ \t]+\p{L}{2,24}[ \t]+\d+(?:\.\d+)?[ \t]+(?:of|out of)[ \t]+\d+)"#)
+            if labels.count > 1 { records = labels }
+            else if ratio.count > 1 { records = ratio }
         }
-        while position < text.endIndex {
-            let char = text[position]
-            let next = text.index(after: position)
-            let boundary = char.isNewline || "；;。！？|".contains(char) ||
-                (".!?".contains(char) && (next == text.endIndex || text[next].isWhitespace))
-            if boundary {
-                let ordinal = char == "." && text[start..<position].contains(/^\s*(?:\d{1,2}|[A-Z])$/)
-                if !ordinal { emit(next) }
-            } else if (char == ":" || char == "：") && rows.isEmpty &&
-                        text[start..<position].utf8.count <= 300 && directive(String(text[start..<position])) {
-                emit(next)
-            } else if char == "," || char == "，" || char == "/" {
-                // A labelled pair can share a line. Decimal and thousands
-                // separators are part of the original value.
-                let tail = String(text[next...].prefix(40))
-                let nextLabel = tail.contains(/^\s*[\p{L}][\p{L}\d _-]{0,22}[:：=]/)
-                let nextValue = char != "/" && tail.contains(/^\s*\p{L}[\p{L} _-]{0,20}\d/) &&
-                    text[start..<position].suffix(80).contains(where: \.isNumber)
-                if nextLabel || nextValue { emit(next) }
-            }
-            if rows.count > 12 { return [] }
-            position = next
+        guard records.count > 1, let first = records.first, let last = records.last else {
+            // Repeated unlabelled lines cannot be represented by this menu.
+            // A valid shared question otherwise keeps its exact byte sequence.
+            return text.split(whereSeparator: \.isNewline).count > 12 ? empty : original
         }
-        emit(text.endIndex)
-        guard rows.count <= 12 else { return [] }
-        // A standalone section name belongs only to the first record
-        // immediately below it. Do not join neighboring evidence bodies.
-        var combined = [String]()
-        var heading: String?
-        for row in rows {
-            let header = row.contains(/^(?:#{1,4}\s*)?(?:(?:[Mm]aterial|[Ss]ource|[Cc]ase|[Pp]lan|材料|资料|方案|记录)\s*)?[A-Z甲乙丙丁一二三四\d][:：]?$/)
-            if let label = heading {
-                if header { combined.append(label) }
-                else { combined.append(label + "\n" + row) }
-            } else if !header { combined.append(row) }
-            heading = header ? row : nil
+        guard records.count <= 12 else { return empty }
+        let shared = #"(?:(?i:(?:shared|common|overall|combined|total) (?:budget|cap|limit|constraints?|requirements?|deadline)|budget|compare|summari[sz]e|show|report|please|only |do not |never |which |how |answer |return |no other )|共同|总预算|预算|总上限|统一|比较|对比|请|不要|不得|最多|只能|只需|最后|分别|哪[个份项家]|要求[：:])"#
+        let suffix = matches(boundary + "(" + shared + ")").first { $0.location > last.location }
+        let endOfRecords = suffix?.location ?? value.length
+        func part(from start: Int, to end: Int) -> String {
+            value.substring(with: NSRange(location: start, length: end - start))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        if let heading { combined.append(heading) }
-        return combined
+        let prefix = part(from: 0, to: first.location)
+        var parts = prefix.isEmpty ? [] : [prefix]
+        let start = parts.count
+        for (position, marker) in records.enumerated() {
+            let stop = position + 1 == records.count ? endOfRecords : records[position + 1].location
+            parts.append(part(from: marker.location, to: stop))
+        }
+        let evidence = start..<parts.count
+        if let suffix { parts.append(part(from: suffix.location, to: value.length)) }
+        return (parts, evidence)
     }
 }
