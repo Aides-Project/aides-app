@@ -44,7 +44,10 @@ struct HomeResearchReader: Sendable {
     }
 
     static func accepts(_ text: String) -> Bool {
-        text.utf8.count <= 4096 && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        // An older successful reply is not permission to re-send a message
+        // with an unresolved restriction. Check both discovery and handoff.
+        text.utf8.count <= 4096 && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+            !TurnOmission.needsCloudRangeReview(text, prior: [], messageOnly: false)
     }
 
     fileprivate func material(_ source: WorkspaceSource, in state: ServerState,
