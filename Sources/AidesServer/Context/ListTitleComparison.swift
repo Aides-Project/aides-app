@@ -33,6 +33,9 @@ enum ListTitleComparison {
         guard sizes.count == 1, let m = sizes.first, let token = m.1 ?? m.2 ?? m.3 else { return nil }
         var rest = text
         rest.removeSubrange(m.range)
+        // Swift's Unicode digit class also matches 两. A reference to
+        // both named lists is not a second quantity of records or pages.
+        rest = rest.replacing(/两(?:个列表|张表|份清单)|\bboth lists\b/, with: " ")
         guard !rest.contains(/\d|\b(?:one|two|three|four|five|ten|first|at most|only the first)\b|[一三四五六七八九十前]|两[条行]/) else { return nil }
         return (Int(token) ?? ReadConditions.smallCounts[String(token)]).flatMap { (1...500).contains($0) ? $0 : nil }
     }
