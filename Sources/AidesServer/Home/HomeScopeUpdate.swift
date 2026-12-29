@@ -376,6 +376,9 @@ extension HomeListIntent {
         // the complete term, not a task's device, an alias or an edit.
         if let term = line.wholeMatch(of: /什么是\s*(.+)/),
            Self.roleName(String(term.1)) != nil { return true }
+        if let term = line.wholeMatch(of: /(?:what is an? (.+)|(?:please )?explain what an? (.+) means|what does an? (.+) mean)/),
+           let concept = term.1 ?? term.2 ?? term.3,
+           concept == "queue" || Self.roleName(String(concept)) != nil { return true }
         if !language.workspace, line.wholeMatch(of: /what is an? [\p{L}-]+(?: [\p{L}-]+){0,2}/) != nil,
            language.words.isDisjoint(with: ["i", "your", "our", "you", "it", "this", "that"]) { return true }
         if language.words.isDisjoint(with: ["it", "this", "that"]), line.wholeMatch(of: /what does [\p{L}-]+ mean/) != nil { return true }
