@@ -17,6 +17,11 @@ struct RecallDirections {
 
     var excludesRecall: Bool { currentOnly || excludeChat || excludeSaved }
 
+    var requestsIndependentSource: Bool {
+        !currentOnly && excludeChat != excludeSaved &&
+            (excludeChat ? consultFacts : consultHistory)
+    }
+
     // Keep quoted material opaque. Analyze individual clauses so that,
     // for example, permission to consult notes cannot cancel a chat veto.
     init(_ original: String) {
@@ -69,7 +74,7 @@ struct RecallDirections {
             readClauses.append(clause)
             if Self.exclusiveSource(clause) { currentOnly = true }
             let direct = RecallPolicy.vetoText(clause)
-            let chat = direct.contains(/(?:前文|上文|聊天历史|聊天记录|对话记录|(?:前|上|最近)[一二两三四五六七八九十0-9]+轮(?:问答|对话|聊天)|(?:先前|前面|之前|以前|上次|过去|此前|早先)(?:的|聊过?的)?(?:内容|消息|聊天|对话|问答|记录|几轮)|\b(?:(?:earlier|prior|previous|past|preceding|old|last (?:one|two|three|four|five|six|\d+)) (?:chat|conversation|message|exchange|turn)s?|(?:conversation|chat) (?:history|log)|conversation so far)\b)/)
+            let chat = direct.contains(/(?:前文|上文|聊天历史|聊天记录|对话记录|(?:前面?|上|最近)[一二两三四五六七八九十0-9]+轮(?:问答|对话|聊天)|(?:先前|前面|之前|以前|上次|过去|此前|早先)(?:的|聊过?的)?(?:内容|消息|聊天|对话|问答|记录|几轮)|\b(?:(?:earlier|prior|previous|past|preceding|old|last (?:one|two|three|four|five|six|\d+)) (?:chat|conversation|message|exchange|turn)s?|(?:conversation|chat) (?:history|log)|conversation so far)\b)/)
             let saved = direct.contains(/记忆|(?:已?保存(?:的|过的?)?|存储的|长期)(?:项目)?(?:偏好|事实|资料)|\b(?:memor(?:y|ies)|(?:saved|stored) (?:project )?(?:preferences?|facts?|notes?))\b/)
             guard chat || saved else { continue }
 
@@ -103,7 +108,7 @@ struct RecallDirections {
 
     private static func consult(_ text: String) -> Bool {
         guard !text.contains(/\u{fffc}|[不没无别禁勿]|(?:如果|假如|是否|除了)|\b(?:if|unless|not|no|without|except|never|don['’]t|refuse)\b/) else { return false }
-        return text.contains(/^(?:请|这次|本轮|本次|但)?(?:只|仅|可以|可|允许|只允许|准许)?(?:参考|读取?|翻|查看|用|使用|查阅|查一下|保留|以)|(?:准许使用|可用|为准|作依据)$|^(?:please )?(?:(?:you|we) (?:can|may) )?(?:use|read|consult|check|look up|base this on)\b|\b(?:is|are) allowed$/)
+        return text.contains(/^(?:请|这次|本轮|本次|但)?(?:只|仅|可以|可|允许|只允许|准许)?(?:参考|读取?|翻|查看|看|用|使用|查阅|查一下|保留|以)|(?:准许使用|可用|为准|作依据)$|^(?:please )?(?:(?:you|we) (?:can|may) )?(?:use|read|consult|check|look up|base this on)\b|\b(?:is|are) allowed$/)
     }
 
     private static func exclusiveSource(_ clause: String) -> Bool {

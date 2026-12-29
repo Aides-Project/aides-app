@@ -870,7 +870,8 @@ enum LookupScope: String, Codable, Sendable {
     init(_ original: String, limitedToNames: Bool = false, selectedMethod: Bool = false, selectedOnly: Bool = false,
          timeLimitedMaterial: Bool = false, hasMaterial: Bool = false, attachmentsOnly: Bool = false,
          explicitListRead: Bool = false, inlineComparison: Bool = false, reviewedPair: Bool = false) {
-        if RecallDirections(original).currentOnly { self = .messageOnly; return }
+        let limits = RecallDirections(original)
+        if limits.currentOnly { self = .messageOnly; return }
         let direct = RecallPolicy.direct(original)
         let text = direct.lowercased()
         let veto = Self.veto
@@ -1027,6 +1028,14 @@ enum LookupScope: String, Codable, Sendable {
             // A quotation or an exclusion of other sources must not turn
             // the one permitted attachment into a conflicting source.
             self = .noDiscovery
+        }
+        else if !read && vetoedSource && limits.requestsIndependentSource &&
+                    !quotedTask && !hasMaterial && !limitedToNames && !selectedOnly && !selectedMethod &&
+                    !has(text,#"^\s*(?:假设|假如|想象|imagine\b|suppose\b)|\bas plain text\b"#) {
+            // The user directed us to consult an already eligible source.
+            // Keep the ban on all discovery, methods and tools. Do not
+            // convert a veto on the other source into isolation from both.
+            self = .noToolsOrMethods
         }
         else if !read && vetoedSource && asksEarlier { self = .noDocuments }
         else if !read && (vetoedSource || has(text,#"^\s*(?:假设|假如|想象|imagine\b|suppose\b)|\bas plain text\b"#)) {
