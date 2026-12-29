@@ -37,6 +37,38 @@ struct HomeFilterContinuityTests {
         }
     }
 
+    // Equal counts are intentionally insufficient. Change one end of
+    // the request and re-verify the same member after restoring the cursor.
+    @Test(arguments: [false, true])
+    func aSingleEditWithRetainedConstraints(_ zh: Bool) async throws {
+        let base = "List failed tasks from Studio assigned to MacBook"
+        let replacements: [(String, [String])] = zh ? [
+            ("其他条件不变，目标改为 Studio。", ["Jasper"]),
+            ("把状态改成排队，其他条件不变。", ["Robin"]),
+            ("其余条件不变，解除目标限制。", ["Orchid", "Jasper"])
+        ] : [
+            ("Switch the target device to Studio; keep the other filters.", ["Jasper"]),
+            ("Keep the other filters, change the status filter to queued.", ["Robin"]),
+            ("Clear the target filter, leave everything else unchanged.", ["Orchid", "Jasper"])
+        ]
+        for (question, expected) in replacements {
+            let steps = try await story([base, question, "", "How many in total?"])
+            try check(steps[1], expected, question)
+            #expect(steps[3].plan?.totalMatches == expected.count)
+            let original = steps[1].snapshot?.conversations.first?.turns.last?.tasks
+            let later = steps[3].snapshot?.conversations.first?.turns.last?.tasks
+            #expect(original?.map(\.version) == later?.map(\.version))
+        }
+    }
+
+    @Test func aRolelessCorrectionDoesNotPickTheOriginOfADualQuery() async throws {
+        for fragment in ["I meant the MacBook.", "I meant the Studio."] {
+            let steps = try await story(["List failed tasks from Studio assigned to MacBook", fragment])
+            #expect(steps[1].plan?.totalMatches == nil)
+            #expect(steps[1].snapshot?.conversations.first?.turns.last?.tasks?.isEmpty != false)
+        }
+    }
+
     // A negative predicate and a positive predicate can temporarily
     // describe an empty set. Clearing only the negative must expose the
     // specific positive intersection, not the old list or the workspace.
