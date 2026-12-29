@@ -55,7 +55,7 @@ package enum ModelInputAudience {
         let only = #"(?:只|仅|唯)(?:能|可|限|允许|准|许|供给)?\s*"#
         let note = #"(?:附(?:言|注|件)|补(?:记|充)|另附|加注|备注|私信|密语|这段|这条|下文|以下|内容|这句|\x{fffc})"#
         let reviewer = #"(?:reviewer|assistant|worker|checker|agent|subtask|reader|helper|auditor|verifier)"#
-        let reader = #"(?:the )?(?:(?:first|second|one|other|another|opposite|remaining|[ab]|[12]) (?:\#(reviewer)|one|person|source)|(?:\#(reviewer)|source|team|party|person)(?: (?:of|for) (?:the )?)? ?#?(?:[ab12]|one|two|first|second)|\#(reviewer)|s[12]|[ab]|first|second|other|others|anyone else|main model|parent(?: model| agent)?|coordinator|lead agent)\b"#
+        let reader = #"(?:the )?(?:(?:first|second|one|other|another|opposite|remaining|[ab]|[12]) (?:\#(reviewer)|one|person|source)|(?:\#(reviewer)|source|team|party|person)(?: (?:of|for) (?:the )?)? ?#?(?:[ab12]|one|two|first|second)|\#(reviewer)|s[12]|[ab]|first|second|other(?=\s*[,.:;]|$)|others|anyone else|main model|parent(?: model| agent)?|coordinator|lead agent)\b"#
         let data = #"(?:note|extra|detail|supplement|addendum|message|text|comment|information|part|line|appendix|secret|this|it|following|below|\x{fffc})"#
         let patterns = [
             #"\#(deny)(?:查看|阅读|读|看)(?:另|其[他余]|对方)[^，,]{0,18}(?:资料|补充|说明|原文|备注)"#,

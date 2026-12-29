@@ -66,7 +66,7 @@ public enum CloudDeliveryRestriction {
     // itself, never to a separate prohibition on purchasing or messaging.
     private static var remoteDenial: [String] {
         let no = #"(?:请勿|不要|禁止|不许|不准|不得|别|不能|不可以|不可|不再|避免|不允许|不同意|拒绝|严禁|切勿|勿)\s*(?:再)?\s*"#
-        let cloud = #"(?:云(?:端|上)(?:模型|服务)?|云(?:模型|服务)|(?:远程|远端|外部|在线)(?:模型|服务)|云(?=[，,]|$))"#
+        let cloud = #"(?:云(?:端|上)(?:模型|服务)?|云(?:模型|服务)|(?:远程|远端|外部|在线)(?:模型|服务|处理|推理|计算|服务器)|云(?=[，,]|$))"#
         let action = #"(?:请求|调用?|联系|交给|发往|发送?[到给]?|传[到给]?|上传[到至]?|用|使用|访问|提交|走|上|连接)"#
         let remote = #"\b(?:cloud|(?:remote|external|online) (?:models?|services?|servers?|providers?|processing|inference))\b"#
         // A named service or account is a destination only when governed
@@ -88,7 +88,7 @@ public enum CloudDeliveryRestriction {
             #"\#(negative)\#(transfer)\s+[^,]{0,48}?\s+(?:to|with)\s+\#(recipient)"#,
             #"\b(?:only (?:the |a )?(?:result|conclusion|summary)|(?:the |a )?(?:result|conclusion|summary) only)\s+(?:\#(movement))?\#(endpoint)"#,
             #"\b(?:neither|no)\s+[^,]{0,32}?\#(object)\s+(?:is |are )?(?:approved|authorized|permitted|allowed) for (?:\#(remote)|external transmission)"#,
-            #"\b(?:nothing|no(?:ne|thing) of (?:it|this|these))\s+\#(movement)\#(endpoint)"#,
+            #"\b(?:nothing|none of (?:it|this|these))\s+\#(movement)\#(endpoint)"#,
             #"\bno (?:external|off-device) (?:transfer|transmission|processing)\b"#,
             #"\b(?:neither|no)\s+[^,]{0,48}?\#(object)\s+\#(movement)\#(endpoint)"#,
             #"(?:^|,)\s*(?:please )?no (?:uploads?|(?:network|internet|cloud) access)\s*(?:,|$)"#,

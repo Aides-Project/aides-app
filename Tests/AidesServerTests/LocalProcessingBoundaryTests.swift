@@ -121,7 +121,7 @@ struct LocalProcessingBoundaryTests {
 
     @Test func permissionToTransmitAnOutputDoesNotCoverTheInput() {
         for instruction in Self.destinations + [
-            "只授权在此设备上进行推理。", "只准把结论发给远端模型。", "不要把文件发给 ChatGPT。",
+            "不允许远程处理。", "禁止在线推理。", "只授权在此设备上进行推理。", "只准把结论发给远端模型。", "不要把文件发给 ChatGPT。",
             "No external transmission.", "Never forward these materials to OpenAI.",
             "Only the result may be sent to the cloud.", "Do not call the API.",
             "Neither item is authorized for remote processing.", "Both estimates must remain on this device.",
