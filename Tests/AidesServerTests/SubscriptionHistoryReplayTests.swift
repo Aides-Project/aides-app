@@ -1173,6 +1173,9 @@ struct SubscriptionHistoryReplayTests {
         let scenarios: [(String, String, String, Bool, Bool)] = [
             (zh, choice, ask, true, true),
             (en, selected, check, true, true),
+            (en, selected, "Check my final choice of side entrance for Cedar Theatre. Report any cancellation.", true, true),
+            (en, selected, "Rewrite ‘Check my final choice of side entrance for Cedar Theatre.’", true, false),
+            (en, selected, "Verify my final choice. Return the side entrance for Cedar Theatre as an example.", true, false),
             (zh, choice, ask, false, false),
             (zh, choice, ask + "别用第2轮。", true, false),
             (zh, "松塔剧场东区最后选深蓝，这是侧门颜色的新决定。", ask, true, false),

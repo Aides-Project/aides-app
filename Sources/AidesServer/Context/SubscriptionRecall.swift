@@ -441,10 +441,15 @@ struct SubscriptionRecall {
     private static func match(_ question: String, turns: [[Message]], order: [UUID: Int], end: Int,
                               checked: inout Set<Int>) -> Set<Int>? {
         let direct = RecallPolicy.direct(question)
-        guard TaskContext.asksCurrent(direct) || TaskContext.recalls(direct) ||
+        // A direct request to check one's own choice need not be a
+        // question. Only the request itself can supply its subject.
+        let verification = direct.prefixMatch(of:
+            /^(?:please )?(?:check|verify|review|confirm) (?:my|our) (?:final|latest|current|last) (?:choice|selection|decision)\b/.ignoresCase()) != nil
+        guard verification || TaskContext.asksCurrent(direct) || TaskContext.recalls(direct) ||
               TaskContext.historical(direct) || TaskContext.continues(direct) ||
               direct.contains(/[?？]/) else { emit(.notFollowUp); return nil }
-        let query = TaskContext.recentSubject(direct)
+        let topic = verification ? String(direct.prefix { !".!?;。！？；\n".contains($0) }) : direct
+        let query = TaskContext.recentSubject(topic)
         let identifiers = query.identifiers
         guard identifiers.count <= 1 else { emit(.multipleIDs); return nil }
         let tokens = Set(query.searchTerms)
@@ -485,7 +490,7 @@ struct SubscriptionRecall {
         guard !candidates.isEmpty else { emit(.noHit); return nil }
         let anchors: Set<Int>
         if identifiers.isEmpty {
-            guard let named = Self.namedSlots(candidates, question: direct, subject: query, turns: turns) else { return nil }
+            guard let named = Self.namedSlots(candidates, question: topic, subject: query, turns: turns) else { return nil }
             anchors = named
         } else {
             anchors = Set(candidates.keys)
