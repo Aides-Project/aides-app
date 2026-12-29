@@ -114,8 +114,20 @@ struct SubagentFooterTests {
     }
 
     @Test(.enabled(if: RealComponentFixture.enabled))
-    func ambiguousSuffixKeepsTheParentAndDisclosesNoChecks() async throws {
+    func exclusiveSuffixCannotGoToTheParentEither() async throws {
         let question = Language.chinese.question(.shared) + "。仅乙方能看到内部代号 H89。"
+        await #expect(throws: SubagentFixture.AdmissionFailure.notAdmitted) {
+            try await SubagentFixture.observe(question, grants: "none", solo: false, clock: .init(),
+                                               verifyRefusal: TurnOmission.audienceNotice) { _, _ in
+                Issue.record("The parent would see a note reserved for one recipient.")
+                return .text("Unexpected dispatch.")
+            }
+        }
+    }
+
+    @Test(.enabled(if: RealComponentFixture.enabled))
+    func ambiguousSuffixKeepsTheParentAndDisclosesNoChecks() async throws {
+        let question = Language.chinese.question(.shared) + "。另有内部代号 H89。"
         let result = try await SubagentFixture.run(question, grants: "none") { data in
             let envelope = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
             let rules = try #require(envelope["instructions"] as? String)
