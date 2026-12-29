@@ -51,7 +51,12 @@ extension TitleReadIntent {
         if parts.count == 2, parts[1].wholeMatch(of: /that(?: is|['’]s) all(?: I need)?/.ignoresCase()) != nil {
             parts.removeLast()
         }
-        if let question = focusedField(parts, lists:lists) { return question }
+        // A standalone "field of subject" already has an address-aware
+        // path. A collection noun alone may verify a column there, but
+        // cannot certify that the complete command has been discharged.
+        let standaloneField = parts.count == 1 &&
+            parts[0].contains(/^what(?: is|['’]s) the [a-z_]+ of /.ignoresCase())
+        if !standaloneField, let question = focusedField(parts, lists:lists) { return question }
         if let result = addressedQuestion(parts, lists: lists) { return result }
         if parts.count == 1, let read = englishScalar(parts[0]) { return read }
         return localizedScalar(parts, lists: lists)
