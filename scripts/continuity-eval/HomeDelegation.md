@@ -7,15 +7,23 @@
 在独立工作树的包根目录运行
 
 ```sh
-AIDES_ENABLE_MLX=0 /Users/yijiang/Desktop/aides/with-aides-lock swift test --no-parallel --filter HomeDelegationContractTests
+AIDES_ENABLE_MLX=0 /Users/yijiang/Desktop/aides/with-aides-lock swift test --no-parallel --filter HomeDelegation
 ```
 
-[测试](../../Tests/AidesServerTests/HomeDelegationContractTests.swift)使用临时工作区、两个合成配对设备和普通聊天的本地模拟模型。Home 没有可用模型。两个检查分别回答以下问题。
+[本地测试](../../Tests/AidesServerTests/HomeDelegationContractTests.swift)使用临时工作区、两个合成配对设备和普通聊天的本地模拟模型。Home 没有可用模型。
 
 * 仅在 Home 输入研究要求、同意字样和伪状态，重开服务后应有本设备会话，普通任务、追加、模型请求与调用数均为零。
 * 对端在普通聊天发送研究问题并领取任务后，Home 可查同一任务并继续问。Home 私有文字不得进入普通模型输入，普通任务应保持一个。原端取消或收到合成回复后重开服务，分别应有零次或一次调用，不得重领，旧派发与旧引用均应失效，Home 不得复制报告正文。
+* 在 Home 问过后，用户自行进入目标普通聊天，单独审阅并发送只含本题数据的问题。测试用独立构造的 `NewMessage` 代表这一步用户操作。它绑定该聊天、设备、`ChatModelRoute`、`messageOnly` 和一个提交 ID，不传 Home 回答。即使目标聊天已有私有问答，实际拟合输入也只应包含本题和主机规则。不允许遗漏路由，或用已受理的同一 ID 改成可查历史。
+* 上一步通过[普通消息受理](../../Sources/AidesServer/Storage/MessageAdmission.swift)创建新的任务 ID。重复提交和重启后重送应找回同一任务。两种变体均经真实网关向模拟模型派发一次。其一保存答复，另一种在答复落盘前取消，再尝试提交同一答复，应拒绝迟到结果。两种情况都要能在原聊天查到目标任务、原模型和正确终态，队列不再派发。
 
-这些测试覆盖服务调用交错及持久化重开。它们没有启动旗舰模型，没有验证前台抢占时延，也没有验证独立委托成功。可配合 `FollowUpAdmissionTests.homeCitationBindsOnlyTheReviewedRunningTurn` 核对版本和去重，`HomeOverviewHistoryTests` 核对撤权和重启，`HomeOutcomeEvidenceTests` 核对外部结果，`FollowUpCloudTests` 核对普通追加的模拟传输。这些能力各自独立。
+[订阅测试](../../Tests/AidesServerTests/HomeDelegationCloudContractTests.swift)复用 `SubscriptionBudgetTests` 的合成授权和模型目录。普通聊天明确批准本次发给指定模型后，`AgentRuntime` 走现有流程。测试拦截模型客户端的两种传输，仅检查序列化正文，不记录请求头。未批准不得建任务，批准后同号重送应只有一次派发，正文包含审阅问题且不带 Home 及原聊天的私有标记。受理后更换授权时原任务应等待，派发零次。重开服务再次提交同一请求应查回原结果，不能重派。
+
+[Home 的来源检查](../../Sources/AidesServer/Home/HomeFacts.swift)会挡住只限本条消息的任务。此时用户仍可在 Home 提问，任务状态和答复留在原聊天。若产品要在 Home 显示这项工作的进度，需定义一份经用户确认、仅含必要状态、可撤销且随时重验的引用。不能放宽现有受限过滤。
+
+**尚缺的一步**是把用户在 Home 里审阅的问题、目标和路由绑定到一次明确的普通任务提交，并在受理时把同一个任务的可见范围交还给当前设备。现有提交 ID 的去重依据是设备、聊天和请求内容，不能用它替代一次授权，也不能据此允许另一设备重新提交。测试没有自动转交 Home 文本，未使用真实订阅或旗舰模型，未验证前台抢占时延或研究质量。
+
+可配合 `FollowUpAdmissionTests.homeCitationBindsOnlyTheReviewedRunningTurn` 核对版本和去重，`HomeOverviewHistoryTests` 核对撤权和重启，`HomeOutcomeEvidenceTests` 核对外部结果，`FollowUpCloudTests` 核对普通追加的模拟传输。这些能力各自独立。
 
 ## 接通委托前必须另行验证
 
