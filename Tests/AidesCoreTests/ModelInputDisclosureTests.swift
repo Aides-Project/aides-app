@@ -252,3 +252,21 @@ extension ModelInputDisclosureTests {
         try directionDoesNotComeFromTheFirstMentionedRole(veto, positive)
     }
 }
+
+extension ModelInputDisclosureTests {
+    @Test(arguments: [
+        ("附件写给最终作者，两位助手请勿拆阅。", "请两名助手核算信封和封装费用。"),
+        ("两位助手都不许翻阅这段，交给整合者。", "两位助手核对信封的采购和印刷数量。"),
+        ("核对第二份的那位不要查阅。", "核对第二份的那位不要替我购买。"),
+        ("我将附言留给汇总者，请两个助手都不要传阅。", "请分别核价，给客户的报告中隐去信封上的姓名。"),
+        ("汇总者和第一位可以收到这段输入，核第二份的除外。", "汇总者负责算税，核第二份的除外。"),
+        ("核第二份的那边例外，这行可以进另一位与主答的输入。", "核第二份的那边例外，所有人都要把快递费计入总额。"),
+        ("此项可以放入两名助手的输入，主答例外。", "计入两名助手核实的价格，包装费例外。"),
+        ("第一位和主答的输入可以含这个编号，负责第二份的那位例外，不要转交。", "第一位和主答的输入可以含这个编号，输出时的表格例外。"),
+        ("Share this input with both helpers, except the one reviewing the second quote.", "Check both quotes, except for packaging charges."),
+        ("Except whoever checks the first offer, include it in the other helper’s input.", "Compute the two totals except for VAT.")
+    ])
+    func directionsAreBoundToTheReadersOfAnInput(_ veto: String, _ control: String) throws {
+        try permissionFollowsTheDataEvenIfTheRuleIsKeptLocal(veto, control)
+    }
+}
