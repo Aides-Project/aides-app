@@ -119,40 +119,7 @@ struct ReadConditions: Sendable {
     // from record selection, including when a later edit names the row.
     private(set) var pendingChoice = false
 
-    static func requiresChoiceBeforeReading(_ direct: String) -> Bool {
-        let text = direct.lowercased()
-        guard text.contains("ask") || text.contains("with") || text.contains("let") || text.contains("wait") ||
-              text.contains("问") || text.contains("确认") || text.contains("选") else { return false }
-        let consult = #"\b(?:ask\s+(?:me|us)|(?:check|confirm|clarify)\s+with\s+(?:me|us)|let\s+(?:me|us)\s+(?:choose|pick|select|decide|confirm))\b"#
-        let read = #"\b(?:look(?:ing)?\s*up|check(?:ing)?|read(?:ing)?|open(?:ing)?|fetch(?:ing)?|access(?:ing)?|search(?:ing)?|retriev(?:e|ing)|inspect(?:ing)?|query(?:ing)?|us(?:e|ing) (?:a |the )?tools?)\b"#
-        let ask = #"(?:问我|让我(?:来)?(?:选|确认)|(?:跟|向|和)我确认)"#
-        let lookup = #"(?:查询?|检索|搜(?:索)?|读(?:取)?|打开|访问|核对)"#
-        // "Before reading ... ask" and "ask ... before reading" describe
-        // the same dependency. An instruction to ask after a miss does not.
-        for part in text.split(whereSeparator: { ".!?。！？".contains($0) }) {
-            let clause = String(part)
-            func found(_ pattern: String) -> Bool {
-                clause.range(of:pattern,options:.regularExpression) != nil
-            }
-            // An explicit ordering can be a complete sentence on either
-            // side of the request. It does not expire at the full stop.
-            if found(#"^\s*(?:please\s+)?wait\s+for\s+(?:me|us)\s+to\s+(?:choose|select|decide|confirm|approve|pick)\b"#) ||
-               found(#"^\s*(?:请)?(?:先|等|待)"# + ask) { return true }
-            if let choice = clause.range(of:consult,options:.regularExpression) {
-                if found(#"\bbefore\s+(?:you\s+)?(?:start(?:ing)?\s+)?"# + read) { return true }
-                let rest = String(clause[choice.upperBound...])
-                if rest.range(of:#"\bthen\s+"# + read,options:.regularExpression) != nil { return true }
-                if found(#"^\s*(?:please\s+)?first[,\s]+"# + consult) ||
-                   (found(#"^\s*(?:please\s+)?"# + consult) && rest.contains(/\bfirst\b/)) { return true }
-            }
-            if let choice = clause.range(of:ask,options:.regularExpression) {
-                let rest = String(clause[choice.upperBound...])
-                if rest.range(of:#"再(?:去|来|进行)?"# + lookup,options:.regularExpression) != nil { return true }
-                if found(lookup + #"[^，,；;\n]{0,96}(?:之前|前[，,\s]|前先)"#) { return true }
-            }
-        }
-        return false
-    }
+    static func requiresChoiceBeforeReading(_ direct: String) -> Bool { ReadOrder.pending(direct) }
 
     fileprivate static let deferred = #"\b(?:(?:if|when|after|until|once) (?:(?:I|we) (?:approve|confirm)|approved|confirmed)|(?:wait for|after) my (?:approval|confirmation))\b|(?:等|经)?我(?:同意|批准|确认)(?:之?后|再)|(?:若|如果|待)(?:获|得到|我)?(?:批准|确认)[后再，,。]"#
 
@@ -191,6 +158,27 @@ struct ReadConditions: Sendable {
         if Self.requiresChoiceBeforeReading(text) {
             pendingChoice = true
             forbidden = true
+            return
+        }
+        // The later question is not part of the selector. Recheck the
+        // complete independent command, with all original lists and grants.
+        // Do not fall back to an unconstrained operation on a failed bind.
+        if cloudLists, !revising, !methodLists, !forbidden,
+           let command = ReadOrder.beforeFollowUp(raw) {
+            guard !ReadOrder.pending(RecallPolicy.direct(command)) else {
+                pendingChoice = true
+                forbidden = true
+                return
+            }
+            let base = Self(command, operations: operations, singleList: singleList, cloudLists: true)
+            guard !base.forbidden, !base.prior, !base.method, let row = base.recordRestriction,
+                  row.exactRecordCommand, row.exactTitleRead, row.canFinishFromTitle, let owner = row.target,
+                  operations.contains(where: { $0.location == owner && $0.explicit && Self.pagedList($0) }) else {
+                forbidden = true
+                return
+            }
+            self = base
+            readOnly = true
             return
         }
         // A fully parsed aggregate instruction has no row predicate. In

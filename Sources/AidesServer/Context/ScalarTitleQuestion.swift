@@ -6,31 +6,6 @@ import Foundation
 extension TitleReadIntent {
     static func scalar(_ raw: String, lists: [ComponentContextRead]) -> Resolution? {
         guard raw.utf8.count <= 768 else { return nil }
-        if let item = beforeFollowUp(raw,lists:lists) { return .bound(item) }
-        return scalarRequest(raw,lists:lists)
-    }
-
-    // Separating the next conversational step cannot authorize anything.
-    // Accept only a single, complete field request followed by a closed
-    // question about continuation. A second instruction, new source, or
-    // unresolved suffix stays with the full request for the usual checks.
-    private static func beforeFollowUp(_ text: String, lists: [ComponentContextRead]) -> Self? {
-        let end = text.trimmingCharacters(in: CharacterSet(charactersIn:"。.!！？?").union(.whitespacesAndNewlines))
-        guard let split = end.lastIndex(where: { ".!?;。！？；，,\n".contains($0) }) else { return nil }
-        let next = end[end.index(after:split)...].trimmingCharacters(in:.whitespacesAndNewlines)
-        guard next.wholeMatch(of:
-            /(?:(?:and )?then|after(?:ward(?:s)?| that)|once done) (?:please )?ask (?:me|us)(?: (?:what to do next|(?:if|whether) (?:to (?:continue|proceed)|(?:i|we) (?:want|need) (?:more|anything else|to (?:continue|proceed)))))?/.ignoresCase()) != nil ||
-            next.wholeMatch(of: /(?:查完|读完|核对完|看完)(?:之|以)?后再?问我(?:(?:是否|要不要)继续|接下来怎么做)?/) != nil
-        else { return nil }
-        let first = end[..<split].trimmingCharacters(in:.whitespacesAndNewlines)
-        guard !first.isEmpty, !ReadConditions.requiresChoiceBeforeReading(RecallPolicy.direct(first)) else { return nil }
-        let intent = projected(first).map(Resolution.bound) ?? scalarRequest(first,lists:lists)
-        guard case let .bound(item) = intent, item.column != nil || item.presence,
-              item.projections.isEmpty, !item.allowAuthorizedSubset else { return nil }
-        return item
-    }
-
-    private static func scalarRequest(_ raw: String, lists: [ComponentContextRead]) -> Resolution? {
         let outer = RecallPolicy.direct(raw)
         // A named item in a hypothetical or a question about an earlier
         // action is not a request to inspect the current row. Do not let the
@@ -155,6 +130,12 @@ extension TitleReadIntent {
                   name != token.trimmingCharacters(in:.whitespaces) || name.first?.isUppercase == true else { return nil }
             return name
         }
+        // The field and the addressed subject are independent operands.
+        // An explicit collection noun must agree with an explicit list.
+        let command = text.replacing(/^(?:(?:can|could|would) you |please )/.ignoresCase(), with:"")
+        if let query = command.wholeMatch(of: /(?:look up|read|check|tell me) the (?:current )?([a-z_]+) (?:of|for) (.+)/.ignoresCase()) {
+            return named(query.2,query.1.lowercased())
+        }
         if let query = text.wholeMatch(of: /what ([a-z_]+) does (.+) have/.ignoresCase()) {
             return named(query.2,query.1.lowercased())
         }
@@ -163,7 +144,7 @@ extension TitleReadIntent {
         if let query = text.wholeMatch(of: /(?:what is|just|only|i (?:only |just )?need) (?:the )?([a-z_]+) (?:of|for) (.+)/.ignoresCase()) {
             return named(query.2,query.1.lowercased())
         }
-        let question = text.replacing(/^(?:请|麻烦|帮我|我)?(?:确认|看下|看看|查一下|只想看|要的是)\s*/, with:"")
+        let question = text.replacing(/^(?:请|麻烦|帮我|我)?(?:现在)?(?:告诉我|确认|核对|查|核|读|看|只想看|要的是)(?:一下|下|看)?\s*/, with:"")
         if address != nil, localized, let query = question.wholeMatch(of: /(.+?)\s*的?(\p{Han}+?)(?:是多少|是什么)?/),
            let key = outputField(query.2) { return named(query.1,key) }
         if address == nil, let query = question.wholeMatch(of:
