@@ -160,10 +160,14 @@ struct ReadConditions: Sendable {
             forbidden = true
             return
         }
+        // Resolve the object of the question before splitting off policy
+        // clauses or presenting a list. Keep the history path available.
+        let speech = ReadOrder.asksAboutSpeech(text) && operations.contains(where: Self.pagedList)
+        if speech && (!cloudLists || methodLists || revising) { forbidden = true; return }
         // A later question or write policy is not part of the selector.
         // Recheck the independent command with all original lists and grants.
         // Do not fall back to an unconstrained operation on a failed bind.
-        if cloudLists, !revising, !methodLists, !forbidden,
+        if cloudLists, !revising, !methodLists, !forbidden, !speech,
            let command = ReadOrder.independentRead(raw) {
             guard !ReadOrder.pending(RecallPolicy.direct(command)) else {
                 pendingChoice = true
@@ -192,7 +196,7 @@ struct ReadConditions: Sendable {
             forbidden = true
             return
         case .bound(let pair):
-            guard !forbidden, !revising, !methodLists, !matches(Self.deferred) else {
+            guard !speech, !forbidden, !revising, !methodLists, !matches(Self.deferred) else {
                 forbidden = true
                 return
             }
@@ -201,6 +205,12 @@ struct ReadConditions: Sendable {
             rowCeiling = pair.width
             scope = Set(pair.revisions.keys.map(\.id))
             return
+        }
+        if speech {
+            guard ReadOrder.alsoRequestsCurrentValue(raw, row: recordRestriction, operations: operations) else {
+                forbidden = true
+                return
+            }
         }
         if recordRestriction?.resolved == false || (cloudLists && recordRestriction?.boundCloudOutput == false) {
             forbidden = true
@@ -218,7 +228,7 @@ struct ReadConditions: Sendable {
         let deferred = matches(Self.deferred)
         let planning = matches(#"\b(?:plan only|only (?:a |the )?plan)\b|只(?:要|需|给|提供)(?:计划|方案)"#)
         if forbidden || deferred || planning { forbidden = true; return }
-        readOnly = matches(#"\bread[ -]only\b|\bno (?:writes?|edits?)\b|只读|仅查"#) ||
+        readOnly = speech || matches(#"\bread[ -]only\b|\bno (?:writes?|edits?)\b|只读|仅查"#) ||
             matches(negative + #"(?:modify|change|write|edit\b|修改|更改|写入)"#)
         let conditional = matches(#"\b(?:ask|unless|only if|if missing|otherwise stop)\b|先问|问我|询问|确认后|才(?:能|可)|否则|就停"#)
         prior = matches(#"\b(?:agreed|corrected|chosen|previously selected)\b|约定的|说好的|更正(?:后)?的|刚选的"#) ||
