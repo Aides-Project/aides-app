@@ -32,6 +32,7 @@ extension TitleReadIntent {
             read.column = passive.1.lowercased()
             return .bound(read)
         }
+        if let query = presenceByOwner(parts) { return query }
         if let allocation = allocatedFields(parts) { return allocation }
         if let comparison = comparePresence(parts) { return comparison }
         guard (1...4).contains(parts.count) else { return nil }
@@ -53,6 +54,63 @@ extension TitleReadIntent {
         if let result = addressedQuestion(parts) { return result }
         if parts.count == 1, let read = englishScalar(parts[0]) { return read }
         return localizedScalar(parts, lists: lists)
+    }
+
+    // A table may be introduced before the existence question. Reuse the
+    // selector, never a previous answer, when the next clause asks exactly
+    // the same question of a second table. A qualified noun must still
+    // agree with every address. Negative clauses can only veto an address.
+    private static func presenceByOwner(_ clauses: [String]) -> Resolution? {
+        guard (1...6).contains(clauses.count), let first = clauses.first else { return nil }
+        var rest = clauses.dropFirst()
+        if let address = first.wholeMatch(of: /in ([a-z0-9_-]{1,48})/.ignoresCase()),
+           let question = rest.first?.wholeMatch(of: /does (.+) exist/.ignoresCase()) {
+            guard case let .bound(item)? = subject(String(question.1), address:String(address.1), choices:nil),
+                  case let .named(names, kind) = item.source else { return .conflict }
+            rest = rest.dropFirst()
+            if rest.isEmpty { return .bound(item) }
+            guard let repeatIn = rest.first?.wholeMatch(of:
+                /(?:and )?(?:(?:can|could|would) you |please )?(?:check|verify|confirm) (?:the same|that same title) in ([a-z0-9_-]{1,48})/.ignoresCase()),
+                  kind == nil, repeatIn.1.lowercased() != address.1.lowercased()
+            else { return .conflict }
+            var approved = false
+            var missing = false
+            for clause in rest.dropFirst() {
+                if !approved, clause.wholeMatch(of:
+                    /(?:use only (?:the )?(?:approved|selected|authorized) (?:lists|sources|tables)|use (?:the )?(?:approved|selected|authorized) (?:lists|sources|tables) only)/.ignoresCase()) != nil {
+                    approved = true
+                } else if !missing, clause.wholeMatch(of:
+                    /mark (?:anything|any (?:list|source|table)) you (?:cannot|could not|can['’]t) (?:check|verify) (?:as )?(?:unchecked|unverified)/.ignoresCase()) != nil {
+                    missing = true
+                } else { return .conflict }
+            }
+            return .bound(Self(source:.selected(names + [String(repeatIn.1)]), title:item.title,
+                               presence:true, allowAuthorizedSubset:approved && missing))
+        }
+        guard let prefix = first.wholeMatch(of:
+            /(?:请)?[只仅](?:查[询看]?|看|核对)(\p{Han}{1,32}?)(?:标题(?:有没有|是否有)\s*(.+))?/) else { return nil }
+        let address = String(prefix.1)
+        let value: String
+        if let literalText = prefix.2 {
+            guard let name = literal(literalText) else { return .conflict }
+            value = name
+        } else {
+            guard let subject = rest.first?.wholeMatch(of:
+                /(?:题为|标题[为是])\s*(.+?)\s*的(\p{Han}{1,32}?)(?:存在吗|是否存在|有吗)/) else { return nil }
+            guard subject.2 == address, let name = literal(subject.1) else { return .conflict }
+            value = name
+            rest = rest.dropFirst()
+        }
+        var item = Self(source:.localized(address),title:value,presence:true)
+        for clause in rest where !declinesHelpers(clause) {
+            if clause.wholeMatch(of: /[只仅](?:告诉我|报告|回答)(?:有无|有没有|是否存在)/) != nil { continue }
+            guard item.excludedName == nil,
+                  let exclusion = clause.wholeMatch(of:
+                    /(?:不要|别)把(?:同名)?(\p{Han}{1,32}?)(?:计入|算进去|算进来)|(\p{Han}{1,32}?)先?(?:不用管|不用看|不要看)/),
+                  let name = exclusion.1 ?? exclusion.2, name != address else { return .conflict }
+            item.excludedName = String(name)
+        }
+        return .bound(item)
     }
 
     // Resolve the two list names separately against approved schema labels.

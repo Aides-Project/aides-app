@@ -336,6 +336,7 @@ struct TitleReadIntent {
             /(?:please )?(?:i (?:do not|don['’]t) (?:want|need) (?:you to (?:use|ask) )?|(?:do not|don['’]t|never) (?:use|ask|start|launch|call|involve|spawn|consult) |without (?:using |asking )?|no need (?:for|to use) |no )(?:any |other |any other )?(?:helpers?|assistants?|sub-?agents?|agents?)(?: needed| please| this time| for this)?/) != nil ||
             words.wholeMatch(of:
                 /(?:please )?(?:(?:do|handle|check|answer) (?:this|it) (?:yourself|alone|on your own|solo)|work (?:alone|solo|on your own)|(?:do not|don['’]t|never) delegate(?: (?:this|it))?|no delegation|without delegating)/) != nil ||
+            text.wholeMatch(of: /(?:这次|本次)?(?:请)?(?:别|不要|不用|无需)(?:分工|委派)/) != nil ||
             text.wholeMatch(of: /也?(?:不要|请勿|别|不用|不需要)(?:启动|使用|开|调用)?(?:子助手|助手|子代理|子任务)/) != nil
     }
 

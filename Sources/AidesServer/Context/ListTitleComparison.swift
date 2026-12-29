@@ -137,6 +137,11 @@ enum ListTitleComparison {
                 // Recognize the end of a list, never a page number or a
                 // conditional stop. A left-over condition fails below.
                 var page = false
+                if let prefix = clause.prefixMatch(of: /(?:分别|分头|各自)?从头到尾(?=读取?|查|看|核对|检查)/) {
+                    guard !throughEnd else { return nil }
+                    throughEnd = true
+                    clause.removeSubrange(prefix.range)
+                }
                 if let end = clause.firstMatch(of:
                     /(?:\b(?:until|through|to) (?:you reach )?(?:the )?(?:very )?(?:last page|final page|end(?: of (?:each|both) lists?)?|(?:both lists|they) are exhausted|each list is exhausted|(?:there are )?no more (?:pages|rows|records))|(?:一直|直|直到|直至)?(?:读取?|查|看|翻|列|逐页读)?(?:到|至)(?:最后一页|最后|末页|结尾|末尾|没有下一页|没有更多(?:数据|记录)?|(?:两张表|两个列表|两边)都(?:读|查|翻)完)(?:为止)?)$/) {
                     guard !throughEnd else { return nil }
@@ -145,7 +150,7 @@ enum ListTitleComparison {
                     clause.removeSubrange(end.range)
                 }
                 if let size = clause.firstMatch(of:
-                    /\b(?:pages of|page size(?: of)?|batches of) ([a-z0-9-]{1,20})(?: (?:rows?|items?|entries|records?))?\b|\b([a-z0-9-]{1,20})(?: (?:rows?|items?|entries|records?))? (?:per page|at a time)\b|每(?:次|页|批)\s*(?:各)?(?:读取?|查[看]?|取)?\s*([零一二两三四五六七八九十百0-9]{1,10})\s*[条行](?:记录)?/) {
+                    /\b(?:pages of|page size(?: of)?|batches of) ([a-z0-9-]{1,20})(?: (?:rows?|items?|entries|records?))?\b|\b([a-z0-9-]{1,20})(?: (?:rows?|items?|entries|records?))? (?:per page|at a time)\b|每(?:次|页|批)\s*(?:各)?(?:只(?:能)?|仅限?)?(?:读取?|查[看]?|取)?\s*([零一二两三四五六七八九十百0-9]{1,10})\s*[条行](?:记录)?/) {
                     guard count == nil, let token = size.1 ?? size.2 ?? size.3,
                           let n = Int(token) ?? ReadConditions.smallCounts[String(token)], (1...500).contains(n)
                     else { return nil }
@@ -208,7 +213,7 @@ enum ListTitleComparison {
                 return [String(pair.1), String(pair.2)]
             }
             if let pair = clause.wholeMatch(of:
-                /请?(?:分别|分头|各自|并行|独立)?(?:分页|逐页)?(?:列出|对比|比较|找出|查[看询找完]?|读[取完]?|核对|检查|看完)\s*([\p{L}\p{N}_-]{1,48}?)\s*[和与及、]\s*([\p{L}\p{N}_-]{1,48}?)\s*(?:的(?:全部|所有)?标题)?/) {
+                /请?(?:分别|分头|各自|并行|独立)?(?:分页|逐页)?(?:列出|对比|比较|找出|查[看询找完]?|读(?:[取完]|一遍)?|核对|检查|看完)\s*([\p{L}\p{N}_-]{1,48}?)\s*[和与及、]\s*([\p{L}\p{N}_-]{1,48}?)\s*(?:的(?:全部|所有)?标题)?/) {
                 return [String(pair.1), String(pair.2)]
             }
             if let pair = clause.wholeMatch(of:
@@ -221,13 +226,15 @@ enum ListTitleComparison {
         private static func output(_ clause: String, names: [String] = []) -> Bool {
             guard !["only", "just", "仅", "只"].contains(clause) else { return false }
             if TitleReadIntent.excludesOtherOutputs(clause,retaining:["title"]) { return true }
+            if clause.wholeMatch(of:
+                /(?:两(?:张清单|个列表|张表|表)(?:里|中)?)?各(?:自)?有(?:几|多少)个标题|(?:共同|共有|独有|相同)的?标题是(?:什么|哪些)|哪些是(?:共同|共有|独有|相同)的?标题/) != nil { return true }
             // A set operation on already returned titles cannot select
             // another column or change the read limit.
             if clause.wholeMatch(of: /(?:give me|show|list|return|report) (?:only )?titles (?:found|present|appearing) (?:on|in) (?:exactly|only) one list(?: and (?:label|identify) which one)?/) != nil {
                 return true
             }
             if clause.wholeMatch(of:
-                /(?:(?:do not|don't) (?:include|show|return)|no|exclude|omit) (?:any |all )?(?:other (?:columns|fields)|bodies|body text)|(?:不用|不必|不要|无需|不需要|别)(?:给我|显示|提供|返回|列出|包含)?(?:正文|其他字段|其他列)(?:[和或及、](?:其他字段|其他列))?/) != nil { return true }
+                /(?:(?:do not|don't) (?:include|show|return)|no|exclude|omit) (?:any |all )?(?:other (?:columns|fields)|bodies|body text)|(?:不用|不必|不要|无需|不需要|别)(?:给我|显示|提供|返回|列出|包含)?(?:正文|(?:其他|别的)(?:字段|列))(?:[和或及、](?:其他字段|其他列))?/) != nil { return true }
             // Match a closed vocabulary rather than backtracking over all
             // possible subdivisions of a Chinese output instruction.
             var text = clause.replacing(/请|另外|另|再|列出|找出|指出|哪些|显示|给我|返回|输出|只要|只需|仅|只|全部|所有|两表|两张表|两个列表|两者|双方|两边|都有|共同|共有|共享|相同|交集|差集|重复|分别|各自|特有|独有|标题|出现在|出现|在|里|中|以及|和|与|及|的|并|、/, with: " ")
