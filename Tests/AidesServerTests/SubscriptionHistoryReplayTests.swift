@@ -1264,6 +1264,28 @@ struct SubscriptionHistoryReplayTests {
         }
     }
 
+    @Test func aPoliteRequestDoesNotChangeTheAddressOfAWithdrawal() async throws {
+        let topic = "云岸画廊的招牌颜色"
+        let choices = [[topic + "暂定银灰。", "好。"], [topic + "最后选深蓝。", "记下了。"]]
+        let filler = Array(repeating: ["给我出一道算术题。", "一加二。"], count: 3)
+        let decisions = [topic + "决定撤回。", topic + "的决定我先取消。", "云岸画廊关于招牌颜色的决定撤回。",
+                         "第二轮定下的招牌颜色方案撤回。"]
+        let other = ["北" + topic + "决定撤回。", topic + "决定书的格式需要调整。",
+                     "同事说，" + topic + "决定撤回。", "第三轮定下的招牌颜色方案撤回。"]
+        for (index, update) in (decisions + other).enumerated() {
+            for prefix in ["", "核对", "核对一下", "关于"] {
+                let story = Story(id:.number(index), turns:choices + filler + [[update, "好。"]] + filler + filler + filler,
+                                  ask:prefix + topic + "，最后我本人定的是哪一个？", peer:true)
+                let data = try await replay(story, window:32768, text:false, lookup:true)
+                let row = try #require(JSONSerialization.jsonObject(with:data) as? [String:Any])
+                let expected = index < decisions.count ? [0,1,2,3,10,11] : [0,1,2,3]
+                #expect(row["earlierGroup"] as? [Int] == expected, "case \(index) prefix \(prefix)")
+                #expect(row["executionWireMatches"] as? Bool == true && row["ok"] as? Bool == true)
+                #expect(row["calls"] as? Int == 1)
+            }
+        }
+    }
+
     @Test func aSharedLongFieldDoesNotProveTheOwner() async throws {
         let pair = [["At Cedar Theatre, I chose silver for the main stage curtain.", "OK."],
                     ["At Cedar Theatre, I chose blue for the main stage curtain.", "OK."]]

@@ -89,7 +89,7 @@ struct SubscriptionRecall {
     // require corroboration. Never fall back from a single precise hit to
     // a shorter shared suffix. Equally strong, inconsistent chains abstain.
     private static func namedSlots(_ candidates: [Int: String], question: String,
-                                   subject: HistoryQuery, turns: [[Message]]) -> Set<Int>? {
+                                   subject: HistoryQuery, turns: [[Message]], order: [UUID: Int]) -> Set<Int>? {
         guard (2...8).contains(candidates.count) else { emit(.singleNameHit); return nil }
         let keys = Set(subject.searchTerms)
         let words = HistoryQuery.orderedWords(question)
@@ -134,7 +134,7 @@ struct SubscriptionRecall {
         }
         if strongest.count == 1, let span = strongest.keys.first,
            let address = QualifiedSubject(span, question: question) {
-            guard let verified = address.slots(exact: winner, hits: candidates.keys, in: turns) else {
+            guard let verified = address.slots(exact: winner, hits: candidates.keys, in: turns, order: order) else {
                 emit(.uncertainRevision)
                 return nil
             }
@@ -160,7 +160,7 @@ struct SubscriptionRecall {
             let parts = text.split(separator: "的")
             guard parts.count == 2, parts.allSatisfy({ $0.count >= 2 }), !text.contains(/[和与或]/),
                   let range = question.range(of: text),
-                  question[..<range.lowerBound].contains(/(?:^|[，,。！？?]|核对|确认|关于|查看|查|回顾|问)\s*$/),
+                  question[..<range.lowerBound].contains(/(?:^|[，,。！？?]|关于|(?:核对|确认|查看|查|回顾|问)(?:一下|一遍)?)\s*$/),
                   question[range.upperBound...].contains(/^\s*(?:$|[，,。！？?]|我|是|选|定)/) else { return nil }
             name = String(parts[0])
             field = String(parts[1])
@@ -171,13 +171,31 @@ struct SubscriptionRecall {
         // value, or equate a shared prefix with a complete field name.
         private func endsField(_ suffix: Substring) -> Bool {
             if suffix.contains(/^(?:$|[，,。；;]|先|暂|最|选|定|用|为|是|改|已)/) { return true }
-            if suffix.contains(/^的(?:原|新|最终|最新)?(?:决定|选择|调整|改动)/) { return true }
+            if Self.decisionPredicate(suffix) { return true }
             let predicate = suffix.replacing(/^(?:不再|不|重新|仍然|仍|再)/, with: "")
             return predicate.contains(/^(?:取消|作废|撤销|撤回|收回|改|选|定)/) ||
                 predicate.contains(/^(?:按(?:照)?|依照|照)[^，,。；;、]{1,32}(?:办|处理|执行|来|走)(?:$|[，,。；;])/)
         }
 
-        func slots(exact: Set<Int>, hits: Dictionary<Int, String>.Keys, in turns: [[Message]]) -> Set<Int>? {
+        // A bare noun can introduce a decision predicate, but is not
+        // itself a word boundary (e.g. a document with a similar name).
+        private static func decisionPredicate(_ suffix: Substring) -> Bool {
+            suffix.contains(/^的?(?:原|新|最终|最新)?(?:决定|选择|调整|改动)(?:$|[，,。；;]|(?:我(?:们)?)?(?:现在|已(?:经)?|先|暂时)?(?:撤回|取消|撤销|作废|收回|改|定|选|是|为))/)
+        }
+
+        // Ordinals count original complete exchanges, never a filtered
+        // view. A missing turn or another subject cannot supply this edge.
+        private func referencedChoice(_ line: String) -> Int? {
+            guard let ref = line.prefixMatch(of: /第([0-9零一二两三四五六七八九十]+)轮(?:我(?:们)?)?(?:选定|决定|定下|选择)的/),
+                  let n = TurnOmission.ordinal(ref.1), n > 0 else { return nil }
+            let subject = line[ref.range.upperBound...]
+            guard subject.hasPrefix(field),
+                  subject.dropFirst(field.count).wholeMatch(of:
+                    /(?:方案|选择|决定)?(?:已(?:经)?|先|现在)?(?:撤回|取消|撤销|作废|收回)[。！!]?/) != nil else { return nil }
+            return n - 1
+        }
+
+        func slots(exact: Set<Int>, hits: Dictionary<Int, String>.Keys, in turns: [[Message]], order: [UUID: Int]) -> Set<Int>? {
             var verified = Set<Int>()
             for i in hits.sorted() {
                 let text = turns[i][0].text
@@ -185,7 +203,18 @@ struct SubscriptionRecall {
                 // or ignored while its predecessors are presented alone.
                 if !verified.isEmpty, exact.contains(i), text.hasPrefix(address),
                    TurnOmission.hasNegativeScope(text) { return nil }
-                guard let line = UserDecision.assertion(text), let owner = line.range(of: name) else { continue }
+                guard let line = UserDecision.assertion(text) else { continue }
+                if let slot = referencedChoice(line) {
+                    guard order[turns[i][0].id] == 2 * i, order[turns[0][0].id] == 0,
+                          slot < i else { return nil }
+                    guard verified.contains(slot) else { continue }
+                    guard (0...86400).contains(turns[i][0].createdAt.timeIntervalSince(turns[slot][1].createdAt))
+                    else { return nil }
+                    verified.insert(i)
+                    emit(.qualifiedRevision)
+                    continue
+                }
+                guard let owner = line.range(of: name) else { continue }
                 // A direct 把/将 instruction can omit the speaker. Require
                 // the entire lead-in, so a reporter, owner modifier or
                 // attribution before a comma cannot borrow that reading.
@@ -208,7 +237,7 @@ struct SubscriptionRecall {
                 let qualified = before.wholeMatch(of: /(?:关于|有关|对|在)/) != nil
                 let restated = before.wholeMatch(of: /(?:我(?:们)?)?(?:最后|最终|现在|已(?:经)?)?(?:选[择定]?|决定用|改[用为成])[^，,。；;的和与、或]{1,32}[，,。；;](?:这|那)?(?:是|作为|用于)?/) != nil
                 guard qualified || restated else { continue }
-                guard end.contains(/^的(?:新|最终|最新)?(?:决定|选择|调整|改动)/),
+                guard Self.decisionPredicate(end),
                       !end.contains(field), (0...86400).contains(turns[i][0].createdAt.timeIntervalSince(turns[previous][1].createdAt))
                 else { return nil }
                 verified.insert(i)
@@ -512,7 +541,7 @@ struct SubscriptionRecall {
         guard !candidates.isEmpty else { emit(.noHit); return nil }
         let anchors: Set<Int>
         if identifiers.isEmpty {
-            guard let named = Self.namedSlots(candidates, question: topic, subject: query, turns: turns) else { return nil }
+            guard let named = Self.namedSlots(candidates, question: topic, subject: query, turns: turns, order: order) else { return nil }
             anchors = named
         } else {
             anchors = Set(candidates.keys)

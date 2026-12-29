@@ -305,7 +305,7 @@ struct TurnOmission {
         return nil
     }
 
-    private static func ordinal(_ raw: Substring) -> Int? {
+    static func ordinal(_ raw: Substring) -> Int? {
         if let n = Int(raw) { return n }
         let digits = Array("零一二三四五六七八九")
         func digit(_ s: Substring) -> Int? {
