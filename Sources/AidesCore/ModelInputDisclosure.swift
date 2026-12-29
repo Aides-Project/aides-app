@@ -38,7 +38,7 @@ extension ModelInputAudience {
             case reviewer = #"助手|单项(?:模型|核对|检查)|\b(?:person|one|individual) (?:assigned|reviewing|checking|responsible for) (?:the )?(?:first|second|other|opposite) (?:bid|offer|document|file|price|item|quote|estimate|proposal|source|record|revision)s?\b|(?:[一二两12](?:位|名|个)|派出[^,，]{0,5})\s*ai|子(?:模型|代理|任务)|(?:审阅|复核|审核|核对|核价|核验|核查|检查)(?:人|员|者|[^，,]{0,12}的(?:那[个位]|人))|另[一外]|(?:第?[一二两12])(?:位|名|个|号|人|方|组)|\b(?:child(?:ren)?|reviewer|assistant|worker|checker|(?:sub[- ]?)?agent|subtask|reader|helper|auditor|verifier|teammate)s?\b"#
             case input = #"提示(?:词|里)|上下文|输入|请求体|收件|接收方|(?:传入|送入|送给|接收的|收到的)(?:资料|文本|材料)|\b(?:prompt|context|input|recipient|handoff)s?\b"#
             case output = #"(?:面向|发给|给)(?:我|用户|客户)的[^,，]{0,6}(?:表格|成稿|终稿|文案|报告)|(?:给我|给客户|面向用户)[^,，]{0,10}(?:看|输出|答复|结果|回复|摘要)|(?:输出|回复|答复|答案|摘要|结果|小结|总结|终稿|成稿|比较表)(?:给|中|里|内|时|内容|的)|\b(?:in|from|of|for) (?:the |your |my )?(?:(?:main|final|last|closing) model['’]s )?(?:final |written |public |published |printed )?(?:output|answer|summary|report|response|reply|customer|client)\b"#
-            case readDenied = #"(?:切断|阻断|撤销|收回|取消)[^,，]{0,28}?(?:读取|查阅|访问)|(?:没(?:有)?|无)(?:查看|查阅|阅读|读取|访问)权|(?:不(?:得|准|可|许|能|应|该|让|要)|禁止|无权|别|请勿|勿|没(?:有)?(?:权限|权利))[^,，]{0,18}?(?:看到?|读|接触|碰|获取|接收|收到|拿到|获悉|知道|获知|知情|访问|可见)|(?:看|收|读|拿)不到|\b(?:no|without|denied|lack\w*|not (?:have|be given|be granted|gain|retain)|cannot (?:have|gain)) (?:any )?(?:clearance|access|permission)\b|\b(?:not allowed|not permitted|not entitled|no \w+ (?:is allowed|is permitted)) to (?:see|hear|read|receive|learn|know|access)\b|\b(?:must not|cannot|can['’]t|should not|may not|never|do not|don['’]t) (?:be (?:able|allowed) to |let [^,]{0,28} )?(?:see|read|view|access|receive|know|learn|obtain|get|touch)\b"#
+            case readDenied = #"(?:切断|阻断|撤销|收回|取消)[^,，]{0,28}?(?:读取|查阅|访问)|(?:没(?:有)?|无)(?:查看|查阅|阅读|读取|访问)权|(?:不(?:得|准|可|许|能|应|该|让|要)|禁止|无权|别|请勿|勿|没(?:有)?(?:权限|权利))[^,，]{0,18}?(?:看到?|读|(?:查|拆|翻|传|审)?阅(?:览|读)?|接触|碰|获取|接收|收到|拿到|获悉|知道|获知|知情|访问|可见)|(?:看|收|读|拿)不到|\b(?:no|without|denied|lack\w*|not (?:have|be given|be granted|gain|retain)|cannot (?:have|gain)) (?:any )?(?:clearance|access|permission)\b|\b(?:not allowed|not permitted|not entitled|no \w+ (?:is allowed|is permitted)) to (?:see|hear|read|receive|learn|know|access)\b|\b(?:must not|cannot|can['’]t|should not|may not|never|do not|don['’]t) (?:be (?:able|allowed) to |let [^,]{0,28} )?(?:see|read|view|access|receive|know|learn|obtain|get|touch)\b"#
             case revoked = #"\b(?:revok\w*|withdraw\w*|deny|denied|block\w*|cut off) (?:[\w’']+ ){0,4}access\b|\b(?:neither|no) (?:\w+ ){1,4}(?:(?:has|have) (?:permission|clearance|the right|access) to |(?:should|may|can|must|is to|will) )?(?:access|see|read|receive|get|know|learn|obtain)\b"#
             // Capture the addressee of a disclosure. This is distinct from
             // the actor allowed to calculate, edit or publish an output.
@@ -152,6 +152,26 @@ extension ModelInputAudience {
             }
         }
 
+        private func namesParticipant(_ span: NSRange) -> Bool {
+            has(.reviewer, in: span) || has(.writer, in: span) ||
+                has(.assignee, in: span) || has(.delegation, in: span)
+        }
+
+        // In an elliptical exception the grant and the missing reader
+        // need not be in the same phrase. Only carry over an adjacent
+        // model-input destination, never a price or an output instruction.
+        private func inputException(_ spans: [NSRange]) -> Bool {
+            guard has(.input) else { return false }
+            for (index, span) in spans.enumerated() where has(.contrast, in: span) &&
+                namesParticipant(span) && !has(.process, in: span) && !has(.output, in: span) {
+                for next in [index - 1, index + 1] where spans.indices.contains(next) {
+                    let source = spans[next]
+                    if has(.input, in: source) && namesParticipant(source) { return true }
+                }
+            }
+            return false
+        }
+
         // Resolve the thing being restricted before naming a participant.
         // The reader can be described only by a relative clause. A ban on
         // viewing a memo must also survive an unknown name for the author.
@@ -162,9 +182,10 @@ extension ModelInputAudience {
             guard scope || exception || denial || has(.revoke) || has(.sealed) else { return [] }
             if has(.sealed) && has(.material) { return [.parent, .reviewer] }
             var denied = Set<Recipient>()
-            for span in phrases {
-                let actor = has(.reviewer, in: span) || has(.writer, in: span) ||
-                    has(.assignee, in: span) || has(.delegation, in: span)
+            let spans = phrases
+            if exception && inputException(spans) { return [.parent, .reviewer] }
+            for span in spans {
+                let actor = namesParticipant(span)
                 let closed = has(.visibility, in: span) &&
                     (has(.exclusive, in: span) || has(.scopeLimit, in: span))
                 let revoked = has(.revoke, in: span) && has(.readAction, in: span) &&
@@ -229,7 +250,7 @@ extension ModelInputAudience {
             if !boundary.isEmpty && boundary != [.planner] { return boundary }
             let plan = has(.delegation)
             let parent = has(.writer)
-            let worker = has(.reviewer)
+            let worker = has(.reviewer) || has(.assignee) && has(.readDenied)
             let channel = has(.input)
             guard plan || parent || worker || channel || text.contains("模型") || text.contains(/\bmodels?\b/) else { return boundary }
             let direct = directedExclusions
