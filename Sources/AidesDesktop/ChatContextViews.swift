@@ -343,7 +343,8 @@ struct ChatContextPicker: View {
                         chat.messages.count >= 2 * (options.supportsShortInterval == true ? 1 : ReviewedInterval.legacyMinimum)) {
                         ConversationRangePicker(workspace: workspace, chat: chat, target: target,
                             revision: options.revision, recipient: workspace.state.billingLabel(for: model),
-                            allowsShort: options.supportsShortInterval == true, selection: $selection, choosing: $choosingInterval)
+                            allowsShort: options.supportsShortInterval == true,
+                            allowsStart: options.supportsConfirmedStart == true, selection: $selection, choosing: $choosingInterval)
                     }
                     if !choosingInterval && selection.reviewedInterval == nil &&
                         origin == nil && selection.preferredName == nil && !workspace.nameDrafts.contains(chat.id) {

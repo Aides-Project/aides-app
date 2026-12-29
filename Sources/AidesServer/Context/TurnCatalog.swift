@@ -450,6 +450,7 @@ func registerTurnRoutes(_ api: RoutesBuilder, service: AidesService) {
             options.supportsSeparateChecks = true
         }
         options.supportsShortInterval = options.supportsReviewedInterval
+        options.supportsConfirmedStart = options.supportsReviewedInterval
         if draft.reviewInterval != nil {
             options.intervalSources = try state.reviewInterval(draft, device: device)
         }

@@ -14,10 +14,14 @@ package struct ReviewedInterval: Codable, Equatable, Sendable {
     package let chat: UUID
     package let route: ChatModelRoute
     package let ids: [UUID]
+    // Explicit, one-request permission to state that the reviewed text
+    // starts the chat. Never infer consent from the first selected ID.
+    package let confirmedStart: Bool?
     private let digest: Data
 
-    package init?(chat: Chat, messages: ArraySlice<Message>, route: ChatModelRoute) {
-        guard chat.archivedAt == nil, route.kind == .chatGPT, route.connectionID != nil,
+    package init?(chat: Chat, messages: ArraySlice<Message>, route: ChatModelRoute, confirmStart: Bool = false) {
+        guard !confirmStart || messages.first?.id == chat.messages.first?.id,
+              chat.archivedAt == nil, route.kind == .chatGPT, route.connectionID != nil,
               route.method == .chatGPTSubscription, route.credentialRevision != nil,
               messages.count.isMultiple(of: 2), Self.turns.contains(messages.count / 2),
               Set(messages.map(\.id)).count == messages.count else { return nil }
@@ -26,6 +30,7 @@ package struct ReviewedInterval: Codable, Equatable, Sendable {
             guard Self.supports(message, as: n.isMultiple(of: 2) ? .user : .assistant) else { return nil }
             hash.update(data: Data(SHA256.hash(data: Data(message.text.utf8))))
         }
+        confirmedStart = confirmStart ? true : nil
         self.chat = chat.id
         self.route = route
         self.ids = messages.map(\.id)
@@ -44,7 +49,8 @@ package struct ReviewedInterval: Codable, Equatable, Sendable {
         guard current.id == chat, let first = ids.first, ids.count <= 2 * Self.turns.upperBound,
               let index = current.messages.firstIndex(where: { $0.id == first }),
               index + ids.count <= current.messages.count,
-              Self(chat: current, messages: current.messages[index..<(index + ids.count)], route: route) == self
+              Self(chat: current, messages: current.messages[index..<(index + ids.count)], route: route,
+                   confirmStart: confirmedStart == true) == self
         else { return nil }
         return index
     }
@@ -62,7 +68,8 @@ extension TurnSelection {
         rest.workspaceSources = nil
         rest.reviewedInterval = nil
         return rest.compatibleWithMessageOnly && sources.enumerated().allSatisfy { n, source in
-            (source.intervalOnly == true) == range.shortSelection &&
+            (source.intervalOnly == true) == (range.shortSelection || range.confirmedStart == true) &&
+                source.confirmedChatStart == (n == 0 ? range.confirmedStart : nil) &&
                 source.chat == range.chat && !source.localOnly &&
                 source.messageAuthor == (n.isMultiple(of: 2) ? .user : .assistant)
         }

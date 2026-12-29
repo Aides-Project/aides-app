@@ -293,6 +293,7 @@ public struct ContextOptions: Codable, Sendable {
     package var supportsPreferredName: Bool?
     package var supportsReviewedInterval: Bool?
     package var supportsShortInterval: Bool?
+    package var supportsConfirmedStart: Bool?
     package var intervalSources: [WorkspaceSource]?
     public let supportsReportCanvas: Bool?
     /// Distinct from agent tools, even if one connector supports both uses.

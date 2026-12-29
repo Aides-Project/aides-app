@@ -114,12 +114,14 @@ struct SubscriptionHistoryReplayTests {
                 else { throw Invalid.input }
                 references = start..<end
             }
+            let confirmStart = env["AIDES_SUBSCRIPTION_CONFIRM_START"] == "1"
+            guard !confirmStart || interval?.lowerBound == 0 else { throw Invalid.input }
             for window in windows {
                 try Task.checkCancellation()
                 let data = try await replay(story, window: window, text: env["AIDES_SUBSCRIPTION_HISTORY_TEXT"] == "1",
                                             lookup: env["AIDES_SUBSCRIPTION_HISTORY_LOOKUP"] == "1", interval: interval,
                                             auditEdits: env["AIDES_SUBSCRIPTION_HISTORY_MEMORY_AUDIT"] == "1",
-                                            referenceTurns: references)
+                                            referenceTurns: references, confirmStart: confirmStart)
                 try file.write(contentsOf: data)
                 try file.write(contentsOf: Data([10]))
                 if (try JSONSerialization.jsonObject(with: data) as? [String: Any])?["ok"] as? Bool != true {
@@ -220,7 +222,8 @@ struct SubscriptionHistoryReplayTests {
     }
 
     private func replay(_ row: Story, window: Int, text: Bool, lookup: Bool = false, interval: Range<Int>? = nil, testSkippedPreview: Bool = false, messageOnly: Bool = false, picks: [Reviewed]? = nil,
-                        refusedDraft: String? = nil, auditEdits: Bool = false, referenceTurns: Range<Int>? = nil) async throws -> Data {
+                        refusedDraft: String? = nil, auditEdits: Bool = false, referenceTurns: Range<Int>? = nil,
+                        confirmStart: Bool = false) async throws -> Data {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let start = ContinuousClock.now
@@ -276,7 +279,7 @@ struct SubscriptionHistoryReplayTests {
                 guard reviewed == nil, let chat = snapshot.app.chats.first(where: { $0.id == id }),
                       interval.lowerBound >= 0, interval.upperBound <= row.turns.count,
                       let range = ReviewedInterval(chat: chat, messages:
-                        chat.messages[(interval.lowerBound * 2)..<(interval.upperBound * 2)], route: route)
+                        chat.messages[(interval.lowerBound * 2)..<(interval.upperBound * 2)], route: route, confirmStart:confirmStart)
                 else { throw Invalid.input }
                 var selection = TurnSelection(revision: snapshot.contextRevision ?? 0)
                 selection.modelID = model.id
@@ -295,7 +298,14 @@ struct SubscriptionHistoryReplayTests {
                     guard testSkippedPreview else { throw Invalid.input }
                     selection.workspaceSources = try MemoryWorkspaceAdapter().reviewedSources(range, device: device, state: snapshot)
                 }
-                if range.shortSelection {
+                if confirmStart {
+                    guard range.confirmedStart == true, selection.validIntervalPicks,
+                          selection.workspaceSources?.first?.confirmedChatStart == true else { throw Invalid.route }
+                    var altered = try #require(selection.workspaceSources?.first)
+                    altered.confirmedChatStart = nil
+                    guard (try? snapshot.validateWorkspaceSource(altered)) == nil else { throw Invalid.route }
+                }
+                if range.shortSelection || confirmStart {
                     guard let chat = snapshot.app.chats.first(where: { $0.id == id }),
                           let addresses = selection.workspaceSources, !addresses.isEmpty else { throw Invalid.input }
                     try snapshot.validateSelection(selection, chat: chat, model: model)
@@ -444,6 +454,16 @@ struct SubscriptionHistoryReplayTests {
                         }
                     }
                 ]
+                if confirmStart {
+                    let shifted = rejected { snapshot in
+                        if let i = snapshot.app.chats.firstIndex(where: { $0.id == id }) {
+                            snapshot.app.chats[i].messages.insert(contentsOf:
+                                [Message("Earlier",role:.user), Message("Prior",role:.assistant)],at:0)
+                        }
+                    }
+                    result["shiftedStartRejected"] = shifted
+                    guard shifted else { throw Invalid.route }
+                }
                 result["intervalChecks"] = checks
                 guard checks.values.allSatisfy({ $0 }) else { throw Invalid.route }
             }
@@ -602,6 +622,11 @@ struct SubscriptionHistoryReplayTests {
                   payload["context_management"] == nil else { throw Invalid.payload }
             result["multipleEarlierGap"] = instructions.contains("The retrieved exchanges are not continuous.")
             result["singleEarlierGap"] = instructions.contains("One earlier exchange was retrieved with a gap after it.")
+            if interval != nil {
+                let disclosed = instructions.contains("this excerpt starts with the first user message of this chat")
+                result["confirmedStartDelivered"] = disclosed
+                guard disclosed == confirmStart else { throw Invalid.payload }
+            }
             result["pickedGapCaution"] = instructions.contains("Selected messages can omit intervening decisions.")
             result["executionEvidenceCaution"] = instructions.contains("Verify execution separately from the decision.")
             result["wireHistoryCount"] = items.count - 1
@@ -1401,6 +1426,23 @@ struct SubscriptionHistoryReplayTests {
         let data = try #require(JSONSerialization.jsonObject(with: raw) as? [String: Any])
         #expect(data["earlierGroup"] as? [Int] == [0,1,2,3])
         #expect(data["executionWireMatches"] as? Bool == true)
+    }
+
+    @Test func onlyAnExplicitlyConfirmedPrefixCanAnchorTurnNumbers() async throws {
+        let turns = (1...16).map { ["Question \($0).", "Recorded \($0)."] }
+        let story = Story(id:.label("prefix"), turns:turns, ask:"What did I say in turn 3?", peer:true)
+        for (interval, disclose) in [(0..<16,false),(0..<16,true),(0..<2,true),(1..<10,false)] {
+            let data = try await replay(story, window:32768, text:true, interval:interval, confirmStart:disclose)
+            let row = try #require(JSONSerialization.jsonObject(with:data) as? [String:Any])
+            #expect(row["ok"] as? Bool == true && row["executionWireMatches"] as? Bool == true)
+            #expect(row["confirmedStartDelivered"] as? Bool == disclose)
+            #expect(row["reviewedOriginalsMatch"] as? Bool == true)
+            #expect(row["selectedReferenceOrder"] as? [Int] == Array((interval.lowerBound*2)..<(interval.upperBound*2)))
+            if disclose {
+                #expect(row["shiftedStartRejected"] as? Bool == true)
+                #expect(row["ordinaryDowngradeRefused"] as? Bool == true)
+            }
+        }
     }
 
     @Test func aReferenceRankCannotCertifyTheOriginalTurnNumber() async throws {

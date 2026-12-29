@@ -131,6 +131,34 @@ struct DesktopWorkspaceLookupTests {
         var corrected = state
         corrected.chats[0].messages[10] = Message("Changed", role: .user, id: chat.messages[10].id)
         #expect(!WorkspaceLookup.available(next, from: work.id, in: corrected))
+        // The user can review a prefix without sharing that it is one.
+        let prefix = chat.messages.prefix(12)
+        let plain = try #require(ReviewedInterval(chat:chat, messages:prefix, route:route))
+        #expect(plain.confirmedStart == nil)
+        #expect(ReviewedInterval(chat:chat, messages:portion, route:route, confirmStart:true) == nil)
+        let confirmed = try #require(ReviewedInterval(chat:chat, messages:prefix, route:route, confirmStart:true))
+        #expect(confirmed.start(in:chat) == 0)
+        var shifted = chat
+        shifted.messages.insert(contentsOf:[Message("Earlier",role:.user), Message("Older",role:.assistant)],at:0)
+        #expect(plain.start(in:shifted) == 2)
+        #expect(confirmed.start(in:shifted) == nil)
+        var anchored = next
+        anchored.reviewedInterval = confirmed
+        anchored.workspaceSources = prefix.enumerated().map { n, item in
+            var source = WorkspaceSource(workspace:workspace,area:work.id,chat:chat.id,kind:.message,
+                id:item.id,version:4,position:item.role.rawValue,fingerprint:"sample",localOnly:false)
+            source.signature = Data(repeating:0x19,count:32).base64EncodedString()
+            source.intervalOnly = true
+            source.confirmedChatStart = n == 0 ? true : nil
+            return source
+        }
+        #expect(anchored.validIntervalPicks)
+        #expect(!WorkspaceLookup.accepts(anchored,in:newHost,workspace:workspace,local:false))
+        var capable = newHost
+        capable.supportsConfirmedStart = true
+        #expect(WorkspaceLookup.accepts(anchored,in:capable,workspace:workspace,local:false))
+        anchored.reviewedInterval = plain
+        #expect(!anchored.validIntervalPicks)
         var short = next
         short.reviewedInterval = ReviewedInterval(chat:chat, messages: chat.messages[2..<4], route:route)
         short.workspaceSources = Array(picks.prefix(2))

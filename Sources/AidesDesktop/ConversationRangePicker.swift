@@ -10,11 +10,13 @@ struct ConversationRangePicker: View {
     let revision: Int
     let recipient: String
     let allowsShort: Bool
+    let allowsStart: Bool
     @Binding var selection: TurnSelection
     @Binding var choosing: Bool
     @ViewState private var localSearch = ""
     @ViewState private var startID: UUID?
     @ViewState private var count = 1
+    @ViewState private var confirmedPrefix: ReviewedInterval?
     @ViewState private var checking = false
     @ViewState private var failed = false
     @ViewState private var tooLarge = false
@@ -23,6 +25,10 @@ struct ConversationRangePicker: View {
     private var proposed: ReviewedInterval? {
         guard let id = startID, let index = chat.messages.firstIndex(where: { $0.id == id }),
               index + count * 2 <= chat.messages.count else { return nil }
+        if allowsStart, index == 0, let confirmedPrefix, confirmedPrefix.route == target.route,
+           confirmedPrefix.ids.count == count * 2, confirmedPrefix.start(in:chat) == 0 {
+            return confirmedPrefix
+        }
         return ReviewedInterval(chat: chat, messages: chat.messages[index..<(index + count * 2)], route: target.route)
     }
 
@@ -52,6 +58,24 @@ struct ConversationRangePicker: View {
                 if let interval = selection.reviewedInterval ?? proposed, let first = interval.start(in: chat) {
                     Text(verbatim: interval.summary(in: chat) + ccText(", \(interval.ids.count) messages", "，共 \(interval.ids.count) 条消息"))
                         .desktopUIFont(.body, weight: .semibold)
+                    if choosing && allowsStart && first == 0 {
+                        Toggle(isOn: Binding(get: { interval.confirmedStart == true }, set: { enabled in
+                            confirmedPrefix = enabled ? ReviewedInterval(chat:chat, messages:chat.messages.prefix(interval.ids.count),
+                                                                        route:target.route, confirmStart:true) : nil
+                        })) {
+                            Text(ccText("Tell the model this selection starts with the first turn of this chat.",
+                                        "告知模型，选段从本聊天第一轮开始。"))
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .toggleStyle(.checkbox)
+                        .disabled(checking)
+                        .accessibilityIdentifier("chat-interval-confirm-start")
+                    } else if interval.confirmedStart == true {
+                        Text(ccText("When sent, the model will be told that this selection starts with the first turn of this chat.",
+                                    "发送时会告知模型，选段从本聊天第一轮开始。"))
+                            .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     DisclosureGroup(ccText("Preview all \(interval.ids.count) messages", "预览全部 \(interval.ids.count) 条消息")) {
                         transcript(chat.messages[first..<(first + interval.ids.count)])
                     }
@@ -88,12 +112,14 @@ struct ConversationRangePicker: View {
                     checking = false
                     tooLarge = false
                     startID = nil
+                    confirmedPrefix = nil
                 }
                 .accessibilityIdentifier("chat-interval-cancel")
             } else {
                 Button(selection.lookup
                        ? ccText("Review earlier turns instead of looking up…", "查看早前问答，改用选段…")
                        : ccText("Use only a range from this chat…", "只用本聊天的一段原文…")) {
+                    confirmedPrefix = nil
                     count = allowsShort ? 1 : ReviewedInterval.legacyMinimum
                     choosing = true
                 }.accessibilityIdentifier("chat-select-interval")
@@ -103,7 +129,12 @@ struct ConversationRangePicker: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("chat-interval-alternative")
             }
-        }.onDisappear {
+        }
+        .onChange(of:startID) { _, _ in confirmedPrefix = nil }
+        .onChange(of:count) { _, _ in confirmedPrefix = nil }
+        .onChange(of:target.route) { _, _ in confirmedPrefix = nil }
+        .onDisappear {
+            confirmedPrefix = nil
             operation?.cancel()
             checking = false
         }

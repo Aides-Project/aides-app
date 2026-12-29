@@ -24,6 +24,8 @@ public struct WorkspaceSource: Codable, Hashable, Sendable {
     // Part of the authenticated locator. Old decoders drop the flag and
     // consequently cannot validate this as a normal additional reference.
     package var intervalOnly: Bool?
+    // Set only on the signed first user message of a reviewed prefix.
+    package var confirmedChatStart: Bool?
     public package(set) var signature: String
 
     public init(workspace: UUID, area: UUID?, project: UUID? = nil, chat: UUID? = nil,

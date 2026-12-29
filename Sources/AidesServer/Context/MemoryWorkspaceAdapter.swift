@@ -283,7 +283,14 @@ struct MemoryWorkspaceAdapter: WorkspaceSearchAdapter {
                 let entry = try messageEntry(message, pair: pair, chat: chat, showTitle: showTitle,
                                              scope: scope, state: state)
                 var address = entry.source
-                if interval.shortSelection { address.intervalOnly = true }
+                if interval.shortSelection || interval.confirmedStart == true { address.intervalOnly = true }
+                if interval.confirmedStart == true, sources.isEmpty {
+                    // Use the authoritative chat, never an eligible or fitted
+                    // subset. Recomputed at admission and each dependency check.
+                    guard start == 0, i == 0, message.role == .user, chat.messages.first?.id == message.id
+                    else { throw unavailable }
+                    address.confirmedChatStart = true
+                }
                 sources.append(try auth.issue(address))
             }
         }
@@ -412,7 +419,15 @@ struct MemoryWorkspaceAdapter: WorkspaceSearchAdapter {
         // Restore the underlying message address only for comparison with
         // the live entry. Verification always uses the full signed locator.
         var address = source.unsigned
-        if address.kind == .message { address.intervalOnly = nil }
+        if address.kind == .message {
+            if address.confirmedChatStart != nil {
+                guard address.intervalOnly == true, address.confirmedChatStart == true,
+                      let origin = state.app.chats.first(where: { $0.id == address.chat }),
+                      origin.messages.first?.role == .user, origin.messages.first?.id == address.id else { throw unavailable }
+                address.confirmedChatStart = nil
+            }
+            address.intervalOnly = nil
+        }
         guard let entry, entry.source == address else { throw unavailable }
         return entry
     }

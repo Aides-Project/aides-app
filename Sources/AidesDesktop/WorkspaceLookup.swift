@@ -14,7 +14,8 @@ enum WorkspaceLookup {
         let validSize: Bool
         if let range = selection.reviewedInterval {
             validSize = !local && options.supportsReviewedInterval == true &&
-                (!range.shortSelection || options.supportsShortInterval == true) && selection.validIntervalPicks
+                (!range.shortSelection || options.supportsShortInterval == true) &&
+                (range.confirmedStart == nil || options.supportsConfirmedStart == true) && selection.validIntervalPicks
         } else {
             validSize = (1...maximumSources).contains(sources.count) && sources.allSatisfy { $0.intervalOnly == nil }
         }

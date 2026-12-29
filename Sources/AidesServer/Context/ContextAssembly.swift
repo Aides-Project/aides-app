@@ -466,8 +466,15 @@ extension TurnSession {
         }
         if selected.contains(where: { $0.kind == .reference && $0.source.workspaceSource?.kind == .message }) {
             instructions += "\nUse the message labels for authorship. Original order ranks only the selected messages from one chat. Other turns may be missing. An assistant reply alone cannot establish a user decision or a completed action."
-            if interval != nil {
+            if let interval {
                 instructions += "\nThese full messages form one continuous excerpt from this conversation in original order. Only turns outside it may be missing."
+                if interval.confirmedStart == true {
+                    guard request.selection?.validIntervalPicks == true,
+                          orderedMessagePicks?.first?.confirmedChatStart == true else {
+                        throw StorageError("Review this conversation range again.")
+                    }
+                    instructions += "\nThe user confirmed and the host verified that this excerpt starts with the first user message of this chat. Count each user message and its assistant reply together as one turn, starting at turn 1. Later turns may be missing."
+                }
             } else if !lookup, !local, request.basis?.target.provider == .chatGPT {
                 instructions += "\nSelected messages can omit intervening decisions. If the user asks what still stands and later changes cannot be verified, state what the cited exchanges establish at that time and ask for the missing turns. Check execution separately."
             }
