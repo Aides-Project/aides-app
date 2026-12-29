@@ -1011,11 +1011,28 @@ struct TurnSession: Sendable {
             selection?.approved.contains(op.binding.id) == true
     }
 
-    private func approvedCloudGuide(_ id: UUID) -> Bool {
-        selection?.skill == id && selection?.approved.contains(id) == true &&
-            catalog.skills.contains { $0.binding.id == id && $0.binding.eligible } &&
-            catalog.operations.contains(where: approvedCloudList)
+    private func selectedCloudGuide(_ id: UUID) -> TurnCatalog.Skill? {
+        guard selection?.skill == id, selection?.approved.contains(id) == true else { return nil }
+        return catalog.skills.first { $0.binding.id == id && $0.binding.eligible }
     }
+
+    // Resolve the user's target before checking the guide. A dependency
+    // can reject a mismatched list, never choose an account or grant a read.
+    private func approvedCloudGuide(_ id: UUID) -> Bool {
+        guard let skill = selectedCloudGuide(id) else { return false }
+        let lists = catalog.operations.filter {
+            approvedCloudList($0) && conditions?.permitsSource(.read_operation, $0.location) != false
+        }
+        guard let list = lists.first else { return false }
+        let dependencies = (skill.entry.requires ?? []) + (skill.entry.optionalRequires ?? [])
+        let connectors = dependencies.filter { $0.hasPrefix("connector:") }
+        // A standalone writing guide can accompany a separately approved list.
+        guard !connectors.isEmpty else { return true }
+        return lists.allSatisfy { $0.binding.id == list.binding.id } &&
+            list.binding.component == skill.binding.component &&
+            connectors.contains("connector:" + list.binding.entry)
+    }
+
     private var question: String { base.currentMessage.text }
 
     private(set) var targetAvailable = false
@@ -2315,7 +2332,8 @@ struct TurnSession: Sendable {
 
     private mutating func addSkill(_ skill: TurnCatalog.Skill, text: String, required: Bool) {
         loaded.insert(skill.binding.id)
-        if local || approvedCloudGuide(skill.binding.id), var limits = conditions, limits.scope == nil {
+        if local || (selectedCloudGuide(skill.binding.id) != nil && catalog.operations.contains(where: approvedCloudList)),
+           var limits = conditions, limits.scope == nil {
             // A method can narrow how to read, but cannot pick another
             // authorized account on the user's behalf. Resolve the address
             // from the user's words against the actual authorized list bindings.
@@ -3176,10 +3194,11 @@ extension TurnSession {
                 // Old snapshots could contain a valid list receipt without
                 // the requested procedure. A directory entry, a future read
                 // or an unverified dependency cannot restore that prerequisite.
-                if restored.conditions?.methodID != nil, let target = read.target,
-                   ReadConditions.pagedList(try catalog.operation(target)) {
+                if restored.conditions?.methodID != nil || (!local && selection?.skill != nil),
+                   let target = read.target, ReadConditions.pagedList(try catalog.operation(target)) {
                     let delivered = Set(restored.items.compactMap { restored.provenance[$0.source] }).intersection(uses)
                     guard let method = restored.requestedMethod,
+                          local || restored.approvedCloudGuide(method.binding.id),
                           restored.methodBarrier(method, delivered: delivered) == .ready
                     else { throw CheckpointError() }
                 }
