@@ -56,3 +56,18 @@ python3 -B scripts/continuity-eval/subagents.py fail "$STEP"
 - `frames` 的 `startNS` 和 `finishNS` 是同一主机上的单调时钟读数。两个对应子请求的较晚开始时间早于较早结束时间，才证明它们在模拟传输内重叠。`peakInFlight` 是全部帧的峰值，可能包含协调请求。目录序号是到达顺序，不能直接当作子任务编号或调度顺序。配对端 `events` 记录主任务及各子任务的真实状态，`calls` 是主机已派发的调用账本，`receipts` 是主机当前可见的组件回执。某项材料实际传给哪一帧，须按该帧正文核对。
 - 外部等待重叠时取时间并集，暂停注入的规划时钟。其他有效期照常检查。固定的模拟用量、等待时长和重叠不能证明真实提供商的延迟、并发额度、账单或模型表现。
 - 正常结束或 Ctrl-C 后删除本次临时会话。核对没有任务仍在使用测试副本后清理自己的副本。不要删除共享缓存、其他工作树、独立验收仍需使用的测试副本或证据。
+
+## 没有正常回执时
+
+`DIAGNOSTIC` 表示这次未取得完整的传输回执，退出码为 2。它只给出固定类别、计数和可核对的运行选项，不回显错误原文、用户提问、设备或来源标识。接收程序不自动关掉授权重试。复验时把这些结果单列。
+
+| 类别 | 含义 |
+|---|---|
+| `binaryInvalid`、`mirrorFailed`、`startupFailed` | 测试包、离线组件准备或启动失败 |
+| `grantRejected` | 主机明确拒绝本轮只读协作授权，且没有新消息、任务或模型请求 |
+| `sourceConflict`、`notAdmitted`、`notClaimed` | 来源冲突、其他未受理或未认领 |
+| `noFrameReply`、`noFrameClarification`、`noFrameStopped` | 主机没有发出模型请求便答复、澄清或停止 |
+| `operatorTimeout`、`handoffTimeout` | 未及时人工回填或交接超时 |
+| `hostFailed`、`hostTimeout` | 主机已启动，未能按时交付完整报表 |
+
+同一问题先独做再允许分工时，保持 `--grants` 一致。仅对明确授权的合成材料使用 `--show-bodies`。检查两路各自的输入、开销和答案，不能把主机拒绝一次授权记成模型选择独做。

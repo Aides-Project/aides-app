@@ -53,7 +53,7 @@ struct RecordRestriction: Equatable, Sendable {
             existenceCheck = lookup.existence && !targets.isEmpty
             exactRecordCommand = lookup.complete && targets.count == 1
             requestedColumn = lookup.column
-            columns = lookup.columns
+            self.columns = lookup.columns
             exactTitleRead = lookup.scoped && !targets.isEmpty
             needsExactList = !value.isEmpty && targets.isEmpty
             return
