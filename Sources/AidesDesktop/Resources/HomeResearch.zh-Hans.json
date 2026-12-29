@@ -67,7 +67,7 @@
   "Direct comparison, 1 read-only request to [[1]].": "直接比较，向[[1]]发送 1 次只读请求。",
   "Only your question and both full messages are sent. No other history, memory, browsing or tools.": "仅发送本题和两条原文。不附其他记录或记忆，不搜索网页，不用工具。",
   "Allow read-only subtasks this time": "仅本次允许只读子任务",
-  "Off uses 1 request. When on, the same subscription model sees the full question at every step. It first sees source numbers, then one message per subtask. The final comparison uses both. That’s 2 requests without subtasks or up to 4 with them.": "关闭时直接比较，共 1 次请求。开启后，同一订阅模型每一步都看完整问题。判断是否分工时另看来源编号，每项子任务另看一条原文。最终比较使用两条原文。不分工共 2 次请求，分工最多共 4 次。",
+  "Off uses 1 request. With this on, the total is 2 requests if the model works alone, or up to 4 if it splits the work. The same subscription model sees the full question at every step. It first sees source numbers, then one message per subtask. The final comparison uses both.": "关闭时直接比较，共 1 次请求。开启后，模型独自完成共 2 次，分工最多共 4 次。同一订阅模型每一步都看完整问题。判断是否分工时另看来源编号，每项子任务另看一条原文。最终比较使用两条原文。",
   "Each request may count toward your plan’s usage limit.": "每次请求都可能占用订阅套餐额度。",
   "This host doesn’t support research subtasks. Direct comparison uses 1 request.": "此主机不支持研究分工。直接比较共 1 次请求。",
   "Read-only subtasks allowed. 2 to 4 requests in total to [[1]] using the same model.": "允许只读分工，共向[[1]]的同一模型请求 2 至 4 次。",
