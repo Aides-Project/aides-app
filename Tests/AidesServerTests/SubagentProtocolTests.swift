@@ -14,7 +14,7 @@ struct SubagentProtocolTests {
         {"spawn":[{"goal":"Review rows","handle":"m1","input":{"limit":2}},
                   {"goal":"Check assumptions","source":"message"}]}
         """
-        let tasks = try #require(Wire.spawn(proposal, local: false))
+        let tasks = try #require(try Wire.spawn(proposal, local: false))
         #expect(tasks.count == 2)
         let first = try #require(tasks.first)
         #expect(first.goal == "Review rows")
