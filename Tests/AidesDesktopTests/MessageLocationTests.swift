@@ -167,3 +167,121 @@ struct MessageLocationTests {
 
 }
 #endif
+
+#if DEBUG
+extension MessageLocationTests {
+    private struct Input: Decodable {
+        let id: String
+        let question: String
+    }
+
+    private struct Counts: Encodable {
+        let id: String
+        let route: String
+        let messageOnly: Bool
+        let bodyPosts: Int
+        let accepted: Bool
+        let decision: String
+        let hostFinal: String
+        let sameBytes: Bool?
+        let retainedSelection: Bool
+    }
+
+    private enum ProbeError: Error { case paths, input, fixture }
+
+    /// Opt-in synthetic boundary measurement. The peer captures the POST
+    /// before responding. Its acknowledgement proves delivery to the stub,
+    /// never admission by AidesService or dispatch to a real model.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_MESSAGE_LOCATION_CASES"] != nil))
+    func syntheticBatch() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let source = env["AIDES_MESSAGE_LOCATION_CASES"], source.hasPrefix("/"),
+              let destination = env["AIDES_MESSAGE_LOCATION_COUNTS"], destination.hasPrefix("/"),
+              !FileManager.default.fileExists(atPath: destination) else { throw ProbeError.paths }
+        let url = URL(fileURLWithPath: source)
+        let values = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+        guard values.isRegularFile == true, let size = values.fileSize, size <= 4_194_304,
+              let inputs = try? JSONDecoder().decode([Input].self, from: Data(contentsOf: url)),
+              (1...1024).contains(inputs.count), Set(inputs.map(\.id)).count == inputs.count,
+              inputs.allSatisfy({ $0.id.wholeMatch(of: /[A-Za-z0-9_.-]{1,96}/) != nil &&
+                  !$0.question.trimmed.isEmpty && $0.question.utf8.count <= 32768 &&
+                  ModelContent.classify($0.question) == .ordinary }) else { throw ProbeError.input }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        var output = Data()
+        for input in inputs {
+            for only in [false, true] {
+                for (here, cloud) in [(true, false), (false, false), (false, true)] {
+                    let counts = try await measure(input, here: here, cloud: cloud, only: only)
+                    output += try encoder.encode(counts)
+                    output.append(10)
+                }
+            }
+        }
+        try output.write(to: URL(fileURLWithPath: destination), options: .withoutOverwriting)
+    }
+
+    private func measure(_ input: Input, here: Bool, cloud: Bool, only: Bool,
+                         rejectAtPeer: Bool = false) async throws -> Counts {
+        let peer = try FollowWindowPeer(cloud: cloud)
+        defer { peer.close() }
+        if !cloud {
+            peer.model = ModelProfile(name: "Synthetic MLX", kind: .mlx, endpoint: "", model: "fixture", downloadAvailable: true)
+            peer.state.models = [peer.model]
+            peer.state.supportsLocalSolo = true
+        }
+        peer.state.chats[0].modelID = peer.model.id
+        peer.state.chats[0].messages = []
+        peer.state.tasks = []
+        peer.missingMessageOnlyRoute = rejectAtPeer
+        let workspace = Workspace()
+        workspace.testingAppleRegistry = { AppleServiceRegistry([]) }
+        defer { workspace.stopTestPeer() }
+        return try await ServerClient.$testSession.withValue(peer.session) {
+            try workspace.activateTestPeer(.init(state: peer.state, cursor: peer.cursor, progress: []),
+                                           device: peer.device, local: here)
+            workspace.files.stop()
+            let id = peer.chat.id
+            guard let target = ChatTurnTarget(workspace, chat: peer.chat, model: peer.model),
+                  target.route.kind == (cloud ? .openAI : .mlx), workspace.isLocalMode == here else {
+                throw ProbeError.fixture
+            }
+            workspace.chatRoutesSeen[id] = target.route
+            if only {
+                var selected = target.initialSelection(0)
+                selected.messageOnly = true
+                workspace.turnSelections[id] = selected
+            }
+            let veto = workspace.processingIssue(input.question, provider: target.route.kind)
+            let accepted = await workspace.send(input.question, in: id, modelID: peer.model.id, approveCloud: cloud)
+            let count = peer.initialBodies.count
+            struct Body: Decodable { let text: String; let expectedRoute: ChatModelRoute }
+            var same: Bool?
+            for packet in peer.initialBodies {
+                guard let request = try? AppJSON.decoder().decode(Body.self, from: packet),
+                      request.expectedRoute == target.route else { throw ProbeError.fixture }
+                same = (same ?? true) && request.text.utf8.elementsEqual(input.question.utf8)
+            }
+            let decision: String
+            if count == 0 {
+                decision = veto != nil && workspace.error == veto ? "clientRestriction" : "clientOther"
+            } else if rejectAtPeer && only && !accepted {
+                decision = "peerRejected"
+            } else {
+                decision = accepted ? "peerAcknowledged" : "unconfirmed"
+            }
+            return Counts(id: input.id, route: cloud ? "cloud" : here ? "localHostLocalProvider" : "remoteHostLocalProvider",
+                          messageOnly: only, bodyPosts: count, accepted: accepted, decision: decision,
+                          hostFinal: count == 0 ? "notSubmitted" : "unknown", sameBytes: same,
+                          retainedSelection: workspace.turnSelections[id]?.messageOnly == true)
+        }
+    }
+
+    @Test func attemptedDeliveryIsNotAClientRefusal() async throws {
+        let row = try await measure(.init(id: "legacy", question: Example.plain.question),
+                                    here: false, cloud: false, only: true, rejectAtPeer: true)
+        #expect(row.bodyPosts == 1 && !row.accepted && row.sameBytes == true)
+        #expect(row.decision == "peerRejected" && row.hostFinal == "unknown")
+    }
+}
+#endif
