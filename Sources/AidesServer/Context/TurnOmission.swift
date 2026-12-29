@@ -24,7 +24,7 @@ struct TurnOmission {
     /// An outbound restriction must be enforceable before the first call.
     /// Validate a numbered exclusion against the original conversation.
     /// Never ask a recipient to identify a passage it was forbidden to see.
-    static func needsCloudRangeReview(_ text: String, prior: ArraySlice<Message>) -> Bool {
+    static func needsCloudRangeReview(_ text: String, prior: ArraySlice<Message>, messageOnly: Bool = false) -> Bool {
         let outer = RecallPolicy.vetoText(RecallPolicy.direct(text, quoteMarker: "\u{fffc}")).lowercased()
         let receiver = #"(?:云端|云上|云服务|模型|订阅端|接收方|\b(?:cloud|model|chatgpt|openai|provider)\b)"#
         let passage = #"(?:[那这该某上前]一?(?:小?段|部分|轮|组问答|条消息)|片段|对话记录|聊天记录|\b(?:passage|paragraph|section|excerpt|part|segment|conversation|history|exchange|turn|(?:earlier|previous|that) messages?)\b)"#
@@ -52,26 +52,47 @@ struct TurnOmission {
             func has(_ pattern: String) -> Bool {
                 clause.range(of: pattern, options: .regularExpression) != nil
             }
-            if has(localOnly) || has(#"(?:应当|必须|需要|只|都)?留在(?:本机|这台设备|本地)(?:[，。,.；;]|$)"#) { return true }
-            if has(deniedRecipient) { return true }
+            // "This message only" removes history, but not a literal in
+            // the draft. A quote can be the object of an outer veto. A
+            // quoted veto by itself has been removed by direct() above.
             let destination = has(receiver)
+            let denial = has(noDelivery) || has(noAccess) || has(deniedRecipient) ||
+                has(subtraction) || has(withheldInput)
+            if (destination && denial || has(localOnly)) &&
+                clause.contains(/\u{fffc}|\b(?:this|current) (?:message|draft|text)\b|本条|这条消息|这段原文/) {
+                return true
+            }
+            if messageOnly && !denial { continue }
+            if !messageOnly && (has(localOnly) || has(#"(?:应当|必须|需要|只|都)?留在(?:本机|这台设备|本地)(?:[，。,.；;]|$)"#)) { return true }
+            if !messageOnly && has(deniedRecipient) { return true }
             // Permission for a set minus an exception is not permission
             // for the whole set. A topic cannot certify which messages,
             // replies or derived sources would have to be removed.
-            if has(#"\b(?:except(?:ing)?|other than|apart from|excluding|but not)\b|除了|除[^，,；;\n]{1,128}(?:以外|之外)|除外"#),
+            if !messageOnly, has(#"\b(?:except(?:ing)?|other than|apart from|excluding|but not)\b|除了|除[^，,；;\n]{1,128}(?:以外|之外)|除外"#),
                destination || (has(passage) && has(#"\b(?:send|share|forward|upload|pass|submit|provide)\b|交给|\#(forwarding)"#)) {
                 return true
             }
             let transfer = clause.range(of: noDelivery, options: .regularExpression)
             guard (transfer != nil && (destination || has(passage))) ||
                   (destination && (has(noAccess) || has(subtraction) || has(withheldInput))) else { continue }
+            // Inspect only the explicitly denied original and its answer,
+            // never search unrelated history for possible secret words.
+            let requested = TurnOmission(clause)?.resolve(prior)
+            if let requested {
+                for i in prior.indices where requested.contains(prior[i].id) {
+                    for original in prior[i...].prefix(2) where !original.text.isEmpty {
+                        if text.contains(original.text) { return true }
+                    }
+                }
+            }
+            if messageOnly { continue }
             // A compound veto cannot be discharged by locating some
             // other, numbered exchange in the same message.
             if let transfer, clause[transfer.upperBound...].range(of: noDelivery, options: .regularExpression) != nil {
                 return true
             }
             guard !clause.contains(/段|部分|\b(?:section|part|paragraph|passage|excerpt|segment)\b/),
-                  let requested = TurnOmission(clause)?.resolve(prior),
+                  let requested,
                   let excluded = TurnOmission(text)?.resolve(prior),
                   requested.isSubset(of: excluded) else { return true }
         }
