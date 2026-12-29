@@ -1823,7 +1823,8 @@ struct TurnSession: Sendable {
 
     var needsLookup: Bool {
         guard request.basis?.blocksDiscovery != true, !request.steering.noLookup,
-              completedPageCount == nil, !completeCloudList, !requestedPagesComplete else { return false }
+              completedPageCount == nil, !completeCloudList, !requestedPagesComplete,
+              !allPresenceQuestionsAnswered else { return false }
         // The user scoped a dashboard to one selected summary. Even a
         // local model must not auto-discover additional data for it.
         if selection?.canvasSummary != nil || selection?.analysisDocuments != nil ||
@@ -2731,15 +2732,45 @@ struct TurnSession: Sendable {
     // existence question. Rebuild exactly the same proof used on the wire.
     // A missing page, a different list, or a failing sibling stays a gap.
     private func verifiedAbsence(_ read: Read) -> Bool {
-        guard !local, read.outcome == .noMatch, let restriction = conditions?.recordRestriction,
+        read.outcome == .noMatch && verifiedTitleProjection(read)?["matched"] == .bool(false)
+    }
+
+    private func verifiedTitleProjection(_ read: Read) -> CJ? {
+        guard !local, let restriction = conditions?.recordRestriction,
               restriction.existenceCheck || restriction.exactTitleRead, let source = read.target,
               let op = try? catalog.operation(source), approvedCloudList(op),
               conditions?.permitsSource(.read_operation, source) == true,
               let point = read.points.first, provenance[point.location] == op.dependency,
               let item = items.first(where: { $0.kind == .reference && $0.source == point.location }),
               let proof = try? CloudListView.presence(restriction).projection(read, text:item.text, op:op, planning:false)
+        else { return nil }
+        return proof
+    }
+
+    // Changing only the page width cannot change a proven yes/no result.
+    // The original read key remains the identity of the receipt. A real page,
+    // an optional reference or a different target never qualifies.
+    private func presenceReceipt(for source: SourceLocation) -> Read? {
+        guard !local, request.steering.sequence == 0, let row = conditions?.recordRestriction,
+              row.existenceCheck, row.targets.contains(source), !request.steering.noLookup else { return nil }
+        return checked.first { read in
+            guard read.operation == .read_operation, read.target == source,
+                  let point = read.points.first,
+                  items.contains(where: { $0.required && $0.kind == .reference && $0.source == point.location }),
+                  let value = verifiedTitleProjection(read)?["matched"] else { return false }
+            return value == .bool(true) || value == .bool(false)
+        }
+    }
+
+    private var allPresenceQuestionsAnswered: Bool {
+        guard !local, !checked.isEmpty, let conditions, !conditions.forbidden, !conditions.method,
+              let row = conditions.recordRestriction, row.existenceCheck, !row.targets.isEmpty,
+              request.projectWork == nil, selection?.skill == nil, selection?.reference == nil,
+              selection?.record == nil, selection?.documents.isEmpty != false,
+              base.attachments.isEmpty, !usedWorkspace, missingCount == 0, readBarrier == .ready,
+              checked.allSatisfy({ $0.operation == .read_operation && $0.target.map(row.targets.contains) == true })
         else { return false }
-        return proof["matched"] == .bool(false)
+        return row.targets.allSatisfy { presenceReceipt(for: $0) != nil }
     }
 
     private var gaps: [Gap: Read] {
@@ -3327,6 +3358,9 @@ struct TurnSession: Sendable {
             let target = targets[index]
             let key = try Read.key(op, target: target)
             if updated.checked.contains(where: { $0.fingerprint == key }) { continue }
+            // Resolve every handle and validate its predicate before considering
+            // equivalence, including when a batch also contains a new sibling.
+            if op.op == .read_operation, let target, updated.presenceReceipt(for:target) != nil { continue }
             duplicateOnly = false
             // The model can ask for more than the remaining slots. Keep an unresolved
             // check rather than silently claiming coverage for an unexecuted read.
