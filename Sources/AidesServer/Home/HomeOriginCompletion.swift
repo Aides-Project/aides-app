@@ -72,7 +72,7 @@ extension HomeListIntent {
         switch name {
         case "发起", "发起端", "发起设备", "提交端", "来源", "origin", "origin device", "originating device", "source", "submitted from":
             return .origin
-        case "目标", "目标设备", "目标端", "target", "target device", "assigned device":
+        case "目标", "目标设备", "目标端", "target", "target device", "assigned device", "destination", "执行的机器":
             return .target
         default: return nil
         }
