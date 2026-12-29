@@ -88,11 +88,16 @@ struct RecordBindingTests {
             #expect(rule.permitsPage(op, input:page))
             #expect(!rule.permitsPage(op, input:oversized))
             #expect(!rule.permitsPage(op, input:filtered))
-            #expect(ReadConditions(ask, operations:[op, op]).projection == nil)
+            #expect(ReadConditions(ask, operations:[op, op]).forbidden)
+            if goal.extent == .firstPage {
+                #expect(!rule.permitsPage(op, input:.object(["limit":.int(1)])))
+            }
             #expect(ReadConditions(ask, operations:[op], revising:true).projection == nil)
         }
-        for ask in ["List all ticket titles. Read two at a time.", "List all card balances. Read two at a time.",
-                    "List all card titles. Read two per page. Check another source.", "列出卡片标题，每次取两条，如果没有就查别处。"] {
+        for ask in ["List all ticket titles. Read two at a time.", "List all card balances. Read two at a time."] {
+            #expect(ReadConditions(ask, operations:[op]).forbidden)
+        }
+        for ask in ["List all card titles. Read two per page. Check another source.", "列出卡片标题，每次取两条，如果没有就查别处。"] {
             #expect(ReadConditions(ask, operations:[op]).projection == nil)
         }
     }
