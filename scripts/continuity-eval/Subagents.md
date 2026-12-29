@@ -131,7 +131,9 @@ python3 -B scripts/continuity-eval/subagents.py fail "$STEP"
 | `modeUnsupported` | 所选计时或检索模式未经主机确认。使用同版本测试包再复验 |
 | `grantRejected` | 主机明确拒绝本轮只读协作授权，且没有新消息、任务或模型请求 |
 | `sourceUnavailable` | Home 比较尚未提交，`source` 标出 S1 或 S2。`stage=restricted` 表示原聊天正常完成但不允许后续引用，`stage=notFound` 表示签名来源查询没有返回这条原文 |
-| `delegationDeclined` | Home 勾选了 `--subagents`，问题明确要求不分工，主机在分工预检拒绝该提案并返回 400。没有创建比较任务，也没有派发比较请求 |
+| `delegationDeclined` | Home 勾选了 `--subagents`，问题明确要求不分工，主机在分工预检拒绝提案。没有创建比较任务，也没有派发比较请求 |
+| `clarifyDelegation` | 允许分工的勾选与含糊的独做要求存在冲突。用户可在原界面取消勾选或改写问题，再主动核对。未向模型发出请求 |
+| `cloudRangeReview` | 用户对云端接收方或可发送内容有未解决的限制。两份原文的比较需要重新核对共享范围，关闭分工也不会绕过限制 |
 | `sourceConflict`、`notAdmitted`、`notClaimed` | 来源冲突、其他未受理或未认领 |
 | `noFrameReply`、`noFrameClarification`、`noFrameStopped` | 主机没有发出模型请求便答复、澄清或停止 |
 | `operatorTimeout`、`handoffTimeout` | 未及时人工回填或交接超时 |

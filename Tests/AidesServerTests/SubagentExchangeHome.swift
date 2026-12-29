@@ -169,15 +169,18 @@ struct HomeSubagentExchange {
         let review: HomeResearchReview
         do {
             review = try await service.researchPreview(proposal, device: owner)
-        } catch let refusal as Abort where proposal.subagents == .v1 && refusal.status == .badRequest &&
-                refusal.reason == "Check the question, approved originals and model capacity." {
-            // Only an explicit refusal in the question and a real preflight
-            // rejection qualify. A different bad request remains a test error.
-            guard SubagentMessage.declined(proposal.question) else { throw refusal }
+        } catch let refusal as Abort {
+            let reason: OfflineSubagentSession.PreviewRefusal
+            if refusal.status == .badRequest, refusal.reason == TurnOmission.cloudRangeNotice {
+                reason = .cloudRangeReview
+            } else if proposal.subagents == .v1, refusal.status == .unprocessableEntity,
+                      refusal.reason == HomeComparison.delegationConflict, SubagentMessage.declined(proposal.question) {
+                reason = DelegationIntent.decision(proposal.question) == .clarify ? .clarifyDelegation : .delegationDeclined
+            } else { throw refusal }
             let after = await service.store.snapshot()
             try #require(after.runs.count == setup.runs.count && after.context.calls.count == setup.context.calls.count)
             try #require(!after.runs.contains { $0.submissionID == proposal.requestID })
-            try session.declinedHomeDelegation()
+            try session.refusedHomePreview(reason)
             return
         }
         try #require(review.proposal == proposal && review.materials == originals)

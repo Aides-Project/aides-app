@@ -544,6 +544,25 @@ class SubagentRelay(TestCase):
                 self.assertNotIsInstance(err.exception, relay.Diagnostic)
                 self.assertNotIn("private", str(err.exception))
 
+    def test_preflight_review_is_not_a_failed_provider_call(self):
+        self.no_requests()
+        with relay.directory(self.root) as root:
+            for kind in ("clarifyDelegation", "cloudRangeReview"):
+                row = dict(kind=kind, frames=[], dispatched=0)
+                for team in (False, True):
+                    write(self.root / "diagnostic.json", json.dumps(row).encode())
+                    if team or kind == "cloudRangeReview":
+                        verified = relay.verified_diagnostic(root, {}, comparison=True, team=team)
+                        self.assertEqual(verified.fields, dict(kind=kind, dispatched=0))
+                    else:
+                        with self.assertRaises(SystemExit):
+                            relay.verified_diagnostic(root, {}, comparison=True, team=False)
+                for home, extra in ((False, {}), (True, {"dispatched": 1}), (True, {"reason": "private"})):
+                    write(self.root / "diagnostic.json", json.dumps(dict(row, **extra)).encode())
+                    with self.assertRaises(SystemExit) as error:
+                        relay.verified_diagnostic(root, {}, comparison=home, team=True)
+                    self.assertNotIn("private", str(error.exception))
+
     def test_admission_and_no_frame_results_are_nonzero_and_private(self):
         self.no_requests()
         write(self.root / "started.txt", b"started")

@@ -311,6 +311,7 @@ struct HomeResearchScreensTests {
         var searches = 0
         var previews = [HomeResearchReview]()
         var accepted = [HomeResearchSummary]()
+        let previewProbe = PreviewProbe()
         func snapshot() -> HomeAgentSnapshot {
             var home = HomeAgentSnapshot(workspaceID: id, revision: workspace.state.revision + (visible ? 0 : 1))
             home.researchComparison = true
@@ -337,6 +338,9 @@ struct HomeResearchScreensTests {
             return visible ? materials : []
         }, comparePreview: { input in
             try #require(visible && input.chatID == target.id && input.question == question)
+            if previewProbe.clarify && input.subagents == .v1 {
+                throw ServerError.response(status: 422, message: "Check whether the question allows subtasks before comparing these messages.")
+            }
             try #require(input.sources == materials.map(\.source) && input.modelID == model.id)
             let review = HomeResearchReview(proposal: input, token: UUID(), chatTitle: target.title,
                 route: route, contextRevision: workspace.state.revision,
@@ -395,7 +399,7 @@ struct HomeResearchScreensTests {
                 }
                 return
             }
-            if subagents && !["two", "direct", "enabled", "preview", "expired", "report"].contains(name) { return }
+            if subagents && !["two", "direct", "enabled", "preview", "expired", "report", "conflict"].contains(name) { return }
             let prefix = english ? "en-compact-compare-" : "zh-compact-compare-"
             try await capture(sheet, in: directory, name: prefix + name, control: "home-research-" + button)
         }
@@ -461,6 +465,19 @@ struct HomeResearchScreensTests {
             try await press("subagents")
             try await waitFor { draft.subagents == .v1 }
             try await save("enabled", "subagents")
+            if coverage == .solo {
+                previewProbe.clarify = true
+                try await press("preview")
+                try await waitFor { draft.delegationConflict && !draft.busy }
+                try #require(draft.selection(in: workspace) == materials && draft.subagents == .v1)
+                try await save("conflict", "subagents")
+                try await press("subagents")
+                try await waitFor { !draft.delegationConflict && draft.subagents == nil }
+                try #require(draft.failure == nil && draft.review == nil && accepted.isEmpty)
+                previewProbe.clarify = false
+                try await press("subagents")
+                try await waitFor { draft.subagents == .v1 }
+            }
             #expect(control("home-research-usage", in: sheet))
         }
         try await press("preview")
@@ -572,6 +589,8 @@ struct HomeResearchScreensTests {
         #expect(!control("stop-subagent-1", in: final) && !control("stop-subagent-2", in: final))
         #expect(stopped == [first.id])
     }
+
+    @MainActor private final class PreviewProbe { var clarify = false }
 
     @MainActor private final class CancellationProbe {
         var inspect: (@MainActor () async throws -> Void)?

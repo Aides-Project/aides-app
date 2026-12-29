@@ -208,6 +208,15 @@ extension ServerState {
             try researchMaterials($0, for: chat.id, device: device, route: route)
         }
         if let materials {
+            // This pair carries prior messages. Surface the same receiver
+            // restriction as TaskBasis before preview. Admission and dispatch
+            // still re-evaluate it independently against the live chat.
+            if TurnOmission.needsCloudRangeReview(text, prior: chat.messages[...], messageOnly: false) {
+                throw Abort(.badRequest, reason: TurnOmission.cloudRangeNotice)
+            }
+            if proposal.subagents != nil, SubagentMessage.declined(text) {
+                throw Abort(.unprocessableEntity, reason: HomeComparison.delegationConflict)
+            }
             let original = try Self.researchInput(question: text, id: proposal.requestID, materials: materials, model: model)
             if proposal.subagents != nil {
                 do { try HomeComparison.preflight(original, model: model) }

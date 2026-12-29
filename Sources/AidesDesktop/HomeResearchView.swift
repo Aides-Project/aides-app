@@ -110,6 +110,7 @@ struct HomeResearchSheet: View {
                 .scrollBounceBehavior(.basedOnSize)
                 .id(draft.review?.token)
                 .id(picking)
+                .id(draft.delegationConflict)
                 .onScrollGeometryChange(for: Bool.self) { geometry in
                     geometry.visibleRect.maxY + 2 < geometry.contentSize.height
                 } action: { _, overflow in

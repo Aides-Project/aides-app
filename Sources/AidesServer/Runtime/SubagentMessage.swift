@@ -99,11 +99,20 @@ struct SubagentMessage: Sendable {
         let words = Set(Self.fold(goal).matches(of: /[\p{L}\p{N}_]+/).map { String($0.output) })
         let codes = Set(Self.fold(goal).matches(of: /[a-z]+/).map { String($0.output) })
         let visibleWords = Set(Self.fold(visible).matches(of: /[\p{L}\p{N}_]+/).map { String($0.output) })
+        // A shared count of 95 plus a visible price of 74.90 does not
+        // establish 74.95. Compare complete numeric and currency literals
+        // before the individual-token checks, including width variants.
+        let protected = Self.amounts(visible)
+        let named = Self.amounts(goal)
         var inspected = Set<String>()
         // Check independently of punctuation, case, width and invisible
         // separators. CJK words need windows instead of ASCII token boundaries.
         for row in withheld {
             if visible.contains(row) { continue }
+            if !named.isEmpty {
+                let privateAmounts = Self.amounts(row).subtracting(protected)
+                if !privateAmounts.isDisjoint(with: named) { return false }
+            }
             for token in row.precomposedStringWithCompatibilityMapping.matches(of: /[A-Za-z]+/) where
                 token.output.wholeMatch(of: /[A-Z]{2}/) != nil {
                 let code = fold(String(token.output))
@@ -128,6 +137,20 @@ struct SubagentMessage: Sendable {
             }
         }
         return true
+    }
+
+    private static func amounts(_ text: String) -> Set<String> {
+        let normalized = fold(text)
+            .replacingOccurrences(of: #"\p{Cf}"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"(?<=[0-9])\h*([.,])\h*(?=[0-9])"#,
+                                  with: "$1", options: .regularExpression)
+        var values = Set<String>()
+        for match in normalized.matches(of: /(?:(\p{Sc})\h{0,8})?([0-9]+(?:[.,][0-9]+)*)/) {
+            let amount = String(match.2).replacingOccurrences(of: ",", with: ".")
+            if amount.contains(".") || amount.contains(",") { values.insert(amount) }
+            if let currency = match.1 { values.insert(String(currency) + amount) }
+        }
+        return values
     }
 
     private static func fold(_ text: String) -> String {

@@ -4,6 +4,7 @@ import SwiftUI
 struct HomeResearchSubagentChoice: View {
     let workspace: Workspace
     let draft: HomeResearchDraft
+    @FocusState private var focused: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
@@ -13,6 +14,12 @@ struct HomeResearchSubagentChoice: View {
                     set: { draft.setSubagents($0, in: workspace) }))
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("home-research-subagents")
+                    .focused($focused)
+                    .task(id: draft.delegationConflict) {
+                        guard draft.delegationConflict, let warning = draft.failure else { return }
+                        focused = true
+                        AccessibilityNotification.Announcement(warning).post()
+                    }
                 Text(L10n.text("Off uses 1 request. When on, the same subscription model uses the question and source numbers to decide whether to split the work. Including the final comparison, that takes 2 requests without subtasks or up to 4 with them."))
                     .desktopUIFont(.caption)
                     .foregroundStyle(DesktopSecondary())

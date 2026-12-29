@@ -24,8 +24,19 @@ struct HomeSubagentDeclineTests {
         }
     }
 
+    @Test func ambiguousHelpAndAdditionalWork() {
+        #expect(DelegationIntent.decision("别再找人帮忙，直接比较一下这两份报价。") == .clarify)
+        #expect(DelegationIntent.decision("请独立完成。") == .decline)
+        #expect(DelegationIntent.decision("No need to delegate anything else.") == .decline)
+        #expect(DelegationIntent.decision("Have two assistants check. Do not delegate the review.") == .decline)
+        #expect(DelegationIntent.decision("Compare the words ‘别再找人帮忙’ and ‘无需帮助’.") == .clear)
+    }
+
     @Test func quotedOrdersAndActionRestrictionsAreNotDelegationDecisions() {
         for text in [
+            "Please delegate each quote to a different assistant. Do not delegate any buying decisions.",
+            "Have two assistants work independently. No need to delegate anything else.",
+            "请让两位助手独立完成核价，不要下单。",
             "分别让两位助手核价，不要下单。",
             "先让两位助手分别计算各自总价。不要让助手下单。",
             "请分别启动两位助手。不要让助手代表我发邮件。",
