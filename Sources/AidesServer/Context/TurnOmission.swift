@@ -26,6 +26,11 @@ struct TurnOmission {
     /// Never ask a recipient to identify a passage it was forbidden to see.
     static func needsCloudRangeReview(_ text: String, prior: ArraySlice<Message>, messageOnly: Bool = false) -> Bool {
         let outer = RecallPolicy.vetoText(RecallPolicy.direct(text, quoteMarker: "\u{fffc}")).lowercased()
+        // A direct local-processing restriction applies even to an inline
+        // original on a message-only turn. Quoted labels do not grant access.
+        if outer.contains(/(?:仅限|仅可|只能)(?:在)?(?:本地|本机|这台设备)(?:处理|分析|阅读|查看|使用)|(?:禁止|不得|不可)外发(?:[，。！？,;.!?；\n]|$)/) {
+            return true
+        }
         let receiver = #"(?:云端|云上|云服务|模型|订阅端|接收方|\b(?:cloud|model|chatgpt|openai|provider)\b)"#
         let passage = #"(?:[那这该某上前]一?(?:小?段|部分|轮|组问答|条消息)|片段|对话记录|聊天记录|\b(?:passage|paragraph|section|excerpt|part|segment|conversation|history|exchange|turn|(?:earlier|previous|that) messages?)\b)"#
         let negative = #"(?:请勿|不要|禁止|不许|不准|不得|别|不能|不可|不再|不想|不)"#
