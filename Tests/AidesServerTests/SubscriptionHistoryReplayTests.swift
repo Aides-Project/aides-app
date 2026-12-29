@@ -1432,6 +1432,39 @@ struct SubscriptionHistoryReplayTests {
         }
     }
 
+    @Test func originalAndLaterTestimonyRequireTheSamePropertyAndSpeaker() async throws {
+        for (lang, first, other, secondField, question, valid, invalid) in [
+            (0, "清水工坊的封面用纸最后选棉纸。", "清水工坊东区的封面用纸最后选白卡。",
+             "清水工坊的封面工艺最后选烫金。", "我对清水工坊的封面用纸最终是怎么定的？",
+             ["我之前给清水工坊选的封面用纸，我已经改了主意。", "我之前给清水工坊选的封面用纸，我还没决定要不要改。",
+              "清水工坊的封面用纸，原决定不算数了。", "我指的是清水工坊，封面用纸沿用原定。"],
+             ["据说我之前给清水工坊选的封面用纸不变。", "如果清水工坊的封面用纸换了呢？",
+              "清水工坊的封面用纸，原决定不算数了，不要发给模型。", "我指的是清水工坊，封面工艺取消原定。",
+              "我之前给清水工坊选的封面用纸报价不变。", "翻译“清水工坊的封面用纸用原方案。”"]),
+            (1, "For River Workshop, I selected linen for the cover material.", "For River Workshop South, I chose paper for the cover material.",
+             "For River Workshop, I selected green for the cover colour.", "What did I personally pick for the cover material at River Workshop?",
+             ["At River Workshop, my original cover material choice still stands.", "I mean River Workshop. Withdraw my cover material selection."],
+             ["I mean River Workshop South. Withdraw my cover material selection.",
+              "For River Workshop, their earlier cover material decision stands.",
+              "For River Workshop, my earlier cover material cost decision stands.",
+              "She said: “I mean River Workshop. Revoke my cover material choice.”",
+              "If I mean River Workshop, revoke my cover material selection."])
+        ] {
+            for (i, line) in (valid + invalid).enumerated() {
+                var turns = Array(repeating: ["写一个字。", "川。"], count: 16)
+                turns[1] = [first,"OK."]
+                turns[3] = [other,"OK."]
+                turns[5] = [secondField,"OK."]
+                turns[8] = [line,"OK."]
+                let story = Story(id:.number(i),turns:turns,ask:question,peer:true)
+                let raw = try await replay(story,window:131072,text:false,lookup:true)
+                let row = try #require(JSONSerialization.jsonObject(with:raw) as? [String:Any])
+                let old = row["earlierGroup"] as? [Int] ?? []
+                #expect(old == (i < valid.count ? [2,3,16,17] : []), "language \(lang) case \(i) positions \(old)")
+            }
+        }
+    }
+
     @Test func selectingAnOptionKeepsTheQuestionAndAnyFinalRevision() async throws {
         let cases = [
             ("青藤剧团的幕布材质，最后我本人选的是哪个？", "青藤剧团的幕布材质按麻布办，这是我正式选的。",

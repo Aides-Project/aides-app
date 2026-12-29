@@ -140,6 +140,10 @@ struct SubscriptionRecall {
             emit(.tiedNames)
             return nil
         }
+        if names.count == 1, let label = names.first,
+           let subject = EnglishSubject(question, verifiedName: label) {
+            winner = subject.bind(winner, candidates: candidates, turns: turns)
+        }
         // A repeated predicate can lengthen a lexical hit past the end
         // of the property. Resolve the address from the question before
         // comparing statements, never from part of the selected value.
@@ -205,6 +209,74 @@ struct SubscriptionRecall {
         return winner
     }
 
+    // A named event alone does not distinguish two properties. Require
+    // both literal arguments, including any modifiers, before accepting a
+    // separate possessive or an explicit change of topic. The nominal group
+    // "my ... choice" identifies evidence independently of its truth value.
+    private struct EnglishSubject {
+        let owner: String
+        let field: String
+
+        init?(_ question: String, verifiedName: String) {
+            let clause = question.prefix { !"?.!;\n".contains($0) }
+            guard let parts = clause.wholeMatch(of:
+                /what did (?:i|we) (?:(?:finally|personally|ultimately) )?(?:choose|select|pick|decide) for (?:the )?([a-z-]+(?: [a-z-]+){0,4}) (?:at|in|for) ([a-z-]+(?: [a-z-]+){1,5})/.ignoresCase()),
+                  parts.2.lowercased() == verifiedName,
+                  !parts.1.contains(/\b(?:and|or|at|for|in)\b/.ignoresCase()) else { return nil }
+            owner = verifiedName
+            field = parts.1.lowercased()
+        }
+
+        private func relationship(_ text: String) -> String? {
+            guard let line = UserDecision.assertion(text), !line.contains(/[<>]/),
+                  line.contains(owner), line.contains(field) else { return nil }
+            let marked = line.replacingOccurrences(of: owner, with: "<owner>")
+                .replacingOccurrences(of: field, with: "<field>")
+            guard marked.filter({ $0 == "<" }).count == 2 else { return nil }
+            return marked
+        }
+
+        func bind(_ matched: Set<Int>, candidates: [Int: String], turns: [[Message]]) -> Set<Int> {
+            let pairs = candidates.compactMapValues(relationship)
+            guard let first = matched.min(), let origin = pairs[first],
+                  origin.wholeMatch(of: /(?:at|in|for) <owner>, (?:i|we) (?:chose|selected|picked) [\w-]+ for (?:the )?<field>[.!]?/) != nil
+            else { return matched }
+            var result = matched
+            for (slot, line) in pairs where slot > first {
+                guard (0...86400).contains(turns[slot][0].createdAt.timeIntervalSince(turns[first][1].createdAt)) else { continue }
+                if line.wholeMatch(of: /(?:now )?(?:back|returning) to (?:the )?<field> (?:at|for|in) <owner>[.!]?/) != nil {
+                    guard SubscriptionRecall.resumedChoice(after:slot, in:turns) else { return [] }
+                    result.formUnion([slot,slot+1])
+                    continue
+                }
+                // A complete personal noun phrase is required. Reported
+                // decisions and additional clauses are not a second witness.
+                let topic = line.replacing(/^(?:at|in|for) <owner>, |^(?:i|we) mean <owner>[.,] /, with: "")
+                guard topic != line else { continue }
+                let command = topic.replacing(/^(?:please )?(?:keep|revoke|cancel|withdraw|retain|preserve) /, with: "")
+                let personal = command.prefixMatch(of: /^(?:my|our) (?:(?:original|previous|earlier|final) )?<field> (?:choice|decision|selection)\b/)
+                guard let personal else { continue }
+                let predicate = command[personal.range.upperBound...]
+                if command != topic ? predicate.wholeMatch(of: /[.!]?/) != nil :
+                    predicate.wholeMatch(of: / (?:(?:still|no longer) )?(?:stands|holds|applies|remains unchanged|is (?:withdrawn|revoked|cancelled|valid))[.!]?/) != nil {
+                    result.insert(slot)
+                }
+            }
+            return result
+        }
+    }
+
+    // A bare "that choice" has no address. Only attach it to an
+    // immediately preceding, independently verified return to this
+    // exact property. Both complete turns count against the same cap.
+    private static func resumedChoice(after slot: Int, in turns: [[Message]]) -> Bool {
+        guard turns.indices.contains(slot + 1),
+              TaskContext.adjacentResponse(turns[slot][1], reply: turns[slot+1][0]),
+              let line = UserDecision.assertion(turns[slot+1][0].text) else { return false }
+        if line.wholeMatch(of: /[这那](?:项|个)?(?:决定|选择)(?:仍然|继续|已经|不再)?(?:有效|生效|失效|取消|作废|保留|不变)了?(?:[，,](?:暂时|先)?不(?:再)?选了?)?[。！]?/) != nil { return true }
+        return line.wholeMatch(of: /(?:that|this) (?:decision|choice|selection) (?:(?:still|no longer) )?(?:stands|holds|applies|is (?:valid|cancelled|revoked|withdrawn|unchanged))[.!]?(?: nothing (?:is selected|replaces it)(?: now| yet)?[.!]?)?/) != nil
+    }
+
     /// A repeated address can change grammatical form. Recover the exact
     /// phrase from overlapping Han pairs, not from the assistant's answer.
     /// Require both the owner and field to be independently delimited.
@@ -224,8 +296,8 @@ struct SubscriptionRecall {
                   let owner = statement.range(of: scope.owner) else { return nil }
             name = scope.owner
             field = scope.property
-            guard personalDisposition(before: String(statement[..<owner.lowerBound]),
-                                      after: statement[owner.upperBound...]) else { return nil }
+            guard reference(before: String(statement[..<owner.lowerBound]),
+                            after: statement[owner.upperBound...]) == .sameChoice else { return nil }
         }
 
         init?(personalQuestion question: String) {
@@ -294,15 +366,49 @@ struct SubscriptionRecall {
             return !decision.1.contains(/前者|后者|上次|之前|原来|第|这个|那个|照旧/)
         }
 
-        // In “my choice for X”, the verb and its speaker come before
-        // the owner. The head after it must be exactly this property.
-        // Restating a decision cannot promote a provisional value or an
-        // assistant recommendation to a prior user choice.
-        private func personalDisposition(before: String, after: Substring) -> Bool {
-            guard before.wholeMatch(of:
-                /我(?:们)?(?:现在|仍然|决定)?(?:撤回|撤销|取消|收回|保留|维持)我(?:们)?(?:之前|先前|原先)?(?:给|为)/) != nil,
-                  let verb = after.prefixMatch(of: /(?:选[定择]?|定下|决定)的/) else { return false }
-            return after[verb.range.upperBound...].trimmingCharacters(in:CharacterSet(charactersIn:"。！!")) == field
+        // Resolve the grammatical subject independently of the outcome.
+        // The same self-attributed choice may be the object of a verb, or
+        // the topic of a predicate. Do not decide whether it is still valid.
+        private enum Reference { case other, sameChoice, incomplete }
+
+        private func reference(before: String, after: Substring) -> Reference {
+            // The same attribute can be a topic, the object of a
+            // disposition or a separate clause under an explicit owner.
+            let direct = "的" + field
+            let identified = before.wholeMatch(of: /我(?:们)?(?:说|指)的是/) != nil
+            if identified, after.first == "，" || after.first == ",",
+               after.dropFirst().hasPrefix(field) {
+                let rest = after.dropFirst(1 + field.count)
+                return rest.wholeMatch(of: /(?:按|依|照|沿用|保留|取消|撤销)原定(?:方案)?[。！]?/) != nil ? .sameChoice : .other
+            }
+            if after.hasPrefix(direct) {
+                let tail = after.dropFirst(direct.count)
+                if before.wholeMatch(of: /(?:关于|对于)/) != nil,
+                   tail.contains(/^[，,]?我(?:们)?/),
+                   tail.wholeMatch(of: /[，,]?我(?:们)?(?:还|仍然|暂时)?(?:没有|没|不|不再)?(?:打算|想|要)?(?:改(?:了)?主意|(?:沿用|保留|撤回|改变|放弃)(?:原来|之前|先前)的(?:决定|选择))了?(?:[，,](?:新)?方案(?:还没|未|待)定)?[。！]?/) != nil { return .sameChoice }
+                if before.wholeMatch(of: /(?:先前|之前|原来|当时)(?:选|定)(?:定|下)的/) != nil,
+                   tail.wholeMatch(of: /就?(?:这么办|照旧|作废|取消|保留|不变)吧?[。！]?/) != nil { return .sameChoice }
+                if before.isEmpty, tail.wholeMatch(of: /这(?:件)?事(?:还|也)?(?:别|不)?(?:照|按|依)(?:上次|原来|以前)的办了?(?:[，,]先空着)?[。！]?/) != nil { return .sameChoice }
+            }
+            guard let actor = before.wholeMatch(of:
+                /(我(?:们)?(?:现在|仍然|决定)?(?:撤回|撤销|取消|收回|保留|维持))?我(?:们)?(?:之前|先前|原先|当时)?(?:给|为)/),
+                  let verb = after.prefixMatch(of: /(?:选[定择]?|定下|决定)的/) else { return .other }
+            let phrase = after[verb.range.upperBound...]
+            guard phrase.hasPrefix(field) else { return .other }
+            let tail = phrase.dropFirst(field.count)
+                .trimmingCharacters(in:CharacterSet(charactersIn:"。！!"))
+            if actor.1 != nil { return tail.isEmpty ? .sameChoice : .incomplete }
+
+            // Restrict to a single intransitive predicate. An extra noun,
+            // addressee, assignment or condition is not evidence of this
+            // user's decision. Preserve negation and uncertainty verbatim.
+            guard tail.count <= 32, !tail.isEmpty else { return .incomplete }
+            let predicate = tail.replacing(/^[，,]?(?:我(?:们)?)?/, with:"")
+                .replacing(/^(?:现在|已经|仍然|之后|暂时|目前|继续|还是|依然|先|还|再|已|仍){0,3}/, with:"")
+                .replacing(/^(?:不再|还没|尚未|没有|没|未|不)?(?:决定|确定|打算)?(?:是否|要不要|要|再|先)?/, with:"")
+            guard predicate.wholeMatch(of:
+                /(?:改(?:了主意)?|换|定|变|变动|更换|更改|改动|调整|算(?:数)?|生效|有效|失效|作废|取消|撤[回销]|保留|维持|照旧|不变)了?/) != nil else { return .incomplete }
+            return .sameChoice
         }
 
         private func establishesChoice(_ statement: String) -> Bool {
@@ -318,6 +424,18 @@ struct SubscriptionRecall {
             var verified = Set<Int>()
             for i in hits.sorted() {
                 let text = turns[i][0].text
+                // A complete assertion about the validity of the prior
+                // choice is not an instruction about using a transcript.
+                // Do not discard a negation or normalize the sent text.
+                if exact.contains(i), text.hasPrefix(address), let previous = verified.max(),
+                   let original = UserDecision.assertion(turns[previous][0].text),
+                   establishesChoice(original),
+                   (0...86400).contains(turns[i][0].createdAt.timeIntervalSince(turns[previous][1].createdAt)),
+                   text.dropFirst(address.count).wholeMatch(of:
+                    /[，,]?(?:(?:原|此前的|上次的)(?:决定|选择)(?:还|仍然|不再|不)?算数了?|(?:用|不用)原方案(?:[，,](?:(?:不必|不用|无需)(?:重|再)选|(?:另|重)选前(?:暂时|先)?留空))?)[。！]?/) != nil {
+                    verified.insert(i)
+                    continue
+                }
                 // An addressed exclusion cannot be sent as a decision
                 // or ignored while its predecessors are presented alone.
                 if !verified.isEmpty, exact.contains(i), text.hasPrefix(address),
@@ -334,7 +452,19 @@ struct SubscriptionRecall {
                 // declaration. It cannot erase an attribution or condition.
                 let correction = lead.wholeMatch(of: /(?:我(?:们)?(?:要|想)?)?(?:修正|更正|改正)(?:一下)?[，,]/) != nil
                 let after = line[owner.upperBound...]
-                if personalDisposition(before:lead,after:after) {
+                if lead.wholeMatch(of: /(?:现在|再|重新)?回到/) != nil,
+                   after == "的" + field || after == "的" + field + "。" {
+                    guard let previous = verified.max(),
+                          let original = UserDecision.assertion(turns[previous][0].text),
+                          establishesChoice(original),
+                          (0...86400).contains(turns[i][0].createdAt.timeIntervalSince(turns[previous][1].createdAt)),
+                          SubscriptionRecall.resumedChoice(after:i, in:turns) else { return nil }
+                    verified.formUnion([i,i+1])
+                    continue
+                }
+                let link = reference(before:lead, after:after)
+                if link == .incomplete { return nil }
+                if link == .sameChoice {
                     guard let previous = verified.max(), exact.contains(previous),
                           let original = UserDecision.assertion(turns[previous][0].text),
                           establishesChoice(original),
