@@ -19,6 +19,10 @@ struct HomeListIntent {
     let invalidAssignment: Bool
     let unfilledRole: HomeOverviewQuery.DeviceRole?
 
+    static var deviceReplacement: Regex<Substring> {
+        /(?:please )?(?:set|change|switch) (?:the )?(?:target|origin)(?: device)?(?: filter)? to\s+|请?(?:把|将)?(?:目标|发起)(?:设备|端)?(?:改为|改成|换成)\s*/
+    }
+
     init(_ question: String, devices: [(id: UUID, name: String)] = []) {
         let input = HomeReplyHistory.afterTopicBoundary(question) ?? question
         let remainder = HomeOriginClause.unfilledOperand(in: input)
@@ -34,8 +38,7 @@ struct HomeListIntent {
             raw = raw.replacing(/^(?:from|in|within) (?:the )?(?:previous|earlier) (?:results|list)\b/, with: "of those")
                 .replacing(/^(?:从|在)(?:刚才|上次|之前)(?:列出)?的?(?:结果|清单|列表)[里中](?:筛[选出])?/, with: "这批")
         }
-        let change = /(?:please )?(?:set|change|switch) (?:the )?(?:target|origin)(?: device)?(?: filter)? to\s+|请?(?:把|将)?(?:目标|发起)(?:设备|端)?(?:改为|改成|换成)\s*/
-        if !parsed.ambiguous, parsed.label == nil, let prefix = raw.prefixMatch(of: change) {
+        if !parsed.ambiguous, parsed.label == nil, let prefix = raw.prefixMatch(of: Self.deviceReplacement) {
             let origin = prefix.output.contains("origin") || prefix.output.contains("发起")
             changedDevice = origin ? .origin : .target
             // Reuse normal role binding. Only the operator is canonicalized,
@@ -521,6 +524,11 @@ extension ServerState {
             if let edit = HomeListAmendment(text, in: self), edit.role == nil {
                 guard let changed = edit.applying(to: base, in: self, caller: device) else { return false }
                 base = changed
+                return true
+            }
+            if let status = HomeTurnIntent.deviceModifier(text)?.status {
+                guard !base.exact, !base.retryAdvice else { return false }
+                base.statuses = [status]
                 return true
             }
             let request = HomeListIntent(text)

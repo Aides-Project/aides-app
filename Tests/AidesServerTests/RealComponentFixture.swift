@@ -45,7 +45,8 @@ struct RealComponentFixture {
     let registry: ComponentRegistry
     let source: ComponentDistribution
 
-    static func isolated<T>(_ damage: Damage = .none, mirrorDirectory: URL? = nil, _ body: (Self) async throws -> T) async throws -> T {
+    static func isolated<T>(_ damage: Damage = .none, mirrorDirectory: URL? = nil,
+                            syntheticSubscription: Bool = false, _ body: (Self) async throws -> T) async throws -> T {
         let root = FileManager.default.temporaryDirectory.appending(path: "components-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let mirror: URL
@@ -69,7 +70,12 @@ struct RealComponentFixture {
         }
         let host = try Host(environment:["AIDES_DATA_DIR":root.appending(path:"workspace").path,
                                          "AIDES_MODEL_CACHE_DIR":root.appending(path:"models").path])
-        let service = try await AidesService(host:host)
+        let service: AidesService
+        if syntheticSubscription {
+            service = try await SubscriptionBudgetTests.subscriptionHost(host) { #","context_window":65536"# }
+        } else {
+            service = try await AidesService(host:host)
+        }
         let owner = try await service.pair(code:host.createInvite(), name:"Studio").deviceID
         let peer = try await service.pair(code:host.createInvite(), name:"Laptop").deviceID
         let area = Area(name:"Workshop", icon:.book, sortOrder:0)
@@ -102,7 +108,7 @@ struct RealComponentFixture {
         let connector: UUID
         let skill: UUID
     }
-    func install(_ package: Package) async throws -> Enabled {
+    func install(_ package: Package, eligibleForSubscription: Bool = false) async throws -> Enabled {
         let index = try await manage("index")
         let id = package.rawValue
         let entry = try #require(index["entries"]?.list.first { $0["id"] == .string(id) })
@@ -140,10 +146,15 @@ struct RealComponentFixture {
             state.components.datasets[dataset] = data
             state.revise()
         }
-        try await manage("bind",["binding":.object(["installation":.string(key),"area":.id(area.id),"kind":.string("connector"),
-            "entry":.string(id),"name":.string(package.label),"dataset":.id(dataset),"operations":.array([.string("list")])])])
-        try await manage("bind",["binding":.object(["installation":.string(key),"area":.id(area.id),
-            "kind":.string("skill"),"entry":.string(package.skill)])])
+        var binding: [String:CJ] = ["installation":.string(key), "area":.id(area.id)]
+        if eligibleForSubscription { binding["eligible"] = .bool(true) }
+        try await manage("bind",["binding":.object(binding.merging([
+            "kind":.string("connector"), "entry":.string(id), "name":.string(package.label),
+            "dataset":.id(dataset), "operations":.array([.string("list")])
+        ]) { _, new in new })])
+        binding["kind"] = .string("skill")
+        binding["entry"] = .string(package.skill)
+        try await manage("bind",["binding":.object(binding)])
         let state = await service.store.snapshot()
         let bindings = (state.bindings ?? []).filter { $0.component == key && $0.area == area.id && $0.enabled }
         let connector = try #require(bindings.first { $0.entry == id && $0.kind == .connector })

@@ -1,0 +1,311 @@
+#if DEBUG
+import AidesCore
+@testable import AidesExecution
+@testable import AidesServer
+import Foundation
+import Synchronization
+import Testing
+
+/// A response provider for the existing subscription transport, not an executor.
+/// The only exportable input is the real ordered role data. No headers, URL or model.
+enum Flagship {
+    typealias Fixture = RealComponentFixture
+    typealias Package = Fixture.Package
+    typealias Page = Fixture.Page
+    enum Failure: Error { case unexpectedWire, dispatch, rows, receipt, datasetChanged, interrupted, invalidFiles }
+    enum Question: String, CaseIterable {
+        case named, perPage, capped, directName, directPages, directCap, unrestricted, withheld
+        var goal: Fixture.Goal {
+            switch self {
+            case .named, .directName, .withheld: .named
+            case .perPage, .directPages: .perPage
+            case .capped, .directCap: .capped
+            case .unrestricted: .unrestricted
+            }
+        }
+        func text(_ package: Package) -> String {
+            switch self {
+            case .directName, .withheld: "Look up the entry titled Kite in \(package.label)."
+            case .directPages: "Check \(package.label). Read both pages and show me every title once. Read two rows per page."
+            case .directCap: "Check \(package.label). Show me at most two rows, listing each title once."
+            default: goal.text(package)
+            }
+        }
+        var twoPages: Bool { goal == .perPage || goal == .unrestricted }
+        var expected: [Int] {
+            switch self {
+            case .withheld: []
+            case .named, .directName: [0]
+            case .capped, .directCap: [0,1]
+            case .perPage, .directPages, .unrestricted: [0,1,2]
+            }
+        }
+    }
+
+    struct Frame: Sendable {
+        let roles: Data
+        let blocks: [ContextBlock]
+        var offers: [ContextBlock.Offer] { blocks.flatMap { $0.offers ?? [] } }
+        var reads: [ContextBlock.Offer] { offers.filter { $0.op == "read_operation" } }
+        var pages: [Page] { Page.from(blocks) }
+
+        init(_ request: URLRequest) throws {
+            guard let body = request.httpBody,
+                  let json = try JSONSerialization.jsonObject(with:body) as? [String:Any],
+                  let instructions = json["instructions"] as? String, json["stream"] as? Bool == true,
+                  let input = json["input"] as? [[String:Any]], !input.isEmpty else { throw Failure.unexpectedWire }
+            var context = [ContextBlock]()
+            for message in input {
+                guard Set(message.keys) == ["role","content"], let role = message["role"] as? String,
+                      ["user","assistant"].contains(role) else { throw Failure.unexpectedWire }
+                if message["content"] is String { continue }
+                guard let parts = message["content"] as? [[String:String]] else { throw Failure.unexpectedWire }
+                for part in parts {
+                    guard Set(part.keys) == ["type","text"], part["type"] == "input_text",
+                          let text = part["text"] else { throw Failure.unexpectedWire }
+                    let prefix = "Context data (use only for its stated purpose):\n"
+                    if text.hasPrefix(prefix) {
+                        context.append(try JSONDecoder().decode(ContextBlock.self, from:Data(text.dropFirst(prefix.count).utf8)))
+                    }
+                }
+            }
+            blocks = context
+            roles = try JSONSerialization.data(withJSONObject:["instructions":instructions,"input":input],
+                                                options:[.sortedKeys,.withoutEscapingSlashes])
+        }
+    }
+
+    // IDs in these reports are fixture ordinals only. An unexpected value is never logged.
+    struct Rows: Codable {
+        let table: String
+        let ids: [String]
+        let total: Int
+        let partial: Bool
+
+        init(_ page: Page, bound: Package? = nil) throws {
+            let possible = Package.allCases.filter { table in
+                page.ids.allSatisfy { table.ids.contains($0) }
+            }
+            guard page.ids.count == page.items.count, !possible.isEmpty,
+                  bound == nil || possible.contains(where:{ $0 == bound }) else { throw Failure.rows }
+            table = bound?.rawValue ?? (possible.count == 1 ? possible[0].rawValue : "empty")
+            ids = page.ids
+            total = page.total
+            partial = page.partial
+        }
+    }
+    struct Step: Codable {
+        let purpose: String
+        let guidance: Bool
+        let menu: [String]
+        let readOffers: Int
+        let wirePages: [Rows]
+        let receiptCountBefore: Int
+        var proposal = [String]()
+        var matchesOffer = [Bool]()
+        var host = [String]()
+        var receiptsAfter = [Rows]()
+    }
+    struct Report: Codable {
+        var skillSelected = false
+        var eligible = false
+        var selected = false
+        var frozenGrant = false
+        var permitsDiscovery = false
+        var listCandidates = 0
+        var hostCatalog = [Int]()
+        var blockedScope = false
+        var menuReady = [Bool]()
+        var steps = [Step]()
+        var receipts = [Rows]()
+        var events = [String]()
+        var calls = 0
+        var received = 0
+        var completed = false
+        var pairedAnswer = false
+        var answerMatchesWire = false
+        var titleCounts = [Int]()
+        var otherTableMarker = false
+        var wrongPageMarker = false
+        var interrupted = false
+    }
+    typealias Respond = @Sendable (Int, ContextPurpose, Frame) async throws -> String
+    private final class Capture: Sendable {
+        struct State {
+            var report = Report()
+            var dispatched = Set<UUID>()
+            var observed = Set<UUID>()
+            var answer: String?
+        }
+        let data = Mutex(State())
+        func observe(_ event: ListReadProbe.Event) {
+            let label: String
+            switch event {
+            case .catalog(let conditions,let operations):
+                data.withLock {
+                    $0.report.hostCatalog.append(operations.count)
+                    $0.report.blockedScope = conditions?.forbidden == true || conditions?.scope?.isEmpty == true
+                }
+                return
+            case .menu(_,_,let ready):
+                data.withLock { $0.report.menuReady.append(ready) }
+                return
+            case .selector(_,_,_,let rejected): label = rejected ? "selector-rejected" : "selector-allowed"
+            case .invoking: label = "invoking"
+            case .returned: label = "returned"
+            case .barrierRejected: label = "barrier-rejected"
+            default: return
+            }
+            data.withLock {
+                let index = $0.report.steps.count - 1
+                if index >= 0 { $0.report.steps[index].host.append(label) }
+            }
+        }
+        func inspect(_ snapshot: ServerState, task: UUID, bindings: [UUID:Package]) throws {
+            for (id,row) in snapshot.agentReceipts(task) where data.withLock({ $0.observed.insert(id).inserted }) {
+                guard let binding = row["binding"]?.uuid, let table = bindings[binding],
+                      row["status"] == .string("excerpt") else { throw Failure.receipt }
+                let page = try AppJSON.decoder().decode(Page.self,from:Data(row.field("preview").utf8))
+                let rows = try Rows(page,bound:table)
+                data.withLock {
+                    let i = $0.report.steps.count - 1
+                    if i >= 0 { $0.report.steps[i].receiptsAfter.append(rows) }
+                    $0.report.receipts.append(rows)
+                }
+            }
+        }
+        func respond(_ request: URLRequest, snapshot: ServerState, task: UUID, target: Package,
+                     bindings: [UUID:Package], provider: Respond) async throws -> Data {
+            try inspect(snapshot,task:task,bindings:bindings)
+            let frame = try Frame(request)
+            let marker = target == .tasks ? "Confirm the Area, source, account and list." : "Ask which source, Area and account the user means."
+            let pages = try frame.pages.map { try Rows($0) }
+            let (n,purpose) = try data.withLock { state -> (Int,ContextPurpose) in
+                let calls = snapshot.context.calls.filter {
+                    $0.value.taskID == task && $0.value.dispatchedAt != nil && !state.dispatched.contains($0.key)
+                }
+                guard !state.report.interrupted, calls.count == 1, let (id,call) = calls.first,
+                      [.lookup,.reply].contains(call.purpose), state.answer == nil,
+                      state.report.steps.count <= LookupLimits.callsPerRun else { throw Failure.dispatch }
+                state.dispatched.insert(id)
+                state.report.steps.append(Step(purpose:call.purpose.rawValue,
+                    guidance:frame.blocks.contains { $0.text.contains(marker) },
+                    menu:frame.offers.map(\.op), readOffers:frame.reads.count,
+                    wirePages:pages,receiptCountBefore:state.report.receipts.count))
+                return (state.report.steps.count,call.purpose)
+            }
+            let response = try await provider(n,purpose,frame)
+            try Task.checkCancellation()
+            data.withLock {
+                if purpose == .reply { $0.answer = response }
+                else if let ops = try? Lookup.parse(response) {
+                    $0.report.steps[n-1].proposal = ops.isEmpty ? ["answer"] : ops.map(\.op.rawValue)
+                    $0.report.steps[n-1].matchesOffer = ops.filter { $0.handle != nil }.map { item in
+                        frame.offers.contains { $0.op == item.op.rawValue && $0.handle == item.handle }
+                    }
+                } else { $0.report.steps[n-1].proposal = ["invalid"] }
+            }
+            // Fixed synthetic accounting, as in WorkspaceLookupCloudTests. Never used as a score.
+            let result: [String:Any] = ["status":"completed","output":[
+                ["type":"message","role":"assistant","content":[["type":"output_text","text":response]]]
+            ],"usage":["input_tokens":18,"output_tokens":3]]
+            return try Data("data: ".utf8) + JSONSerialization.data(withJSONObject:["type":"response.completed","response":result])
+        }
+    }
+
+    static func run(_ target: Package, _ question: Question, withSkill: Bool = true, clock: LookupClock = .init(),
+                    provider: @escaping Respond) async throws -> Report {
+        try await Fixture.isolated(syntheticSubscription:true) { f in
+            let other: Package = target == .tasks ? .notes : .tasks
+            let item = try await f.install(target, eligibleForSubscription:true)
+            let sibling = try await f.install(other)
+            let service = f.service, store = service.store
+            let profile = try await SubscriptionBudgetTests.authorize(service,device:f.owner)
+            let id = try #require(profile.connectionID)
+            let enabled = try await service.enableCloudConnection(id,deviceID:f.owner)
+            let model = try #require(enabled.chatModels.first { $0.id == profile.id && $0.kind == .chatGPT })
+            let before = await store.snapshot()
+            var consent = TurnSelection(revision:before.contextRevision ?? 0)
+            consent.modelID = model.id
+            consent.connectionID = id
+            consent.credentialRevision = enabled.cloudConnection(for:model)?.credentialRevision
+            consent.lookup = true
+            consent.skill = withSkill ? item.skill : nil
+            consent.approved = withSkill ? [item.skill] : []
+            if question != .withheld { consent.approved.append(item.connector) }
+            let input = NewMessage(text:question.text(target), modelID:model.id, approveCloud:true,
+                cloudPreferenceRevision:nil, computerObservation:nil, attachments:nil, toolkitResourceID:nil,
+                toolkitMailAccountID:nil, selection:consent)
+            _ = try await service.message(in:f.chat.id,input:input,deviceID:f.peer)
+            let claim = try #require(try await store.claimQueuedReply())
+            let task = claim.run.id, capture = Capture()
+            let bindings = [item.connector:target, sibling.connector:other]
+            let initial = await store.snapshot()
+            let basis = try #require(initial.context.requests[task]?.basis)
+            let binding = try #require(initial.bindings?.first { $0.id == item.connector })
+            let installed = try #require(initial.installed?[item.key])
+            let live = try ComponentContextRead.available(binding,package:installed,state:initial,basis:basis,offset:0)
+            capture.data.withLock {
+                $0.report.skillSelected = initial.context.requests[task]?.selection?.skill == item.skill
+                $0.report.eligible = binding.eligible
+                $0.report.selected = basis.selectedConnectors?.contains(item.connector) == true
+                $0.report.frozenGrant = basis.operationGrants?[item.connector.uuidString] != nil
+                $0.report.permitsDiscovery = !basis.blocksDiscovery
+                $0.report.listCandidates = live.filter { $0.id == "list" }.count
+            }
+            let client = ModelClient(exchange:{ _ in throw ModelExecutionError.unavailable },
+                exchangeLines:{ request,receive in
+                    do {
+                        let line = try await capture.respond(request,snapshot:await store.snapshot(),task:task,
+                                                             target:target,bindings:bindings,provider:provider)
+                        try await receive(line)
+                        return line.count
+                    } catch {
+                        capture.data.withLock { $0.report.interrupted = true }
+                        throw ModelExecutionError.unavailable
+                    }
+                })
+            let gateway = ModelGateway(host:service.host,store:store,chatGPT:service.chatGPT,
+                                       localModels:service.localModels,client:client)
+            let outcome = await ListReadProbe.$observe.withValue({ key,event in
+                if key == task { capture.observe(event) }
+            }) {
+                await AgentRuntime(claim,gateway:gateway,notifications:ReplyNotifications(),
+                                   registry:f.registry,clock:clock,useLoop:true).run()
+            }
+            let end = await store.snapshot()
+            try capture.inspect(end,task:task,bindings:bindings)
+            let progress = try await service.taskProgress(task,after:0,deviceID:f.peer)
+            let message = end.chatState(for:f.peer).chats.first { $0.id == f.chat.id }?.messages.last
+            let calls = end.context.calls.values.filter { $0.taskID == task && $0.dispatchedAt != nil }
+            var report = capture.data.withLock { $0.report }
+            report.events = progress.events.map { $0.phase.rawValue + ($0.reason.map { "/" + $0.rawValue } ?? "") }
+            report.calls = calls.count
+            report.received = calls.filter { $0.receivedAt != nil }.count
+            report.completed = outcome == .completed
+            report.pairedAnswer = message?.role == .assistant
+            let text = report.pairedAnswer ? (message?.text ?? "") : ""
+            report.answerMatchesWire = report.pairedAnswer && capture.data.withLock { $0.answer == text }
+            let normalized = text.lowercased()
+            report.titleCounts = target.titles.map { normalized.components(separatedBy:$0.lowercased()).count - 1 }
+            func mentions(_ values: [String]) -> Bool { values.contains { normalized.contains($0.lowercased()) } }
+            // Both tables have Kite. Its spelling alone cannot establish attribution.
+            let markers: (Package) -> [String] = { $0 == .tasks
+                ? ["2027-04-01","2027-04-02","2027-04-03"] : ["Quartz","Drift","Spruce"] }
+            report.otherTableMarker = mentions(Array(other.titles.dropFirst()) + other.ids + markers(other))
+            report.wrongPageMarker = target.ids.indices.contains {
+                !question.expected.contains($0) && mentions([target.titles[$0],target.ids[$0],markers(target)[$0]])
+            }
+            for source in [item,sibling] {
+                let data = end.components.datasets[source.dataset]
+                guard let original = before.components.datasets[source.dataset],
+                      original.records[source.package.rawValue]?.compactMap({ $0["id"]?.text }) == source.package.ids,
+                      data?.revision == original.revision, data?.records == original.records else {
+                    throw Failure.datasetChanged
+                }
+            }
+            return report
+        }
+    }
+}
+#endif

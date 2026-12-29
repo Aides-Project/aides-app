@@ -691,6 +691,14 @@ extension ServerState {
             else { return .unverifiedDevice() }
         }
         let edit = turn.filterEdit(in: question, previous: record?.overviewCursor?.restrictions?.exclusion)
+        if turn.pairedStatus != nil {
+            guard let field = intent.changedDevice, edit == nil, turn.operation == .progress,
+                  record?.pendingOrigin == nil, record?.pendingLookup == nil,
+                  intent.language.states.isEmpty, !intent.language.workspace,
+                  field == .origin ? intent.originClause.name != nil : intent.assignedTarget != nil,
+                  turn.update == (field == .origin ? .replaceOrigin : .replaceTarget)
+            else { return .unverifiedDevice() }
+        }
         if conversation.turns.isEmpty, bound == nil, turn.releasedRole == nil,
            case let .predicate(subject, predicate, false) = edit,
            var base = HomeTurnIntent.exclusionBase(subject),
@@ -1108,6 +1116,14 @@ extension ServerState {
         } else if query.focus == .general && (intent.statusFollowUp != nil ||
             (intent.unresolvedProgress && (saved != nil || intent.language.refersToList))) {
             return .init(.choose)
+        }
+        // Only apply the second edit if the complete device change
+        // succeeded. A new state can leave the parent population.
+        if let status = turn.pairedStatus {
+            guard baseSearch != nil, query.focus == .progress, !query.exact, !query.retryAdvice else { return .unverifiedDevice() }
+            if !query.statuses.isEmpty && !query.statuses.contains(status) { parent = nil }
+            query.statuses = [status]
+            statusFilter = conversation.turns.count
         }
         // Never ignore an unresolved device constraint by replacing it
         // with the wider saved cursor during a count or a continuation.

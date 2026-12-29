@@ -760,6 +760,15 @@ struct ReadConditions: Sendable {
     // All later instructions can only narrow a fitted read. The fingerprint
     // is compared against the intersection, never the new sentence alone.
     func revision(_ text: String, operations: [ComponentContextRead]) -> Self {
+        if let title = recordRestriction?.revisingTitle(text) {
+            // This complete scalar edit introduces no new source or action.
+            // Inherit every existing limit, including qualifiers and vetoes.
+            var same = self
+            same.recordRestriction = title
+            same.replacesKey = true
+            same.readOnly = true
+            return same
+        }
         var added = Self(text, operations: operations, revising: true)
         if added.recordRestriction == nil, let next = recordRestriction?.revisingID(text), let source = next.target {
             // The complete paired edit has already bound this token as
@@ -1003,15 +1012,15 @@ struct TurnSession: Sendable {
               !old.forbidden, !new.forbidden, !old.method, !new.method, !old.prior, !new.prior,
               let from = old.recordRestriction?.target ?? old.addressedPage,
               let to = new.recordRestriction?.target ?? new.addressedPage,
-              from.id == to.id, old.scope == [from.id], new.scope == old.scope,
-              RecallPolicy.direct(question) == question else { return false }
-        // An ID-only correction preserves the operation, binding and
-        // method. A broader change still needs the original picker grant.
+              from.id == to.id, old.scope == [from.id], new.scope == old.scope else { return false }
+        // An exact scalar edit must preserve the complete selector. A
+        // broader change still needs the original picker grant.
         if new.replacesKey {
-            guard from == to, old.recordRestriction?.singleID == true,
-                  new.recordRestriction?.singleID == true else { return false }
+            guard let previous = old.recordRestriction, let next = new.recordRestriction,
+                  previous.sameSelector(as: next) else { return false }
         } else {
-            guard loaded.isEmpty, selection?.skill == nil, selection?.approved == [from.id] else { return false }
+            guard RecallPolicy.direct(question) == question, loaded.isEmpty,
+                  selection?.skill == nil, selection?.approved == [from.id] else { return false }
         }
         for source in [from, to] {
             guard let op = try? catalog.operation(source), new.replacesKey || op.explicit, catalog.unambiguous(op),
@@ -1040,7 +1049,8 @@ struct TurnSession: Sendable {
             var mayReplace = !current.noLookup
             for item in current.entries {
                 let additional = combined.revision(item.text, operations: catalog.operations)
-                let replace = mayReplace && item.direct == item.text && correctsList(combined, with: additional)
+                let replace = mayReplace && (item.direct == item.text || additional.replacesKey) &&
+                    correctsList(combined, with: additional)
                 #if DEBUG
                 let previous = combined.recordRestriction
                 #endif
