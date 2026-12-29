@@ -129,6 +129,14 @@ struct RecordRestriction: Equatable, Sendable {
                 requestedColumn = key
                 exactTitleRead = true
             }
+            // The subject-only path has no grammar for extra clauses.
+            // An unaccounted condition cannot be dropped just because a
+            // field, literal and address can all be recovered from a suffix.
+            if cloudLists, direct.split(whereSeparator: { "。！？.!?;；，,\n".contains($0) })
+                .filter({ !$0.trimmingCharacters(in:.whitespaces).isEmpty }).count != 1 {
+                target = nil
+                return
+            }
             // The subject recognizer does not consume an arbitrary
             // preamble. Only a complete row directive can request detail.
             if cloudLists, subject.column == nil {

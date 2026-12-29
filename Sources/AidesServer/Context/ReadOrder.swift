@@ -17,16 +17,24 @@ enum ReadOrder {
             clause.range(of:inspect, options:.regularExpression) != nil ||
             clause.contains(/\b(?:lookup|retrieval|inspection|search)\b/)
         let laterAction = clause.contains(/\b(?:send|publish|edit|pay|delet|writ|chang|sav|updat|shar|post|order|purchas)(?:e|ing|es)?\b|发送|转发|写入|保存|付款|发布|下单|删|改动|修改/)
-        let permission = clause.contains(/\b(?:my|our|user)(?:['’]s)?\s+(?:consent|permission|approval|go[- ]ahead|okay|ok|authorization|confirmation)\b|(?:我(?:们)?的?|本人)(?:明确)?(?:同意|许可|批准|允许|授权|确认|点头|说可以|答应)/)
-        let selection = clause.contains(/\b(?:i|we)(?: have|['’]ve)?\s+(?:pick|choos|chos|select|confirm|approv|consent|decid)(?:e|en|ed)?\b|我(?:们)?(?:来|先)?(?:选|挑|决定|确定)/)
+        let actor = clause.replacing(/(?:帮|替)我(?:们)?确认/, with:"")
+        let permission = actor.contains(/\b(?:my|our|user)(?:['’]s)?\s+(?:consent|permission|approval|go[- ]ahead|okay|ok|authorization|confirmation)\b|(?:我(?:们)?的?|本人)(?:明确)?(?:同意|许可|批准|允许|授权|确认|点头|说可以|答应)/)
+        let selection = actor.contains(/\b(?:i|we)(?: have|['’]ve)?\s+(?:pick|choos|chos|select|confirm|approv|consent|decid)(?:e|en|ed)?\b|我(?:们)?(?:来|先)?(?:选|挑|决定|确定)/)
         let userAction = selection || permission
         guard userAction else { return false }
         let required = clause.contains(/\b(?:needs?|needed|requires?|required|necessary|must|subject to|pending|without|until|unless|wait|before|first|prior|after|once|only)\b|等|待|先|须|得|需要|要求|才|前|后|经|允许|未经|没有/)
         guard required else { return false }
-        if laterAction && !reading && !selection { return false }
+        if laterAction && !selection {
+            guard reading else { return false }
+            // Do not transfer a separately stated write condition to the
+            // earlier read. Also retain any independent read restriction.
+            let parts = clause.split { ",，;；".contains($0) }
+            if parts.count > 1 { return parts.contains { needsUserInput(String($0)) } }
+        }
         // An explicit completed read may be followed by a request for
         // permission for a separate step. Never use that permission to read.
-        if !selection, let after = clause.firstMatch(of: /^(?:after|once)\s+[^,]+,|^(?:先)?(?:查|看|核对|读)完(?:之后|以后|后)?[，,]/),
+        if reading, !selection,
+           let after = clause.firstMatch(of: /^(?:after|once)\s+[^,]+,|^(?:先)?(?:查|看|核对|读)完(?:之后|以后|后)?[，,]/),
            clause[after.range.upperBound...].contains(/^\s*(?:ask|then ask|再问|然后问)/),
            !clause[after.range.upperBound...].contains(/\b(?:before|until|unless)\b|才(?:能|可)|之前/) {
             return false
