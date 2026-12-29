@@ -87,8 +87,56 @@ struct SubscriptionFieldWireTests {
         }
     }
 
+    // Supply the same exact title to each list in both orders. The host
+    // validates the entry and column before the synthetic planner acts.
+    @Test func contextAndOutputExclusionsDoNotSelectAnOwner() async throws {
+        let examples = [
+            ("What priority does the task named Kite have?", "tasks", "priority"),
+            ("What does the note named Kite say?", "notes", "body"),
+            ("Kite is also in Tasks. What is the body of the note titled Kite?", "notes", "body"),
+            ("Check Tasks, not Notes. What is the status of Kite?", "tasks", "status"),
+            ("Just the priority for Kite in Tasks, please. Leave out the status.", "tasks", "priority"),
+            ("I only need the body of the Kite note. No dates please.", "notes", "body"),
+            ("只看笔记，不用看任务。Kite 写了什么？", "notes", "body"),
+            ("帮我确认任务「Kite」的状态，不用告诉我优先级。", "tasks", "status"),
+            ("我只想看笔记「Kite」的正文，日期不用，说正文就好。", "notes", "body"),
+            ("任务也有同名的。我要的是笔记「Kite」的内容。", "notes", "body"),
+            ("任务清单中有标题为「Kite」的那一项吗？", "tasks", "matched"),
+            ("笔记里有叫「Kite」的记录吗？", "notes", "matched")
+        ]
+        for (index, example) in examples.enumerated() {
+            let (question, owner, field) = example
+            let row = Flagship.Single(id:"field",question:question,skill:"none",
+                                      tables:index.isMultiple(of:2) ? ["notes","tasks"] : ["tasks","notes"])
+            let result = try await Flagship.run(.tasks,.unrestricted,withSkill:false,single:row) { step,purpose,frame in
+                let refs = frame.blocks.filter { $0.kind == .reference }
+                #expect(frame.pages.isEmpty)
+                if purpose == .reply {
+                    let value = field == "body" ? "Quartz" : field == "priority" ? "high" : "open"
+                    let single = #"{"items":[{"\#(field)":"\#(value)"}]}"#
+                    #expect(refs.map(\.text) == [field == "matched" ? #"{"matched":true}"# : single], "field \(index)")
+                    return "Verified."
+                }
+                #expect(refs.allSatisfy { $0.text == #"{"matched":true}"# })
+                if step > 1 { return #"{"action":"answer"}"# }
+                try #require(frame.reads.count == 1 && frame.reads[0].name.lowercased().contains(owner))
+                return try RealComponentFixture.proposal(frame.reads[0].handle,["filter":.object(["title":.string("Kite")])])
+            }
+            #expect(result.receipts.map(\.table) == [owner], "field \(index)")
+            #expect(result.receipts.flatMap(\.ids) == [owner == "tasks" ? "T17" : "N17"])
+        }
+    }
+
     @Test func aColumnCannotResolveAnUnprovenOwner() async throws {
         let controls = [
+            "Check Notes, not Notes. What does Kite say?",
+            "Check Tasks, not Notes. What is the status of Kite if it is due?",
+            "What priority does the task named Kite have? No priority.",
+            "Lake is also in Notes. What is the priority of the task titled Kite?",
+            "只看笔记，不用看笔记。Kite 写了什么？",
+            "帮我确认任务「Kite」的状态，不用告诉我状态。",
+            "任务也有同名的。先别查笔记「Kite」的内容。",
+            "请翻译「笔记里有叫『Kite』的记录吗？」",
             "只看笔记。标题为「Kite」的任务存在吗？",
             "只查笔记标题有没有「Kite」。笔记先不用管。",
             "只查笔记标题有没有「Kite」。不确定就再看全部。",
