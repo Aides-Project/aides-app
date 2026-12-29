@@ -1008,6 +1008,9 @@ struct SubscriptionHistoryReplayTests {
             [["For example, make that oak.", "OK."]],
             [["What if we use oak for the display stand instead?", "You picked oak."]],
             [["The display stand has to fold.", "I think you've chosen oak."]],
+            [["Sam wants to replace the display stand instead.", "Noted."]],
+            [["How about the display stand for the next location?", "OK."],edit],
+            [["Which layout for the display stand?", "I recommend oak, ash and birch."],["Let's go with that.", "OK."]],
             [["Which layout for the display stand?", "I suggest oak or ash."],["Let's go with that.", "OK."]],
             [["Which layout for the display stand?", "I recommend oak for Brook-590."],["Let's go with that.", "OK."]],
             [["Make an example list of display stand materials.", "A. Oak. B. Ash."],["Let's go with that.", "OK."]],
@@ -1023,6 +1026,25 @@ struct SubscriptionHistoryReplayTests {
             if i == cases.count - 1 { #expect(data["multipleEarlierGap"] as? Bool == true) }
             #expect(sent.filter { $0 < 2 + 2 * extra.count } == (i == cases.count - 1 ? [0,1,2,3] : [0,1]), "case \(i)")
             #expect(data["executionWireMatches"] as? Bool == true)
+        }
+    }
+
+    @Test func anOverfullDecisionIsNotSentAsFourStalePairs() async throws {
+        let first = ["For Moss-79 our welcome card should be blue.", "OK."]
+        let check = ["Which color did I pick for Moss-79?", "Blue."]
+        let tail = (1...8).map { ["Daily entry " + String($0), "Clear."] }
+        let question = "What color is the welcome card for Moss-79 now?"
+        let prefix = [first,check,check,check]
+        for change in [false,true] {
+            let turns = prefix + (change ? [["Make that yellow.", "Noted."]] : []) + tail
+            let data = try await replay(Story(id:.label("ceiling"), turns:turns, ask:question, peer:true),
+                                        window:32768,text:false,lookup:true)
+            let result = try #require(JSONSerialization.jsonObject(with:data) as? [String:Any])
+            let sent = try #require(result["sent"] as? [Int])
+            #expect(sent.filter { $0 < 8 } == (change ? [] : Array(0...7)))
+            #if DEBUG
+            #expect(result["recallStatus"] as? String == (change ? "groupBudget" : "selected"))
+            #endif
         }
     }
 

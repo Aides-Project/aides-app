@@ -211,7 +211,18 @@ struct SubscriptionRecall {
                   !TaskContext.historical(question), !TaskContext.startsScope(root),
                   !TurnOmission.hasNegativeScope(root), !root.contains(/\n|[;；]/) else { return nil }
             declarative = UserDecision.assertion(root) != nil
-            repeated = anchors.contains(i - 1) && UserDecision.assertion(turns[i - 1][0].text) != nil
+            // A contiguous run of explicit rechecks on the same ID
+            // does not sever the user's earlier assertion. If all four
+            // slots are used, a later change vetoes that partial group.
+            var first = i
+            while anchors.contains(first - 1) {
+                let previous = turns[first - 1][0].text
+                guard RecallPolicy.direct(previous) == previous, !TaskContext.startsScope(previous),
+                      !TurnOmission.hasNegativeScope(previous) else { break }
+                first -= 1
+                if UserDecision.assertion(previous) != nil { break }
+            }
+            repeated = first < i && UserDecision.assertion(turns[first][0].text) != nil
             guard declarative || repeated || root.last == "?" || root.last == "？" else { return nil }
             identifiers = HistoryQuery(root).identifiers
             phrases = Self.phrases(question).intersection(Self.phrases(root))
@@ -221,7 +232,7 @@ struct SubscriptionRecall {
         // accepted or rejected. A list cannot resolve a bare “that”.
         private func singleSuggestion(_ answer: String) -> Bool {
             answer.utf8.count <= 384 && RecallPolicy.direct(answer) == answer &&
-                !answer.contains(/\n|[;；]|\b(?:or|either)\b|或者|还是/.ignoresCase()) &&
+                !answer.contains(/\n|[;；,，、]|[.!?。？！].+\S|\b(?:or|either|and)\b|或者|还是|以及/.ignoresCase()) &&
                 HistoryQuery(answer).identifiers.isSubset(of: identifiers) &&
                 answer.contains(/\b(?:i|we) (?:suggest|recommend|propose)\b|我(?:们)?(?:建议|推荐)/.ignoresCase())
         }
@@ -246,13 +257,26 @@ struct SubscriptionRecall {
         // Never use the occurrence of a known noun in a longer unrelated
         // question to connect a later, otherwise unbound statement.
         private func continuesSubject(_ text: String) -> Bool {
-            guard !phrases.isEmpty, !phrases.isDisjoint(with: Self.phrases(text)) else { return false }
-            if text.first?.unicodeScalars.first?.properties.isIdeographic == true {
-                let parts = text.split { "，,".contains($0) }
-                let topic = parts.count > 1 && parts[0].wholeMatch(of: /(?:我)?(?:再)?想(?:了)?想/) != nil ? parts[1] : text[...]
+            guard !phrases.isEmpty else { return false }
+            let sentence = String(text.prefix { !"。.!！?？".contains($0) })
+            if sentence.first?.unicodeScalars.first?.properties.isIdeographic == true {
+                let parts = sentence.split { "，,".contains($0) }
+                let topic = parts.count > 1 && parts[0].wholeMatch(of: /(?:我)?(?:再)?想(?:了)?想/) != nil ? parts[1] : sentence[...]
                 return phrases.contains(Array(HistoryQuery.orderedWords(String(topic)).prefix(3)))
             }
-            return !text.dropFirst().contains(/\b[A-Z][a-z]+\b/)
+            guard !sentence.dropFirst().contains(/\b[A-Z][a-z]+\b/) else { return false }
+            let words = HistoryQuery.orderedWords(sentence)
+            for i in words.indices.dropLast() where phrases.contains(Array(words[i...(i + 1)])) {
+                // Do not match a subphrase attached to another purpose
+                // or possessor. A question may put its predicate first.
+                let left = words[..<i], right = words[(i + 2)...]
+                guard !right.contains("for"), !right.contains("of") else { return false }
+                if left.isEmpty || UserDecision.question(text) { return true }
+                let leading = left.joined(separator:" ")
+                return leading.contains(/^(?:the|this|our|my|i|we|drop|replace|switch|withdraw|retract)\b/) ||
+                    leading.contains(/\bfor (?:the|this|our|my)$/)
+            }
+            return false
         }
 
         struct Link {
