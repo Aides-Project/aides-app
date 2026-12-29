@@ -193,6 +193,8 @@ extension ComparisonDeliveryTests {
         draft.choices = [.checksAndMain, .withheld, .secondAndMain, .withheld]
         let match = try #require(draft.otherCopies.first)
         #expect(draft.otherCopies.count == 1 && match.local == 2 && match.originals == [1] && match.sent == [3])
+        #expect(draft.requiresCopyReview && !draft.copiesApproved && draft.delivery == nil)
+        draft.setCopiesApproved(true)
         let approved = try #require(draft.delivery)
         #expect(approved.conditions.map(\.text) == ["Check lead times.", "Again: Tax included."])
         #expect(approved.question(for: .first).contains(text) == (mode == .inline))
@@ -200,21 +202,35 @@ extension ComparisonDeliveryTests {
         #expect(!approved.question(for: .planning).contains(text))
         draft.choices[2] = .withheld
         #expect(draft.otherCopies.first?.sent.isEmpty == true)
+        #expect(draft.requiresCopyReview && !draft.copiesApproved && draft.delivery == nil)
+        draft.setCopiesApproved(true)
+        draft.separateChecks.toggle()
+        draft.separateChecks.toggle()
+        #expect(!draft.copiesApproved && draft.changedCopyReview && draft.delivery == nil)
         draft.choices[1] = .main
         #expect(draft.otherCopies.isEmpty)
-        for veto in ["Keep this private.", "下面的资料必须保密。"] {
+        for veto in ["Keep this private.", "下面的资料必须保密。", "任何人都不许知道下面的报价。",
+                     "下一段不可透露给别人。", "No one may read the following detail.",
+                     "This note cannot be disclosed to anyone."] {
             var protected = ComparisonDraft(question: veto + "\n" + text, originals: sources, mode: mode)
             protected.withholdAll()
+            protected.setCopiesApproved(true)
+            #expect(!protected.copiesApproved)
             #expect(protected.disclosureConflict && protected.delivery == nil)
             protected.shareAll()
-            #expect(protected.disclosureConflict && protected.delivery == nil)
+            #expect(protected.delivery == nil)
+            #expect(protected.disclosureConflict || protected.block == .recipient)
             var copies = ComparisonDraft(question: [veto, text, text].joined(separator: "\n"), originals: originals, mode: mode)
             copies.choices = [.withheld, .withheld, .checksAndMain]
             #expect(copies.disclosureConflict && copies.delivery == nil)
             copies.shareAll()
-            #expect(copies.disclosureConflict && copies.delivery == nil)
+            #expect(copies.delivery == nil)
+            #expect(copies.disclosureConflict || copies.block == .recipient)
             copies.withholdAll()
-            #expect(!copies.disclosureConflict && copies.delivery != nil)
+            #expect(!copies.disclosureConflict)
+            // An independent recipient veto on the full question survives
+            // even when the duplicate has no outbound copies left.
+            #expect((copies.delivery != nil) == (copies.block == nil))
         }
     }
 }
@@ -235,6 +251,8 @@ extension ComparisonDeliveryTests {
                 if lead == "Keep this private." {
                     #expect(draft.disclosureConflict && draft.delivery == nil)
                 } else {
+                    #expect(draft.delivery == nil && draft.previewDelivery != nil)
+                    draft.setCopiesApproved(true)
                     let delivery = try #require(draft.delivery)
                     #expect(delivery.conditions.map(\.text) == [lead])
                     #expect(delivery.originals == (mode == .inline ? sources : []))

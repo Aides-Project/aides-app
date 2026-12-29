@@ -453,7 +453,7 @@ struct HomeResearchClientTests {
         #expect(peer.reads == [summary.reference] && peer.confirmations == [review])
     }
 
-    @Test(arguments: [0, 1, 2, 3])
+    @Test(arguments: [0, 1, 2, 3, 4, 5])
     func subtaskConsentNeedsAnExplicitChoiceAndAnExactCapability(_ version: Int) async throws {
         let peer = try ResearchPeer()
         let draft = peer.draft, workspace = peer.workspace
@@ -465,9 +465,9 @@ struct HomeResearchClientTests {
         draft.setSubagents(true, in: workspace)
         #expect(draft.subagents == nil)
         try await peer.choosePair()
-        #expect(draft.subagentsAvailable(in: workspace) == (version == 2))
+        #expect(draft.subagentsAvailable(in: workspace) == (version == 4))
         #expect(draft.subagents == nil)
-        if version != 2 {
+        if version != 4 {
             draft.setSubagents(true, in: workspace)
             #expect(draft.subagents == nil && draft.failure != nil && !draft.canPrepare(in: workspace))
             await draft.prepare(in: workspace)
@@ -485,7 +485,7 @@ struct HomeResearchClientTests {
         let draft = peer.draft, workspace = peer.workspace
         defer { workspace.home.disconnect() }
         peer.enableComparison()
-        peer.state.researchSubagentVersion = 2
+        peer.state.researchSubagentVersion = ComparisonDelivery.reviewVersion
         try await peer.start()
         try await peer.choosePair()
         let pair = draft.selection(in: workspace)
@@ -520,7 +520,7 @@ struct HomeResearchClientTests {
         let draft = peer.draft, workspace = peer.workspace
         defer { workspace.home.disconnect() }
         peer.enableComparison()
-        if mode != "legacy" { peer.state.researchSubagentVersion = 2 }
+        if mode != "legacy" { peer.state.researchSubagentVersion = ComparisonDelivery.reviewVersion }
         try await peer.start()
         try await peer.choosePair()
         let pair = draft.selection(in: workspace)
@@ -557,7 +557,7 @@ struct HomeResearchClientTests {
         let draft = peer.draft, workspace = peer.workspace
         defer { workspace.home.disconnect() }
         peer.enableComparison()
-        peer.state.researchSubagentVersion = 2
+        peer.state.researchSubagentVersion = ComparisonDelivery.reviewVersion
         try await peer.start()
         try await peer.choosePair()
         let pair = draft.selection(in: workspace)
@@ -599,7 +599,7 @@ struct HomeResearchClientTests {
         let draft = peer.draft, workspace = peer.workspace
         defer { workspace.home.disconnect() }
         peer.enableComparison()
-        peer.state.researchSubagentVersion = 2
+        peer.state.researchSubagentVersion = ComparisonDelivery.reviewVersion
         peer.previewIssue = .response(status: 400, message: "Select a local model to process this message.")
         try await peer.start()
         try await peer.choosePair()
@@ -625,7 +625,7 @@ struct HomeResearchClientTests {
         let draft = peer.draft, workspace = peer.workspace
         defer { workspace.home.disconnect() }
         peer.enableComparison()
-        peer.state.researchSubagentVersion = 2
+        peer.state.researchSubagentVersion = ComparisonDelivery.reviewVersion
         peer.previewIssue = .response(status: 422, message: "Separate the shared question from additional material before using comparison subtasks.")
         try await peer.start()
         try await peer.choosePair()
@@ -648,7 +648,7 @@ struct HomeResearchClientTests {
         let draft = peer.draft, workspace = peer.workspace
         defer { workspace.home.disconnect() }
         peer.enableComparison()
-        peer.state.researchSubagentVersion = 2
+        peer.state.researchSubagentVersion = ComparisonDelivery.reviewVersion
         peer.delegationConflict = true
         try await peer.start()
         try await peer.choosePair()
@@ -677,7 +677,7 @@ struct HomeResearchClientTests {
         let draft = peer.draft, workspace = peer.workspace
         defer { workspace.home.disconnect() }
         peer.enableComparison()
-        peer.state.researchSubagentVersion = 2
+        peer.state.researchSubagentVersion = ComparisonDelivery.reviewVersion
         try await peer.start()
         try await peer.choosePair()
         try peer.allowChecks()
@@ -714,7 +714,7 @@ struct HomeResearchClientTests {
         let draft = peer.draft, workspace = peer.workspace
         defer { workspace.home.disconnect() }
         peer.enableComparison()
-        peer.state.researchSubagentVersion = 2
+        peer.state.researchSubagentVersion = ComparisonDelivery.reviewVersion
         try await peer.start()
         try await peer.choosePair()
         try peer.allowChecks()
@@ -753,7 +753,7 @@ struct HomeResearchClientTests {
         let draft = peer.draft, workspace = peer.workspace
         defer { workspace.home.disconnect() }
         peer.enableComparison()
-        peer.state.researchSubagentVersion = 2
+        peer.state.researchSubagentVersion = ComparisonDelivery.reviewVersion
         try await peer.start()
         try await peer.choosePair()
         let original = peer.question + "\n\nBirch82."
@@ -823,7 +823,7 @@ struct HomeResearchClientTests {
         let draft = peer.draft, workspace = peer.workspace
         defer { workspace.home.disconnect() }
         peer.enableComparison()
-        peer.state.researchSubagentVersion = 2
+        peer.state.researchSubagentVersion = ComparisonDelivery.reviewVersion
         peer.state.researchSeparateChecks = true
         try await peer.start()
         try await peer.choosePair()
@@ -853,7 +853,7 @@ struct HomeResearchClientTests {
         await draft.prepare(in: workspace)
         let review = try #require(draft.review)
         let delivery = try #require(review.proposal.delivery)
-        #expect(delivery.separateChecks && delivery.version == 3 && review.proposal.subagents == .v2)
+        #expect(delivery.separateChecks && delivery.version == 5 && review.proposal.subagents == .v2)
         #expect(review.proposal.comparisonCost?.contains("3") == true)
         #expect(review.proposal.question == automatic.proposal.question && review.materials == pair)
         #expect(delivery.question(for: .first).contains("Check the date."))
@@ -886,7 +886,7 @@ struct HomeResearchClientTests {
         let draft = peer.draft, workspace = peer.workspace
         defer { workspace.home.disconnect() }
         peer.enableComparison()
-        peer.state.researchSubagentVersion = 2
+        peer.state.researchSubagentVersion = ComparisonDelivery.reviewVersion
         peer.state.researchSeparateChecks = phase == "old" ? nil : phase != "false"
         try await peer.start()
         try await peer.choosePair()
@@ -955,7 +955,7 @@ struct HomeResearchClientTests {
         let draft = peer.draft, workspace = peer.workspace
         defer { workspace.home.disconnect() }
         peer.enableComparison()
-        peer.state.researchSubagentVersion = 2
+        peer.state.researchSubagentVersion = ComparisonDelivery.reviewVersion
         try await peer.start()
         try await peer.choosePair()
         draft.question = peer.question + "\nDo not use subtasks."
@@ -984,7 +984,7 @@ struct HomeResearchClientTests {
         let draft = peer.draft, workspace = peer.workspace
         defer { workspace.home.disconnect() }
         peer.enableComparison()
-        peer.state.researchSubagentVersion = 2
+        peer.state.researchSubagentVersion = ComparisonDelivery.reviewVersion
         try await peer.start()
         try await peer.choosePair()
         draft.question = peer.question + "\n\nCheck the time of day."
@@ -1002,7 +1002,7 @@ struct HomeResearchClientTests {
         #expect(peer.subagentReceipts.isEmpty && peer.comparisonInputs.isEmpty)
     }
 
-    @Test(arguments: [1, 2])
+    @Test(arguments: [1, 2, 4])
     func previouslyApprovedV1ChecksRemainReadable(_ hostVersion: Int) async throws {
         let peer = try ResearchPeer()
         let draft = peer.draft, workspace = peer.workspace
@@ -1034,7 +1034,7 @@ struct HomeResearchClientTests {
         let draft = peer.draft, workspace = peer.workspace
         defer { workspace.home.disconnect() }
         peer.enableComparison()
-        peer.state.researchSubagentVersion = 2
+        peer.state.researchSubagentVersion = ComparisonDelivery.reviewVersion
         try await peer.start()
         try await peer.choosePair()
         try peer.allowChecks()
@@ -1311,7 +1311,7 @@ private extension ResearchPeer {
 
     func beginWithheldSupplement() async throws -> ComparisonDraft {
         enableComparison()
-        state.researchSubagentVersion = 2
+        state.researchSubagentVersion = ComparisonDelivery.reviewVersion
         state.researchSeparateChecks = true
         try await start()
         try await choosePair()
@@ -1487,7 +1487,7 @@ extension HomeResearchClientTests {
         let draft = peer.draft, workspace = peer.workspace
         defer { workspace.home.disconnect() }
         peer.enableComparison()
-        peer.state.researchSubagentVersion = 2
+        peer.state.researchSubagentVersion = ComparisonDelivery.reviewVersion
         peer.state.researchSeparateChecks = true
         try await peer.start()
         try await peer.choosePair()
@@ -1605,6 +1605,168 @@ extension HomeResearchClientTests {
         draft.navigate(.compose)
         #expect(draft.question.utf8.elementsEqual(original.utf8) && peer.reader.draft == "Private Home draft D7")
         #expect(draft.needsSharingChoice && !draft.canPrepare(in: workspace))
+    }
+}
+#endif
+
+#if DEBUG
+private extension ResearchPeer {
+    var repeatedCondition: String { "Use the AlderBay672 survey datum at noon." }
+    var copyQuestion: String {
+        [question, repeatedCondition, repeatedCondition, "The notebook is in locker Tern984."].joined(separator: "\n")
+    }
+
+    func beginCopyReview() async throws -> ComparisonDraft {
+        enableComparison()
+        state.researchSubagentVersion = ComparisonDelivery.reviewVersion
+        state.researchSeparateChecks = true
+        try await start()
+        try await choosePair()
+        draft.question = copyQuestion
+        draft.setSubagents(true, in: workspace)
+        var scope = try #require(draft.comparisonDraft)
+        try #require(scope.slots.count == 4)
+        scope.choices = [.checksAndMain, .firstAndMain, .withheld, .withheld]
+        scope.separateChecks = true
+        draft.updateComparisonDraft(scope, id: draft.sharingID, in: workspace)
+        try #require(scope.requiresCopyReview && !scope.copiesApproved && scope.delivery == nil)
+        #expect(!draft.canPrepare(in: workspace))
+        await draft.prepare(in: workspace)
+        #expect(draft.review == nil && subagentInputs.isEmpty && subagentReceipts.isEmpty)
+        #expect(previews.isEmpty && comparisonInputs.isEmpty && state.research?.isEmpty == true)
+        let encoder = AppJSON.encoder()
+        let beforeApproval = try [encoder.encode(searches), encoder.encode(state), encoder.encode(workspace.state)]
+        for bytes in beforeApproval {
+            let text = String(decoding: bytes, as: UTF8.self)
+            #expect(!text.contains("AlderBay672") && !text.contains("Tern984"))
+        }
+        scope.setCopiesApproved(true)
+        draft.updateComparisonDraft(scope, id: draft.sharingID, in: workspace)
+        try #require(scope.copiesApproved && draft.canPrepare(in: workspace))
+        #expect(subagentInputs.isEmpty && draft.review == nil)
+        return scope
+    }
+
+    func verifyCopyBoundary() throws {
+        #expect(draft.question.utf8.elementsEqual(copyQuestion.utf8))
+        #expect(previews.isEmpty && confirmations.isEmpty && comparisonInputs.isEmpty && comparisonReceipts.isEmpty)
+        let encoder = AppJSON.encoder()
+        let exposed = try [encoder.encode(searches), encoder.encode(subagentInputs), encoder.encode(subagentReceipts),
+                           encoder.encode(state), encoder.encode(workspace.state)]
+        for bytes in exposed { #expect(!String(decoding: bytes, as: UTF8.self).contains("Tern984")) }
+        for input in subagentInputs {
+            let delivery = try #require(input.delivery)
+            #expect(input.subagents == .v2 && delivery.conditions.map(\.text) == [question, repeatedCondition])
+            #expect(input.question.components(separatedBy: repeatedCondition).count == 2)
+            #expect(!delivery.question(for: .planning).contains(repeatedCondition))
+        }
+    }
+}
+
+extension HomeResearchClientTests {
+    @Test(arguments: ["recipient", "method", "reselect", "disable", "withdraw"])
+    func homeCopyReviewNeedsFreshApprovalEvenWithIdenticalMainText(_ change: String) async throws {
+        let peer = try ResearchPeer()
+        let draft = peer.draft, workspace = peer.workspace
+        defer { workspace.home.disconnect() }
+        let approved = try await peer.beginCopyReview()
+        let pair = draft.selection(in: workspace)
+        let oldID = draft.sharingID
+        await draft.prepare(in: workspace)
+        let old = try #require(draft.review)
+        try #require(pair.count == 2 && draft.canConfirm(old, in: workspace))
+        #expect(old.proposal.delivery?.question(for: .first).contains(peer.repeatedCondition) == true)
+        #expect(old.proposal.delivery?.question(for: .second).contains(peer.repeatedCondition) == false)
+        draft.edit(keepingSubagents: true)
+        var changed = approved
+        switch change {
+        case "recipient": changed.choices[1] = .secondAndMain
+        case "method": changed.separateChecks = false
+        case "withdraw": changed.setCopiesApproved(false)
+        default:
+            if change == "disable" {
+                draft.setSubagents(false, in: workspace)
+            } else {
+                // Re-select the very same message in the same position.
+                draft.toggle(pair[1], in: workspace)
+                draft.toggle(pair[1], in: workspace)
+            }
+            #expect(draft.needsSharingChoice && !draft.canPrepare(in: workspace))
+            await draft.prepare(in: workspace)
+            draft.setSubagents(true, in: workspace)
+            draft.updateComparisonDraft(approved, id: oldID, in: workspace)
+            changed = try #require(draft.comparisonDraft)
+            #expect(draft.sharingID != oldID && changed.choices.allSatisfy { $0 == nil })
+            changed.choices = approved.choices
+            changed.separateChecks = approved.separateChecks
+        }
+        draft.updateComparisonDraft(changed, id: draft.sharingID, in: workspace)
+        var fresh = try #require(draft.comparisonDraft)
+        try #require(fresh.requiresCopyReview && !fresh.copiesApproved && fresh.delivery == nil)
+        #expect(draft.selection(in: workspace) == pair && !draft.canPrepare(in: workspace))
+        await draft.prepare(in: workspace)
+        await draft.confirm(old, in: workspace)
+        #expect(draft.review == nil && peer.subagentInputs == [old.proposal] && peer.subagentReceipts.isEmpty)
+        fresh.setCopiesApproved(true)
+        draft.updateComparisonDraft(fresh, id: draft.sharingID, in: workspace)
+        await draft.prepare(in: workspace)
+        let review = try #require(draft.review)
+        let delivery = try #require(review.proposal.delivery)
+        #expect(review.proposal.requestID != old.proposal.requestID && review.proposal.question == old.proposal.question)
+        #expect(review.materials == pair && delivery.separateChecks == (change != "method"))
+        #expect(delivery.question(for: .first).contains(peer.repeatedCondition) == (change != "recipient"))
+        #expect(delivery.question(for: .second).contains(peer.repeatedCondition) == (change == "recipient"))
+        await draft.confirm(old, in: workspace)
+        try #require(peer.subagentReceipts.isEmpty && draft.canConfirm(review, in: workspace))
+        peer.reportedRequests = delivery.separateChecks ? 3 : 4
+        await draft.confirm(review, in: workspace)
+        #expect(peer.subagentInputs == [old.proposal, review.proposal] && peer.subagentReceipts == [review])
+        #expect(draft.selected(in: workspace)?.reference.requestID == review.proposal.requestID)
+        try peer.verifyCopyBoundary()
+    }
+
+    @Test(arguments: ["oldPreview", "oldConfirm", "lost", "missingConsent"])
+    func homeCopyReviewCannotDowngradeOrRepeatAnUncertainSubmission(_ outcome: String) async throws {
+        let peer = try ResearchPeer()
+        let draft = peer.draft, workspace = peer.workspace
+        defer { workspace.home.disconnect() }
+        let approved = try await peer.beginCopyReview()
+        let id = draft.sharingID
+        if outcome == "oldPreview" { peer.previewIssue = .response(status: 405, message: "Unsupported") }
+        await draft.prepare(in: workspace)
+        if outcome == "oldPreview" {
+            try #require(draft.review == nil && draft.needsCheckChoice)
+            peer.previewIssue = nil
+            draft.chooseChecks(separately: false, in: workspace)
+            draft.updateComparisonDraft(approved, id: id, in: workspace)
+            let switched = try #require(draft.comparisonDraft)
+            #expect(!switched.separateChecks && switched.choices == approved.choices && !switched.copiesApproved)
+            #expect(peer.subagentReceipts.isEmpty && peer.state.research?.isEmpty == true)
+        } else {
+            let review = try #require(draft.review)
+            peer.reject = outcome == "oldConfirm"
+            peer.lostResponse = outcome == "lost"
+            peer.stripReceipt = outcome == "missingConsent"
+            peer.reportedRequests = 3
+            await draft.confirm(review, in: workspace)
+            await draft.confirm(review, in: workspace)
+            await draft.check(in: workspace)
+            #expect(peer.subagentReceipts == [review])
+            switch outcome {
+            case "oldConfirm":
+                #expect(draft.pending == nil && draft.needsSharingChoice && draft.failure != nil)
+                #expect(peer.state.research?.isEmpty == true)
+            case "lost":
+                #expect(draft.pending == nil && draft.selected(in: workspace)?.reference.requestID == review.proposal.requestID)
+                draft.navigate(.compose)
+            default:
+                #expect(draft.pending == review.proposal.requestID && draft.submittedQuestion == review.proposal.question)
+            }
+        }
+        #expect(!draft.canPrepare(in: workspace))
+        await draft.prepare(in: workspace)
+        #expect(peer.subagentInputs.count == 1 && draft.review == nil)
+        try peer.verifyCopyBoundary()
     }
 }
 #endif

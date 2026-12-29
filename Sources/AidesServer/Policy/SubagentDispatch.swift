@@ -163,7 +163,7 @@ extension ServerState {
     private func validateInlineCalls(_ rows: [ModelCallRecord], pin: ContextRequest) throws {
         let invalid = StorageError("Invalid or repeated inline comparison call.")
         guard let delivery = pin.selection?.delivery, delivery.mode == .inline, pin.homeResearch == nil,
-              delivery.version == 2 || delivery.version == 3, pin.basisVersion == pin.authorizationVersion,
+              delivery.isKnownFormat, pin.basisVersion == pin.authorizationVersion,
               let basis = pin.basis, basis.subagentVersion == SubagentGrant.version,
               rows.count <= (delivery.separateChecks ? 8 : 10), Set(rows.map(\.attemptID)).count == 1
         else { throw invalid }

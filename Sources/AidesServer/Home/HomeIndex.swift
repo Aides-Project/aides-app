@@ -290,7 +290,7 @@ extension ServerState {
             result.research = researchSummaries(for: device)
             result.researchComparison = true
             if SubagentGrant.available {
-                result.researchSubagentVersion = HomeSubagentConsent.v2.version
+                result.researchSubagentVersion = ComparisonDelivery.reviewVersion
                 result.researchSeparateChecks = true
             }
         }

@@ -297,6 +297,26 @@ struct SubagentComparisonDesktopTests {
         }
     }
 
+    @Test(arguments: [0, 1, 2, 3, 4, 5], [false, true])
+    func copyAwareHostIsRequiredEvenAfterAnEarlierReview(_ host: Int, _ separate: Bool) async throws {
+        try await isolated { peer in
+            var options = ContextOptions(revision: 7, items: [], supportsMessageOnly: true)
+            options.comparisonVersion = host == 0 ? nil : host
+            options.subagentVersion = 1
+            options.sharedSubagentVersion = 1
+            options.supportsSeparateChecks = separate
+            #expect(!ChatComparisonReview.supported(by: nil))
+            #expect(ChatComparisonReview.supported(by: options) == (host == 4))
+            #expect(ChatComparisonReview.supported(by: options, separate: true) == (host == 4 && separate))
+            let snapshot = try peer.review(original)
+            let grant = try approved(snapshot)
+            #expect(grant.delivery.version == 4)
+            options.comparisonVersion = 2
+            #expect(!ChatComparisonReview.supported(by: options, separate: snapshot.supportsSeparateChecks))
+            #expect(peer.bodies.isEmpty && peer.probes.isEmpty)
+        }
+    }
+
     @Test func missingRouteNeverFallsBack() async throws {
         try await isolated { peer in
             let grant = try approved(peer.review(original))
@@ -997,7 +1017,26 @@ extension SubagentComparisonDesktopTests {
                             try await pick(3, 4)
                             try await pick(0, separate ? 1 : 0)
                             try await settle { node("comparison-scope-destinations") != nil }
-                            if copies { try await settle { node("comparison-copy-3") != nil } }
+                            if copies {
+                                try await settle { node("comparison-copy-3") != nil }
+                                #expect(node("comparison-send-once")?.isAccessibilityEnabled?() == false)
+                                try snapshot("copy-unapproved")
+                                try await press("comparison-copy-location")
+                                try await Task.sleep(for: .milliseconds(250))
+                                try snapshot("copy-review")
+                                try await press("comparison-copy-approval")
+                                try await settle { node("comparison-send-once")?.isAccessibilityEnabled?() == true }
+                                try await pick(1, 0)
+                                try await settle { node("comparison-send-once")?.isAccessibilityEnabled?() == false }
+                                try await pick(1, 1)
+                                try await press("comparison-copy-location")
+                                try await Task.sleep(for: .milliseconds(250))
+                                #expect(node("comparison-send-once")?.isAccessibilityEnabled?() == false)
+                                try snapshot("copy-invalidated")
+                                try await press("comparison-copy-approval")
+                                try await settle { node("comparison-send-once")?.isAccessibilityEnabled?() == true }
+                                #expect(peer.bodies.isEmpty && accepted == nil)
+                            }
                             try snapshot("reselected")
                             try await press("comparison-send-once")
                             try await settle { accepted != nil }

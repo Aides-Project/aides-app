@@ -374,7 +374,7 @@ private final class InlineReviewTransport: URLProtocol, @unchecked Sendable {
         }
         options.subagentVersion = 1
         options.sharedSubagentVersion = 1
-        options.comparisonVersion = 2
+        options.comparisonVersion = ComparisonDelivery.reviewVersion
         guard let data = try? AppJSON.encoder().encode(options),
               let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
                                              headerFields: ["Content-Type": "application/json"]) else {

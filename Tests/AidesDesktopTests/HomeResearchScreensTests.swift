@@ -325,7 +325,7 @@ struct HomeResearchScreensTests {
         func snapshot() -> HomeAgentSnapshot {
             var home = HomeAgentSnapshot(workspaceID: id, revision: workspace.state.revision + (visible ? 0 : 1))
             home.researchComparison = true
-            if subagents { home.researchSubagentVersion = HomeSubagentConsent.v2.version }
+            if subagents { home.researchSubagentVersion = ComparisonDelivery.reviewVersion }
             if separate && previewProbe.canCheckSeparately { home.researchSeparateChecks = true }
             home.research = visible ? accepted : []
             return home
@@ -439,7 +439,17 @@ struct HomeResearchScreensTests {
                 try #require(local.choices.count == 2)
                 local.choices = [.checksAndMain, .withheld]
                 draft.updateComparisonDraft(local, id: draft.sharingID, in: workspace)
-                try #require(local.otherCopies.first?.originals == [1] && draft.canPrepare(in: workspace))
+                try #require(local.otherCopies.first?.originals == [1] && !draft.canPrepare(in: workspace))
+                try await snapshotMode("copy-pending", "usage")
+                await draft.prepare(in: workspace)
+                try #require(draft.review == nil)
+                try #require(control("comparison-copy-location", in: sheet, press: true, enabled: true))
+                try await Task.sleep(for: .milliseconds(250))
+                try await capture(sheet, in: directory, name: prefix + "copy-location", control: "comparison-copy-approval")
+                try #require(draft.review == nil && !draft.canPrepare(in: workspace))
+                try #require(control("comparison-copy-approval", in: sheet, press: true, enabled: true))
+                try await waitFor { draft.canPrepare(in: workspace) }
+                try #require(draft.review == nil && draft.comparisonDraft?.copiesApproved == true)
                 try await snapshotMode("duplicate-editor", "usage")
                 await draft.prepare(in: workspace)
                 let prior = try #require(draft.review)

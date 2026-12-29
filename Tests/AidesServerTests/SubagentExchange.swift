@@ -134,7 +134,9 @@ final class OfflineSubagentSession: Sendable {
         let choice = marker.flatMap(InputMode.init(rawValue:))
         guard marker == choice?.rawValue, !home || choice != .sharedInput else { throw Failure.invalidSession }
         inputMode = choice
-        let file = scoped ? "draft.txt" : (choice == nil ? "question.txt" : "team-input.txt")
+        let copyFlag = env["AIDES_SUBAGENT_APPROVE_COPIES"]
+        guard copyFlag == nil || (scoped && copyFlag == "1") else { throw Failure.invalidSession }
+        let file = scoped ? "copy-review-draft.txt" : (choice == nil ? "question.txt" : "team-input.txt")
         guard let input = try root.read(file, limit: scoped ? 32_768 : 4096)
         else { throw Failure.invalidSession }
         self.grants = grants
@@ -164,7 +166,10 @@ final class OfflineSubagentSession: Sendable {
         let team = home ? comparison?.team == true : mode == "0" && env["AIDES_SUBAGENT_NO_LOOKUP"] != "1"
         guard (choice != nil) == (team && !scoped) else { throw Failure.invalidSession }
         if let choice { flags[choice.rawValue] = true }
-        if scoped { flags["scoped"] = true }
+        if scoped {
+            flags["scoped"] = true
+            flags["approveCopies"] = copyFlag == "1"
+        }
         if separate { flags["separate"] = true }
         try root.publish(AppJSON.encoder().encode(flags), as: "mode.json")
         try root.publish(Data("started".utf8), as: "started.txt")
@@ -172,7 +177,8 @@ final class OfflineSubagentSession: Sendable {
             guard !noLookup, grants == "none", !solo, comparison?.team != false,
                   let choices = try root.read("choices.json", limit: 2048) else { throw Failure.invalidSession }
             do {
-                let approval = try OfflineComparisonScope(input, home: comparison, choices: choices, separate: separate)
+                let approval = try OfflineComparisonScope(input, home: comparison, choices: choices,
+                                                          separate: separate, approveCopies: copyFlag == "1")
                 scope = approval
                 question = approval.delivery.question(for: .answer)
                 try root.publish(AppJSON.encoder().encode(approval.layout), as: "scope.json")
@@ -410,7 +416,7 @@ final class OfflineSubagentSession: Sendable {
             return
         }
         let summary = Summary(realtime: realtime, noLookup: noLookup, scoped: scope == nil ? nil : true,
-                              separate: scope?.delivery.version == 3 ? true : nil,
+                              separate: scope?.delivery.separateChecks == true ? true : nil,
                               sharedInput: inputMode == .sharedInput ? true : nil,
                               legacyReplay: inputMode == .legacyReplay ? true : nil,
                               route: route, taskID: report.taskID,

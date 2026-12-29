@@ -496,7 +496,7 @@ class SubagentRelay(TestCase):
         parts = slots if home else slots + originals
         args = SimpleNamespace(cmd="home" if home else "run", choices=choices, question="\r\n".join(parts),
                                first=originals[0], second=originals[1], subagents=True, withdraw=None)
-        layout = dict(choices=choices, slots=[len(s.encode()) for s in slots],
+        layout = dict(choices=choices, copiesApproved=False, slots=[len(s.encode()) for s in slots],
                       originals=[] if home else [len(s.encode()) for s in originals])
         return args, layout, slots, originals
 
@@ -555,7 +555,8 @@ class SubagentRelay(TestCase):
         args = SimpleNamespace(cmd="home" if home else "run", choices=choices,
                                question="\n".join(slots if home else slots + originals),
                                first=originals[0], second=originals[1])
-        layout = dict(choices=choices, slots=[len(s.encode()) for s in slots],
+        args.approve_copies = True
+        layout = dict(choices=choices, copiesApproved=True, slots=[len(s.encode()) for s in slots],
                       originals=[] if home else [len(s.encode()) for s in originals])
         scope = relay.ScopedComparison(layout, args)
         refs = [dict(kind="reference", label=f"Source {n}", citation=f"S{n}", text=original)
@@ -623,6 +624,93 @@ class SubagentRelay(TestCase):
         with self.assertRaises(SystemExit):
             scope.step(self.scoped_body("Read-only subagent. Check original I1.", scope.question("I1")))
 
+    def test_copy_review_is_explicit_and_does_not_change_the_scoped_wire(self):
+        for home in (True, False):
+            args, layout, slots, originals = self.scoped_case(home)
+            slots[-1] = slots[0]
+            args.question = "\n".join(slots if home else slots + originals)
+            layout.update(slots=[len(s.encode()) for s in slots], copiesApproved=True)
+            with self.assertRaisesRegex(SystemExit, "Unbound comparison layout"):
+                relay.ScopedComparison(layout, args)
+            args.approve_copies = True
+            scope = relay.ScopedComparison(layout, args)
+            self.assertIs(scope.copies_approved, True)
+            self.assertEqual(scope.question(scope.ids[0]).count(slots[0]), 1)
+            self.assertNotIn(slots[0], scope.question(scope.ids[1]))
+            self.assertNotIn(slots[0], scope.question("planner"))
+            self.assertEqual(scope.question("answer").count(slots[0]), 1)
+            for flag in (None, 1, "true"):
+                with self.assertRaisesRegex(SystemExit, "Unbound comparison layout"):
+                    relay.ScopedComparison(dict(layout, copiesApproved=flag), args)
+            del layout["copiesApproved"]
+            with self.assertRaisesRegex(SystemExit, "Unbound comparison layout"):
+                relay.ScopedComparison(layout, args)
+
+    def test_copy_review_cannot_downgrade_or_approve_on_an_unchecked_run(self):
+        child = mock.Mock(returncode=0)
+        child.poll.return_value = 0
+        for home in (True, False):
+            args, layout, _, _ = self.scoped_case(home)
+            mode = dict(scoped=True, noLookup=False, realtime=False)
+            if home:
+                mode.update(home=True, team=True, withdrawS1=False, withdrawS2=False)
+            write(self.root / "scope.json", json.dumps(dict(layout, copiesApproved=True)).encode())
+            for checked in (True, False):
+                args.approve_copies = checked
+                for receipt in (mode, dict(mode, approveCopies=not checked)):
+                    write(self.root / "mode.json", json.dumps(receipt).encode())
+                    output = StringIO()
+                    with redirect_stdout(output), self.assertRaises(relay.Diagnostic) as error:
+                        relay.monitor(child, self.root, 1, True, comparison=args if home else None, scope=args)
+                    self.assertEqual(error.exception.fields, dict(kind="modeUnsupported"))
+                    self.assertEqual(output.getvalue(), "")
+            write(self.root / "mode.json", json.dumps(dict(mode, approveCopies=False)).encode())
+            output = StringIO()
+            with redirect_stdout(output), self.assertRaisesRegex(SystemExit, "Unbound comparison layout"):
+                relay.monitor(child, self.root, 1, True, comparison=args if home else None, scope=args)
+            self.assertEqual(output.getvalue(), "")
+
+    def test_copy_review_cli_zero_dispatch_and_conflicting_audience(self):
+        for home in (True, False):
+            base = ["subagents.py", "home" if home else "run", "--bundle", "/fixture", "--sha256", "f"*64,
+                    "--question", "Delivery by June 6.\nDelivery by June 6." + ("" if home else "\nQuote A: 1\nQuote B: 2")]
+            base += ["--subagents"] if home else ["--team", "--grants", "none"]
+            def launch(command, **params):
+                env = params["env"]
+                self.assertEqual(env.get("AIDES_SUBAGENT_APPROVE_COPIES"), "1" if checked else None)
+                root = Path(env["TMPDIR"])
+                self.assertTrue((root / "copy-review-draft.txt").is_file())
+                for old in ("draft.txt", "question.txt", "team-input.txt"):
+                    self.assertFalse((root / old).exists())
+                mode = dict(scoped=True, realtime=False, noLookup=False, approveCopies=checked)
+                if home:
+                    mode.update(home=True, team=True, withdrawS1=False, withdrawS2=False)
+                write(root / "mode.json", json.dumps(mode).encode())
+                write(root / "started.txt", b"started")
+                write(root / "diagnostic.json", json.dumps(dict(kind=kind, frames=[], dispatched=0)).encode())
+                child = mock.Mock(returncode=0)
+                child.poll.return_value = 0
+                return child
+            with mock.patch.object(relay.os, "umask"), mock.patch.object(relay.sys, "stderr", StringIO()), \
+                 mock.patch.object(relay.home, "verified_binary", return_value="dummy"), \
+                 mock.patch.object(relay.shutil, "which", return_value="node"), mock.patch.object(relay.subprocess, "run"), \
+                 mock.patch.object(relay.subprocess, "Popen", side_effect=launch) as called:
+                with mock.patch.object(relay.sys, "argv", base + ["--approve-copies"]), self.assertRaises(SystemExit):
+                    relay.main()
+                called.assert_not_called()
+                for checked, kind in ((False, "copyReviewRequired"), (True, "invalidAudience")):
+                    args = base + ["--choices", "withheld,main"] + (["--approve-copies"] if checked else [])
+                    output = StringIO()
+                    with mock.patch.object(relay.sys, "argv", args), redirect_stdout(output), \
+                         self.assertRaises(relay.Diagnostic) as result:
+                        relay.main()
+                    self.assertEqual(result.exception.fields, dict(kind=kind, dispatched=0))
+                    self.assertEqual(result.exception.code, 2)
+                    self.assertNotIn("STEP ", output.getvalue())
+                    self.assertNotIn("Delivery", output.getvalue())
+                    self.assertIs(json.loads(output.getvalue().split(" ", 1)[1])["approveCopies"], checked)
+                self.assertEqual(called.call_count, 2)
+
     def test_scoped_coordinator_only_accepts_status_rows(self):
         args, layout, _, _ = self.scoped_case(False)
         scope = relay.ScopedComparison(layout, args)
@@ -649,7 +737,7 @@ class SubagentRelay(TestCase):
         child = mock.Mock(returncode=0)
         child.poll.return_value = 0
         mode = dict(home=True, team=True, withdrawS1=False, withdrawS2=False,
-                    noLookup=False, realtime=False, scoped=True)
+                    noLookup=False, realtime=False, scoped=True, approveCopies=False)
         write(self.root / "mode.json", json.dumps(mode).encode())
         write(self.root / "scope.json", json.dumps(layout).encode())
         scope = relay.ScopedComparison(layout, args)
@@ -675,10 +763,13 @@ class SubagentRelay(TestCase):
                       requestsSent=2, visibleRequestsSent=2, reopenedSameTask=True, comparisonRecord="solo",
                       calls=[dict(taskID="task", dispatchedAt=n) for n in (1, 2)],
                       subagents=dict(version=2, maximumChildren=2, additionalRequests=3))
+        del report["approveCopies"]
         write(self.root / "summary.json", json.dumps(report).encode())
         with redirect_stdout(output):
             result = relay.monitor(child, self.root, 1, True, scope=args, comparison=args)
         relay.verify_home(result, args)
+        self.assertIs(result["copiesApproved"], False)
+        self.assertIs(result["approveCopies"], False)
         self.assertEqual(result["comparisonSteps"], {self.steps[0].name: "planner", self.steps[1].name: "answer"})
         self.assertEqual([line[5:].encode() for line in output.getvalue().splitlines() if line.startswith("BODY ")], bodies)
         with self.assertRaises(SystemExit):
@@ -689,7 +780,7 @@ class SubagentRelay(TestCase):
             args, layout, _, _ = self.scoped_case(home)
             args.separate = True
             scope = relay.ScopedComparison(layout, args)
-            mode = dict(scoped=True, noLookup=False, realtime=False)
+            mode = dict(scoped=True, noLookup=False, realtime=False, approveCopies=False)
             if home:
                 mode.update(home=True, team=True, withdrawS1=False, withdrawS2=False)
             write(self.root / "scope.json", json.dumps(layout).encode())
@@ -765,9 +856,11 @@ class SubagentRelay(TestCase):
                 self.assertEqual(env["AIDES_SUBAGENT_AUDIENCE"], "3" if separate else "2")
                 root = Path(env["TMPDIR"])
                 self.assertFalse((root / "question.txt").exists())
-                self.assertEqual((root / "draft.txt").read_bytes(), args.question.encode())
+                self.assertFalse((root / "draft.txt").exists())
+                self.assertNotIn("AIDES_SUBAGENT_APPROVE_COPIES", env)
+                self.assertEqual((root / "copy-review-draft.txt").read_bytes(), args.question.encode())
                 self.assertEqual(json.loads((root / "choices.json").read_bytes()), ["main"])
-                mode = dict(scoped=True, realtime=True, noLookup=False)
+                mode = dict(scoped=True, realtime=True, noLookup=False, approveCopies=False)
                 if separate:
                     mode["separate"] = True
                 if home:

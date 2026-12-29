@@ -72,7 +72,8 @@ struct HomeSubagentGrantTests {
         try await legacyComparisonFixture { f in
             let before = await f.service.store.snapshot()
             let snapshot = try await f.service.homeSnapshot(f.owner.deviceID)
-            #expect(snapshot.researchSubagentVersion == HomeSubagentConsent.v2.version)
+            #expect(snapshot.researchSubagentVersion == ComparisonDelivery.reviewVersion)
+            #expect(snapshot.researchSubagentVersion == 4)
             let old = f.comparison
             let sources = try #require(old.proposal.sources)
             let input = f.proposal(.v1, sources: sources)

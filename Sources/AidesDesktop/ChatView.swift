@@ -1172,7 +1172,7 @@ struct ChatView: View {
     private func canApprove(_ review: ChatComparisonReview) -> Bool {
         canSendDraft && chat.archivedAt == nil && review.target.sameReview(as: turnTarget) &&
             review.approval == workspace.submissionApproval(for: chat) &&
-            sources.options?.comparisonVersion == 2 && (!review.supportsSeparateChecks || sources.options?.supportsSeparateChecks == true) &&
+            ChatComparisonReview.supported(by: sources.options, separate: review.supportsSeparateChecks) &&
             review.selection.matches(workspace.turnSelections[chat.id]) && review.localHost == workspace.isLocalMode &&
             workspace.canUseMessageOnly(in: chat.id, attached: !draftAttachments.isEmpty) &&
             review.originalDigest == ChatComparisonReview.digest(draft)
@@ -1234,7 +1234,9 @@ struct ChatView: View {
         if case let .pair(pair)? = checks, let selection = workspace.turnSelections[chat.id] {
             guard editor.field?.hasMarkedText() != true else { return }
             protection.wrappedValue.protect()
-            guard sources.options?.comparisonVersion == 2 else {
+            // The original draft passed processingIssue before partitioning.
+            // An earlier client cannot attest to the review of duplicate text.
+            guard ChatComparisonReview.supported(by: sources.options) else {
                 workspace.error = ChatComparisonReview.unsupported
                 return
             }

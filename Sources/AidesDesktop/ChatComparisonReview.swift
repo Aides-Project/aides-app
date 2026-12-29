@@ -26,6 +26,11 @@ struct ChatComparisonReview: Identifiable {
     let originalDigest: Data
     var localHost = false
 
+    static func supported(by options: ContextOptions?, separate: Bool = false) -> Bool {
+        options?.comparisonVersion == ComparisonDelivery.reviewVersion &&
+            (!separate || options?.supportsSeparateChecks == true)
+    }
+
     static var changed: String {
         ccText("Your draft was kept. Review the materials, recipient and permissions again.",
                "已保留草稿，请重新核对材料、接收方和授权。")
@@ -66,8 +71,8 @@ struct ChatComparisonGrant: Equatable {
               review.target.permitsOriginal(review.draft.question, localHost: review.localHost),
               edited.question.utf8.elementsEqual(review.draft.question.utf8),
               edited.originals.elementsEqual(review.draft.originals, by: { $0.utf8.elementsEqual($1.utf8) }),
-              let result = edited.delivery, result.version == 2 ||
-                (review.supportsSeparateChecks && result.version == 3) else { return nil }
+              let result = edited.delivery, result.hasCopyReview,
+              !result.separateChecks || review.supportsSeparateChecks else { return nil }
         reviewID = review.id
         localHost = review.localHost
         version = review.approval.version
@@ -103,6 +108,7 @@ struct ChatComparisonReviewSheet: View {
     let decide: (ChatComparisonGrant?) -> Void
     @ViewState private var draft: ComparisonDraft
     @ViewState private var reviewedContinuations = false
+    @ViewState private var locateCopies = 0
 
     init(review: ChatComparisonReview, current: Bool, decide: @escaping (ChatComparisonGrant?) -> Void) {
         self.review = review
@@ -131,7 +137,8 @@ struct ChatComparisonReviewSheet: View {
                 .desktopUIFont(.headline)
             Text(verbatim: ccText("Recipient ", "接收方 ") + review.recipient)
                 .fixedSize(horizontal: false, vertical: true)
-            ScrollView {
+            ScrollViewReader { reader in
+              ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
                     Text(verbatim: requestSummary)
                         .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
@@ -165,6 +172,11 @@ struct ChatComparisonReviewSheet: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .environment(\.comparisonCopyFocus, locateCopies)
+              }
+              .onChange(of: locateCopies) { _, _ in
+                  reader.scrollTo(ComparisonCopyLocation.anchor, anchor: .center)
+              }
             }
             if !current {
                 Text(verbatim: ChatComparisonReview.changed).foregroundStyle(DesktopWarning())
@@ -184,6 +196,8 @@ struct ChatComparisonReviewSheet: View {
                 let remaining = draft.choices.filter { $0 == nil }.count
                 Text(verbatim: ccText("Choose recipients for \(remaining) more.", "还有 \(remaining) 段待选择"))
                     .desktopUIFont(.callout)
+            } else if draft.requiresCopyReview && !draft.copiesApproved && draft.previewDelivery != nil {
+                ComparisonCopyLocation(request: $locateCopies)
             } else if ready {
                 Text(verbatim: draft.reviewedSummary)
                     .desktopUIFont(.callout, weight: .medium)

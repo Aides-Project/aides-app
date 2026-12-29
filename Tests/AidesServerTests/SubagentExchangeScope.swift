@@ -6,10 +6,11 @@ import Foundation
 /// projection with the host. The independent verifier gets segment lengths,
 /// so it can compare the wire against the exact bytes in its own input.
 struct OfflineComparisonScope: Sendable {
-    enum Refusal: String, Error { case noOriginalPair, incompleteAudience, invalidAudience }
+    enum Refusal: String, Error { case noOriginalPair, incompleteAudience, invalidAudience, copyReviewRequired }
 
     struct Layout: Encodable, Sendable {
         let choices: [ComparisonDelivery.Audience]
+        let copiesApproved: Bool
         let slots: [Int]
         let originals: [Int]
     }
@@ -20,7 +21,8 @@ struct OfflineComparisonScope: Sendable {
     private let overlaps: [String]
     private let homeSources: [String]
 
-    init(_ input: String, home: OfflineHomeComparison?, choices: String, separate: Bool = false) throws {
+    init(_ input: String, home: OfflineHomeComparison?, choices: String, separate: Bool = false,
+         approveCopies: Bool = false) throws {
         // Apply the device-side veto to the original before any omission,
         // just as the two cloud editors do, even if its slot is withheld.
         guard !CloudDeliveryRestriction.applies(to: input) else { throw Refusal.invalidAudience }
@@ -35,7 +37,18 @@ struct OfflineComparisonScope: Sendable {
               draft.slots.count == selected.count else { throw Refusal.incompleteAudience }
         draft.choices = selected.map { Optional($0) }
         draft.separateChecks = separate
-        guard let confirmed = draft.delivery, confirmed.version == (separate ? 3 : 2)
+        // A copy decision is local to this exact choice. It never resolves
+        // an existing disclosure conflict or supplies a missing audience.
+        guard draft.block == nil, !draft.disclosureConflict,
+              !draft.requiresWithholding || selected.allSatisfy({ $0 == .withheld })
+        else { throw Refusal.invalidAudience }
+        let review = draft.requiresCopyReview
+        if review {
+            guard approveCopies else { throw Refusal.copyReviewRequired }
+            draft.setCopiesApproved(true)
+            guard draft.copiesApproved else { throw Refusal.invalidAudience }
+        }
+        guard let confirmed = draft.delivery, confirmed.version == (separate ? 5 : 4)
         else { throw Refusal.invalidAudience }
         let permitted = zip(draft.slots, selected).filter { $0.1 != .withheld }
         let withheld = zip(draft.slots, selected).compactMap { $0.1 == .withheld ? $0.0 : nil }
@@ -72,7 +85,8 @@ struct OfflineComparisonScope: Sendable {
         omitted = unique
         overlaps = copies
         homeSources = home?.quotes ?? []
-        layout = Layout(choices: selected, slots: draft.slots.map { $0.utf8.count },
+        layout = Layout(choices: selected, copiesApproved: review && draft.copiesApproved,
+                        slots: draft.slots.map { $0.utf8.count },
                         originals: confirmed.originals.map { $0.utf8.count })
     }
 

@@ -258,7 +258,7 @@ struct HomeSubagentExchange {
         let finished = await service.store.snapshot()
         let calls = finished.context.calls.values.filter { $0.taskID == receipt.id && $0.dispatchedAt != nil }
             .sorted { $0.reservedAt < $1.reservedAt }
-        let separate = delivery?.version == 3
+        let separate = delivery?.separateChecks == true
         let limit = separate ? 3 : (input.team ? 4 : 1)
         try #require(calls.count <= limit)
         try #require(calls.allSatisfy { $0.modelID == model.id && $0.attemptID == claim.owner.attemptID })

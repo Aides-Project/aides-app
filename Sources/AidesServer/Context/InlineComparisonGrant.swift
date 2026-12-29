@@ -23,7 +23,8 @@ extension ComparisonDelivery {
     /// No model preflight. Re-check both the combined communication and
     /// every individually selected condition and original at each handoff.
     func permitsInline(_ question: String, local: Bool) -> Bool {
-        guard isValid(question: question, originals: originals, mode: .inline),
+        guard SharedSubagentGrant.permitsComparison(self),
+              isValid(question: question, originals: originals, mode: .inline),
               !SubagentMessage.declined(question) else { return false }
         let views = [question, self.question(for: .first), self.question(for: .second)] +
             conditions.map(\.text) + originals
@@ -43,7 +44,7 @@ extension ContextRequest {
     func permitsApprovedInputs(_ basis: TaskBasis) -> Bool {
         guard let delivery = selection?.delivery else { return !basis.blocksDiscovery && !basis.isolated }
         guard basisVersion == authorizationVersion, selection?.scopedComparisonOnly == true,
-              (delivery.version == 2 || delivery.version == 3), basis.lookupScope == .messageOnly,
+              delivery.isKnownFormat, basis.lookupScope == .messageOnly,
               basis.recall == .excluded, basis.workspaceRead == nil, basis.operationGrants == nil,
               basis.selectedConnectors == nil, basis.notes.isEmpty, basis.bindings.isEmpty,
               basis.documents.isEmpty, basis.packages.isEmpty, basis.deviceDigest == nil,

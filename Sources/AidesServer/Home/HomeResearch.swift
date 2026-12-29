@@ -4,8 +4,9 @@ import Foundation
 import Synchronization
 import Vapor
 
-/// V1 forwarded the full question at every step. Existing records keep
-/// their original authorization format for history and usage accounting.
+/// V1 forwarded the full question. Earlier scoped reviews could omit
+/// a copy from one place while sending it from another. Keep the original
+/// formats for history and accounting, never as fresh authority.
 enum HomeLegacyComparison {
     static let notice = "Update Aides and review who can receive each part of the question before starting a new comparison."
 
@@ -14,8 +15,12 @@ enum HomeLegacyComparison {
     @TaskLocal static var allowReplay = false
     #endif
 
-    static func permits(_ consent: HomeSubagentConsent?) -> Bool {
-        guard consent == .v1 else { return true }
+    static func permits(_ consent: HomeSubagentConsent?, delivery: ComparisonDelivery?) -> Bool {
+        guard let consent else { return delivery == nil }
+        if consent == .v2 {
+            guard let delivery, delivery.isKnownFormat else { return false }
+            if delivery.hasCopyReview { return true }
+        } else if consent != .v1 || delivery != nil { return false }
         #if DEBUG
         return allowReplay
         #else
@@ -198,7 +203,7 @@ extension ContextRequest {
     var comparisonConsent: HomeSubagentConsent? {
         guard let grant = homeResearch, let consent = grant.subagents, consent.supportsChecks,
               (grant.delivery != nil) == (consent == .v2),
-              grant.delivery.map({ $0.version == 2 || $0.version == 3 }) != false,
+              grant.delivery?.isKnownFormat != false,
               basisVersion == authorizationVersion else { return nil }
         return consent
     }
@@ -206,7 +211,8 @@ extension ContextRequest {
     /// Live use also depends on claim validation and re-reading both originals
     /// at handoff. A disabled feature must not prevent loading old receipts.
     var permitsResearchSubagents: Bool {
-        guard SubagentGrant.available, let comparisonConsent, HomeLegacyComparison.permits(comparisonConsent),
+        guard SubagentGrant.available, let comparisonConsent,
+              HomeLegacyComparison.permits(comparisonConsent, delivery: homeResearch?.delivery),
               needsNewApproval != true, editWaitID == nil, steering.sequence == 0,
               pendingQuestion == nil else { return false }
         return (try? validateFormat()) != nil
@@ -270,10 +276,9 @@ extension HomeComparison {
 extension ServerState {
     fileprivate func researchTarget(_ proposal: HomeResearchProposal, device: UUID, token: UUID) throws -> ResearchTarget {
         try requirePairedDevice(device)
-        guard HomeLegacyComparison.permits(proposal.subagents) else {
+        guard HomeLegacyComparison.permits(proposal.subagents, delivery: proposal.delivery) else {
             throw Abort(.conflict, reason: HomeLegacyComparison.notice)
         }
-        guard (proposal.delivery != nil) == (proposal.subagents == .v2) else { throw Abort(.badRequest) }
         if let consent = proposal.subagents {
             guard consent.supportsChecks, proposal.sources?.count == 2 else { throw Abort(.badRequest) }
             guard SubagentGrant.available else {
@@ -331,7 +336,7 @@ extension ServerState {
 
     func validateHomeResearch(_ pin: ContextRequest, model: ModelProfile) throws {
         try requirePairedDevice(pin.deviceID)
-        guard HomeLegacyComparison.permits(pin.homeResearch?.subagents) else {
+        guard HomeLegacyComparison.permits(pin.homeResearch?.subagents, delivery: pin.homeResearch?.delivery) else {
             throw Abort(.conflict, reason: HomeLegacyComparison.notice)
         }
         guard let grant = pin.homeResearch, let index = homeRunOffset(pin.taskID),
@@ -434,12 +439,13 @@ extension AidesService {
         // The old client may be recovering a lost acknowledgement. An exact
         // replay can read its receipt under the current device and source
         // checks. This path cannot consume a ticket or enqueue a new task.
-        if !HomeLegacyComparison.permits(review.proposal.subagents) {
+        if !HomeLegacyComparison.permits(review.proposal.subagents, delivery: review.proposal.delivery) {
             return try await store.inspect { state, _ in
                 try state.requirePairedDevice(device)
                 let input = review.proposal
-                guard let run = state.runs.first(where: { $0.submissionID == input.requestID }),
-                      run.chatID == input.chatID, state.context.requests[run.id]?.comparisonConsent == .v1,
+                guard let consent = input.subagents,
+                      let run = state.runs.first(where: { $0.submissionID == input.requestID }),
+                      run.chatID == input.chatID, state.context.requests[run.id]?.comparisonConsent == consent,
                       run.submissionDigest == (try TaskBasis.fingerprint(review)) else {
                     throw Abort(.conflict, reason: HomeLegacyComparison.notice)
                 }

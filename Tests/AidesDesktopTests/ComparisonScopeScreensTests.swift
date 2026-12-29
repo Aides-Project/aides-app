@@ -119,7 +119,10 @@ struct ComparisonScopeScreensTests {
         var duplicate = ComparisonDraft(question: [lead, note, note].joined(separator: "\n"),
                                         originals: initial.originals, mode: initial.mode)
         duplicate.choices = [.checksAndMain, .withheld, .firstAndMain]
-        try #require(duplicate.delivery != nil && duplicate.otherCopies.first?.sent == [3])
+        try #require(duplicate.delivery == nil && duplicate.otherCopies.first?.sent == [3])
+        try await editor("copy-pending", duplicate)
+        duplicate.setCopiesApproved(true)
+        try #require(duplicate.delivery != nil)
         try await editor("duplicate", duplicate)
         let privateLead = prefix.hasPrefix("zh-") ? "此条保密。" : "Keep this private."
         var conflict = ComparisonDraft(question: [privateLead, note, note].joined(separator: "\n"),

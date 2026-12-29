@@ -47,6 +47,11 @@ struct ClaimedReply: Sendable {
         try state.validateRequest(run, model: model)
         let pin = state.context.requests[run.id]
         guard (pin?.homeResearch != nil) == isHomeResearch else { throw ObsoleteAttempt() }
+        // The last result may arrive after a comparison lost its authority.
+        // Commit checks this claim even when no more calls are needed.
+        if let pin, pin.selection?.delivery != nil, !pin.permitsSubagents {
+            throw StorageError(SharedSubagentGrant.pairNotice)
+        }
         if isHomeResearch {
             // validateRequest checks the frozen grant and exact recipient.
             // Pausing then restoring a source cannot revive an in-flight call.
