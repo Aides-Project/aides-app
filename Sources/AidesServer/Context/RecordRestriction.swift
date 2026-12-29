@@ -464,7 +464,19 @@ struct RecordRestriction: Equatable, Sendable {
             else { return RowLookup(title: title) }
             if let read, !read.projections.isEmpty {
                 guard read.projections.count == names.count, op.explicit else { return RowLookup(title: title) }
-                let output = read.projections[index]
+                let outputIndex: Int
+                if read.projectionOwners.isEmpty {
+                    outputIndex = index
+                } else {
+                    // A field clause cannot substitute a different table or
+                    // resolve an ambiguous alias by its column inventory.
+                    let labels = read.projectionOwners
+                    let matches = labels.indices.filter { owners(op, labels[$0]) }
+                    guard labels.count == names.count, matches.count == 1, let match = matches.first,
+                          lists.filter({ owners($0, labels[match]) }).count == 1 else { return RowLookup(title: title) }
+                    outputIndex = match
+                }
+                let output = read.projections[outputIndex]
                 if let kind = output.kind {
                     guard let collection = op.descriptor["execution"]?["collection"]?.text.lowercased(),
                           collection == kind || collection == kind + "s" else { return RowLookup(title: title) }
