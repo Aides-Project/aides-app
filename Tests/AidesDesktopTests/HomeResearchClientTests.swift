@@ -1478,3 +1478,133 @@ extension HomeResearchClientTests {
     }
 }
 #endif
+
+#if DEBUG
+extension HomeResearchClientTests {
+    @Test(arguments: [false, true])
+    func mixedVisibilityFollowsReselectedOriginalsOnlyAfterFreshApproval(_ separate: Bool) async throws {
+        let peer = try ResearchPeer()
+        let draft = peer.draft, workspace = peer.workspace
+        defer { workspace.home.disconnect() }
+        peer.enableComparison()
+        peer.state.researchSubagentVersion = 2
+        peer.state.researchSeparateChecks = true
+        try await peer.start()
+        try await peer.choosePair()
+        let pair = draft.selection(in: workspace)
+        try #require(pair.count == 2)
+        let shared = "Compare heights in centimetres for survey Ash61."
+        let pier = "Check the pier against the Cafe\u{301} gauge P37."
+        let port = "Use the harbor datum at gate H84."
+        let local = "Notebook Juniper906 is in the east locker."
+        let parts = [shared, pier, port, local]
+        let original = "  " + parts.joined(separator: "\n\n") + "  "
+        draft.question = original
+        draft.setSubagents(true, in: workspace)
+        let firstID = draft.sharingID
+        var first = try #require(draft.comparisonDraft)
+        try #require(first.slots == parts && first.choices.allSatisfy { $0 == nil })
+        first.choices = [.checksAndMain, .firstAndMain, .secondAndMain, .withheld]
+        first.separateChecks = !separate
+        draft.updateComparisonDraft(first, id: firstID, in: workspace)
+        await draft.prepare(in: workspace)
+        let old = try #require(draft.review)
+        #expect(old.materials == pair && old.proposal.delivery == first.delivery)
+        #expect(old.proposal.delivery?.question(for: .first) == "Check S1 independently.\n" + shared + "\n" + pier)
+        #expect(old.proposal.delivery?.question(for: .second) == "Check S2 independently.\n" + shared + "\n" + port)
+        #expect(first.partNumbers(for: .first) == [1, 2] && first.partNumbers(for: .second) == [1, 3])
+        draft.edit(keepingSubagents: true)
+        first.separateChecks = separate
+        draft.updateComparisonDraft(first, id: firstID, in: workspace)
+        #expect(draft.comparisonDraft == first && draft.selection(in: workspace) == pair)
+        #expect(!draft.canConfirm(old, in: workspace) && draft.canPrepare(in: workspace))
+        draft.setSubagents(false, in: workspace)
+        #expect(draft.needsSharingChoice && !draft.canPrepare(in: workspace))
+        await draft.prepare(in: workspace)
+        draft.setSubagents(true, in: workspace)
+        draft.updateComparisonDraft(first, id: firstID, in: workspace)
+        let reopened = try #require(draft.comparisonDraft)
+        #expect(draft.sharingID != firstID && reopened.choices.allSatisfy { $0 == nil })
+        #expect(draft.question.utf8.elementsEqual(original.utf8) && !draft.canPrepare(in: workspace))
+        await draft.prepare(in: workspace)
+
+        // Keep the same physical owners of P37 and H84, but reverse their S1/S2 positions.
+        draft.toggle(pair[0], in: workspace)
+        draft.toggle(pair[0], in: workspace)
+        let reversed = Array(pair.reversed())
+        try #require(draft.selection(in: workspace) == reversed && !draft.canPrepare(in: workspace))
+        draft.setSubagents(true, in: workspace)
+        let nextID = draft.sharingID
+        draft.updateComparisonDraft(first, id: nextID, in: workspace)
+        var next = try #require(draft.comparisonDraft)
+        try #require(next.originals == reversed.map(\.text) && next.slots == parts)
+        #expect(next.choices.allSatisfy { $0 == nil })
+        next.separateChecks = separate
+        next.choices = [.checksAndMain, .secondAndMain, .firstAndMain, nil]
+        draft.updateComparisonDraft(next, id: nextID, in: workspace)
+        #expect(!draft.canPrepare(in: workspace) && next.partNumbers(for: .answer).isEmpty)
+        await draft.prepare(in: workspace)
+        await draft.confirm(old, in: workspace)
+        #expect(peer.subagentInputs == [old.proposal] && peer.subagentReceipts.isEmpty)
+        next.choices[3] = .withheld
+        draft.updateComparisonDraft(next, id: nextID, in: workspace)
+        let visible = try #require(draft.comparisonDraft)
+        try #require(draft.canPrepare(in: workspace) && visible == next)
+        #expect(visible.partNumbers(for: .planning).isEmpty && visible.partNumbers(for: nil) == [4])
+        #expect(visible.partNumbers(for: .first) == [1, 3] && visible.partNumbers(for: .second) == [1, 2])
+        #expect(visible.partNumbers(for: .answer) == [1, 2, 3])
+        #expect(visible.reviewedSummary.contains("3") && visible.reviewedSummary.contains("1"))
+        #expect(peer.subagentInputs == [old.proposal] && peer.subagentReceipts.isEmpty)
+
+        // The synthetic subagent endpoint returns the first two fixture rows in order.
+        peer.materials.swapAt(0, 1)
+        await draft.prepare(in: workspace)
+        let review = try #require(draft.review)
+        let input = review.proposal
+        let delivery = try #require(input.delivery)
+        let cost = try #require(input.comparisonCost)
+        #expect(input.requestID != old.proposal.requestID && input.question == old.proposal.question)
+        #expect(input.sources == reversed.map(\.source) && review.materials == reversed)
+        #expect(input.subagents == .v2 && delivery == visible.delivery && delivery.separateChecks == separate)
+        #expect(separate ? cost.contains("3") : (cost.contains("2") && cost.contains("4")))
+        #expect(delivery.originals.isEmpty && delivery.conditions.map(\.text) == [shared, pier, port])
+        #expect(delivery.isValid(question: input.question, originals: reversed.map(\.text), mode: .home))
+        #expect(!delivery.isValid(question: input.question, originals: pair.map(\.text), mode: .home))
+        let planner = delivery.question(for: .planning)
+        for text in parts + pair.map(\.text) { #expect(!planner.contains(text)) }
+        let s1 = "Check S1 independently.\n" + shared + "\n" + port
+        let s2 = "Check S2 independently.\n" + shared + "\n" + pier
+        let main = "Compare S1 and S2 against the approved requirements.\n" + [shared, pier, port].joined(separator: "\n")
+        #expect(delivery.question(for: .first).utf8.elementsEqual(s1.utf8))
+        #expect(delivery.question(for: .second).utf8.elementsEqual(s2.utf8))
+        #expect(delivery.question(for: .answer).utf8.elementsEqual(main.utf8) && input.question.utf8.elementsEqual(main.utf8))
+        await draft.confirm(old, in: workspace)
+        #expect(peer.subagentReceipts.isEmpty && peer.state.research?.isEmpty == true)
+        try #require(draft.canConfirm(review, in: workspace) && draft.question.utf8.elementsEqual(original.utf8))
+
+        peer.status = .completed
+        peer.reportedRequests = separate ? 3 : 4
+        await draft.confirm(review, in: workspace)
+        await draft.confirm(review, in: workspace)
+        let summary = try #require(draft.selected(in: workspace))
+        #expect(summary.status == .completed && !summary.canCancel && summary.requestsSent == peer.reportedRequests)
+        #expect(summary.reference.requestID == input.requestID && draft.pending == nil && draft.failure == nil)
+        #expect(workspace.state.chats.first?.messages.last?.text == main && peer.reportSources == reversed)
+        await draft.loadDetail(in: workspace)
+        let report = try #require(draft.report(in: workspace))
+        #expect(report.question == main && report.materials == reversed && report.summary == summary)
+        #expect(peer.searches.count == 1 && peer.reads == [summary.reference])
+        #expect(peer.previews.isEmpty && peer.confirmations.isEmpty && peer.comparisonInputs.isEmpty && peer.comparisonReceipts.isEmpty)
+        #expect(peer.subagentInputs == [old.proposal, input] && peer.subagentReceipts == [review])
+        let encoder = AppJSON.encoder()
+        let exposed = try [encoder.encode(peer.searches), encoder.encode(peer.subagentInputs), encoder.encode(peer.subagentReceipts),
+                           encoder.encode(workspace.state), encoder.encode(peer.state), encoder.encode(report)]
+        for bytes in exposed {
+            #expect(!String(decoding: bytes, as: UTF8.self).contains("Juniper906"))
+        }
+        draft.navigate(.compose)
+        #expect(draft.question.utf8.elementsEqual(original.utf8) && peer.reader.draft == "Private Home draft D7")
+        #expect(draft.needsSharingChoice && !draft.canPrepare(in: workspace))
+    }
+}
+#endif
