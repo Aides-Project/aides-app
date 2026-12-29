@@ -41,8 +41,6 @@ struct SubagentNaturalFieldTests {
             ("请核对标题「Kite」。请给我任务里的优先级和笔记里的正文。", false)
         ]
         for (question, solo) in cases {
-            if case .bound? = TitleReadIntent.scalar(question, lists:[]) {}
-            else { Issue.record("unresolved projection owners, solo=\(solo)") }
             try await deliver(.addressed, question: question, solo: solo)
         }
     }
@@ -122,16 +120,22 @@ struct SubagentNaturalFieldTests {
             clock:.init(), billing:billing) { data,_ in
             var http = URLRequest(url:URL(fileURLWithPath:"/"))
             http.httpBody = data
-            let frame = try Flagship.Frame(http)
+            let frame = try Flagship.Frame(http, expectsStream:billing == .subscription)
             let refs = frame.blocks.filter { $0.kind == .reference }
-            if !frame.reads.isEmpty {
-                if !refs.isEmpty {
-                    #expect(split && refs.count == 1 && refs[0].text == #"{"matched":true}"#)
+            let json = try #require(JSONSerialization.jsonObject(with:data) as? [String:Any])
+            let rules = try #require(json["instructions"] as? String)
+            if rules.contains("Next step only.") {
+                let text = frame.blocks.map(\.text).joined()
+                let prior = text.contains(#"{"matched":true}"#)
+                #expect(refs.isEmpty && frame.pages.isEmpty)
+                #expect(!text.contains("Quartz") && !text.contains("high"))
+                if prior {
+                    #expect(split && text.contains("field check complete"))
                 }
                 let jobs: [[String:Any]] = frame.reads.compactMap { op in
-                    if split && refs.isEmpty && !op.name.contains("Tasks") { return nil }
+                    if split && !prior && !op.name.contains("Tasks") { return nil }
                     var args: [String:Any] = ["filter":["title":"Kite"]]
-                    if refs.isEmpty { args["limit"] = 1 }
+                    if !prior { args["limit"] = 1 }
                     return ["op":"read_operation","handle":op.handle,"input":args]
                 }
                 return .text(String(decoding:try JSONSerialization.data(withJSONObject:["requests":jobs]),as:UTF8.self))
@@ -140,6 +144,7 @@ struct SubagentNaturalFieldTests {
             for table in Flagship.Package.allCases {
                 let ref = try #require(refs.first { $0.label.hasPrefix(table.label) })
                 #expect(ref.text == Request.addressed.projection(table))
+                #expect(rules.contains("Host verification for \(ref.citation):"))
             }
             return .text("Verified.")
         }

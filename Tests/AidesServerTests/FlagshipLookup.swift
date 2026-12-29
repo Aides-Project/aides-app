@@ -49,10 +49,10 @@ enum Flagship {
         var reads: [ContextBlock.Offer] { offers.filter { $0.op == "read_operation" } }
         var pages: [Page] { Page.from(blocks) }
 
-        init(_ request: URLRequest) throws {
+        init(_ request: URLRequest, expectsStream: Bool = true) throws {
             guard let body = request.httpBody,
                   let json = try JSONSerialization.jsonObject(with:body) as? [String:Any],
-                  let instructions = json["instructions"] as? String, json["stream"] as? Bool == true,
+                  let instructions = json["instructions"] as? String, expectsStream ? json["stream"] as? Bool == true : (json["stream"] == nil && json["max_output_tokens"] is Int),
                   let input = json["input"] as? [[String:Any]], !input.isEmpty else { throw Failure.unexpectedWire }
             var context = [ContextBlock]()
             for message in input {
