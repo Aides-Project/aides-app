@@ -172,7 +172,7 @@ struct ReadConditions: Sendable {
         }
         // An exact record command already resolved the only named list and
         // its predicate. The deferred scope intersection still applies.
-        if recordRestriction?.exactRecordCommand == true { return }
+        if recordRestriction?.exactRecordCommand == true || recordRestriction?.exactTitleRead == true { return }
         if rowCeiling != nil, text == raw, raw.utf8.count <= 2048, !conditional, !prior, !matches(noRead),
            !matches(#"\b(?:first|if|unless|until)\b|前[0-9一二三四五六七八九十两]|若|如果"#),
            recordRestriction == nil, operations.filter(Self.pagedList).count == 1 {
@@ -2423,7 +2423,9 @@ struct TurnSession: Sendable {
         let op = try catalog.operation(target)
         guard ReadConditions.pagedList(op) else { return item.text }
         let view: CloudListView
-        if let row = conditions?.recordRestriction, row.existenceCheck {
+        if let row = conditions?.recordRestriction, row.existenceCheck || row.requestedColumn != nil ||
+            (row.exactTitleRead && checked.contains { $0.target == target && $0.outcome == .noMatch &&
+                $0.points.first?.location == item.source }) {
             view = .presence(row)
         } else if let goal = conditions?.projection, goal.titlesOnly {
             guard goal.source == target else { throw CheckpointError() }
@@ -2564,7 +2566,9 @@ struct TurnSession: Sendable {
         // excerpt after an absence was accepted. Restoration uses add too.
         var required = required
         if !local, kind == .reference, case let .operation(target, _) = use,
-           let predicate = conditions?.recordRestriction, predicate.existenceCheck,
+           let predicate = conditions?.recordRestriction, predicate.existenceCheck ||
+                (predicate.exactTitleRead && checked.contains { $0.target == target && $0.outcome == .noMatch &&
+                    $0.points.first?.location == source }),
            predicate.targets.contains(target) { required = true }
         if let i = items.firstIndex(where: { $0.source == source && $0.kind == kind }) {
             guard !items[i].required, required || text.count > items[i].text.count else { return }
@@ -2705,7 +2709,7 @@ struct TurnSession: Sendable {
     // A missing page, a different list, or a failing sibling stays a gap.
     private func verifiedAbsence(_ read: Read) -> Bool {
         guard !local, read.outcome == .noMatch, let restriction = conditions?.recordRestriction,
-              restriction.existenceCheck, let source = read.target,
+              restriction.existenceCheck || restriction.exactTitleRead, let source = read.target,
               let op = try? catalog.operation(source), approvedCloudList(op),
               conditions?.permitsSource(.read_operation, source) == true,
               let point = read.points.first, provenance[point.location] == op.dependency,

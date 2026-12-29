@@ -60,11 +60,19 @@ enum CloudListView {
         let result: CJ
         switch self {
         case .presence(let predicate):
-            guard predicate.existenceCheck, predicate.targets.contains(op.location),
+            guard predicate.existenceCheck || predicate.exactTitleRead, predicate.targets.contains(op.location),
                   try predicate.proof(for:read.fingerprint) == read.titleRestriction,
                   rows.allSatisfy(predicate.verifiesTitle),
                   page["partial"] == .bool(rows.count < total) else { return nil }
-            result = .object(["matched":.bool(!rows.isEmpty)])
+            if !rows.isEmpty, let field = predicate.requestedColumn {
+                guard op.listFieldNames.contains(field), rows.count == total,
+                      rows.allSatisfy({ $0[field] != nil }) else { return nil }
+                result = planning ? .object(["matched":.bool(true)]) :
+                    .object(["items":.array(rows.compactMap { row in row[field].map { .object([field:$0]) } })])
+            } else {
+                guard rows.isEmpty || predicate.existenceCheck else { return nil }
+                result = .object(["matched":.bool(!rows.isEmpty)])
+            }
         case .titles:
             let titles = rows.compactMap { $0["title"]?.stringValue }
             guard titles.count == rows.count else { return nil }
