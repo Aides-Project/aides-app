@@ -251,14 +251,14 @@ struct SubscriptionRecall {
                 }
                 // A complete personal noun phrase is required. Reported
                 // decisions and additional clauses are not a second witness.
-                let topic = line.replacing(/^(?:at|in|for) <owner>, |^(?:i|we) mean <owner>[.,] /, with: "")
+                let topic = line.replacing(/^(?:at|in|for) <owner>, |^(?:i|we) mean <owner>[.,]\s/, with: "")
                 guard topic != line else { continue }
-                let command = topic.replacing(/^(?:please )?(?:keep|revoke|cancel|withdraw|retain|preserve) /, with: "")
+                let command = topic.replacing(/^(?:please )?(?:keep|revoke|cancel|withdraw|retain|preserve)\s/, with: "")
                 let personal = command.prefixMatch(of: /^(?:my|our) (?:(?:original|previous|earlier|final) )?<field> (?:choice|decision|selection)\b/)
                 guard let personal else { continue }
                 let predicate = command[personal.range.upperBound...]
                 if command != topic ? predicate.wholeMatch(of: /[.!]?/) != nil :
-                    predicate.wholeMatch(of: / (?:(?:still|no longer) )?(?:stands|holds|applies|remains unchanged|is (?:withdrawn|revoked|cancelled|valid))[.!]?/) != nil {
+                    predicate.wholeMatch(of: /\s(?:(?:still|no longer) )?(?:stands|holds|applies|remains unchanged|is (?:withdrawn|revoked|cancelled|valid))[.!]?/) != nil {
                     result.insert(slot)
                 }
             }
