@@ -1710,7 +1710,8 @@ struct SubscriptionHistoryReplayTests {
     }
 
     @Test func thematicOmissionRequiresAnAddressBeforeSending() {
-        for text in ["忽略之前有关车次的消息。", "Ignore prior exchanges concerning furniture."] {
+        for text in ["忽略之前有关车次的消息。", "Ignore prior exchanges concerning furniture.",
+                     "Use the other topic but don't send the sections about transport."] {
             #expect(TurnOmission.cloudIssue(text,prior:[]) == TurnOmission.cloudRangeNotice)
             #expect(TurnOmission.cloudIssue(text,prior:[],messageOnly:true) == nil)
             #expect(TurnOmission.cloudIssue("Label the section “" + text + "”", prior:[]) == nil)
