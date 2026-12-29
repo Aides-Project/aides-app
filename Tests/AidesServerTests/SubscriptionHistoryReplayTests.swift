@@ -808,7 +808,7 @@ struct SubscriptionHistoryReplayTests {
         }
     }
 
-    @Test(arguments: [1, 2, 4, 5, 10, 18])
+    @Test(arguments: [1, 2, 3, 4, 5, 10, 18])
     func explicitContinuousInterval(_ count: Int) async throws {
         let turns = (0..<24).map { ["Request number \($0).", "Proposal number \($0)."] }
         let row = Story(id: .label("range"), turns: turns, ask: "Which changes did I request?", peer: count == 18)

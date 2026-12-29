@@ -121,6 +121,16 @@ struct DesktopWorkspaceLookupTests {
         #expect(WorkspaceLookup.accepts(next, in: newHost, workspace: workspace, local: false))
         #expect(!WorkspaceLookup.accepts(next, in: newHost, workspace: workspace, local: true))
         #expect(WorkspaceLookup.available(next, from: work.id, in: state))
+        var disconnected = state
+        disconnected.models.removeAll(where: { $0.id == route.modelID })
+        #expect(!WorkspaceLookup.available(next, from: work.id, in: disconnected))
+        var replaced = state
+        replaced.chats[0] = Chat(title: chat.title, role: .task, areaID: work.id)
+        replaced.chats[0].messages = chat.messages
+        #expect(!WorkspaceLookup.available(next, from: work.id, in: replaced))
+        var corrected = state
+        corrected.chats[0].messages[10] = Message("Changed", role: .user, id: chat.messages[10].id)
+        #expect(!WorkspaceLookup.available(next, from: work.id, in: corrected))
         var short = next
         short.reviewedInterval = ReviewedInterval(chat:chat, messages: chat.messages[2..<4], route:route)
         short.workspaceSources = Array(picks.prefix(2))
