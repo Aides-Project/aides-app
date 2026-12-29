@@ -845,6 +845,43 @@ struct SubscriptionHistoryReplayTests {
         #expect(sent == (lookup ? [0,1,2,3,6,7] + Array(34...39) : Array(28...39)))
     }
 
+    @Test func aRecallIncludesTheUsersRevocationButNotAnInterveningQuestion() async throws {
+        let background = (1...8).map { ["园地观察 \($0)", "晴。"] }
+        let en = ["For Alder-432 I decided on the circular layout.", "Understood."]
+        let zh = ["我决定了，ME-47 的展板就用蓝色。", "好。"]
+        let enAsk = "Which layout did I choose for Alder-432?"
+        let zhAsk = "ME-47 的展板，我最后决定了用什么颜色？"
+        let interlude = ["Could this fit on one page?", "It should fit."]
+        let newChoice = ["Correction. My final choice is a grid. Discard my earlier choice.", "Understood."]
+        let withdrawal = ["I withdraw my previous decision. A grid is only an option. Nothing is settled.", "OK."]
+        let revision = ["更正，最终改为浅灰，之前的决定作废。", "好。"]
+        let rows: [([[String]], String, [Int])] = [
+            ([en,withdrawal], enAsk, [0,1,2,3]),
+            ([en,interlude,newChoice], enAsk, [0,1,4,5]),
+            ([en,interlude,withdrawal], enAsk, [0,1,4,5]),
+            ([zh,revision], zhAsk, [0,1,2,3]),
+            ([zh,["这份说明能分两列吗？","可以。"],revision], zhAsk, [0,1,4,5]),
+            ([zh,["我撤回之前的决定。银色只是建议，还没有定。","好。"]], zhAsk, [0,1,2,3]),
+            ([en,["For Alder-4320 I decided on black.","Noted."],withdrawal], enAsk, [0,1]),
+            ([en,["Can Alder-4320 fit here?", "Yes."],newChoice], enAsk, [0,1]),
+            ([en,["Translate “I withdraw my previous decision.”", "OK."]], enAsk, [0,1]),
+            ([en,["Was your suggestion helpful?", "I withdraw my previous decision."]], enAsk, [0,1]),
+            ([en,["If I withdraw my previous decision, do we get a refund?", "No."]], enAsk, [0,1]),
+            ([en,["New topic: a second event.", "OK."],withdrawal], enAsk, [])
+        ]
+        for (i, item) in rows.enumerated() {
+            let row = Story(id:.label("revision"),turns:item.0 + background,ask:item.1,peer:true)
+            let data = try await replay(row,window:32768,text:false,lookup:true)
+            let result = try #require(JSONSerialization.jsonObject(with:data) as? [String:Any])
+            #expect(result["ok"] as? Bool == true)
+            let sent = try #require(result["sent"] as? [Int])
+            #expect(sent.filter { $0 < item.0.count * 2 } == item.2, "case \(i)")
+            #expect(sent.count <= 12)
+            #expect(result["calls"] as? Int == 1 && result["lookups"] as? Int == 0)
+            #expect(result["executionWireMatches"] as? Bool == true)
+        }
+    }
+
     @Test func namedCorrectionsAndExclusionsReachTheReceiverSeparately() async throws {
         let background = (1...14).map { ["天气记录" + String($0), "阴天。"] }
         let setup = [["白桦码头的船周一出发。", "知道了。"],
