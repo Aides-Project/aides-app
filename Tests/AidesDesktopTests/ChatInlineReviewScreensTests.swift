@@ -266,6 +266,31 @@ struct ChatInlineReviewScreensTests {
             try #require(append.accessibilityPerformPress?() == true)
             try await settle { ((node("chat-interval-count") as? DesktopPickerTrigger)?.accessibilityValue() as? String) == "3" }
             try await snapshot("included")
+            #expect(node("chat-interval-confirm-start") == nil)
+            if node("chat-interval-prepend") == nil {
+                let openPrevious = try #require(node("chat-interval-previous"))
+                try #require(openPrevious.accessibilityPerformPress?() == true)
+                try await settle { node("chat-interval-prepend") != nil }
+            }
+            let bringFirst = try #require(node("chat-interval-prepend"))
+            try #require(bringFirst.accessibilityPerformPress?() == true)
+            let startChoice = "chat-interval-confirm-start"
+            try await settle { node(startChoice) != nil }
+            try await settle { (node("chat-interval-count") as? DesktopPickerTrigger)?.accessibilityValue() as? String == "4" }
+            scroll(0.55, anchor: startChoice, top: 355)
+            func selectedStart() -> Bool? {
+                guard let element = node(startChoice) else { return nil }
+                if let button = element as? NSButton { return button.state == .on }
+                return (element.accessibilityValue?() as? NSNumber)?.boolValue
+            }
+            try #require(selectedStart() == false)
+            try await snapshot("start-off")
+            _ = node(startChoice)?.accessibilityPerformPress?()
+            try await settle { selectedStart() == true }
+            try await snapshot("start-on")
+            _ = node(startChoice)?.accessibilityPerformPress?()
+            try await settle { selectedStart() == false }
+            #expect(InlineReviewTransport.optionRequests == loaded && InlineReviewTransport.messagePosts == priorPosts)
             let cancel = try #require(node("chat-interval-cancel"))
             try #require(cancel.accessibilityPerformPress?() == true)
             try await settle { node("chat-select-interval") != nil }
@@ -371,6 +396,7 @@ private final class InlineReviewTransport: URLProtocol, @unchecked Sendable {
         if Self.ranges {
             options.supportsReviewedInterval = true
             options.supportsShortInterval = true
+            options.supportsConfirmedStart = true
         }
         options.subagentVersion = 1
         options.sharedSubagentVersion = 1
