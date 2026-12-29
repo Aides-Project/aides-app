@@ -10,7 +10,11 @@ struct PlainReplyCitationTests {
         let examples = [
             ("- **Tasks:** Yes. [R1]\n- **Notes:** Unverified.", "- **Tasks:** Yes.\n- **Notes:** Unverified."),
             ("Cost $5 [R1].", "Cost $5."),
-            ("R1 和 R12 与 R2", " 和 R12 与 "),
+            ("R1 和 R12 与 R2", "R1 和 R12 与 R2"),
+            ("单据编号 R1 已存档。[R1]", "单据编号 R1 已存档。"),
+            ("The code is R1. The entry exists. [R1]", "The code is R1. The entry exists."),
+            ("Found R1", "Found R1"),
+            ("Record R1 [R2]", "Record R1"),
             ("**Yes** [R1].", "**Yes**."),
             ("Yes [R1], no [R2].", "Yes, no."),
             ("Yes.[R1][R2] Not checked.", "Yes. Not checked."),
@@ -61,6 +65,7 @@ struct PlainReplyCitationTests {
         #expect(PresentationProposal.parse(link + ". [R1]", offer: math).text == link + ".")
         #expect(PresentationProposal.parse("Ready [R1].", offer: offer, question: "Check CAR1").text == "Ready.")
         #expect(!PresentationProposal.parse("R1", offer: offer).isPlainAnswer)
+        #expect(!PresentationProposal.parse("  R1 R2\n", offer: offer).isPlainAnswer)
         for question in ["Repeat [R1].", "核对 R1 的状态"] {
             let result = PresentationProposal.parse("ID [R1]. Found. [R2]", offer: offer, question: question)
             #expect(result.text == "ID [R1]. Found.")

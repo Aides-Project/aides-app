@@ -32,21 +32,8 @@ enum PlainReplyCitations {
             lineStart = false
             if let end = literalEnd(text, at: i) { i = end; continue }
 
-            // Keep the original reserved-word rule for standalone keys.
-            // User names, code, links and formulas are outside that rule.
-            if c == "R", i == 0 || text[i - 1].isWhitespace {
-                let word = i
-                i += 1
-                while i < text.count, text[i].isNumber { i += 1 }
-                let standalone = i == text.count || text[i].isWhitespace ||
-                    (punctuation.contains(text[i]) && (i + 1 == text.count || text[i + 1].isWhitespace))
-                if standalone, candidates.contains(String(text[word..<i])),
-                   !isOperand(text, word..<i) {
-                    result += text[start..<word]
-                    start = i
-                }
-                continue
-            }
+            // A bare key in prose can be a record number. Only bracketed
+            // suffixes carry the visual citation convention.
             guard c == "[" else { i += 1; continue }
             let opening = i
             var matched = true
@@ -72,9 +59,14 @@ enum PlainReplyCitations {
             result += text[start..<cut]
             start = i
         }
-        guard start > 0 else { return answer }
-        result += text[start...]
-        return result
+        if start > 0 { result += text[start...] }
+        let cleaned = start > 0 ? result : answer
+        // A response made solely of offered keys still has no prose.
+        // Never remove a word from a sentence by guessing its meaning.
+        if cleaned.split(whereSeparator: \.isWhitespace).allSatisfy({ candidates.contains(String($0)) }) {
+            return ""
+        }
+        return cleaned
     }
 
     private static func isOperand(_ text: [Character], _ range: Range<Int>) -> Bool {

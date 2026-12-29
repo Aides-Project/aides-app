@@ -16,7 +16,7 @@ struct PlainCitationDeliveryTests {
 
     // Intercept only the synthetic transport. Reply to the live, single
     // approved handle and require the minimal projection in the last frame.
-    static func respond(_ request: URLRequest) throws -> HTTPPayload {
+    static func respond(_ request: URLRequest, answer: String) throws -> HTTPPayload {
         let body = try SubagentAPI.body(request)
         let json = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
         let rules = try #require(json["instructions"] as? String)
@@ -42,13 +42,15 @@ struct PlainCitationDeliveryTests {
         return try SubagentAPI.Reply.text(answer).payload()
     }
 
-    @Test func plainMarkdownAndHostSourceSurvivePairingAndReopen() async throws {
+    @Test(arguments: [false,true])
+    func plainMarkdownAndHostSourceSurvivePairingAndReopen(_ hasCode: Bool) async throws {
+        let draft = hasCode ? "The code is R1.\n单据编号 R1 已存档。 [R1]\n" + Self.answer : Self.answer
         try await RealComponentFixture.isolated(syntheticResponses: true) { f in
             let (claim, sources, _) = try await SubagentFixture.submit(Self.question, fixture: f, grants: "tasks", billing: .openai)
             let service = f.service
             let task = claim.run.id
             let cursor = try await service.bootstrap(deviceID: f.owner).cursor
-            let client = ModelClient(exchange: { try Self.respond($0) },
+            let client = ModelClient(exchange: { try Self.respond($0, answer:draft) },
                                      exchangeLines: { _, _ in throw SubagentAPI.Failure.unexpectedWire })
             let gateway = ModelGateway(host: service.host, store: service.store, chatGPT: service.chatGPT,
                                        localModels: service.localModels, client: client)
@@ -65,7 +67,7 @@ struct PlainCitationDeliveryTests {
             let draft = OptionsRequest(chat)
             let search = WorkspaceSearchRequest(workspace:try #require(state.workspaceID),
                 draft:draft, query:"Unverified", kind:.message)
-            #expect(stored.text == Self.answer.replacingOccurrences(of: " [R1]", with: ""))
+            #expect(stored.text == draft.replacingOccurrences(of: " [R1]", with: ""))
             #expect(stored.presentation?.blocks.first?.text == stored.text)
             let reader = OperationGateway(registry: f.registry)
             let tasks = try #require(sources.first { $0.package == .tasks })
