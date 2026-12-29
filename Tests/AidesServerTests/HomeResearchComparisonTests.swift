@@ -189,6 +189,7 @@ struct HomeResearchComparisonTests {
         #expect(body["model"] as? String == "gpt-example")
         #expect(body["stream"] as? Bool == true && body["store"] as? Bool == false)
         #expect(body["instructions"] as? String == ServerState.comparisonInstructions)
+        #expect(ServerState.comparisonInstructions.contains(ComparisonGuidance.answer))
         let messages = try #require(body["input"] as? [[String: Any]])
         try #require(messages.count == 1 && messages[0]["role"] as? String == "user")
         #expect(Set(messages[0].keys) == ["role", "content"])

@@ -433,6 +433,11 @@ extension TurnSession {
             instructions += "\nHost verification for \(block.citation): " + proof.statement
         }
         let comparison = !lookup && catalog.resources.count > 1 && comparingDocuments
+        // A direct answer to two inline originals bypasses the scoped
+        // comparison runner. Keep these rules out of discovery and planning.
+        if !lookup, comparison || ComparisonGuidance.requested(in: base.currentMessage.text) {
+            instructions += "\nApply these checks only when asked to compare options.\n" + ComparisonGuidance.answer
+        }
         if comparison {
             instructions += "\nA requested comparison requires evidence for each side. Distinguish missing documentation from failed tests. Never infer that an unverified requirement passed."
         }

@@ -1802,6 +1802,7 @@ extension HomeResearchReceiverTests {
             }
             let sources = frame.blocks.filter { $0.kind == .reference }
             if rules == HomeComparison.scopedPlanner {
+                #expect(!rules.contains(ComparisonGuidance.check))
                 verify(delivery.question(for: .planning), [])
                 try #require(frame.blocks.isEmpty)
                 #expect(!text.contains("June 6") && !text.contains("June 9"))
@@ -1809,6 +1810,7 @@ extension HomeResearchReceiverTests {
                     : #"{"spawn":[{"source":"S2","focus":"schedule"},{"source":"S1","focus":"schedule"}]}"#
             }
             if rules.hasPrefix(HomeComparison.instructions) {
+                #expect(rules.contains(ComparisonGuidance.check) && !rules.contains(ComparisonGuidance.answer))
                 try #require(!solo && sources.count == 1 && frame.blocks.count == 1)
                 let first = sources[0].citation == "S1"
                 let index = first ? 1 : 2
@@ -1831,6 +1833,7 @@ extension HomeResearchReceiverTests {
                              : #"{"report":"SecondFinding","quotes":["delivery June 9"]}"#
             }
             try #require(rules.hasPrefix(ServerState.comparisonRules))
+            #expect(rules.contains(ComparisonGuidance.answer))
             verify(delivery.question(for: .answer), ["CedarWave", "MapleBrook", "JuniperGate", "OrchardPath"])
             #expect(sources.map(\.citation) == ["S1", "S2"] && sources.map(\.text) == originals)
             if solo {
@@ -2165,6 +2168,7 @@ extension HomeResearchReceiverTests {
         try #require(mode.finishes)
         guard mode == .stopSecond else { return try await wire.reply(body) }
         try #require(rules.contains("1 of 2 subtask reports") && rules.contains("S2 no usable report"))
+        #expect(rules.contains(ComparisonGuidance.answer))
         var request = URLRequest(url: URL(fileURLWithPath: "/"))
         request.httpBody = body
         let frame = try Flagship.Frame(request)

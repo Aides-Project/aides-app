@@ -126,6 +126,10 @@ struct ScopedInlineTests {
         }
 
         func respond(_ frame: Frame) async throws -> String {
+            let answering = frame.rules.contains("Inline comparison answer")
+            let checking = frame.rules.contains("Read-only subagent")
+            #expect(frame.rules.contains(ComparisonGuidance.answer) == answering)
+            #expect(frame.rules.contains(ComparisonGuidance.check) == (answering || checking))
             if frame.rules.contains("Inline comparison planner") {
                 try #require(!scenario.separateChecks)
                 try #require(calls.isEmpty && frame.blocks.isEmpty)
