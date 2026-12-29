@@ -198,6 +198,7 @@ extension ContextRequest {
     /// exception is a plain, approved cloud answer with no lookup or tool
     /// selection. Older and resumed tasks must also satisfy this predicate.
     var inputAudience: TurnOmission.Audience {
+        if selection?.delivery != nil { return .separatelyReviewed }
         if let research = homeResearch {
             return research.sourceEpoch == nil ? .directAnswer : .separatelyReviewed
         }
@@ -408,6 +409,15 @@ extension ContextRequest {
         if comparison {
             guard lookup.canDiscover || lookup == .noDiscovery else { throw Abort(.badRequest) }
             lookup = .noDiscovery
+        }
+        // A scoped comparison has its own bounded planner. No tool,
+        // preference, catalog, attachment, reference or history is eligible.
+        if let delivery = selection?.delivery {
+            guard selection?.scopedComparisonOnly == true, homeResearch == nil, standalone,
+                  !lookup.named, namedFile == nil, !supplied, !listOnly,
+                  delivery.permitsInline(message.text, local: local)
+            else { throw Abort(.badRequest, reason: TurnOmission.audienceNotice) }
+            lookup = .messageOnly
         }
         let pickedFolders = namedFile != nil
         let messageOnly = lookup == .messageOnly || lookup.named || listOnly
@@ -623,8 +633,9 @@ extension ContextRequest {
 
     func validateFormat() throws {
         try validateSubagentGrant()
-        guard (basisVersion == 6) == (basis?.researchSubagentDigest != nil),
-              (basisVersion == 3 || basisVersion == 4 || basisVersion == 6) == (homeResearch != nil),
+        let reviewedChecks = basisVersion == 6 || basisVersion == 7 || basisVersion == 10
+        guard reviewedChecks == (basis?.researchSubagentDigest != nil),
+              (basisVersion == 3 || basisVersion == 4 || reviewedChecks) == (homeResearch != nil),
               homeResearch == nil || basisVersion == authorizationVersion else {
             throw StorageError("The research authorization is missing or changed.")
         }
@@ -708,7 +719,7 @@ extension ContextRequest {
         } else if basisVersion == 2 { throw CheckpointError() }
         switch (basisVersion, basis) {
         case (nil, nil): return // The old format has no task-specific source ceiling.
-        case (1, let basis?), (2, let basis?), (3, let basis?), (4, let basis?), (5, let basis?), (6, let basis?):
+        case (1, let basis?), (2, let basis?), (3, let basis?), (4, let basis?), (5, let basis?), (6, let basis?), (7, let basis?), (8, let basis?), (9, let basis?), (10, let basis?), (11, let basis?):
             guard basis.target.id == modelID, basis.reviewer?.id == reviewModelID,
                   basis.target.window == contextLength, basis.automaticEpochs.count == scope.path.count,
                   basis.selectionDigest == (try TaskBasis.fingerprint(selection)),

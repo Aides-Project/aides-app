@@ -41,6 +41,17 @@ extension HomeResearchDetail {
     }
 }
 
+extension HomeResearchProposal {
+    var comparisonCost: String? {
+        guard sources != nil else { return nil }
+        if delivery?.separateChecks == true {
+            return L10n.text("Separate checks without planning, normally 3 requests")
+        }
+        if subagents == .v2 { return L10n.text("Automatic planning, 2 to 4 requests") }
+        return L10n.text("Direct comparison of both messages, 1 request")
+    }
+}
+
 struct HomeResearchSheet: View {
     let workspace: Workspace
     @Bindable var draft: HomeResearchDraft
@@ -52,10 +63,15 @@ struct HomeResearchSheet: View {
     @ViewState private var moreBelow = false
     @ViewState private var choosing = false
     @FocusState private var backFocused: Bool
+    @FocusState private var checkChoiceFocused: Bool
 
     private var current: Bool { draft.current(in: workspace) }
     private var picking: Bool {
         draft.page == .compose && draft.pending == nil && draft.review == nil && draft.comparing && choosing
+    }
+    private var showCheckChoice: Bool {
+        draft.page == .compose && draft.pending == nil && draft.review == nil &&
+            draft.needsCheckChoice && !draft.localDeliveryConflict && !draft.audienceConflict
     }
     private var summaries: [HomeResearchSummary] { draft.summaries(in: workspace) }
     private var validReview: Bool {
@@ -69,6 +85,7 @@ struct HomeResearchSheet: View {
             if current {
                 ScrollView {
                     VStack(alignment: .leading, spacing: draft.review?.materials == nil ? 13 : 7) {
+                        if showCheckChoice { checkChoice }
                         switch draft.page {
                         case .compose:
                             if let review = draft.review {
@@ -87,7 +104,7 @@ struct HomeResearchSheet: View {
                                         .accessibilityIdentifier("home-research-selection-count")
                                     stopComparing
                                 }
-                                if let error = draft.failure {
+                                if !showCheckChoice, let error = draft.failure {
                                     Text(verbatim: error).desktopUIFont(.callout).foregroundStyle(palette.warning)
                                         .fixedSize(horizontal: false, vertical: true)
                                         .accessibilityIdentifier("home-research-comparison-warning")
@@ -104,7 +121,7 @@ struct HomeResearchSheet: View {
                                 Text(L10n.text("This item is no longer available."))
                             }
                         }
-                        if !picking, !draft.audienceConflict, let error = draft.failure {
+                        if !picking, !showCheckChoice, !draft.audienceConflict, let error = draft.failure {
                             Text(verbatim: error).desktopUIFont(.callout).foregroundStyle(palette.warning)
                         }
                     }
@@ -112,6 +129,7 @@ struct HomeResearchSheet: View {
                 }
                 .scrollBounceBehavior(.basedOnSize)
                 .id(draft.review?.token)
+                .id(showCheckChoice)
                 .id(picking)
                 .id(draft.delegationConflict)
                 .id(draft.localDeliveryConflict)
@@ -147,7 +165,9 @@ struct HomeResearchSheet: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             if validReview && draft.review?.materials != nil {
-                Label(L10n.text("Scroll to review both messages"), systemImage: "chevron.down")
+                Label(draft.review?.proposal.delivery == nil ? L10n.text("Scroll to review both messages")
+                                                            : L10n.text("Scroll to review each recipient and both messages"),
+                      systemImage: "chevron.down")
                     .desktopUIFont(.caption).foregroundStyle(palette.secondary.color)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity)
@@ -170,6 +190,7 @@ struct HomeResearchSheet: View {
             if !active { draft.close() }
         }
         .onChange(of: draft.projection(in: workspace)) { draft.recover(in: workspace) }
+        .onChange(of: draft.separateChecksAvailable(in: workspace)) { draft.recover(in: workspace) }
         .task(id: draft.review?.token) { await draft.expireReview() }
         .task(id: draft.detailKey(in: workspace)) {
             if draft.selected(in: workspace) != nil { await draft.loadDetail(in: workspace) }
@@ -210,6 +231,41 @@ struct HomeResearchSheet: View {
         if picking { return L10n.text("Choose two messages") }
         if draft.review?.materials != nil { return L10n.text("Review comparison") }
         return draft.review == nil ? L10n.text("Background research") : L10n.text("Review this question")
+    }
+
+    // A capability can disappear while either editor is scrolled to the end.
+    // Put the reason before the actions, and keep the original choices intact.
+    private var checkChoice: some View {
+        let canRetry = draft.separateChecksAvailable(in: workspace)
+        let warning = canRetry
+            ? L10n.text("Your selections are unchanged. Choose how to check the messages again.")
+            : draft.failure ?? L10n.text("This host can’t run separate checks. Your selections are unchanged. Choose how to continue.")
+        return VStack(alignment: .leading, spacing: 6) {
+            Text(verbatim: warning)
+                .desktopUIFont(.callout).foregroundStyle(palette.warning)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("home-research-check-choice-notice")
+            Button(L10n.text("Switch to automatic planning")) {
+                draft.chooseChecks(separately: false, in: workspace)
+            }
+            .desktopLink()
+            .focused($checkChoiceFocused)
+            .accessibilityIdentifier("home-research-use-automatic")
+            if canRetry {
+                Button(L10n.text("Review separate checks again")) {
+                    draft.chooseChecks(separately: true, in: workspace)
+                }
+                .desktopLink()
+                .accessibilityIdentifier("home-research-reselect-checks")
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .disabled(draft.busy)
+        .task(id: draft.busy) {
+            guard !draft.busy, !Task.isCancelled else { return }
+            checkChoiceFocused = true
+            AccessibilityNotification.Announcement(warning).post()
+        }
     }
 
     private var editor: some View {
@@ -268,6 +324,14 @@ struct HomeResearchSheet: View {
                 if selected == 2 { HomeResearchSubagentChoice(workspace: workspace, draft: draft) }
                 if draft.comparing { stopComparing }
             }
+            if draft.needsSharingChoice && !draft.comparing {
+                Text(L10n.text("Continuing without a comparison sends the full draft, including any parts you left out."))
+                    .desktopUIFont(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button(L10n.text("Use the full question for research")) { draft.useWholeDraft(in: workspace) }
+                    .desktopLink()
+                    .accessibilityIdentifier("home-research-use-whole-draft")
+            }
             visibility
         }
         .disabled(draft.busy)
@@ -283,7 +347,7 @@ struct HomeResearchSheet: View {
     }
 
     private var visibility: some View {
-        Text(L10n.text("Paired devices with chat access can see the question and report and cancel the task. Only this Mac tracks it in Home."))
+        Text(L10n.text("Paired devices with chat access can see the submitted question and report and cancel the task. Only this Mac tracks it in Home."))
             .desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
             .fixedSize(horizontal: false, vertical: true)
     }
@@ -304,21 +368,47 @@ struct HomeResearchSheet: View {
             }
         }
         SettingsDetail(L10n.text("Model"), value: review.route.model)
+        if let cost = review.proposal.comparisonCost {
+            Text(verbatim: cost)
+                .desktopUIFont(.callout, weight: .medium)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("home-research-review-cost")
+        }
         Divider()
-        Text(verbatim: review.proposal.question)
-            .desktopContentFont().fixedSize(horizontal: false, vertical: true)
-            .textSelection(.enabled)
-            .accessibilityIdentifier("home-research-reviewed-question")
-        if let materials = review.materials {
-            Text(L10n.text("Paired devices with access can cancel and see the question and report, including quotes."))
+        if let delivery = review.proposal.delivery, let materials = review.materials {
+            if let selection = draft.comparisonDraft {
+                Text(verbatim: selection.reviewedSummary)
+                    .desktopUIFont(.callout, weight: .medium)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("home-research-withheld")
+            }
+            ComparisonScopePreview(delivery: delivery, originals: materials.map(\.text))
+            Text(L10n.text("The final comparison also uses any subtask suggestions and verified quotes. No other history, memory, browsing or tools."))
                 .desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
                 .fixedSize(horizontal: false, vertical: true)
-            Text(review.proposal.subagents == .v1
-                 ? L10n.text("Every step uses the full question. Planning adds only source numbers. Each of up to 2 subtasks gets one message. The final comparison uses both messages and any subtask suggestions and verified quotes. No other history, memory, browsing or tools.")
-                 : L10n.text("Only your question and both full messages are sent. No other history, memory, browsing or tools."))
+            ForEach(Array(materials.enumerated()), id: \.element.source) { index, material in
+                ResearchMessage(material: material, number: index + 1, state: workspace.state,
+                                numbered: true, headingOnly: true)
+            }
+        } else {
+            Text(verbatim: review.proposal.question)
+                .desktopContentFont().fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+                .accessibilityIdentifier("home-research-reviewed-question")
+            if let materials = review.materials {
+                Text(L10n.text("Only your question and both full messages are sent. No other history, memory, browsing or tools."))
+                    .desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
+                    .fixedSize(horizontal: false, vertical: true)
+                sources(materials, canOpen: false, numbered: false)
+            }
+        }
+        if review.materials != nil {
+            Text(verbatim: review.proposal.delivery != nil
+                 ? ccText("Paired devices with chat access can cancel the task and see the submitted question and report. The report may quote both originals. Parts kept on this Mac are not shared.",
+                          "有权查看此聊天的配对设备可取消任务、查看已发送的问题内容和报告。报告可能引用两条原文。仅留本机的段落不会共享。")
+                 : L10n.text("Paired devices with access can cancel and see the question and report, including quotes."))
                 .desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
                 .fixedSize(horizontal: false, vertical: true)
-            sources(materials, canOpen: false, numbered: review.proposal.subagents == .v1)
         }
         routeVersion(review.route, context: review.contextRevision)
     }
@@ -343,7 +433,10 @@ struct HomeResearchSheet: View {
         } else {
             Text(L10n.text("No confirmation yet. Check the original task before starting another request. Refreshing won’t send it again."))
         }
-        Text(verbatim: draft.question).desktopContentFont().textSelection(.enabled)
+        if let submitted = draft.submittedQuestion {
+            Text(verbatim: submitted).desktopContentFont().textSelection(.enabled)
+                .accessibilityIdentifier("home-research-submitted-question")
+        }
     }
 
     @ViewBuilder private var taskList: some View {
@@ -376,7 +469,7 @@ struct HomeResearchSheet: View {
         Text(draft.cancelling ? L10n.text("Cancelling research…") : summary.progressLabel)
             .desktopUIFont(.body, weight: .semibold)
             .accessibilityIdentifier("home-research-progress")
-        if summary.subagents == .v1 {
+        if summary.subagents?.supportsChecks == true {
             HomeResearchProgress(workspace: workspace, summary: summary)
                 .disabled(draft.busy)
         }
@@ -412,7 +505,7 @@ struct HomeResearchSheet: View {
         Text(verbatim: detail?.question ?? summary.questionTitle)
             .desktopContentFont().fixedSize(horizontal: false, vertical: true)
             .textSelection(.enabled)
-        if let materials = detail?.materials { sources(materials, canOpen: true, numbered: summary.subagents == .v1) }
+        if let materials = detail?.materials { sources(materials, canOpen: true, numbered: summary.subagents?.supportsChecks == true) }
         SettingsDetail(L10n.text("Chat"), value: chatLabel(summary.chatID))
         SettingsDetail(L10n.text("Model"), value: provider(summary.route) + " / " + summary.route.model)
         routeVersion(summary.route, context: summary.contextRevision)
@@ -478,7 +571,10 @@ struct HomeResearchSheet: View {
 
     private func reviewScope(_ review: HomeResearchReview) -> String {
         let receiver = provider(review.route)
-        if review.proposal.subagents == .v1 {
+        if review.proposal.delivery?.separateChecks == true {
+            return L10n.text("Separate read-only checks, normally 3 requests to \(receiver) using the same model.")
+        }
+        if review.proposal.subagents == .v2 {
             return L10n.text("Read-only subtasks allowed. 2 to 4 requests in total to \(receiver) using the same model.")
         }
         if review.materials != nil {
@@ -491,7 +587,10 @@ struct HomeResearchSheet: View {
         if let review = draft.review {
             Button(L10n.text("Back")) { draft.edit(keepingSubagents: true) }
                 .accessibilityIdentifier("home-research-back")
-            Button(review.materials == nil ? L10n.text("Send and start research") : L10n.text("Send and compare")) {
+            let title = if review.materials == nil { L10n.text("Send and start research") }
+                else if draft.comparisonDraft?.hasWithheld == true { L10n.text("Send selected parts and compare") }
+                else { L10n.text("Send and compare") }
+            Button(title) {
                 Task { await draft.confirm(review, in: workspace) }
             }
             .buttonStyle(.desktopFlatProminent)
@@ -557,6 +656,7 @@ private struct ResearchMessage: View {
     let state: AppState
     var compact = false
     var numbered = false
+    var headingOnly = false
     @ViewState private var expanded = false
     @Environment(\.desktopPalette) private var palette
 
@@ -573,11 +673,13 @@ private struct ResearchMessage: View {
             Text(verbatim: version)
                 .desktopUIFont(.caption).foregroundStyle(palette.secondary.color)
                 .fixedSize(horizontal: false, vertical: true)
-            Text(verbatim: material.text).desktopContentFont()
-                .lineLimit(compact && !expanded ? 3 : nil)
-                .truncationMode(.middle)
-                .fixedSize(horizontal: false, vertical: true)
-                .textSelection(.enabled)
+            if !headingOnly {
+                Text(verbatim: material.text).desktopContentFont()
+                    .lineLimit(compact && !expanded ? 3 : nil)
+                    .truncationMode(.middle)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+            }
             if compact {
                 Button(expanded ? L10n.text("Collapse message") : L10n.text("Show full message")) {
                     expanded.toggle()
@@ -616,7 +718,7 @@ private struct HomeResearchChoices: View {
             }
             ForEach(Array(selected.enumerated()), id: \.element.source) { index, item in
                 ResearchMessage(material: item, number: index + 1, state: workspace.state, compact: true,
-                                numbered: draft.subagents == .v1)
+                                numbered: draft.subagents == .v2)
                 Button(L10n.text("Remove message \(index + 1) from comparison")) { draft.toggle(item, in: workspace) }
                     .desktopLink()
                     .accessibilityIdentifier("home-research-remove-\(index)")

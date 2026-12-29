@@ -72,8 +72,11 @@ struct ContextRequest: Codable, Sendable {
     // Older hosts reject an unknown authorization version before scheduling
     // a restored task. A missing marker must never make it an ordinary reply.
     var authorizationVersion: Int {
+        if homeResearch?.subagents == .v2 { return homeResearch?.delivery?.separateChecks == true ? 10 : 7 }
         if homeResearch?.subagents != nil { return 6 }
         if let homeResearch { return homeResearch.sourceEpoch == nil ? 3 : 4 }
+        if let delivery = selection?.delivery { return delivery.separateChecks ? 9 : 8 }
+        if selection?.sharedSubagentInput != nil { return 11 }
         if selection?.subagents == true { return 5 }
         return projectWork == nil ? 1 : 2
     }
@@ -114,6 +117,7 @@ struct ContextPlan: Sendable {
     var queuedClarification: String?
     private var plainInput: ModelContext?
     var canvasInput: CanvasInputGrant?
+    var inlineComparison: InlineComparisonStep?
     var projectDraftsAllowed = false
     var verifiedReport = false
 

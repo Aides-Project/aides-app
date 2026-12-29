@@ -39,6 +39,7 @@ struct ChatSubagentProgressTests {
         let legacy = ContextOptions(revision: 4, items: [tool, file])
         var modern = legacy
         modern.subagentVersion = 1
+        modern.sharedSubagentVersion = 1
         var pick = target.initialSelection(4)
         pick.lookup = true
         pick.approved = [tool.id]

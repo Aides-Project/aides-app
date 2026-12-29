@@ -1,13 +1,23 @@
 import AidesCore
 import Foundation
 
+extension ContextRequest {
+    // This identity must also be available when reading a closed run, after
+    // revocation or while reopening the workspace with the feature disabled.
+    var requiresSeparateHomeChecks: Bool {
+        basisVersion == 10 && comparisonConsent == .v2 && homeResearch?.delivery?.separateChecks == true
+    }
+}
+
 extension ServerState {
     /// One reservation per stage. A local review has its own receipt, tied to
     /// the same stage, and can never occupy a provider slot.
     private func checkComparisonCalls(_ rows: [ModelCallRecord], pin: ContextRequest) throws {
         let invalid = StorageError("The comparison request or its authorization changed.")
-        guard pin.basisVersion == 6, let consent = pin.homeResearch?.subagents, consent == .v1,
-              rows.count <= (consent.additionalRequests + 1) * 2 else { throw invalid }
+        let separate = pin.requiresSeparateHomeChecks
+        guard let consent = pin.comparisonConsent,
+              separate == (pin.homeResearch?.delivery?.separateChecks == true),
+              rows.count <= (consent.maximumChildren + (separate ? 1 : 2)) * 2 else { throw invalid }
         var cloud = Set<Int>()
         var reviews = Set<Int>()
         var children = [UUID: Int]()
@@ -28,10 +38,19 @@ extension ServerState {
                 guard row.subagentSeal == nil else { throw invalid }
                 slot = consent.additionalRequests
             }
-            if slot != 0 {
+            if separate {
+                // No slot zero, even for a local review. One worker may have
+                // been stopped while queued. A reply alone is not a pair.
+                guard slot != 0 else { throw invalid }
+                if row.subagent == nil {
+                    guard rows.contains(where: {
+                        $0.purpose == .lookup && $0.subagent?.id != nil && $0.dispatchedAt != nil
+                    }) else { throw invalid }
+                }
+            } else if slot != 0 {
                 guard planner?.receivedAt != nil, planner?.researchResultDigest != nil else { throw invalid }
             }
-            if (1...consent.maximumChildren).contains(slot) {
+            if !separate && (1...consent.maximumChildren).contains(slot) {
                 let solo = try TaskBasis.fingerprint(["action": "solo"])
                 guard planner?.researchResultDigest != solo else { throw invalid }
             }
@@ -92,7 +111,10 @@ extension ServerState {
             groups[row.taskID, default: []].append(row)
         }
         for (task, rows) in groups {
-            guard let pin = context.requests[task] else { throw ObsoleteAttempt() }
+            guard let pin = context.requests[task], let grant = pin.homeResearch else { throw ObsoleteAttempt() }
+            // Check immutable consent even if access to the originals has
+            // since been withdrawn. A closed run needs no live authorization.
+            if grant.delivery != nil { try grant.check(pin) }
             try checkComparisonCalls(rows, pin: pin)
         }
     }

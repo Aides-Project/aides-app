@@ -117,7 +117,7 @@ struct SubagentFooterTests {
     func exclusiveSuffixCannotGoToTheParentEither() async throws {
         let question = Language.chinese.question(.shared) + "。仅乙方能看到内部代号 H89。"
         await #expect(throws: SubagentFixture.AdmissionFailure.notAdmitted) {
-            try await SubagentFixture.observe(question, grants: "none", solo: false, clock: .init(),
+            try await SubagentFixture.historicalObserve(question, grants: "none", solo: false, clock: .init(),
                                                verifyRefusal: TurnOmission.audienceNotice) { _, _ in
                 Issue.record("The parent would see a note reserved for one recipient.")
                 return .text("Unexpected dispatch.")
@@ -128,7 +128,7 @@ struct SubagentFooterTests {
     @Test(.enabled(if: RealComponentFixture.enabled))
     func ambiguousSuffixKeepsTheParentAndDisclosesNoChecks() async throws {
         let question = Language.chinese.question(.shared) + "。另有内部代号 H89。"
-        let result = try await SubagentFixture.run(question, grants: "none") { data in
+        let result = try await SubagentFixture.historicalRun(question, grants: "none") { data in
             let envelope = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
             let rules = try #require(envelope["instructions"] as? String)
             #expect(!rules.contains("\"spawn\"") && rules.contains("No independent checks are available."))
@@ -167,7 +167,7 @@ struct SubagentFooterTests {
     func actualBodiesRespectFooterOwnership(_ language: Language, _ mode: Footer) async throws {
         let question = language.question(mode)
         let proposal = #"{"spawn":[{"source":"I1","focus":"requirements"},{"source":"I2","focus":"requirements"}]}"#
-        let result = try await SubagentFixture.observe(question, grants: "none", solo: false,
+        let result = try await SubagentFixture.historicalObserve(question, grants: "none", solo: false,
             clock: .init(), billing: .openai) { body, _ in
                 let envelope = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
                 let rules = try #require(envelope["instructions"] as? String)

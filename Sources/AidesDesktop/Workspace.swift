@@ -7,6 +7,20 @@ import Observation
 struct ChatSubmissionApproval: Equatable {
     let version: UUID?
     let draft: ApprovalMode?
+    var comparison: ChatComparisonGrant? = nil
+    var whole: ChatWholeGrant? = nil
+    var shared: ChatSharedSubagentGrant? = nil
+    private(set) var legacyLocalOptOut: ChatTurnTarget? = nil
+
+    // Some earlier hosts selected local subtasks by default. Veto those
+    // only for an existing, checked selection on a known legacy host.
+    mutating func declineLegacyLocalChecks(target: ChatTurnTarget, options: ContextOptions,
+                                          selection: TurnSelection) {
+        guard target.route.kind == .mlx, options.subagentVersion == 1, options.sharedSubagentVersion == nil,
+              selection.subagents == nil, selection.permitsSubagents(local: true),
+              target.accepts(selection, in: options) else { return }
+        legacyLocalOptOut = target
+    }
 }
 
 @MainActor
@@ -49,9 +63,9 @@ final class Workspace {
 
     /// Exercise the real subscription and device lifecycle with an isolated
     /// transport and synthetic Apple adapters. Never open a saved connection.
-    func activateTestPeer(_ initial: SyncBootstrap, device: UUID) throws {
+    func activateTestPeer(_ initial: SyncBootstrap, device: UUID, local: Bool = false) throws {
         let endpoint = try ServerEndpoint("https://\(device.uuidString).example.invalid")
-        try activateFixture(initial, endpoint: endpoint, credential: AccountCredential(token: "synthetic", deviceID: device))
+        try activateFixture(initial, endpoint: endpoint, credential: AccountCredential(token: "synthetic", deviceID: device), local: local)
     }
 
     /// Isolated paired desktops may also use the live loopback server behind
@@ -136,6 +150,8 @@ final class Workspace {
     }
     private struct PendingSend {
         let attempt: ChatSubmissionAttempt
+        let comparison: Bool
+        let retainedDraftDigest: Data?
         // The draft that still owns the one-turn selection. No grant or
         // message content is retained in the receipt tracker.
         var source: UUID?
@@ -1308,7 +1324,9 @@ final class Workspace {
         return (intent, version)
     }
 
-    private func submitMessage(in id: UUID, from source: UUID, _ input: MessageRequest) async throws {
+    private func submitMessage(in id: UUID, from source: UUID, _ input: MessageRequest,
+                               comparison: ChatComparisonGrant?, whole: ChatWholeGrant?,
+                               shared: ChatSharedSubagentGrant?) async throws {
         let session = try authenticated()
         guard let device = session.credential?.deviceID, let chat = state.chats.first(where: { $0.id == id }) else {
             throw ServerError.invalidResponse
@@ -1333,7 +1351,7 @@ final class Workspace {
             case .missing:
                 return false
             case .uncertain:
-                pendingSends[id] = nil
+                if pendingSends[id]?.comparison != true { pendingSends[id] = nil }
                 throw ServerError.response(status: 409, message: L10n.text("A similar message appeared. Check the conversation before sending again."))
             }
         }
@@ -1341,22 +1359,82 @@ final class Workspace {
         if let previous = pendingSends[id]?.attempt, previous.matches(next) {
             if try await reconcile(previous) { return }
             attempt = previous
+        } else if pendingComparison(in: id) {
+            // Changing any projected field makes this a different message.
+            // Refresh the receipt, but never overwrite the unresolved ID.
+            let latest: AppState = try await session.get(["state"])
+            try requireCurrentSession(session)
+            apply(latest)
+            throw ServerError.response(status: 409, message: ccText(
+                "Check the earlier request before sending a different one.",
+                "请先核对上次请求是否送达，再发送不同的内容。"))
         }
         guard input.selection?.preferredName == nil, !hasRetiredName(in: source), !hasRetiredName(in: id) else {
             throw ServerError.response(status: 409, message: NameDraftWarning.reason)
         }
+        // Recheck after a retry readback. The approval never survives a
+        // change of lease, route, source selection or operation target.
+        if let whole {
+            guard comparison == nil, shared == nil, ChatReviewBaseline(whole.choice).matches(input.selection),
+                  input.operation == nil, input.targetDevice == nil, input.sensitiveReply == nil,
+                  whole.permits(input.text, workspace: self, source: source, chat: id,
+                                route: input.expectedRoute, attached: input.attachments != nil),
+                  state.chats.first(where: { $0.id == id })?.approval?.version == input.expectedApproval
+            else { throw ServerError.response(status: 409, message: ChatComparisonReview.changed) }
+        }
+        if let comparison {
+            guard input.selection?.delivery == comparison.delivery, input.operation == nil, input.targetDevice == nil,
+                  chatRoutesSeen[source] == input.expectedRoute, input.approveCloud == !input.expectedRoute.kind.isLocal,
+                  input.sensitiveReply == nil,
+                  comparison.permits(input.text, in: self, source: source, chat: id,
+                                     route: input.expectedRoute, attached: input.attachments != nil),
+                  state.chats.first(where: { $0.id == id })?.approval?.version == input.expectedApproval
+            else { throw ServerError.response(status: 409, message: ChatComparisonReview.changed) }
+        } else if input.selection?.delivery != nil {
+            throw ServerError.response(status: 409, message: ChatComparisonReview.changed)
+        }
+        if let shared {
+            var menu = input.selection
+            menu?.sharedSubagentInput = nil
+            guard comparison == nil, whole == nil, input.selection?.sharedSubagentInput?.matches(input.text) == true,
+                  ChatReviewBaseline(menu).matches(turnSelections[source]),
+                  input.operation == nil, input.targetDevice == nil, input.sensitiveReply == nil,
+                  input.approveCloud == !input.expectedRoute.kind.isLocal,
+                  shared.permits(input.text, in: self, source: source, chat: id,
+                                 route: input.expectedRoute, attached: input.attachments != nil),
+                  state.chats.first(where: { $0.id == id })?.approval?.version == input.expectedApproval
+            else { throw ServerError.response(status: 409, message: ChatComparisonReview.changed) }
+        } else if input.selection?.sharedSubagentInput != nil || (comparison == nil && input.selection?.subagents == true) {
+            throw ServerError.response(status: 409, message: ChatComparisonReview.changed)
+        }
         var body = input
         body.requestID = attempt.requestID
-        pendingSends[id] = PendingSend(attempt: attempt, source: input.selection == nil ? nil : source)
+        pendingSends[id] = PendingSend(attempt: attempt, comparison: comparison != nil || whole != nil || shared != nil,
+            retainedDraftDigest: comparison?.hasWithheld == true ? comparison?.originalDigest : nil,
+            source: input.selection == nil ? nil : source)
         do {
             let action: ChatRoutes.Action
-            if input.selection?.messageOnly == true { action = .messageOnly }
+            if comparison != nil { action = .comparison }
+            else if shared != nil { action = .shared }
+            else if input.selection?.messageOnly == true { action = .messageOnly }
             else if input.selection?.selectedOnly == true { action = .selected }
             else { action = labels.isEmpty ? .messages : .attachments }
             try await update(chatRoutes.path(action, in: id), body)
+            // A generic success response is insufficient for a versioned
+            // comparison. Read back the exact same-device receipt if absent.
+            if comparison != nil || whole != nil || shared != nil, pendingSubmission(in: id)?.receipt == nil {
+                throw ServerError.invalidResponse
+            }
             pendingSends[id] = nil
-        } catch let ServerError.response(status, message) where (400..<500).contains(status) {
+        } catch let ServerError.response(status, message) where (400..<500).contains(status) &&
+            (status != 408 || (comparison == nil && shared == nil)) {
             pendingSends[id] = nil
+            if shared != nil, status == 404 || status == 405 {
+                throw ServerError.response(status: status, message: ChatSharedSubagentReview.unsupported)
+            }
+            if comparison != nil, status == 404 || status == 405 {
+                throw ServerError.response(status: status, message: ChatComparisonReview.unsupported)
+            }
             if input.selection?.messageOnly == true, status == 404 || status == 405 {
                 throw ServerError.response(status: status, message: L10n.text("This host cannot guarantee a reply limited to this message."))
             }
@@ -1377,6 +1455,16 @@ final class Workspace {
         let id = ChatSubmission.messageID(device: attempt.device, chat: chat, request: attempt.requestID)
         let receipt = state.chats.first { $0.id == chat }?.messages.last { $0.role == .user && $0.id == id }
         return (attempt.requestID, receipt)
+    }
+
+    func pendingComparison(in chat: UUID) -> Bool {
+        pendingSends[chat]?.comparison == true && pendingSubmission(in: chat) != nil
+    }
+
+    func retainedComparison(in chat: UUID, request: UUID, matches original: String) -> Bool {
+        guard let send = pendingSubmission(in: chat), send.request == request, send.receipt != nil,
+              let digest = pendingSends[chat]?.retainedDraftDigest else { return false }
+        return digest == ChatComparisonReview.digest(original)
     }
 
     func dismissSubmission(in chat: UUID, request: UUID) -> Bool {
@@ -1532,7 +1620,52 @@ final class Workspace {
                   ChatSendCheck.attachments(attachments, model: model) == nil else {
                 throw ChatModelProblem.changed
             }
-            let selection = turnSelections[source]
+            let staged = turnSelections[source]
+            let comparison = approval?.comparison
+            let whole = approval?.whole
+            let shared = approval?.shared
+            guard staged?.delivery == nil, staged?.sharedSubagentInput == nil else {
+                throw ServerError.response(status: 409, message: ChatComparisonReview.changed)
+            }
+            if let whole {
+                guard let approval, whole.matchesApproval(approval),
+                      whole.permits(message, workspace: self, source: source, chat: chatID,
+                                    route: route, attached: !attachments.isEmpty) else {
+                    throw ServerError.response(status: 409, message: ChatComparisonReview.changed)
+                }
+            }
+            let selection = whole?.choice ?? staged
+            if comparison == nil, whole == nil, shared == nil, pendingComparison(in: chatID) {
+                throw ServerError.response(status: 409, message: ccText(
+                    "Check the earlier request before sending another message.",
+                    "请先核对上次请求是否送达，再发送新消息。"))
+            }
+            var sending = selection
+            guard selection?.delivery == nil, selection?.sharedSubagentInput == nil else {
+                throw ServerError.response(status: 409, message: ChatComparisonReview.changed)
+            }
+            if let comparison {
+                guard let approval, comparison.matchesApproval(approval),
+                      comparison.permits(message, in: self, source: source, chat: chatID,
+                                         route: route, attached: !attachments.isEmpty)
+                else { throw ServerError.response(status: 409, message: ChatComparisonReview.changed) }
+                sending?.delivery = comparison.delivery
+            } else if let shared {
+                guard let approval, shared.matchesApproval(approval),
+                      shared.permits(message, in: self, source: source, chat: chatID,
+                                     route: route, attached: !attachments.isEmpty)
+                else { throw ServerError.response(status: 409, message: ChatComparisonReview.changed) }
+                // Never write this one-message authorization back to the menu.
+                sending?.sharedSubagentInput = SharedSubagentInput(message)
+            } else if selection?.subagents == true {
+                // Neither an old caller nor a retry can bypass either review.
+                throw ServerError.response(status: 409, message: ChatComparisonReview.changed)
+            } else if let legacy = approval?.legacyLocalOptOut, whole == nil,
+                      legacy.chatID == source, legacy.route == route, legacy.session == ChatSession(self),
+                      legacy.workspaceID == currentWorkspaceID, selection?.subagents == nil,
+                      selection?.permitsSubagents(local: true) == true {
+                sending?.subagents = false
+            }
             guard !hasRetiredName(in: source), !hasRetiredName(in: chatID) else {
                 throw ServerError.response(status: 409, message: NameDraftWarning.reason)
             }
@@ -1557,9 +1690,9 @@ final class Workspace {
             }
             let seen = approval ?? ChatSubmissionApproval(
                 version: state.chats.first { $0.id == chatID }?.approval?.version, draft: draftApprovals[source])
-            let baseline = ChatReviewBaseline(selection)
+            let baseline = ChatReviewBaseline(staged)
             let consent = try SensitiveMessageReview.confirm(message, chatID: chatID, route: route,
-                                                             selected: turnSelections[source] != nil)
+                                                             selected: selection != nil)
             try await files.prepareMessage()
             let (operation, version) = try await prepareOperation(chatID: chatID, draftID: source, modelID: modelID,
                                                                   approveCloud: approveCloud, approval: seen)
@@ -1575,12 +1708,12 @@ final class Workspace {
                     // A legacy server ignores sensitiveReply. It must see no
                     // general cloud permission, even after a native confirmation.
                     text: message, modelID: modelID, approveCloud: approveCloud && consent == nil,
-                    selection: selection,
+                    selection: sending,
                     cloudPreferenceRevision: approveCloud && turnSelections[source]?.approvePreference == true
                         ? turnSelections[source]?.preferenceRevision : nil,
                     attachments: attachments.isEmpty ? nil : attachments, operation: operation, expectedRoute: route, targetDevice:files.targets[source],
                     expectedApproval: version, sensitiveReply: consent
-                )
+                ), comparison: comparison, whole: whole, shared: shared
             )
             let kept = attachments.filter { $0.keepSnapshot == true }
             if !kept.isEmpty {

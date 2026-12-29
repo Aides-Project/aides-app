@@ -20,23 +20,55 @@ package enum ModelInputAudience {
         }
     }
 
+    /// The transport carries the original question and accepted amendments
+    /// together. A quote opened on one device must not swallow a restriction
+    /// from another. Check complete messages and their combined scope.
+    package static func isRestricted(_ question: String, updates: [String]) -> Bool {
+        guard !updates.isEmpty else { return isRestricted(question) }
+        let parts = ([question] + updates).map(normalize)
+        return parts.contains { limit(in: $0) != .none } || limit(in: parts.joined(separator: "\n")) != .none
+    }
+
     /// Scope is evaluated on the question only. Neither an approved original
     /// nor the content of a quoted example can issue new instructions.
     package static func limit(of question: String) -> Limit {
-        guard let access, let planning else { return .sharedQuestion }
+        limit(in: normalize(question))
+    }
+
+    private static func normalize(_ question: String) -> String {
         var text = question.precomposedStringWithCompatibilityMapping
         text.unicodeScalars.removeAll { $0.properties.isDefaultIgnorableCodePoint }
-        let outer = text.replacingOccurrences(of: CloudDeliveryRestriction.quotedMaterialPattern,
-                                               with: "\u{fffc}", options: .regularExpression).lowercased()
-        var result = Limit.none
+        // A quoted instruction is an example. A quoted role alone can
+        // still be the object of an instruction outside the quotation.
+        return text.lowercased()
+            .replacingOccurrences(of: quotedRole, with: "$1", options: .regularExpression)
+            .replacingOccurrences(of: CloudDeliveryRestriction.quotedMaterialPattern,
+                                  with: "\u{fffc}", options: .regularExpression)
+    }
+
+    private static let quotedRole = #"(?<![\p{Latin}])[“‘「『《"'\x60]\s*((?:第?[一二12](?:位|名|个|号)?)?(?:主模型|父模型|审核员|核验员|助手|子任务|子代理|执笔人|汇总者|规划者?|调度员|分派者)\s*[甲乙ab12]?|(?:the )?(?:(?:first|second|main|lead|parent) )?(?:model|reviewer|assistant|worker|checker|agent|subagent|helper|writer|coordinator|planner|dispatcher)(?: [ab12])?)\s*[”’」』》"'\x60]"#
+
+    private static func limit(in outer: String) -> Limit {
+        guard let access, let planning else { return .sharedQuestion }
+        var excluded = Set<Recipient>()
         for part in outer.split(whereSeparator: { "。！？；.!?;".contains($0) }) {
             let clause = part.split(whereSeparator: \.isWhitespace).joined(separator: " ")
             let range = NSRange(clause.startIndex..., in: clause)
-            // Never terminate the scan on the weaker planning-only restriction.
-            if access.contains(where: { $0.firstMatch(in: clause, range: range) != nil }) { return .sharedQuestion }
-            if planning.contains(where: { $0.firstMatch(in: clause, range: range) != nil }) { result = .planning }
+            guard let submission = Disclosure(clause) else { return .sharedQuestion }
+            excluded.formUnion(submission.excluded)
+            // Preserve named, exclusive or ambiguous audiences. An entitlement
+            // given to a buyer is not a note given to a reviewer.
+            let assignment = submission.removingBenefits
+            let target = NSRange(assignment.startIndex..., in: assignment)
+            if access.contains(where: { $0.firstMatch(in: assignment, range: target) != nil }) {
+                return .sharedQuestion
+            }
+            if planning.contains(where: { $0.firstMatch(in: clause, range: range) != nil }) {
+                excluded.insert(.planner)
+            }
         }
-        return result
+        if excluded.isEmpty { return .none }
+        return excluded == [.planner] ? .planning : .sharedQuestion
     }
 
     private static let deny = #"(?:请勿|勿|不得|不要|不许|不准|不能|不可|禁止|不让|别|不应|不可以)\s*"#
@@ -55,7 +87,7 @@ package enum ModelInputAudience {
         let only = #"(?:只|仅|唯)(?:能|可|限|允许|准|许|供给)?\s*"#
         let note = #"(?:附(?:言|注|件)|补(?:记|充)|另附|加注|备注|私信|密语|这段|这条|下文|以下|内容|这句|\x{fffc})"#
         let reviewer = #"(?:reviewer|assistant|worker|checker|agent|subtask|reader|helper|auditor|verifier)"#
-        let reader = #"(?:the )?(?:(?:first|second|one|other|another|opposite|remaining|[ab]|[12]) (?:\#(reviewer)|one|person|source)|(?:\#(reviewer)|source|team|party|person)(?: (?:of|for) (?:the )?)? ?#?(?:[ab12]|one|two|first|second)|\#(reviewer)|s[12]|[ab]|first|second|other(?=\s*[,.:;]|$)|others|anyone else|main model|parent(?: model| agent)?|coordinator|lead agent)\b"#
+        let reader = #"(?:the )?(?:(?:first|second|one|other|another|opposite|remaining|[ab]|[12]) (?:\#(reviewer)|one|person|source)|(?:\#(reviewer)|source|team|party|person)(?: (?:of|for) (?:the )?)? ?#?(?:[ab12]|one|two|first|second)|\#(reviewer)|s[12]|b|a(?=\s*(?:[,.:;]|$|\b(?:only|alone|may|can|must|should|my|your|our|the|this|that|these|those|any|a|an|what|which|about|it)\b))|first|second|other(?=\s*[,.:;]|$)|others|anyone else|main model|parent(?: model| agent)?|coordinator|lead agent)\b"#
         let data = #"(?:note|extra|detail|supplement|addendum|message|text|comment|information|part|line|appendix|secret|this|it|following|below|\x{fffc})"#
         let patterns = [
             #"\#(deny)(?:查看|阅读|读|看)(?:另|其[他余]|对方)[^，,]{0,18}(?:资料|补充|说明|原文|备注)"#,
@@ -69,14 +101,19 @@ package enum ModelInputAudience {
             #"\#(deny)(?:告诉|转给|发给|透露给|给)[^,，]{0,10}?\#(party)"#,
             #"\#(party)[^,，]{0,12}?\#(deny)(?:互相|相互)?\#(read)"#,
             #"(?:向|对)\#(party)[^,，]{0,12}?保密"#,
-            #"\#(deny)(?:互相|交叉)?(?:读|看|接收|共享|泄露|透露)[^,，]{0,16}?\#(note)"#,
+            // Without an explicit subject, a ban on reading the next
+            // note cannot be confined to one phase. A named planner
+            // immediately governing the verb is handled by planning.
+            #"(?<!规划者)(?<!规划员)(?<!规划器)(?<!规划模型)\#(deny)(?:互相|交叉)?(?:读|看|接收|共享|泄露|透露)[^,，]{0,16}?\#(note)"#,
             #"(?:第一|第二|[甲乙]|s[12])(?:份|位|方|条)?(?:另附|私附|的私密补充)"#,
             #"\#(parent)\#(only)(?:收|能收|拿|得|看)[^,，]{0,12}?(?:结论|判断|结果|摘要)"#,
             #"\b(?:for|to|with|by)\s+\#(reader)(?:['’]s (?:eyes|use))? (?:only|alone|exclusively)\b"#,
             #"\b(?:only|exclusively|solely|just) (?:for |to |with |by |let )?\#(reader)(?: (?:can |may |should |must |is to )?\#(see)|[^,.]{0,24}?\#(data)\b|[:，,]|$)"#,
             #"\#(disclose) (?:only|just|exclusively) (?:to )?\#(reader)"#,
             #"\b(?:only|just|exclusively) \#(disclose)[^,]{0,48}?\b(?:with|to) \#(reader)"#,
-            #"\b\#(reader)(?:['’]s)? (?:eyes only|only|alone (?:may|can)|private (?:note|message)|confidential)\b"#,
+            #"\b\#(reader)(?:['’]s)? (?:eyes only|alone (?:may|can)|private (?:note|message)|confidential)\b"#,
+            #"(?:^|[:,]\s*)\#(reader) only\s*(?=[:，,]|$)"#,
+            #"\b\#(reviewer)s? only (?:(?:may|can|must) )?\#(see)"#,
             #"\#(negative)\#(disclose)[^,]{0,64}?\b\#(reader)"#,
             #"\#(negative)(?:let|allow) \#(reader)[^,]{0,36}?\#(see)"#,
             #"\b\#(reader) \#(negative)\#(see)"#,

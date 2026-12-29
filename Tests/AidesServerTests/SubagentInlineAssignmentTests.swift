@@ -96,7 +96,7 @@ struct SubagentInlineAssignmentTests {
 
     @Test(.enabled(if: RealComponentFixture.enabled), arguments: Example.allCases, [false, true])
     func theActualDispatchContainsOneSourceAndNoDisputedGoal(_ example: Example, closed: Bool) async throws {
-        let result = try await SubagentFixture.observe(example.question, grants: "none", solo: false,
+        let result = try await SubagentFixture.historicalObserve(example.question, grants: "none", solo: false,
             clock: .init(), billing: .openai) { body, _ in
                 let envelope = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
                 let rules = try #require(envelope["instructions"] as? String)

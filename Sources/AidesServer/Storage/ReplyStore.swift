@@ -89,7 +89,7 @@ extension ServerState {
                   researchDelivery(research.taskID).pending else { return nil }
             // One check may still be under local review while the other
             // awaits the provider. Reconsider after the next store write.
-            if pin.reviewModelID != nil, pin.homeResearch?.subagents == .v1,
+            if pin.reviewModelID != nil, pin.comparisonConsent != nil,
                pin.homeResearch?.replyCallID == nil, context.calls.values.contains(where: {
                    $0.taskID == research.taskID && $0.attemptID == research.attemptID &&
                        $0.purpose == .review && $0.dispatchedAt != nil && $0.receivedAt == nil
@@ -182,6 +182,11 @@ extension ServerState {
             let sent = context.calls.values.filter { $0.taskID == claim.run.id && $0.purpose == .reply }
             guard sent.count < OperationLimits.replies else { throw StorageError("Reply handoff limit reached.") }
         }
+        if context.requests[claim.run.id]?.selection?.delivery != nil {
+            try reserveInlineCall(id, for: claim, purpose: purpose, modelID: modelID,
+                                  reviewing: reviewing, dispatch: subagent)
+            return
+        }
         if let subagent {
             try reserveSubagentCall(id, for: claim, purpose: purpose, modelID: modelID,
                                     reviewing: reviewing, dispatch: subagent)
@@ -213,6 +218,10 @@ extension ServerState {
         guard receiveUsage(result.id, for: owner, inputTokens: result.output.inputTokens,
                            outputTokens: result.output.outputTokens, networkBytes: result.output.networkBytes)
         else { return false }
+        if context.requests[owner.taskID]?.selection?.delivery != nil, context.calls[result.id]?.purpose == .lookup {
+            context.calls[result.id]?.inlineResultDigest = try? TaskBasis.fingerprint(
+                SubagentProtocol.object(result.output.text))
+        }
         if let row = context.calls[result.id], row.purpose == .lookup, row.subagent?.researchSource != nil {
             // Invalid JSON and rejected proposals still cost a call. Only a
             // well-formed selection can establish a new research phase.
@@ -344,7 +353,8 @@ extension ServerState {
             guard context.mail[id]?.active(id,in:self) == true else { throw ObsoleteAttempt() }
         }
         var saved = trace
-        if claim.isHomeResearch || context.requests[id]?.usesPreferredName == true ||
+        if claim.isHomeResearch || context.requests[id]?.selection?.delivery != nil ||
+            context.requests[id]?.usesPreferredName == true ||
             context.requests[id]?.sensitiveReply != nil ||
             CloudBoundary.classify(app.chats[chat].messages[message].text) != .ordinary {
             saved.restricted = true
@@ -420,7 +430,8 @@ extension ServerState {
             saved.localMemory = nil
         }
         context.traces[id] = saved
-        if !claim.isHomeResearch, context.requests[id]?.usesPreferredName != true {
+        if !claim.isHomeResearch, context.requests[id]?.selection?.delivery == nil,
+           context.requests[id]?.usesPreferredName != true {
             indexCompletedTurn(claim.run)
             maintainMemory(claim.run)
         }

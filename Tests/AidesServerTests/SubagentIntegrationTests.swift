@@ -5,6 +5,7 @@ import AidesCore
 import Foundation
 import Synchronization
 import Testing
+import struct Vapor.Abort
 
 /// The receiver sees only actual subscription bodies. An independently paired
 /// client can stop work or withdraw a source while those requests are in flight.
@@ -351,8 +352,12 @@ struct SubagentIntegrationTests {
             let (claim, _, _) = try await SubagentFixture.submit(Self.question, fixture: f)
             let id = claim.run.id
             let receiver = Receiver(.shutdown)
-            let client = ModelClient(exchange: { _ in throw ModelExecutionError.unavailable },
-                                     exchangeLines: { request, receive in
+            let requests = Mutex(0)
+            let client = ModelClient(exchange: { _ in
+                Issue.record("Unexpected non-streaming handoff")
+                throw ModelExecutionError.unavailable
+            }, exchangeLines: { request, receive in
+                requests.withLock { $0 += 1 }
                 let body = try #require(request.httpBody)
                 let response = try await receiver.respond(body)
                 try Task.checkCancellation()
@@ -363,13 +368,11 @@ struct SubagentIntegrationTests {
                 }
                 return bytes
             })
-            func runtime(_ service: AidesService, _ attempt: ClaimedReply) -> AgentRuntime {
-                let gateway = ModelGateway(host: service.host, store: service.store, chatGPT: service.chatGPT,
-                                           localModels: service.localModels, client: client)
-                return AgentRuntime(attempt, gateway: gateway, notifications: ReplyNotifications(),
-                                    registry: f.registry, useLoop: true)
-            }
-            let first = runtime(f.service, claim)
+            let service = f.service
+            let gateway = ModelGateway(host: service.host, store: service.store, chatGPT: service.chatGPT,
+                                       localModels: service.localModels, client: client)
+            let first = AgentRuntime(claim, gateway: gateway, notifications: ReplyNotifications(),
+                                     registry: f.registry, useLoop: true)
             // Stop the worker without sending user cancellation. A clean join
             // before reopening ensures no live worker shares the recovered DB.
             let before = try await withThrowingTaskGroup(of: WorkStatus.self) { group in
@@ -381,47 +384,66 @@ struct SubagentIntegrationTests {
                 #expect(status == .cancelled)
                 return snapshot
             }
-            let pending = before.context.calls.filter { $0.value.subagent?.id != nil }
-            #expect(pending.count == 2 && pending.values.allSatisfy { $0.receivedAt == nil })
+            try #require(before.context.requests[id]?.basisVersion == 11 && before.retryRequiresNewMessage(id))
+            let calls = before.context.calls
+            let pending = calls.filter { $0.value.subagent?.id != nil }
+            try #require(calls.count == 3 && pending.count == 2 && requests.withLock { $0 } == 3)
+            try #require(calls.values.allSatisfy {
+                $0.taskID == id && $0.attemptID == claim.owner.attemptID &&
+                    $0.purpose == .lookup && $0.dispatchedAt != nil &&
+                    ($0.receivedAt == nil) == ($0.subagent?.id != nil)
+            })
             let original = Set(before.agentReceipts(id).map(\.0))
-            #expect(original.count == 2)
+            try #require(original.count == 2)
 
-            let reopened = try await SubscriptionBudgetTests.subscriptionHost(f.service.host, jobClient: client) {
-                #","context_window":65536"#
-            }
-            let journal = try await reopened.taskProgress(id, after: 0, deviceID: f.peer)
-            let stopped = try #require(journal.summary)
-            #expect(stopped.status == .waiting)
-            #expect(stopped.subagents?.map(\.stage) == [.cancelled, .cancelled])
-            #expect(try await reopened.store.claimQueuedReply() == nil)
-            _ = try await reopened.resumeTask(id, after: stopped.sequence, deviceID: f.peer)
-            let next = try #require(try await reopened.store.claimQueuedReply())
-            #expect(next.owner != claim.owner && next.run.id == id)
-            let outcome = await ListReadProbe.$observe.withValue({ task, event in
-                if task == id, case .invoking = event { Issue.record("A resumed turn repeated a verified list read") }
+            try await ListReadProbe.$observe.withValue({ task, event in
+                if task == id, case .invoking = event { Issue.record("Recovery repeated a verified list read") }
             }) {
-                await runtime(reopened, next).run()
+                let reopened = try await SubscriptionBudgetTests.subscriptionHost(service.host, jobClient: client) {
+                    #","context_window":65536"#
+                }
+                let journal = try await reopened.taskProgress(id, after: 0, deviceID: f.peer)
+                let stopped = try #require(journal.summary)
+                try #require(stopped.status == .failed && stopped.attemptID == claim.owner.attemptID)
+                let children = try #require(stopped.subagents)
+                #expect(children.map(\.stage) == [.cancelled, .cancelled])
+                #expect(children.allSatisfy { $0.sentToCloud == true })
+                #expect(Set(children.map(\.id)) == Set(pending.values.compactMap { $0.subagent?.id }))
+                #expect(try await reopened.store.claimQueuedReply() == nil)
+                do {
+                    _ = try await reopened.resumeTask(id, after: stopped.sequence, deviceID: f.peer)
+                    Issue.record("A dispatched shared question received a second attempt.")
+                } catch let refusal as Abort {
+                    #expect(refusal.status == .conflict)
+                }
+                #expect(try await reopened.store.claimQueuedReply() == nil)
+                let final = await reopened.store.snapshot()
+                #expect(final.runs.map(\.id) == [id])
+                #expect(final.runs.first?.summary().error == RunSummary.reselectForNewMessage)
+                #expect(final.context.requests[id]?.attemptID == claim.owner.attemptID)
+                #expect(final.subagentCalls(id) == 2 && final.consumedLookups(for: id) == 1)
+                #expect(Set(final.context.calls.keys) == Set(calls.keys))
+                for (key, record) in calls {
+                    let saved = try #require(final.context.calls[key])
+                    #expect(saved.attemptID == record.attemptID && saved.subagent == record.subagent)
+                    #expect(saved.dispatchedAt != nil && (saved.receivedAt == nil) == (record.receivedAt == nil))
+                }
+                // Termination discards private read excerpts. Durable model
+                // receipts still identify the two uncertain handoffs.
+                #expect(final.agentReceipts(id).isEmpty)
+                #expect(original.allSatisfy { final.components.receipts[$0] == nil })
+                let chat = try #require(final.chatState(for: f.peer).chats.first { $0.id == claim.chatID })
+                #expect(chat.messages.map(\.role) == [.user])
+                let after = try await reopened.taskProgress(id, after: 0, deviceID: f.peer)
+                #expect(after.events == journal.events && after.summary == stopped)
+                #expect(requests.withLock { $0 } == 3)
             }
-            #expect(outcome == .completed)
-            let final = await reopened.store.snapshot()
-            let retry = final.context.calls.values.filter { $0.attemptID == next.owner.attemptID }
-            #expect(retry.map(\.purpose) == [.reply])
-            #expect(final.subagentCalls(id) == 2)
-            // The resume has no access to a new read. Successful completion
-            // removes the private excerpts, including the original two.
-            #expect(final.agentReceipts(id).isEmpty)
-            for (key, record) in pending {
-                #expect(final.context.calls[key]?.subagent == record.subagent)
-                #expect(final.context.calls[key]?.receivedAt == nil)
-            }
-            let chat = try #require(final.chatState(for: f.peer).chats.first { $0.id == claim.chatID })
-            #expect(chat.messages.filter { $0.role == .assistant }.map(\.text) == ["Cedar, Kite, Kite, Lake"])
         }
     }
 
     @Test func noConnectorIsRequiredForIndependentReasoning() async throws {
         let prompt = "Check two claims independently. North used 21 of 30 units. South used 20 of 24 units. Compare the rates and show the arithmetic."
-        let result = try await SubagentFixture.run(prompt, grants: "none") { body in
+        let result = try await SubagentFixture.historicalRun(prompt, grants: "none") { body in
             let fields = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
             let instructions = try #require(fields["instructions"] as? String)
             var request = URLRequest(url: URL(fileURLWithPath: "/"))

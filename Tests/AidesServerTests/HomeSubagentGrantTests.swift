@@ -60,11 +60,19 @@ struct HomeSubagentGrantTests {
         try await app.asyncShutdown()
     }
 
+    #if DEBUG
+    /// Keep the V1 protocol controls under an explicit, task-local old host.
+    private func legacyComparisonFixture(_ body: (Fixture) async throws -> Void) async throws {
+        try await HomeLegacyComparison.$allowReplay.withValue(true) {
+            try await isolated(body)
+        }
+    }
+
     @Test func extraBudgetRequiresBothDedicatedRoutesAndAnUnchangedReview() async throws {
-        try await isolated { f in
+        try await legacyComparisonFixture { f in
             let before = await f.service.store.snapshot()
             let snapshot = try await f.service.homeSnapshot(f.owner.deviceID)
-            #expect(snapshot.researchSubagentVersion == 1)
+            #expect(snapshot.researchSubagentVersion == HomeSubagentConsent.v2.version)
             let old = f.comparison
             let sources = try #require(old.proposal.sources)
             let input = f.proposal(.v1, sources: sources)
@@ -134,6 +142,8 @@ struct HomeSubagentGrantTests {
         }
     }
 
+    #endif
+
     @Test func uncheckedComparisonKeepsItsOriginalEncodingAndCannotBeUpgraded() async throws {
         try await isolated { f in
             let data = try AppJSON.encoder().encode(f.comparison)
@@ -154,8 +164,9 @@ struct HomeSubagentGrantTests {
 }
 
 extension HomeSubagentGrantTests {
+    #if DEBUG
     @Test func thePlannerCannotOverrideADeclineOrAChangedLimit() async throws {
-        try await isolated { f in
+        try await legacyComparisonFixture { f in
             let original = f.comparison.proposal
             let denied = HomeResearchProposal(workspaceID: original.workspaceID, requestID: UUID(),
                 chatID: original.chatID, modelID: original.modelID,
@@ -170,7 +181,7 @@ extension HomeSubagentGrantTests {
     }
 
     @Test func everyReservationConsumesItsOwnBudgetAndIdentityEvenOnInterruption() async throws {
-        try await isolated { f in
+        try await legacyComparisonFixture { f in
             let proposal = f.proposal(.v1, sources: try #require(f.comparison.proposal.sources))
             let review = try await f.service.researchPreview(proposal, device: f.owner.deviceID)
             let receipt = try await f.service.researchConfirm(review, device: f.owner.deviceID)
@@ -226,6 +237,7 @@ extension HomeSubagentGrantTests {
             #expect(throws: (any Error).self) { try state.validateSubagentCalls() }
         }
     }
+    #endif
 }
 
 extension HomeSubagentGrantTests {

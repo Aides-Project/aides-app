@@ -1,12 +1,26 @@
 import AidesCore
 import SwiftUI
 
-/// Ordinary lookup approval alone must never grant cloud subtask calls.
+/// A lookup or a local route alone never grants permission to delegate.
 struct ChatSubagentConsent: View {
     @Binding var selection: TurnSelection
     let compatible: Bool
+    var local = false
+    var supported = true
 
-    private var available: Bool { compatible && selection.permitsSubagents(local: false) }
+    private var available: Bool {
+        supported && compatible && selection.grantingSubagents(local: local) != nil
+    }
+
+    var consent: Binding<Bool> {
+        Binding(get: { selection.subagents == true }, set: { on in
+            if !on {
+                selection.clearSubagentConsent(local: local)
+            } else if supported && compatible, let next = selection.grantingSubagents(local: local) {
+                selection = next
+            }
+        })
+    }
 
     static var scope: String {
         ccText(
@@ -14,28 +28,54 @@ struct ChatSubagentConsent: View {
             "最多 3 项，只使用本条消息和已选且获准发给此模型的材料。常规检索最多 3 次。所有子任务连同协调和追问，合计最多再向同一模型请求 6 次。")
     }
 
+    static var unavailable: String {
+        ccText("Subtasks are unavailable. Update the host or check that this connection supports review before sending.",
+               "子任务不可用。请更新主机或检查当前连接是否支持发送前复核。")
+    }
+
+    static var finalReview: String {
+        ccText("Before sending, review who receives each part. If separate materials aren’t detected, review the whole message or go back to edit it. Tool permissions and approval rules stay the same.",
+               "发送前还要复核每段发给谁。若未识别出可分开的材料，可核对整条消息或返回编辑。工具权限和审批规则不变。")
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Toggle(ccText("Allow read-only subtasks for this message", "仅本条允许按需分配只读子任务"),
-                   isOn: Binding(get: { selection.subagents == true }, set: { on in
-                       if !on || available { selection.subagents = on ? true : nil }
-                   }))
+            Toggle(local
+                   ? ccText("Allow read-only subtasks on the local model for this message", "仅本条允许本地模型按需分配只读子任务")
+                   : ccText("Allow read-only subtasks for this message", "仅本条允许按需分配只读子任务"),
+                   isOn: consent)
                 .fixedSize(horizontal: false, vertical: true)
                 .disabled(!available && selection.subagents != true)
                 .accessibilityIdentifier("chat-context-subagents")
-            Text(verbatim: Self.scope)
-                .desktopUIFont(.caption)
-                .foregroundStyle(DesktopSecondary())
-                .fixedSize(horizontal: false, vertical: true)
-            Text(verbatim: hint)
-                .desktopUIFont(.caption)
-                .foregroundStyle(DesktopSecondary())
-                .fixedSize(horizontal: false, vertical: true)
+            if supported {
+                if local {
+                    note(ccText("This also enables lookups on the workspace host for this turn. The same local model handles the checks.",
+                                "同时开启本次检索。核对由工作区主机上的同一本地模型完成。"))
+                }
+                note(Self.scope)
+                if selection.subagents == true {
+                    note(Self.finalReview)
+                        .accessibilityIdentifier("chat-context-subagents-final-review")
+                }
+                note(hint)
+            } else {
+                note(Self.unavailable)
+                    .accessibilityIdentifier("chat-context-subagents-unavailable")
+            }
         }
     }
 
+    private func note(_ text: String) -> some View {
+        Text(verbatim: text)
+            .desktopUIFont(.caption)
+            .foregroundStyle(DesktopSecondary())
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
     private var hint: String {
-        if !selection.lookup { return ccText("Allow lookup requests above first.", "请先在上方允许检索请求。") }
+        if !local && !selection.lookup {
+            return ccText("Allow lookup requests above first.", "请先在上方允许检索请求。")
+        }
         if !available {
             return ccText("Use subtasks separately from document analysis, attachments and other special actions.",
                           "请将子任务与逐份文档分析、附件及其他专项操作分开使用。")

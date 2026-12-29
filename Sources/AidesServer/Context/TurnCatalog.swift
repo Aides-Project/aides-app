@@ -443,7 +443,12 @@ func registerTurnRoutes(_ api: RoutesBuilder, service: AidesService) {
                                        analysisWorkerLimit: analysisWorkerLimit(project: catalog.scope.projectID),
                                        supportsSelectedOnly: true, supportsMessageOnly: true)
         options.supportsReviewedInterval = options.supportsWorkspaceSearch
-        if SubagentGrant.available { options.subagentVersion = SubagentGrant.version }
+        if SubagentGrant.available {
+            options.subagentVersion = SubagentGrant.version
+            options.sharedSubagentVersion = 1
+            options.comparisonVersion = 2
+            options.supportsSeparateChecks = true
+        }
         options.supportsShortInterval = options.supportsReviewedInterval
         if draft.reviewInterval != nil {
             options.intervalSources = try state.reviewInterval(draft, device: device)

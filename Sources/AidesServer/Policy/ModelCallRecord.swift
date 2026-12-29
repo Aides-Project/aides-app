@@ -19,6 +19,10 @@ struct ModelCallRecord: Codable, Sendable {
     var outputTokens: Int?
     var networkBytes: Int?
     var researchResultDigest: String?
+    // Inline delivery only. A local review of the planner must never
+    // double as the review of a later answer. No generated text is saved.
+    var inlineReviewFor: ContextPurpose?
+    var inlineResultDigest: String?
 
     init(owner: AttemptToken, purpose: ContextPurpose, modelID: UUID) {
         format = 1

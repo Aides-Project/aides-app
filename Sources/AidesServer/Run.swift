@@ -145,7 +145,7 @@ extension ServerState {
         var delivery = ResearchDelivery()
         guard let pin = context.requests[task], let grant = pin.homeResearch,
               let attempt = pin.attemptID else { return delivery }
-        if grant.subagents == .v1 {
+        if grant.subagents?.supportsChecks == true {
             // The planning call and independent checks both have assignments.
             let rows = checks ?? context.calls.values.filter { $0.taskID == task }
             for call in rows where call.taskID == task && call.attemptID == attempt &&

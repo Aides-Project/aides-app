@@ -77,14 +77,23 @@ struct ChatTurnTarget: Equatable {
         return selection
     }
 
+    func supportsSubagents(in options: ContextOptions) -> Bool {
+        guard options.subagentVersion == 1, options.sharedSubagentVersion == 1 else { return false }
+        if route.kind.isLocal {
+            return route.kind == .mlx && route.connectionID == nil &&
+                route.credentialRevision == nil && route.method == nil
+        }
+        return route.connectionID != nil && route.credentialRevision != nil && route.method?.kind == route.kind
+    }
+
     func supportsCloudSubagents(in options: ContextOptions) -> Bool {
-        options.subagentVersion == 1 && !route.kind.isLocal && route.connectionID != nil &&
-            route.credentialRevision != nil && route.method?.kind == route.kind
+        !route.kind.isLocal && supportsSubagents(in: options)
     }
 
     func accepts(_ selection: TurnSelection, in options: ContextOptions) -> Bool {
-        // An older host can still advertise the retired capability.
-        guard selection.preferredName == nil else { return false }
+        // A final review belongs to one submission. Never restore its approved
+        // message or audience projection in the source editor.
+        guard selection.preferredName == nil, selection.isEditableSubagentSelection else { return false }
         if let interval = selection.reviewedInterval {
             guard interval.route == route, interval.chat == chatID else { return false }
         }
@@ -95,7 +104,8 @@ struct ChatTurnTarget: Equatable {
         let documents = Set(allowed.filter { $0.kind == .reference }.map(\.id))
         guard route.kind.isLocal || selection.lookup || !selection.requiresCloudLookup(in: options) else { return false }
         if selection.subagents == true {
-            guard supportsCloudSubagents(in: options), selection.permitsSubagents(local: false) else { return false }
+            guard supportsSubagents(in: options), selection.lookup,
+                  selection.permitsSubagents(local: route.kind.isLocal) else { return false }
         }
         guard selection.selectedOnly != true || (options.supportsSelectedOnly == true &&
               selection.compatibleWithSelectedOnly && !selection.lookup && selection.approvePreference != true &&
@@ -129,6 +139,25 @@ extension ChatDocumentRequest {
 extension TurnSelection {
     var withinLimits: Bool { approved.count <= 64 && documents.count <= 8 }
 
+    var isEditableSubagentSelection: Bool { delivery == nil && sharedSubagentInput == nil }
+
+    /// A local lookup flag is part of the subtask choice. A cloud lookup
+    /// is a separate user decision and survives disabling subtasks.
+    mutating func clearSubagentConsent(local: Bool) {
+        if local && subagents == true { lookup = false }
+        subagents = nil
+        sharedSubagentInput = nil
+        delivery = nil
+    }
+
+    func grantingSubagents(local: Bool) -> TurnSelection? {
+        guard isEditableSubagentSelection, local || lookup else { return nil }
+        var next = self
+        next.subagents = true
+        next.lookup = true
+        return next.permitsSubagents(local: local) ? next : nil
+    }
+
     func requiresCloudLookup(in options: ContextOptions) -> Bool {
         analysisDocuments != nil || options.items.contains { $0.kind == .progress && approved.contains($0.id) }
     }
@@ -138,7 +167,7 @@ extension TurnSelection {
         guard on else { return }
         messageOnly = nil
         lookup = false
-        subagents = nil
+        clearSubagentConsent(local: connectionID == nil)
         approvePreference = nil
         reference = nil
         record = nil
@@ -157,7 +186,9 @@ extension TurnSelection {
     }
 
     mutating func remove(_ id: UUID) {
-        if approved.contains(id) { subagents = nil }
+        if approved.contains(id) || documents.contains(id) || skill == id || reference == id {
+            clearSubagentConsent(local: connectionID == nil)
+        }
         if analysisDocuments?.contains(id) == true { analysisDocuments = nil }
         if skill == id { skill = nil }
         if reference == id { reference = nil }
@@ -170,6 +201,7 @@ extension TurnSelection {
 
     mutating func includeLocal(_ item: TurnOption) {
         guard messageOnly != true else { return }
+        clearSubagentConsent(local: true)
         if analysisDocuments?.contains(item.id) == false { analysisDocuments = nil }
         if item.kind == .skill {
             if let skill { remove(skill) }
@@ -294,9 +326,7 @@ struct ChatTurnBar: View {
                         AccountAccessNotice(workspace:workspace,issue:issue)
                     }
                     HStack {
-                        Label(selection.messageOnly == true && scoped && sources.options?.supportsMessageOnly != true
-                              ? L10n.text("This host cannot guarantee a reply limited to this message.")
-                              : L10n.text("Review sources after a model or permission change."), systemImage: "exclamationmark.triangle")
+                        Label(invalidSourceMessage(selection), systemImage: "exclamationmark.triangle")
                             .accessibilityIdentifier("chat-review-invalid-sources")
                         Button(L10n.text("Review sources")) { review(nil) }.disabled(target == nil)
                         Button(workspace.nameDrafts.contains(chat.id) ? ccText("Remove from this message", "从本条移除")
@@ -408,6 +438,15 @@ struct ChatTurnBar: View {
         }
     }
 
+    private func invalidSourceMessage(_ selection: TurnSelection) -> String {
+        if selection.subagents == true, scoped, let target, let options = sources.options,
+           !target.supportsSubagents(in: options) { return ChatSubagentConsent.unavailable }
+        if selection.messageOnly == true && scoped && sources.options?.supportsMessageOnly != true {
+            return L10n.text("This host cannot guarantee a reply limited to this message.")
+        }
+        return L10n.text("Review sources after a model or permission change.")
+    }
+
     private func chips(_ selection: TurnSelection, items: [TurnOption]) -> some View {
         ScrollView(.horizontal) {
             HStack(spacing: 6) {
@@ -420,7 +459,9 @@ struct ChatTurnBar: View {
                         .accessibilityIdentifier("chat-selected-only-review")
                 }
                 if selection.subagents == true {
-                    Button(ccText("Cloud subtasks for this message", "仅本条允许云端子任务")) { review(nil) }
+                    Button(target?.route.kind.isLocal == true
+                           ? ccText("Local subtasks for this message", "仅本条允许本地子任务")
+                           : ccText("Cloud subtasks for this message", "仅本条允许云端子任务")) { review(nil) }
                         .accessibilityIdentifier("chat-subagent-review")
                 }
                 let picks = selection.workspaceSources ?? []
@@ -483,7 +524,7 @@ struct ChatTurnBar: View {
                 if let id = selection.reference {
                     chip(L10n.text("Reference one message"), icon: "quote.bubble", id: id)
                 }
-                if selection.subagents != true && (selection.lookup || selection.approvePreference == true) {
+                if target?.route.kind.isLocal == false && selection.subagents != true && (selection.lookup || selection.approvePreference == true) {
                     Button(L10n.text("Cloud approval")) { review(nil) }
                 }
                 Button(workspace.nameDrafts.contains(chat.id) ? ccText("Remove from this message", "从本条移除")

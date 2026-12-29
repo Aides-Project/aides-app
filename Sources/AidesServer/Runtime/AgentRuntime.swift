@@ -181,7 +181,7 @@ actor AgentRuntime {
         }
         // A preview is readable by paired devices without reopening its
         // sources. Hold revocable document replies for the final live check.
-        let privateTurn = initial.input.blocks.contains { $0.citation == "checks" } ||
+        let privateTurn = initial.inlineComparison != nil || initial.input.blocks.contains { $0.citation == "checks" } ||
             snapshot.context.requests[claim.run.id]?.usesPreferredName == true ||
             snapshot.context.mail[claim.run.id] != nil || initial.dependencies.uses.contains { use in
             switch use {
@@ -396,6 +396,12 @@ actor AgentRuntime {
         let requiresApproval = error is ApprovalExpired || error is CheckpointError
         let invalid = error is CheckpointError
         do {
+            let openedPair: Bool
+            if await gateway.store.snapshot().context.requests[claim.run.id]?.hasReviewedTeamInput == true {
+                openedPair = try await gateway.store.inspect { _, tx in
+                    try TaskLedger(tx).summary(self.claim.run.id)?.subagentAttempt != nil
+                }
+            } else { openedPair = false }
             return try await gateway.store.update { state in
                 if self.claim.isHomeResearch {
                     let reason: String
@@ -414,7 +420,7 @@ actor AgentRuntime {
                     try state.stopReply(self.claim, status: .failed, reason: reason)
                     return WorkStatus.failed
                 }
-                if state.context.requests[self.claim.run.id]?.usesPreferredName == true {
+                if openedPair || state.retryRequiresNewMessage(self.claim.run.id) {
                     try state.stopReply(self.claim, status: .failed, reason: RunSummary.reselectForNewMessage)
                     return WorkStatus.failed
                 }

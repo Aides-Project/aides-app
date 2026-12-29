@@ -20,7 +20,7 @@ python3 -B scripts/continuity-eval/test_subagents.py
 
 ~~~sh
 F=scripts/continuity-eval/subagents.py
-python3 -B "$F" run --bundle "$B" --sha256 "$H" \
+python3 -B "$F" run --bundle "$B" --sha256 "$H" --team --shared \
   --question '请核对 Workshop 里的 Tasks 和 Notes，分别查明各自有哪些标题。再列出两边同名的条目和各自独有的条目，并标出依据。'
 ~~~
 
@@ -28,6 +28,62 @@ python3 -B "$F" run --bundle "$B" --sha256 "$H" \
 - `--solo` 保留同一问题和来源授权，省略本轮的云端子任务授权。可用作单模型对照。
 - `--show-bodies` 会在每个 `STEP` 后输出一行 `BODY`。默认只显示路径和最后的回执，回执含合成主答。本工具不会代发任何请求。不要传入密钥、请求头或真实用户资料。
 - `--timeout` 为每帧的实际等待秒数，默认 300，允许 1 至 600。问题上限为 4096 个 UTF-8 字节。
+
+## 明确区分共享、逐段授权和旧版对照
+
+| 命令 | 合成人类在本轮作出的选择 |
+|---|---|
+| `run --solo` | 单独作答，仍可按原有授权检索。与分工对照时保留同一 `--grants` |
+| `run --team --shared` | 明确同意每位助手都可看到本条完整的合成问题。可见来源仍由 `--grants` 和正式主机决定，核对 `SUMMARY.sharedInput=true` |
+| `run --team --grants none --choices …`、`home --subagents --choices …` | 按段逐一指定接收方。可加 `--separate` |
+| `run --team`、`home --subagents` | 未指明共享范围，向正式准入流程提交旧格式，预期主机拒绝且没有 `STEP`。普通聊天不加 `--team`、`--solo` 或 `--no-lookup` 的旧命令也属于此类 |
+| `run --team --legacy-replay`、`home --subagents --legacy-replay` | 仅在本次隔离的合成任务内重放旧版行为，核对 `legacyReplay=true`。此类结果必须与正式准入结果分开统计 |
+
+只有整题确实适合所有助手时才能用 `--shared`。不要用它测试含私有段落的草稿。协议版本、模型决定、工具授权和勾选分工都不能代替人对发送范围的选择。`--shared` 仅用于普通聊天。`--legacy-replay` 仅供测试旧实现，不确认任何新的真实权限。两者互斥，均不能与 `--choices`、`--separate`、`--solo` 或 `--no-lookup` 组合。主机拒绝不会触发自动重试。
+
+未按段划分的团队请求使用独立的 `team-input.txt`，旧包无法读取普通问题文件来提交这些内容。脚本在首次显示请求前核对主机的 `mode.json`。只有显式选择旧版对照才在对应测试任务中开启临时兼容开关。未确认的请求使用 `reviewRequired=true`，若仍出现模型请求则立即停止验收。
+
+## 按段选择两份原文的比较范围
+
+普通聊天用 `run --team --grants none --choices`，Home 用 `home --subagents --choices`。两者都只允许只读判断。保留每段文字、原始顺序、标题、数字和出处。仅使用合成数据，草稿仍会出现在本机命令参数中。
+
+| 选择 | 可见范围 |
+|---|---|
+| `firstAndMain` | 第一份原文的检查者和主答 |
+| `secondAndMain` | 第二份原文的检查者和主答 |
+| `checksAndMain` | 两位检查者和主答 |
+| `main` | 仅主答 |
+| `withheld` | 仅本机草稿，不得出现在任何模型请求 |
+
+`--choices` 接受逗号分隔的列表或 JSON 数组。按应用划出的条件顺序逐个指定，最多 48 段。换行或句末标点可以分段，引号中的内容和小数点保持完整。条件为空时也要明确提供 `--choices '[]'`。普通聊天把条件写在两份有明确标题的原文之前。两份原文本身按出现顺序固定分给 I1、I2，Home 的两份签名原文按 `--first`、`--second` 固定分给 S1、S2。不要把私有条件追加在第二份原文末尾，该位置仍属于原文。两组均只由主答读齐两份原文。
+
+~~~sh
+F=scripts/continuity-eval/subagents.py
+Q='Check the Orchid41 discount.
+Check the Sycamore82 surcharge.
+Use a shared budget of 950 credits.
+Give the comparison in one short sentence.
+Keep Sequoia94 as an unsent draft.'
+A='Quote A: Lark31 costs 870 credits.'
+C='Quote B: Finch62 costs 910 credits.'
+P='firstAndMain,secondAndMain,checksAndMain,main,withheld'
+python3 -B "$F" home --bundle "$B" --sha256 "$H" --show-bodies \
+  --subagents --choices "$P" --question "$Q" --first "$A" --second "$C"
+python3 -B "$F" run --bundle "$B" --sha256 "$H" --show-bodies \
+  --team --grants none --choices "$P" --question "$Q
+$A
+$C"
+~~~
+
+两条命令均支持 `--realtime`。普通聊天可加 `--api`，Home 保留 `--withdraw` 和 `refuse`。分段草稿上限 32768 个 UTF-8 字节，最终获准消息仍须符合主机的容量限制。新版走专门的草稿文件，旧测试包无法当作普通问题提交。
+
+核对 `SUMMARY.scoped=true` 和 `comparisonSteps`。Home 另核对 `subagents.version=2`。默认规划只见比较类型和编号，普通聊天协调帧只增加每项编号、来源和状态。每位助手只见对应原文和获准的条件。主答可使用其余所有获准条件。核对每项真实 `BODY`，逐帧原样回填。脚本按草稿原始字节复核角色、条件与原文范围，再显示对应的 `STEP`，不按抵达先后决定材料编号。
+
+### 明确要求两项独立检查
+
+在上面任一条分段命令追加 `--separate`，保留相同的 `--choices` 和原始问题。主机会直接发起两项检查，省去规划请求。普通聊天仍可在收到部分结果后协调。脚本要求应用先检查完整草稿的本机处理限制，把相关条件设为 `withheld` 无法跳过检查。缺少明确分段选择、测试包不支持该模式或出现规划帧时，脚本不会自动退回默认路径。
+
+核对 `SUMMARY.separate=true`，确认 `comparisonSteps` 不含 `planner`。此时按段投递的版本为 3，Home 的子任务授权仍为版本 2。普通聊天通常收到 I1、I2、可选的 `coordinator` 和 `answer`。Home 正常比较为 S1、S2 和 `answer` 共三帧，撤权对照在两项检查同时在途时停止，共两帧。两项可逆序到达和回填，实际重叠仍按开始、结束时间验算。
 
 ## Home 两份原文的订阅对照
 
@@ -39,7 +95,8 @@ Q='Which supplier can deliver before the June 8 opening? Identify what is missin
 A='Quote A: delivery June 6, installation time not confirmed.'
 C='Quote B: delivery June 9, setup included.'
 python3 -B "$F" home --bundle "$B" --sha256 "$H" --question "$Q" --first "$A" --second "$C"
-python3 -B "$F" home --bundle "$B" --sha256 "$H" --question "$Q" --first "$A" --second "$C" --subagents
+python3 -B "$F" home --bundle "$B" --sha256 "$H" --question "$Q" --first "$A" --second "$C" \
+  --subagents --choices checksAndMain,checksAndMain
 ~~~
 
 脚本先在一次性主机上分别完成两次普通消息提交，再用原始消息标识查找对应的真实签名来源，按 S1、S2 顺序核对原文和接收方后确认。两次准备消息的账本另记在 `setupCalls`。两条命令都可加 `--show-bodies`、`--timeout` 和 `--realtime`。默认暂停检索时钟。勾选仅表示允许，独做与分工由收到问题的主模型决定。按每帧真实请求在另一个终端使用下节的 `answer` 或 `fail` 原样回填。独立验收不要给判断者附带示例答案。
@@ -47,8 +104,9 @@ python3 -B "$F" home --bundle "$B" --sha256 "$H" --question "$Q" --first "$A" --
 | 路径 | 实际提交的上下文 | 正常派发次数 |
 |---|---|---|
 | 未勾选 | 直接比较问题和两份原文 | 1 |
-| 已勾选，规划选择独做 | 仅问题的规划帧，再交两份原文比较 | 2 |
+| 已勾选，规划选择独做 | 规划只见比较类型和原文编号，再交两份原文和获准条件比较 | 2 |
 | 已勾选，规划选择分工 | 规划、分别只收一份原文的两项检查、基于两份原文和检查结果的汇总 | 4 |
+| 已勾选、按段选择且加 `--separate` | 两项检查和汇总 | 3 |
 
 - `SUMMARY.comparisonSteps` 按帧目录名标明 `planner`、`S1`、`S2` 或 `answer`，顺序以 `frames` 为准。脚本在显示每个 `STEP` 前校验对应问题和原文。两项检查可以同时挂起，允许后到先回。用时间戳核对实际重叠。
 - `requestsSent` 核对该比较任务的已派发调用和实际截获帧，排除准备消息。重新打开同一主机后，还会核对任务、派发计数和可见结果。勾选时 `subagents` 记录本次许可，`visibleRequestsSent` 来自仍可查看的 Home 回执。未勾选时旧版 Home 回执未提供后两个字段。
@@ -59,22 +117,22 @@ python3 -B "$F" home --bundle "$B" --sha256 "$H" --question "$Q" --first "$A" --
 ## 真实时钟和关闭检索的对照
 
 - `--realtime` 让主机使用正常检索时钟，人工判断和回填也消耗规划及协作时间。默认人工模式在等待时暂停注入的检索时钟。两种模式下 `--timeout` 都单独限制每帧的回填等待时间。即使给它设了 300 秒，真实时钟下的子任务仍可能先被主机取消。
-- `--no-lookup` 同时省去普通检索和额外子任务授权。未指定 `--grants` 时自动使用 `none`，显式指定其他值会在启动前拒绝。`--grants none` 单独使用时仍允许模型对消息中的材料提出分工。`--solo` 保留实际传入的值，关闭检索不会自动把它改成真。
+- `--no-lookup` 同时省去普通检索和额外子任务授权。未指定 `--grants` 时自动使用 `none`，显式指定其他值会在启动前拒绝。`--grants none` 只控制组件授权，仍可配合明确的本条共享或逐段选择来复验分工。`--solo` 保留实际传入的值，关闭检索不会自动把它改成真。
 - 两个开关可独立使用或叠加，也都能配合 `--api`。主机在第一帧前写入 `mode.json`，脚本核对 `realtime` 和 `noLookup` 两个布尔值，再与最终 `SUMMARY` 对照。旧包缺少标记时仅支持默认设置。
 
 ~~~sh
 python3 -B "$F" run --bundle "$B" --sha256 "$H" --no-lookup \
   --question 'What is 13 times 7?'
-python3 -B "$F" run --bundle "$B" --sha256 "$H" --realtime --grants both \
+python3 -B "$F" run --bundle "$B" --sha256 "$H" --realtime --grants both --team --shared \
   --question 'Which titles are common to Tasks and Notes?'
 ~~~
 
 ## 验证 API 请求正文
 
-在上面的 `run` 命令加 `--api`，独做对照另加 `--solo`。保留相同的合成问题、来源授权和测试包。省略 `--api` 时走原订阅夹具。两路都使用隔离环境和合成凭证，均禁止联网。旧版仅订阅的测试包不能代替 API 测试包。
+在上面的 `run` 命令加 `--api`，独做对照把 `--team --shared` 换成 `--solo`。保留相同的合成问题、来源授权和测试包。省略 `--api` 时走原订阅夹具。两路都使用隔离环境和合成凭证，均禁止联网。旧版仅订阅的测试包不能代替 API 测试包。
 
 ~~~sh
-python3 -B "$F" run --api --bundle "$B" --sha256 "$H" --show-bodies \
+python3 -B "$F" run --api --bundle "$B" --sha256 "$H" --show-bodies --team --shared \
   --grants both --question 'List the titles in Tasks and Notes. For each list use pages of two. Which titles are in both lists, and which are unique to each?'
 ~~~
 
@@ -135,7 +193,10 @@ python3 -B scripts/continuity-eval/subagents.py fail "$STEP"
 |---|---|
 | `binaryInvalid`、`mirrorFailed`、`startupFailed` | 测试包、离线组件准备或启动失败 |
 | `modeUnsupported` | 所选计时或检索模式未经主机确认。使用同版本测试包再复验 |
+| `noOriginalPair`、`incompleteAudience`、`invalidAudience` | 本机无法识别两份内嵌原文、条件选择数量不符，或该组合未通过范围校验。尚未提交主机，不会重试或自动补选 |
 | `grantRejected` | 主机明确拒绝本轮只读协作授权，且没有新消息、任务或模型请求 |
+| `sharedInputRequired` | 普通聊天旧格式欠缺本条整题共享确认，主机返回对应的 409，未创建任务或发送请求 |
+| `scopedComparisonRequired` | Home 旧版团队比较欠缺逐段选择，主机预览返回对应的 409，未创建比较任务或发送比较请求 |
 | `sourceUnavailable` | Home 比较尚未提交，`source` 标出 S1 或 S2。`stage=restricted` 表示原聊天正常完成但不允许后续引用，`stage=notFound` 表示签名来源查询没有返回这条原文 |
 | `delegationDeclined` | Home 勾选了 `--subagents`，问题明确要求不分工，主机在分工预检拒绝提案。没有创建比较任务，也没有派发比较请求 |
 | `clarifyDelegation` | 允许分工的勾选与含糊的独做要求存在冲突。用户可在原界面取消勾选或改写问题，再主动核对。未向模型发出请求 |
@@ -150,6 +211,6 @@ python3 -B scripts/continuity-eval/subagents.py fail "$STEP"
 | `operatorTimeout`、`handoffTimeout` | 未及时人工回填或交接超时 |
 | `hostFailed`、`hostTimeout` | 主机已启动，未能按时交付完整报表 |
 
-Home 选源及预览阶段的拒绝（含 `sourceUnavailable`、`delegationDeclined`、`localProcessingOnly`、`privateAudience`、`planningScope`、`additionalSources`）不会输出 `STEP`，`dispatched=0` 只统计比较请求，排除准备合成来源的原聊天。按不同原因记录，不计入比较模型执行失败或选择独做。脚本不会删改原文、换来源或重试。要复核授权与问题的冲突，保留两份可用原文，使用 `home --subagents --question '请自己回答，不要分工。哪家交付更早？'` 并照常提供测试包及其摘要。
+Home 选源及预览阶段的拒绝不会输出 `STEP`，`dispatched=0` 只统计比较请求，排除准备合成来源的原聊天。按不同原因记录，不计入比较模型执行失败或选择独做。脚本不会删改原文、换来源或重试。要复核旧实现中授权与问题的冲突，保留两份可用原文，使用 `home --subagents --legacy-replay --question '请自己回答，不要分工。哪家交付更早？'` 并照常提供测试包及其摘要。
 
 同一问题先独做再允许分工时，保持 `--grants` 一致。仅对明确授权的合成材料使用 `--show-bodies`。检查两路各自的输入、开销和答案，不能把主机拒绝一次授权记成模型选择独做。

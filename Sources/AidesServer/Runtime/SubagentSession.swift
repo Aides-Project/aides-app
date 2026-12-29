@@ -15,6 +15,10 @@ extension SubagentSession {
         """
         let plan = try policy(job: nil, round: round, instructions: instructions,
                               packet: SubagentProtocol.json(jobs.map(\.update)), references: [])
+        return try await coordinationCommand(plan, round: round)
+    }
+
+    func coordinationCommand(_ plan: DispatchPolicy, round: Int) async throws -> SubagentProtocol.Instruction {
         let output = try await withThrowingTaskGroup(of: String.self) { group in
             group.addTask { try await receive(plan) }
             group.addTask {
@@ -28,7 +32,7 @@ extension SubagentSession {
         return try SubagentProtocol.instruction(output, local: model.kind.isLocal)
     }
 
-    private func stop(_ job: SubagentJob) async throws {
+    func stop(_ job: SubagentJob) async throws {
         let p = job.progress
         do { try await store.updateSubagent(claim, event: .finish(p.id, .cancelled, round: p.round)) }
         catch is ObsoleteAttempt {

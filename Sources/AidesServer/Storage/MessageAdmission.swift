@@ -46,6 +46,18 @@ extension ServerState {
         reply.handoffID = handoff?.id
         reply.handoffDigest = try handoff?.digest()
         if let selection = input.selection {
+            if selection.sharedSubagentInput != nil {
+                guard input.requestID != nil, selection.delivery == nil,
+                      selection.sharedSubagentInput?.matches(message.text) == true,
+                      selection.subagents == true, selection.lookup
+                else { throw Abort(.conflict, reason: SharedSubagentGrant.notice) }
+            }
+            if let delivery = selection.delivery {
+                guard selection.scopedComparisonOnly, input.requestID != nil,
+                      input.cloudPreferenceRevision == nil, input.expectedApproval == nil,
+                      delivery.permitsInline(message.text, local: model.kind.isLocal)
+                else { throw Abort(.badRequest, reason: TurnOmission.audienceNotice) }
+            }
             if selection.subagents == true {
                 guard let route = input.expectedRoute, route == ChatModelRoute(model, in: app),
                       input.modelID == model.id, attachments.isEmpty, input.targetDevice == nil,
@@ -77,7 +89,7 @@ extension ServerState {
         request.projectWork = projectWork
         request.sensitiveReply = input.sensitiveReply
         request.handoffDigest = reply.handoffDigest
-        let messageOnly = homeResearch != nil || input.selection?.limitedToMessage == true
+        let messageOnly = homeResearch != nil || input.selection?.limitedToMessage == true || input.selection?.delivery != nil
         if !messageOnly {
             let turn = try Policy().resolveTurn(request, text:message.text, selected:input.targetDevice, cloud:!model.kind.isLocal,
                                                sender:input.senderDescription, hostInfo:hostInfo, in:self)

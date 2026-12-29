@@ -107,6 +107,14 @@ final class OfflineSubagentSession: Sendable {
     let realtime: Bool
     let noLookup: Bool
     let comparison: OfflineHomeComparison?
+    let scope: OfflineComparisonScope?
+    enum InputMode: String { case reviewRequired, sharedInput, legacyReplay }
+    let inputMode: InputMode?
+
+    static func start(home: Bool = false) throws -> OfflineSubagentSession? {
+        do { return try OfflineSubagentSession(home: home) }
+        catch is OfflineComparisonScope.Refusal { return nil } // Zero-frame diagnostic already published.
+    }
 
     init(home: Bool = false) throws {
         let env = ProcessInfo.processInfo.environment
@@ -120,8 +128,15 @@ final class OfflineSubagentSession: Sendable {
               let mode = env["AIDES_SUBAGENT_SOLO"], ["1", "0"].contains(mode)
         else { throw Failure.invalidSession }
         root = try Directory(path)
-        guard let input = try root.read("question.txt", limit: 4096) else { throw Failure.invalidSession }
-        question = input
+        let separate = env["AIDES_SUBAGENT_AUDIENCE"] == "3"
+        let scoped = separate || env["AIDES_SUBAGENT_AUDIENCE"] == "2"
+        let marker = env["AIDES_SUBAGENT_INPUT"]
+        let choice = marker.flatMap(InputMode.init(rawValue:))
+        guard marker == choice?.rawValue, !home || choice != .sharedInput else { throw Failure.invalidSession }
+        inputMode = choice
+        let file = scoped ? "draft.txt" : (choice == nil ? "question.txt" : "team-input.txt")
+        guard let input = try root.read(file, limit: scoped ? 32_768 : 4096)
+        else { throw Failure.invalidSession }
         self.grants = grants
         solo = mode == "1"
         route = billing
@@ -146,8 +161,30 @@ final class OfflineSubagentSession: Sendable {
         } else {
             comparison = nil
         }
+        let team = home ? comparison?.team == true : mode == "0" && env["AIDES_SUBAGENT_NO_LOOKUP"] != "1"
+        guard (choice != nil) == (team && !scoped) else { throw Failure.invalidSession }
+        if let choice { flags[choice.rawValue] = true }
+        if scoped { flags["scoped"] = true }
+        if separate { flags["separate"] = true }
         try root.publish(AppJSON.encoder().encode(flags), as: "mode.json")
         try root.publish(Data("started".utf8), as: "started.txt")
+        if scoped {
+            guard !noLookup, grants == "none", !solo, comparison?.team != false,
+                  let choices = try root.read("choices.json", limit: 2048) else { throw Failure.invalidSession }
+            do {
+                let approval = try OfflineComparisonScope(input, home: comparison, choices: choices, separate: separate)
+                scope = approval
+                question = approval.delivery.question(for: .answer)
+                try root.publish(AppJSON.encoder().encode(approval.layout), as: "scope.json")
+            } catch let issue as OfflineComparisonScope.Refusal {
+                let result = Diagnostic(kind: issue.rawValue, status: nil, pairedReply: nil, dispatched: 0, frames: [])
+                try root.publish(AppJSON.encoder().encode(result), as: "diagnostic.json")
+                throw issue
+            }
+        } else {
+            scope = nil
+            question = input
+        }
     }
 
     // Count the union of operator waits once. Timestamped transport intervals
@@ -195,6 +232,15 @@ final class OfflineSubagentSession: Sendable {
     func handoff(_ body: Data, progress: TaskProgressPage,
                  published: @Sendable () async throws -> Void = {},
                  ready: @Sendable () -> Bool = { true }) async throws -> SubagentAPI.Reply {
+        guard inputMode != .reviewRequired else {
+            state.withLock { $0.invalid = true }
+            throw Failure.invalidSession
+        }
+        do { try scope?.validate(body) }
+        catch {
+            state.withLock { $0.invalid = true }
+            throw Failure.invalidSession
+        }
         let digest = LocalImport.digest(body)
         let (index, name) = state.withLock { state in
             let index = state.frames.count
@@ -253,6 +299,10 @@ final class OfflineSubagentSession: Sendable {
     struct Summary: Encodable {
         let realtime: Bool
         let noLookup: Bool
+        let scoped: Bool?
+        let separate: Bool?
+        let sharedInput: Bool?
+        let legacyReplay: Bool?
         let route: SubagentFixture.Route
         let taskID: UUID
         let status: WorkStatus
@@ -290,6 +340,7 @@ final class OfflineSubagentSession: Sendable {
     }
 
     enum HomeRefusal: String {
+        case scopedComparisonRequired
         case delegationDeclined, clarifyDelegation, cloudRangeReview, localProcessingOnly, privateAudience, planningScope, additionalSources, confirmationRejected
     }
 
@@ -302,7 +353,8 @@ final class OfflineSubagentSession: Sendable {
     }
 
     func rejected(_ issue: SubagentFixture.AdmissionFailure) throws {
-        guard state.withLock({ $0.frames.isEmpty }) else { throw Failure.invalidSession }
+        guard state.withLock({ $0.frames.isEmpty && !$0.invalid }) else { throw Failure.invalidSession }
+        if issue == .sharedInputRequired && inputMode != .reviewRequired { throw Failure.invalidSession }
         let result = Diagnostic(kind: issue.rawValue, status: nil, pairedReply: nil, dispatched: 0, frames: [])
         try root.publish(AppJSON.encoder().encode(result), as: "diagnostic.json")
     }
@@ -350,7 +402,11 @@ final class OfflineSubagentSession: Sendable {
             try root.publish(AppJSON.encoder().encode(result), as: "diagnostic.json")
             return
         }
-        let summary = Summary(realtime: realtime, noLookup: noLookup, route: route, taskID: report.taskID,
+        let summary = Summary(realtime: realtime, noLookup: noLookup, scoped: scope == nil ? nil : true,
+                              separate: scope?.delivery.version == 3 ? true : nil,
+                              sharedInput: inputMode == .sharedInput ? true : nil,
+                              legacyReplay: inputMode == .legacyReplay ? true : nil,
+                              route: route, taskID: report.taskID,
                               status: report.status, grants: grants, solo: solo,
                               answer: report.answer, calls: report.calls, receipts: report.receipts, events: report.events,
                               frames: frames, peakInFlight: peak)
@@ -362,12 +418,23 @@ final class OfflineSubagentSession: Sendable {
     ProcessInfo.processInfo.environment["AIDES_SUBAGENT_HANDOFF"] == "synthetic"))
 struct SubagentExchange {
     @Test func handoff() async throws {
-        let session = try OfflineSubagentSession()
+        guard let session = try OfflineSubagentSession.start() else { return }
+        if session.inputMode == .legacyReplay {
+            try await SharedSubagentGrant.$allowReplay.withValue(true) { try await run(session) }
+        } else {
+            try await run(session)
+        }
+    }
+
+    private func run(_ session: OfflineSubagentSession) async throws {
         do {
             let report = try await SubagentFixture.observe(session.question, grants: session.grants,
-                solo: session.solo, clock: session.clock, billing: session.route, noLookup: session.noLookup) { body, progress in
+                solo: session.solo, clock: session.clock, billing: session.route,
+                noLookup: session.noLookup, delivery: session.scope?.delivery,
+                shareInput: session.inputMode == .sharedInput) { body, progress in
                 try await session.handoff(body, progress: progress)
             }
+            guard session.inputMode != .reviewRequired else { throw OfflineSubagentSession.Failure.invalidSession }
             try session.finish(report)
         } catch let issue as SubagentFixture.AdmissionFailure {
             try session.rejected(issue)

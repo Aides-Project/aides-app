@@ -13,7 +13,7 @@ enum SubagentFixture {
 
     // Only report an admission rejection when the disposable host has neither
     // accepted a run nor dispatched anything. Never retry with weaker consent.
-    enum AdmissionFailure: String, Error { case grantRejected, sourceConflict, notAdmitted, notClaimed }
+    enum AdmissionFailure: String, Error { case sharedInputRequired, grantRejected, sourceConflict, notAdmitted, notClaimed }
 
     struct Receipt: Encodable, Sendable {
         let id: UUID
@@ -31,6 +31,25 @@ enum SubagentFixture {
         let snapshot: ServerState
     }
 
+    // Only the named pre-review tests exercise historical inline prompts.
+    // All normal fixture calls and manual relays use the live admission path.
+    static func historicalRun(_ question: String, grants: String, solo: Bool = false,
+                              provider: @escaping @Sendable (Data) async throws -> String) async throws -> Report {
+        try await historicalObserve(question, grants: grants, solo: solo, clock: .init()) { body, _ in
+            .text(try await provider(body))
+        }
+    }
+
+    static func historicalObserve(_ question: String, grants: String, solo: Bool, clock: LookupClock,
+                        billing: Route = .subscription, verifyRefusal: String? = nil,
+                        setup: @escaping @Sendable (RealComponentFixture, ClaimedReply) async throws -> Void = { _, _ in },
+                        provider: @escaping @Sendable (Data, TaskProgressPage) async throws -> SubagentAPI.Reply) async throws -> Report {
+        try await SharedSubagentGrant.$allowReplay.withValue(true) {
+            try await observe(question, grants: grants, solo: solo, clock: clock, billing: billing,
+                              verifyRefusal: verifyRefusal, shareInput: false, setup: setup, provider: provider)
+        }
+    }
+
     static func run(_ question: String, grants: String = "both", solo: Bool = false, clock: LookupClock = .init(),
                     setup: @escaping @Sendable (RealComponentFixture, ClaimedReply) async throws -> Void = { _, _ in },
                     provider: @escaping @Sendable (Data) async throws -> String) async throws -> Report {
@@ -38,7 +57,8 @@ enum SubagentFixture {
     }
 
     static func submit(_ question: String, fixture f: RealComponentFixture, grants: String = "both", solo: Bool = false,
-                       billing: Route = .subscription, noLookup: Bool = false, verifyRefusal: String? = nil)
+                       billing: Route = .subscription, noLookup: Bool = false, verifyRefusal: String? = nil,
+                       delivery: ComparisonDelivery? = nil, shareInput: Bool = true)
         async throws -> (ClaimedReply, [RealComponentFixture.Enabled], ServerState) {
         try #require(["both", "tasks", "notes", "none"].contains(grants))
         guard !noLookup || grants == "none" else { throw SubagentAPI.Failure.invalidFixture }
@@ -70,6 +90,15 @@ enum SubagentFixture {
         consent.lookup = !noLookup
         consent.approved = selected.map(\.connector)
         if !solo && !noLookup { consent.subagents = true }
+        if consent.subagents == true && shareInput && delivery == nil {
+            consent.sharedSubagentInput = SharedSubagentInput(question)
+        }
+        if let delivery {
+            guard !solo, !noLookup, grants == "none", selected.isEmpty,
+                  delivery.isValid(question: question, originals: delivery.originals, mode: .inline)
+            else { throw SubagentAPI.Failure.invalidFixture }
+            consent.delivery = delivery
+        }
         let input = NewMessage(text: question, modelID: route.modelID, approveCloud: true,
             cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil, toolkitResourceID: nil,
             toolkitMailAccountID: nil, selection: noLookup ? nil : consent, expectedRoute: route, requestID: UUID())
@@ -86,6 +115,9 @@ enum SubagentFixture {
             // Match only the host's explicit read-only refusal. A generic
             // conflict (e.g. stale route) must never count as a grant check.
             if let abort = error as? Abort {
+                if abort.status.code == 409, abort.reason == SharedSubagentGrant.notice {
+                    throw AdmissionFailure.sharedInputRequired
+                }
                 if consent.subagents == true, abort.status.code == 409,
                    ["Remove the read-only checks or review this message and its sources.",
                     "Review the model and sources for these read-only checks."].contains(abort.reason) {
@@ -103,12 +135,18 @@ enum SubagentFixture {
     }
 
     static func observe(_ question: String, grants: String, solo: Bool, clock: LookupClock, billing: Route = .subscription,
-                        noLookup: Bool = false, verifyRefusal: String? = nil,
+                        noLookup: Bool = false, verifyRefusal: String? = nil, delivery: ComparisonDelivery? = nil,
+                        shareInput: Bool = true,
                         setup: @escaping @Sendable (RealComponentFixture, ClaimedReply) async throws -> Void = { _, _ in },
                         provider: @escaping @Sendable (Data, TaskProgressPage) async throws -> SubagentAPI.Reply) async throws -> Report {
         return try await RealComponentFixture.isolated(syntheticSubscription: billing == .subscription,
                                                        syntheticResponses: billing == .openai) { f in
-            let (claim, sources, initial) = try await submit(question, fixture: f, grants: grants, solo: solo, billing: billing, noLookup: noLookup, verifyRefusal: verifyRefusal)
+            let (claim, sources, initial) = try await submit(question, fixture: f, grants: grants, solo: solo,
+                billing: billing, noLookup: noLookup, verifyRefusal: verifyRefusal, delivery: delivery, shareInput: shareInput)
+            if let delivery {
+                let admitted = await f.service.store.snapshot()
+                try #require(admitted.context.requests[claim.run.id]?.selection?.delivery == delivery)
+            }
             let selected = sources.filter { grants == "both" || grants == $0.package.rawValue }
             let service = f.service
             try await setup(f, claim)

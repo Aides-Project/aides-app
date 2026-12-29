@@ -104,6 +104,8 @@ public struct TurnSelection: Codable, Sendable {
     /// A separate, one-turn grant for additional read-only requests to this
     /// same model. Lookup consent alone never opts a cloud recipient in.
     public var subagents: Bool?
+    package var delivery: ComparisonDelivery?
+    package var sharedSubagentInput: SharedSubagentInput?
     /// Restrict evidence to this submission's selected copies and files.
     /// An absent value preserves existing requests and their encoded digests.
     public var selectedOnly: Bool?
@@ -127,7 +129,7 @@ extension TurnSelection {
     package var limitedToMessage: Bool { messageOnly == true || preferredName != nil }
 
     private var noOtherSources: Bool {
-        !lookup && subagents != true && approved.isEmpty && documents.isEmpty && selectedOnly != true &&
+        delivery == nil && sharedSubagentInput == nil && !lookup && subagents != true && approved.isEmpty && documents.isEmpty && selectedOnly != true &&
             approvePreference != true && skill == nil && reference == nil && workspaceSources == nil && reviewedInterval == nil &&
             handoffChatID == nil && record == nil && approveRecord != true && canvasSummary == nil &&
             canvasRevision == nil && reportCanvas == nil && analysisConnector == nil && analysisDocuments == nil
@@ -282,6 +284,9 @@ public struct ContextOptions: Codable, Sendable {
     public let analysisWorkerLimit: Int?
     /// A missing or unknown version must never enable the cloud control.
     public var subagentVersion: Int?
+    package var comparisonVersion: Int?
+    package var sharedSubagentVersion: Int?
+    package var supportsSeparateChecks: Bool?
     public let supportsWorkspaceSearch: Bool?
     public let supportsSelectedOnly: Bool?
     public let supportsMessageOnly: Bool?

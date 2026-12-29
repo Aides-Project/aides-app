@@ -74,6 +74,31 @@ struct DispatchPolicy: Sendable {
                                                    audience: inputAudience(pin)) {
                 throw StorageError(issue)
             }
+            // A local team still has separate recipients. A steered
+            // cloud turn was checked above only for its original question.
+            if let delivery = state.context.requests[claim.run.id]?.selection?.delivery {
+                guard !claim.isHomeResearch, plan.inlineComparison != nil,
+                      let original = state.app.chats.first(where: { $0.id == claim.chatID })?
+                        .messages.first(where: claim.run.matches),
+                      delivery.permitsInline(original.text, local: model.kind.isLocal) else {
+                    throw StorageError(TurnOmission.audienceNotice)
+                }
+                try validateInlineComparison(in: state)
+            } else if plan.inlineComparison != nil {
+                throw ObsoleteAttempt()
+            } else if !claim.isHomeResearch, let pin = state.context.requests[claim.run.id],
+               model.kind.isLocal ? pin.basis?.subagentVersion != nil : !plan.input.userUpdates.isEmpty {
+                guard let original = state.app.chats.first(where: { $0.id == claim.chatID })?
+                    .messages.first(where: claim.run.matches),
+                    !ModelInputAudience.isRestricted(original.text, updates: plan.input.userUpdates)
+                else { throw StorageError(TurnOmission.audienceNotice) }
+            }
+            if !claim.isHomeResearch, let pin = state.context.requests[claim.run.id],
+               pin.basis?.subagentVersion != nil, pin.selection?.delivery == nil {
+                guard let original = state.app.chats.first(where: { $0.id == claim.chatID })?
+                    .messages.first(where: claim.run.matches) else { throw ObsoleteAttempt() }
+                try pin.checkTeamInput(original.text, local: model.kind.isLocal)
+            }
             if claim.isHomeResearch { try validateHomeResearchPlan(in: state) }
             if let pin = state.context.requests[claim.run.id], pin.usesPreferredName {
                 try validatePreferredName(pin, in: state)
@@ -158,6 +183,25 @@ struct DispatchPolicy: Sendable {
     private func matchesAcceptedMessage(_ state: ServerState) throws -> Bool {
         let message = plan.input.currentMessage
         guard message.sourceMessageID == claim.origin else { return false }
+        if claim.isHomeResearch, let comparison, let pin = state.context.requests[claim.run.id],
+           let delivery = pin.homeResearch?.delivery {
+            // Derive each input again from the frozen grant and original.
+            guard pin.comparisonConsent == .v2, subagentSource == nil,
+                  let chat = state.app.chats.first(where: { $0.id == claim.chatID }),
+                  let accepted = chat.messages.first(where: claim.run.matches),
+                  LocalImport.digest(Data(accepted.text.utf8)) == claim.run.inputDigest,
+                  accepted.text.utf8.elementsEqual(delivery.question(for: .answer).utf8)
+            else { return false }
+            let role: ComparisonDelivery.Role
+            switch comparison.source {
+            case 0: role = .planning
+            case 1: role = .first
+            case 2: role = .second
+            case nil: role = .answer
+            default: return false
+            }
+            return delivery.question(for: role).utf8.elementsEqual(message.text.utf8)
+        }
         guard !claim.isHomeResearch, subagent?.id != nil else {
             return subagentSource == nil && LocalImport.digest(Data(message.text.utf8)) == claim.run.inputDigest
         }
@@ -199,7 +243,9 @@ struct DispatchPolicy: Sendable {
                       input.blocks.isEmpty, input.attachments.isEmpty, input.userUpdates.isEmpty,
                       input.preference == nil else { throw invalid }
             }
-            guard try matchesAcceptedMessage(state),
+            // The scoped stage has already reconstructed the accepted
+            // original, controls, references and exact role-specific bytes.
+            guard try plan.inlineComparison != nil || matchesAcceptedMessage(state),
                   model.kind.isLocal || (input.attachments.isEmpty && !input.localOnly),
                   pin == nil || (plan.dependencies.taskID == claim.run.id &&
                       plan.dependencies.attemptID == claim.owner.attemptID &&

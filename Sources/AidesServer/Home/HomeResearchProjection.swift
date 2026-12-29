@@ -13,10 +13,10 @@ extension ServerState {
             guard runs.indices.contains(index) else { return nil }
             let run = runs[index]
             guard let pin = context.requests[run.id], pin.homeResearch != nil, pin.deviceID == device else { return nil }
-            if pin.homeResearch?.subagents == .v1, checks == nil {
+            if pin.comparisonConsent != nil, checks == nil {
                 let rows = context.calls.values.lazy.filter { call in
                     call.subagent != nil && call.purpose == .lookup &&
-                        context.requests[call.taskID]?.homeResearch?.subagents == .v1
+                        context.requests[call.taskID]?.comparisonConsent != nil
                 }
                 checks = Dictionary(grouping: rows, by: \.taskID)
             }
@@ -115,10 +115,17 @@ extension ServerState {
             $0.taskID == summary.id && $0.attemptID == attempt && $0.purpose == .lookup &&
                 $0.modelID == pin.modelID && $0.dispatchedAt != nil
         }
-        guard let planner = checks.first(where: { $0.subagent?.researchSource == 0 }),
-              let decision = planner.researchResultDigest, planner.receivedAt != nil else { return nil }
-        if decision == (try TaskBasis.fingerprint(["action": "solo"])) {
-            return checks.count == 1 && record.display.subagents == nil ? .solo : nil
+        if pin.requiresSeparateHomeChecks {
+            // Never infer direct or solo from a missing planner. A fixed pair
+            // must have been recorded on this attempt before synthesis.
+            guard let rows = record.display.subagents,
+                  HomeComparison.separateOutcome(rows, calls: checks) else { return nil }
+        } else {
+            guard let planner = checks.first(where: { $0.subagent?.researchSource == 0 }),
+                  let decision = planner.researchResultDigest, planner.receivedAt != nil else { return nil }
+            if decision == (try TaskBasis.fingerprint(["action": "solo"])) {
+                return checks.count == 1 && record.display.subagents == nil ? .solo : nil
+            }
         }
         guard record.subagentAttempt == attempt, let rows = record.display.subagents,
               rows.count == 2, Set(rows.compactMap(\.sourceOrdinal)) == [1, 2],

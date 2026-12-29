@@ -89,7 +89,7 @@ struct SubagentRevisionFollowTests {
     @Test(arguments: [false, true])
     func lateSiblingCannotBlockAnAuthorizedCorrectionOrExpandItsScope(_ crossSource: Bool) async throws {
         let receiver = Receiver(crossSource: crossSource)
-        let result = try await SubagentFixture.observe(SubagentRevisionTests.question, grants: "none", solo: false,
+        let result = try await SubagentFixture.historicalObserve(SubagentRevisionTests.question, grants: "none", solo: false,
             clock: .init(), billing: .openai, setup: { await receiver.prepare($0, $1) }) { body, _ in
                 try await receiver.respond(body)
             }

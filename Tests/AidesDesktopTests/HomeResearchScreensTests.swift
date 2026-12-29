@@ -14,7 +14,10 @@ struct HomeResearchScreensTests {
         let path = try #require(ProcessInfo.processInfo.environment["AIDES_HOME_RESEARCH_EVIDENCE"])
         try #require(path.hasPrefix("/") && !CloudPreviewData.isPreview)
         let directory = URL(fileURLWithPath: path, isDirectory: true)
-        let subagents = ProcessInfo.processInfo.environment["AIDES_HOME_RESEARCH_SUBAGENTS"] == "1"
+        // Dedicated static pass for the choice and cost labels. This does not
+        // depend on the accessibility implementation of the editor's picker.
+        let separateOnly = ProcessInfo.processInfo.environment["AIDES_HOME_RESEARCH_SEPARATE_ONLY"] == "1"
+        let subagents = separateOnly || ProcessInfo.processInfo.environment["AIDES_HOME_RESEARCH_SUBAGENTS"] == "1"
         let onlyComparisons = subagents || ProcessInfo.processInfo.environment["AIDES_HOME_RESEARCH_COMPARISONS_ONLY"] == "1"
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let app = AXUIElementCreateApplication(getpid())
@@ -34,7 +37,7 @@ struct HomeResearchScreensTests {
             domain["aides.language"] = language.rawValue
             arguments.setVolatileDomain(domain, forName: UserDefaults.argumentDomain)
             for compact in [true, false] {
-                if onlyComparisons && !compact { continue }
+                if onlyComparisons && !compact && !subagents { continue }
                 let suite = "home-research-\(UUID().uuidString)"
                 let defaults = try #require(UserDefaults(suiteName: suite))
                 defer { defaults.removePersistentDomain(forName: suite) }
@@ -45,6 +48,11 @@ struct HomeResearchScreensTests {
                 let localization = DesktopLocalization(preferences: defaults)
                 localization.language = language
                 try await DesktopLocalization.$shared.withValue(localization) {
+                    if separateOnly {
+                        try await compare(english: english, defaults: defaults, in: directory, subagents: true,
+                                          compact: compact, coverage: .both, separate: true)
+                        return
+                    }
                     if !onlyComparisons {
                         try await exercise(english: english, compact: compact, defaults: defaults, in: directory)
                         if compact {
@@ -52,9 +60,10 @@ struct HomeResearchScreensTests {
                                                in: directory, cancelAfterConfirmation: true)
                         }
                     }
-                    if compact {
-                        try await compare(english: english, defaults: defaults, in: directory, subagents: subagents)
-                        if subagents {
+                    if compact || subagents {
+                        try await compare(english: english, defaults: defaults, in: directory, subagents: subagents,
+                                          compact: compact)
+                        if subagents && compact {
                             try await checks(english: english, defaults: defaults, in: directory)
                             for coverage: HomeComparisonRecord in [.firstOnly, .both] {
                                 try await compare(english: english, defaults: defaults, in: directory,
@@ -268,8 +277,9 @@ struct HomeResearchScreensTests {
     /// The two messages have identical titles and opening lines. The dates
     /// at the very end decide which quote can meet the deadline.
     private func compare(english: Bool, defaults: UserDefaults, in directory: URL, subagents: Bool,
-                         coverage: HomeComparisonRecord = .solo) async throws {
-        let requestCount = coverage == .solo ? 2 : 4
+                         compact: Bool = true, coverage: HomeComparisonRecord = .solo,
+                         separate: Bool = false) async throws {
+        let requestCount = separate ? 3 : coverage == .solo ? 2 : 4
         let id = UUID(), device = PairedDevice(name: "Studio")
         let workspace = try isolatedWorkspace(id, device: device)
         let question = english ? "Which quote leaves a full day to set up before June 8?"
@@ -315,7 +325,8 @@ struct HomeResearchScreensTests {
         func snapshot() -> HomeAgentSnapshot {
             var home = HomeAgentSnapshot(workspaceID: id, revision: workspace.state.revision + (visible ? 0 : 1))
             home.researchComparison = true
-            if subagents { home.researchSubagentVersion = HomeSubagentConsent.v1.version }
+            if subagents { home.researchSubagentVersion = HomeSubagentConsent.v2.version }
+            if separate && previewProbe.canCheckSeparately { home.researchSeparateChecks = true }
             home.research = visible ? accepted : []
             return home
         }
@@ -328,7 +339,8 @@ struct HomeResearchScreensTests {
         }, detail: { reference in
             let summary = try #require(snapshot().research?.first)
             try #require(summary.reference == reference)
-            var detail = HomeResearchDetail(summary: summary, question: question, answer: answer, materials: materials)
+            var detail = HomeResearchDetail(summary: summary, question: previewProbe.acceptedQuestion ?? question,
+                                            answer: answer, materials: materials)
             detail.comparisonRecord = subagents ? coverage : .direct
             return detail
         }, cancel: { _ in throw CancellationError() }, search: { input in
@@ -337,11 +349,19 @@ struct HomeResearchScreensTests {
             searches += 1
             return visible ? materials : []
         }, comparePreview: { input in
-            try #require(visible && input.chatID == target.id && input.question == question)
-            if previewProbe.additional && input.subagents == .v1 {
+            try #require(visible && input.chatID == target.id)
+            if input.subagents != nil {
+                let delivery = try #require(input.delivery)
+                #expect(delivery.question(for: .answer) == input.question)
+                #expect(delivery.conditions.map(\.text) == [question])
+                #expect(!delivery.question(for: .planning).contains(question))
+                let encoded = String(decoding: try AppJSON.encoder().encode(input), as: UTF8.self)
+                #expect(!encoded.contains("Birch82") && !encoded.contains("白桦82"))
+            } else { #expect(input.delivery == nil && input.question == question) }
+            if previewProbe.additional && input.subagents == .v2 {
                 throw ServerError.response(status: 422, message: "Separate the shared question from additional material before using comparison subtasks.")
             }
-            if previewProbe.clarify && input.subagents == .v1 {
+            if previewProbe.clarify && input.subagents == .v2 {
                 throw ServerError.response(status: 422, message: "Check whether the question allows subtasks before comparing these messages.")
             }
             try #require(input.sources == materials.map(\.source) && input.modelID == model.id)
@@ -352,8 +372,11 @@ struct HomeResearchScreensTests {
             return review
         }, compareConfirm: { review in
             try #require(visible && review == previews.last && accepted.isEmpty)
-            try #require(review.proposal.subagents == (subagents ? .v1 : nil))
+            try #require(review.proposal.subagents == (subagents ? .v2 : nil))
+            if separate { try #require(review.proposal.delivery?.separateChecks == true) }
             let request = review.proposal.requestID
+            let question = review.proposal.question
+            previewProbe.acceptedQuestion = question
             let input = ChatSubmission.messageID(device: device.id, chat: target.id, request: request)
             var task = RunSummary(title: question, chatID: target.id, modelID: model.id, inputMessageID: input)
             task.status = .completed
@@ -391,8 +414,63 @@ struct HomeResearchScreensTests {
         let destination = DestinationProbe()
         let content = HomeResearchSheet(workspace: workspace, draft: draft)
             .environment(\.chatMessageNavigation, ChatMessageNavigation { destination.opened.append($0) })
-        let sheet = mount(content, size: .init(width: 390, height: 455), defaults: defaults)
+        let size = compact ? NSSize(width: 390, height: 455) : NSSize(width: 620, height: 560)
+        let sheet = mount(content, size: size, defaults: defaults)
         defer { sheet.close() }
+        if separate {
+            let prefix = (english ? "en-" : "zh-") + (compact ? "compact-" : "wide-") + "separate-"
+            func snapshotMode(_ name: String, _ control: String) async throws {
+                try await capture(sheet, in: directory, name: prefix + name, control: "home-research-" + control)
+            }
+            draft.setComparing(true, in: workspace)
+            draft.query = query
+            await draft.search(in: workspace)
+            for item in materials { draft.toggle(item, in: workspace) }
+            try #require(draft.selection(in: workspace) == materials && draft.separateChecksAvailable(in: workspace))
+            await draft.prepare(in: workspace)
+            try #require(draft.review?.proposal.delivery == nil && draft.review != nil)
+            try await snapshotMode("direct", "review-cost")
+            draft.edit()
+            draft.setSubagents(true, in: workspace)
+            var consent = try #require(draft.comparisonDraft)
+            consent.shareAll()
+            draft.updateComparisonDraft(consent, id: draft.sharingID, in: workspace)
+            await draft.prepare(in: workspace)
+            try #require(draft.review?.proposal.delivery?.separateChecks == false)
+            try await snapshotMode("automatic", "scope")
+            draft.edit(keepingSubagents: true)
+            consent.separateChecks = true
+            draft.updateComparisonDraft(consent, id: draft.sharingID, in: workspace)
+            try #require(draft.canPrepare(in: workspace) && draft.selection(in: workspace) == materials)
+            try await snapshotMode("editor", "usage")
+            await draft.prepare(in: workspace)
+            let stale = try #require(draft.review)
+            try #require(stale.proposal.delivery?.separateChecks == true)
+            try await snapshotMode("review", "review-cost")
+            previewProbe.canCheckSeparately = false
+            await workspace.home.refresh()
+            draft.recover(in: workspace)
+            try #require(!draft.canConfirm(stale, in: workspace) && draft.needsCheckChoice)
+            try await snapshotMode("withdrawn", "use-automatic")
+            #expect(control("home-research-check-choice-notice", in: sheet))
+            #expect(!control("home-research-preview", in: sheet, enabled: true))
+            #expect(draft.comparisonDraft == consent && draft.selection(in: workspace) == materials)
+            #expect(accepted.isEmpty && previews.last == stale)
+            previewProbe.canCheckSeparately = true
+            await workspace.home.refresh()
+            draft.recover(in: workspace)
+            try #require(!draft.canPrepare(in: workspace) && accepted.isEmpty)
+            draft.chooseChecks(separately: true, in: workspace)
+            try #require(draft.comparisonDraft == consent && draft.selection(in: workspace) == materials)
+            await draft.prepare(in: workspace)
+            let current = try #require(draft.review)
+            try #require(current.token != stale.token && current.proposal.delivery == stale.proposal.delivery)
+            await draft.confirm(current, in: workspace)
+            try await waitFor { draft.report(in: workspace)?.answer == answer && !draft.busy }
+            try #require(accepted.count == 1 && accepted.first?.requestsSent == 3)
+            try await snapshotMode("report", "requests")
+            return
+        }
         func save(_ name: String, _ button: String) async throws {
             if coverage != .solo {
                 if name == "report" {
@@ -403,14 +481,20 @@ struct HomeResearchScreensTests {
                 return
             }
             if subagents && !["two", "direct", "enabled", "preview", "expired", "report", "conflict", "local",
-                              "directBlocked", "extra", "privateTeam", "privateDirect", "planningScope"].contains(name) { return }
-            let prefix = english ? "en-compact-compare-" : "zh-compact-compare-"
+                              "directBlocked", "extra", "privateTeam", "privateDirect", "planningScope", "withheld", "scoped"].contains(name) { return }
+            let prefix = (english ? "en-" : "zh-") + (compact ? "compact-" : "wide-") + "compare-"
             try await capture(sheet, in: directory, name: prefix + name, control: "home-research-" + button)
         }
         func press(_ button: String, at site: Testing.SourceLocation = #_sourceLocation) async throws {
             let id = "home-research-" + button
             try await waitFor({ control(id, in: sheet, enabled: true) }, at: site)
             try #require(control(id, in: sheet, press: true), "Couldn't press \(id)", sourceLocation: site)
+        }
+        func shareAll(at site: Testing.SourceLocation = #_sourceLocation) async throws {
+            let key = "comparison-scope-share-all"
+            try await waitFor({ control(key, in: sheet, enabled: true) }, at: site)
+            try #require(control(key, in: sheet, press: true), sourceLocation: site)
+            try await waitFor({ draft.canPrepare(in: workspace) && draft.comparisonDraft?.delivery != nil }, at: site)
         }
         func search() async throws {
             draft.query = query
@@ -467,14 +551,14 @@ struct HomeResearchScreensTests {
             #expect(control("home-research-scope", in: sheet))
             try await press("back")
             try await press("subagents")
-            try await waitFor { draft.subagents == .v1 }
+            try await waitFor { draft.subagents == .v2 }
+            #expect(!draft.canPrepare(in: workspace) && draft.comparisonDraft?.delivery == nil)
             try await save("enabled", "subagents")
             if coverage == .solo {
                 let count = previews.count
                 draft.question = english ? "Only use a local model for this request." : "只在本地模型处理下列信息，不要请求云模型。"
                 try await press("subagents")
-                try await waitFor { draft.subagents == .v1 }
-                try await press("preview")
+                try await waitFor { draft.subagents == .v2 }
                 try await waitFor { draft.localDeliveryConflict && !draft.busy }
                 try await save("local", "subagents")
                 try await press("subagents")
@@ -484,8 +568,7 @@ struct HomeResearchScreensTests {
                 draft.question = question + "\n" + (english ? "This note is for the first reviewer only. Birch."
                                                           : "补充只给第一位助手看。标记是白桦。")
                 try await press("subagents")
-                try await waitFor { draft.subagents == .v1 }
-                try await press("preview")
+                try await waitFor { draft.subagents == .v2 }
                 try await waitFor { draft.audienceConflict && !draft.busy }
                 try await save("privateTeam", "comparison-warning")
                 #expect(!control("home-research-preview", in: sheet, enabled: true))
@@ -497,20 +580,27 @@ struct HomeResearchScreensTests {
                 try await press("edit-question")
                 try await waitFor { control("home-research-compare", in: sheet) }
                 draft.question = question
-                try #require(draft.canPrepare(in: workspace) && !draft.audienceConflict)
+                if draft.needsSharingChoice { try await press("use-direct") }
+                try await waitFor { draft.canPrepare(in: workspace) && !draft.audienceConflict }
                 try await press("compare")
                 try await waitFor { control("home-research-selection-count", in: sheet) }
                 draft.question = question + (english ? " Keep this note hidden from the planner." : " 分派时请勿附带本条备注。")
                 try await press("subagents")
-                try await press("preview")
-                try await waitFor { draft.delegationConflict && !draft.busy }
-                try await save("planningScope", "comparison-warning")
+                try await waitFor { draft.comparisonDraft != nil }
+                var noPlan = try #require(draft.comparisonDraft)
+                for index in noPlan.choices.indices { noPlan.choices[index] = .checksAndMain }
+                draft.updateComparisonDraft(noPlan, id: draft.sharingID, in: workspace)
+                try await waitFor { draft.canPrepare(in: workspace) }
+                try await save("planningScope", "subagents")
                 try await press("subagents")
                 try await waitFor { draft.subagents == nil && !draft.delegationConflict }
-                try #require(draft.canPrepare(in: workspace) && previews.count == count && accepted.isEmpty)
+                if draft.needsSharingChoice { try await press("use-direct") }
+                try await waitFor { draft.canPrepare(in: workspace) }
+                try #require(previews.count == count && accepted.isEmpty)
                 draft.question = question
                 previewProbe.additional = true
                 try await press("subagents")
+                try await shareAll()
                 try await press("preview")
                 try await waitFor { draft.delegationConflict && !draft.busy }
                 try await save("extra", "subagents")
@@ -519,27 +609,52 @@ struct HomeResearchScreensTests {
                 try await waitFor { draft.subagents == nil && !draft.delegationConflict }
                 previewProbe.additional = false
                 try await press("subagents")
-                try await waitFor { draft.subagents == .v1 }
+                try await waitFor { draft.subagents == .v2 }
                 previewProbe.clarify = true
+                try await shareAll()
                 try await press("preview")
                 try await waitFor { draft.delegationConflict && !draft.busy }
-                try #require(draft.selection(in: workspace) == materials && draft.subagents == .v1)
+                try #require(draft.selection(in: workspace) == materials && draft.subagents == .v2)
                 try await save("conflict", "subagents")
                 try await press("subagents")
                 try await waitFor { !draft.delegationConflict && draft.subagents == nil }
                 try #require(draft.failure == nil && draft.review == nil && accepted.isEmpty)
                 previewProbe.clarify = false
+                let original = question + "\n\n" + (english ? "Birch82." : "白桦82。")
+                draft.question = original
                 try await press("subagents")
-                try await waitFor { draft.subagents == .v1 }
+                try await shareAll()
+                var parts = try #require(draft.comparisonDraft)
+                try #require(parts.choices.count >= 2)
+                let last = parts.choices.count - 1
+                parts.choices[last] = .withheld
+                draft.updateComparisonDraft(parts, id: draft.sharingID, in: workspace)
+                try #require(parts.hasWithheld && draft.canPrepare(in: workspace))
+                try await press("preview")
+                try await waitFor { draft.review != nil }
+                try await save("withheld", "confirm")
+                #expect(control("home-research-withheld", in: sheet))
+                #expect(draft.review?.proposal.delivery?.conditions.map(\.text) == [question])
+                try await press("back")
+                try await press("subagents")
+                try await waitFor { draft.needsSharingChoice && draft.subagents == nil }
+                #expect(!control("home-research-preview", in: sheet, enabled: true))
+                #expect(!draft.canPrepare(in: workspace) && draft.question == original)
+                #expect(previews.count == count + 1 && accepted.isEmpty)
+                draft.question = question
+                try await press("subagents")
+                try await waitFor { draft.subagents == .v2 }
             }
             #expect(control("home-research-usage", in: sheet))
+            try await shareAll()
+            try await save("scoped", "preview")
         }
         try await press("preview")
         try await waitFor { draft.review != nil }
         let stale = try #require(draft.review)
-        try #require(stale.proposal.subagents == (subagents ? .v1 : nil))
+        try #require(stale.proposal.subagents == (subagents ? .v2 : nil))
         try await save("preview", "confirm")
-        #expect(control("home-research-reviewed-question", in: sheet))
+        #expect(control(subagents ? "comparison-scope-preview" : "home-research-reviewed-question", in: sheet))
         #expect(control("home-research-scope", in: sheet))
         try #require(draft.canConfirm(stale, in: workspace) && accepted.isEmpty)
         // Remove permission while the review is visible. The ordinary chats
@@ -554,6 +669,7 @@ struct HomeResearchScreensTests {
         #expect(!control("home-research-confirm", in: sheet))
         #expect(!control("home-research-remove-0", in: sheet))
         #expect(!control("home-research-reviewed-question", in: sheet))
+        #expect(!control("comparison-scope-preview", in: sheet))
 
         visible = true
         workspace.state.revision += 1
@@ -563,13 +679,15 @@ struct HomeResearchScreensTests {
         try await choose(0)
         try await choose(1)
         if subagents {
-            try #require(draft.subagents == nil)
+            try #require(draft.subagents == nil && draft.needsSharingChoice && !draft.canPrepare(in: workspace))
             try await press("subagents")
-            try await waitFor { draft.subagents == .v1 }
+            try await waitFor { draft.subagents == .v2 }
+            try await shareAll()
         }
         try await press("preview")
         try await waitFor { draft.review != nil }
-        try #require(previews.count == (subagents ? 3 : 2) && draft.review?.token != stale.token)
+        let expectedPreviews = !subagents ? 2 : coverage == .solo ? 4 : 3
+        try #require(previews.count == expectedPreviews && draft.review?.token != stale.token)
         try await press("confirm")
         try await waitFor { draft.report(in: workspace)?.answer == answer && !draft.busy }
         try #require(accepted.count == 1 && draft.report(in: workspace)?.materials == materials)
@@ -647,6 +765,8 @@ struct HomeResearchScreensTests {
     @MainActor private final class PreviewProbe {
         var clarify = false
         var additional = false
+        var acceptedQuestion: String?
+        var canCheckSeparately = true
     }
 
     @MainActor private final class CancellationProbe {

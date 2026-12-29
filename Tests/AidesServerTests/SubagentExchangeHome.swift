@@ -24,6 +24,9 @@ struct OfflineHomeReport: Encodable {
     let route = "subscription"
     let noLookup = false
     let realtime: Bool
+    let scoped: Bool?
+    let separate: Bool?
+    let legacyReplay: Bool?
     let team: Bool
     let withdrawS1: Bool
     let withdrawS2: Bool
@@ -138,7 +141,15 @@ struct HomeSubagentExchange {
     }
 
     @Test func handoff() async throws {
-        let session = try OfflineSubagentSession(home: true)
+        guard let session = try OfflineSubagentSession.start(home: true) else { return }
+        if session.inputMode == .legacyReplay {
+            try await HomeLegacyComparison.$allowReplay.withValue(true) { try await run(session) }
+        } else {
+            try await run(session)
+        }
+    }
+
+    private func run(_ session: OfflineSubagentSession) async throws {
         let input = try #require(session.comparison)
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -166,15 +177,22 @@ struct HomeSubagentExchange {
             return
         }
         let setup = await service.store.snapshot()
+        let delivery = session.scope?.delivery
+        if let delivery {
+            try #require(delivery.isValid(question: session.question, originals: originals.map(\.text), mode: .home))
+        }
         let proposal = HomeResearchProposal(workspaceID: workspace, requestID: UUID(), chatID: destination,
             modelID: model.id, question: session.question, sources: originals.map(\.source),
-            subagents: input.team ? .v1 : nil)
+            subagents: delivery == nil ? (input.team ? .v1 : nil) : .v2, delivery: delivery)
         let review: HomeResearchReview
         do {
             review = try await service.researchPreview(proposal, device: owner)
         } catch let refusal as Abort {
             let reason: OfflineSubagentSession.HomeRefusal
-            if refusal.status == .badRequest, refusal.reason == TurnOmission.cloudRangeNotice {
+            if session.inputMode == .reviewRequired, proposal.subagents == .v1, proposal.delivery == nil,
+               refusal.status == .conflict, refusal.reason == HomeLegacyComparison.notice {
+                reason = .scopedComparisonRequired
+            } else if refusal.status == .badRequest, refusal.reason == TurnOmission.cloudRangeNotice {
                 reason = .cloudRangeReview
             } else if refusal.status == .badRequest, refusal.reason == TurnOmission.localProcessingNotice {
                 reason = .localProcessingOnly
@@ -196,9 +214,11 @@ struct HomeSubagentExchange {
             let after = await service.store.snapshot()
             try #require(after.runs.count == setup.runs.count && after.context.calls.count == setup.context.calls.count)
             try #require(!after.runs.contains { $0.submissionID == proposal.requestID })
+            try #require(after.app.chats.first { $0.id == destination }?.messages.isEmpty == true)
             try session.refusedHomeRequest(reason)
             return
         }
+        guard session.inputMode != .reviewRequired else { throw OfflineSubagentSession.Failure.invalidSession }
         try #require(review.proposal == proposal && review.materials == originals)
         try #require(review.route.method == .chatGPTSubscription && review.route.modelID == model.id)
         let receipt: HomeResearchSummary
@@ -219,6 +239,10 @@ struct HomeSubagentExchange {
         try #require(receipt.reference.requestID == proposal.requestID && receipt.chatID == destination)
         let claim = try #require(try await service.store.claimQueuedReply())
         try #require(claim.isHomeResearch && claim.run.id == receipt.id)
+        if let delivery {
+            let admitted = await service.store.snapshot()
+            try #require(admitted.context.requests[receipt.id]?.homeResearch?.delivery == delivery)
+        }
         let withdrawal = HomeWithdrawal()
         let selected: UUID?
         if let key = input.withdrawal {
@@ -234,7 +258,9 @@ struct HomeSubagentExchange {
         let finished = await service.store.snapshot()
         let calls = finished.context.calls.values.filter { $0.taskID == receipt.id && $0.dispatchedAt != nil }
             .sorted { $0.reservedAt < $1.reservedAt }
-        try #require(calls.count <= (input.team ? 4 : 1))
+        let separate = delivery?.version == 3
+        let limit = separate ? 3 : (input.team ? 4 : 1)
+        try #require(calls.count <= limit)
         try #require(calls.allSatisfy { $0.modelID == model.id && $0.attemptID == claim.owner.attemptID })
         try #require(finished.runs.count == setup.runs.count + 1)
         let reopened = try await SubscriptionBudgetTests.subscriptionHost(host, jobClient: blocked) { "" }
@@ -249,7 +275,7 @@ struct HomeSubagentExchange {
         if withdrawal.complete {
             // The private history vanishes with its original. Count only
             // dispatches already in the ledger. Never expose a hidden reply.
-            try #require(status != .completed && calls.count == 3)
+            try #require(status != .completed && calls.count == limit - 1)
             try #require(!state.researchSummaries(for: owner).contains { $0.id == receipt.id })
             try #require(state.context.requests[receipt.id]?.homeResearch?.answerDigest == nil)
             answer = nil
@@ -267,7 +293,9 @@ struct HomeSubagentExchange {
             answer = detail.answer
             comparisonRecord = detail.comparisonRecord
         }
-        try session.finishHome(.init(realtime: session.realtime, team: input.team,
+        try session.finishHome(.init(realtime: session.realtime, scoped: delivery == nil ? nil : true,
+            separate: separate ? true : nil, legacyReplay: session.inputMode == .legacyReplay ? true : nil,
+            team: input.team,
             withdrawS1: input.withdrawal == "S1", withdrawS2: input.withdrawal == "S2",
             withdrawn: withdrawal.complete ? input.withdrawal : nil, taskID: receipt.id, status: status, answer: answer,
             comparisonRecord: comparisonRecord, subagents: receipt.subagents, requestsSent: calls.count,

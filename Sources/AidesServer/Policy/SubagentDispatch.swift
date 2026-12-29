@@ -23,6 +23,10 @@ struct SubagentDispatch: Codable, Equatable, Sendable {
         let input = plan.input
         let task = policy.claim.run.id
         guard let pin = state.context.requests[task] else { throw ObsoleteAttempt() }
+        if pin.selection?.delivery != nil {
+            guard plan.inlineComparison != nil, round == 1, researchSource == nil,
+                  (id == nil) == (policy.subagentSource == nil) else { throw ObsoleteAttempt() }
+        }
         guard pin.steering.sequence == 0, pin.pendingQuestion == nil else { throw SteeringChanged() }
         guard valid, SubagentGrant.available, pin.permitsSubagents,
               state.context.mail[task] == nil, policy.lookupDeadline != nil, policy.refinement == nil,
@@ -95,7 +99,7 @@ extension ServerState {
     mutating func reserveSubagentCall(_ id: UUID, for claim: ClaimedReply, purpose: ContextPurpose,
                                       modelID: UUID, reviewing: ContextPurpose?, dispatch: SubagentDispatch) throws {
         let task = claim.run.id
-        guard let pin = context.requests[task], pin.permitsSubagents,
+        guard let pin = context.requests[task], pin.selection?.delivery == nil, pin.permitsSubagents,
               dispatch.researchSource == nil,
               pin.steering.sequence == 0, pin.pendingQuestion == nil, context.mail[task] == nil,
               pin.modelID == claim.run.modelID, pin.attemptID == claim.owner.attemptID,
@@ -123,7 +127,15 @@ extension ServerState {
     func validateSubagentCalls() throws {
         try validateComparisonCalls()
         var prior = [UUID: [ModelCallRecord]]()
-        for (id, call) in context.calls where call.subagent != nil || call.subagentSeal != nil {
+        var inline = [UUID: [ModelCallRecord]]()
+        for (id, call) in context.calls {
+            if context.requests[call.taskID]?.selection?.delivery != nil {
+                guard call.dispatchedAt != nil else { throw StorageError("Missing inline dispatch stamp.") }
+                inline[call.taskID, default: []].append(call)
+            } else if call.inlineResultDigest != nil || call.inlineReviewFor != nil {
+                throw StorageError("Missing inline delivery authorization.")
+            }
+            guard call.subagent != nil || call.subagentSeal != nil else { continue }
             if call.subagent?.researchSource != nil { continue }
             guard let job = call.subagent, call.dispatchedAt != nil, call.format == 1, call.operationReview == nil,
                   let pin = context.requests[call.taskID], pin.basis?.subagentVersion == SubagentGrant.version,
@@ -133,5 +145,101 @@ extension ServerState {
             try job.checkSlot(call.purpose, modelID: call.modelID, pin: pin, previous: prior[call.taskID] ?? [])
             prior[call.taskID, default: []].append(call)
         }
+        for (task, rows) in inline {
+            guard let pin = context.requests[task] else { throw ObsoleteAttempt() }
+            try validateInlineCalls(rows, pin: pin)
+        }
+    }
+}
+
+private enum InlineCallSlot: Hashable {
+    case plan, child(UUID), coordinate, answer
+}
+
+extension ServerState {
+    /// A timeout still spends the slot. Check immutable receipts as a set:
+    /// sibling calls may finish out of order and the journal may reload in
+    /// any order. Local reviews use the same slots on a separate model.
+    private func validateInlineCalls(_ rows: [ModelCallRecord], pin: ContextRequest) throws {
+        let invalid = StorageError("Invalid or repeated inline comparison call.")
+        guard let delivery = pin.selection?.delivery, delivery.mode == .inline, pin.homeResearch == nil,
+              delivery.version == 2 || delivery.version == 3, pin.basisVersion == pin.authorizationVersion,
+              let basis = pin.basis, basis.subagentVersion == SubagentGrant.version,
+              rows.count <= (delivery.separateChecks ? 8 : 10), Set(rows.map(\.attemptID)).count == 1
+        else { throw invalid }
+        let reviewer = basis.target.provider.isLocal ? nil : basis.reviewer
+        var calls = [InlineCallSlot: ModelCallRecord]()
+        var reviews = [InlineCallSlot: ModelCallRecord]()
+        var children = Set<UUID>()
+        for row in rows {
+            guard row.taskID == pin.taskID, row.format == 1, row.operationReview == nil,
+                  row.researchResultDigest == nil, row.allowsCombinedQuestion == nil,
+                  (row.purpose == .review) == (row.inlineReviewFor != nil) else { throw invalid }
+            if let digest = row.inlineResultDigest {
+                guard row.purpose == .lookup, row.receivedAt != nil, OperationReviewRules.validDigest(digest)
+                else { throw invalid }
+            }
+            let operation = row.inlineReviewFor ?? row.purpose
+            let slot: InlineCallSlot
+            if let job = row.subagent {
+                guard operation == .lookup, job.researchSource == nil, job.round == 1,
+                      OperationReviewRules.validDigest(job.digest) else { throw invalid }
+                if let id = job.id {
+                    children.insert(id)
+                    slot = .child(id)
+                } else { slot = .coordinate }
+            } else {
+                // A direct pair has no planner, not even a local review of one.
+                guard row.subagentSeal == nil,
+                      operation == .reply || (!delivery.separateChecks && operation == .lookup) else { throw invalid }
+                slot = operation == .lookup ? .plan : .answer
+            }
+            if row.purpose == .review {
+                guard let reviewer, reviewer.provider.isLocal, reviewer.id == row.modelID,
+                      reviews.updateValue(row, forKey: slot) == nil else { throw invalid }
+            } else {
+                guard row.modelID == pin.modelID, calls.updateValue(row, forKey: slot) == nil else { throw invalid }
+            }
+        }
+        guard children.count <= 2, (pin.lookupCount ?? 0) == (calls[.plan] == nil ? 0 : 1) else { throw invalid }
+        if reviewer != nil {
+            for (slot, call) in calls {
+                guard let review = reviews[slot], review.receivedAt != nil, review.subagent == call.subagent
+                else { throw invalid }
+            }
+        }
+        // The reviewed delivery and the two ledger rows authorize the pair.
+        // Absent child calls can reflect cancellation before dispatch.
+        if delivery.separateChecks { return }
+        guard !children.isEmpty || calls[.coordinate] != nil || reviews[.coordinate] != nil ||
+                calls[.answer] != nil || reviews[.answer] != nil else { return }
+        guard let planner = calls[.plan], planner.receivedAt != nil,
+              let choice = try InlineComparisonChoice.lookup(digest: planner.inlineResultDigest),
+              choice == .team || rows.allSatisfy({ $0.subagent == nil }) else { throw invalid }
+    }
+
+    /// Called only within the same reservation transaction as the ledger
+    /// checks. Restarting the parent never creates a second delivery budget.
+    mutating func reserveInlineCall(_ id: UUID, for claim: ClaimedReply, purpose: ContextPurpose,
+                                    modelID: UUID, reviewing: ContextPurpose?, dispatch: SubagentDispatch?) throws {
+        let task = claim.run.id
+        guard !claim.isHomeResearch, context.calls[id] == nil, var pin = context.requests[task],
+              pin.permitsSubagents, pin.modelID == claim.run.modelID, pin.attemptID == claim.owner.attemptID,
+              pin.reviewModelID == claim.reviewModelID, context.mail[task] == nil else { throw ObsoleteAttempt() }
+        let prior = context.calls.values.filter { $0.taskID == task }
+        guard prior.allSatisfy({ $0.attemptID == claim.owner.attemptID && $0.dispatchedAt != nil &&
+            $0.purpose != .reply && ($0.inlineReviewFor != .reply || purpose == .reply) })
+        else { throw ObsoleteAttempt() }
+        var call = ModelCallRecord(owner: claim.owner, purpose: purpose, modelID: modelID)
+        call.inlineReviewFor = reviewing
+        if let dispatch { try call.bindSubagent(dispatch, id: id, pin: pin) }
+        if purpose == .lookup && dispatch == nil {
+            guard pin.selection?.delivery?.separateChecks == false,
+                  consumedLookups(for: task) == 0 else { throw ObsoleteAttempt() }
+            pin.lookupCount = 1
+        }
+        try validateInlineCalls(prior + [call], pin: pin)
+        context.calls[id] = call
+        if purpose == .lookup && dispatch == nil { context.requests[task] = pin }
     }
 }

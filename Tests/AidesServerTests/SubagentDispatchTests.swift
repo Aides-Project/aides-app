@@ -3,6 +3,7 @@ import AidesCore
 @testable import AidesServer
 import Foundation
 import Testing
+import struct Vapor.Abort
 
 struct SubagentDispatchTests {
     private struct Fixture: Sendable {
@@ -65,7 +66,19 @@ struct SubagentDispatchTests {
                 let reviewer = try #require(await service.store.snapshot().app.models.first { $0.supportsLocalReview })
                 try await service.store.update { $0.app.settings.reviewModelID = reviewer.id }
             } else { library = service.localModels }
-            let submission = NewMessage(text: "Compare the launch dates for the north and south teams.",
+            let text = "Compare the launch dates for the north and south teams."
+            if !cloud && granted {
+                let snapshot = await service.store.snapshot()
+                route = try #require(ChatModelRoute(local, in: snapshot.app))
+                var consent = TurnSelection(revision: snapshot.contextRevision ?? 0)
+                consent.modelID = local.id
+                consent.preferenceRevision = snapshot.app.settings.preferenceRevision
+                consent.lookup = true
+                consent.subagents = true
+                selection = consent
+            }
+            if granted { selection?.sharedSubagentInput = SharedSubagentInput(text) }
+            let submission = NewMessage(text: text,
                 modelID: route?.modelID ?? local.id, approveCloud: cloud, cloudPreferenceRevision: nil,
                 computerObservation: nil, attachments: nil, toolkitResourceID: nil, toolkitMailAccountID: nil,
                 selection: selection, expectedRoute: route, requestID: UUID())
@@ -214,7 +227,8 @@ struct SubagentDispatchTests {
         let task = f.pin.taskID
         let restored = try await SubscriptionBudgetTests.subscriptionHost(f.gateway.host) { "" }
         let state = await restored.store.snapshot()
-        #expect(state.runs.first?.status == .waiting)
+        #expect(state.runs.first?.status == .failed)
+        #expect(state.runs.first?.summary().error == RunSummary.reselectForNewMessage)
         #expect(state.subagentCalls(task) == 6 && state.consumedLookups(for: task) == 1)
         #expect(state.app.metrics.requests == 7)
         let receipt = try #require(state.context.calls[coordinator.id])
@@ -226,10 +240,9 @@ struct SubagentDispatchTests {
                                                 with: String(repeating: "b", count: 64))
         damaged.context.calls[coordinator.id] = try AppJSON.decoder().decode(ModelCallRecord.self, from: Data(replaced.utf8))
         #expect(throws: StorageError.self) { try damaged.validateSubagentCalls() }
-        _ = try await restored.resumeTask(task)
-        let next = try #require(try await restored.store.claimQueuedReply())
-        #expect(next.owner.attemptID != f.claim.owner.attemptID)
-        #expect(try await restored.store.hasPriorSubagents(next))
+        await #expect(throws: Abort.self) { _ = try await restored.resumeTask(task) }
+        #expect(try await restored.store.claimQueuedReply() == nil)
+        #expect(state.context.requests[task]?.attemptID == f.claim.owner.attemptID)
         #expect(await restored.store.snapshot().subagentCalls(task) == 6)
     }
 }

@@ -32,6 +32,9 @@ struct WorkspaceView: View {
     @ViewState private var areaSession: AreaSession?
     @ViewState private var documentRequest: ChatDocumentRequest?
     @ViewState private var drafts: [UUID: String] = [:]
+    // Window-local only. Never restore withheld text as a queued follow-up.
+    @ViewState private var comparisonOriginals: [UUID: [ComparisonOriginal]] = [:]
+    @ViewState private var comparisonGuards: [UUID: ComparisonDraftGuard] = [:]
     @ViewState private var draftDestinations: [UUID: ChatView.DraftDestination] = [:]
     @ViewState private var draftAttachments: [UUID: [ChatFileAttachment]] = [:]
     @ViewState private var unsentChats: [DraftChatLocation: Chat] = [.home: DraftChatLocation.home.makeChat()]
@@ -652,6 +655,8 @@ struct WorkspaceView: View {
         }
         .onChange(of: workspace.workspaceResetRevision) {
             drafts.removeAll()
+            comparisonOriginals.removeAll()
+            comparisonGuards.removeAll()
             homeEdits.removeAll()
             homeReading = HomeAgentReading()
             homeProject = nil
@@ -891,13 +896,32 @@ struct WorkspaceView: View {
         let revision = workspace.workspaceResetRevision
         let selection = workspace.turnSelections[pendingChat.id]
         let baseline = ChatReviewBaseline(selection)
+        let protection = comparisonGuards[pendingChat.id] ?? ComparisonDraftGuard()
+        let reviewed = protection.active || approval.shared != nil
+        let original = reviewed ? drafts[pendingChat.id] : nil
+        guard protection.accepts(approval, original: original ?? "") else {
+            workspace.error = ChatComparisonReview.changed
+            return
+        }
         guard !workspace.hasRetiredName(in: pendingChat.id) else { return }
+        if let comparison = approval.comparison {
+            guard let original, comparison.matchesOriginal(original), message.utf8.elementsEqual(comparison.text.utf8)
+            else { workspace.error = ChatComparisonReview.changed; return }
+        }
         let request = ChatRequest.opening(message, in: pendingChat,
             id: createdChatIDs[pendingChat.id] ?? pendingChat.id,
-            selection: selection, attached: !attachments.isEmpty)
+            selection: approval.whole?.choice ?? selection, attached: !attachments.isEmpty)
         guard let id = await workspace.createChat(request),
               workspace.workspaceResetRevision == revision else { return }
         if id != pendingChat.id { createdChatIDs[pendingChat.id] = id }
+        if reviewed {
+            guard (comparisonGuards[pendingChat.id] ?? ComparisonDraftGuard()) == protection,
+                  let current = drafts[pendingChat.id], protection.accepts(approval, original: current),
+                  (draftAttachments[pendingChat.id] ?? []).isEmpty else {
+                workspace.error = ChatComparisonReview.changed
+                return
+            }
+        }
         guard baseline.matches(workspace.turnSelections[pendingChat.id]) else {
             workspace.error = L10n.text("This chat’s sources changed in another window. Close and review them again.")
             return
@@ -906,10 +930,21 @@ struct WorkspaceView: View {
                                    approveCloud: !model.kind.isLocal, attachments: attachments,
                                    draftID: pendingChat.id, approval: approval),
               workspace.workspaceResetRevision == revision else { return }
-        let latest = drafts.removeValue(forKey: pendingChat.id) ?? message
+        if let original, approval.comparison?.hasWithheld == true {
+            comparisonOriginals[id, default: []].append(protection.copy(original))
+        }
+        let latest = drafts.removeValue(forKey: pendingChat.id) ?? original ?? message
+        let remainingGuard = comparisonGuards.removeValue(forKey: pendingChat.id)
         let intended = draftDestinations.removeValue(forKey: pendingChat.id)
         let files = draftAttachments.removeValue(forKey: pendingChat.id) ?? attachments
-        if latest.trimmed != message {
+        if let original {
+            if !latest.utf8.elementsEqual(original.utf8) {
+                comparisonGuards[id] = remainingGuard
+                drafts[id] = latest
+                draftDestinations[id] = intended
+            }
+        } else if latest.trimmed != message {
+            comparisonGuards[id] = remainingGuard
             drafts[id] = latest
             draftDestinations[id] = intended
         }
@@ -1208,6 +1243,10 @@ struct WorkspaceView: View {
             ) : .constant([]),
             composition: composition,
             draftDestination: edit == nil ? Binding(get: { draftDestinations[chat.id] }, set: { draftDestinations[chat.id] = $0 }) : nil,
+            comparisonOriginals: Binding(get: { comparisonOriginals[chat.id, default: []] },
+                                         set: { comparisonOriginals[chat.id] = $0 }),
+            comparisonGuard: edit == nil ? Binding(get: { comparisonGuards[chat.id] ?? ComparisonDraftGuard() },
+                                                   set: { comparisonGuards[chat.id] = $0 }) : nil,
             homeDraft: edit,
             finishHomeEdit: { sent in
                 guard let edit, homeEdits[chat.id] === edit else { return }
