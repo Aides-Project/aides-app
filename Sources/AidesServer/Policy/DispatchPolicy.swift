@@ -71,7 +71,8 @@ struct DispatchPolicy: Sendable {
                let index = chat.messages.firstIndex(where: { $0.id == pin.origin }),
                let issue = TurnOmission.cloudIssue(chat.messages[index].text, prior: chat.messages[..<index],
                                                    messageOnly: pin.basis?.lookupScope == .messageOnly,
-                                                   audience: inputAudience(pin)) {
+                                                   audience: inputAudience(pin),
+                                                   reviewedMessageOnly: pin.selection?.limitedToMessage == true) {
                 throw StorageError(issue)
             }
             // A local team still has separate recipients. A steered

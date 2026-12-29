@@ -42,12 +42,50 @@ struct TurnOmission {
     /// itself. Decide on the user's outer instructions before inspecting a
     /// history address, even for an explicitly approved message-only send.
     static func cloudIssue(_ text: String, prior: ArraySlice<Message>, messageOnly: Bool = false,
-                           audience: Audience = .separatelyReviewed) -> String? {
+                           audience: Audience = .separatelyReviewed, reviewedMessageOnly: Bool = false) -> String? {
         if CloudDeliveryRestriction.applies(to: text) { return localProcessingNotice }
-        if audience != .separatelyReviewed,
-           ModelInputAudience.isRestricted(text, planning: audience != .directAnswer) { return audienceNotice }
         let outer = RecallPolicy.vetoText(RecallPolicy.direct(text, quoteMarker: "\u{fffc}")).lowercased()
-        return unresolvedTransfer(text, outer: outer, prior: prior, messageOnly: messageOnly) ? cloudRangeNotice : nil
+        let unresolved = unresolvedTransfer(text, outer: outer, prior: prior, messageOnly: messageOnly)
+        if audience != .separatelyReviewed,
+           ModelInputAudience.isRestricted(text, planning: audience != .directAnswer) {
+            // The generic model recipient is also the addressee of a
+            // history veto. Only a direct answer with a demonstrably
+            // excluded input can discharge that veto. Never alter text
+            // submitted to the other checks or to the model.
+            guard audience == .directAnswer, !prior.isEmpty, !unresolved,
+                  directExclusion(text, prior: prior, messageOnly: messageOnly && reviewedMessageOnly) else { return audienceNotice }
+        }
+        return unresolved ? cloudRangeNotice : nil
+    }
+
+    private static func directExclusion(_ text: String, prior: ArraySlice<Message>, messageOnly: Bool) -> Bool {
+        let excluded = TurnOmission(text)?.resolve(prior)
+        guard text.range(of: RecallPolicy.quotePattern, options: .regularExpression) == nil else { return false }
+        var removed = false
+        var kept = [String]()
+        for part in text.lowercased().split(whereSeparator: { "。.!！?？;；\n".contains($0) }) {
+            let clause = String(part).trimmingCharacters(in: .whitespaces)
+            if let excluded, let addressed = TurnOmission(clause)?.resolve(prior),
+               !addressed.isEmpty, addressed.isSubset(of: excluded),
+               clause.wholeMatch(of: /(?:please )?(?:do not|don['’]t|never) (?:send|forward|pass) (?:turn|exchange|message) #?[0-9]+ to the (?:cloud )?(?:model|provider)/) != nil ||
+               clause.wholeMatch(of: /(?:请)?(?:不要|别|禁止)(?:把|将)第[0-9一二三四五六七八九十]+(?:轮|回合|条消息)(?:传给|发给|交给)(?:云端?)?模型/) != nil {
+                removed = true
+                continue
+            }
+            // On a reviewed, history-free answer only, a field exclusion
+            // scoped to the provider input cannot introduce history. Keep
+            // any literal, current-draft reference or named role protected.
+            if messageOnly,
+               text.wholeMatch(of: /[\p{L} ]{1,160}[.!?。！？]\s*[\p{L} ]{1,160}[.!?。！？]?/) != nil,
+               let field = clause.wholeMatch(of: /(?:please )?(?:keep|leave) ([a-z]+(?: [a-z]+){0,3}) out of the (?:input|prompt) to the cloud (?:provider|model)/)?.1,
+               !field.contains(/\b(?:it|this|these|here|draft|current|text|question|message|assistant|planner|worker|reviewer|agent)\b/),
+               text.lowercased().ranges(of: String(field)).count == 1 {
+                removed = true
+                continue
+            }
+            kept.append(clause)
+        }
+        return removed && !kept.isEmpty && !ModelInputAudience.isRestricted(kept.joined(separator: ". "), planning: false)
     }
 
     /// Validate a numbered exclusion against the original conversation.
@@ -143,9 +181,19 @@ struct TurnOmission {
     }
 
     private static func explicitOutputLimit(_ text: String) -> Bool {
-        let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        var body = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        // A model may own the output presented to the user. Normalize
+        // only a terminal recipient-qualified output, never an input,
+        // service destination, or a restriction following that output.
+        if let suffix = body.range(of: #"\b(?:the |your )?(?:final )?model['’]s (?:answer|reply|response|output) to me$"#,
+                                   options: .regularExpression) {
+            body.replaceSubrange(suffix, with: "your answer")
+        }
         guard body.utf8.count <= 512,
               !body.contains(/\b(?:prompt|input|request|context|cloud|model|provider|share|send|upload|forward|pass|receive|locally|except|and|or|but)\b|模型|云|请求|输入|传|发给|交给|本机|本地|另外|同时|除了/) else { return false }
+        if body.wholeMatch(of: /(?:请)?(?:从|在)(?:输出|展示|呈现|显示)给我的(?:表格|清单|答复|结果)(?:里|中)(?:去掉|移除|删去|省略|略过)\s*[\p{L}\p{N}_-]{1,40}(?:\s*这一项)?/) != nil {
+            return true
+        }
         return body.wholeMatch(of: /(?:please )?(?:leave .+? out of|(?:exclude|omit|remove) .+? from) (?:your|the|this) (?:final )?(?:answer|reply|response)/) != nil ||
             body.wholeMatch(of: /(?:please )?(?:leave out|omit|exclude) [^,;]+ when (?:you (?:answer|reply|respond)|answering|replying|responding)/) != nil ||
             body.wholeMatch(of: /(?:请)?(?:从(?:最终)?(?:回复|回答|答案|答复)(?:里|中)(?:去掉|移除|删去|排除)|(?:回复|回答|答案|答复)(?:里|中)(?:请)?(?:略过|省略|去掉|排除)).+/) != nil
