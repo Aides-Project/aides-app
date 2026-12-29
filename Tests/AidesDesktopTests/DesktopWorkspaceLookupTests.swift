@@ -120,6 +120,41 @@ struct DesktopWorkspaceLookupTests {
         #expect(both.workspaceSources == [first, restricted])
     }
 
+    @Test func reviewOrderUsesOnlyResolvedRolesAndMessagesInOneChat() throws {
+        let first = Message("A", role: .user)
+        let reply = Message("A", role: .assistant)
+        let last = Message("B", role: .user)
+        var chat = Chat(title: "Private heading", role: .task, areaID: work.id)
+        let other = Chat(title: chat.title, role: .task, areaID: work.id)
+        chat.messages = [first, reply, Message("hidden", role: .user), Message("hidden", role: .assistant), last]
+        var state = AppState()
+        state.areas = [work]
+        state.chats = [chat, other]
+        func pick(_ message: Message, owner: UUID? = nil, role: String? = nil, local: Bool = false) -> WorkspaceSource {
+            WorkspaceSource(workspace: workspace, area: work.id, chat: owner ?? chat.id, kind: .message,
+                            id: message.id, version: 1, position: role ?? message.role.rawValue,
+                            fingerprint: "synthetic", localOnly: local)
+        }
+        let original = [pick(first), pick(reply), pick(last)]
+        let display = try #require(WorkspaceMessageOrder.resolve([original[2], original[1], original[0]], in: state))
+        #expect(display == original)
+        #expect(original[1].lookupLabel(in: state, chronological: display).hasPrefix("2/3"))
+        #expect(original[2].lookupLabel(in: state, chronological: display).hasPrefix("3/3"))
+        #expect(!original[1].lookupLabel(in: state, chronological: display).contains(chat.title))
+        let restricted = pick(reply, local: true)
+        let local = try #require(WorkspaceMessageOrder.resolve([restricted, pick(first)], in: state))
+        let caption = restricted.lookupLabel(in: state, chronological: local)
+        #expect(caption.hasPrefix(L10n.text("Local only")) && caption.contains("2/2"))
+        for bad in [pick(reply, role: "unknown"), pick(reply, role: "user"), pick(reply, owner: other.id),
+                    pick(first), pick(Message("absent", role: .assistant))] {
+            #expect(WorkspaceMessageOrder.resolve([pick(first), bad], in: state) == nil)
+        }
+        let cite = ContextCitation(id: "R8", kind: .reference, location: original[1].location,
+                                   label: "Assistant reply · original order 2/3 · excerpt · read-only")
+        #expect(ChatCitation.caption(cite, chinese: true) == "助手回复（节选），原对话顺序 2/3")
+        #expect(ChatCitation.caption(cite, chinese: false) == "Assistant reply (Excerpt), original order 2/3")
+    }
+
     @Test func onlyTheNamedTaskChatInTheOwningProjectCanReceiveARequest() throws {
         let project = Project(name: "Project", areaID: work.id)
         let other = Project(name: "Project", areaID: travel.id)

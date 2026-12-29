@@ -404,8 +404,10 @@ struct ChatTurnBar: View {
                     Button(L10n.text("Use only selected material")) { review(nil) }
                         .accessibilityIdentifier("chat-selected-only-review")
                 }
-                ForEach(selection.workspaceSources ?? [], id: \.self) { source in
-                    let label = source.lookupLabel(in: workspace.state, among: selection.workspaceSources)
+                let picks = selection.workspaceSources ?? []
+                let ordered = WorkspaceMessageOrder.resolve(picks, in: workspace.state)
+                ForEach(ordered ?? picks, id: \.self) { source in
+                    let label = source.lookupLabel(in: workspace.state, chronological: ordered)
                     Button { review(nil) } label: {
                         Label(label, systemImage: "quote.bubble")
                             .lineLimit(1).frame(maxWidth: 220)

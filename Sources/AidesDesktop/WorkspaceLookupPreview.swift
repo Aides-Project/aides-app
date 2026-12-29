@@ -36,16 +36,18 @@ struct WorkspaceSourceDetails {
 }
 
 extension WorkspaceSource {
-    func lookupLabel(in state: AppState, among sources: [WorkspaceSource]? = nil) -> String {
+    func lookupLabel(in state: AppState, chronological: [WorkspaceSource]? = nil) -> String {
         let location = WorkspaceSourceDetails(self, in: state).location
         var title = kind.lookupTitle
-        if kind == .message, let index = sources?.firstIndex(of: self) {
-            switch MessageRole(rawValue: position) {
-            case .user: title = ccText("Your message", "你的消息")
+        if kind == .message {
+            switch messageAuthor {
+            case .user: title = ccText("User message", "用户消息")
             case .assistant: title = ccText("Assistant reply", "助手回复")
             default: break
             }
-            title = "\(index + 1). \(title)"
+            if let chronological, let index = chronological.firstIndex(of: self) {
+                title = "\(index + 1)/\(chronological.count)  \(title)"
+            }
         }
         if localOnly { title = "\(L10n.text("Local only"))  \(title)" }
         return location.map { "\(title) (\($0))" } ?? title
@@ -131,14 +133,14 @@ struct WorkspaceLookupReference: View {
     let source: WorkspaceSource
     let chat: Chat
     let targetID: UUID?
-    let sources: [WorkspaceSource]
+    let chronological: [WorkspaceSource]?
     let remove: () -> Void
     @ViewState private var expanded = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if source.kind == .message {
-                Text(verbatim: source.lookupLabel(in: workspace.state, among: sources)).desktopUIFont(.callout)
+                Text(verbatim: source.lookupLabel(in: workspace.state, chronological: chronological)).desktopUIFont(.callout)
             } else {
                 WorkspaceSourceCaption(details: .init(source, in: workspace.state), readOnly: true)
             }
@@ -254,8 +256,13 @@ struct WorkspaceLookupActions: View {
                     } else {
                         if source.kind == .message, let picks = choice?.workspaceSources {
                             let selected = workspace.turnSelections[draft.id]?.workspaceSources?.contains(source) == true
-                            Text(verbatim: source.lookupLabel(in: workspace.state, among: picks))
+                            let ordered = WorkspaceMessageOrder.resolve(picks, in: workspace.state)
+                            Text(verbatim: source.lookupLabel(in: workspace.state, chronological: ordered))
                                 .desktopUIFont(.callout)
+                            if ordered != nil {
+                                Text(ccText("Numbered in original chat order.", "按原对话中的先后顺序编号。"))
+                                    .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+                            }
                             if selected {
                                 Text(ccText("Already selected for this turn.", "本次已选用这条消息。"))
                                 Button(L10n.text("Done"), action: close)

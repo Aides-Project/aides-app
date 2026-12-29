@@ -303,9 +303,9 @@ private struct WorkspaceLookupBrowser: View {
                                                           areaFilter: area, kindFilter: kind))
                 }.frame(maxWidth: .infinity, alignment: .leading)
                 if hit.source.kind == .message,
-                   let index = workspace.turnSelections[draft.id]?.workspaceSources?.firstIndex(of: hit.source) {
-                    Label("\(index + 1)", systemImage: "checkmark").desktopUIFont(.caption)
-                        .accessibilityLabel(ccText("Selected message \(index + 1)", "已选第 \(index + 1) 条消息"))
+                   workspace.turnSelections[draft.id]?.workspaceSources?.contains(hit.source) == true {
+                    Image(systemName: "checkmark").desktopUIFont(.caption)
+                        .accessibilityLabel(ccText("Selected for this turn", "本次已选"))
                 }
                 Image(systemName: "chevron.right").desktopUIFont(.caption)
                     .foregroundStyle(DesktopSecondary()).accessibilityHidden(true)

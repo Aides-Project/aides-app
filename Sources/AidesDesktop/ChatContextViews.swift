@@ -288,10 +288,16 @@ struct ChatContextPicker: View {
                             selectedMaterialSection(options)
                         }
                         if let sources = selection.workspaceSources {
+                            let ordered = WorkspaceMessageOrder.resolve(sources, in: workspace.state)
                             Section {
-                                ForEach(sources, id: \.self) { source in
+                                if ordered != nil {
+                                    Text(ccText("Selected messages in original chat order. Other messages may be missing.",
+                                                "已选消息按原对话顺序排列，可能不连续。"))
+                                        .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+                                }
+                                ForEach(ordered ?? sources, id: \.self) { source in
                                     WorkspaceLookupReference(workspace: workspace, source: source, chat: chat,
-                                                             targetID: selection.handoffChatID, sources: sources) {
+                                                             targetID: selection.handoffChatID, chronological: ordered) {
                                         selection.removeWorkspaceSource(source)
                                     }
                                 }

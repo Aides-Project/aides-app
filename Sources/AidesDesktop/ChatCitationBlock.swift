@@ -45,7 +45,19 @@ struct ChatCitation: Equatable {
             else { return label }
             if let date = label.firstMatch(of: /[0-9]{4}-[0-9]{2}-[0-9]{2} UTC$/) { return role + " · " + date.output }
             return role
-        case .reference: break
+        case .reference:
+            if let pick = source.location.workspaceSource, let author = pick.messageAuthor,
+               let parts = label.wholeMatch(of: /(User message|Assistant reply)(?: · original order ([1-8])\/([2-8]))? · (full text|excerpt) · read-only/),
+               (parts.1 == "User message") == (author == .user) {
+                let who = author == .user ? (chinese ? "用户消息" : "User message") :
+                    (chinese ? "助手回复" : "Assistant reply")
+                let extent = parts.4 == "excerpt" ? (chinese ? "节选" : "Excerpt") : (chinese ? "全文" : "Full text")
+                if let rank = parts.2, let count = parts.3, rank <= count {
+                    return chinese ? "\(who)（\(extent)），原对话顺序 \(rank)/\(count)" :
+                        "\(who) (\(extent)), original order \(rank)/\(count)"
+                }
+                return "\(who) (\(extent))"
+            }
         default: return label
         }
         if let match = location.wholeMatch(of: /(?:p\. ([1-9][0-9]{0,6}) )?L([1-9][0-9]{0,8})–([1-9][0-9]{0,8})(?: · OCR-[a-f0-9]{16})? · [1-9][0-9]{0,5}/) {
