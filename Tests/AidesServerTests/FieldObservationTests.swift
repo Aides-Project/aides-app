@@ -177,8 +177,7 @@ struct FieldObservationTests {
                 if let source = suggestion["sourceQuote"] {
                     ownerLiteral = op.hasListName(source) && ops.filter { $0.hasListName(source) }.count == 1
                 }
-                declared = op.listStringFields.contains("title") &&
-                    (field == "matched" || (["status","body","priority"].contains(field) && op.projectionKey(field) == field))
+                declared = Self.outputs(op).contains(field)
                 let offered = menu.count == 1 && menu.first?.handle.hasPrefix(op.handle + "-") == true
                 if let rule = finalRule, declared, stage == "first", offered,
                    corroborated(suggestion,item:op,in:rule) {
@@ -224,7 +223,9 @@ struct FieldObservationTests {
                     outcome = "unbound"
                 }
                 if let payload {
-                    #expect(payload.history.isEmpty && payload.preference == nil && payload.blocks.isEmpty)
+                    #expect(payload.history.isEmpty)
+                    #expect(payload.preference == nil)
+                    #expect(payload.blocks.isEmpty)
                     #expect(payload.currentMessage.text.utf8.elementsEqual(q.utf8))
                 }
                 // Count the effect of changing only the position of the
@@ -237,8 +238,14 @@ struct FieldObservationTests {
                 else if !ownerLiteral { evidence = "source" }
                 else if !Self.literalColumn(suggestion, operation:choices.first) { evidence = "column" }
                 else { evidence = "intent" }
-                #expect(outcome != "existing" || (stage == "first" && same))
-                #expect(intake == .candidate || (directory.isEmpty && payload == nil))
+                if outcome == "existing" {
+                    #expect(stage == "first")
+                    #expect(same)
+                }
+                if intake != .candidate {
+                    #expect(directory.isEmpty)
+                    #expect(payload == nil)
+                }
                 // The only exported schema is a closed list of public
                 // synthetic fixture labels. No raw model input or result.
                 try #require(directory.keys.allSatisfy { ["tasks","notes"].contains($0) })
