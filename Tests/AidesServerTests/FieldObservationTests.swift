@@ -170,4 +170,3 @@ struct FieldObservationTests {
     }
 }
 #endif
-
