@@ -13,7 +13,7 @@ struct SubscriptionRecall {
         case named, numbered, inspected, discontinuity, textBudget, pairBudget, topicBoundary
         case ambiguousIDs, quotedHit, directHit, tooManyHits, noHit, singleNameHit
         case sharedName, tiedNames, uniqueExactHit, anchors, linked, adjacentID
-        case groupBudget, tailOnly, unreplayable, selected
+        case groupBudget, tailOnly, unreplayable, selected, interveningRule
     }
     #if DEBUG
     @TaskLocal static var observe: (@Sendable (Stage, Int?) -> Void)?
@@ -108,6 +108,37 @@ struct SubscriptionRecall {
         return winner
     }
 
+    /// Only the user can connect the middle rule to both verified turns.
+    /// Do not infer a relationship from proximity, assistant prose or an
+    /// object mentioned only in a quote. Return the complete pair unchanged.
+    private static func linksRule(_ index: Int, in turns: [[Message]], subject: HistoryQuery) -> Bool {
+        let first = turns[index - 1], next = turns[index + 1], middle = turns[index]
+        let text = middle[0].text
+        guard TaskContext.adjacentResponse(first[1], reply: middle[0]),
+              TaskContext.adjacentResponse(middle[1], reply: next[0]),
+              !TaskContext.startsScope(text), RecallPolicy.direct(text) == text,
+              !TurnOmission.hasNegativeScope(text), !text.contains(/\n|[;；]/),
+              !HistoryQuery(text).hasIdentifier else { return false }
+        // Compare content words and overlapping ideograph pairs, excluding
+        // labels, punctuation, numbers and stop words. An unrelated object
+        // at the start of the condition cannot be silently dropped.
+        func content(_ text: String) -> Set<String> {
+            Set(HistoryQuery(text).searchTerms.filter { word in
+                (word.count >= 4 || word.first?.unicodeScalars.first?.properties.isIdeographic == true) &&
+                    !word.contains(where: \.isNumber)
+            })
+        }
+        let words = content(text)
+        let left = content(RecallPolicy.direct(first[0].text))
+        let right = content(RecallPolicy.direct(next[0].text))
+        guard let leading = HistoryQuery.orderedWords(text).first(where: words.contains),
+              left.contains(leading) || right.contains(leading),
+              !words.isDisjoint(with: subject.searchTerms) else { return false }
+        let a = words.intersection(left), b = words.intersection(right)
+        return !a.isEmpty && !b.isEmpty && a.union(b).count >= 3 &&
+            !a.symmetricDifference(b).isEmpty
+    }
+
     /// Use only words supplied directly by the user. An assistant repeating a
     /// code, another identifier sharing its prefix, or a quotation cannot seed a chain.
     static func match(_ question: String, turns: [[Message]], order: [UUID: Int], end: Int) -> Set<Int>? {
@@ -178,6 +209,14 @@ struct SubscriptionRecall {
                 if matches.count > 4 { emit(.groupBudget); return nil }
                 j += 1
             }
+        }
+        // A single intervening rule may complete an already bounded group.
+        // Its grant is verified like every other older pair before selection.
+        for i in anchors where anchors.contains(i + 2) && !matches.contains(i + 1) {
+            guard Self.linksRule(i + 1, in: turns, subject: query) else { continue }
+            guard matches.count < 4 else { emit(.groupBudget); return nil }
+            matches.insert(i + 1)
+            emit(.interveningRule, order[turns[i + 1][0].id])
         }
         return matches
     }
