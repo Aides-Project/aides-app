@@ -111,6 +111,40 @@ struct MessageLocationTests {
             }
         }
     }
+    @Test(arguments: [ChatFollowUpMode.queue, .steer])
+    func pinningWhileWaitingForAReceiptDoesNotSendAnotherFollowUp(_ mode: ChatFollowUpMode) async throws {
+        let peer = try FollowWindowPeer()
+        defer { peer.close() }
+        let workspace = Workspace()
+        workspace.testingAppleRegistry = { AppleServiceRegistry([]) }
+        defer { workspace.stopTestPeer() }
+        try await ServerClient.$testSession.withValue(peer.session) {
+            try workspace.activateTestPeer(.init(state: peer.state, cursor: peer.cursor, progress: []), device: peer.device)
+            workspace.files.stop()
+            let route = try #require(ChatTurnTarget(workspace, chat: peer.chat, model: peer.model)?.route)
+            let id = peer.chat.id
+            let target = try #require(ChatFollowUpTarget(task: peer.task, chat: peer.chat, state: workspace.state,
+                workspaceID: workspace.currentWorkspaceID, route: route))
+            try #require(target.allows(mode) && !workspace.isLocalMode && route.kind.isLocal)
+            peer.loseAcknowledgement = true
+            peer.offlineReadback = true
+            let original = Example.plain.question
+            try #require(await !workspace.sendFollowUp(original, to: target, mode: mode))
+            let retry = try #require(workspace.pendingFollowUps[id]?.id)
+            let reads = peer.readFailures
+            try #require(reads > 0 && peer.attempts.count == 1)
+            for text in [original, original + " Edited."] {
+                let sent = await workspace.sendFollowUp(text, to: target, mode: mode, retryID: retry, thisMacOnly: true)
+                #expect(!sent && workspace.error == workspace.locationConflict)
+                #expect(peer.readFailures == reads && peer.attempts.count == 1)
+                #expect(workspace.pendingFollowUps[id]?.id == retry)
+            }
+            peer.offlineReadback = false
+            let recovered = await workspace.sendFollowUp(original, to: target, mode: mode, retryID: retry)
+            #expect(recovered && peer.attempts.count == 1 && workspace.pendingFollowUps[id] == nil)
+        }
+    }
+
     @Test(arguments: [false, true])
     func reviewFilesAndLostReceipt(_ current: Bool) async throws {
         let peer = try FollowWindowPeer()
