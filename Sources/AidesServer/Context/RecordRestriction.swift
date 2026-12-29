@@ -292,6 +292,13 @@ struct RecordRestriction: Equatable, Sendable {
             else { value = ""; return }
             qualifier[key] = literal
         }
+        // A table name and the kind of the named record are two distinct
+        // constraints. Even the fallback must prove both on the same offer.
+        if cloudLists, let typed = marker.output.wholeMatch(of: /([\p{L}_-]+)\s+(?:named|called|titled)\s*/.ignoresCase()) {
+            let noun = typed.1.lowercased()
+            guard ["entry", "record", "item"].contains(noun) || Self.collection(action, matches:noun)
+            else { return }
+        }
         let directive = command.wholeMatch(of: /(?:please )?(?:find|read|check|show|look up|show me|give me)(?: only)?(?: the)?(?: (?:entry|record|item))?/.ignoresCase()) != nil
         // The fallback scanner recognizes a title wherever it occurs. It is
         // not proof that a statement about a named entry requests a read.
@@ -304,6 +311,11 @@ struct RecordRestriction: Equatable, Sendable {
         value = tail
         target = action.location
         exactRecordCommand = addressed && (chinese ? command.isEmpty : directive)
+    }
+
+    private static func collection(_ op: ComponentContextRead, matches noun: String) -> Bool {
+        guard let table = op.descriptor["execution"]?["collection"]?.text.lowercased() else { return false }
+        return table == noun || table == noun + "s"
     }
 
     /// Resolve a description and its independent, singular read command.
@@ -390,15 +402,11 @@ struct RecordRestriction: Equatable, Sendable {
                 owners = { op, name in
                     guard Self.names(op, name) else { return false }
                     guard let kind else { return true }
-                    guard let table = op.descriptor["execution"]?["collection"]?.text.lowercased() else { return false }
-                    return table == kind || table == kind + "s"
+                    return Self.collection(op, matches: kind)
                 }
             case .collection(let noun):
                 names = [noun]
-                owners = { op, name in
-                    guard let collection = op.descriptor["execution"]?["collection"]?.text.lowercased() else { return false }
-                    return collection == name || collection == name + "s"
-                }
+                owners = { Self.collection($0, matches: $1) }
             }
         // A single replacement can inherit the *table*, never the old
         // title. Both clauses must be self-contained, with a known output
