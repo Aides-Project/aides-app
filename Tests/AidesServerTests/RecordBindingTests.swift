@@ -65,6 +65,30 @@ struct RecordBindingTests {
         #"{"requests":[{"op":"read_operation","handle":"\#(handle)","input":{"limit":\#(limit)\#(selection)}}]}"#
     }
 
+    @Test func fieldProjectionUsesOnlyTheIdentifiedRecord() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let question = "Please check the hue of the card named North."
+        let (seed, _) = try await prepare(f, question, only: "Studio")
+        let picked = seed.catalog.operations.first { $0.explicit }
+        var source = try #require(picked)
+        source.localListNoun = "卡片"
+        source.localListFields = ["颜色", "标题"]
+        for ask in [question, "What is the note on the card called “North”?", "查一下卡片《North》的颜色。", "卡片 North 的标题是什么？"] {
+            let bound = try #require(ReadConditions(ask, operations:[source]).recordRestriction)
+            #expect(bound.target == source.location, "\(ask)")
+            #expect(bound.matches(.object(["filter": .object(["title": .string("North")])])))
+            #expect(!bound.matches(.object(["limit": .int(2)])))
+            #expect(!bound.matches(.object(["filter": .object(["title": .string("East")])])))
+        }
+        for ask in ["Read the note of the job named North.", "What is the hue of the card named East or North?",
+                    "不要看卡片「North」的颜色。", "Show the hue of the card named North with a red hue."] {
+            #expect(ReadConditions(ask, operations:[source]).forbidden)
+        }
+        #expect(ReadConditions(question, operations:[source, source]).forbidden)
+        #expect(ReadConditions("List all cards and show each title.", operations:[source]).recordRestriction == nil)
+    }
+
     enum Query: CaseIterable {
         case introduction, introductionQuotes, separateSource
         case englishID, chineseID, addressFirst, areaThenSource, title, named, titleAndHue, chineseTitle, projection, general

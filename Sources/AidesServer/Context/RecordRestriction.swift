@@ -48,6 +48,18 @@ struct RecordRestriction: Equatable, Sendable {
         // A key in a record slot is a restriction even when the user omits
         // "ID". A projection, count or a digit in a list name isn't a key.
         let hasTitle = direct.contains(header)
+        // A requested field belongs to a particular record, not to all
+        // the lists that happen to expose that field. A missing binding
+        // must not be confused with an unconstrained page.
+        let subjectQuestion = direct.contains(/的\s*标题是(?:什么|哪)/)
+        if (!hasTitle || subjectQuestion), !specified, let subject = Self.fieldSubject(raw, direct: direct, lists: lists) {
+            value = subject.title
+            target = subject.address
+            needsExactList = !value.isEmpty && target == nil
+            // Leave the usual eligibility, veto, method and list-name
+            // checks in place. A subject is not itself a read command.
+            return
+        }
         let bare = !hasTitle && direct.contains(where: \.isNumber) &&
             direct.matches(of: /([a-z0-9_-]{2,120})(?:\s+(?:in|from)\s+|\s*的标题)/.ignoresCase()).contains { token in
                 token.1.contains(where: \.isNumber) && token.1.contains(where: \.isLetter) &&
@@ -304,6 +316,80 @@ struct RecordRestriction: Equatable, Sendable {
                   op?.localListFields.contains(String(field.1)) != false else { return nil }
         }
         return (op?.location, String(literal))
+    }
+
+    private static func fieldSubject(_ raw: String, direct: String, lists: [ComponentContextRead])
+        -> (address: SourceLocation?, title: String)? {
+        let uncertain: (SourceLocation?, String) = (nil, "")
+        let named = /\b([\p{L}_-]+)\s+(?:named|called|titled)\b/.ignoresCase()
+        let marked = direct == raw ? direct : RecallPolicy.direct(raw, quoteMarker: "\u{fffc}")
+        let literal: String
+        let eligible: [ComponentContextRead]
+        if let item = direct.firstMatch(of: named) {
+            guard raw.utf8.count <= 2048, direct.matches(of: named).count == 1,
+                  !direct.contains(/\b(?:not|never|without|unless|if|except|or)\b|n['’]t\b/.ignoresCase()) else { return uncertain }
+            let noun = item.1.lowercased()
+            let prefix = direct[..<item.range.lowerBound]
+            let suffix = marked.dropFirst(prefix.count)
+            guard marked.hasPrefix(prefix), !prefix.contains(/\b(?:in|from|with|where)\b/.ignoresCase()),
+                  let slot = suffix.wholeMatch(of: /[\p{L}_-]+\s+(?:named|called|titled)\s+([\p{L}\p{N}_-]{1,120}|\u{fffc})(?:\s+for me)?[.!?]?\s*/.ignoresCase()),
+                  let title = literalName(String(slot.1), raw: raw, marked: marked)
+            else { return uncertain }
+            literal = title
+            eligible = lists.filter { op in
+                guard let table = op.descriptor["execution"]?["collection"]?.text.lowercased() else { return false }
+                return table == noun || table == noun + "s"
+            }
+        } else {
+            // Only a title occupying a noun's name slot can bind. A
+            // sentence in quotes supplies neither the noun nor an action.
+            let zh = /(\u{fffc}|\s+[\p{L}\p{N}_-]{1,120})\s*的\s*(?=\p{script=Han})/
+            guard marked.contains(zh) else { return nil }
+            guard raw.utf8.count <= 2048 else { return uncertain }
+            let slots = marked.matches(of: zh).filter { slot in
+                if slot.1 == "\u{fffc}" { return true }
+                let prefix = marked[..<slot.range.lowerBound]
+                let field = marked[slot.range.upperBound...]
+                return lists.contains { op in
+                    op.localListNoun.map { !$0.isEmpty && prefix.hasSuffix($0) } == true ||
+                        op.localListFields.contains(where: { field.hasPrefix($0) })
+                }
+            }
+            guard let slot = slots.first else { return nil }
+            var prefix = marked[..<slot.range.lowerBound].trimmingCharacters(in: .whitespaces)
+            if let locator = prefix.firstMatch(of: /表[里中]$/) { prefix.removeSubrange(locator.range) }
+            let field = marked[slot.range.upperBound...]
+            let owners = lists.filter { op in
+                guard let noun = op.localListNoun, !noun.isEmpty else { return false }
+                return prefix.hasSuffix(noun)
+            }
+            let token = slot.1.trimmingCharacters(in: .whitespaces)
+            guard !owners.isEmpty || lists.contains(where: {
+                $0.localListFields.contains(where: { field.hasPrefix($0) })
+            }) else { return nil }
+            guard slots.count == 1, !direct.contains(/如果|假如|[若别勿不]|或者|除了|除外/),
+                  let title = literalName(token, raw: raw, marked: marked) else { return uncertain }
+            literal = title
+            eligible = owners.filter { op in
+                op.localListFields.contains { field.hasPrefix($0) }
+            }
+        }
+        guard eligible.count == 1, let op = eligible.first, op.effects == "read", !op.mutatingAction,
+              op.listStringFields.contains("title"), !op.listStringFields.contains("name"),
+              let inputs = op.descriptor["input"]?["properties"],
+              inputs["filter"]?["type"] == .string("object") || inputs["where"]?["type"] == .string("array")
+        else { return (nil, literal) }
+        return (op.location, literal)
+    }
+
+    private static func literalName(_ value: String, raw: String, marked: String) -> String? {
+        if raw == marked { return value == "\u{fffc}" ? nil : value }
+        guard value == "\u{fffc}", !raw.contains("\u{fffc}"),
+              marked.filter({ $0 == "\u{fffc}" }).count == 1,
+              let span = raw.range(of: RecallPolicy.quotePattern, options: .regularExpression),
+              let first = raw[span].first, "「“\"『《‘'".contains(first) else { return nil }
+        let text = String(raw[span].dropFirst().dropLast())
+        return text.wholeMatch(of: /[\p{L}\p{N}_-][\p{L}\p{N} _-]{0,119}/) == nil ? nil : text
     }
 
     private static func namedSubject(_ text: String, lists: inout [ComponentContextRead]) -> String? {
