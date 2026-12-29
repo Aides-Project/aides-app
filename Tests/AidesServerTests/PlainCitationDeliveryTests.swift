@@ -44,13 +44,13 @@ struct PlainCitationDeliveryTests {
 
     @Test(arguments: [false,true])
     func plainMarkdownAndHostSourceSurvivePairingAndReopen(_ hasCode: Bool) async throws {
-        let draft = hasCode ? "The code is R1.\n单据编号 R1 已存档。 [R1]\n" + Self.answer : Self.answer
+        let rawText = hasCode ? "The code is R1.\n单据编号 R1 已存档。 [R1]\n" + Self.answer : Self.answer
         try await RealComponentFixture.isolated(syntheticResponses: true) { f in
             let (claim, sources, _) = try await SubagentFixture.submit(Self.question, fixture: f, grants: "tasks", billing: .openai)
             let service = f.service
             let task = claim.run.id
             let cursor = try await service.bootstrap(deviceID: f.owner).cursor
-            let client = ModelClient(exchange: { try Self.respond($0, answer:draft) },
+            let client = ModelClient(exchange: { try Self.respond($0, answer:rawText) },
                                      exchangeLines: { _, _ in throw SubagentAPI.Failure.unexpectedWire })
             let gateway = ModelGateway(host: service.host, store: service.store, chatGPT: service.chatGPT,
                                        localModels: service.localModels, client: client)
@@ -67,7 +67,7 @@ struct PlainCitationDeliveryTests {
             let draft = OptionsRequest(chat)
             let search = WorkspaceSearchRequest(workspace:try #require(state.workspaceID),
                 draft:draft, query:"Unverified", kind:.message)
-            #expect(stored.text == draft.replacingOccurrences(of: " [R1]", with: ""))
+            #expect(stored.text == rawText.replacingOccurrences(of: " [R1]", with: ""))
             #expect(stored.presentation?.blocks.first?.text == stored.text)
             let reader = OperationGateway(registry: f.registry)
             let tasks = try #require(sources.first { $0.package == .tasks })
