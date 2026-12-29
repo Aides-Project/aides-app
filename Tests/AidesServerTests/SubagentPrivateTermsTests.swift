@@ -87,6 +87,8 @@ struct SubagentPrivateTermsTests {
     func anOuterLocalOnlyVetoStopsEvenThePlanner(_ restriction: String) async throws {
         let question = Self.question + "\n" + restriction
         #expect(TurnOmission.needsCloudRangeReview(question, prior: [], messageOnly: true))
+        #expect(!HomeResearchReader.accepts(question))
+        #expect(HomeResearchReader.accepts("报价附言「" + restriction + "」"))
         await #expect(throws: SubagentFixture.AdmissionFailure.notAdmitted) {
             try await SubagentFixture.run(question, grants: "none") { _ in
                 Issue.record("A restricted message reached the simulated provider")

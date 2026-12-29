@@ -75,6 +75,9 @@ struct HomeSubagentExchange {
                 let source = try await HomeResearchComparisonTests.ordinarySource(text, service: service, owner: owner,
                                                                                 modelID: modelID)
                 ids.append(source.inputMessageID)
+            } catch let restriction as Abort where restriction.status == .badRequest &&
+                        restriction.reason == TurnOmission.cloudRangeNotice {
+                throw HomeSourceFailure(source: "S\(index + 1)", stage: .restricted)
             } catch HomeResearchComparisonTests.SourceFailure.restricted {
                 throw HomeSourceFailure(source: "S\(index + 1)", stage: .restricted)
             }
