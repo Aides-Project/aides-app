@@ -62,6 +62,17 @@ extension ModelInputAudience {
             case recipientList = #"(?:收件|收阅|分发|接收|传阅|阅览|抄送|分送|送达)(?:人|者|对象)?(?:名单|清单|列表|范围)|\b(?:distribution|mailing|delivery|access|recipient|circulation|copy|readership|cc) list\b"#
             case membership = #"(?:在|上|列入|列在|列为|排除|除外|(?:不|仅|只)?(?:含|包括)|没列|没上|只有|限于)|\b(?:on|off|includes?|excludes?|consists?|contains?|except|left out|absent|limited|restricted)\b"#
             case excepted = #"(?:除外|例外|(?:唯独|除了)[^，,]{1,18}(?:不|没有|之外)|(?:没(?:有)?|不(?:行|可|能|是)|无权)\s*$)|\b(?:except(?: for)?|apart from|but not|excluding|rather than|not including)\b|(?:\b(?:does|do|is|are|has|have|may|can)(?: not|n['’]t)|\bcannot)\s*$"#
+            case visibility = #"可见(?:范围|对象|者|人群)?|可阅|能见到|\b(?:visibility|readership|audience|visible|viewable|readable|accessible) (?:of|for|to|is|shall|must|only|just|solely|exclusively)\b"#
+            case publication = #"(?:(?:报告|结果|结论|回复|价格|费用|总计|总额|折扣|优惠)[^,，]{0,10}(?:客户|用户|访客|会员|顾客)(?:才)?可见|\b(?:result|summary|answer|conclusion|report|total|price|discount)s? (?:is |are |will be )?(?:visible|available|shown) (?:only )?to (?:the |a )?(?:user|client|customer|member|visitor)s?\b)"#
+            case scopeLimit = #"限于|限定|局限|除外|之外|\b(?:just|confined|limited|restricted|except|excluding|outside)\b"#
+            case revoke = #"撤[消销回]|收回|取消|终止|\b(?:revok\w*|withdraw\w*|withdrew|rescind\w*|retract\w*|cancel\w*|tak\w* back)\b"#
+            case readAction = #"阅览|查阅|查看|阅读|读取|访问|收阅|接收|收到|看见|知悉|\b(?:see|view|read|receive|access|obtain)(?:s|ing)?\b"#
+            case right = #"权限?|授权|许可|资格|准许|允许|\b(?:permissions?|rights?|authori[zs]ation|clearance|privileges?|access)\b"#
+            case sealed = #"密封|拆封|启封|\b(?:sealed|unseal|unsealed)\b"#
+            case material = #"附[注记言件]|备注|信息|内容|补充|文本|文字|消息|原文|下文|\b(?:notes?|memos?|addenda|addendum|message|text|supplement|line|contents?|letter)\b"#
+            case actorException = #"^(?:(?:除(?:了)?[^,，]{1,30}(?:以?外|之外)|[^,，]{1,30}除外)|(?:except(?: for)?|excluding|apart from|with the exception of) [^,，]{1,80})$"#
+            case contrast = #"(?:除外|除.{0,24}之外|例外)|\b(?:exceptions?|except|apart from|excluding|everyone (?:else|but)|no one (?:else|but))\b"#
+            case sumEdit = #"\b(?:keep|leave|omit|exclude|remove|drop) (?:(?!(?:from|out|off|and|before|then|but|away)\b)[\w'-]+ ){1,10}(?:out of|from|off) (?:the |my |your )?(?:(?:grand|final|numeric(?:al)?|combined|arithmetic|overall|running|cost|price) ){0,3}(?:sum|total|tally|addition|calculation)s?\b"#
             case omitted = #"不(?:包含|含)"#
             case process = #"(?:去掉|扣除|减去)[^,，]{0,12}?(?:折扣|优惠|运费|税费|价格|成本|补贴|返利|减免)|\b(?:out of|from|in) (?:the |your |this )?(?:calculation|subtotal|total|sum|equation|arithmetic|math|costing|computation)s?\b|(?:掉|去|除|删)(?:所有|这些)?重复|(?:去掉|去除|扣除)(?:增值)?税|\b(?:remove|exclude|omit|deduct) (?:the |any )?(?:delivery|shipping|service|handling|tax)\b|去重|\b(?:remove|omit|drop|discard|exclude) (?:any |all )?duplicates?\b|\b(?:out of|from) (?:the )?(?:base|total|unit) (?:price|cost)\b"#
             case timeGate = #"\b(?:no|neither) (?:\w+ ){0,2}(?:models?|agents?|reviewers?|checkers?|ai|workers?) (?:gets?|receives?|sees?|reads?|knows?|learns?|has access to) [^,]{0,56}\buntil\b"#
@@ -123,7 +134,52 @@ extension ModelInputAudience {
         private var appliesOnlyToResult: Bool {
             guard !has(.transfer) else { return false }
             let edits = phrases.filter { has(.redaction, in: $0) || has(.exclude, in: $0) }
-            return !edits.isEmpty && edits.allSatisfy { has(.output, in: $0) || has(.process, in: $0) }
+            return !edits.isEmpty && edits.allSatisfy { span in
+                if !has(.sumEdit, in: span) { return has(.output, in: span) || has(.process, in: span) }
+                // Only remove a complete edit whose destination is a sum.
+                // If the same phrase also removes model input it must stand.
+                guard let expression = signals[.sumEdit],
+                      let range = Range(span, in: text) else { return false }
+                let phrase = String(text[range])
+                let remainder = expression.stringByReplacingMatches(in: phrase, range: NSRange(phrase.startIndex..., in: phrase), withTemplate: " ")
+                guard let rest = Disclosure(remainder) else { return false }
+                return !rest.has(.exclude) && !rest.has(.redaction) && !rest.has(.transfer)
+            }
+        }
+
+        // Resolve the thing being restricted before naming a participant.
+        // The reader can be described only by a relative clause. A ban on
+        // viewing a memo must also survive an unknown name for the author.
+        private var limitedReaders: Set<Recipient> {
+            let exception = has(.contrast)
+            let scope = has(.visibility) && (has(.exclusive) || has(.scopeLimit))
+            guard scope || exception || has(.revoke) || has(.sealed) else { return [] }
+            var denied = Set<Recipient>()
+            for span in phrases {
+                let actor = has(.reviewer, in: span) || has(.writer, in: span) || has(.delegation, in: span)
+                let closed = has(.visibility, in: span) &&
+                    (has(.exclusive, in: span) || has(.scopeLimit, in: span))
+                let revoked = has(.revoke, in: span) && has(.readAction, in: span) &&
+                    (actor || has(.right, in: span))
+                let sealed = has(.sealed, in: span) && has(.material, in: span)
+                let publication = has(.publication, in: span) && !has(.input, in: span) && !has(.material, in: span)
+                if (closed && !publication) || sealed { return [.parent, .reviewer] }
+                if revoked {
+                    if has(.delegation, in: span), !has(.writer, in: span), !has(.reviewer, in: span) {
+                        denied.insert(.planner)
+                    } else { return [.parent, .reviewer] }
+                }
+            }
+            if exception {
+                let exceptionIsReader = has(.readAction) || has(.readingRight) || has(.visibility) ||
+                    has(.recipientList) || has(.material) && has(.release)
+                // A standalone role exception has no other object. Do not
+                // infer that it refers to pricing, editing or presentation.
+                if exceptionIsReader || has(.actorException) && (has(.reviewer) || has(.writer) || has(.delegation)) {
+                    return [.parent, .reviewer]
+                }
+            }
+            return denied
         }
 
         // Bind the denial to its own phrase before looking at the other
@@ -158,7 +214,7 @@ extension ModelInputAudience {
         }
 
         var excluded: Set<Recipient> {
-            let boundary = permissionBoundary
+            let boundary = permissionBoundary.union(limitedReaders)
             if !boundary.isEmpty && boundary != [.planner] { return boundary }
             let plan = has(.delegation)
             let parent = has(.writer)

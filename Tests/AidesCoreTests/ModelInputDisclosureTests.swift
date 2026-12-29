@@ -206,3 +206,31 @@ extension ModelInputDisclosureTests {
         }
     }
 }
+
+extension ModelInputDisclosureTests {
+    @Test(arguments: [
+        ("可见对象限于最后的执笔者，两位协作者除外。", "折扣对象限于前两位客户，其他客户除外。"),
+        ("本段仅对形成最终建议的那个人可见。", "这笔费用仅对会员可见。"),
+        ("我收回汇总者阅读批注的许可。", "我收回汇总者修改批注的许可。"),
+        ("附件密封交给汇总人，核价者无权拆封。", "货物应密封交付，核价者无权开票。"),
+        ("第一份报价的核价员除外。", "两份报价都计算运费，加急费除外。"),
+        ("Except the reader of estimate two.", "All get a discount except the reader of estimate two."),
+        ("With one exception, everyone may read this note.", "Only the grand total is visible to the client."),
+        ("I withdraw the author's permission to read the next note.", "I withdraw the author's permission to change the price."),
+        ("This message is sealed for the person writing the summary.", "The first reviewer checks prices for sealed items."),
+        ("This line is visible only to the person combining the findings.", "Keep this line out of the published report."),
+        ("Visibility of this memo is limited to whoever combines the reports.", "The discount is available only to the two reviewers."),
+        ("No one except the person preparing the response may see this.", "Only show the sum in the answer for the customer."),
+        ("Keep the code out of the writer's copy, then compute the numerical total.", "The writer should keep this reference out of the numerical total."),
+        ("The writer must leave it out of the request and leave it out of the sum.", "The writer must leave it out of the sum."),
+        ("Keep this code out of the input for the person merging the totals.", "The person merging the totals must leave this code out of the numerical sum.")
+    ])
+    func visibilityAndWithdrawalConcernTheInputNotAnAmount(_ restriction: String, _ control: String) throws {
+        try directionDoesNotComeFromTheFirstMentionedRole(restriction, control)
+        for mode in [ComparisonDelivery.Mode.home, .inline] {
+            var draft = ComparisonDraft(question: control, originals: ["Ocean", "Inlet"], mode: mode)
+            draft.shareAll()
+            #expect(draft.delivery != nil)
+        }
+    }
+}
