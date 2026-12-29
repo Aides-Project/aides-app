@@ -112,5 +112,15 @@
   "Continuing without a comparison sends the full draft, including any parts you left out.": "取消比较后继续研究会发送完整草稿，包括之前未选的内容。",
   "Use the full question for research": "使用完整问题研究",
   "No model request was sent. This host requires the question for planning. Update the host or choose direct comparison with the full question and both messages.": "本次未向模型发送请求。此主机判断分工时需要完整问题。请更新主机，或直接比较完整问题和两条原文。",
-  "Off sends the full question and both messages once. On lets you choose who sees each part. Planning sees only source numbers. The same subscription model uses 2 requests alone, up to 4 with checks.": "关闭时发送完整问题和两条原文，共 1 次请求。开启后，可为每段选择接收方。判断分工时只看来源编号。同一订阅模型独自比较共 2 次请求，分工最多共 4 次。"
+  "Off sends the full question and both messages once. On lets you choose who sees each part. Planning sees only source numbers. The same subscription model uses 2 requests alone, up to 4 with checks.": "关闭时发送完整问题和两条原文，共 1 次请求。开启后，可为每段选择接收方。判断分工时只看来源编号。同一订阅模型独自比较共 2 次请求，分工最多共 4 次。",
+  "Separate checks are unavailable on this host. Choose how to continue before reviewing again.": "当前主机不支持分别核对。请重新选择核对方式，再继续。",
+  "Separate checks without planning, normally 3 requests": "分别核对，跳过分工判断，通常共 3 次请求",
+  "Automatic planning, 2 to 4 requests": "自动判断是否分工，共 2 至 4 次请求",
+  "Direct comparison of both messages, 1 request": "直接比较两条原文，共 1 次请求",
+  "Separate read-only checks, normally 3 requests to [[1]] using the same model.": "分别只读核对，通常共向[[1]]的同一模型请求 3 次。",
+  "Your selections are unchanged. Automatic planning uses 2 to 4 requests to the same model.": "已选内容保持不变。自动判断是否分工时，共向同一模型请求 2 至 4 次。",
+  "Skip planning. The same subscription model checks each message separately, then compares both. Normally 3 requests in total.": "跳过分工判断。同一订阅模型分别核对两条原文，再综合比较，通常共 3 次请求。",
+  "Off sends the full question and both messages once. On lets you choose who sees each part. Automatic planning uses 2 to 4 requests to the same model. Separate checks normally use 3.": "关闭时发送完整问题和两条原文，共 1 次请求。开启后，可为每段选择接收方。同一模型自动判断是否分工共 2 至 4 次请求，分别核对通常共 3 次。",
+  "Review separate checks again": "重新核对分工选择",
+  "Switch to automatic planning": "改为自动判断是否分工"
 }

@@ -21,6 +21,7 @@ struct ChatComparisonReview: Identifiable {
     let target: ChatTurnTarget
     let approval: ChatSubmissionApproval
     let recipient: String
+    var supportsSeparateChecks = false
     let selection: ChatReviewBaseline
     let originalDigest: Data
 
@@ -61,7 +62,8 @@ struct ChatComparisonGrant: Equatable {
               !CloudDeliveryRestriction.applies(to: review.draft.question),
               edited.question.utf8.elementsEqual(review.draft.question.utf8),
               edited.originals.elementsEqual(review.draft.originals, by: { $0.utf8.elementsEqual($1.utf8) }),
-              let result = edited.delivery, result.version == 2 else { return nil }
+              let result = edited.delivery, result.version == 2 ||
+                (review.supportsSeparateChecks && result.version == 3) else { return nil }
         reviewID = review.id
         version = review.approval.version
         draftApproval = review.approval.draft
@@ -125,7 +127,9 @@ struct ChatComparisonReviewSheet: View {
                 .fixedSize(horizontal: false, vertical: true)
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text(verbatim: ccText(
+                    Text(verbatim: draft.separateChecks ? ccText(
+                        "3 requests, or 4 if coordination is needed while one check is pending. This cloud model may use plan allowances or incur charges. No other sources will be queried.",
+                        "正常完成共 3 次请求。如需协调等待中的另一项，共 4 次。请求同一云端模型可能占用额度或产生费用。本次不检索其他来源。") : ccText(
                         "This cloud model receives 2 requests if it works alone, or up to 5 in total with two subtasks. Requests may count toward your plan or incur charges. No other sources will be queried.",
                         "由主模型独立完成时共请求 2 次，分给两项子任务时合计最多 5 次。请求同一云端模型可能消耗用量或产生费用。本次不会额外检索其他来源。"))
                         .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
@@ -151,7 +155,7 @@ struct ChatComparisonReviewSheet: View {
                             .fixedSize(horizontal: false, vertical: true)
                             .accessibilityIdentifier("comparison-check-lines")
                     }
-                    ComparisonScopeEditor(draft: $draft)
+                    ComparisonScopeEditor(draft: $draft, supportsSeparateChecks: review.supportsSeparateChecks)
                     if draft.hasWithheld {
                         Text(verbatim: ccText("The original draft will stay in this window on this Mac.",
                                               "原稿将留在本机的此窗口中。"))
@@ -166,7 +170,14 @@ struct ChatComparisonReviewSheet: View {
                 let remaining = draft.choices.filter { $0 == nil }.count
                 Text(verbatim: ccText("Choose recipients for \(remaining) more.", "还有 \(remaining) 段待选择"))
                     .desktopUIFont(.callout)
-            } else if !ready, draft.block == nil, (!multiline || reviewedContinuations) {
+            } else if ready {
+                Text(verbatim: draft.reviewedSummary)
+                    .desktopUIFont(.callout, weight: .medium)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if multiline && !reviewedContinuations {
+                Text(verbatim: ccText("Review all lines of both originals first.", "请先确认两份原文的全部续行。"))
+                    .desktopUIFont(.callout)
+            } else if draft.block == nil {
                 Text(verbatim: ccText("These materials cannot be sent as selected. Cancel to adjust the draft.",
                                       "当前材料无法按此范围发送。请取消并调整原稿。"))
                     .foregroundStyle(DesktopWarning())

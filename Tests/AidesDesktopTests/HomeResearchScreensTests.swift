@@ -14,7 +14,10 @@ struct HomeResearchScreensTests {
         let path = try #require(ProcessInfo.processInfo.environment["AIDES_HOME_RESEARCH_EVIDENCE"])
         try #require(path.hasPrefix("/") && !CloudPreviewData.isPreview)
         let directory = URL(fileURLWithPath: path, isDirectory: true)
-        let subagents = ProcessInfo.processInfo.environment["AIDES_HOME_RESEARCH_SUBAGENTS"] == "1"
+        // Dedicated static pass for the choice and cost labels. This does not
+        // depend on the accessibility implementation of the editor's picker.
+        let separateOnly = ProcessInfo.processInfo.environment["AIDES_HOME_RESEARCH_SEPARATE_ONLY"] == "1"
+        let subagents = separateOnly || ProcessInfo.processInfo.environment["AIDES_HOME_RESEARCH_SUBAGENTS"] == "1"
         let onlyComparisons = subagents || ProcessInfo.processInfo.environment["AIDES_HOME_RESEARCH_COMPARISONS_ONLY"] == "1"
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let app = AXUIElementCreateApplication(getpid())
@@ -45,6 +48,11 @@ struct HomeResearchScreensTests {
                 let localization = DesktopLocalization(preferences: defaults)
                 localization.language = language
                 try await DesktopLocalization.$shared.withValue(localization) {
+                    if separateOnly {
+                        try await compare(english: english, defaults: defaults, in: directory, subagents: true,
+                                          compact: compact, coverage: .both, separate: true)
+                        return
+                    }
                     if !onlyComparisons {
                         try await exercise(english: english, compact: compact, defaults: defaults, in: directory)
                         if compact {
@@ -269,8 +277,9 @@ struct HomeResearchScreensTests {
     /// The two messages have identical titles and opening lines. The dates
     /// at the very end decide which quote can meet the deadline.
     private func compare(english: Bool, defaults: UserDefaults, in directory: URL, subagents: Bool,
-                         compact: Bool = true, coverage: HomeComparisonRecord = .solo) async throws {
-        let requestCount = coverage == .solo ? 2 : 4
+                         compact: Bool = true, coverage: HomeComparisonRecord = .solo,
+                         separate: Bool = false) async throws {
+        let requestCount = separate ? 3 : coverage == .solo ? 2 : 4
         let id = UUID(), device = PairedDevice(name: "Studio")
         let workspace = try isolatedWorkspace(id, device: device)
         let question = english ? "Which quote leaves a full day to set up before June 8?"
@@ -317,6 +326,7 @@ struct HomeResearchScreensTests {
             var home = HomeAgentSnapshot(workspaceID: id, revision: workspace.state.revision + (visible ? 0 : 1))
             home.researchComparison = true
             if subagents { home.researchSubagentVersion = HomeSubagentConsent.v2.version }
+            if separate && previewProbe.canCheckSeparately { home.researchSeparateChecks = true }
             home.research = visible ? accepted : []
             return home
         }
@@ -363,6 +373,7 @@ struct HomeResearchScreensTests {
         }, compareConfirm: { review in
             try #require(visible && review == previews.last && accepted.isEmpty)
             try #require(review.proposal.subagents == (subagents ? .v2 : nil))
+            if separate { try #require(review.proposal.delivery?.separateChecks == true) }
             let request = review.proposal.requestID
             let question = review.proposal.question
             previewProbe.acceptedQuestion = question
@@ -406,6 +417,56 @@ struct HomeResearchScreensTests {
         let size = compact ? NSSize(width: 390, height: 455) : NSSize(width: 620, height: 560)
         let sheet = mount(content, size: size, defaults: defaults)
         defer { sheet.close() }
+        if separate {
+            let prefix = (english ? "en-" : "zh-") + (compact ? "compact-" : "wide-") + "separate-"
+            func snapshotMode(_ name: String, _ control: String) async throws {
+                try await capture(sheet, in: directory, name: prefix + name, control: "home-research-" + control)
+            }
+            draft.setComparing(true, in: workspace)
+            draft.query = query
+            await draft.search(in: workspace)
+            for item in materials { draft.toggle(item, in: workspace) }
+            try #require(draft.selection(in: workspace) == materials && draft.separateChecksAvailable(in: workspace))
+            await draft.prepare(in: workspace)
+            try #require(draft.review?.proposal.delivery == nil && draft.review != nil)
+            try await snapshotMode("direct", "review-cost")
+            draft.edit()
+            draft.setSubagents(true, in: workspace)
+            var consent = try #require(draft.comparisonDraft)
+            consent.shareAll()
+            draft.updateComparisonDraft(consent, id: draft.sharingID, in: workspace)
+            await draft.prepare(in: workspace)
+            try #require(draft.review?.proposal.delivery?.separateChecks == false)
+            try await snapshotMode("automatic", "scope")
+            draft.edit(keepingSubagents: true)
+            consent.separateChecks = true
+            draft.updateComparisonDraft(consent, id: draft.sharingID, in: workspace)
+            try #require(draft.canPrepare(in: workspace) && draft.selection(in: workspace) == materials)
+            try await snapshotMode("editor", "usage")
+            await draft.prepare(in: workspace)
+            let stale = try #require(draft.review)
+            try #require(stale.proposal.delivery?.separateChecks == true)
+            try await snapshotMode("review", "review-cost")
+            previewProbe.canCheckSeparately = false
+            await workspace.home.refresh()
+            draft.recover(in: workspace)
+            try #require(!draft.canConfirm(stale, in: workspace) && draft.needsCheckChoice)
+            try await snapshotMode("withdrawn", "use-automatic")
+            previewProbe.canCheckSeparately = true
+            await workspace.home.refresh()
+            draft.recover(in: workspace)
+            try #require(!draft.canPrepare(in: workspace) && accepted.isEmpty)
+            draft.chooseChecks(separately: true, in: workspace)
+            try #require(draft.comparisonDraft == consent && draft.selection(in: workspace) == materials)
+            await draft.prepare(in: workspace)
+            let current = try #require(draft.review)
+            try #require(current.token != stale.token && current.proposal.delivery == stale.proposal.delivery)
+            await draft.confirm(current, in: workspace)
+            try await waitFor { draft.report(in: workspace)?.answer == answer && !draft.busy }
+            try #require(accepted.count == 1 && accepted.first?.requestsSent == 3)
+            try await snapshotMode("report", "requests")
+            return
+        }
         func save(_ name: String, _ button: String) async throws {
             if coverage != .solo {
                 if name == "report" {
@@ -701,6 +762,7 @@ struct HomeResearchScreensTests {
         var clarify = false
         var additional = false
         var acceptedQuestion: String?
+        var canCheckSeparately = true
     }
 
     @MainActor private final class CancellationProbe {

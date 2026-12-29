@@ -41,6 +41,17 @@ extension HomeResearchDetail {
     }
 }
 
+extension HomeResearchProposal {
+    var comparisonCost: String? {
+        guard sources != nil else { return nil }
+        if delivery?.separateChecks == true {
+            return L10n.text("Separate checks without planning, normally 3 requests")
+        }
+        if subagents == .v2 { return L10n.text("Automatic planning, 2 to 4 requests") }
+        return L10n.text("Direct comparison of both messages, 1 request")
+    }
+}
+
 struct HomeResearchSheet: View {
     let workspace: Workspace
     @Bindable var draft: HomeResearchDraft
@@ -172,6 +183,7 @@ struct HomeResearchSheet: View {
             if !active { draft.close() }
         }
         .onChange(of: draft.projection(in: workspace)) { draft.recover(in: workspace) }
+        .onChange(of: draft.separateChecksAvailable(in: workspace)) { draft.recover(in: workspace) }
         .task(id: draft.review?.token) { await draft.expireReview() }
         .task(id: draft.detailKey(in: workspace)) {
             if draft.selected(in: workspace) != nil { await draft.loadDetail(in: workspace) }
@@ -314,10 +326,16 @@ struct HomeResearchSheet: View {
             }
         }
         SettingsDetail(L10n.text("Model"), value: review.route.model)
+        if let cost = review.proposal.comparisonCost {
+            Text(verbatim: cost)
+                .desktopUIFont(.callout, weight: .medium)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("home-research-review-cost")
+        }
         Divider()
         if let delivery = review.proposal.delivery, let materials = review.materials {
-            if draft.comparisonDraft?.hasWithheld == true {
-                Text(L10n.text("Unselected parts stay in this window. Check that each step has the conditions it needs."))
+            if let selection = draft.comparisonDraft {
+                Text(verbatim: selection.reviewedSummary)
                     .desktopUIFont(.callout, weight: .medium)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("home-research-withheld")
@@ -343,7 +361,10 @@ struct HomeResearchSheet: View {
             }
         }
         if review.materials != nil {
-            Text(L10n.text("Paired devices with access can cancel and see the question and report, including quotes."))
+            Text(verbatim: review.proposal.delivery != nil
+                 ? ccText("Paired devices with chat access can cancel the task and see the submitted question and report. The report may quote both originals. Parts kept on this Mac are not shared.",
+                          "有权查看此聊天的配对设备可取消任务、查看已发送的问题内容和报告。报告可能引用两条原文。仅留本机的段落不会共享。")
+                 : L10n.text("Paired devices with access can cancel and see the question and report, including quotes."))
                 .desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -508,6 +529,9 @@ struct HomeResearchSheet: View {
 
     private func reviewScope(_ review: HomeResearchReview) -> String {
         let receiver = provider(review.route)
+        if review.proposal.delivery?.separateChecks == true {
+            return L10n.text("Separate read-only checks, normally 3 requests to \(receiver) using the same model.")
+        }
         if review.proposal.subagents == .v2 {
             return L10n.text("Read-only subtasks allowed. 2 to 4 requests in total to \(receiver) using the same model.")
         }

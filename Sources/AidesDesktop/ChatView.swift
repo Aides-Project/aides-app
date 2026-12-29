@@ -1093,7 +1093,8 @@ struct ChatView: View {
     private func canApprove(_ review: ChatComparisonReview) -> Bool {
         canSendDraft && chat.archivedAt == nil && review.target.sameReview(as: turnTarget) &&
             review.approval == workspace.submissionApproval(for: chat) &&
-            sources.options?.comparisonVersion == 2 && review.selection.matches(workspace.turnSelections[chat.id]) &&
+            sources.options?.comparisonVersion == 2 && (!review.supportsSeparateChecks || sources.options?.supportsSeparateChecks == true) &&
+            review.selection.matches(workspace.turnSelections[chat.id]) &&
             workspace.canUseMessageOnly(in: chat.id, attached: !draftAttachments.isEmpty) &&
             review.originalDigest == ChatComparisonReview.digest(draft)
     }
@@ -1133,7 +1134,8 @@ struct ChatView: View {
             editor.save()
             comparisonReview = ChatComparisonReview(
                 draft: pair, target: target, approval: approval,
-                recipient: workspace.state.billingLabel(for: selectedModel),
+                recipient: selectedModel.name + "\n" + workspace.state.billingLabel(for: selectedModel),
+                supportsSeparateChecks: sources.options?.supportsSeparateChecks == true,
                 selection: ChatReviewBaseline(selection), originalDigest: ChatComparisonReview.digest(draft))
             return
         }
@@ -1141,7 +1143,7 @@ struct ChatView: View {
             let local = selectedModel.kind.isLocal
             let recipient = local ?
                 ccText("Local model on ", "本地模型运行于") + ModelHost.label(workspace) + " " + selectedModel.name :
-                ccText("Cloud recipient ", "云端接收方 ") + workspace.state.billingLabel(for: selectedModel)
+                ccText("Cloud recipient ", "云端接收方 ") + selectedModel.name + "\n" + workspace.state.billingLabel(for: selectedModel)
             guard let target = turnTarget, editor.field?.hasMarkedText() != true,
                   workspace.canUseMessageOnly(in: chat.id, attached: !draftAttachments.isEmpty),
                   let review = ChatWholeReview(guardID: protection.wrappedValue.id, original: draft,

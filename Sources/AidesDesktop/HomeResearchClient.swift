@@ -105,6 +105,7 @@ final class HomeResearchDraft {
     private var routedSelection: ComparisonDelivery?
     private(set) var sharingID = UUID()
     private(set) var needsSharingChoice = false
+    private(set) var needsCheckChoice = false
     var query = "" {
         didSet {
             if !query.utf8.elementsEqual(oldValue.utf8) {
@@ -204,6 +205,33 @@ final class HomeResearchDraft {
         return api.subagentPreview != nil && api.subagentConfirm != nil
     }
 
+    // Availability of the no-planning route is not a revision of the two
+    // signed sources. Check it separately so a choice never reorders them.
+    func separateChecksAvailable(in workspace: Workspace) -> Bool {
+        subagentsAvailable(in: workspace) && workspace.home.snapshot?.researchSeparateChecks == true
+    }
+
+    private func requireCheckChoice() {
+        previewID = nil
+        review = nil
+        sharingID = UUID()
+        needsCheckChoice = true
+        if !localDeliveryConflict && !audienceConflict {
+            failure = L10n.text("Separate checks are unavailable on this host. Choose how to continue before reviewing again.")
+        }
+    }
+
+    func chooseChecks(separately: Bool, in workspace: Workspace) {
+        guard needsCheckChoice, !busy, pending == nil, presented, page == .compose, comparing,
+              subagents == .v2, subagentsAvailable(in: workspace),
+              !separately || separateChecksAvailable(in: workspace),
+              var value = comparisonDraft, matchesDraft(value, in: workspace) else { return }
+        value.separateChecks = separately
+        needsCheckChoice = false
+        sharingID = UUID()
+        applyCheckChoice(value)
+    }
+
     func setSubagents(_ enabled: Bool, in workspace: Workspace) {
         guard !busy, pending == nil, presented, page == .compose, comparing,
               !enabled || selection(in: workspace).count == 2 else { return }
@@ -228,8 +256,20 @@ final class HomeResearchDraft {
 
     func updateComparisonDraft(_ value: ComparisonDraft, id: UUID, in workspace: Workspace) {
         guard id == sharingID, !busy, pending == nil, presented, page == .compose,
-              subagents == .v2, comparing, subagentsAvailable(in: workspace),
+              !needsCheckChoice, subagents == .v2, comparing, subagentsAvailable(in: workspace),
               comparisonDraft != nil, matchesDraft(value, in: workspace) else { return }
+        // A picker may report its default as a removed option disappears,
+        // before the sheet observes the capability change. Never take that
+        // binding update as a decision to switch back to automatic planning.
+        let wasSeparate = comparisonDraft?.separateChecks == true
+        guard (!wasSeparate && !value.separateChecks) || separateChecksAvailable(in: workspace) else {
+            requireCheckChoice()
+            return
+        }
+        applyCheckChoice(value)
+    }
+
+    private func applyCheckChoice(_ value: ComparisonDraft) {
         let blocked = localDeliveryConflict
         edit(keepingSubagents: true)
         comparisonDraft = value
@@ -244,8 +284,10 @@ final class HomeResearchDraft {
     }
 
     private func selectedDelivery(in workspace: Workspace) -> ComparisonDelivery? {
-        guard comparing, subagents == .v2, subagentsAvailable(in: workspace), let comparisonDraft,
-              matchesDraft(comparisonDraft, in: workspace) else { return nil }
+        guard comparing, !needsCheckChoice, subagents == .v2, subagentsAvailable(in: workspace),
+              let comparisonDraft, matchesDraft(comparisonDraft, in: workspace), let routedSelection,
+              routedSelection.separateChecks == comparisonDraft.separateChecks,
+              !routedSelection.separateChecks || separateChecksAvailable(in: workspace) else { return nil }
         return routedSelection
     }
 
@@ -439,6 +481,7 @@ final class HomeResearchDraft {
         if !keepingSubagents {
             // A stale approval must not turn into a full-question preview.
             if subagents != nil { needsSharingChoice = true }
+            needsCheckChoice = false
             sharingID = UUID()
             comparisonDraft = nil
             subagents = nil
@@ -605,7 +648,8 @@ final class HomeResearchDraft {
         } catch {
             if self.lease == lease && presented && previewID == input.requestID {
                 if delivery != nil, case ServerError.response(let status, _) = error, status == 404 || status == 405 {
-                    requireScopedHost()
+                    if delivery?.separateChecks == true { requireCheckChoice() }
+                    else { requireScopedHost() }
                     return
                 }
                 if comparing, case ServerError.response(400,
@@ -655,6 +699,10 @@ final class HomeResearchDraft {
             let hadSelection = !chosen.isEmpty
             clearSources()
             if hadSelection { failure = L10n.text("These sources are no longer verified. Search again before comparing.") }
+        } else if comparisonDraft?.separateChecks == true, !needsCheckChoice,
+                  !separateChecksAvailable(in: workspace) {
+            // Invalidate an in-flight preview as well as a visible confirmation.
+            requireCheckChoice()
         }
         if let loaded, loaded != detailKey(in: workspace) { clearDetail() }
         guard let lease, let submission, let summary = summaries(in: workspace).first(where: {

@@ -2,10 +2,26 @@ import AidesCore
 import Foundation
 import SwiftUI
 
+extension ComparisonDraft {
+    var reviewedSummary: String {
+        let kept = choices.filter { $0 == .withheld }.count
+        let sent = choices.count - kept
+        let local = kept == 1 ? "1 part stays on this Mac." : "\(kept) parts stay on this Mac."
+        if sent == 0 {
+            if kept == 0 { return ccText("Both originals only.", "仅发送两条原文") }
+            return ccText("Both originals only. \(local)", "仅发送两条原文，\(kept) 段条件仅留本机")
+        }
+        let amount = sent == 1 ? "1 part" : "\(sent) parts"
+        if kept == 0 { return ccText("Both originals and \(amount).", "发送两条原文和 \(sent) 段条件") }
+        return ccText("Both originals and \(amount). \(local)", "发送两条原文和 \(sent) 段条件，\(kept) 段仅留本机")
+    }
+}
+
 /// The draft stays in the editor. Only the reviewed delivery may supply
 /// model-facing text to a preview, including when the model works alone.
 struct ComparisonScopeEditor: View {
     @Binding var draft: ComparisonDraft
+    var supportsSeparateChecks = false
     @ViewState private var expanded = false
 
     private typealias Audience = ComparisonDelivery.Audience
@@ -14,6 +30,19 @@ struct ComparisonScopeEditor: View {
         let shown = draft
         let prefix = shown.mode == .home ? "S" : "I"
         VStack(alignment: .leading, spacing: 10) {
+            if supportsSeparateChecks {
+                heading(ccText("Check method", "核对方式"))
+                DesktopPicker(ccText("Check method", "核对方式"), selection: Binding(
+                    get: { shown.separateChecks },
+                    set: { next in
+                        guard current(shown), supportsSeparateChecks else { return }
+                        draft.separateChecks = next
+                    }), options: [
+                        .init(false, ccText("Let the model decide", "由模型决定是否分工")),
+                        .init(true, ccText("Check each message separately", "分别核对两份原文"))
+                    ], showsLabel: false)
+                    .accessibilityIdentifier("comparison-check-method")
+            }
             scope(prefix)
             if shown.slots.count == shown.choices.count {
                 if !shown.slots.isEmpty {
@@ -60,9 +89,15 @@ struct ComparisonScopeEditor: View {
     private func scope(_ prefix: String) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             heading(ccText("Who gets the originals?", "原文的发送范围"))
-            explanation(ccText(
-                "Planning and coordination receive neither original nor any of your additional text.",
-                "规划与协调不接收原文或补充条件。"))
+            if draft.separateChecks {
+                explanation(ccText(
+                    "Planning is skipped. Each original gets one subtask. The main model compares both.",
+                    "跳过规划，每份原文各安排一项子任务，再由主答合并比较。"))
+            } else {
+                explanation(ccText(
+                    "The model decides whether to split the work using only the type of check and the source numbers. It cannot see your originals or criteria at that step.",
+                    "模型只根据核对类型和来源编号决定是否分工。判断时看不到原文或补充条件。"))
+            }
             explanation(ccText(
                 "If assigned, the \(prefix)1 and \(prefix)2 assistants each get their own original and the parts you select for them. They can’t see each other’s work.",
                 "如有分工，\(prefix)1 和 \(prefix)2 助手各看对应的原文和你分给它的条件，彼此不能互看。"))
@@ -148,7 +183,7 @@ struct ComparisonScopeEditor: View {
     // A menu callback can outlive the question or source order that opened
     // it. Never move a choice to replacement text at the same index.
     private func current(_ snapshot: ComparisonDraft) -> Bool {
-        draft.mode == snapshot.mode && draft.choices == snapshot.choices &&
+        draft.mode == snapshot.mode && draft.separateChecks == snapshot.separateChecks && draft.choices == snapshot.choices &&
             draft.question.utf8.elementsEqual(snapshot.question.utf8) &&
             draft.originals.elementsEqual(snapshot.originals, by: { $0.utf8.elementsEqual($1.utf8) }) &&
             draft.slots.elementsEqual(snapshot.slots, by: { $0.utf8.elementsEqual($1.utf8) })
@@ -194,8 +229,8 @@ struct ComparisonScopeEditor: View {
     private func warning(_ block: ComparisonDraft.Block) -> some View {
         let message = switch block {
         case .recipient:
-            ccText("The selected recipients conflict with the sharing instructions. Change the recipients or go back and edit the question.",
-                   "所选接收方与问题中的分享限制冲突。请调整接收方，或返回修改问题。")
+            ccText("Each part you send must be visible to the main model. Go back and remove details that must stay private.",
+                   "发出的每一段都会交给主答。请返回，移除不希望主答看到的内容。")
         case .delegation:
             ccText("The question may rule out subtasks. Go back to edit it or review a comparison by the main model alone.",
                    "问题可能不允许分工。请返回修改问题，或关闭子任务，复核由主模型独自完成的比较。")
@@ -248,14 +283,19 @@ struct ComparisonScopePreview: View {
                     .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
                     .fixedSize(horizontal: false, vertical: true)
             } else {
-                stage(ccText("Planning and coordination", "规划与协调"),
-                      text: delivery.question(for: .planning), id: "planning")
-                Text(verbatim: ccText(
-                    "Planning and coordination receive neither the originals nor your additional text.",
-                    "规划和协调不会收到两条原文或你补充的文字。"))
-                    .desktopUIFont(.callout)
-                    .foregroundStyle(DesktopSecondary())
-                    .fixedSize(horizontal: false, vertical: true)
+                if delivery.separateChecks {
+                    Text(verbatim: ccText("Planning is skipped.", "跳过规划。"))
+                        .desktopUIFont(.body, weight: .semibold)
+                } else {
+                    stage(ccText("Planning", "规划"), text: delivery.question(for: .planning), id: "planning")
+                }
+                if delivery.mode == .inline {
+                    Text(verbatim: ccText("Coordination can receive the check type, source numbers and task status only.",
+                                          "协调时只发送核对类型、来源编号和任务状态。"))
+                        .desktopUIFont(.callout)
+                        .foregroundStyle(DesktopSecondary())
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 Divider()
                 stage(ccText("\(prefix)1 assistant, if assigned", "\(prefix)1 助手（如分工）"),
                       text: delivery.question(for: .first), id: "first", sources: [0])

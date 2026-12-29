@@ -6,7 +6,21 @@ struct HomeResearchSubagentChoice: View {
     let draft: HomeResearchDraft
     @FocusState private var focused: Bool
 
+    private var requestLimit: String {
+        if draft.needsCheckChoice {
+            return L10n.text("Your selections are unchanged. Automatic planning uses 2 to 4 requests to the same model.")
+        }
+        if draft.comparisonDraft?.separateChecks == true {
+            return L10n.text("Skip planning. The same subscription model checks each message separately, then compares both. Normally 3 requests in total.")
+        }
+        if draft.separateChecksAvailable(in: workspace) {
+            return L10n.text("Off sends the full question and both messages once. On lets you choose who sees each part. Automatic planning uses 2 to 4 requests to the same model. Separate checks normally use 3.")
+        }
+        return L10n.text("Off sends the full question and both messages once. On lets you choose who sees each part. Planning sees only source numbers. The same subscription model uses 2 requests alone, up to 4 with checks.")
+    }
+
     var body: some View {
+        let supportsSeparateChecks = draft.separateChecksAvailable(in: workspace)
         VStack(alignment: .leading, spacing: 5) {
             if draft.subagentsAvailable(in: workspace) {
                 Toggle(L10n.text("Allow read-only subtasks this time"), isOn: Binding(
@@ -15,12 +29,12 @@ struct HomeResearchSubagentChoice: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("home-research-subagents")
                     .focused($focused)
-                    .task(id: draft.delegationConflict) {
-                        guard draft.delegationConflict, let warning = draft.failure else { return }
+                    .task(id: draft.delegationConflict || draft.needsCheckChoice) {
+                        guard draft.delegationConflict || draft.needsCheckChoice, let warning = draft.failure else { return }
                         focused = true
                         AccessibilityNotification.Announcement(warning).post()
                     }
-                Text(L10n.text("Off sends the full question and both messages once. On lets you choose who sees each part. Planning sees only source numbers. The same subscription model uses 2 requests alone, up to 4 with checks."))
+                Text(verbatim: requestLimit)
                     .desktopUIFont(.caption)
                     .foregroundStyle(DesktopSecondary())
                     .fixedSize(horizontal: false, vertical: true)
@@ -36,7 +50,20 @@ struct HomeResearchSubagentChoice: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("home-research-subagents-unavailable")
             }
-            if draft.needsSharingChoice && !draft.localDeliveryConflict && !draft.audienceConflict {
+            if draft.needsCheckChoice && !draft.localDeliveryConflict && !draft.audienceConflict {
+                if supportsSeparateChecks {
+                    Button(L10n.text("Review separate checks again")) {
+                        draft.chooseChecks(separately: true, in: workspace)
+                    }
+                    .desktopLink()
+                    .accessibilityIdentifier("home-research-reselect-checks")
+                }
+                Button(L10n.text("Switch to automatic planning")) {
+                    draft.chooseChecks(separately: false, in: workspace)
+                }
+                .desktopLink()
+                .accessibilityIdentifier("home-research-use-automatic")
+            } else if draft.needsSharingChoice && !draft.localDeliveryConflict && !draft.audienceConflict {
                 Text(L10n.text("Choose sharing again before continuing."))
                     .desktopUIFont(.callout)
                     .fixedSize(horizontal: false, vertical: true)
@@ -50,7 +77,8 @@ struct HomeResearchSubagentChoice: View {
                 let id = draft.sharingID
                 ComparisonScopeEditor(draft: Binding(
                     get: { draft.comparisonDraft ?? scope },
-                    set: { draft.updateComparisonDraft($0, id: id, in: workspace) }))
+                    set: { draft.updateComparisonDraft($0, id: id, in: workspace) }),
+                    supportsSeparateChecks: supportsSeparateChecks)
                     .id(id)
             }
         }
