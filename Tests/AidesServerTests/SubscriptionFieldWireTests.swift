@@ -9,6 +9,41 @@ import Testing
 /// references are deliberately checked independently.
 @Suite(.serialized, .enabled(if: RealComponentFixture.enabled))
 struct SubscriptionFieldWireTests {
+    // A host attribution of the entire command is stronger than proof of
+    // the applicable source, filter and column. Observe both on the wire.
+    @Test func projectedColumnAndSingleCommandAttestation() async throws {
+        for (question, closed) in [
+            ("What is the status of the task named Pine?", false),
+            ("Check the task titled Pine in Tasks, not Kite. What is its status?", true)
+        ] {
+            let row = Flagship.Single(id:"proofBoundary",question:question,skill:"none",tables:["notes","tasks"])
+            let result = try await Flagship.run(.tasks,.unrestricted,withSkill:false,single:row) { n,purpose,frame in
+                #expect(frame.pages.isEmpty)
+                let refs = frame.blocks.filter { $0.kind == .reference }
+                if purpose == .reply {
+                    let ref = try #require(refs.count == 1 ? refs.first : nil)
+                    #expect(ref.label.hasPrefix("Tasks"))
+                    #expect(ref.text == #"{"items":[{"status":"open"}]}"#)
+                    let data = try JSONSerialization.jsonObject(with:frame.roles) as? [String:Any]
+                    let rules = try #require(data?["instructions"] as? String)
+                    let tagged = ref.label.contains("verified exact title filter")
+                    let attributed = rules.contains("Host verification for \(ref.citation):")
+                    print("field-proof closed=\(closed) label=\(tagged) citation=\(attributed)")
+                    #expect(tagged == closed && attributed == closed)
+                    return "Reviewed."
+                }
+                #expect(refs.allSatisfy { $0.text == #"{"matched":true}"# })
+                guard n == 1 else { return #"{"action":"answer"}"# }
+                let op = try #require(frame.reads.count == 1 ? frame.reads.first : nil)
+                #expect(op.name.contains("Tasks"))
+                return try RealComponentFixture.proposal(op.handle,["filter":.object(["title":.string("Pine")])])
+            }
+            #expect(result.completed && result.answerMatchesWire && result.pairedAnswer)
+            #expect(result.receipts.map(\.table) == ["tasks"])
+            #expect(result.receipts.flatMap(\.ids) == ["T93"])
+        }
+    }
+
     // Record kind must still resolve the subject. A verb referring to a
     // column is neither a column itself nor authority to read the full row.
     @Test func projectedSubjectKeepsItsField() async throws {
