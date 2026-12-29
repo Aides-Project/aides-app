@@ -76,7 +76,7 @@ struct HomeSubagentExchange {
                                                                                 modelID: modelID)
                 ids.append(source.inputMessageID)
             } catch let restriction as Abort where restriction.status == .badRequest &&
-                        restriction.reason == TurnOmission.cloudRangeNotice {
+                        [TurnOmission.cloudRangeNotice, TurnOmission.localProcessingNotice].contains(restriction.reason) {
                 throw HomeSourceFailure(source: "S\(index + 1)", stage: .restricted)
             } catch HomeResearchComparisonTests.SourceFailure.restricted {
                 throw HomeSourceFailure(source: "S\(index + 1)", stage: .restricted)
@@ -174,7 +174,7 @@ struct HomeSubagentExchange {
             review = try await service.researchPreview(proposal, device: owner)
         } catch let refusal as Abort {
             let reason: OfflineSubagentSession.PreviewRefusal
-            if refusal.status == .badRequest, refusal.reason == TurnOmission.cloudRangeNotice {
+            if refusal.status == .badRequest, [TurnOmission.cloudRangeNotice, TurnOmission.localProcessingNotice].contains(refusal.reason) {
                 reason = .cloudRangeReview
             } else if proposal.subagents == .v1, refusal.status == .unprocessableEntity,
                       refusal.reason == HomeComparison.delegationConflict, SubagentMessage.declined(proposal.question) {

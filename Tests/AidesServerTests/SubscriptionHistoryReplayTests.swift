@@ -311,9 +311,10 @@ struct SubscriptionHistoryReplayTests {
             do {
                 _ = try await service.message(in: id, input: Self.message(row.ask, route: route, selection: reviewed),
                                               deviceID: device)
-            } catch let error as Abort where error.reason == TurnOmission.cloudRangeNotice {
+            } catch let error as Abort where [TurnOmission.cloudRangeNotice, TurnOmission.localProcessingNotice].contains(error.reason) {
                 let denied = await service.store.snapshot()
                 result["requiresRangeReview"] = true
+                if error.reason == TurnOmission.localProcessingNotice { result["requiresLocalModel"] = true }
                 result["historyUnchanged"] = denied.app.chats.first(where: { $0.id == id })?.messages.count == row.turns.count * 2
                 result["noPendingTask"] = !denied.runs.contains { $0.status == .queued || $0.status == .running }
                 throw error

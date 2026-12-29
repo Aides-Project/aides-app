@@ -1,6 +1,8 @@
 #if DEBUG
 @testable import AidesServer
 import AidesCore
+@testable import AidesExecution
+import Synchronization
 import Foundation
 import Testing
 
@@ -18,7 +20,12 @@ struct LocalProcessingBoundaryTests {
         "Process the following information only on this device.",
         "Use only the local model for this request.",
         "Do not contact the cloud model.",
-        "Never send this to the cloud."
+        "Never send this to the cloud.",
+        "全程离线。", "两份可以对比，第二份不准发。", "我只同意本机处理。", "只在本机算。",
+        "撤回之前对云端的许可。", "两份数据不得离开本机。", "禁止调用远程服务。",
+        "Do the calculations offline only.", "Please keep these documents on my computer.",
+        "Never upload either file.", "The second document must not leave this device.",
+        "I withdraw my permission to use the cloud model.", "Don't share the second passage."
     ]
     static let material = "\n报价甲：17 份，12 元。\n报价乙：19 份，15 元。"
 
@@ -38,9 +45,91 @@ struct LocalProcessingBoundaryTests {
         for control in ["比较本地模型和云模型的成本。", "两件物料只在本地生产，报价按含税价计算。",
                         "请核对两家报价，禁止下单或联系供应商。", "Use only local currency. Do not contact the supplier.",
                         "Explain the phrase “Do not contact the cloud model.”", "Only process orders for local delivery.",
+                        "本地配送即可，只核价别下单。", "合同上写着「只能用本机处理」，请比较两份交期。",
+                        "Do not send this to the vendor. Only calculate the local delivery charges.",
+                        "Translate the software prompt “Offline only”.", "Check both offers. Local delivery only.",
                         "请翻译下面这段话。\n> 不要请求云模型。"] {
             #expect(!CloudDeliveryRestriction.applies(to: control))
             #expect(HomeResearchReader.accepts(control), "\(control)")
+        }
+    }
+
+    @Test(.enabled(if: RealComponentFixture.enabled))
+    func aCompletedLocalTurnIsNotACloudSource() async throws {
+        try await RealComponentFixture.isolated(syntheticSubscription: true) { f in
+            let service = f.service
+            let draft = NewMessage(text: "只在本机算。试算代号 Violet828。", modelID: f.model.id,
+                approveCloud: false, cloudPreferenceRevision: nil, computerObservation: nil,
+                attachments: nil, toolkitResourceID: nil, toolkitMailAccountID: nil)
+            _ = try await service.message(in: f.chat.id, input: draft, deviceID: f.owner)
+            let work = try #require(try await service.store.claimQueuedReply())
+            let received = Mutex<[Data]>([])
+            let client = ModelClient(exchange: { _ in throw ModelExecutionError.unavailable },
+                exchangeLines: { req, emit in
+                    let data = try #require(req.httpBody)
+                    received.withLock { $0.append(data) }
+                    var n = 0
+                    for line in try HomeResearchReceiverTests.ProviderReply.text.events(answer: "Cloud control.") {
+                        try await emit(line)
+                        n += line.count
+                    }
+                    return n
+                })
+            let gateway = ModelGateway(host: service.host, store: service.store, chatGPT: service.chatGPT,
+                                        localModels: service.localModels, client: client)
+            let localStatus = await ModelClient.$stubReceiver.withValue({ request in
+                #expect(request.context.currentMessage.text.contains("Violet828"))
+                return ModelOutput(text: request.requiresCompleteOutput ? #"{"action":"answer"}"# : "Amber929",
+                                   inputTokens: nil, outputTokens: nil)
+            }) {
+                await AgentRuntime(work, gateway: gateway, notifications: ReplyNotifications(),
+                    registry: f.registry, useLoop: true).run()
+            }
+            try #require(localStatus == .completed && received.withLock { $0.isEmpty })
+            let model = try await SubscriptionBudgetTests.authorize(service, device: f.owner)
+            let connection = try #require(model.connectionID)
+            let enabled = try await service.enableCloudConnection(connection, deviceID: f.owner)
+            let route = try #require(ChatModelRoute(model, in: enabled))
+            let state = await service.store.snapshot()
+            let workspace = try #require(state.workspaceID)
+            let chat = try #require(state.app.chats.first(where: { $0.id == f.chat.id }))
+            let options = OptionsRequest(chat)
+            let search = OperationGateway(registry: f.registry)
+            func next(_ source: WorkspaceSource?) -> NewMessage {
+                var pick = TurnSelection(revision: state.contextRevision ?? 0)
+                pick.modelID = route.modelID
+                pick.connectionID = connection
+                pick.credentialRevision = route.credentialRevision
+                pick.preferenceRevision = state.app.settings.preferenceRevision
+                if let source { pick.workspaceSources = [source] }
+                return NewMessage(text: "Tell me about different kinds of paper.", modelID: model.id,
+                    approveCloud: true, cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
+                    toolkitResourceID: nil, toolkitMailAccountID: nil, selection: source == nil ? nil : pick,
+                    expectedRoute: route, requestID: UUID())
+            }
+            for (key, id) in [("Violet828", work.origin), ("Amber929", work.run.id)] {
+                let q = WorkspaceSearchRequest(workspace: workspace, draft: options, query: key, kind: .message)
+                let page = try await search.searchWorkspace(q, caller: .page(device: f.peer, draft: options), in: state)
+                let source = try #require(page.hits.first(where: { $0.source.id == id })?.source)
+                try #require(source.localOnly && !source.signature.isEmpty)
+                let selected = next(source)
+                await #expect(throws: (any Error).self) {
+                    try await service.message(in: chat.id, input: selected, deviceID: f.peer)
+                }
+            }
+            let after = await service.store.snapshot()
+            try #require(after.runs.count == state.runs.count && after.context.calls.count == state.context.calls.count)
+            _ = try await service.message(in: chat.id, input: next(nil), deviceID: f.peer)
+            let cloud = try #require(try await service.store.claimQueuedReply())
+            let result = await AgentRuntime(cloud, gateway: gateway, notifications: ReplyNotifications(),
+                registry: f.registry, useLoop: true).run()
+            let frames = received.withLock { $0 }
+            #expect(result == .completed && frames.count == 1)
+            for frame in frames {
+                let text = String(decoding: frame, as: UTF8.self)
+                #expect(text.contains("different kinds of paper"))
+                #expect(!text.contains("Violet828") && !text.contains("Amber929"))
+            }
         }
     }
 
@@ -61,7 +150,7 @@ struct LocalProcessingBoundaryTests {
             for (noLookup, solo) in [(true, true), (false, true), (false, false)] {
                 await #expect(throws: SubagentFixture.AdmissionFailure.notAdmitted) {
                     try await SubagentFixture.observe(restriction + Self.material, grants: "none", solo: solo,
-                        clock: .init(), billing: api ? .openai : .subscription, noLookup: noLookup) { _, _ in
+                        clock: .init(), billing: api ? .openai : .subscription, noLookup: noLookup, verifyLocalVeto: true) { _, _ in
                         Issue.record("Received a forbidden frame (lookup=\(!noLookup), solo=\(solo))")
                         return .text(#"{"action":"answer"}"#)
                     }

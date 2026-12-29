@@ -175,7 +175,9 @@ private extension ServerState {
                   basis.method == input.expectedRoute.method else {
                 throw Abort(.forbidden, reason: "Review this message and the receiving model again.")
             }
-            if let issue = TurnOmission.cloudIssue(text, prior: []) {
+            // Queue admission uses the new turn's actual prior range below.
+            // An in-flight update cannot withdraw a previously sent range.
+            if input.mode == .steer, let issue = TurnOmission.cloudIssue(text, prior: []) {
                 throw Abort(.badRequest, reason: issue)
             }
             do { try CloudBoundary.validate(text) }
