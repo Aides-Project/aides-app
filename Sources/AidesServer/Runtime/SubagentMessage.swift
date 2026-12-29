@@ -11,12 +11,7 @@ struct SubagentMessage: Sendable {
     /// Negative user controls can suppress the option. Positive instructions
     /// never start a job without a model proposal and a matching turn grant.
     static func declined(_ text: String) -> Bool {
-        let normalized = fold(text)
-        if normalized.split(whereSeparator: { "，,。.!！？?;；\n".contains($0) }).contains(where: {
-            TitleReadIntent.declinesHelpers($0.trimmingCharacters(in: .whitespaces))
-        }) || normalized.contains(/\b(?:look in|check|search) .{1,112} yourself for (?:the )?exact title\b/) { return true }
-        return normalized.contains(/(?:不(?:要|用|准|得|许|需)|禁止|别|勿|无需).{0,9}(?:分工|委派|并行|拆分|子任务|子代理|助手|分派)|(?:自己|独自|单独)(?:回答|完成|处理)/) ||
-            normalized.contains(/\b(?:no|do not|don't|don’t|never|without|avoid)\s+(?:(?:use|using|any|start|open|spawn|launch|create|ask)\s+){0,3}(?:delegat\w*|sub[- ]?(?:agent|task)s?|assistants?|parallel\w*)\b|\b(?:work|answer|do it) (?:alone|solo|yourself)\b/)
+        DelegationIntent.declined(text) || ListTitleComparison.declinesDelegation(text)
     }
 
     init(_ text: String) {
@@ -84,6 +79,9 @@ struct SubagentMessage: Sendable {
               !goal.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
               let visible = try? project(source: source) else { return false }
         if visible.utf8.elementsEqual(original.utf8) { return true }
+        // The source is already bound by project(). A fixed host sentence
+        // has no model-controlled slots, even when its words occur in data.
+        if source?.hasPrefix("I") == true && goal.utf8.elementsEqual(SubagentProtocol.sectionCheck.utf8) { return true }
         return Self.allows(goal, given: visible, withholding: evidence.map { parts[$0] })
     }
 

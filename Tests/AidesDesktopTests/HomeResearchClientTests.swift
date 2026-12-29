@@ -28,6 +28,9 @@ private final class ResearchPeer {
     var reportSources: [HomeResearchMaterial]?
     var comparisonInputs = [HomeResearchProposal]()
     var comparisonReceipts = [HomeResearchReview]()
+    var subagentInputs = [HomeResearchProposal]()
+    var subagentReceipts = [HomeResearchReview]()
+    var alterConsent = false, stripReceipt = false
     var pausePreview = false, pauseDetail = false, pauseConfirm = false
     var tamperPreview = false, reject = false, lostResponse = false, lostBeforeReceipt = false
     var status = WorkStatus.running
@@ -109,7 +112,7 @@ private final class ResearchPeer {
                                       materials: self.reportSources)
         }, cancel: { reference in
             self.cancellations.append(reference)
-            let original = try #require(self.confirmations.first)
+            let original = try #require(self.confirmations.first ?? self.subagentReceipts.first)
             self.status = .cancelled
             return self.record(original)
         })
@@ -135,6 +138,25 @@ private final class ResearchPeer {
             if self.lostResponse { throw URLError(.networkConnectionLost) }
             return summary
         }
+        research.subagentPreview = { input in
+            self.subagentInputs.append(input)
+            let route = try #require(self.workspace.state.researchRoute(input.modelID))
+            let proposal = self.alterConsent ? HomeResearchProposal(workspaceID: input.workspaceID,
+                requestID: input.requestID, chatID: input.chatID, modelID: input.modelID,
+                question: input.question, sources: input.sources,
+                subagents: .init(version: 1, maximumChildren: 2, additionalRequests: 4)) : input
+            return HomeResearchReview(proposal: proposal, token: UUID(), chatTitle: self.chat.title, route: route,
+                                      contextRevision: 13, preferenceRevision: self.workspace.state.settings.preferenceRevision,
+                                      materials: Array(self.materials.prefix(2)))
+        }
+        research.subagentConfirm = { review in
+            self.subagentReceipts.append(review)
+            if self.reject { throw ServerError.response(status: 404, message: "Unsupported") }
+            self.reportSources = review.materials
+            let summary = self.record(review)
+            if self.lostResponse { throw URLError(.networkConnectionLost) }
+            return summary
+        }
         workspace.home.connect(workspaceID: state.workspaceID, deviceID: owner, revision: state.revision,
             api: HomeAgentAPI(fetch: { self.state }, action: { _ in throw CancellationError() },
                               claim: { _ in throw CancellationError() }, research: research),
@@ -148,6 +170,7 @@ private final class ResearchPeer {
         next.conversations = state.conversations
         next.research = state.research
         next.researchComparison = state.researchComparison
+        next.researchSubagentVersion = state.researchSubagentVersion
         state = next
     }
 
@@ -156,9 +179,11 @@ private final class ResearchPeer {
         let id = ChatSubmission.messageID(device: owner, chat: chat.id, request: input.requestID)
         let reference = HomeResearchReference(workspaceID: state.workspaceID, taskID: task,
                                               requestID: input.requestID)
+        let consent = stripReceipt ? nil : input.subagents
         let summary = HomeResearchSummary(reference: reference, chatID: chat.id, chatTitle: chat.title,
                                          inputMessageID: id, route: value.route, contextRevision: value.contextRevision,
-                                         status: status, dispatched: true, updatedAt: .now)
+                                         status: status, dispatched: true, updatedAt: .now,
+                                         subagents: consent, requestsSent: consent == nil ? nil : 2)
         workspace.state.chats[0].messages = [Message(input.question, role: .user, id: id)]
         var run = RunSummary(title: chat.title, chatID: chat.id, modelID: input.modelID, id: task,
                              inputMessageID: id)
@@ -402,6 +427,140 @@ struct HomeResearchClientTests {
         let unavailable = await draft.original(summary.reference, in: workspace)
         #expect(unavailable == nil && draft.report(in: workspace) == nil)
         #expect(peer.reads == [summary.reference] && peer.confirmations == [review])
+    }
+
+    @Test(arguments: [0, 1, 2])
+    func subtaskConsentNeedsAnExplicitChoiceAndAnExactCapability(_ version: Int) async throws {
+        let peer = try ResearchPeer()
+        let draft = peer.draft, workspace = peer.workspace
+        defer { workspace.home.disconnect() }
+        peer.enableComparison()
+        if version > 0 { peer.state.researchSubagentVersion = version }
+        try await peer.start()
+        peer.fill()
+        draft.setSubagents(true, in: workspace)
+        #expect(draft.subagents == nil)
+        try await peer.choosePair()
+        #expect(draft.subagentsAvailable(in: workspace) == (version == 1))
+        #expect(draft.subagents == nil)
+        if version != 1 {
+            draft.setSubagents(true, in: workspace)
+            #expect(draft.subagents == nil)
+        }
+        let review = try await peer.prepare()
+        #expect(review.proposal.subagents == nil)
+        await draft.confirm(review, in: workspace)
+        #expect(peer.comparisonReceipts == [review] && peer.subagentInputs.isEmpty && peer.subagentReceipts.isEmpty)
+    }
+
+    @Test(arguments: ["question", "source", "model", "chat", "capability", "close", "unchecked", "budget"])
+    func changedOrUnverifiableScopeCannotSendThePreviouslyReviewedSubtasks(_ change: String) async throws {
+        let peer = try ResearchPeer()
+        let draft = peer.draft, workspace = peer.workspace
+        defer { workspace.home.disconnect() }
+        peer.enableComparison()
+        peer.state.researchSubagentVersion = 1
+        try await peer.start()
+        try await peer.choosePair()
+        draft.setSubagents(true, in: workspace)
+        peer.alterConsent = change == "budget"
+        await draft.prepare(in: workspace)
+        #expect(peer.subagentInputs.first?.subagents == .v1)
+        if change == "budget" {
+            #expect(draft.review == nil && draft.failure != nil && draft.subagents == nil)
+        } else {
+            let review = try #require(draft.review)
+            try #require(draft.canConfirm(review, in: workspace))
+            switch change {
+            case "question": draft.question += " New scope."
+            case "source": draft.toggle(peer.materials[0], in: workspace)
+            case "model": draft.modelID = UUID()
+            case "chat": draft.chatID = UUID()
+            case "capability":
+                peer.state.researchSubagentVersion = nil
+                await workspace.home.refresh()
+                #expect(!draft.canConfirm(review, in: workspace))
+                draft.recover(in: workspace)
+            case "close": draft.close()
+            default: draft.setSubagents(false, in: workspace)
+            }
+            await draft.confirm(review, in: workspace)
+            #expect(draft.review == nil && draft.subagents == nil)
+        }
+        #expect(peer.subagentReceipts.isEmpty && peer.comparisonInputs.isEmpty && peer.previews.isEmpty)
+    }
+
+    @Test(arguments: ["lost", "rejected", "stripped", "cancel"])
+    func subtaskConfirmationCannotFallBackOrRepeat(_ outcome: String) async throws {
+        let peer = try ResearchPeer()
+        let draft = peer.draft, workspace = peer.workspace
+        defer { workspace.home.disconnect() }
+        peer.enableComparison()
+        peer.state.researchSubagentVersion = 1
+        try await peer.start()
+        try await peer.choosePair()
+        draft.setSubagents(true, in: workspace)
+        let review = try await peer.prepare()
+        #expect(review.proposal.subagents == .v1 && review.materials == Array(peer.materials.prefix(2)))
+        let wire = String(decoding: try AppJSON.encoder().encode(review), as: UTF8.self)
+        for withheld in ["Private prior chat", "Local question", "Local answer", "Private Home draft", "Outer buoy"] {
+            #expect(!wire.contains(withheld))
+        }
+        peer.lostResponse = outcome == "lost"
+        peer.stripReceipt = outcome == "stripped"
+        peer.reject = outcome == "rejected"
+        await draft.confirm(review, in: workspace)
+        await draft.confirm(review, in: workspace)
+        await draft.check(in: workspace)
+        #expect(peer.subagentReceipts == [review] && draft.subagents == nil)
+        #expect(peer.comparisonReceipts.isEmpty && peer.confirmations.isEmpty)
+        switch outcome {
+        case "stripped":
+            #expect(draft.pending == review.proposal.requestID && !draft.canPrepare(in: workspace))
+        case "rejected":
+            #expect(draft.pending == nil && draft.failure != nil && draft.question == peer.question)
+        default:
+            let task = try #require(draft.selected(in: workspace))
+            #expect(task.subagents == .v1 && task.requestsSent == 2 && draft.pending == nil)
+            if outcome == "cancel" {
+                await draft.cancel(task.reference, in: workspace)
+                #expect(peer.cancellations == [task.reference] && draft.selected(in: workspace)?.status == .cancelled)
+            }
+        }
+    }
+
+    @Test func homeShowsOnlyTheTwoChecksForTheConfirmedMessagesAndAttempt() async throws {
+        let peer = try ResearchPeer()
+        let draft = peer.draft, workspace = peer.workspace
+        defer { workspace.home.disconnect() }
+        peer.enableComparison()
+        peer.state.researchSubagentVersion = 1
+        try await peer.start()
+        try await peer.choosePair()
+        draft.setSubagents(true, in: workspace)
+        let review = try await peer.prepare()
+        await draft.confirm(review, in: workspace)
+        let job = try #require(draft.selected(in: workspace))
+        var task = try #require(workspace.state.tasks.first)
+        task.followUpAttemptID = UUID()
+        let id = job.reference.workspaceID
+        var event = TaskProgress(workspaceID: id, taskID: task.id, chatID: job.chatID,
+                                 originMessageID: job.inputMessageID, attemptID: task.followUpAttemptID,
+                                 sequence: 1, status: .running, phase: .searching, verified: 0, missing: 0, date: .now)
+        let one = SubagentProgress(id: UUID(), ordinal: 1, local: false, source: .document, sourceOrdinal: 2)
+        let two = SubagentProgress(id: UUID(), ordinal: 2, local: false, source: .document, sourceOrdinal: 1)
+        event.subagents = [one, two]
+        #expect(job.checks(event, task: task, workspace: id) == [one, two])
+        #expect(job.checks(event, task: task, workspace: UUID()) == nil)
+        #expect(event.cancellation(of: two, displayed: event, task: task, workspace: id)?.round == 1)
+        for source in [1, 2, 3] {
+            let kind: SubagentProgress.Source = source == 1 ? .message : .document
+            event.subagents = [one, .init(id: UUID(), ordinal: 2, local: false, source: kind, sourceOrdinal: source)]
+            #expect(job.checks(event, task: task, workspace: id) == nil)
+        }
+        event.subagents = [one, two]
+        task.followUpAttemptID = UUID()
+        #expect(job.checks(event, task: task, workspace: id) == nil)
     }
 
     @Test func comparisonUsesOnlyTheTwoVerifiedOriginalsAndNeverRetriesAnUncertainConfirmation() async throws {

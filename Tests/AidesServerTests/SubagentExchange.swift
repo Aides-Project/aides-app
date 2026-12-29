@@ -8,8 +8,8 @@ import Synchronization
 import Testing
 
 /// Each post-dispatch request gets its own disposable, private mailbox.
-private final class OfflineSubagentSession: Sendable {
-    enum Failure: Error { case invalidSession, invalidFile, expired }
+final class OfflineSubagentSession: Sendable {
+    enum Failure: Error { case invalidSession, invalidFile, expired, refusal }
 
     private final class Directory: Sendable {
         let fd: Int32
@@ -106,13 +106,14 @@ private final class OfflineSubagentSession: Sendable {
     let route: SubagentFixture.Route
     let realtime: Bool
     let noLookup: Bool
+    let comparison: OfflineHomeComparison?
 
-    init() throws {
+    init(home: Bool = false) throws {
         let env = ProcessInfo.processInfo.environment
         guard let path = env["AIDES_SUBAGENT_ROOT"],
               path.wholeMatch(of: #/\/private\/tmp\/aides-subagents-[a-zA-Z0-9_-]{8,64}/#) != nil,
-              env["TMPDIR"] == path + "/", env["AIDES_REAL_COMPONENTS"] == path + "/mirror",
-              env["AIDES_ENABLE_MLX"] == "0", env["AIDES_SUBAGENT_HANDOFF"] == "synthetic",
+              env["TMPDIR"] == path + "/", home || env["AIDES_REAL_COMPONENTS"] == path + "/mirror",
+              env["AIDES_ENABLE_MLX"] == "0", env["AIDES_SUBAGENT_HANDOFF"] == (home ? "home" : "synthetic"),
               let seconds = Int(env["AIDES_SUBAGENT_TIMEOUT"] ?? ""), (1...600).contains(seconds),
               let grants = env["AIDES_SUBAGENT_GRANTS"], ["both", "tasks", "notes", "none"].contains(grants),
               let billing = SubagentFixture.Route(rawValue: env["AIDES_SUBAGENT_ROUTE"] ?? "subscription"),
@@ -128,7 +129,23 @@ private final class OfflineSubagentSession: Sendable {
         noLookup = env["AIDES_SUBAGENT_NO_LOOKUP"] == "1"
         guard !noLookup || grants == "none" else { throw Failure.invalidSession }
         timeout = seconds
-        let flags = ["noLookup": noLookup, "realtime": realtime]
+        var flags = ["noLookup": noLookup, "realtime": realtime]
+        if home {
+            guard billing == .subscription, !noLookup, grants == "none", !solo,
+                  let team = env["AIDES_HOME_TEAM"], ["0", "1"].contains(team),
+                  let first = try root.read("source-1.txt", limit: 4096),
+                  let second = try root.read("source-2.txt", limit: 4096), first != second
+            else { throw Failure.invalidSession }
+            let withdrawal = env["AIDES_HOME_WITHDRAW"]
+            if let withdrawal, team != "1" || !["S1", "S2"].contains(withdrawal) { throw Failure.invalidSession }
+            comparison = .init(quotes: [first, second], team: team == "1", withdrawal: withdrawal)
+            flags["home"] = true
+            flags["team"] = team == "1"
+            flags["withdrawS1"] = withdrawal == "S1"
+            flags["withdrawS2"] = withdrawal == "S2"
+        } else {
+            comparison = nil
+        }
         try root.publish(AppJSON.encoder().encode(flags), as: "mode.json")
         try root.publish(Data("started".utf8), as: "started.txt")
     }
@@ -146,13 +163,21 @@ private final class OfflineSubagentSession: Sendable {
         })
     }
 
-    private func wait(in step: Directory) async throws -> SubagentAPI.Reply {
+    private func wait(in step: Directory, ready: @Sendable () -> Bool) async throws -> SubagentAPI.Reply {
         let deadline = ContinuousClock.now + .seconds(timeout)
         while ContinuousClock.now < deadline {
             try Task.checkCancellation()
             var info = stat()
             guard fstatat(root.fd, "cancel", &info, AT_SYMLINK_NOFOLLOW) != 0, errno == ENOENT,
                   !state.withLock({ $0.timedOut }) else { throw CancellationError() }
+            if !ready() {
+                try await Task.sleep(for: .milliseconds(20))
+                continue
+            }
+            if let refusal = try step.read("refusal.txt", limit: 6) {
+                guard comparison != nil, refusal == "refuse" else { throw Failure.invalidFile }
+                throw Failure.refusal
+            }
             if let failure = try step.read("failure.txt", limit: 4) {
                 guard failure == "fail" else { throw Failure.invalidFile }
                 throw ModelExecutionError.unavailable
@@ -167,7 +192,9 @@ private final class OfflineSubagentSession: Sendable {
         throw Failure.expired
     }
 
-    func handoff(_ body: Data, progress: TaskProgressPage) async throws -> SubagentAPI.Reply {
+    func handoff(_ body: Data, progress: TaskProgressPage,
+                 published: @Sendable () async throws -> Void = {},
+                 ready: @Sendable () -> Bool = { true }) async throws -> SubagentAPI.Reply {
         let digest = LocalImport.digest(body)
         let (index, name) = state.withLock { state in
             let index = state.frames.count
@@ -198,13 +225,17 @@ private final class OfflineSubagentSession: Sendable {
             directory = step
             try step.publish(AppJSON.encoder().encode(progress), as: "progress.json")
             try step.publish(body, as: "request.json")
-            let response = try await wait(in: step)
+            try await published()
+            let response = try await wait(in: step, ready: ready)
             // A response file may race the host timer. Never turn a late
             // write into a completed exchange after the receiver was stopped.
             try Task.checkCancellation()
             try state.withLock { try $0.frames[index].note(response) }
             status = "ok"
             return response
+        } catch Failure.refusal {
+            status = "refused"
+            throw Failure.refusal
         } catch Failure.expired {
             state.withLock { $0.timedOut = true }
             status = "timeout"
@@ -245,10 +276,49 @@ private final class OfflineSubagentSession: Sendable {
         let frames: [Frame]
     }
 
+    func unavailableOriginal(_ issue: HomeSourceFailure) throws {
+        guard comparison != nil, state.withLock({ $0.frames.isEmpty }) else { throw Failure.invalidSession }
+        struct Refusal: Encodable {
+            let kind = "sourceUnavailable"
+            let source: String
+            let stage: String
+            let dispatched = 0
+            let frames = [Frame]()
+        }
+        let row = Refusal(source: issue.source, stage: issue.stage.rawValue)
+        try root.publish(AppJSON.encoder().encode(row), as: "diagnostic.json")
+    }
+
+    func declinedHomeDelegation() throws {
+        guard comparison?.team == true,
+              state.withLock({ $0.frames.isEmpty && $0.waiting == 0 && !$0.invalid })
+        else { throw Failure.invalidSession }
+        let result = Diagnostic(kind: "delegationDeclined", status: nil, pairedReply: nil, dispatched: 0, frames: [])
+        try root.publish(AppJSON.encoder().encode(result), as: "diagnostic.json")
+    }
+
     func rejected(_ issue: SubagentFixture.AdmissionFailure) throws {
         guard state.withLock({ $0.frames.isEmpty }) else { throw Failure.invalidSession }
         let result = Diagnostic(kind: issue.rawValue, status: nil, pairedReply: nil, dispatched: 0, frames: [])
         try root.publish(AppJSON.encoder().encode(result), as: "diagnostic.json")
+    }
+
+    func finishHome(_ report: OfflineHomeReport) throws {
+        var result = report
+        try state.withLock { state in
+            guard comparison != nil, state.waiting == 0, !state.invalid,
+                  state.frames.count == report.requestsSent else { throw Failure.invalidSession }
+            result.frames = state.frames
+            result.peakInFlight = state.peak
+        }
+        if result.frames.isEmpty || result.frames.contains(where: { $0.status == "timeout" }) {
+            let kind = result.frames.isEmpty ? "noFrameStopped" : "operatorTimeout"
+            let diagnostic = Diagnostic(kind: kind, status: result.status, pairedReply: result.answer != nil,
+                                        dispatched: result.requestsSent, frames: result.frames)
+            try root.publish(AppJSON.encoder().encode(diagnostic), as: "diagnostic.json")
+        } else {
+            try root.publish(AppJSON.encoder().encode(result), as: "summary.json")
+        }
     }
 
     func finish(_ report: SubagentFixture.Report) throws {

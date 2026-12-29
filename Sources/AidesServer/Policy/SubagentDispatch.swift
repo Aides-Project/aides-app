@@ -10,6 +10,8 @@ struct SubagentDispatch: Codable, Equatable, Sendable {
     let id: UUID?
     let round: Int
     let digest: String
+    /// Zero is the Home comparison planner, one and two are reviewed originals.
+    var researchSource: Int?
 
     private var valid: Bool {
         (1...(id == nil ? 3 : SubagentProgress.maximumRounds)).contains(round) &&
@@ -37,6 +39,15 @@ struct SubagentDispatch: Codable, Equatable, Sendable {
 
     func seal(id call: UUID, record: ModelCallRecord, pin: ContextRequest) throws -> String {
         guard let basis = pin.basis else { throw ObsoleteAttempt() }
+        if let researchSource {
+            guard let grant = pin.homeResearch, let epoch = grant.sourceEpoch else { throw ObsoleteAttempt() }
+            return try TaskBasis.fingerprint([
+                "home-comparison/1", call.uuidString, grant.digest, epoch,
+                record.taskID.uuidString, record.attemptID.uuidString, record.modelID.uuidString,
+                record.purpose.rawValue, basis.originDigest, basis.selectionDigest,
+                id?.uuidString ?? "plan", String(round), String(researchSource), digest
+            ])
+        }
         return try TaskBasis.fingerprint([
             "subagent/1", call.uuidString, pin.scope.workspaceID.uuidString,
             record.taskID.uuidString, record.attemptID.uuidString, record.modelID.uuidString,
@@ -85,6 +96,7 @@ extension ServerState {
                                       modelID: UUID, reviewing: ContextPurpose?, dispatch: SubagentDispatch) throws {
         let task = claim.run.id
         guard let pin = context.requests[task], pin.permitsSubagents,
+              dispatch.researchSource == nil,
               pin.steering.sequence == 0, pin.pendingQuestion == nil, context.mail[task] == nil,
               pin.modelID == claim.run.modelID, pin.attemptID == claim.owner.attemptID,
               (purpose == .lookup && reviewing == nil) || (purpose == .review && reviewing == .lookup),
@@ -109,8 +121,10 @@ extension ServerState {
     /// Check the immutable grant and receipts, never live source availability.
     /// Revoking a grant later must not prevent reopening the workspace.
     func validateSubagentCalls() throws {
+        try validateComparisonCalls()
         var prior = [UUID: [ModelCallRecord]]()
         for (id, call) in context.calls where call.subagent != nil || call.subagentSeal != nil {
+            if call.subagent?.researchSource != nil { continue }
             guard let job = call.subagent, call.dispatchedAt != nil, call.format == 1, call.operationReview == nil,
                   let pin = context.requests[call.taskID], pin.basis?.subagentVersion == SubagentGrant.version,
                   try job.seal(id: id, record: call, pin: pin) == call.subagentSeal else {

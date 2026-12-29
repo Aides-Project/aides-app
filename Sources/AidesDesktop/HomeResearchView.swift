@@ -27,6 +27,20 @@ struct HomeResearchButton: View {
     }
 }
 
+extension HomeResearchDetail {
+    var checkSummary: String {
+        switch comparisonRecord {
+        case .direct: L10n.text("Subtasks were off. The model compared both messages directly.")
+        case .solo: L10n.text("Subtasks were allowed. The model started none.")
+        case .firstOnly: L10n.text("Only the S1 check returned matching quotes.")
+        case .secondOnly: L10n.text("Only the S2 check returned matching quotes.")
+        case .both: L10n.text("Quotes from both checks match S1 and S2.")
+        case .noneReturned: L10n.text("Neither check returned a verified quote.")
+        case .none: L10n.text("Subtask activity could not be confirmed.")
+        }
+    }
+}
+
 struct HomeResearchSheet: View {
     let workspace: Workspace
     @Bindable var draft: HomeResearchDraft
@@ -131,7 +145,7 @@ struct HomeResearchSheet: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("home-research-sheet")
         .onExitCommand {
-            if draft.review != nil { draft.edit() }
+            if draft.review != nil { draft.edit(keepingSubagents: true) }
             else if picking { choosing = false }
             else { draft.close() }
         }
@@ -229,6 +243,7 @@ struct HomeResearchSheet: View {
                 .desktopLink()
                 .disabled(state.researchChat(draft.chatID) == nil || state.researchRoute(draft.modelID) == nil)
                 .accessibilityIdentifier("home-research-compare")
+                if selected == 2 { HomeResearchSubagentChoice(workspace: workspace, draft: draft) }
                 if draft.comparing { stopComparing }
             }
             visibility
@@ -260,11 +275,11 @@ struct HomeResearchSheet: View {
     @ViewBuilder private func reviewContent(_ review: HomeResearchReview) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             SettingsDetail(L10n.text("Save in chat"), value: chatLabel(review.proposal.chatID))
-            Text(review.materials == nil
-                 ? L10n.text("Paired devices with chat access can see the question and report and cancel the task.")
-                 : L10n.text("Paired devices with access can cancel and see the question and report, including quotes."))
-                .desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
-                .fixedSize(horizontal: false, vertical: true)
+            if review.materials == nil {
+                Text(L10n.text("Paired devices with chat access can see the question and report and cancel the task."))
+                    .desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         SettingsDetail(L10n.text("Model"), value: review.route.model)
         Divider()
@@ -272,7 +287,17 @@ struct HomeResearchSheet: View {
             .desktopContentFont().fixedSize(horizontal: false, vertical: true)
             .textSelection(.enabled)
             .accessibilityIdentifier("home-research-reviewed-question")
-        if let materials = review.materials { sources(materials, canOpen: false) }
+        if let materials = review.materials {
+            Text(L10n.text("Paired devices with access can cancel and see the question and report, including quotes."))
+                .desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(review.proposal.subagents == .v1
+                 ? L10n.text("Each of up to 2 subtasks sees only the question and one message. The final comparison uses the question, both messages and any subtask suggestions and verified quotes. No other history, memory, browsing or tools.")
+                 : L10n.text("Only your question and both full messages are sent. No other history, memory, browsing or tools."))
+                .desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
+                .fixedSize(horizontal: false, vertical: true)
+            sources(materials, canOpen: false, numbered: review.proposal.subagents == .v1)
+        }
         routeVersion(review.route, context: review.contextRevision)
     }
 
@@ -329,6 +354,19 @@ struct HomeResearchSheet: View {
         Text(draft.cancelling ? L10n.text("Cancelling research…") : summary.progressLabel)
             .desktopUIFont(.body, weight: .semibold)
             .accessibilityIdentifier("home-research-progress")
+        if summary.subagents == .v1 {
+            HomeResearchProgress(workspace: workspace, summary: summary)
+                .disabled(draft.busy)
+        }
+        if let detail, detail.answer != nil, detail.materials?.count == 2 {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(L10n.text("Host record")).desktopUIFont(.caption, weight: .semibold)
+                Text(verbatim: detail.checkSummary).desktopUIFont(.callout, weight: .medium)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("home-research-check-summary")
+        }
         if summary.canCancel && !draft.cancelling {
             Text(L10n.text("Closing this window keeps the task running."))
                 .desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
@@ -339,7 +377,7 @@ struct HomeResearchSheet: View {
         if let answer = detail?.answer {
             Text(detail?.materials == nil
                  ? L10n.text("One model response based only on your question. No sources were fetched. Check any action against its receipt.")
-                 : L10n.text("This comparison uses only your question and two messages. Check any action against its receipt."))
+                 : L10n.text("The comparison uses both messages. Check the conclusions yourself and confirm actions against receipts."))
                 .desktopUIFont(.callout, weight: .medium).foregroundStyle(palette.secondary.color)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("home-research-report-scope")
@@ -352,7 +390,7 @@ struct HomeResearchSheet: View {
         Text(verbatim: detail?.question ?? summary.questionTitle)
             .desktopContentFont().fixedSize(horizontal: false, vertical: true)
             .textSelection(.enabled)
-        if let materials = detail?.materials { sources(materials, canOpen: true) }
+        if let materials = detail?.materials { sources(materials, canOpen: true, numbered: summary.subagents == .v1) }
         SettingsDetail(L10n.text("Chat"), value: chatLabel(summary.chatID))
         SettingsDetail(L10n.text("Model"), value: provider(summary.route) + " / " + summary.route.model)
         routeVersion(summary.route, context: summary.contextRevision)
@@ -367,10 +405,10 @@ struct HomeResearchSheet: View {
         }
     }
 
-    @ViewBuilder private func sources(_ materials: [HomeResearchMaterial], canOpen: Bool) -> some View {
+    @ViewBuilder private func sources(_ materials: [HomeResearchMaterial], canOpen: Bool, numbered: Bool) -> some View {
         ForEach(Array(materials.enumerated()), id: \.element.source) { index, material in
             Divider()
-            ResearchMessage(material: material, number: index + 1, state: workspace.state)
+            ResearchMessage(material: material, number: index + 1, state: workspace.state, numbered: numbered)
             if canOpen {
                 Button {
                     Task {
@@ -390,9 +428,7 @@ struct HomeResearchSheet: View {
     private var footer: some View {
         VStack(alignment: .leading, spacing: 10) {
             if current, validReview, let review = draft.review {
-                Text(review.materials == nil
-                     ? L10n.text("Send only this question to \(provider(review.route)) for read-only analysis. No history, memory, browsing or tools.")
-                     : L10n.text("Only the question and 2 full messages go to \(provider(review.route)). Read-only. No memory, web or tools."))
+                Text(verbatim: reviewScope(review))
                     .desktopUIFont(.callout, weight: .medium)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("home-research-scope")
@@ -418,9 +454,20 @@ struct HomeResearchSheet: View {
         }
     }
 
+    private func reviewScope(_ review: HomeResearchReview) -> String {
+        let receiver = provider(review.route)
+        if review.proposal.subagents == .v1 {
+            return L10n.text("Read-only subtasks allowed. 2 to 4 requests in total to \(receiver) using the same model.")
+        }
+        if review.materials != nil {
+            return L10n.text("Direct comparison, 1 read-only request to \(receiver).")
+        }
+        return L10n.text("Send only this question to \(receiver) for read-only analysis. No history, memory, browsing or tools.")
+    }
+
     @ViewBuilder private var composeActions: some View {
         if let review = draft.review {
-            Button(L10n.text("Back")) { draft.edit() }
+            Button(L10n.text("Back")) { draft.edit(keepingSubagents: true) }
                 .accessibilityIdentifier("home-research-back")
             Button(review.materials == nil ? L10n.text("Send and start research") : L10n.text("Send and compare")) {
                 Task { await draft.confirm(review, in: workspace) }
@@ -486,6 +533,7 @@ private struct ResearchMessage: View {
     let number: Int?
     let state: AppState
     var compact = false
+    var numbered = false
     @ViewState private var expanded = false
     @Environment(\.desktopPalette) private var palette
 
@@ -496,7 +544,8 @@ private struct ResearchMessage: View {
             let title = location.map { L10n.text("\(material.title) (\($0))") } ?? material.title
             Text(verbatim: title).desktopUIFont(.body, weight: .semibold)
                 .fixedSize(horizontal: false, vertical: true)
-            let version = number.map { L10n.text("Message \($0), v\(source.version)") }
+            let version = number.map { numbered ? L10n.text("Original S\($0), v\(source.version)")
+                                               : L10n.text("Message \($0), v\(source.version)") }
                 ?? L10n.text("Message v\(source.version)")
             Text(verbatim: version)
                 .desktopUIFont(.caption).foregroundStyle(palette.secondary.color)
@@ -539,9 +588,12 @@ private struct HomeResearchChoices: View {
                     .desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
                     .fixedSize(horizontal: false, vertical: true)
                 searchField
+            } else {
+                HomeResearchSubagentChoice(workspace: workspace, draft: draft)
             }
             ForEach(Array(selected.enumerated()), id: \.element.source) { index, item in
-                ResearchMessage(material: item, number: index + 1, state: workspace.state, compact: true)
+                ResearchMessage(material: item, number: index + 1, state: workspace.state, compact: true,
+                                numbered: draft.subagents == .v1)
                 Button(L10n.text("Remove message \(index + 1) from comparison")) { draft.toggle(item, in: workspace) }
                     .desktopLink()
                     .accessibilityIdentifier("home-research-remove-\(index)")

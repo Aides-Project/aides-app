@@ -119,6 +119,8 @@ struct TaskBasis: Codable, Sendable {
     var agentVersion: Int?
     // Absent on previously admitted tasks, even if their lookup flag was on.
     var subagentVersion: Int?
+    // Home comparison permission is independent of ordinary discovery.
+    var researchSubagentDigest: String?
     var selectedConnectors: [UUID]?
     var deviceDigest: String?
     var componentEpoch: UUID?
@@ -572,6 +574,8 @@ extension ContextRequest {
         if comparison {
             let reviewed = try WorkspaceReadBasis(research: sources, revision: cutoff)
             basis?.workspaceRead = reviewed
+            let digest = try homeResearch?.subagentDigest(self)
+            basis?.researchSubagentDigest = digest
         } else if !skipCatalog, !listOnly, !report, !lookup.named, (!exclusive && lookup.canDiscover) || !sources.isEmpty, sensitiveReply == nil, work.handoffID == nil, projectWork == nil,
            selection?.analysisDocuments == nil, selection?.canvasSummary == nil, selection?.canvasRevision == nil,
            local || selection?.lookup == true || selection?.workspaceSources != nil ||
@@ -596,7 +600,8 @@ extension ContextRequest {
 
     func validateFormat() throws {
         try validateSubagentGrant()
-        guard (basisVersion == 3 || basisVersion == 4) == (homeResearch != nil),
+        guard (basisVersion == 6) == (basis?.researchSubagentDigest != nil),
+              (basisVersion == 3 || basisVersion == 4 || basisVersion == 6) == (homeResearch != nil),
               homeResearch == nil || basisVersion == authorizationVersion else {
             throw StorageError("The research authorization is missing or changed.")
         }
@@ -680,7 +685,7 @@ extension ContextRequest {
         } else if basisVersion == 2 { throw CheckpointError() }
         switch (basisVersion, basis) {
         case (nil, nil): return // The old format has no task-specific source ceiling.
-        case (1, let basis?), (2, let basis?), (3, let basis?), (4, let basis?), (5, let basis?):
+        case (1, let basis?), (2, let basis?), (3, let basis?), (4, let basis?), (5, let basis?), (6, let basis?):
             guard basis.target.id == modelID, basis.reviewer?.id == reviewModelID,
                   basis.target.window == contextLength, basis.automaticEpochs.count == scope.path.count,
                   basis.selectionDigest == (try TaskBasis.fingerprint(selection)),

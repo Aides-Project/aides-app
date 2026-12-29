@@ -34,6 +34,7 @@ struct ReadConditions: Sendable {
     private var excludedCloudPages = Set<SourceLocation>()
     // Resolve the output when the authorized addresses are known. The
     // planner, delegated readers and final answer consume these same views.
+    fileprivate private(set) var restrictedPageOutput = false
     fileprivate private(set) var pageViews = [SourceLocation: CloudListView]()
 
     private mutating func bindCloudPages(_ raw: String, operations: [ComponentContextRead]) {
@@ -48,7 +49,14 @@ struct ReadConditions: Sendable {
             // A general title request cannot use another list's first page.
             // Explicit single-column projections above also work on lists
             // without a title column.
-            guard pages.contains(where: { $0.listStringFields.contains("title") }) else { return }
+            guard pages.contains(where: { $0.listStringFields.contains("title") }) else {
+                // A guide may declare no fields. A title-only projection
+                // still checks every row. Never render the raw fallback.
+                for op in pages where CloudListView.asksForTitles(raw, from: op) {
+                    pageViews[op.location] = .titles
+                }
+                return
+            }
             var population = CloudListPopulation(lists: pages)
             allowed = population.resolve(raw)
             let compare = ListTitleComparison.requested(raw, lists: pages)
@@ -235,6 +243,18 @@ struct ReadConditions: Sendable {
         // An exact record command already resolved the only named list and
         // its predicate. The deferred scope intersection still applies.
         if recordRestriction?.exactRecordCommand == true || recordRestriction?.exactTitleRead == true { return }
+        // The projected-list grammar above gets first refusal for a single
+        // list. A failed output restriction must not become a general read.
+        restrictedPageOutput = recordRestriction == nil && ListTitleComparison.restrictsOutput(text)
+        if restrictedPageOutput {
+            let lists = operations.filter(Self.pagedList)
+            if !lists.isEmpty, revising || (!ListTitleComparison.requested(raw, lists: lists) &&
+                !lists.contains(where: { CloudListView.asksForTitles(raw, from: $0) })) {
+                unresolvedComparison = true
+                forbidden = true
+                return
+            }
+        }
         if rowCeiling != nil, text == raw, raw.utf8.count <= 2048, !conditional, !prior, !matches(noRead),
            !matches(#"\b(?:first|if|unless|until)\b|前[0-9一二三四五六七八九十两]|若|如果"#),
            recordRestriction == nil, operations.filter(Self.pagedList).count == 1 {
@@ -1049,7 +1069,7 @@ struct ReadConditions: Sendable {
 
     func permitsPage(_ action: ComponentContextRead, input: CJ?, next: (offset: Int, limit: Int)? = nil) -> Bool {
         guard Self.pagedList(action) else { return true }
-        guard !excludedCloudPages.contains(action.location) else { return false }
+        guard !forbidden, !excludedCloudPages.contains(action.location) else { return false }
         if let recordRestriction, !recordRestriction.targets.contains(action.location) ||
            !recordRestriction.matches(input, target: action.location) { return false }
         if let projection {
@@ -1883,6 +1903,28 @@ struct TurnSession: Sendable {
         }
     }
 
+    /// The projection is built from an authenticated storage result.
+    /// A one-row request alone says nothing about the number of matches.
+    /// No title, field value, handle or query string enters host instructions.
+    struct TitleFieldEvidence {
+        let point: VerifiedEvidence.Point
+        let count: Int
+
+        var statement: String {
+            switch count {
+            case 0: "The exact title in the user's request matched no records in this list."
+            case 1: "The host applied the user's exact title filter and verified exactly one matching record in this list. The requested field belongs to that record. The projection does not need to repeat the title."
+            default: "The host applied the user's exact title filter and verified multiple matching records in this list. The projected items cover all matches. Do not treat them as a single record."
+            }
+        }
+    }
+
+    var titleFieldEvidence: TitleFieldEvidence? {
+        guard let row = conditions?.recordRestriction, row.singleTitleField != nil,
+              let target = row.target else { return nil }
+        return completedTitleResult(for: target)?.field
+    }
+
     var needsLookup: Bool {
         guard request.basis?.blocksDiscovery != true, !request.steering.noLookup,
               completedPageCount == nil, !completeCloudList, !requestedPagesComplete,
@@ -2289,6 +2331,15 @@ struct TurnSession: Sendable {
     // Tell the planner its remaining allowance before it proposes the next
     // read. A rejected proposal does not earn another call or a wider cap.
     var planningConstraint: String? {
+        if let proof = titleFieldEvidence {
+            return "Host verification: " + proof.statement + " Do not repeat this title read. Stop if no other work remains."
+        }
+        if !local, request.steering.sequence == 0, readBarrier == .ready,
+           let row = conditions?.recordRestriction, row.exactTitleRead,
+           let target = row.target, row.requestedColumn(for: target) != nil,
+           checked.contains(where: { $0.target == target && $0.titleRestriction != nil && $0.outcome == .hit }) {
+            return "The exact-title field result is incomplete. A one-row limit cannot establish uniqueness. If permitted, use the same exact filter with a larger page. Never drop the filter."
+        }
         guard let nextPage, readBarrier == .ready else { return readConstraint }
         return "For the next page of the same unfiltered list use offset \(nextPage.offset) and limit at most \(nextPage.limit)."
     }
@@ -2345,7 +2396,7 @@ struct TurnSession: Sendable {
             }
             return fact + " If a read was requested, clarify only the missing or conflicting list, record or field."
         case .denied where conditions?.unresolvedComparison == true:
-            return "No list read is permitted for this comparison. Respect any exclusions. Clarify the two selected lists, title-only output and per-list page size if needed. Do not infer missing results."
+            return "No list read is permitted for this request. Respect any exclusions. Clarify the selected lists, output fields and per-list page size if needed. Do not infer missing results."
         case .denied where conditions?.recordRestriction?.needsExactList == true:
             return "The named list could not be matched to one approved source. Ask the user to select that list. Do not substitute another list or claim there was no match."
         case .denied: return "No read is permitted for this request. Respect exclusions. If the intended source or scope is unclear, ask before reading. Do not claim a prerequisite was checked."
@@ -2599,7 +2650,10 @@ struct TurnSession: Sendable {
             if case .comparedTitles = selected {
                 view = .comparedTitles(offset: try titleSequence(op, through: item.source)?.lastOffset)
             } else { view = selected }
-        } else { return (item.label, item.text) }
+        } else {
+            guard conditions?.restrictedPageOutput != true else { throw CheckpointError() }
+            return (item.label, item.text)
+        }
         guard local || approvedCloudList(op), revision == op.revision,
               conditions?.permitsSource(.read_operation,target) == true,
               let read = checked.first(where: { $0.target == target && $0.points.first?.location == item.source })
@@ -2885,7 +2939,17 @@ struct TurnSession: Sendable {
     // existence question. Rebuild exactly the same proof used on the wire.
     // A missing page, a different list, or a failing sibling stays a gap.
     private func verifiedAbsence(_ read: Read) -> Bool {
-        read.outcome == .noMatch && verifiedTitleProjection(read)?["matched"] == .bool(false)
+        guard read.outcome == .noMatch else { return false }
+        guard let pair = conditions?.titleComparison else {
+            return verifiedTitleProjection(read)?["matched"] == .bool(false)
+        }
+        // A genuine empty first page proves this list is empty. A filter,
+        // late offset, truncated response or missing sibling proves nothing.
+        guard let target = read.target, let op = try? catalog.operation(target), pair.contains(op),
+              local || approvedCloudList(op), conditions?.permitsSource(.read_operation, target) == true,
+              let point = read.points.first, let proof = try? titleSequence(op, through: point.location)
+        else { return false }
+        return proof.complete && proof.total == 0 && proof.lastOffset == 0 && proof.stride == pair.width
     }
 
     private func verifiedTitleProjection(_ read: Read) -> CJ? {
@@ -2901,39 +2965,58 @@ struct TurnSession: Sendable {
         return proof
     }
 
-    // A width change cannot add to verified absence, existence or the sole
-    // complete scalar. A short page and multiple matches are not that proof.
-    // The original read key remains the identity of the receipt. A real page,
-    // an optional reference or a different target never qualifies.
-    private func completedTitleReceipt(for source: SourceLocation) -> Read? {
-        guard !local, request.steering.sequence == 0, let row = conditions?.recordRestriction,
-              row.canFinishFromTitle, row.targets.contains(source), !request.steering.noLookup else { return nil }
-        return checked.first { read in
-            guard read.operation == .read_operation, read.target == source,
-                  let point = read.points.first,
+    // One proof for finishing, reuse, citations and the delegated receipt.
+    // A Boolean hit needs one verified match. A scalar projection must
+    // cover the entire filtered result, including any identical titles.
+    private func completedTitleResult(for source: SourceLocation) -> (read: Read, field: TitleFieldEvidence?)? {
+        guard !local, !checked.isEmpty, request.steering.sequence == 0, !request.steering.noLookup,
+              readBarrier == .ready, let row = conditions?.recordRestriction,
+              row.canFinishFromTitle, row.targets.contains(source),
+              let op = try? catalog.operation(source), catalog.unambiguous(op) else { return nil }
+        var result: (read: Read, field: TitleFieldEvidence?)?
+        for read in checked where read.operation == .read_operation && read.target == source {
+            guard let point = read.points.first,
                   items.contains(where: { $0.required && $0.kind == .reference && $0.source == point.location }),
-                  let projection = verifiedTitleProjection(read) else { return false }
-            if projection["matched"] == .bool(false) { return true }
-            if row.existenceCheck { return projection["matched"] == .bool(true) }
-            guard let field = row.singleTitleField, let rows = projection["items"]?.arrayValue,
-                  rows.count == 1, let value = rows[0][field] else { return false }
-            switch value {
-            case .bool, .number: return true
-            case .string(let text): return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            default: return false
+                  let projection = verifiedTitleProjection(read) else { continue }
+            if row.existenceCheck {
+                if projection["matched"] == .bool(true) || projection["matched"] == .bool(false) {
+                    return (read, nil)
+                }
+                continue
             }
+            guard let field = row.singleTitleField, !row.hasUnverifiedList else { continue }
+            let count: Int
+            if projection["matched"] == .bool(false) {
+                count = 0
+            } else {
+                guard let rows = projection["items"]?.arrayValue, !rows.isEmpty,
+                      rows.allSatisfy({ item in
+                          switch item[field] {
+                          case .bool, .number: return true
+                          case .string(let text): return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                          default: return false
+                          }
+                      }) else { continue }
+                count = rows.count
+            }
+            if let result, result.field?.point != point { return nil }
+            result = (read, TitleFieldEvidence(point: point, count: count))
         }
+        return result
     }
 
     private var allTitleQuestionsAnswered: Bool {
         guard !local, !checked.isEmpty, let conditions, !conditions.forbidden, !conditions.method,
+              !conditions.prior, !conditions.methodPages.requiresChoice, loaded.isEmpty,
+              request.handoffDigest == nil, request.editIntent == nil,
               let row = conditions.recordRestriction, row.canFinishFromTitle, !row.targets.isEmpty,
               request.projectWork == nil, selection?.skill == nil, selection?.reference == nil,
               selection?.record == nil, selection?.documents.isEmpty != false,
               base.attachments.isEmpty, !usedWorkspace, missingCount == 0, readBarrier == .ready,
-              checked.allSatisfy({ $0.operation == .read_operation && $0.target.map(row.targets.contains) == true })
+              checked.allSatisfy({ !$0.automatic && $0.operation == .read_operation &&
+                  ($0.outcome == .hit || $0.outcome == .noMatch) && $0.target.map(row.targets.contains) == true })
         else { return false }
-        return row.targets.allSatisfy { completedTitleReceipt(for: $0) != nil }
+        return row.targets.allSatisfy { completedTitleResult(for: $0) != nil }
     }
 
     private var gaps: [Gap: Read] {
@@ -3453,8 +3536,9 @@ struct TurnSession: Sendable {
         let text = partial ? excerpt + " [partial result]" : excerpt
         // The receipt is appended after this item. Keep an exact empty
         // response available for the same projection on replay.
-        let requiredMiss = !local && empty && conditions?.recordRestriction?.exactTitleRead == true &&
-            conditions?.recordRestriction?.targets.contains(target) == true
+        let requiredMiss = empty && (conditions?.titleComparison?.contains(operation) == true ||
+            (!local && conditions?.recordRestriction?.exactTitleRead == true &&
+                conditions?.recordRestriction?.targets.contains(target) == true))
         add(.reference, location, operation.title, text, use:operation.dependency, required:requiredMiss, score:50)
         var receipt = Read(operation:.read_operation, target:target, fingerprint:key, outcome:empty ? .noMatch : partial ? .partial : .hit,
                     points:[Point(location,text)])
@@ -3541,7 +3625,7 @@ struct TurnSession: Sendable {
             if updated.checked.contains(where: { $0.fingerprint == key }) { continue }
             // Resolve every handle and validate its predicate before considering
             // equivalence, including when a batch also contains a new sibling.
-            if op.op == .read_operation, let target, updated.completedTitleReceipt(for:target) != nil { continue }
+            if op.op == .read_operation, let target, updated.completedTitleResult(for:target) != nil { continue }
             duplicateOnly = false
             // The model can ask for more than the remaining slots. Keep an unresolved
             // check rather than silently claiming coverage for an unexecuted read.
@@ -4248,7 +4332,10 @@ extension TurnSession {
         To delegate, return only {"spawn":[{"goal":"one short, specific check","source":"message"}, ...]} with 1-3 distinct jobs. Each receives the shared question and just its own approved material. State what to verify without copying data or evidence from other sources. No changes, sharing or recursion. You can review results, follow up or cancel before your final answer.
         """
         if !SubagentMessage(question).menu.isEmpty {
-            menu += "\nFor separate sections in the message, replace message with the exact I1, I2, etc. ID shown in the catalog. Previews only identify sections. Each job receives its complete section and shared constraints. No whole-message option."
+            menu += #"""
+
+            For separate sections prefer {"spawn":[{"source":"I1","focus":"requirements"},{"source":"I2","focus":"requirements"}]} to independently check each against all shared requirements, including calculations and gaps. Use only the exact section IDs in the catalog. Each job gets its entire section and shared constraints. For different checks use a short goal instead of focus. Never use source "message" here.
+            """#
         }
         if !tools.isEmpty, titleReadExamples != nil {
             menu += #"""
@@ -4288,7 +4375,7 @@ extension TurnSession {
                       delegatedRead(action), let input = read.input, let schema = action.descriptor["input"],
                       (try? ComponentSchema.check(input, schema)) != nil else { throw SubagentProtocol.Invalid() }
                 let submitted = try Read.key(read, target: target)
-                let key = completedTitleReceipt(for: target)?.fingerprint ?? submitted
+                let key = completedTitleResult(for: target)?.read.fingerprint ?? submitted
                 material = .operation(target, action.revision, key)
                 // One selector per handle per batch. Distinct tasks may share
                 // the same receipt but cannot multiply a page allowance.

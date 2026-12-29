@@ -75,8 +75,8 @@ extension ServerState {
 
     var claimableReply: Int? { nextReply(alongside: nil) }
 
-    /// The scheduler can share only its own outstanding, one-shot subscription
-    /// call. Never overlap preparation, local review, or two ordinary replies.
+    /// Share a pending subscription request with one unrelated foreground
+    /// task. A local review alone cannot release the foreground slot.
     fileprivate func nextReply(alongside research: AttemptToken?) -> Int? {
         guard let workspaceID, runs.contains(where: { $0.status == .queued }),
               !runs.contains(where: { $0.status == .running && $0.id != research?.taskID }) else { return nil }
@@ -84,12 +84,16 @@ extension ServerState {
         if let research {
             guard research.workspaceID == workspaceID,
                   let pin = context.requests[research.taskID], pin.attemptID == research.attemptID,
-                  let id = pin.homeResearch?.replyCallID, let call = context.calls[id],
-                  call.taskID == research.taskID, call.attemptID == research.attemptID,
-                  call.modelID == pin.modelID, call.purpose == .reply,
-                  call.dispatchedAt != nil, call.receivedAt == nil,
                   let index = homeRunOffset(research.taskID), runs[index].status == .running,
-                  runs[index].chatID == pin.scope.chatID else { return nil }
+                  runs[index].chatID == pin.scope.chatID,
+                  researchDelivery(research.taskID).pending else { return nil }
+            // One check may still be under local review while the other
+            // awaits the provider. Reconsider after the next store write.
+            if pin.reviewModelID != nil, pin.homeResearch?.subagents == .v1,
+               pin.homeResearch?.replyCallID == nil, context.calls.values.contains(where: {
+                   $0.taskID == research.taskID && $0.attemptID == research.attemptID &&
+                       $0.purpose == .review && $0.dispatchedAt != nil && $0.receivedAt == nil
+               }) { return nil }
             reservedChat = pin.scope.chatID
         }
         var active = Set<UUID>()
@@ -158,6 +162,11 @@ extension ServerState {
             throw ObsoleteAttempt()
         }
         if claim.isHomeResearch {
+            if context.requests[claim.run.id]?.homeResearch?.subagents != nil {
+                try reserveComparisonCall(id, claim: claim, purpose: purpose, modelID: modelID,
+                                          reviewing: reviewing, dispatch: subagent)
+                return
+            }
             try checkHomeResearchCall(claim, purpose: purpose, modelID: modelID, reviewing: reviewing)
         }
         if context.requests[claim.run.id]?.usesPreferredName == true {
@@ -201,8 +210,20 @@ extension ServerState {
     /// The call may finish after cancellation. Account once, without adopting its text.
     @discardableResult
     mutating func receive(_ result: CallResult, for owner: AttemptToken) -> Bool {
-        receiveUsage(result.id, for: owner, inputTokens: result.output.inputTokens,
-                     outputTokens: result.output.outputTokens, networkBytes: result.output.networkBytes)
+        guard receiveUsage(result.id, for: owner, inputTokens: result.output.inputTokens,
+                           outputTokens: result.output.outputTokens, networkBytes: result.output.networkBytes)
+        else { return false }
+        if let row = context.calls[result.id], row.purpose == .lookup, row.subagent?.researchSource != nil {
+            // Invalid JSON and rejected proposals still cost a call. Only a
+            // well-formed selection can establish a new research phase.
+            if row.subagent?.researchSource == 0 {
+                context.calls[result.id]?.researchResultDigest = try? HomeComparison(result.output.text).receipt
+            } else {
+                context.calls[result.id]?.researchResultDigest = try? TaskBasis.fingerprint(
+                    SubagentProtocol.object(result.output.text))
+            }
+        }
+        return true
     }
 
     mutating func receiveUsage(_ id: UUID, for owner: AttemptToken, inputTokens: Int?,

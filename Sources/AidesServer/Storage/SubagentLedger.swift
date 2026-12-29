@@ -51,7 +51,7 @@ enum SubagentEvent: Sendable {
 }
 
 extension TaskLedger {
-    fileprivate func parent(_ claim: ClaimedReply, in state: ServerState) throws -> TaskSummary {
+    func parent(_ claim: ClaimedReply, in state: ServerState) throws -> TaskSummary {
         let run = state.runs[try claim.index(in: state)]
         guard let previous = try summary(run.id), previous.display.workspaceID == claim.owner.workspaceID,
               previous.display.status == .running, previous.display.attemptID == claim.owner.attemptID,
@@ -69,7 +69,7 @@ extension TaskLedger {
     /// must be no suspension between observing cancellation and reservation.
     func requireRunningSubagent(_ claim: ClaimedReply, id: UUID, round: Int, in state: ServerState) throws {
         let record = try parent(claim, in: state)
-        guard let pin = state.context.requests[claim.run.id], pin.permitsSubagents, pin.steering.sequence == 0,
+        guard let pin = state.context.requests[claim.run.id], (claim.isHomeResearch ? pin.permitsResearchSubagents : pin.permitsSubagents), pin.steering.sequence == 0,
               record.display.subagents?.contains(where: {
                   $0.id == id && $0.round == round && $0.stage == .running
               }) == true else { throw ObsoleteAttempt() }
@@ -105,7 +105,8 @@ private extension TaskSummary {
         if let owner = subagentAttempt { return owner != claim.owner.attemptID }
         // A journal rebuild must not make a durable handoff disappear.
         return state.context.calls.values.contains {
-            $0.taskID == claim.run.id && $0.subagent != nil && $0.dispatchedAt != nil
+            $0.taskID == claim.run.id && $0.subagent != nil && $0.dispatchedAt != nil &&
+                !(claim.isHomeResearch && $0.subagent?.researchSource == 0 && $0.attemptID == claim.owner.attemptID)
         }
     }
 }
@@ -142,9 +143,24 @@ extension StateStore where State == ServerState {
                 throw SteeringChanged()
             }
             guard !previous.hasPriorSubagents(claim, in: state),
-                  let pin = state.context.requests[claim.run.id], pin.permitsSubagents, pin.steering.sequence == 0,
+                  let pin = state.context.requests[claim.run.id], (claim.isHomeResearch ? pin.permitsResearchSubagents : pin.permitsSubagents), pin.steering.sequence == 0,
                   let model = state.replyProfile(for: claim.run) else { throw ObsoleteAttempt() }
             try claim.validate(in: state, model: model)
+            if claim.isHomeResearch {
+                switch event {
+                case .spawn(let items):
+                    guard previous.display.subagents == nil, items.count == 2,
+                          items.allSatisfy({ $0.source == .document }),
+                          Set(items.compactMap(\.sourceOrdinal)) == [1, 2],
+                          state.context.calls.values.contains(where: {
+                              $0.taskID == claim.run.id && $0.attemptID == claim.owner.attemptID &&
+                              $0.purpose == .lookup && $0.subagent?.researchSource == 0 &&
+                              $0.receivedAt != nil && $0.researchResultDigest != nil
+                          }) else { throw ObsoleteAttempt() }
+                case .nextPage, .followUp: throw ObsoleteAttempt()
+                default: break
+                }
+            }
             if case let .spawn(items) = event {
                 guard items.allSatisfy({ $0.local == model.kind.isLocal }) else { throw ObsoleteAttempt() }
             }

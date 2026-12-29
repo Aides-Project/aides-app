@@ -11,17 +11,22 @@ struct HomeResearchAPI {
     var search: (@MainActor (HomeResearchSourceRequest) async throws -> [HomeResearchMaterial])? = nil
     var comparePreview: (@MainActor (HomeResearchProposal) async throws -> HomeResearchReview)? = nil
     var compareConfirm: (@MainActor (HomeResearchReview) async throws -> HomeResearchSummary)? = nil
+    var subagentPreview: (@MainActor (HomeResearchProposal) async throws -> HomeResearchReview)? = nil
+    var subagentConfirm: (@MainActor (HomeResearchReview) async throws -> HomeResearchSummary)? = nil
 
     static func server(_ client: ServerClient) -> Self {
         let path = ["home", "research"]
         let compare = path + ["compare"]
+        let subagents = compare + ["subagents"]
         return Self(preview: { try await client.post(path + ["preview"], body: $0) },
                     confirm: { try await client.post(path + ["confirm"], body: $0) },
                     detail: { try await client.post(path + ["detail"], body: $0) },
                     cancel: { try await client.post(path + ["cancel"], body: $0) },
                     search: { try await client.post(compare + ["search"], body: $0) },
                     comparePreview: { try await client.post(compare + ["preview"], body: $0) },
-                    compareConfirm: { try await client.post(compare + ["confirm"], body: $0) })
+                    compareConfirm: { try await client.post(compare + ["confirm"], body: $0) },
+                    subagentPreview: { try await client.post(subagents + ["preview"], body: $0) },
+                    subagentConfirm: { try await client.post(subagents + ["confirm"], body: $0) })
     }
 }
 
@@ -84,6 +89,7 @@ final class HomeResearchDraft {
     var chatID: UUID? { didSet { if chatID != oldValue { clearSources() } } }
     var modelID: UUID? { didSet { if modelID != oldValue { clearSources() } } }
     private(set) var comparing = false
+    private(set) var subagents: HomeSubagentConsent?
     var query = "" {
         didSet {
             if !query.utf8.elementsEqual(oldValue.utf8) {
@@ -100,6 +106,7 @@ final class HomeResearchDraft {
         let requestID: UUID
         let route: ChatModelRoute
         let contextRevision: Int
+        let subagents: HomeSubagentConsent?
     }
     private var submission: Submission?
     var pending: UUID? { submission?.requestID }
@@ -119,6 +126,7 @@ final class HomeResearchDraft {
         let home: Int
         let state: Int
         let comparison: Bool
+        let subagentVersion: Int?
     }
 
     struct DetailKey: Equatable {
@@ -142,11 +150,27 @@ final class HomeResearchDraft {
 
     func projection(in workspace: Workspace) -> Projection? {
         guard current(in: workspace), let snapshot = workspace.home.snapshot else { return nil }
-        return .init(home: snapshot.revision, state: workspace.state.revision, comparison: snapshot.researchComparison == true)
+        return .init(home: snapshot.revision, state: workspace.state.revision,
+                     comparison: snapshot.researchComparison == true, subagentVersion: snapshot.researchSubagentVersion)
     }
 
     func comparisonAvailable(in workspace: Workspace) -> Bool {
         projection(in: workspace)?.comparison == true
+    }
+
+    func subagentsAvailable(in workspace: Workspace) -> Bool {
+        guard let stamp = projection(in: workspace), stamp.comparison,
+              stamp.subagentVersion == HomeSubagentConsent.v1.version, let lease,
+              let api = workspace.home.researchAPI(for: lease) else { return false }
+        return api.subagentPreview != nil && api.subagentConfirm != nil
+    }
+
+    func setSubagents(_ enabled: Bool, in workspace: Workspace) {
+        guard !busy, pending == nil, presented, page == .compose, comparing,
+              !enabled || (subagentsAvailable(in: workspace) && selection(in: workspace).count == 2)
+        else { return }
+        edit()
+        subagents = enabled ? .v1 : nil
     }
 
     private func clearSources() {
@@ -301,9 +325,10 @@ final class HomeResearchDraft {
         clearDetail()
     }
 
-    func edit() {
+    func edit(keepingSubagents: Bool = false) {
         previewID = nil
         review = nil
+        if !keepingSubagents { subagents = nil }
         failure = nil
     }
 
@@ -332,6 +357,7 @@ final class HomeResearchDraft {
         presented && !busy && pending == nil && current(in: workspace) && page == .compose &&
             review == nil && (1...20_000).contains(question.trimmed.count) &&
             (!comparing || selection(in: workspace).count == 2) &&
+            (subagents == nil || (comparing && subagentsAvailable(in: workspace))) &&
             workspace.state.researchChat(chatID) != nil && workspace.state.researchRoute(modelID) != nil
     }
 
@@ -339,6 +365,8 @@ final class HomeResearchDraft {
         let proposal = value.proposal
         guard current(in: workspace), proposal.workspaceID == lease?.workspaceID,
               proposal.chatID == chatID, proposal.modelID == modelID,
+              proposal.subagents == subagents,
+              subagents == nil || (comparing && subagentsAvailable(in: workspace)),
               proposal.question.utf8.elementsEqual(question.trimmed.utf8),
               let chat = workspace.state.researchChat(chatID),
               chat.title.utf8.elementsEqual(value.chatTitle.utf8),
@@ -382,14 +410,17 @@ final class HomeResearchDraft {
         }
         let sources = comparing ? selected.map(\.source) : nil
         let input = HomeResearchProposal(workspaceID: lease.workspaceID, requestID: UUID(),
-                                         chatID: chatID, modelID: modelID, question: question.trimmed, sources: sources)
+                                         chatID: chatID, modelID: modelID, question: question.trimmed, sources: sources,
+                                         subagents: subagents)
         previewID = input.requestID
         busy = true
         failure = nil
         defer { if self.lease == lease { busy = false } }
         let expiry = Date.now.addingTimeInterval(300)
         do {
-            guard let preview = (comparing ? api.comparePreview : api.preview) else { throw ServerError.invalidResponse }
+            // An older endpoint could silently discard the additional consent.
+            guard let preview = (input.subagents != nil ? api.subagentPreview : comparing ? api.comparePreview : api.preview)
+            else { throw ServerError.invalidResponse }
             let result = try await preview(input)
             guard result.proposal == input, previewID == input.requestID, presented, page == .compose, self.lease == lease,
                   matches(result, in: workspace), Date.now < expiry, !Task.isCancelled else {
@@ -400,7 +431,9 @@ final class HomeResearchDraft {
         } catch {
             if self.lease == lease && presented && previewID == input.requestID {
                 if comparing { clearSources() }
-                failure = L10n.text("Couldn’t prepare this question. Check the chat, model and what you’re allowed to share.")
+                failure = input.subagents == nil
+                    ? L10n.text("Couldn’t prepare this question. Check the chat, model and what you’re allowed to share.")
+                    : L10n.text("The host couldn’t verify this subtask request. Nothing was submitted. Review the two messages again.")
             }
         }
     }
@@ -416,7 +449,8 @@ final class HomeResearchDraft {
         if let loaded, loaded != detailKey(in: workspace) { clearDetail() }
         guard let submission, let summary = summaries(in: workspace).first(where: {
             $0.reference.requestID == submission.requestID && $0.chatID == chatID &&
-                $0.route == submission.route && $0.contextRevision == submission.contextRevision
+                $0.route == submission.route && $0.contextRevision == submission.contextRevision &&
+                $0.subagents == submission.subagents
         }) else { return }
         self.submission = nil
         comparing = false
@@ -438,17 +472,19 @@ final class HomeResearchDraft {
 
     func confirm(_ value: HomeResearchReview, in workspace: Workspace) async {
         guard canConfirm(value, in: workspace), let lease, let api = workspace.home.researchAPI(for: lease),
-              let confirm = (comparing ? api.compareConfirm : api.confirm) else { return }
+              let confirm = (value.proposal.subagents != nil ? api.subagentConfirm : comparing ? api.compareConfirm : api.confirm)
+        else { return }
         busy = true
         clearSources()
         submission = Submission(requestID: value.proposal.requestID, route: value.route,
-                                contextRevision: value.contextRevision)
+                                contextRevision: value.contextRevision, subagents: value.proposal.subagents)
         defer { if self.lease == lease { busy = false } }
         do {
             let receipt = try await confirm(value)
             guard receipt.belongs(workspace: lease.workspaceID, device: lease.deviceID),
                   receipt.reference.requestID == value.proposal.requestID,
                   receipt.chatID == value.proposal.chatID, receipt.route == value.route,
+                  receipt.subagents == value.proposal.subagents,
                   receipt.contextRevision == value.contextRevision else { throw ServerError.invalidResponse }
         } catch ServerError.response(let status, _) where (400...499).contains(status) && status != 408 {
             if self.lease == lease, pending == value.proposal.requestID {
@@ -518,6 +554,10 @@ final class HomeResearchDraft {
             guard self.lease == lease, id == detailID, !Task.isCancelled,
                   value.summary == key.summary, key == detailKey(in: workspace),
                   value.answer == nil || value.summary.status == .completed else { throw ServerError.invalidResponse }
+            if let consent = value.summary.subagents {
+                guard consent == .v1, key.projection.subagentVersion == consent.version,
+                      value.materials != nil else { throw ServerError.invalidResponse }
+            }
             if let materials = value.materials {
                 guard key.projection.comparison, materials.count == 2,
                       valid(materials, destination: key.summary.chatID, in: workspace)

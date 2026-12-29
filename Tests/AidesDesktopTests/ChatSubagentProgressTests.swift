@@ -222,6 +222,8 @@ struct ChatSubagentProgressTests {
             #expect(ChatSubagentProgress.status(interrupted) == "第 1 轮，请求未完成")
             #expect(ChatSubagentProgress.status(cancelled) == "第 1 轮，已取消")
             #expect(ChatSubagentProgress.status(stopped) == "第 1 轮，已停止等待")
+            #expect(ChatSubagentProgress.stopNotice(stopped, subscriptionOnly: true) ==
+                    "主机已停止等待此项结果。已发出的请求仍可能占用订阅额度。")
             #expect(ChatSubagentProgress.stopNotice(stopped) == "主机已停止等待此项结果。请求已发出，仍可能占用额度或产生费用。")
             #expect(ChatSubagentProgress.summary([cancelled, stopped]) == "2 项子任务，1 项已取消，1 项已停止等待")
 
@@ -232,6 +234,8 @@ struct ChatSubagentProgressTests {
             #expect(ChatSubagentProgress.status(follow) == "Round 2, Asking the model a follow-up")
             #expect(ChatSubagentProgress.status(finished) == "Round 2, Completed")
             #expect(ChatSubagentProgress.status(stopped) == "Round 1, Stopped waiting")
+            let plan = try #require(ChatSubagentProgress.stopNotice(stopped, subscriptionOnly: true))
+            #expect(plan.contains("subscription limit") && !plan.contains("charges"))
             let notice = try #require(ChatSubagentProgress.stopNotice(stopped))
             #expect(notice.contains("plan’s usage limit") && notice.contains("incur charges"))
             for language in [AppLanguage.english, .simplifiedChinese] {

@@ -18,6 +18,7 @@ struct ModelCallRecord: Codable, Sendable {
     var inputTokens: Int?
     var outputTokens: Int?
     var networkBytes: Int?
+    var researchResultDigest: String?
 
     init(owner: AttemptToken, purpose: ContextPurpose, modelID: UUID) {
         format = 1

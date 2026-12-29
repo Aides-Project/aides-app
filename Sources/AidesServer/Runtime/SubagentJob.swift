@@ -48,6 +48,8 @@ struct SubagentJob: Sendable {
         guard input.allows(goal: candidate, source: messageSource),
               let message = try? input.project(source: messageSource),
               let assigned = try? references(in: parent) else { return false }
+        if messageSource?.hasPrefix("I") == true,
+           candidate.utf8.elementsEqual(SubagentProtocol.sectionCheck.utf8) { return true }
         let citations = Set(assigned.map(\.citation))
         var visible = [message] + assigned.flatMap { [$0.label, $0.text] } +
             [previous?.report, result?.report].compactMap { $0 }
@@ -90,6 +92,7 @@ struct SubagentSession: Sendable {
     let model: ModelProfile
     let parent: ContextPlan
     let deadline: ContinuousClock.Instant
+    var comparison: HomeComparison?
 
     var claim: ClaimedReply { runtime.claim }
     var store: StateStore<ServerState> { runtime.gateway.store }

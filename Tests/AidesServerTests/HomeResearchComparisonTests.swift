@@ -46,7 +46,12 @@ struct HomeResearchComparisonTests {
             registry: .init(workspace: service.host.directory), useLoop: true).run()
     }
 
-    private static func ordinarySource(_ text: String, service: AidesService, owner: UUID,
+    // A completed ordinary reply does not necessarily grant later reuse.
+    // Throw a typed refusal so the offline probe can identify that boundary
+    // without registering an unexpected Swift Testing failure.
+    enum SourceFailure: Error { case restricted }
+
+    static func ordinarySource(_ text: String, service: AidesService, owner: UUID,
                                        modelID: UUID, messageOnly: Bool = false) async throws -> Run {
         let chat = UUID()
         let app = try await service.createChat(.init(title: "Supplier notes WM73", role: .task,
@@ -72,13 +77,28 @@ struct HomeResearchComparisonTests {
         if model.kind.isLocal {
             try #require(receiver.sent.isEmpty)
         } else {
-            try #require(receiver.sent.contains { String(decoding: $0, as: UTF8.self).contains(text) })
+            // Compare decoded user content, including quotes and line breaks.
+            // An escaped JSON substring can miss those or match instructions.
+            let sent = try receiver.sent.contains { data in
+                guard let fields = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let input = fields["input"] as? [[String: Any]] else { return false }
+                return input.contains { message in
+                    guard message["role"] as? String == "user" else { return false }
+                    if let value = message["content"] as? String { return value.utf8.elementsEqual(text.utf8) }
+                    guard let blocks = message["content"] as? [[String: Any]] else { return false }
+                    return blocks.contains { block in
+                        block["type"] as? String == "input_text" &&
+                            (block["text"] as? String)?.utf8.elementsEqual(text.utf8) == true
+                    }
+                }
+            }
+            try #require(sent)
         }
         let state = await service.store.snapshot()
         let run = try #require(state.runs.first { $0.id == claim.run.id })
         let trace = try #require(state.context.traces[run.id])
         try #require(run.status == .completed && trace.completedAtRevision != nil)
-        if !messageOnly && !model.kind.isLocal { try #require(!trace.restricted) }
+        if !messageOnly && !model.kind.isLocal && trace.restricted { throw SourceFailure.restricted }
         return run
     }
 
@@ -208,6 +228,8 @@ struct HomeResearchComparisonTests {
             let reopened = try await f.reopen()
             let detail = try await reopened.researchDetail(id.reference, device: f.owner)
             #expect(detail.answer == Self.report && detail.question == Self.question)
+            #expect(detail.comparisonRecord == .direct)
+            #expect(ServerState.comparisonInstructions.contains("Zero subtasks were authorized"))
             #expect(detail.materials == f.review.materials && detail.summary.dispatched)
             await #expect(throws: (any Error).self) {
                 try await reopened.researchDetail(id.reference, device: f.peer)

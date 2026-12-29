@@ -47,6 +47,7 @@ struct PendingSubagentStop: Hashable {
 struct ChatSubagentProgress: View {
     let agents: [SubagentProgress]
     var stopping: Set<UUID> = []
+    var originalMessages = false
     let cancel: ((SubagentProgress) -> Void)?
 
     static func summary(_ agents: [SubagentProgress], replyRunning: Bool = false) -> String {
@@ -72,7 +73,7 @@ struct ChatSubagentProgress: View {
         return ccText("Generating your reply… ", "正在生成回复… ") + counts
     }
 
-    static func title(_ agent: SubagentProgress) -> String {
+    static func title(_ agent: SubagentProgress, originalMessages: Bool = false) -> String {
         let route = agent.local ? ccText("Local", "本机") : ccText("Cloud", "云端")
         // Assignment and source order are independent. Keep each source noun
         // and its number together even in a narrow, large-type transcript.
@@ -82,6 +83,10 @@ struct ChatSubagentProgress: View {
                 return ccText("Subtask \(agent.ordinal), material\u{00A0}\(index) in this message (\(route))",
                               "第 \(agent.ordinal) 项　本条消息中的材\u{2060}料\u{00A0}\(index)（\(route)）")
             case .document:
+                if originalMessages {
+                    return ccText("Subtask \(agent.ordinal), original\u{00A0}S\(index) (\(route))",
+                                  "第 \(agent.ordinal) 项　原\u{2060}文\u{00A0}S\(index)（\(route)）")
+                }
                 return ccText("Subtask \(agent.ordinal), selected document\u{00A0}\(index) (\(route))",
                               "第 \(agent.ordinal) 项　所选文\u{2060}档\u{00A0}\(index)（\(route)）")
             default: break
@@ -121,8 +126,13 @@ struct ChatSubagentProgress: View {
         return ccText("Round \(agent.round), ", "第 \(agent.round) 轮，") + label
     }
 
-    static func stopNotice(_ agent: SubagentProgress) -> String? {
+    static func stopNotice(_ agent: SubagentProgress, subscriptionOnly: Bool = false) -> String? {
         guard agent.stage == .cancelled, agent.sentToCloud == true else { return nil }
+        if subscriptionOnly {
+            return ccText(
+                "The host stopped waiting for this result. The request was already sent and may still count toward your subscription limit.",
+                "主机已停止等待此项结果。已发出的请求仍可能占用订阅额度。")
+        }
         return ccText(
             "The host stopped waiting for this result. The request was already sent and may still count toward your plan’s usage limit or incur charges.",
             "主机已停止等待此项结果。请求已发出，仍可能占用额度或产生费用。")
@@ -143,15 +153,20 @@ struct ChatSubagentProgress: View {
                         .disabled(pending)
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("stop-subagent-\(agent.ordinal)")
-                    ViewThatFits(in: .horizontal) {
-                        HStack(alignment: .firstTextBaseline, spacing: 12) {
-                            details(agent)
-                            stop
-                        }
-                        .fixedSize()
-                        VStack(alignment: .leading, spacing: 4) {
-                            details(agent)
-                            stop
+                    let stacked = VStack(alignment: .leading, spacing: 4) {
+                        details(agent)
+                        stop
+                    }
+                    if originalMessages {
+                        stacked
+                    } else {
+                        ViewThatFits(in: .horizontal) {
+                            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                                details(agent)
+                                stop
+                            }
+                            .fixedSize()
+                            stacked
                         }
                     }
                 } else {
@@ -161,12 +176,13 @@ struct ChatSubagentProgress: View {
         }
         .padding(.leading, 18)
         .desktopUIFont(.callout)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("reply-subagents")
     }
 
     private func details(_ agent: SubagentProgress) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(verbatim: Self.title(agent)).fontWeight(.medium)
+            Text(verbatim: Self.title(agent, originalMessages: originalMessages)).fontWeight(.medium)
             Group {
                 if let start = agent.started {
                     if let end = agent.ended {
@@ -179,7 +195,7 @@ struct ChatSubagentProgress: View {
                 }
             }
             .desktopUIFont(.caption)
-            if let notice = Self.stopNotice(agent) {
+            if let notice = Self.stopNotice(agent, subscriptionOnly: originalMessages) {
                 Text(verbatim: notice)
                     .desktopUIFont(.caption)
                     .fixedSize(horizontal: false, vertical: true)
