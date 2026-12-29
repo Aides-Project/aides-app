@@ -410,7 +410,7 @@ final class HomeResearchDraft {
     private func requireLocalProcessing() {
         localDeliveryConflict = true
         failure = comparing
-            ? L10n.text("Your question may require local processing. This subscription model needs the question and both messages sent to the cloud. Use a local model in Home instead. No request was sent to the model.")
+            ? L10n.text("Your question may require local processing. Even without subtasks, this model needs your question and both messages sent to the cloud. Use a local model in Home instead. No request was sent to the model.")
             : L10n.text("Remove sensitive details or ask locally in Home.")
     }
 
@@ -457,7 +457,7 @@ final class HomeResearchDraft {
                 if input.subagents != nil, case ServerError.response(422,
                     "Separate the shared question from additional material before using comparison subtasks.") = error {
                     delegationConflict = true
-                    failure = L10n.text("Each subtask sees the full question. Keep the material in the two source messages only, or turn off subtasks. Direct comparison still sends the full question and both messages. No request was sent this time.")
+                    failure = L10n.text("Each subtask sees the full question. Go back and remove the extra material from the question, or turn off subtasks. Direct comparison still sends the full question and both messages. No request was sent to the model.")
                     return
                 }
                 if input.subagents != nil, case ServerError.response(422,
