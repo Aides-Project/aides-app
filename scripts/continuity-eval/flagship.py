@@ -117,7 +117,8 @@ def run(args, scratch, env, lock):
                 sys.stdout.buffer.write(row + b"\n")
             return
         env.update(AIDES_FLAGSHIP="synthetic", AIDES_FLAGSHIP_ROOT=tmp,
-                   AIDES_FLAGSHIP_SCOPE="connector" if args.connector_only else "skill",
+                   AIDES_FLAGSHIP_SCOPE=("other-connector" if args.other_connector else
+                                         "connector" if args.connector_only else "skill"),
                    AIDES_FLAGSHIP_QUESTION=args.question, AIDES_FLAGSHIP_PACKAGE=args.package)
         cmd.append("FlagshipHandoff/handoff")
         # Keep terminal interrupts in the relay. SwiftPM does not always forward
@@ -170,10 +171,15 @@ def main():
         p.add_argument("--scratch", type=Path, required=True)
         p.add_argument("--archive-revision")
         if action == "run":
-            p.add_argument("--connector-only", action="store_true")
+            scope = p.add_mutually_exclusive_group()
+            scope.add_argument("--connector-only", action="store_true")
+            scope.add_argument("--other-connector", action="store_true",
+                               help="Keep the requested Skill but approve only the other table's connector.")
             p.add_argument("package", choices=["tasks", "notes"])
             p.add_argument("question", choices=["named", "perPage", "capped", "directName", "directPages", "directCap", "unrestricted", "withheld"])
     args = parser.parse_args()
+    if args.cmd == "run" and args.other_connector and args.question == "withheld":
+        parser.error("The withheld question cannot grant any connector.")
     if args.cmd == "answer":
         answer(args.step)
         return

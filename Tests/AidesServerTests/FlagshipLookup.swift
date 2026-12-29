@@ -107,6 +107,8 @@ enum Flagship {
         var receiptsAfter = [Rows]()
     }
     struct Report: Codable {
+        /// Opt-in negative control only. Existing fields still describe the requested table.
+        var otherConnectorFrozen: Bool?
         var skillSelected = false
         var eligible = false
         var selected = false
@@ -213,12 +215,14 @@ enum Flagship {
         }
     }
 
-    static func run(_ target: Package, _ question: Question, withSkill: Bool = true, clock: LookupClock = .init(),
+    static func run(_ target: Package, _ question: Question, withSkill: Bool = true,
+                    otherConnector: Bool = false, clock: LookupClock = .init(),
                     provider: @escaping Respond) async throws -> Report {
-        try await Fixture.isolated(syntheticSubscription:true) { f in
+        guard !otherConnector || (withSkill && question != .withheld) else { throw Failure.invalidFiles }
+        return try await Fixture.isolated(syntheticSubscription:true) { f in
             let other: Package = target == .tasks ? .notes : .tasks
             let item = try await f.install(target, eligibleForSubscription:true)
-            let sibling = try await f.install(other)
+            let sibling = try await f.install(other,eligibleForSubscription:otherConnector)
             let service = f.service, store = service.store
             let profile = try await SubscriptionBudgetTests.authorize(service,device:f.owner)
             let id = try #require(profile.connectionID)
@@ -232,7 +236,7 @@ enum Flagship {
             consent.lookup = true
             consent.skill = withSkill ? item.skill : nil
             consent.approved = withSkill ? [item.skill] : []
-            if question != .withheld { consent.approved.append(item.connector) }
+            if question != .withheld { consent.approved.append(otherConnector ? sibling.connector : item.connector) }
             let input = NewMessage(text:question.text(target), modelID:model.id, approveCloud:true,
                 cloudPreferenceRevision:nil, computerObservation:nil, attachments:nil, toolkitResourceID:nil,
                 toolkitMailAccountID:nil, selection:consent)
@@ -246,6 +250,10 @@ enum Flagship {
             let installed = try #require(initial.installed?[item.key])
             let live = try ComponentContextRead.available(binding,package:installed,state:initial,basis:basis,offset:0)
             capture.data.withLock {
+                if otherConnector {
+                    $0.report.otherConnectorFrozen = basis.selectedConnectors?.contains(sibling.connector) == true &&
+                        basis.operationGrants?[sibling.connector.uuidString] != nil
+                }
                 $0.report.skillSelected = initial.context.requests[task]?.selection?.skill == item.skill
                 $0.report.eligible = binding.eligible
                 $0.report.selected = basis.selectedConnectors?.contains(item.connector) == true

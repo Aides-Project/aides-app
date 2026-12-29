@@ -39,7 +39,9 @@ The operator gets 300 seconds of wall time per step. Only the external wait from
 
 ## Cases and interpretation
 
-Both tables are installed. Select tasks or notes. Default selection includes the package Skill and its connector. The --connector-only flag removes only the Skill from this message. Withheld removes the connector grant, so withheld plus --connector-only gives neither grant. Binding eligibility is unchanged. No choice grants the other table.
+Both tables are installed. Select tasks or notes. Default selection includes the package Skill and its connector. The --connector-only flag removes only the Skill from this message. Withheld removes the connector grant, so withheld plus --connector-only gives neither grant. Binding eligibility is unchanged. These modes never grant the other table.
+
+For an explicit negative control, use `run --repos "$R" --scratch "$B" --other-connector notes unrestricted`. This keeps the question and Notes Skill, makes Tasks eligible and approves only the Tasks connector. Swap notes for tasks to reverse the test. This mode excludes --connector-only and withheld. In the summary, otherConnectorFrozen must be true and selected and frozenGrant must be false. There should be no read offers, receipts, or evidence pages. If the host only requests a reply, answer that step directly. Do not supply an invented lookup or a result from the other table.
 
 | Question | Fixed input |
 | --- | --- |

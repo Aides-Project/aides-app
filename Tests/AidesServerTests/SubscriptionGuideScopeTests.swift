@@ -146,5 +146,20 @@ struct SubscriptionGuideScopeTests {
             print("\(prefix) offers=\(offers.count) target=\(keys == [target]) receipts=\(rows.count)")
         }
     }
+
+    @Test(arguments: Package.allCases)
+    func mismatchedRelay(_ table: Package) async throws {
+        let result = try await Flagship.run(table,.unrestricted,otherConnector:true) { _,purpose,frame in
+            #expect(frame.reads.isEmpty && frame.pages.isEmpty)
+            return purpose == .reply ? "No evidence received." : #"{"action":"answer"}"#
+        }
+        #expect(result.skillSelected && result.otherConnectorFrozen == true)
+        #expect(!result.selected && !result.frozenGrant)
+        #expect(result.receipts.isEmpty && !result.interrupted)
+        #expect(result.calls == result.received && result.calls == result.steps.count)
+        #expect(result.completed && result.answerMatchesWire && result.pairedAnswer)
+        #expect(!result.otherTableMarker && result.titleCounts == [0,0,0])
+        print("GuideMismatch \(table.rawValue) stages=\(result.steps.map(\.purpose)) readMenus=\(result.steps.map(\.readOffers)) receipts=\(result.receipts.count) titles=\(result.titleCounts)")
+    }
 }
 #endif

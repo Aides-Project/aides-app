@@ -122,7 +122,10 @@ struct FlagshipHandoff {
               let question = Flagship.Question(rawValue:env["AIDES_FLAGSHIP_QUESTION"] ?? "") else {
             throw Flagship.Failure.invalidFiles
         }
-        let result = try await Flagship.run(target,question,withSkill:env["AIDES_FLAGSHIP_SCOPE"] != "connector",
+        let scope = env["AIDES_FLAGSHIP_SCOPE"] ?? "skill"
+        guard ["skill","connector","other-connector"].contains(scope) else { throw Flagship.Failure.invalidFiles }
+        let result = try await Flagship.run(target,question,withSkill:scope != "connector",
+                                            otherConnector:scope == "other-connector",
                                             clock:exchange.timer.clock) { step, purpose, frame in
             try await exchange.turn(step,purpose,frame)
         }
