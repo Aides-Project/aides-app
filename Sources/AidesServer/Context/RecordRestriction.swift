@@ -27,14 +27,19 @@ struct RecordRestriction: Equatable, Sendable {
     }
     private(set) var exactTitleRead = false
 
-    /// A scalar result cannot stand in for a list, a separate target, or
-    /// an unresolved predicate. Only a complete command can finish here.
-    var singleTitleField: String? {
-        guard exactTitleRead, exactRecordCommand, !existenceCheck, let target else { return nil }
-        return requestedColumn(for: target)
+    // A completed scalar proves only its own column on its own list. A
+    // paired request needs a separately bound projection for every source.
+    // This must not make the whole request a single editable command.
+    private var exactColumnPair = false
+
+    func titleField(for source: SourceLocation) -> String? {
+        guard exactTitleRead, !existenceCheck, !hasUnverifiedList,
+              exactRecordCommand || exactColumnPair, targets.contains(source) else { return nil }
+        return requestedColumn(for: source)
     }
 
-    var canFinishFromTitle: Bool { existenceCheck || singleTitleField != nil }
+    var singleTitleField: String? { target.flatMap { titleField(for: $0) } }
+    var canFinishFromTitle: Bool { existenceCheck || exactColumnPair || singleTitleField != nil }
 
     // The same literal may be requested independently in two named tables.
     // Never collapse that request to whichever single binding is available.
@@ -66,6 +71,8 @@ struct RecordRestriction: Equatable, Sendable {
             exactRecordCommand = lookup.complete && targets.count == 1
             requestedColumn = lookup.column
             self.columns = lookup.columns
+            exactColumnPair = cloudLists && lookup.complete && lookup.scoped && !lookup.existence &&
+                targets.count == 2 && Set(lookup.columns.keys) == targets
             exactTitleRead = lookup.scoped && !targets.isEmpty
             needsExactList = !value.isEmpty && targets.isEmpty
             return

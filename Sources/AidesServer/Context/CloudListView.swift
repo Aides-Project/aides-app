@@ -48,14 +48,14 @@ enum CloudListView {
         try block(read, text:text, label:"", op:op, planning:planning).text
     }
 
-    /// Bind the projection to the user's sole predicate on the wire. Do
+    /// Bind each projection to its verified predicate on the wire. Do
     /// not turn a user literal into an instruction or a storage identifier.
     func block(_ read: VerifiedEvidence.Read, text: String, label: String, op: ComponentContextRead,
                planning: Bool) throws -> (label: String, text: String) {
         guard let result = try projection(read, text:text, op:op, planning:planning)
         else { return (label, #"{"evidence":"incomplete"}"#) }
         var source = label
-        if case .presence(let predicate) = self, predicate.singleTitleField != nil {
+        if case .presence(let predicate) = self, predicate.titleField(for: op.location) != nil {
             source += " · verified exact title filter from this request"
         } else if case .presence(let predicate) = self, predicate.singleID {
             source += " · verified exact ID filter from this request"

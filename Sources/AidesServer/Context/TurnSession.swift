@@ -1922,6 +1922,12 @@ struct TurnSession: Sendable {
         }
     }
 
+    var titleFieldProofs: [TitleFieldEvidence] {
+        guard let row = conditions?.recordRestriction, !row.existenceCheck,
+              row.canFinishFromTitle else { return [] }
+        return row.targets.compactMap { completedTitleResult(for:$0)?.field }
+    }
+
     var titleFieldEvidence: TitleFieldEvidence? {
         guard let row = conditions?.recordRestriction, row.singleTitleField != nil,
               let target = row.target else { return nil }
@@ -2749,6 +2755,7 @@ struct TurnSession: Sendable {
         }
         let selectedDocuments = allowsDelegation && request.steering.sequence == 0 && readBarrier == .ready
             ? delegatedDocuments : []
+        let completedFields = titleFieldProofs
         for item in items.filter({ ($0.kind == .reference || $0.kind == .skill) && $0.source.id != selection?.reference &&
             !projected.contains($0.source) }).prefix(6) {
             displayed.insert(try dependency(of: item))
@@ -2763,7 +2770,9 @@ struct TurnSession: Sendable {
             } else {
                 let alias = selectedDocuments.first(where: { $0.id == item.source.id }).map { $0.key + " · " } ?? ""
                 let content = try modelContent(item, planning:true)
-                evidence.append(alias + content.label + " " + String(content.text.prefix(100)))
+                let complete = completedFields.contains { $0.point == VerifiedEvidence.Point(item.source,item.text) }
+                let suffix = complete ? " (field check complete, do not repeat)" : ""
+                evidence.append(alias + content.label + " " + String(content.text.prefix(100)) + suffix)
             }
         }
         consulted.formUnion(displayed)
@@ -2987,7 +2996,7 @@ struct TurnSession: Sendable {
                 }
                 continue
             }
-            guard let field = row.singleTitleField, !row.hasUnverifiedList else { continue }
+            guard let field = row.titleField(for: source) else { continue }
             let count: Int
             if projection["matched"] == .bool(false) {
                 count = 0
