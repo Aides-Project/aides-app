@@ -44,7 +44,7 @@ enum ReadOrder {
         init?(_ text: String) {
             guard text.utf8.count <= 384 else { return nil }
             let clause = text.trimmingCharacters(in:.whitespaces)
-            if let gate = Self.condition(clause) { self = gate; return }
+            if !clause.contains("前"), let gate = Self.condition(clause) { self = gate; return }
             // A topicalized action has the same effect as a "before"
             // clause. Consume the whole action, so mixed instructions
             // and a qualification on the read itself cannot be detached.
@@ -198,6 +198,16 @@ enum ReadOrder {
         return false
     }
 
+    /// A statement of the speaker's own activity supplies no operands.
+    /// Accept bounded purpose phrases only. In particular, a named list,
+    /// an arbitrary object, a condition or a quotation cannot be removed.
+    private static func purpose(_ text: String) -> Bool {
+        let phrase = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if phrase.wholeMatch(of: /(?:i|we) (?:owe (?:the|my|our) (?:team|group|manager) (?:an update|a reply|a report)|need (?:it|this) for (?:a|the|my|our) (?:meeting|report|review|check-in)|want to avoid (?:adding |creating )?a duplicate)/) != nil { return true }
+        if phrase.wholeMatch(of: /(?:i am|i['’]m|we are|we['’]re) (?:sorting out|preparing|organizing|planning) (?:my|our|(?:today|tomorrow)['’]s) (?:work|schedule|report|meeting)/) != nil { return true }
+        return phrase.wholeMatch(of: /(?:我|我们)?(?:(?:要|得|需要)给(?:同事|团队|经理)回个?话|在(?:准备|找|整理)(?:会议|汇报|工作)(?:材料|资料)|(?:今天|明天|明早)?(?:排|安排)(?:工作|日程)时(?:需)?要用|(?:想避免|怕)重复(?:记|添加|创建))/) != nil
+    }
+
     // Resolve one complete policy sentence separately from a lookup.
     // A policy has no record, source or field slots and cannot supply the
     // request itself. The caller checks pending choices before this split
@@ -206,6 +216,14 @@ enum ReadOrder {
         if let first = beforeFollowUp(raw) { return first }
         guard raw.utf8.count <= 768 else { return nil }
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let cut = text.firstIndex(where: { ".。，,;；\n".contains($0) }),
+           purpose(String(text[..<cut])) {
+            let query = text[text.index(after:cut)...].trimmingCharacters(in:.whitespacesAndNewlines)
+            // No recursive decomposition. Only a complete independent
+            // question can use the original operation and selector.
+            guard !query.isEmpty, !query.dropLast().contains(where: { ".!?。！？;；\n".contains($0) }) else { return nil }
+            return query
+        }
         let stops = ".!?。！？;；\n"
         guard let cut = text.firstIndex(where: { stops.contains($0) }) else { return nil }
         let left = String(text[...cut])

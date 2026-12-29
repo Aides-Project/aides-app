@@ -150,6 +150,12 @@ struct ReadOrderTests {
     @Test(arguments:[SubagentFixture.Route.openai, .subscription])
     func anEditConditionKeepsTheExactProjectionAndDoesNotSelectATable(_ route: SubagentFixture.Route) async throws {
         for (question, table, expected) in [
+            ("I owe my group a report. Check the priority of the task named Kite.", "tasks",
+             #"{"items":[{"priority":"high"}]}"#),
+            ("在 Notes 中读取标题为 Kite 的笔记正文。", "notes", #"{"items":[{"body":"Quartz"}]}"#),
+            ("劳驾，帮我看一眼任务「Kite」现在的优先级吧。", "tasks", #"{"items":[{"priority":"high"}]}"#),
+            ("这项任务叫 Kite。调出它的优先级就好。", "tasks", #"{"items":[{"priority":"high"}]}"#),
+            ("请查笔记「Kite」的正文。我还没允许你更改，只能读。", "notes", #"{"items":[{"body":"Quartz"}]}"#),
             ("The note is named Kite. Give me its body.", "notes", #"{"items":[{"body":"Quartz"}]}"#),
             ("Check with me before you make any changes. Find the priority of the task called Kite.", "tasks",
              #"{"items":[{"priority":"high"}]}"#),
