@@ -85,6 +85,52 @@ struct WorkspaceMessagePermissionTests {
         #expect(completed.runs.first { $0.id == claim.run.id }?.status == .completed)
     }
 
+    @Test func oneStalePickInvalidatesTheGroupWithoutSelectingNeighbouringReplies() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let destination = try await seed(f)
+        try await chat.reply("Northbridge framing. " + String(repeating: "plan ", count: 900) + "END_OF_PLAN",
+                             answer: "Separate answer DUSK54.")
+        let state = await f.service.store.snapshot()
+        let workspace = try #require(state.workspaceID)
+        let draft = OptionsRequest(destination)
+        let gateway = OperationGateway(registry: chat.registry)
+        var picks = [WorkspaceSource]()
+        for query in ["Stonehaven", "Northbridge"] {
+            let input = WorkspaceSearchRequest(workspace: workspace, draft: draft, query: query, kind: .message)
+            let hits = try await gateway.searchWorkspace(input, caller: .page(device: f.peer, draft: draft), in: state)
+            picks.append(try #require(hits.hits.first(where: {
+                $0.source.chat == f.chat.id && $0.source.position == MessageRole.user.rawValue
+            })?.source))
+        }
+        var choice = TurnSelection(revision: state.contextRevision ?? 0)
+        choice.modelID = f.model.id
+        choice.workspaceSources = picks
+        let input = NewMessage(text: "Compare my two selections.", modelID: f.model.id, approveCloud: false,
+                               cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
+                               toolkitResourceID: nil, toolkitMailAccountID: nil, selection: choice)
+        _ = try await f.service.message(in: destination.id, input: input, deviceID: f.peer)
+        let claim = try #require(try await f.service.store.claimQueuedReply())
+        let accepted = await f.service.store.snapshot()
+        let pin = try #require(accepted.context.requests[claim.run.id])
+        let plan = try await chat.plan(claim)
+        let text = try plan.input.reviewableText()
+        #expect(text.contains("cedar red") && text.contains("Northbridge"))
+        #expect(!text.contains("DUSK53") && !text.contains("DUSK54") && !text.contains("END_OF_PLAN"))
+        #expect(plan.trace.omissions.contains("Only a bounded workspace excerpt was used."))
+        #expect(picks.allSatisfy { plan.dependencies.mandatory.contains(.workspace($0)) })
+        let policy = DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry)
+        try policy.validate(accepted)
+        var changed = accepted
+        try changed.editMemory(.init(changed.contextRevision ?? 0, .exclude(picks[1].id, true)), device: f.owner)
+        try changed.validateWorkspaceSource(picks[0], for: pin)
+        #expect(throws: ApprovalExpired.self) { try policy.validate(changed) }
+        await #expect(throws: (any Error).self) {
+            try await session(chat, pin: pin, work: claim.run, state: changed, recovering: true)
+        }
+    }
+
     private func session(_ chat: ContinuityConversation, pin: ContextRequest, work: Run,
                          state: ServerState, recovering: Bool = false) async throws -> TurnSession {
         let model = chat.fixture.model
