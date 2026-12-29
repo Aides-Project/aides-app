@@ -179,6 +179,58 @@ struct RecordBindingTests {
         }
     }
 
+    @Test func projectionCannotSupplyAMissingOrAmbiguousAddress() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let (seed, _) = try await prepare(f, "Check the two indexes.")
+        var lists = seed.catalog.operations.filter(\.explicit)
+        try #require(lists.count == 2)
+        lists[0].localListNoun = "卡片"
+        lists[1].localListNoun = "图章"
+        lists[0].listFieldLabels = ["颜色":["hue"], "标签":["hue","note"]]
+        let name = lists[0].component
+        let exact: CJ = .object(["filter":.object(["title":.string("North")]),"limit":.int(2)])
+        let other: CJ = .object(["filter":.object(["title":.string("East")]),"limit":.int(2)])
+        for order in [lists,Array(lists.reversed())] {
+            for (text,exists) in [
+                ("What is the hue of North in \(name)?",false),
+                ("Check \(name) for North. Show its hue.",false),
+                ("「North」这张卡片的颜色是什么？",false),
+                ("查一下「North」，在卡片里。只要颜色。",false),
+                ("在卡片里查「North」，只告诉我有没有。",true),
+                ("Is there an entry titled North in \(name)?",true),
+                ("Check \(name) for North. Just tell me if it exists.",true)
+            ] {
+                let policy = ReadConditions(text,operations:order,cloudLists:true)
+                let row = try #require(policy.recordRestriction, "\(text)")
+                #expect(!policy.forbidden && row.target == lists[0].location, "\(text)")
+                #expect(row.existenceCheck == exists && row.requestedColumn == (exists ? nil : "hue"))
+                #expect(policy.permitsPage(lists[0],input:exact))
+                #expect(!policy.permitsPage(lists[0],input:other))
+                #expect(!policy.permitsPage(lists[0],input:.object(["limit":.int(2)])))
+                #expect(!policy.permitsPage(lists[1],input:exact))
+                #expect(ReadConditions(text,operations:[lists[1]],cloudLists:true).forbidden)
+            }
+            for bad in [
+                "Check \(name) for North. Only show its version.",
+                "Check \(name) for North. Show its hue if it is new.",
+                "Check \(name) for North or South. Show its hue.",
+                "If permitted, check \(name) for North. Show its hue.",
+                "Translate ‘Check \(name) for North. Show its hue.’",
+                "在卡片里查「North」，只告诉我它的标签。",
+                "在图章里查「North」，只告诉我它的颜色。",
+                "在卡片里查「North」，只要颜色，没有就查图章。"
+            ] {
+                let policy = ReadConditions(bad,operations:order,cloudLists:true)
+                #expect(policy.forbidden, "\(bad)")
+            }
+        }
+        let text = "在卡片里查「North」，只告诉我它的颜色。"
+        lists[1].localListNoun = lists[0].localListNoun
+        #expect(ReadConditions(text,operations:lists,cloudLists:true).forbidden)
+        #expect(ReadConditions(text,operations:[lists[0]]).recordRestriction?.requestedColumn == nil)
+    }
+
     @Test func aCorrectionAndMissPolicyDoNotSupplyExtraRows() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }

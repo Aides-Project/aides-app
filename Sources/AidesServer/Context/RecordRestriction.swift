@@ -361,7 +361,8 @@ struct RecordRestriction: Equatable, Sendable {
         let owners: (ComponentContextRead, String) -> Bool
         var complete = false
         let read: TitleReadIntent?
-        switch TitleReadIntent.parse(raw) {
+        let project = cloudLists && lists.allSatisfy(\.explicit) ? TitleReadIntent.projected(raw) : nil
+        switch project.map(TitleReadIntent.Resolution.bound) ?? TitleReadIntent.parse(raw) {
         case .notApplicable: read = cloudLists && lists.allSatisfy(\.explicit) ? TitleReadIntent.compact(raw) : nil
         case .conflict: return RowLookup()
         case .bound(let command): read = command
@@ -452,12 +453,13 @@ struct RecordRestriction: Equatable, Sendable {
             let eligible = lists.filter { owners($0, name) }
             guard eligible.count == 1, let op = eligible.first,
                   op.effects == "read", !op.mutatingAction, op.listStringFields.contains("title"),
-                  lookup.column.map({ op.listFieldNames.contains($0) }) != false,
+                  lookup.column.map({ op.projectionKey($0) != nil }) != false,
                   !op.listStringFields.contains("name"),
                   let fields = op.descriptor["input"]?["properties"],
                   fields["filter"]?["type"] == .string("object") || fields["where"]?["type"] == .string("array"),
                   lookup.locations.insert(op.location).inserted
             else { return RowLookup(title: title) }
+            if let label = lookup.column { lookup.column = op.projectionKey(label) }
         }
         return lookup
     }

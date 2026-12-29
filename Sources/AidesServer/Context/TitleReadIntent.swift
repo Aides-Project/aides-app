@@ -66,6 +66,94 @@ struct TitleReadIntent {
         return nil
     }
 
+    // Bind one output to one record. Never use a requested field to select a
+    // table, and never let an unknown remainder fall back to a general read.
+    // Only called for explicitly approved cloud storage operations.
+    static func projected(_ raw: String) -> Self? {
+        guard raw.utf8.count <= 768 else { return nil }
+        let parts = raw.split { "，,。.!！？?;；\n".contains($0) }.map { $0.trimmingCharacters(in: .whitespaces) }
+        guard (1...3).contains(parts.count), let first = parts.first, let last = parts.last else { return nil }
+
+        func name(_ token: Substring) -> String? {
+            guard let value = literal(token),
+                  value != token.trimmingCharacters(in: .whitespaces) || value.first?.isUppercase == true
+            else { return nil }
+            return value
+        }
+        func target(_ subject: String) -> Self? {
+            if let pair = subject.wholeMatch(of: /(.+?) in ([a-z0-9 _-]{1,96})/.ignoresCase()),
+               let title = name(pair.1) {
+                return .init(source:.named([String(pair.2)],kind:nil),title:title)
+            }
+            if let pair = subject.wholeMatch(of: /(?:the |my )(.+?) ([a-z_-]+)/.ignoresCase()),
+               let title = name(pair.1) {
+                return .init(source:.collection(pair.2.lowercased()),title:title)
+            }
+            if let pair = subject.wholeMatch(of: /(.+?)\s*这[条个篇张](\p{Han}{1,32})/),
+               let title = name(pair.1) {
+                return .init(source:.localized(String(pair.2)),title:title)
+            }
+            return nil
+        }
+
+        if parts.count == 1 {
+            if let item = first.wholeMatch(of: /what(?: is|['’]s) the ([a-z_]+) of (.+)/.ignoresCase()),
+               var row = target(String(item.2)) {
+                row.column = item.1.lowercased()
+                return row
+            }
+            if let item = first.wholeMatch(of: /(.+?)的(\p{Han}{1,24}?)是什么/),
+               var row = target(String(item.1)) {
+                row.column = String(item.2)
+                return row
+            }
+            if let item = first.wholeMatch(of: /is there (?:a|an) (entry|record|item) (?:titled|named|called) (.+?) in ([a-z0-9 _-]{1,96})/.ignoresCase()),
+               let title = literal(item.2) {
+                return .init(source:.named([String(item.3)],kind:nil),title:title,presence:true)
+            }
+            if let item = first.wholeMatch(of: /(?:请)?(?:查一下|确认一下)?(\p{Han}{1,32}?)[里中]有没有(?:一[条篇个张])?(?:叫|名为|标题为)\s*(.+?)\s*的/),
+               let title = name(item.2) {
+                return .init(source:.localized(String(item.1)),title:title,presence:true)
+            }
+            return nil
+        }
+
+        // A display clause does not provide the operands. Both must come
+        // from the preceding action, in either order.
+        let field: String?
+        if last.wholeMatch(of: /(?:(?:just |only )?(?:tell me|say) (?:if|whether) it exists|is it there)/.ignoresCase()) != nil ||
+            last.wholeMatch(of: /(?:只|仅)?(?:告诉我|说)有没有/) != nil {
+            field = nil
+        } else if let display = last.wholeMatch(of: /(?:what(?: is|['’]s)|(?:only |just )?(?:show|tell me|give me)) its ([a-z_]+)/.ignoresCase()) {
+            field = display.1.lowercased()
+        } else if let display = last.wholeMatch(of: /(?:只|仅)(?:告诉我|要|显示)(?:它的)?(\p{Han}{1,24})/) {
+            field = String(display.1)
+        } else { return nil }
+
+        var result: Self?
+        if parts.count == 3 {
+            if let action = first.wholeMatch(of: /(?:请)?(?:查一下|找找|查看)\s*(.+)/),
+               let title = name(action.1),
+               let address = parts[1].wholeMatch(of: /在(\p{Han}{1,32}?)[里中]/) {
+                result = .init(source:.localized(String(address.1)),title:title)
+            }
+        } else if case let .request(item) = clause(first) {
+            result = item
+        } else if let item = compact(first) {
+            result = item
+        } else if let query = first.wholeMatch(of: /(?:please )?(?:look up|find|check) (.+)/.ignoresCase()) {
+            result = target(String(query.1))
+        } else if let item = first.wholeMatch(of: /(?:请)?在(\p{Han}{1,32}?)[里中]查(?:一下)?\s*(.+)/),
+                  let title = name(item.2) {
+            result = .init(source:.localized(String(item.1)),title:title)
+        }
+        guard var row = result, !row.presence, row.column == nil else { return nil }
+        if case let .named(labels, _) = row.source, labels.count != 1 { return nil }
+        row.presence = field == nil
+        row.column = field
+        return row
+    }
+
     static func parse(_ raw: String) -> Resolution {
         guard raw.utf8.count <= 1024 else { return .notApplicable }
         let parts = raw.split { "，,。.!！？?;；\n".contains($0) }
