@@ -196,6 +196,17 @@ struct ReadConditions: Sendable {
         // An exact record command already resolved the only named list and
         // its predicate. The deferred scope intersection still applies.
         if recordRestriction?.exactRecordCommand == true || recordRestriction?.exactTitleRead == true { return }
+        // The projected-list grammar above gets first refusal for a single
+        // list. A failed output restriction must not become a general read.
+        if recordRestriction == nil, ListTitleComparison.restrictsOutput(text) {
+            let lists = operations.filter(Self.pagedList)
+            if !lists.isEmpty, revising || (!ListTitleComparison.requested(raw, lists: lists) &&
+                !lists.contains(where: { CloudListView.asksForTitles(raw, from: $0) })) {
+                unresolvedComparison = true
+                forbidden = true
+                return
+            }
+        }
         if rowCeiling != nil, text == raw, raw.utf8.count <= 2048, !conditional, !prior, !matches(noRead),
            !matches(#"\b(?:first|if|unless|until)\b|前[0-9一二三四五六七八九十两]|若|如果"#),
            recordRestriction == nil, operations.filter(Self.pagedList).count == 1 {
@@ -1010,6 +1021,7 @@ struct ReadConditions: Sendable {
 
     func permitsPage(_ action: ComponentContextRead, input: CJ?, next: (offset: Int, limit: Int)? = nil) -> Bool {
         guard Self.pagedList(action) else { return true }
+        guard !forbidden else { return false }
         if let recordRestriction, !recordRestriction.targets.contains(action.location) || !recordRestriction.matches(input, target: action.location) { return false }
         if let projection {
             guard action.location == projection.source, let args = input?.objectValue,
@@ -2377,7 +2389,7 @@ struct TurnSession: Sendable {
             }
             return "For the requested list use a first page with limit at most \(cap)."
         case .denied where conditions?.unresolvedComparison == true:
-            return "No list read is permitted for this comparison. Respect any exclusions. Clarify the two selected lists, title-only output and per-list page size if needed. Do not infer missing results."
+            return "No list read is permitted for this request. Respect any exclusions. Clarify the selected lists, output fields and per-list page size if needed. Do not infer missing results."
         case .denied where conditions?.recordRestriction?.needsExactList == true:
             return "The named list could not be matched to one approved source. Ask the user to select that list. Do not substitute another list or claim there was no match."
         case .denied: return "No read is permitted for this request. Respect exclusions. If the intended source or scope is unclear, ask before reading. Do not claim a prerequisite was checked."
@@ -2634,7 +2646,12 @@ struct TurnSession: Sendable {
             view = .titles
         } else if ListTitleComparison.requested(question, lists: catalog.operations.filter(approvedCloudList)) {
             view = .comparedTitles(offset: try titleSequence(op, through: item.source)?.lastOffset)
-        } else { return item.text }
+        } else {
+            // Check the actual recipient's projection again on replay. A
+            // different eligible list cannot lend this one its renderer.
+            guard !ListTitleComparison.restrictsOutput(RecallPolicy.direct(question)) else { throw CheckpointError() }
+            return item.text
+        }
         guard local || approvedCloudList(op), revision == op.revision,
               conditions?.permitsSource(.read_operation,target) == true,
               let read = checked.first(where: { $0.target == target && $0.points.first?.location == item.source })
@@ -2919,7 +2936,17 @@ struct TurnSession: Sendable {
     // existence question. Rebuild exactly the same proof used on the wire.
     // A missing page, a different list, or a failing sibling stays a gap.
     private func verifiedAbsence(_ read: Read) -> Bool {
-        read.outcome == .noMatch && verifiedTitleProjection(read)?["matched"] == .bool(false)
+        guard read.outcome == .noMatch else { return false }
+        guard let pair = conditions?.titleComparison else {
+            return verifiedTitleProjection(read)?["matched"] == .bool(false)
+        }
+        // A genuine empty first page proves this list is empty. A filter,
+        // late offset, truncated response or missing sibling proves nothing.
+        guard let target = read.target, let op = try? catalog.operation(target), pair.contains(op),
+              local || approvedCloudList(op), conditions?.permitsSource(.read_operation, target) == true,
+              let point = read.points.first, let proof = try? titleSequence(op, through: point.location)
+        else { return false }
+        return proof.complete && proof.total == 0 && proof.lastOffset == 0 && proof.stride == pair.width
     }
 
     private func verifiedTitleProjection(_ read: Read) -> CJ? {
@@ -3451,8 +3478,9 @@ struct TurnSession: Sendable {
         let text = partial ? excerpt + " [partial result]" : excerpt
         // The receipt is appended after this item. Keep an exact empty
         // response available for the same projection on replay.
-        let requiredMiss = !local && empty && conditions?.recordRestriction?.exactTitleRead == true &&
-            conditions?.recordRestriction?.targets.contains(target) == true
+        let requiredMiss = empty && (conditions?.titleComparison?.contains(operation) == true ||
+            (!local && conditions?.recordRestriction?.exactTitleRead == true &&
+                conditions?.recordRestriction?.targets.contains(target) == true))
         add(.reference, location, operation.title, text, use:operation.dependency, required:requiredMiss, score:50)
         var receipt = Read(operation:.read_operation, target:target, fingerprint:key, outcome:empty ? .noMatch : partial ? .partial : .hit,
                     points:[Point(location,text)])

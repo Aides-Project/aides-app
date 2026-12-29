@@ -40,7 +40,15 @@ struct TitleReadIntent {
     }
 
     static func parse(_ raw: String) -> Resolution {
-        guard raw.utf8.count <= 1024 else { return .notApplicable }
+        guard raw.utf8.count <= 1024 else {
+            // The parser's size limit cannot turn a filter or an existence
+            // question into a request for an unfiltered page. Inspect the
+            // whole direct instruction, including a selector at the end.
+            let direct = RecallPolicy.direct(raw)
+            let title = direct.contains(/\b(?:titles?|titled)\b|标题|题为/.ignoresCase())
+            let pair = direct.contains(/\b(?:exists?|appears?)\s+in\s+(?:both\s+)?[\p{L}\p{N}_-]{1,48}\s+and\b|在\s*[\p{L}\p{N}_-]{1,48}\s*[和与及、]\s*[\p{L}\p{N}_-]{1,48}\s*(?:是否存在|有没有|是否有)/.ignoresCase())
+            return title || pair ? .conflict : .notApplicable
+        }
         let parts = raw.split { "，,。.!！？?;；\n".contains($0) }
         // A source restriction, a single shared title and one yes/no
         // question are a complete predicate. Both names still have to bind.
@@ -85,7 +93,10 @@ struct TitleReadIntent {
         // A recognized action with conflicting or unaccounted operands
         // must not be retried as a generic list request.
         guard clauses.contains(where: { if case .request = $0 { true } else { false } })
-        else { return .notApplicable }
+        else {
+            let direct = RecallPolicy.direct(raw)
+            return direct.contains(/\bexact[\s-]+titles?\b|[里中]\s*题为/.ignoresCase()) ? .conflict : .notApplicable
+        }
         guard clauses.count <= 4, let read = combine(clauses) else { return .conflict }
         if read.presence {
             let direct = RecallPolicy.direct(raw)

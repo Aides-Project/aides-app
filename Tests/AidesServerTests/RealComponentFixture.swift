@@ -9,6 +9,9 @@ import Testing
 /// The test catalog has a throwaway trust root. Every distribution request is intercepted.
 struct RealComponentFixture {
     static var enabled: Bool { ProcessInfo.processInfo.environment["AIDES_REAL_COMPONENTS"] != nil }
+    // Empty fixtures are created before admission, never by changing a
+    // dataset after its revision has been pinned to a turn.
+    @TaskLocal static var emptyLists = Set<Package>()
     enum Package: String, CaseIterable, Sendable {
         case tasks, notes
         var skill: String { self == .tasks ? "tasks" : "noteguide" }
@@ -138,9 +141,10 @@ struct RealComponentFixture {
         let save = try #require(operations.first { $0["id"] == .string("save") })
         // Seed only this disposable dataset via the installed storage adapter. The chat
         // receives no write grant, OAuth credential, system permission or external source.
+        let seed = Self.emptyLists.contains(package) ? [] : package.records
         try await service.store.update { state in
             var data = try #require(state.components.datasets[dataset])
-            for row in package.records {
+            for row in seed {
                 let records = CJ.object(["records":.array([row]),"revision":.int(data.revision)])
                 try ComponentSchema.check(records,try #require(save["input"]))
                 _ = try data.perform(try #require(save["execution"]), input:records,effects:Set(save["effects"]?.strings ?? []),

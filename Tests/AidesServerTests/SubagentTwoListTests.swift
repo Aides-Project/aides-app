@@ -9,6 +9,7 @@ import Testing
 struct SubagentTwoListTests {
     private static let english = "Have one assistant read Tasks and a second read Notes. Page through each list two records at a time. Report all titles, grouped into shared and unique. Do not include other columns."
     private static let chinese = "请两位助手分别查 Tasks 和 Notes 的全部标题，每页两条。列出两表都有的标题，另列出各自特有的标题。不用给我正文。"
+    private static let exclusion = "List titles in Tasks and Notes. Use pages of two. Exclude other fields."
 
     @Test func aStrideCannotReplaceASeparateCapOrAWrongSource() async throws {
         let query = "List the titles in Tasks and Notes. Use pages of two. Which are unique to each?"
@@ -63,6 +64,24 @@ struct SubagentTwoListTests {
             }
             #expect(ListTitleComparison.stride(query, lists: [lists[0]]) == nil)
             #expect(ListTitleComparison.stride(query, lists: lists + [lists[0]]) == nil)
+
+            let exact = "Please have separate assistants look for the exact title Lake in Tasks and Notes. If a list is unavailable, leave it marked unchecked."
+            let padding = String(repeating: "Please be concise. ", count: 60)
+            let broad = CJ.object(["limit": .int(100)])
+            for text in [padding + exact, exact + " " + padding, padding + "只查任务中题为「Pine」的记录的状态。",
+                         padding + Self.exclusion, Self.exclusion + " Check one extra column.",
+                         "List titles in Tasks and Notes. Use pages of two. Leave out everything else.",
+                         "List titles in Tasks and Notes. Exclude every other field.",
+                         "列出任务和笔记的标题，每页两条。其他字段一律不提供。"] {
+                for offers in [lists, [lists[0]]] {
+                    let limits = ReadConditions(text, operations: offers)
+                    #expect(limits.forbidden, "\(text)")
+                    for op in offers {
+                        #expect(!limits.permitsSource(.read_operation, op.location))
+                        #expect(!limits.permitsPage(op, input: broad))
+                    }
+                }
+            }
         }
     }
 
@@ -108,6 +127,96 @@ struct SubagentTwoListTests {
         #expect(report.status == .completed && report.answer == "Cedar, Kite, Lake, Orchid, Pine")
         #expect(report.receipts.count == 4 && Set(report.receipts.map(\.id)).count == 4)
         #expect(report.calls.compactMap { $0.subagent?.id }.count == 4)
+    }
+
+    @Test(arguments: [false, true])
+    func anUnboundRestrictionNeverReachesTheReadMenu(_ solo: Bool) async throws {
+        let exact = "Look for the exact title Lake in Tasks and Notes. If a list is unavailable, mark it unchecked."
+        for question in [String(repeating: "Check carefully. ", count: 64) + exact,
+                         "List titles in Tasks and Notes. Use pages of two. Leave out everything else."] {
+            let report = try await SubagentFixture.run(question, solo: solo) { body in
+                var request = URLRequest(url: URL(fileURLWithPath: "/"))
+                request.httpBody = body
+                let frame = try Flagship.Frame(request)
+                #expect(frame.reads.isEmpty && frame.pages.isEmpty)
+                #expect(!frame.blocks.contains { $0.kind == .reference })
+                return "Please clarify the query."
+            }
+            #expect(report.status == .completed && report.receipts.isEmpty)
+            #expect(!report.calls.contains { $0.purpose == .lookup || $0.subagent != nil })
+        }
+    }
+
+    @Test(arguments: ["tasks", "notes", "both"], [false, true])
+    func verifiedEmptyListsAreEvidence(_ empty: String, solo: Bool) async throws {
+        let tables = Flagship.Package.allCases
+        let emptyLists = Set(tables.filter { empty == "both" || $0.rawValue == empty })
+        let question = "List titles in Tasks and Notes. Use pages of four. Exclude other fields."
+        let report = try await RealComponentFixture.$emptyLists.withValue(emptyLists) {
+            try await SubagentFixture.run(question, solo: solo) { body in
+                var request = URLRequest(url: URL(fileURLWithPath: "/"))
+                request.httpBody = body
+                let frame = try Flagship.Frame(request)
+                let json = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+                let rules = try #require(json["instructions"] as? String)
+                let wire = String(decoding: body, as: UTF8.self)
+                let refs = frame.blocks.filter { $0.kind == .reference }
+                #expect(frame.pages.isEmpty)
+                for value in tables.flatMap(\.ids) + ["Quartz", "Drift", "Spruce", "2027-04-"] {
+                    #expect(!wire.contains(value))
+                }
+                if rules.contains("Next step only.") {
+                    #expect(refs.isEmpty)
+                    if frame.blocks.contains(where: { $0.text.contains(#""returned":"#) }) {
+                        return #"{"action":"answer"}"#
+                    }
+                    let jobs = try tables.map { table -> [String: Any] in
+                        let offer = try #require(frame.reads.first { $0.name.contains(table.label) })
+                        var job: [String: Any] = ["handle": offer.handle, "input": ["limit": 4]]
+                        if solo { job["op"] = "read_operation" }
+                        else { job["goal"] = "Verify \(table.label) coverage" }
+                        return job
+                    }
+                    let key = solo ? "requests" : "spawn"
+                    return String(decoding: try JSONSerialization.data(withJSONObject: [key: jobs]), as: UTF8.self)
+                }
+                if rules.contains("Subagent coordinator") {
+                    #expect(!solo && refs.isEmpty)
+                    return #"{"action":"wait"}"#
+                }
+                let child = rules.contains("Read-only subagent")
+                try #require(refs.count == (child ? 1 : 2))
+                var seen = Set<Flagship.Package>()
+                for ref in refs {
+                    let table = try #require(tables.first { ref.label.hasPrefix($0.label) })
+                    let distinct = seen.insert(table).inserted
+                    try #require(distinct)
+                    let titles = emptyLists.contains(table) ? [] : table.titles
+                    let page = try JSONDecoder().decode(CJ.self, from: Data(ref.text.utf8))
+                    let expected = CJ.object(["titles": .array(titles.map(CJ.string)), "offset": .int(0),
+                                              "returned": .int(titles.count), "total": .int(titles.count),
+                                              "hasMore": .bool(false)])
+                    #expect(page == expected)
+                    if child {
+                        #expect(!solo && !rules.contains(#"{"read":"next"}"#))
+                        #expect(!wire.contains("exactTitleFilter"))
+                        if titles.isEmpty { return #"{"report":"No rows","quotes":["\"total\":0"]}"# }
+                        return #"{"report":"All titles checked","quotes":["Kite"]}"#
+                    }
+                }
+                #expect(seen == Set(tables))
+                #expect(!frame.blocks.contains { $0.label == "Lookup status" })
+                return "Verified both lists."
+            }
+        }
+        #expect(report.status == .completed && report.answer == "Verified both lists.")
+        #expect(report.receipts.map(\.package).sorted() == ["notes", "tasks"])
+        #expect(report.events.last?.missing == 0)
+        if !solo {
+            let rows = try #require(report.events.last?.subagents)
+            #expect(rows.map(\.stage) == [.completed, .completed])
+            #expect(rows.map(\.round) == [1, 1])
+        }
     }
 
     /// Exercise the same question and storage adapters with and without a
@@ -211,7 +320,7 @@ struct SubagentTwoListTests {
     }
 
     @Test(arguments: [
-        SubagentTwoListTests.english, SubagentTwoListTests.chinese,
+        SubagentTwoListTests.english, SubagentTwoListTests.chinese, SubagentTwoListTests.exclusion,
         "Check all titles in Notes and Tasks. Use 2 rows per page. Group into shared and unique titles. No other fields.",
         "对比笔记和任务的标题，每页取2条。列出共同标题和各自独有的标题。不要显示正文。",
         "List the titles in Tasks and Notes. For each list use pages of two. Which titles are in both lists, and which are unique to each?",

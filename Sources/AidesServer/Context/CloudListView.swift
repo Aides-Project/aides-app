@@ -12,7 +12,10 @@ enum CloudListView {
     /// clauses. Reject mixed requests, quoted examples and additional fields.
     /// This never selects a source, creates a predicate or licenses a read.
     static func asksForTitles(_ raw: String, from op: ComponentContextRead) -> Bool {
-        guard raw.utf8.count <= 1024, op.listStringFields.contains("title"),
+        // Some existing guides address a list whose schema is just "object".
+        // The title-only instruction still applies. Projection checks every
+        // returned row and yields incomplete evidence for an untyped value.
+        guard raw.utf8.count <= 1024, op.listStringFields.contains("title") || op.listFieldNames.isEmpty,
               RecallPolicy.direct(raw) == raw else { return false }
         let parts = raw.lowercased().split { ".,!?;，。！？；\n".contains($0) }
             .map { $0.trimmingCharacters(in: .whitespaces) }
