@@ -8,9 +8,44 @@ public enum CloudDeliveryRestriction {
     package static let quotedMaterialPattern = #"(?m)^\s*>[^\n]*|“[^”]*”|‘[^’]*’|「[^」]*」|『[^』]*』|《[^》]*》|"[^"]*"|(?<![A-Za-z])'(?:[^']|(?<=[A-Za-z])'(?=[A-Za-z]))*'|\x60[^\x60]*\x60"#
 
     public static func applies(to text: String) -> Bool {
-        guard let rules else { return true }
-        let outer = text.replacingOccurrences(of: quotedMaterialPattern, with: "\u{fffc}",
-                                               options: .regularExpression).lowercased()
+        guard let rules, let quotes, let destination else { return true }
+        // Normalize only the veto's working copy. Never change the signed
+        // draft, the text a model sees, or other uses of quoted material.
+        var input = text.precomposedStringWithCompatibilityMapping.lowercased()
+        input.unicodeScalars.removeAll { $0.properties.isDefaultIgnorableCodePoint }
+        let range = NSRange(input.startIndex..., in: input)
+        let outer = quotes.stringByReplacingMatches(in: input, range: range, withTemplate: "\u{fffc}")
+        if veto(outer, rules: rules) { return true }
+        guard outer.contains("\u{fffc}") else { return false }
+
+        // A quoted name can be the object of an OUTER directive. Expose
+        // only an entire destination atom, never a substring of a quote,
+        // block quotation or nested example. Keep non-addresses opaque.
+        var routed = ""
+        var cursor = input.startIndex
+        for match in quotes.matches(in: input, range: range) {
+            guard let span = Range(match.range, in: input) else { return true }
+            routed += input[cursor..<span.lowerBound]
+            cursor = span.upperBound
+            let literal = input[span]
+            guard literal.first(where: { !$0.isWhitespace }) != ">" else {
+                routed += "\u{fffc}"
+                continue
+            }
+            let name = literal.dropFirst().dropLast().trimmingCharacters(in: .whitespaces)
+            if destination.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)) != nil {
+                routed += name
+                // Retain the boundary of a Latin name before Chinese text.
+                if name.last?.isASCII == true { routed += " " }
+            } else {
+                routed += "\u{fffc}"
+            }
+        }
+        routed += input[cursor...]
+        return routed != outer && veto(routed, rules: rules)
+    }
+
+    private static func veto(_ outer: String, rules: [NSRegularExpression]) -> Bool {
         // No join across material lines. A veto can precede or follow its
         // object, and a subsequent positive clause cannot silently erase it.
         return outer.split { "。！？；.!?;\n".contains($0) }.contains { part in
@@ -28,9 +63,16 @@ public enum CloudDeliveryRestriction {
     private static let item = #"(?:第?[一二两三四五六七八九十0-9甲乙]+份|[甲乙]方|这[些条份两段]|材料|资料|信息|原文|内容|数据|文本|文件|附件|消息|\x{fffc})"#
     private static let object = #"\b(?:bids?|estimates?|items?|passages?|materials?|texts?|messages?|documents?|summar(?:y|ies)|offers?|quotes?|data|information|files?|inputs?|attachments?|sections?|parts?|second|first|it|this|these|either|both)\b"#
 
+    private static let model = #"(?:local|on-device|offline) model"#
+    private static let cloud = #"(?:云(?:端|上)(?:模型|服务)?|云(?:模型|服务)|(?:远程|远端|外部|在线)(?:模型|服务|处理|推理|计算|服务器)|云(?=[，,]|$))"#
+    private static let remote = #"\b(?:cloud|(?:remote|external|online) (?:models?|services?|servers?|providers?|processing|inference))\b"#
+    private static let provider = #"(?:openai|chatgpt|api)\b"#
+    private static let quotes = try? NSRegularExpression(pattern: quotedMaterialPattern)
+    private static let destination = try? NSRegularExpression(
+        pattern: #"\A(?:\#(provider)|\#(remote)(?: models?)?|\#(cloud)|\#(model)|\#(device)(?:模型)?|离线模型|\#(machine))\z"#)
+
     private static var localDestination: [String] {
         let only = #"(?:必须|务必|(?:只|仅)(?:能|可|限|允许|同意|授权|准许|准)?)\s*"#
-        let model = #"(?:local|on-device|offline) model"#
         let request = #"(?:^|[，,：:])\s*(?:这次|本次|此次)?(?:请|麻烦)?\s*"#
         let imperative = #"(?:^|[,：:])\s*(?:(?:can|could|would) you )?(?:please )?"#
         // "Offline" can modify the model being compared. When it is
@@ -66,12 +108,9 @@ public enum CloudDeliveryRestriction {
     // itself, never to a separate prohibition on purchasing or messaging.
     private static var remoteDenial: [String] {
         let no = #"(?:请勿|不要|禁止|不许|不准|不得|别|不能|不可以|不可|不再|避免|不允许|不同意|拒绝|严禁|切勿|勿)\s*(?:再)?\s*"#
-        let cloud = #"(?:云(?:端|上)(?:模型|服务)?|云(?:模型|服务)|(?:远程|远端|外部|在线)(?:模型|服务|处理|推理|计算|服务器)|云(?=[，,]|$))"#
         let action = #"(?:请求|调用?|联系|交给|发往|发送?[到给]?|传[到给]?|上传[到至]?|用|使用|访问|提交|走|上|连接)"#
-        let remote = #"\b(?:cloud|(?:remote|external|online) (?:models?|services?|servers?|providers?|processing|inference))\b"#
         // A named service or account is a destination only when governed
         // by a transfer or invocation, not a ban on mentioning the name.
-        let provider = #"(?:openai|chatgpt|api)\b"#
         let recipient = #"(?:my |your |the |any |a |an )?(?:\#(provider)|\#(remote))"#
         let negative = #"\b(?:do not|don['’]t|never|must not|may not|should not|cannot|can['’]t|no|without)\s+"#
         let transfer = #"(?:send|pass|upload|forward|transmit|share|release)"#
