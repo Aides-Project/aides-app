@@ -19,6 +19,7 @@ final class HomeAgentReading {
     }
 
     let window = UUID()
+    let research = HomeResearchDraft()
     var target = Target()
     var expanded: Reference?
     var showAll = false
