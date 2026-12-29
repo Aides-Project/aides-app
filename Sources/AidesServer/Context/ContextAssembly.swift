@@ -390,11 +390,10 @@ extension TurnSession {
             // many times an assistant repeats a value in the visible tail.
             if history.recalledGroup.count == 2 {
                 instructions += "\nOne earlier exchange was retrieved with a gap after it. It establishes only what was said then. If asked what still stands, require subsequent user confirmation or a relevant verified receipt. Otherwise report the historical wording as such, say later turns are missing, and invite the user to select the relevant part of this chat."
-            } else if !history.recalledGroup.isEmpty,
-                      TaskContext.recentSubject(RecallPolicy.direct(base.currentMessage.text)).hasIdentifier {
+            } else if !history.recalledGroup.isEmpty {
                 // Six pairs include at least one outside the last six.
                 // A discontinuity may follow several otherwise related
-                // exchanges, even a repeated question on the same ID.
+                // exchanges, whether matched by an identifier or a name.
                 instructions += "\nThe retrieved exchanges are not continuous. Separate the user's decisions from proposals, requests to restate them and assistant summaries. Follow a change or withdrawal only for the same subject. For a current decision, if only an old choice and later restatements support it, describe it as historical and ask for the missing exchange. For an original version, use its own wording."
             }
         }
@@ -456,6 +455,8 @@ extension TurnSession {
             instructions += "\nUse the message labels for authorship. Original order ranks only the selected messages from one chat. Other turns may be missing. An assistant reply alone cannot establish a user decision or a completed action."
             if interval != nil {
                 instructions += "\nThese full messages form one continuous excerpt from this conversation in original order. Only turns outside it may be missing."
+            } else if !lookup, !local, request.basis?.target.provider == .chatGPT {
+                instructions += "\nSelected messages can omit intervening decisions. If the user asks what still stands and later changes cannot be verified, state what the cited exchanges establish at that time and ask for the missing turns. Check execution separately."
             }
             let groups = (orderedMessagePicks ?? []).filter { $0.kind == .message }.compactMap(\.chat)
             if Set(groups).count > 1 {

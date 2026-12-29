@@ -602,6 +602,8 @@ struct SubscriptionHistoryReplayTests {
                   payload["context_management"] == nil else { throw Invalid.payload }
             result["multipleEarlierGap"] = instructions.contains("The retrieved exchanges are not continuous.")
             result["singleEarlierGap"] = instructions.contains("One earlier exchange was retrieved with a gap after it.")
+            result["pickedGapCaution"] = instructions.contains("Selected messages can omit intervening decisions.")
+            result["executionEvidenceCaution"] = instructions.contains("Verify execution separately from the decision.")
             result["wireHistoryCount"] = items.count - 1
             result["planHistoryCount"] = history.count
             stage = "wireRoleCount"
@@ -1199,6 +1201,10 @@ struct SubscriptionHistoryReplayTests {
             #expect(row["ok"] as? Bool == true && row["executionWireMatches"] as? Bool == true)
             #expect(sent.count <= 12 && row["calls"] as? Int == 1)
             #expect(sent.filter { $0 < 4 } == (selected ? [0,1,2,3] : []), "scenario \(index)")
+            if selected {
+                #expect(row["multipleEarlierGap"] as? Bool == true)
+                #expect(row["executionEvidenceCaution"] as? Bool == true)
+            }
         }
     }
 
@@ -1234,6 +1240,38 @@ struct SubscriptionHistoryReplayTests {
             #expect(data["ok"] as? Bool == true && data["executionWireMatches"] as? Bool == true)
             #expect(sent.filter { $0 < 12 } == (include ? [0,1,2,3,10,11] : [0,1,2,3]), "scenario \(index)")
             #expect(sent.count <= 12 && data["calls"] as? Int == 1)
+        }
+    }
+
+    @Test func aSharedLongFieldDoesNotProveTheOwner() async throws {
+        let pair = [["At Cedar Theatre, I chose silver for the main stage curtain.", "OK."],
+                    ["At Cedar Theatre, I chose blue for the main stage curtain.", "OK."]]
+        let unrelated = ["At Cedar Theatre Annex, I chose red for the main stage curtain.", "OK."]
+        let tail = Array(repeating: ["Give another example.", "Done."], count: 9)
+        let story = Story(id: .label("curtain"), turns: pair + [unrelated] + tail,
+            ask: "Check my final choice of main stage curtain for Cedar Theatre. State any withdrawal.", peer: false)
+        let raw = try await replay(story, window: 32768, text: false, lookup: true)
+        let data = try #require(JSONSerialization.jsonObject(with: raw) as? [String: Any])
+        #expect(data["earlierGroup"] as? [Int] == [0,1,2,3])
+        #expect(data["executionWireMatches"] as? Bool == true)
+    }
+
+    @Test func reviewingMessagesMustNotFillTheGapWithoutConsent() async throws {
+        let pair = [["At Cedar Theatre, I chose silver for the side entrance.", "OK."],
+                    ["At Cedar Theatre, I chose blue for the side entrance.", "OK."]]
+        let middle = [["I withdraw the side entrance decision for Cedar Theatre. Nothing is settled.", "OK."]]
+        let tail = Array(repeating: ["Give another example.", "The door was ordered."], count: 9)
+        let story = Story(id: .label("partial"), turns: pair + middle + tail,
+                          ask: "Check my final choice of side entrance for Cedar Theatre.", peer: false)
+        for whole in [false, true] {
+            let raw = try await replay(story, window: 32768, text: false, interval: whole ? 0..<3 : nil,
+                                       referenceTurns: whole ? nil : 0..<2)
+            let row = try #require(JSONSerialization.jsonObject(with: raw) as? [String: Any])
+            #expect(row["executionWireMatches"] as? Bool == true)
+            #expect(row["pickedGapCaution"] as? Bool == !whole)
+            #expect(row["selectedReferenceOrder"] as? [Int] == (whole ? Array(0...5) : Array(0...3)))
+            let sent = try #require(row["sent"] as? [Int])
+            #expect(!sent.contains(4) && !sent.contains(5))
         }
     }
 

@@ -115,8 +115,10 @@ struct SubscriptionRecall {
             return title.count >= 2 ? title.joined(separator: " ") : nil
         }
         let names = Set(labels)
-        if let label = names.first, names.count == 1, strongest[HistoryQuery.orderedWords(label)] != nil {
-            // A shared property and a name can have equal length. Keep
+        let tied = strongest.values.contains(where: { $0 != winner })
+        if let label = names.first, names.count == 1,
+           !tied || strongest[HistoryQuery.orderedWords(label)] != nil {
+            // A shared property may be longer than a project name. Keep
             // only independently repeated pairs that cover both. A label
             // inside a longer name does not identify the requested owner.
             for slots in strongest.values { winner.formIntersection(slots) }
@@ -126,7 +128,7 @@ struct SubscriptionRecall {
                 return line[..<name.lowerBound].contains(/(?:^|[.,!?;:]|\b(?:at|in|of|for|on|about|the))\s*$/) &&
                     line[name.upperBound...].contains(/^(?:$|[.,!?;:’']|\s+(?:i|we|is|was|has|had|will)\b)/)
             }
-        } else if strongest.values.contains(where: { $0 != winner }) {
+        } else if tied {
             emit(.tiedNames)
             return nil
         }
