@@ -135,6 +135,19 @@ package struct ComparisonDraft: Equatable, Sendable {
 
     package var hasWithheld: Bool { choices.contains(.withheld) }
 
+    /// Local ordinal numbers for reviewing a complete choice. A withheld
+    /// part never changes the number shown beside any other part. The same
+    /// predicate builds the model input. Ordinals stay off the wire.
+    package func partNumbers(for role: ComparisonDelivery.Role?) -> [Int] {
+        guard block == nil, choices.count == slots.count, !choices.contains(nil),
+              !requiresWithholding || choices.allSatisfy({ $0 == .withheld }) else { return [] }
+        return choices.indices.compactMap { index in
+            guard let choice = choices[index] else { return nil }
+            let included = role.map { choice.allows($0) } ?? (choice == .withheld)
+            return included ? index + 1 : nil
+        }
+    }
+
     package mutating func shareAll() { choices = Array(repeating: .checksAndMain, count: slots.count) }
     package mutating func withholdAll() { choices = Array(repeating: .withheld, count: slots.count) }
 
