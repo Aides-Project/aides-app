@@ -31,8 +31,8 @@ struct ConversationRangePicker: View {
             if choosing || selection.reviewedInterval != nil {
                 Text(verbatim: ccText("Send once to \(recipient) with \(target.route.model).",
                                       "仅本次发送给 \(recipient)，使用 \(target.route.model)。"))
-                Text(ccText("Only the selected exchanges and your new message will be sent as chat content. No other turns will be added. If the range is unavailable or too long, nothing is sent.",
-                            "聊天内容只包含所选问答和新消息，不会自动加入其他轮次。整段不可用或超限时不会发送。"))
+                Text(ccText("Only the selected exchanges and your new message will be sent. No other turns or extra lookups. If the range is unavailable or too long, nothing is sent.",
+                            "只发送所选问答和新消息，不含其他轮次，也不额外查找。整段不可用或超限时不会发送。"))
                     .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                     .fixedSize(horizontal: false, vertical: true)
                 if workspace.state.settings.reviewModelID != nil {
@@ -79,7 +79,7 @@ struct ConversationRangePicker: View {
                                 "主机无法确认每轮都可供当前账号和模型使用。请检查所选范围与访问权限。"))
                         .foregroundStyle(DesktopWarning())
                 }
-                Button(choosing ? L10n.text("Cancel") : ccText("Remove range", "移除这段对话")) {
+                Button(choosing ? ccText("Cancel range selection", "取消选段") : ccText("Remove range", "移除这段对话")) {
                     operation?.cancel()
                     if !choosing { selection = target.initialSelection(revision) }
                     localSearch = ""
@@ -97,6 +97,11 @@ struct ConversationRangePicker: View {
                     count = allowsShort ? 1 : ReviewedInterval.legacyMinimum
                     choosing = true
                 }.accessibilityIdentifier("chat-select-interval")
+                Text(ccText("A range replaces recent turns. To add references instead, choose messages in workspace search. Recent turns may also be sent if they fit.",
+                            "选段会替代近期对话。如需追加引用，请在工作区搜索中逐条选择消息。额度允许时，仍可能发送近期对话。"))
+                    .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("chat-interval-alternative")
             }
         }.onDisappear {
             operation?.cancel()

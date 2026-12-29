@@ -358,8 +358,8 @@ struct ChatContextPicker: View {
                             let ordered = WorkspaceMessageOrder.resolve(sources, in: workspace.state)
                             Section {
                                 if model.kind == .chatGPT && sources.contains(where: { $0.kind == .message }) {
-                                    Text(ccText("These references are added to the message. Recent chat history may also be sent. To send just a range, remove the references and choose a range instead.",
-                                                "这里选的是附加引用，仍可能发送近期聊天。要只发一段原文，请移除引用后选择连续问答。"))
+                                    Text(ccText("These references are added to the message. Recent turns may also be sent. Some may be omitted to fit. To send just a range, remove the references and choose a range instead.",
+                                                "引用会随新消息发送，仍可能带上近期对话。内容过长时会省略部分近期对话。要只发一段原文，请移除引用后选择连续问答。"))
                                         .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                                         .fixedSize(horizontal: false, vertical: true)
                                 }

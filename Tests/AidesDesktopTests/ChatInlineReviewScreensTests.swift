@@ -212,6 +212,8 @@ struct ChatInlineReviewScreensTests {
             let loaded = InlineReviewTransport.optionRequests
             let baseline = ChatReviewBaseline(initial)
             let enter = try #require(node("chat-select-interval"))
+            scroll(0.34, anchor: "chat-select-interval", top: 90)
+            try await snapshot("choice")
             try #require(enter.accessibilityPerformPress?() == true)
             try await settle { node("chat-interval-start") != nil }
             func findInput(in view: NSView) -> NSTextField? {
@@ -254,7 +256,7 @@ struct ChatInlineReviewScreensTests {
             try #require(next.accessibilityPerformPress?() == true)
             try await settle { node("chat-interval-append") != nil }
             #expect((node("chat-interval-count") as? DesktopPickerTrigger)?.accessibilityValue() as? String == "2")
-            scroll(0.62, anchor: "chat-interval-next", top: 390)
+            scroll(0.62, anchor: "chat-interval-next", top: 168)
             try await snapshot("next")
             let append = try #require(node("chat-interval-append"))
             try #require(append.accessibilityPerformPress?() == true)
