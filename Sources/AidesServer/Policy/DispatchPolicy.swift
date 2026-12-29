@@ -47,7 +47,7 @@ struct DispatchPolicy: Sendable {
                 throw StorageError("Private access expired. Select the source again.")
             }
             try claim.validate(in: state, model: model, status: status)
-            if claim.isHomeResearch { try validateHomeResearchPlan() }
+            if claim.isHomeResearch { try validateHomeResearchPlan(in: state) }
             if let pin = state.context.requests[claim.run.id], pin.usesPreferredName {
                 try validatePreferredName(pin, in: state)
             }

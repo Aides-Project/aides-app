@@ -82,6 +82,7 @@ struct WorkspaceReadAccess: Sendable {
     let kind: WorkspaceSourceKind?
     let frozen: [String: String]?
     var handoff = false
+    var research: HomeResearchReader?
 
     func includes(_ kind: WorkspaceSourceKind, area: UUID?) -> Bool {
         (self.kind == nil || self.kind == kind) && (self.area == nil || self.area == area)
@@ -154,6 +155,21 @@ struct WorkspaceReadBasis: Codable, Sendable {
 
     private static func name(_ adapter: any WorkspaceSearchAdapter) -> String {
         adapter.kinds.map(\.rawValue).sorted().joined(separator: "/")
+    }
+
+    /// Only the two reviewed locators. In particular there is no chat-wide
+    /// grant, note catalog, or capability to discover another message.
+    init(research sources: [WorkspaceSource], revision: Int) throws {
+        guard sources.count == 2, sources[0].id != sources[1].id else { throw OperationGateway.Denied() }
+        var selected = ["cutoff": String(revision)]
+        for source in sources {
+            guard source.kind == .message, source.position == MessageRole.user.rawValue,
+                  !source.localOnly, !source.signature.isEmpty, source.version <= revision else {
+                throw OperationGateway.Denied()
+            }
+            selected[MemoryWorkspaceAdapter.selectedKey(source)] = try TaskBasis.fingerprint(source)
+        }
+        grants = [Self.name(MemoryWorkspaceAdapter()): selected]
     }
 
     init(in state: ServerState, scope: ResolvedScope? = nil, local: Bool = true, cloudLookup: Bool = false,

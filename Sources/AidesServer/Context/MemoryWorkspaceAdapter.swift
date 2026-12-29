@@ -248,6 +248,18 @@ struct MemoryWorkspaceAdapter: WorkspaceSearchAdapter {
         return state.contextVisibility?[first.id] == nil && state.context.forgotten[first.id] == nil
     }
 
+    /// Reconstruct the same display-only title as a message search hit.
+    /// The signed locator still binds the original title and withholding flag.
+    func researchTitle(_ chat: Chat, in state: ServerState) -> String {
+        guard permitsTitle(chat, in: state) else { return "Chat" }
+        var name = ""
+        for character in chat.title.prefix(120) {
+            guard name.utf8.count + character.utf8.count <= 256 else { break }
+            name.append(character)
+        }
+        return name
+    }
+
     private func messageEntry(_ message: Message, pair: Pair, chat: Chat, showTitle: Bool,
                               scope: ResolvedScope, state: ServerState) throws -> Entry {
         var fields = [chat.title, pair.user.id.uuidString, pair.user.text, pair.reply.id.uuidString, pair.reply.text]
@@ -296,16 +308,26 @@ struct MemoryWorkspaceAdapter: WorkspaceSearchAdapter {
             let messages = access.includes(.message, area: scope.areaID) &&
                 (access.request == nil || access.frozen?["chat/\(chat.id)"] != nil)
             guard messages || !linked.isEmpty else { continue }
-            let excludedCopies = messages ? state.excludedLegacyCopies(in: chat) : []
+            let excludedCopies = messages && access.research == nil ? state.excludedLegacyCopies(in: chat) : []
             let showTitle = messages && permitsTitle(chat, in: state)
             var visibleReplies = [UUID: Int]()
             for index in chat.messages.indices.dropLast() where chat.messages[index].role == .user {
                 try Task.checkCancellation()
                 let reply = chat.messages[index + 1]
                 guard messages || linked[chat.messages[index].id] != nil || linked[reply.id] != nil,
-                      let position = runs[reply.id], let turn = pair(state.runs[position], chat: chat,
+                      let position = runs[reply.id],
+                      access.research?.permits(state.runs[position], chat: chat, in: state) != false,
+                      let turn = pair(state.runs[position], chat: chat,
                         index: index, scope: scope, state: state, access: access) else { continue }
                 let visible = messages && state.includesOriginal(turn.user.id, through: access.request?.cutoff ?? state.app.revision)
+                if access.research != nil {
+                    // Filter before scoring, signing, counting or paginating. The
+                    // sibling reply authenticates the pair but is never a hit.
+                    guard visible, !turn.localOnly, HomeResearchReader.accepts(turn.user.text) else { continue }
+                    append(try messageEntry(turn.user, pair: turn, chat: chat, showTitle: showTitle,
+                                            scope: scope, state: state))
+                    continue
+                }
                 if visible && state.permitsEcho(turn.reply.id, replayed: visibleReplies, legacy: excludedCopies) {
                     visibleReplies[turn.reply.id] = index
                 }

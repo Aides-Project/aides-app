@@ -71,7 +71,10 @@ struct ContextRequest: Codable, Sendable {
 
     // Older hosts reject an unknown authorization version before scheduling
     // a restored task. A missing marker must never make it an ordinary reply.
-    var authorizationVersion: Int { homeResearch != nil ? 3 : projectWork == nil ? 1 : 2 }
+    var authorizationVersion: Int {
+        if let homeResearch { return homeResearch.sourceEpoch == nil ? 3 : 4 }
+        return projectWork == nil ? 1 : 2
+    }
 
     func accepts(_ current: ResolvedScope) -> Bool {
         if basis == nil { return basisVersion == nil && scope == current }

@@ -33,7 +33,9 @@ extension ServerState {
             }
             answer = output.text
         }
-        return .init(summary: entry.summary, question: question, answer: answer)
+        guard let pin = context.requests[ref.taskID] else { throw Abort(.notFound) }
+        return .init(summary: entry.summary, question: question, answer: answer,
+                     materials: try reviewedResearchMaterials(pin))
     }
 
     private struct Record {

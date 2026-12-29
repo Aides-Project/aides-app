@@ -288,6 +288,7 @@ extension ServerState {
         var result = HomeAgentSnapshot(workspaceID: workspaceID, revision: app.revision)
         if homeAgent?.settings.enabled != false && conversationID == nil {
             result.research = researchSummaries(for: device)
+            result.researchComparison = true
         }
         guard let ledger = homeAgent, ledger.workspace == workspaceID else { return result }
         result.settings = ledger.settings
