@@ -34,6 +34,53 @@ struct PresenceStopTests {
         #expect(result.pairedAnswer && result.answerMatchesWire)
     }
 
+    enum ScalarProbe: CaseIterable, Sendable {
+        case oneThenDefault, defaultThenOne, both, absent, wrong, broad
+    }
+
+    @Test(arguments: ScalarProbe.allCases)
+    func titleProofTravelsWithOnlyTheRequestedField(_ mode: ScalarProbe) async throws {
+        let absent = mode == .absent
+        let rejected = mode == .wrong || mode == .broad
+        let title = absent ? "Willow" : "Pine"
+        let question = "只查任务中题为「\(title)」的记录的状态。不要查笔记，也不要启动子助手。"
+        let row = Flagship.Single(id:"proof", question:question, skill:"none", tables:["tasks","notes"])
+        let result = try await Flagship.run(.tasks,.unrestricted,withSkill:false,single:row) { step,purpose,frame in
+            #expect(frame.pages.isEmpty)
+            let refs = frame.blocks.filter { $0.kind == .reference }
+            if purpose == .reply {
+                #expect(refs.count == (rejected ? 0 : 1))
+                for ref in refs {
+                    #expect(ref.label.hasPrefix("Tasks"))
+                    #expect(ref.label.contains("verified exact title filter from this request"))
+                    #expect(ref.text == (absent ? #"{"matched":false}"# : #"{"items":[{"status":"open"}]}"#))
+                }
+                return "Reviewed."
+            }
+            guard step <= 2, (!rejected || step == 1), let op = frame.reads.first else {
+                return #"{"action":"answer"}"#
+            }
+            #expect(frame.reads.count == 1 && op.name.contains("Tasks"))
+            let widths = mode == .both ? [true,false] : [(step == 1) != (mode == .defaultThenOne)]
+            let actions = widths.map { narrow -> [String:Any] in
+                var input = [String:Any]()
+                if mode != .broad { input["filter"] = ["title":mode == .wrong ? "Kite" : title] }
+                if narrow { input["limit"] = 1 }
+                return ["op":"read_operation","handle":op.handle,"input":input]
+            }
+            return String(decoding:try JSONSerialization.data(withJSONObject:["requests":actions]),as:UTF8.self)
+        }
+        print("scalar-proof \(mode) calls=\(result.steps.count) receipts=\(result.receipts.count) events=\(result.events)")
+        #expect(result.steps.first?.readTables == ["tasks"])
+        #expect(result.receipts.map(\.table) == (rejected ? [] : ["tasks"]))
+        #expect(result.receipts.flatMap(\.ids) == (absent || rejected ? [] : ["T93"]))
+        if !rejected {
+            #expect(result.steps.count == 2)
+            #expect(result.events.last == "completed")
+            #expect(result.pairedAnswer && result.answerMatchesWire)
+        }
+    }
+
     enum Pattern: CaseIterable, Sendable {
         case both, together, separate, dropped, changed, revised, incomplete
     }
