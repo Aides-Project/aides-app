@@ -256,7 +256,11 @@ struct ChatInlineReviewScreensTests {
             try #require(next.accessibilityPerformPress?() == true)
             try await settle { node("chat-interval-append") != nil }
             #expect((node("chat-interval-count") as? DesktopPickerTrigger)?.accessibilityValue() as? String == "2")
-            scroll(0.62, anchor: "chat-interval-next", top: 168)
+            // AX publishes the new row before the disclosure animation
+            // finishes. Move the action into view after layout settles.
+            try await Task.sleep(for: .milliseconds(520))
+            host.layoutSubtreeIfNeeded()
+            scroll(0.87, anchor: "chat-interval-append", top: 468)
             try await snapshot("next")
             let append = try #require(node("chat-interval-append"))
             try #require(append.accessibilityPerformPress?() == true)
