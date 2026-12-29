@@ -360,7 +360,12 @@ struct RecordRestriction: Equatable, Sendable {
         var existence = false
         let owners: (ComponentContextRead, String) -> Bool
         var complete = false
-        let read = TitleReadIntent.parse(raw)
+        let read: TitleReadIntent?
+        switch TitleReadIntent.parse(raw) {
+        case .notApplicable: read = nil
+        case .conflict: return RowLookup()
+        case .bound(let command): read = command
+        }
         if let read {
             complete = true
             title = read.title

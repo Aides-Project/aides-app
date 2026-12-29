@@ -22,10 +22,30 @@ struct TitleReadIntent {
         case perList
     }
 
-    static func parse(_ raw: String) -> Self? {
-        guard raw.utf8.count <= 1024 else { return nil }
+    enum Resolution {
+        case notApplicable
+        case conflict
+        case bound(TitleReadIntent)
+    }
+
+    static func parse(_ raw: String) -> Resolution {
+        guard raw.utf8.count <= 1024 else { return .notApplicable }
         let parts = raw.split { "，,。.!！？?;；\n".contains($0) }
-        guard (1...4).contains(parts.count) else { return nil }
+        let clauses = parts.map { clause($0.trimmingCharacters(in: .whitespaces)) }
+        // A recognized action with conflicting or unaccounted operands
+        // must not be retried as a generic list request.
+        guard clauses.contains(where: { if case .request = $0 { true } else { false } })
+        else { return .notApplicable }
+        guard clauses.count <= 4, let read = combine(clauses) else { return .conflict }
+        if read.presence {
+            let direct = RecallPolicy.direct(raw)
+            if direct.contains(/[里中]有(?:名为|标题为|标题叫)/),
+               !direct.contains(/(?:吗|[？?])\s*$|^我想确认|^只查/) { return .conflict }
+        }
+        return .bound(read)
+    }
+
+    private static func combine(_ parts: [Clause?]) -> Self? {
         var request: Self?
         var rejected: String?
         var oldOwner: String?
@@ -33,8 +53,7 @@ struct TitleReadIntent {
         var awaitingResponse = false
         var separately = false
         for (index, part) in parts.enumerated() {
-            let text = part.trimmingCharacters(in: .whitespaces)
-            guard let clause = clause(text) else { return nil }
+            guard let clause = part else { return nil }
             if awaitingResponse {
                 guard case .notify = clause else { return nil }
                 awaitingResponse = false
@@ -47,14 +66,14 @@ struct TitleReadIntent {
                 guard request == nil else { return nil }
                 request = read
             case .discard(let literal, let owner):
-                guard rejected == nil, !fallback else { return nil }
+                guard rejected == nil, !fallback, request != nil || owner != nil else { return nil }
                 rejected = literal
                 oldOwner = owner
             case .missing:
                 awaitingResponse = true
                 fallthrough
             case .onMiss:
-                guard request != nil, !fallback else { return nil }
+                guard request != nil, !fallback, index + (awaitingResponse ? 2 : 1) == parts.count else { return nil }
                 fallback = true
             case .notify: return nil
             case .content:
@@ -145,7 +164,7 @@ struct TitleReadIntent {
            let title = literal(read.1) {
             return .request(Self(source:.localized(String(read.2)),title:title))
         }
-        guard let search = text.wholeMatch(of: /(?:请)?(?:只查|在)?(\p{Han}{1,32}?)表?[里中](有(?:没有)?|[只仅]?(?:查|搜)(?:索)?)(?:标题为|名为|标题叫)\s*(.+?)\s*的(\p{Han}{1,32})/),
+        guard let search = text.wholeMatch(of: /(?:请)?(?:只查|在)?(\p{Han}{1,32}?)表?[里中](有(?:没有)?|[只仅]?(?:查|搜)(?:索)?)(?:标题为|名为|标题叫)\s*(.+?)\s*的(\p{Han}{1,32}?)吗?/),
               let title = literal(search.3) else { return nil }
         let noun = String(search.1)
         guard String(search.4) == noun || ["条目","记录"].contains(String(search.4)) else { return nil }
