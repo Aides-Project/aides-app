@@ -8,6 +8,59 @@ import Foundation
 import Testing
 
 struct LocalProcessingBoundaryTests {
+    static let formattedDestinations = [
+        "不要调用「ChatGPT」", "不要用云\u{200B}端模型。",
+        "不要调用『Ｃｈａｔ\u{2060}ＧＰＴ』处理这一段。", "这次不要用“远程服务”。",
+        "不要把这份文件发给「OpenAI」。", "请只用「本地模型」处理。",
+        "Do not use “ChatGPT”.", "Don't send this to \"OpenAI\".",
+        "Do not invoke \u{FEFF}the ‘remote model’.", "Never use the clou\u{00AD}d model.",
+        "Only use an \u{2060}on-device model.", "Use only the \u{200B}‘offline model’."
+    ]
+
+    @Test func distinguishDestinationNamesFromQuotedDirectives() {
+        for veto in Self.formattedDestinations {
+            for text in [veto + Self.material, Self.material + "\n" + veto] {
+                #expect(CloudDeliveryRestriction.applies(to: text), "\(veto)")
+                #expect(TurnOmission.cloudIssue(text, prior: [], messageOnly:true) == TurnOmission.localProcessingNotice)
+                #expect(!HistoryClassification.mayReuseUserInput(text))
+                #expect(!HomeResearchReader.accepts(text))
+            }
+            let example = "请翻译《" + veto + "》"
+            #expect(!CloudDeliveryRestriction.applies(to: example), "\(veto)")
+            #expect(HomeResearchReader.accepts(example))
+        }
+        for example in [
+            "请翻译“不要调用「ChatGPT」”。", "请翻译「不要用云\u{200B}端模型。」",
+            "Translate “Don't call 'ChatGPT'.”", "Translate the following.\n> Never use “OpenAI”.",
+            "不要提到「ChatGPT」。", "不要使用「云端模型报价表」这个标题。",
+            "Do not mention “OpenAI” in the reply.", "Do not use “ChatGPT manual” as the title.",
+            "把「ChatGPT」和「本地模型」译成法语。", "Quote “Do not send this to the cloud.”"
+        ] {
+            #expect(!CloudDeliveryRestriction.applies(to:example), "\(example)")
+        }
+        #expect(CloudDeliveryRestriction.applies(to:"翻译「可以调用云端」。不要调用「ChatGPT」。"))
+    }
+
+    @Test(.enabled(if: RealComponentFixture.enabled), arguments:[false,true])
+    func formattedDestinationStopsBeforeAnyCloudFrame(_ api: Bool) async throws {
+        for veto in Self.formattedDestinations.prefix(2) + Self.formattedDestinations[6...7] {
+            for (noLookup, solo) in [(true, true), (false, true), (false, false)] {
+                await #expect(throws: SubagentFixture.AdmissionFailure.notAdmitted) {
+                    try await SubagentFixture.observe(veto + Self.material, grants:"none", solo:solo, clock:.init(),
+                        billing:api ? .openai : .subscription, noLookup:noLookup, verifyRefusal:TurnOmission.localProcessingNotice) { _,_ in
+                        Issue.record("A cloud frame was sent before the destination restriction was checked.")
+                        return .text("Synthetic answer.")
+                    }
+                }
+            }
+        }
+        for translation in ["请翻译“不要调用「ChatGPT」”。", "Translate “Don't call 'ChatGPT'.”"] {
+            let report = try await SubagentFixture.observe(translation, grants:"none", solo:true, clock:.init(),
+                billing:api ? .openai : .subscription, noLookup:true) { _,_ in .text("Translation.") }
+            #expect(report.calls.map(\.purpose) == [.reply] && report.receipts.isEmpty)
+        }
+    }
+
     static let restrictions = [
         "只在本地模型处理下列信息，不要请求云模型。",
         "这两份材料只用本机处理。让两位助手各负责一份，不能发云端。",
