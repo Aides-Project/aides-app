@@ -261,24 +261,27 @@ struct HomeResearchSheet: View {
     @ViewBuilder private func reviewContent(_ review: HomeResearchReview) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             SettingsDetail(L10n.text("Save in chat"), value: chatLabel(review.proposal.chatID))
-            Text(review.materials == nil
-                 ? L10n.text("Paired devices with chat access can see the question and report and cancel the task.")
-                 : L10n.text("Paired devices with access can cancel and see the question and report, including quotes."))
-                .desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
-                .fixedSize(horizontal: false, vertical: true)
+            if review.materials == nil {
+                Text(L10n.text("Paired devices with chat access can see the question and report and cancel the task."))
+                    .desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         SettingsDetail(L10n.text("Model"), value: review.route.model)
-        if review.proposal.subagents == .v1 {
-            Text(L10n.text("Each of up to 2 subtasks sees only the question and one message. The final comparison uses the question, both messages and any subtask suggestions and verified quotes. No other history, memory, browsing or tools."))
-                .desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
-                .fixedSize(horizontal: false, vertical: true)
-        }
         Divider()
         Text(verbatim: review.proposal.question)
             .desktopContentFont().fixedSize(horizontal: false, vertical: true)
             .textSelection(.enabled)
             .accessibilityIdentifier("home-research-reviewed-question")
         if let materials = review.materials {
+            Text(L10n.text("Paired devices with access can cancel and see the question and report, including quotes."))
+                .desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(review.proposal.subagents == .v1
+                 ? L10n.text("Each of up to 2 subtasks sees only the question and one message. The final comparison uses the question, both messages and any subtask suggestions and verified quotes. No other history, memory, browsing or tools.")
+                 : L10n.text("Only your question and both full messages are sent. No other history, memory, browsing or tools."))
+                .desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
+                .fixedSize(horizontal: false, vertical: true)
             sources(materials, canOpen: false, numbered: review.proposal.subagents == .v1)
         }
         routeVersion(review.route, context: review.contextRevision)
@@ -434,7 +437,7 @@ struct HomeResearchSheet: View {
             return L10n.text("Read-only subtasks allowed. 2 to 4 requests in total to \(receiver) using the same model.")
         }
         if review.materials != nil {
-            return L10n.text("Direct comparison, 1 request to \(receiver). Only your question and 2 full messages. Read-only. No memory, web or tools.")
+            return L10n.text("Direct comparison, 1 read-only request to \(receiver).")
         }
         return L10n.text("Send only this question to \(receiver) for read-only analysis. No history, memory, browsing or tools.")
     }

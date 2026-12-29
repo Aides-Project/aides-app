@@ -412,6 +412,7 @@ struct HomeResearchScreensTests {
         try await save("one", "remove-0")
         try await choose(1)
         try await save("two", "remove-1")
+        if subagents { #expect(control("home-research-usage", in: sheet)) }
         try #require(draft.selection(in: workspace) == materials && draft.canPrepare(in: workspace))
         try await press("remove-0")
         try await waitFor { draft.selection(in: workspace) == [materials[1]] }
@@ -436,16 +437,21 @@ struct HomeResearchScreensTests {
             try await waitFor { draft.review != nil }
             try #require(draft.review?.proposal.subagents == nil && accepted.isEmpty)
             try await save("direct", "confirm")
+            #expect(control("home-research-reviewed-question", in: sheet))
+            #expect(control("home-research-scope", in: sheet))
             try await press("back")
             try await press("subagents")
             try await waitFor { draft.subagents == .v1 }
             try await save("enabled", "subagents")
+            #expect(control("home-research-usage", in: sheet))
         }
         try await press("preview")
         try await waitFor { draft.review != nil }
         let stale = try #require(draft.review)
         try #require(stale.proposal.subagents == (subagents ? .v1 : nil))
         try await save("preview", "confirm")
+        #expect(control("home-research-reviewed-question", in: sheet))
+        #expect(control("home-research-scope", in: sheet))
         try #require(draft.canConfirm(stale, in: workspace) && accepted.isEmpty)
         // Remove permission while the review is visible. The ordinary chats
         // still contain both originals. The Home sheet must not show them.
@@ -530,12 +536,21 @@ struct HomeResearchScreensTests {
         try await capture(waiting, in: directory, name: prefix + "stopping", control: "stop-subagent-1")
         #expect(!control("stop-subagent-1", in: waiting, enabled: true))
         #expect(control("stop-subagent-2", in: waiting, enabled: true))
+        #expect(!control("home-research-both-originals", in: waiting))
         first.finish(.cancelled, at: .now, sentToCloud: true)
+        let partial = HomeResearchChecks(agents: [first, second], running: true) { stopped.append($0.id) }
+        let remaining = mount(partial.padding(20), size: size, defaults: defaults)
+        defer { remaining.close() }
+        try await capture(remaining, in: directory, name: prefix + "one-stopped", control: "home-research-both-originals")
+        #expect(!control("stop-subagent-1", in: remaining))
+        #expect(control("stop-subagent-2", in: remaining, enabled: true))
+        #expect(!control("home-research-generating", in: remaining))
         second.finish(.completed, at: .now)
         let done = HomeResearchChecks(agents: [first, second], running: true) { stopped.append($0.id) }
         let final = mount(done.padding(20), size: size, defaults: defaults)
         defer { final.close() }
         try await capture(final, in: directory, name: prefix + "generating", control: "home-research-generating")
+        #expect(control("home-research-both-originals", in: final))
         #expect(!control("stop-subagent-1", in: final) && !control("stop-subagent-2", in: final))
         #expect(stopped == [first.id])
     }

@@ -13,10 +13,15 @@ struct HomeResearchSubagentChoice: View {
                     set: { draft.setSubagents($0, in: workspace) }))
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("home-research-subagents")
-                Text(L10n.text("Off means one direct comparison request. When on, the same subscription model first sees the question and source numbers to decide whether to split the work. Including the final comparison, that takes 2 requests without subtasks or up to 4 with them."))
+                Text(L10n.text("Off uses 1 request. When on, the same subscription model uses the question and source numbers to decide whether to split the work. Including the final comparison, that takes 2 requests without subtasks or up to 4 with them."))
                     .desktopUIFont(.caption)
                     .foregroundStyle(DesktopSecondary())
                     .fixedSize(horizontal: false, vertical: true)
+                Text(L10n.text("Each request may count toward your plan’s usage limit."))
+                    .desktopUIFont(.caption, weight: .medium)
+                    .foregroundStyle(DesktopSecondary())
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("home-research-usage")
             } else {
                 Text(L10n.text("This host doesn’t support research subtasks. Direct comparison uses 1 request."))
                     .desktopUIFont(.caption)
@@ -93,8 +98,15 @@ struct HomeResearchChecks: View {
                     .desktopUIFont(.callout, weight: .medium)
                     .accessibilityIdentifier("home-research-generating")
             }
+            if running && agents.contains(where: { $0.stage == .cancelled }) {
+                Text(L10n.text("The comparison still uses both original messages."))
+                    .desktopUIFont(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("home-research-both-originals")
+            }
             ChatSubagentProgress(agents: agents, stopping: stopping, originalMessages: true,
                                  cancel: running ? stop : nil)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

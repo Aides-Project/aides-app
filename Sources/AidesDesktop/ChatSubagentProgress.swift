@@ -148,15 +148,20 @@ struct ChatSubagentProgress: View {
                         .disabled(pending)
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("stop-subagent-\(agent.ordinal)")
-                    ViewThatFits(in: .horizontal) {
-                        HStack(alignment: .firstTextBaseline, spacing: 12) {
-                            details(agent)
-                            stop
-                        }
-                        .fixedSize()
-                        VStack(alignment: .leading, spacing: 4) {
-                            details(agent)
-                            stop
+                    let stacked = VStack(alignment: .leading, spacing: 4) {
+                        details(agent)
+                        stop
+                    }
+                    if originalMessages {
+                        stacked
+                    } else {
+                        ViewThatFits(in: .horizontal) {
+                            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                                details(agent)
+                                stop
+                            }
+                            .fixedSize()
+                            stacked
                         }
                     }
                 } else {
