@@ -281,7 +281,7 @@ struct ChatInlineReviewScreensTests {
             func selectedStart() -> Bool? {
                 guard let element = node(startChoice) else { return nil }
                 if let button = element as? NSButton { return button.state == .on }
-                return (element.accessibilityValue?() as? NSNumber)?.boolValue
+                return ((element.accessibilityValue?() as Any?) as? NSNumber)?.boolValue
             }
             try #require(selectedStart() == false)
             try await snapshot("start-off")
