@@ -951,6 +951,7 @@ struct TurnSession: Sendable {
     private var handles = [String: Passage]()
     private var historyHandles = [String: HistoryExcerpt]()
     private var workspaceHandles = [String: WorkspaceSource]()
+    private(set) var orderedMessagePicks: [WorkspaceSource]?
     private var workspaceDirectory = [String]()
     private(set) var workspaceCoverage = Set<String>()
     private let namedAreas: [Area]
@@ -1266,7 +1267,8 @@ struct TurnSession: Sendable {
             }
             // Like selected documents these are mandatory input, never an
             // implicit grant for the model to search for additional data.
-            for source in sources {
+            orderedMessagePicks = WorkspaceMessageOrder.resolve(sources, in: state.app)
+            for source in orderedMessagePicks ?? sources {
                 _ = try await openWorkspace(source, required: true, latest: latest)
             }
         }
@@ -3535,7 +3537,25 @@ private extension TurnSession {
         try CloudBoundary.validate(text, local: local)
         let partial = text.utf8.count > Self.workspaceReadBytes
         let excerpt = Self.bounded(text, bytes: Self.workspaceReadBytes) + (partial ? " [partial result]" : "")
-        let label = workspaceLabel(source, in: state)
+        // The signed locator has just been checked against the original role and
+        // bytes. Emit only host-owned descriptors, even for a named area or chat.
+        let label: String
+        if source.kind == .message {
+            let author = switch source.messageAuthor {
+            case .user: "User message"
+            case .assistant: "Assistant reply"
+            default: "Chat message"
+            }
+            var fields = [author]
+            if required, let orderedMessagePicks, let index = orderedMessagePicks.firstIndex(of: source) {
+                fields.append("original order \(index + 1)/\(orderedMessagePicks.count)")
+            }
+            fields.append(partial ? "excerpt" : "full text")
+            fields.append("read-only")
+            label = fields.joined(separator: " · ")
+        } else {
+            label = workspaceLabel(source, in: state)
+        }
         let use = SourceUse.workspace(source)
         add(.reference, source.location, label, excerpt, use: use, required: required, score: 50)
         if !required { consulted.insert(use) }

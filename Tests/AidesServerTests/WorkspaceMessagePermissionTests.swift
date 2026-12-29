@@ -106,7 +106,7 @@ struct WorkspaceMessagePermissionTests {
         }
         var choice = TurnSelection(revision: state.contextRevision ?? 0)
         choice.modelID = f.model.id
-        choice.workspaceSources = picks
+        choice.workspaceSources = Array(picks.reversed())
         let input = NewMessage(text: "Compare my two selections.", modelID: f.model.id, approveCloud: false,
                                cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
                                toolkitResourceID: nil, toolkitMailAccountID: nil, selection: choice)
@@ -120,8 +120,20 @@ struct WorkspaceMessagePermissionTests {
         #expect(!text.contains("DUSK53") && !text.contains("DUSK54") && !text.contains("END_OF_PLAN"))
         #expect(plan.trace.omissions.contains("Only a bounded workspace excerpt was used."))
         #expect(picks.allSatisfy { plan.dependencies.mandatory.contains(.workspace($0)) })
+        let messages = plan.trace.sources.filter { $0.location.workspaceSource?.kind == .message }
+        #expect(messages.compactMap(\.location.workspaceSource) == picks)
+        #expect(messages.map(\.label) == [
+            "User message · original order 1/2 · full text · read-only",
+            "User message · original order 2/2 · excerpt · read-only"
+        ])
+        #expect(!text.contains(f.chat.id.uuidString) && picks.allSatisfy { !text.contains($0.id.uuidString) })
         let policy = DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry)
         try policy.validate(accepted)
+        var reordered = accepted
+        let owner = try #require(reordered.app.chats.firstIndex { $0.id == f.chat.id })
+        let original = reordered.app.chats[owner].messages
+        reordered.app.chats[owner].messages = Array(original.suffix(2)) + original.dropLast(2)
+        #expect(throws: ApprovalExpired.self) { try policy.validate(reordered) }
         var changed = accepted
         try changed.editMemory(.init(changed.contextRevision ?? 0, .exclude(picks[1].id, true)), device: f.owner)
         try changed.validateWorkspaceSource(picks[0], for: pin)

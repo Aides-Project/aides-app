@@ -44,6 +44,7 @@ struct PlanDependencies: Sendable {
     var taskID: UUID?
     var attemptID: UUID?
     var explicitReference: UUID?
+    var orderedMessagePicks: [WorkspaceSource]?
     var inherited = Set<UUID>()
     var localPairs = [UUID: ChatHistory.LocalPair]()
     private(set) var replayParents: [UUID: String]?
@@ -208,6 +209,10 @@ struct PlanDependencies: Sendable {
         }
         guard request.taskID == taskID, request.attemptID == attemptID, attemptID != nil,
               scopeRevision == request.scope.revision else { throw StorageError("This plan belongs to another attempt.") }
+        if let orderedMessagePicks,
+           WorkspaceMessageOrder.resolve(request.selection?.workspaceSources ?? [], in: state.app) != orderedMessagePicks {
+            throw StorageError("Workspace source changed. Search again.")
+        }
         if mail {
             guard state.context.mail[request.taskID]?.active(request.taskID,in:state) == true else {
                 throw StorageError("Private access expired. Select the source again.")
