@@ -47,6 +47,7 @@ struct PendingSubagentStop: Hashable {
 struct ChatSubagentProgress: View {
     let agents: [SubagentProgress]
     var stopping: Set<UUID> = []
+    var originalMessages = false
     let cancel: ((SubagentProgress) -> Void)?
 
     static func summary(_ agents: [SubagentProgress], replyRunning: Bool = false) -> String {
@@ -72,7 +73,7 @@ struct ChatSubagentProgress: View {
         return ccText("Generating your reply… ", "正在生成回复… ") + counts
     }
 
-    static func title(_ agent: SubagentProgress) -> String {
+    static func title(_ agent: SubagentProgress, originalMessages: Bool = false) -> String {
         let route = agent.local ? ccText("Local", "本机") : ccText("Cloud", "云端")
         // Assignment and source order are independent. Keep each source noun
         // and its number together even in a narrow, large-type transcript.
@@ -82,6 +83,10 @@ struct ChatSubagentProgress: View {
                 return ccText("Subtask \(agent.ordinal), material\u{00A0}\(index) in this message (\(route))",
                               "第 \(agent.ordinal) 项　本条消息中的材\u{2060}料\u{00A0}\(index)（\(route)）")
             case .document:
+                if originalMessages {
+                    return ccText("Subtask \(agent.ordinal), original\u{00A0}S\(index) (\(route))",
+                                  "第 \(agent.ordinal) 项　原\u{2060}文\u{00A0}S\(index)（\(route)）")
+                }
                 return ccText("Subtask \(agent.ordinal), selected document\u{00A0}\(index) (\(route))",
                               "第 \(agent.ordinal) 项　所选文\u{2060}档\u{00A0}\(index)（\(route)）")
             default: break
@@ -166,7 +171,7 @@ struct ChatSubagentProgress: View {
 
     private func details(_ agent: SubagentProgress) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(verbatim: Self.title(agent)).fontWeight(.medium)
+            Text(verbatim: Self.title(agent, originalMessages: originalMessages)).fontWeight(.medium)
             Group {
                 if let start = agent.started {
                     if let end = agent.ended {

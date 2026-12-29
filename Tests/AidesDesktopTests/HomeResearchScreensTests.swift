@@ -14,7 +14,8 @@ struct HomeResearchScreensTests {
         let path = try #require(ProcessInfo.processInfo.environment["AIDES_HOME_RESEARCH_EVIDENCE"])
         try #require(path.hasPrefix("/") && !CloudPreviewData.isPreview)
         let directory = URL(fileURLWithPath: path, isDirectory: true)
-        let onlyComparisons = ProcessInfo.processInfo.environment["AIDES_HOME_RESEARCH_COMPARISONS_ONLY"] == "1"
+        let subagents = ProcessInfo.processInfo.environment["AIDES_HOME_RESEARCH_SUBAGENTS"] == "1"
+        let onlyComparisons = subagents || ProcessInfo.processInfo.environment["AIDES_HOME_RESEARCH_COMPARISONS_ONLY"] == "1"
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let app = AXUIElementCreateApplication(getpid())
         var windows: CFTypeRef?
@@ -52,7 +53,8 @@ struct HomeResearchScreensTests {
                         }
                     }
                     if compact {
-                        try await compare(english: english, defaults: defaults, in: directory)
+                        try await compare(english: english, defaults: defaults, in: directory, subagents: subagents)
+                        if subagents { try await checks(english: english, defaults: defaults, in: directory) }
                     }
                 }
             }
@@ -259,7 +261,7 @@ struct HomeResearchScreensTests {
 
     /// The two messages have identical titles and opening lines. The dates
     /// at the very end decide which quote can meet the deadline.
-    private func compare(english: Bool, defaults: UserDefaults, in directory: URL) async throws {
+    private func compare(english: Bool, defaults: UserDefaults, in directory: URL, subagents: Bool) async throws {
         let id = UUID(), device = PairedDevice(name: "Studio")
         let workspace = try isolatedWorkspace(id, device: device)
         let question = english ? "Which quote leaves a full day to set up before June 8?"
@@ -304,10 +306,11 @@ struct HomeResearchScreensTests {
         func snapshot() -> HomeAgentSnapshot {
             var home = HomeAgentSnapshot(workspaceID: id, revision: workspace.state.revision + (visible ? 0 : 1))
             home.researchComparison = true
+            if subagents { home.researchSubagentVersion = HomeSubagentConsent.v1.version }
             home.research = visible ? accepted : []
             return home
         }
-        let research = HomeResearchAPI(preview: { _ in
+        var research = HomeResearchAPI(preview: { _ in
             Issue.record("Unexpected standalone preview")
             throw CancellationError()
         }, confirm: { _ in
@@ -332,6 +335,7 @@ struct HomeResearchScreensTests {
             return review
         }, compareConfirm: { review in
             try #require(visible && review == previews.last && accepted.isEmpty)
+            try #require(review.proposal.subagents == (subagents ? .v1 : nil))
             let request = review.proposal.requestID
             let input = ChatSubmission.messageID(device: device.id, chat: target.id, request: request)
             var task = RunSummary(title: question, chatID: target.id, modelID: model.id, inputMessageID: input)
@@ -343,10 +347,16 @@ struct HomeResearchScreensTests {
             let reference = HomeResearchReference(workspaceID: id, taskID: task.id, requestID: request)
             let summary = HomeResearchSummary(reference: reference, chatID: target.id, chatTitle: target.title,
                 inputMessageID: input, route: route, contextRevision: review.contextRevision,
-                status: .completed, dispatched: true, updatedAt: task.updatedAt, questionTitle: question)
+                status: .completed, dispatched: true, updatedAt: task.updatedAt, questionTitle: question,
+                subagents: review.proposal.subagents, requestsSent: subagents ? 2 : nil)
             accepted.append(summary)
             return summary
         })
+        if subagents {
+            research.subagentPreview = research.comparePreview
+            research.subagentConfirm = research.compareConfirm
+            research.compareConfirm = nil
+        }
         let api = HomeAgentAPI(fetch: { snapshot() }, action: { _ in throw CancellationError() },
                                claim: { _ in throw CancellationError() }, research: research)
         workspace.home.connect(workspaceID: id, deviceID: device.id, revision: state.revision, api: api, notices: .disabled)
@@ -367,6 +377,7 @@ struct HomeResearchScreensTests {
         let sheet = mount(content, size: .init(width: 390, height: 455), defaults: defaults)
         defer { sheet.close() }
         func save(_ name: String, _ button: String) async throws {
+            if subagents && !["two", "direct", "enabled", "preview", "expired", "report"].contains(name) { return }
             let prefix = english ? "en-compact-compare-" : "zh-compact-compare-"
             try await capture(sheet, in: directory, name: prefix + name, control: "home-research-" + button)
         }
@@ -419,9 +430,21 @@ struct HomeResearchScreensTests {
         try #require(draft.comparing && draft.selection(in: workspace) == materials)
         try await press("compare")
         try await waitFor { control("home-research-selection-count", in: sheet) }
+        if subagents {
+            try #require(draft.subagents == nil)
+            try await press("preview")
+            try await waitFor { draft.review != nil }
+            try #require(draft.review?.proposal.subagents == nil && accepted.isEmpty)
+            try await save("direct", "confirm")
+            try await press("back")
+            try await press("subagents")
+            try await waitFor { draft.subagents == .v1 }
+            try await save("enabled", "subagents")
+        }
         try await press("preview")
         try await waitFor { draft.review != nil }
         let stale = try #require(draft.review)
+        try #require(stale.proposal.subagents == (subagents ? .v1 : nil))
         try await save("preview", "confirm")
         try #require(draft.canConfirm(stale, in: workspace) && accepted.isEmpty)
         // Remove permission while the review is visible. The ordinary chats
@@ -444,13 +467,23 @@ struct HomeResearchScreensTests {
         try await search()
         try await choose(0)
         try await choose(1)
+        if subagents {
+            try #require(draft.subagents == nil)
+            try await press("subagents")
+            try await waitFor { draft.subagents == .v1 }
+        }
         try await press("preview")
         try await waitFor { draft.review != nil }
-        try #require(previews.count == 2 && draft.review?.token != stale.token)
+        try #require(previews.count == (subagents ? 3 : 2) && draft.review?.token != stale.token)
         try await press("confirm")
         try await waitFor { draft.report(in: workspace)?.answer == answer && !draft.busy }
         try #require(accepted.count == 1 && draft.report(in: workspace)?.materials == materials)
         try await save("report", "source-0")
+        if subagents {
+            #expect(accepted.first?.requestsSent == 2)
+            #expect(control("home-research-requests", in: sheet))
+            #expect(!control("stop-subagent-1", in: sheet))
+        }
         let task = try #require(accepted.first)
         for (index, item) in materials.enumerated() {
             let chat = try #require(item.source.chat)
@@ -471,6 +504,40 @@ struct HomeResearchScreensTests {
         #expect(!control("home-research-source-0", in: sheet) && !control("home-research-answer", in: sheet))
         #expect(destination.opened.count == 2 && accepted.count == 1)
         #expect(reader.draft == privateDraft && workspace.state.metrics.requests == 0)
+    }
+
+    /// Preview workspaces cannot transmit cancellation. Use the same rows and
+    /// native buttons with a synthetic receiver and an explicit host response.
+    private func checks(english: Bool, defaults: UserDefaults, in directory: URL) async throws {
+        let prefix = english ? "en-compact-checks-" : "zh-compact-checks-"
+        let size = NSSize(width: 390, height: 455)
+        var first = SubagentProgress(id: UUID(), ordinal: 1, local: false, source: .document, sourceOrdinal: 2)
+        var second = SubagentProgress(id: UUID(), ordinal: 2, local: false, source: .document, sourceOrdinal: 1)
+        first.start(at: Date.now.addingTimeInterval(-4))
+        second.start(at: Date.now.addingTimeInterval(-3))
+        var stopped = [UUID]()
+        let view = HomeResearchChecks(agents: [first, second], running: true) { stopped.append($0.id) }
+        let sheet = mount(view.padding(20), size: size, defaults: defaults)
+        defer { sheet.close() }
+        try await capture(sheet, in: directory, name: prefix + "running", control: "stop-subagent-2")
+        try #require(control("stop-subagent-1", in: sheet, press: true, enabled: true))
+        try await waitFor { stopped == [first.id] }
+        let pending = HomeResearchChecks(agents: [first, second], running: true, stopping: [first.id]) {
+            stopped.append($0.id)
+        }
+        let waiting = mount(pending.padding(20), size: size, defaults: defaults)
+        defer { waiting.close() }
+        try await capture(waiting, in: directory, name: prefix + "stopping", control: "stop-subagent-1")
+        #expect(!control("stop-subagent-1", in: waiting, enabled: true))
+        #expect(control("stop-subagent-2", in: waiting, enabled: true))
+        first.finish(.cancelled, at: .now, sentToCloud: true)
+        second.finish(.completed, at: .now)
+        let done = HomeResearchChecks(agents: [first, second], running: true) { stopped.append($0.id) }
+        let final = mount(done.padding(20), size: size, defaults: defaults)
+        defer { final.close() }
+        try await capture(final, in: directory, name: prefix + "generating", control: "home-research-generating")
+        #expect(!control("stop-subagent-1", in: final) && !control("stop-subagent-2", in: final))
+        #expect(stopped == [first.id])
     }
 
     @MainActor private final class CancellationProbe {
