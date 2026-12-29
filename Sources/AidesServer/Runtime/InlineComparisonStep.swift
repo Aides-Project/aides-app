@@ -5,6 +5,9 @@ import Foundation
 /// A phase carries only what is needed to reproduce its outbound request.
 /// The coordinator cannot even hold a worker report in its phase value.
 enum InlineComparisonStep: Sendable {
+    /// Host-only parent of an explicitly requested pair. It has no model
+    /// input, dispatch slot or output, and cannot pass either dispatch check.
+    case separateChecks
     case planning
     case check(SubagentProgress)
     case coordinate([SubagentProgress])
@@ -13,7 +16,7 @@ enum InlineComparisonStep: Sendable {
     var delegated: Bool {
         switch self {
         case .check, .coordinate: true
-        case .planning, .answer: false
+        case .separateChecks, .planning, .answer: false
         }
     }
 
@@ -89,12 +92,31 @@ enum InlineComparisonStep: Sendable {
             rows.allSatisfy { valid($0) && $0.local == local }
     }
 
-    private func decision(_ calls: [ModelCallRecord]) throws -> InlineComparisonChoice {
+    /// SubagentSession keeps a parent plan even when its work is fully
+    /// specified by the signed request. Store no material on that parent.
+    static func sessionParent(_ claim: ClaimedReply, model: ModelProfile, in state: ServerState) throws -> ContextPlan {
+        guard let pin = state.context.requests[claim.run.id], let delivery = pin.selection?.delivery
+        else { throw ObsoleteAttempt() }
+        guard delivery.separateChecks else { return try Self.planning.plan(claim, model: model, in: state) }
+        _ = try Self.separateChecks.reviewed(claim, in: state)
+        let input = ModelContext(applicationInstructions: "", currentMessage: .init(
+            role: .user, text: "", localOnly: true, sourceMessageID: claim.origin))
+            .including([], localOnly: true, removalOrder: [])
+        var parent = ContextPlan(purpose: .reply, input: input, trace: .init())
+        parent.inlineComparison = .separateChecks
+        return parent
+    }
+
+    private func requiresPair(_ calls: [ModelCallRecord], delivery: ComparisonDelivery) throws -> Bool {
         let plans = calls.filter { $0.subagent == nil }
+        if delivery.separateChecks {
+            guard plans.isEmpty else { throw ObsoleteAttempt() }
+            return true
+        }
         guard plans.count == 1, let plan = plans.first, plan.receivedAt != nil,
               let choice = try InlineComparisonChoice.lookup(digest: plan.inlineResultDigest)
         else { throw ObsoleteAttempt() }
-        return choice
+        return choice == .team
     }
 
     private static func childInput(_ row: SubagentProgress, delivery: ComparisonDelivery, origin: UUID) -> ModelContext {
@@ -164,14 +186,16 @@ enum InlineComparisonStep: Sendable {
                 .including(blocks, localOnly: local, removalOrder: [])
         }
         switch self {
+        case .separateChecks: throw ObsoleteAttempt()
         case .planning:
+            guard !delivery.separateChecks else { throw ObsoleteAttempt() }
             return input(InlineComparisonChoice.instructions, delivery.question(for: .planning))
         case .check(let row):
-            guard try decision(calls) == .team, Self.valid(row), row.local == local, row.stage == .running
+            guard try requiresPair(calls, delivery: delivery), Self.valid(row), row.local == local, row.stage == .running
             else { throw ObsoleteAttempt() }
             return Self.childInput(row, delivery: delivery, origin: claim.origin)
         case .coordinate(let rows):
-            guard try decision(calls) == .team, Self.valid(rows, local: local, status: .running),
+            guard try requiresPair(calls, delivery: delivery), Self.valid(rows, local: local, status: .running),
                   rows.filter(\.isFinished).count == 1 else { throw ObsoleteAttempt() }
             let statuses = rows.map { Status(id: $0.ordinal, source: "I\($0.ordinal)", status: $0.stage) }
             return input(Self.coordinator, delivery.question(for: .planning), blocks: [
@@ -180,7 +204,7 @@ enum InlineComparisonStep: Sendable {
         case .answer(let jobs):
             let text = delivery.question(for: .answer)
             let rules = ChatContextPreparation.applicationInstructions + "\n" + Self.synthesis
-            if try decision(calls) == .solo {
+            if try !requiresPair(calls, delivery: delivery) {
                 guard jobs.isEmpty, calls.count == 1 else { throw ObsoleteAttempt() }
                 return input(rules + "\nSolo comparison. You chose to answer directly. No independent checks ran.", text)
             }
@@ -233,9 +257,11 @@ enum InlineComparisonStep: Sendable {
     func checkLedger(_ ledger: TaskLedger, claim: ClaimedReply, in state: ServerState) throws {
         let record = try ledger.parent(claim, in: state)
         let rows = record.display.subagents ?? []
+        guard let delivery = state.context.requests[claim.run.id]?.selection?.delivery else { throw ObsoleteAttempt() }
         switch self {
+        case .separateChecks: throw ObsoleteAttempt()
         case .planning:
-            guard rows.isEmpty, record.subagentAttempt == nil else { throw ObsoleteAttempt() }
+            guard !delivery.separateChecks, rows.isEmpty, record.subagentAttempt == nil else { throw ObsoleteAttempt() }
         case .check(let row):
             guard Self.valid(rows, local: row.local, status: .running), rows.contains(row) else { throw ObsoleteAttempt() }
         case .coordinate(let snapshot):
@@ -244,7 +270,8 @@ enum InlineComparisonStep: Sendable {
             guard rows.map(\.id) == snapshot.map(\.id) else { throw ObsoleteAttempt() }
             guard rows == snapshot, rows.filter(\.isFinished).count == 1 else { throw StalePoll() }
         case .answer(let jobs):
-            guard rows == jobs.map(\.progress), rows.allSatisfy(\.isFinished) else { throw ObsoleteAttempt() }
+            guard !delivery.separateChecks || rows.count == 2,
+                  rows == jobs.map(\.progress), rows.allSatisfy(\.isFinished) else { throw ObsoleteAttempt() }
         }
     }
 

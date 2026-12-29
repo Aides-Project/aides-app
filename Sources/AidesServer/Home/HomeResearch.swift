@@ -178,7 +178,8 @@ extension ContextRequest {
     var comparisonConsent: HomeSubagentConsent? {
         guard let grant = homeResearch, let consent = grant.subagents, consent.supportsChecks,
               (grant.delivery != nil) == (consent == .v2),
-              basisVersion == (consent == .v2 ? 7 : 6) else { return nil }
+              grant.delivery.map({ $0.version == 2 || $0.version == 3 }) != false,
+              basisVersion == authorizationVersion else { return nil }
         return consent
     }
 

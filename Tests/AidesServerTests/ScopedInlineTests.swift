@@ -26,6 +26,18 @@ struct ScopedInlineTests {
     enum Scenario: CaseIterable, Sendable {
         case team, solo, falseEvidence, invalidPlan, revoke
         case beforeDispatch, reviewInterrupted, legacyWaitAfterPlan
+        case separate, separateFailure, separateInterrupted, openedPair
+
+        var separateChecks: Bool {
+            self == .separate || self == .separateFailure || self == .separateInterrupted || self == .openedPair
+        }
+        var secondFailure: SubagentProgress.Failure? {
+            switch self {
+            case .falseEvidence: .unverified
+            case .separateFailure: .request
+            default: nil
+            }
+        }
     }
 
     /// Only inspect posted JSON, never the credentials or the URLRequest in diagnostics.
@@ -108,8 +120,14 @@ struct ScopedInlineTests {
             }
         }
 
+        func bothPending() async throws {
+            try await wait(for: "I1")
+            try await wait(for: "I2")
+        }
+
         func respond(_ frame: Frame) async throws -> String {
             if frame.rules.contains("Inline comparison planner") {
+                try #require(!scenario.separateChecks)
                 try #require(calls.isEmpty && frame.blocks.isEmpty)
                 calls.append("plan")
                 frame.verify(delivery.question(for: .planning), exposing: [])
@@ -130,6 +148,20 @@ struct ScopedInlineTests {
                 frame.verify(delivery.question(for: first ? .first : .second), exposing: first
                     ? ["Orchid41", "Cobalt56", "Lark31"] : ["Sycamore82", "Cobalt56", "Finch62"])
                 #expect(!frame.wire.contains("AmberResult") && !frame.wire.contains("CopperResult"))
+                if scenario == .separateInterrupted {
+                    // Suspend both real handoffs without returning a response.
+                    // The test stops the worker rather than cancelling the user task.
+                    try await Task.sleep(for: .seconds(15))
+                    Issue.record("Interrupted worker did not cancel pending calls.")
+                    throw ModelExecutionError.unavailable
+                }
+                if scenario == .separate {
+                    // Both callbacks must overlap. Either result can arrive
+                    // first, and if both settle together no poll is needed.
+                    try await bothPending()
+                    return first ? #"{"report":"AmberResult","quotes":["870 credits"]}"#
+                        : #"{"report":"CopperResult","quotes":["910 credits"]}"#
+                }
                 // Hold the first callback until the other has completed and
                 // the coordinator has actually received the progress update.
                 if first {
@@ -137,6 +169,7 @@ struct ScopedInlineTests {
                     return #"{"report":"AmberResult","quotes":["870 credits"]}"#
                 }
                 try await wait(for: "I1")
+                if scenario == .separateFailure { throw ModelExecutionError.unavailable }
                 if scenario == .falseEvidence {
                     // A shared condition is visible but not source evidence.
                     return #"{"report":"RejectedResult","quotes":["Cobalt56"]}"#
@@ -148,8 +181,13 @@ struct ScopedInlineTests {
                 let rows = try frame.rows("job")
                 #expect(rows.allSatisfy { Set($0.keys) == ["id", "source", "status"] })
                 #expect(rows.compactMap { $0["id"] as? Int } == [1, 2])
-                let second = scenario == .falseEvidence ? "failed" : "completed"
-                #expect(rows.compactMap { $0["status"] as? String } == ["running", second])
+                let statuses = rows.compactMap { $0["status"] as? String }
+                if scenario == .separate {
+                    #expect(statuses.sorted() == ["completed", "running"])
+                } else {
+                    #expect(statuses == ["running", scenario.secondFailure == nil ? "completed" : "failed"])
+                }
+                #expect(!frame.wire.contains("AmberResult") && !frame.wire.contains("870 credits"))
                 #expect(!frame.wire.contains("CopperResult") && !frame.wire.contains("910 credits"))
                 calls.append("coordinate")
                 return #"{"action":"wait"}"#
@@ -161,9 +199,9 @@ struct ScopedInlineTests {
                 #expect(frame.blocks.isEmpty)
             } else {
                 for (index, row) in try frame.rows("checks").enumerated() {
-                    if scenario == .falseEvidence && index == 1 {
+                    if index == 1, let failure = scenario.secondFailure {
                         #expect(row["status"] as? String == "failed" && row["result"] == nil)
-                        #expect(row["reason"] as? String == "unverified")
+                        #expect(row["reason"] as? String == failure.rawValue)
                         continue
                     }
                     #expect(row["status"] as? String == "completed")
@@ -243,7 +281,10 @@ struct ScopedInlineTests {
         var draft = ComparisonDraft(question: Self.conditions.joined(separator: "\n"),
                                     originals: Self.originals, mode: .inline)
         draft.choices = [.firstAndMain, .secondAndMain, .checksAndMain, .main, .withheld]
+        if scenario.separateChecks { draft.separateChecks = true }
         let delivery = try #require(draft.delivery)
+        try #require(delivery.version == (scenario.separateChecks ? 3 : 2))
+        #expect(delivery.separateChecks == scenario.separateChecks)
         let text = delivery.question(for: .answer)
         try #require(Self.originals.allSatisfy { text.contains($0) })
         var consent = TurnSelection(revision: try #require(state.contextRevision))
@@ -274,7 +315,21 @@ struct ScopedInlineTests {
         let accepted = await service.store.snapshot()
         let pin = try #require(accepted.context.requests[claim.run.id])
         try pin.validateFormat()
-        try #require(pin.basisVersion == 8 && pin.permitsSubagents)
+        try #require(pin.basisVersion == (scenario.separateChecks ? 9 : 8) && pin.permitsSubagents)
+        #expect(pin.basis?.subagentVersion == 1)
+        #expect(pin.selection?.delivery == delivery)
+        if scenario.separateChecks {
+            // A stale or forged proposal cannot restore automatic planning
+            // on the direct pair, even before either child has dispatched.
+            var probe = accepted
+            #expect(throws: (any Error).self) {
+                try probe.reserveCall(UUID(), for: claim, purpose: .lookup, modelID: model.id)
+            }
+            #expect(probe.context.calls.isEmpty && probe.consumedLookups(for: claim.run.id) == 0)
+            var changed = pin
+            changed.basisVersion = 8
+            #expect(throws: StorageError.self) { try changed.validateFormat() }
+        }
         var unversioned = pin
         unversioned.basis?.subagentVersion = nil
         #expect(throws: StorageError.self) { try unversioned.validateFormat() }
@@ -282,6 +337,22 @@ struct ScopedInlineTests {
         downgraded.basisVersion = 5
         #expect(throws: StorageError.self) { try downgraded.validateFormat() }
 
+        if scenario == .openedPair {
+            // The journal and first handoff have distinct durability points.
+            let rows = (1...2).map {
+                SubagentProgress(id: UUID(), ordinal: $0, local: false, source: .message, sourceOrdinal: $0)
+            }
+            try await service.store.updateSubagent(claim, event: .spawn(rows))
+            let restarted = try await Self.open(host, route: route)
+            let summary = try #require(try await restarted.taskProgress(claim.run.id, after: 0, deviceID: peer).summary)
+            #expect(summary.status == .failed)
+            #expect(await restarted.store.snapshot().context.calls.isEmpty)
+            #expect(try await restarted.store.claimQueuedReply() == nil)
+            await #expect(throws: (any Error).self) {
+                try await restarted.resumeTask(claim.run.id, after: summary.sequence, deviceID: peer)
+            }
+            return
+        }
         if [Scenario.beforeDispatch, .reviewInterrupted, .legacyWaitAfterPlan].contains(scenario) {
             let id = claim.run.id
             if scenario != .beforeDispatch {
@@ -335,8 +406,14 @@ struct ScopedInlineTests {
         }
         let gateway = ModelGateway(host: host, store: service.store, chatGPT: service.chatGPT,
                                    localModels: service.localModels, client: Self.transport(receiver, route: route))
-        let status = await AgentRuntime(claim, gateway: gateway, notifications: ReplyNotifications(),
-            registry: ComponentRegistry(workspace: host.directory), useLoop: true).run()
+        let runtime = AgentRuntime(claim, gateway: gateway, notifications: ReplyNotifications(),
+            registry: ComponentRegistry(workspace: host.directory), useLoop: true)
+        if scenario == .separateInterrupted {
+            try await Self.verifyInterruptedPair(runtime, receiver: receiver, service: service,
+                                                 claim: claim, route: route, peer: peer)
+            return
+        }
+        let status = await runtime.run()
         let order = await receiver.calls
         let end = await service.store.snapshot()
         let calls = Array(end.context.calls.values)
@@ -358,12 +435,27 @@ struct ScopedInlineTests {
             #expect(order == (complete ? ["plan", "answer"] : ["plan"]))
             #expect(progress.events.allSatisfy { $0.subagents == nil })
         } else {
-            #expect(order.count == 5 && order.first == "plan")
-            #expect(Array(order.suffix(2)) == ["coordinate", "answer"])
+            if scenario.separateChecks {
+                #expect(Set(order.prefix(2)) == ["I1", "I2"])
+                let tail = Array(order.dropFirst(2))
+                #expect(tail == ["coordinate", "answer"] || (scenario == .separate && tail == ["answer"]))
+                #expect(calls.allSatisfy { $0.purpose != .lookup || $0.subagent != nil })
+                #expect((end.context.requests[claim.run.id]?.lookupCount ?? 0) == 0)
+                #expect(end.consumedLookups(for: claim.run.id) == 0)
+                #expect(end.subagentCalls(claim.run.id) == order.count - 1)
+            } else {
+                #expect(order.count == 5 && order.first == "plan")
+                #expect(Array(order.suffix(2)) == ["coordinate", "answer"])
+            }
             #expect(progress.events.contains { $0.subagents?.map(\.stage) == [.running, .running] })
             let children = try #require(progress.summary?.subagents)
             #expect(children.compactMap(\.sourceOrdinal) == [1, 2])
-            #expect(children.map(\.stage) == [.completed, scenario == .team ? .completed : .failed])
+            #expect(children.map(\.stage) == [.completed, scenario.secondFailure == nil ? .completed : .failed])
+            #expect(children.last?.failure == scenario.secondFailure)
+            if scenario == .separateFailure {
+                let missing = calls.filter { $0.receivedAt == nil }
+                #expect(missing.count == 1 && missing.first?.subagent?.id == children.last?.id)
+            }
             #expect(Set(calls.compactMap { $0.subagent?.id }) == Set(children.map(\.id)))
             #expect(children.allSatisfy { !$0.local && $0.round == 1 })
         }
@@ -379,6 +471,52 @@ struct ScopedInlineTests {
             #expect(view.messages.map(\.text) == (complete ? [text, Self.answer] : [text]))
             #expect(view.messages.allSatisfy { !$0.text.contains(Self.withheld) })
         }
+    }
+
+    /// Simulate process shutdown only after both outgoing requests reached
+    /// the transport. Join the previous worker before opening the same store.
+    private static func verifyInterruptedPair(_ runtime: AgentRuntime, receiver: Receiver, service: AidesService,
+                                              claim: ClaimedReply, route: SubagentFixture.Route, peer: UUID) async throws {
+        let task = claim.run.id
+        let before = try await withThrowingTaskGroup(of: WorkStatus.self) { group in
+            group.addTask { await runtime.run() }
+            try await receiver.bothPending()
+            let snapshot = await service.store.snapshot()
+            group.cancelAll()
+            let outcome = try await group.next()
+            try #require(outcome == .cancelled)
+            return snapshot
+        }
+        let calls = before.context.calls
+        try #require(calls.count == 2 && calls.values.allSatisfy {
+            $0.taskID == task && $0.attemptID == claim.owner.attemptID && $0.subagent?.id != nil &&
+                $0.purpose == .lookup && $0.dispatchedAt != nil && $0.receivedAt == nil
+        })
+        #expect(before.consumedLookups(for: task) == 0 && before.retryRequiresNewMessage(task))
+        let reopened = try await open(service.host, route: route)
+        let page = try await reopened.taskProgress(task, after: 0, deviceID: peer)
+        let last = try #require(page.summary)
+        try #require(last.status == .failed)
+        let children = try #require(last.subagents)
+        #expect(children.map(\.stage) == [.cancelled, .cancelled])
+        #expect(children.allSatisfy { $0.sentToCloud == true })
+        #expect(Set(children.map(\.id)) == Set(calls.values.compactMap { $0.subagent?.id }))
+        #expect(try await reopened.store.claimQueuedReply() == nil)
+        await #expect(throws: (any Error).self) {
+            try await reopened.resumeTask(task, after: last.sequence, deviceID: peer)
+        }
+        #expect(try await reopened.store.claimQueuedReply() == nil)
+        let restored = await reopened.store.snapshot()
+        #expect(restored.runs.first?.summary().error == RunSummary.reselectForNewMessage)
+        #expect(Set(restored.context.calls.keys) == Set(calls.keys))
+        for (id, row) in calls {
+            #expect(restored.context.calls[id]?.subagent == row.subagent)
+            #expect(restored.context.calls[id]?.receivedAt == nil)
+        }
+        #expect(restored.context.requests[task]?.selection?.delivery?.version == 3)
+        let chat = try #require(restored.chatState(for: peer).chats.first { $0.id == claim.chatID })
+        #expect(chat.messages.map(\.role) == [.user])
+        #expect(chat.messages.allSatisfy { !$0.text.contains(withheld) })
     }
 }
 #endif

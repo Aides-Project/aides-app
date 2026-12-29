@@ -25,14 +25,17 @@ package struct ComparisonDelivery: Equatable, Sendable, Codable {
     }
 
     package let version: Int
+    /// A required version prevents an older host from mistaking an
+    /// explicitly assigned pair for permission to decide for itself.
+    package var separateChecks: Bool { version == 3 }
     package let mode: Mode
     package let conditions: [Condition]
     /// Home reopens the two signed locations, never a client copy.
     package let originals: [String]
     private let sourceDigests: [String]
 
-    fileprivate init(mode: Mode, conditions: [Condition], originals: [String]) {
-        self.version = 2
+    fileprivate init(mode: Mode, conditions: [Condition], originals: [String], separateChecks: Bool) {
+        self.version = separateChecks ? 3 : 2
         self.mode = mode
         self.conditions = conditions
         self.originals = mode == .inline ? originals : []
@@ -50,6 +53,9 @@ package struct ComparisonDelivery: Equatable, Sendable, Codable {
         let focus: String
         switch role {
         case .planning:
+            if separateChecks {
+                return "Read-only comparison of two approved originals \(ids[0]) and \(ids[1]). Separate checks were requested."
+            }
             return "Read-only comparison of two approved originals \(ids[0]) and \(ids[1]). Decide whether independent checks would help."
         case .first: focus = "Check \(ids[0]) independently."
         case .second: focus = "Check \(ids[1]) independently."
@@ -67,7 +73,7 @@ package struct ComparisonDelivery: Equatable, Sendable, Codable {
 
     /// This does not authorize a model, route, lookup, source or retry.
     package func isValid(question: String, originals sources: [String], mode expected: Mode) -> Bool {
-        guard version == 2, mode == expected, sources.count == 2,
+        guard (version == 2 || version == 3), mode == expected, sources.count == 2,
               sources.allSatisfy(Self.validText), !sources[0].utf8.elementsEqual(sources[1].utf8),
               sourceDigests == sources.map(Self.digest),
               mode == .home ? originals.isEmpty : originals.elementsEqual(sources, by: { $0.utf8.elementsEqual($1.utf8) }),
@@ -95,6 +101,7 @@ package struct ComparisonDraft: Equatable, Sendable {
     package let slots: [String]
     package var choices: [ComparisonDelivery.Audience?]
     package let block: Block?
+    package var separateChecks = false
 
     package init(question: String, originals: [String], mode: ComparisonDelivery.Mode) {
         self.question = question
@@ -128,7 +135,7 @@ package struct ComparisonDraft: Equatable, Sendable {
             guard let choice, choice != .withheld else { return nil }
             return .init(text: text, audience: choice)
         }
-        let value = ComparisonDelivery(mode: mode, conditions: selected, originals: originals)
+        let value = ComparisonDelivery(mode: mode, conditions: selected, originals: originals, separateChecks: separateChecks)
         return value.isValid(question: value.question(for: .answer), originals: originals, mode: mode) ? value : nil
     }
 

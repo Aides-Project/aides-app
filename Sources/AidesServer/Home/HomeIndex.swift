@@ -289,7 +289,10 @@ extension ServerState {
         if homeAgent?.settings.enabled != false && conversationID == nil {
             result.research = researchSummaries(for: device)
             result.researchComparison = true
-            if SubagentGrant.available { result.researchSubagentVersion = HomeSubagentConsent.v2.version }
+            if SubagentGrant.available {
+                result.researchSubagentVersion = HomeSubagentConsent.v2.version
+                result.researchSeparateChecks = true
+            }
         }
         guard let ledger = homeAgent, ledger.workspace == workspaceID else { return result }
         result.settings = ledger.settings

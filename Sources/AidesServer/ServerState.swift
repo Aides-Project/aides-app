@@ -179,7 +179,7 @@ struct ServerState: Codable, Sendable {
         })
     }
 
-    mutating func recoverChatQueue() {
+    mutating func recoverChatQueue(startedPairs: Set<UUID> = []) {
         pruneAppleReviews(restarting:true)
         pruneMail(restarting:true)
         for task in interruptedFileHandoffs {
@@ -188,7 +188,8 @@ struct ServerState: Codable, Sendable {
             runs[index].error = "Private review expired. Start a new request."
             runs[index].updatedAt = .now
         }
-        for index in runs.indices where !runs[index].status.isTerminal && retryRequiresNewMessage(runs[index].id) {
+        for index in runs.indices where !runs[index].status.isTerminal &&
+            (startedPairs.contains(runs[index].id) || retryRequiresNewMessage(runs[index].id)) {
             transitionRun(at: index, to: .failed)
             runs[index].error = RunSummary.reselectForNewMessage
             runs[index].updatedAt = .now

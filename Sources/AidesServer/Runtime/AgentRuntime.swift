@@ -396,6 +396,12 @@ actor AgentRuntime {
         let requiresApproval = error is ApprovalExpired || error is CheckpointError
         let invalid = error is CheckpointError
         do {
+            let openedPair: Bool
+            if await gateway.store.snapshot().context.requests[claim.run.id]?.selection?.delivery?.separateChecks == true {
+                openedPair = try await gateway.store.inspect { _, tx in
+                    try TaskLedger(tx).summary(self.claim.run.id)?.subagentAttempt != nil
+                }
+            } else { openedPair = false }
             return try await gateway.store.update { state in
                 if self.claim.isHomeResearch {
                     let reason: String
@@ -414,7 +420,7 @@ actor AgentRuntime {
                     try state.stopReply(self.claim, status: .failed, reason: reason)
                     return WorkStatus.failed
                 }
-                if state.retryRequiresNewMessage(self.claim.run.id) {
+                if openedPair || state.retryRequiresNewMessage(self.claim.run.id) {
                     try state.stopReply(self.claim, status: .failed, reason: RunSummary.reselectForNewMessage)
                     return WorkStatus.failed
                 }

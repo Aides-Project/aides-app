@@ -2,6 +2,34 @@ import AidesCore
 import AidesExecution
 import Foundation
 
+extension HomeComparison {
+    // Explicit checks use the order approved by the user. A completed
+    // answer still needs both journal rows, even after a single stop.
+    static func separatePair(_ rows: [SubagentProgress]) -> Bool {
+        rows.count == 2 && rows.enumerated().allSatisfy { index, row in
+            row.source == .document && !row.local && row.round == 1 && row.continuation == nil &&
+                row.ordinal == index + 1 && row.sourceOrdinal == row.ordinal
+        }
+    }
+
+    static func separateOutcome(_ rows: [SubagentProgress], calls: [ModelCallRecord]) -> Bool {
+        let sent = calls.filter { $0.purpose == .lookup }
+        guard separatePair(rows), SubagentProgress.valid(rows, status: .completed),
+              !sent.isEmpty, sent.count <= rows.count,
+              Set(sent.compactMap { $0.subagent?.id }).count == sent.count else { return false }
+        for call in sent {
+            guard call.dispatchedAt != nil, let assignment = call.subagent,
+                  let row = rows.first(where: { $0.id == assignment.id }),
+                  row.sourceOrdinal == assignment.researchSource, row.round == assignment.round else { return false }
+        }
+        return rows.allSatisfy { row in
+            row.stage != .completed || sent.contains {
+                $0.subagent?.id == row.id && $0.receivedAt != nil && $0.researchResultDigest != nil
+            }
+        }
+    }
+}
+
 /// This capability exists only during this attempt. Never accept a raw prompt,
 /// a new source, or a child-selected destination from the model.
 enum HomeComparisonStep: Sendable {
@@ -34,6 +62,8 @@ enum HomeComparisonStep: Sendable {
         // Reconstruct each projection from the frozen, ordered delivery.
         // The planner can choose an original but cannot choose its audience.
         let delivery = grant.delivery
+        let separate = pin.requiresSeparateHomeChecks
+        guard separate == (delivery?.separateChecks == true) else { throw ObsoleteAttempt() }
         if let delivery {
             guard delivery.isValid(question: message.text, originals: materials.map(\.text), mode: .home),
                   delivery.question(for: .answer).utf8.elementsEqual(message.text.utf8) else {
@@ -51,11 +81,12 @@ enum HomeComparisonStep: Sendable {
         var blocks: [ContextBlock]
         switch self {
         case .plan:
+            guard !separate else { throw ObsoleteAttempt() }
             rules = delivery == nil ? HomeComparison.planner : HomeComparison.scopedPlanner
             question = delivery?.question(for: .planning) ?? message.text
             blocks = []
         case .check(let team, let job):
-            try team.validateReceipt(calls)
+            try team.validateReceipt(calls, separate: separate)
             let check = try team.assigned(job)
             guard job.progress.stage == .running, job.result == nil,
                   job.material == .document(materials[check.source - 1].source.id) else { throw ObsoleteAttempt() }
@@ -63,7 +94,10 @@ enum HomeComparisonStep: Sendable {
             question = delivery?.question(for: check.source == 1 ? .first : .second) ?? message.text
             blocks = [originals[check.source - 1]]
         case .answer(let team, let jobs):
-            try team.validateReceipt(calls)
+            try team.validateReceipt(calls, separate: separate)
+            if separate {
+                guard HomeComparison.separateOutcome(jobs.map(\.progress), calls: calls) else { throw ObsoleteAttempt() }
+            }
             rules = HomeComparison.synthesis(jobs)
             question = message.text
             blocks = try team.results(jobs, originals: originals, calls: calls)
@@ -106,6 +140,10 @@ enum HomeComparisonStep: Sendable {
     func checkLedger(_ ledger: TaskLedger, claim: ClaimedReply, in state: ServerState) throws {
         let record = try ledger.parent(claim, in: state)
         let rows = record.display.subagents ?? []
+        if state.context.requests[claim.run.id]?.requiresSeparateHomeChecks == true {
+            guard record.subagentAttempt == claim.owner.attemptID, HomeComparison.separatePair(rows)
+            else { throw ObsoleteAttempt() }
+        }
         switch self {
         case .plan:
             guard rows.isEmpty, record.subagentAttempt == nil else { throw ObsoleteAttempt() }

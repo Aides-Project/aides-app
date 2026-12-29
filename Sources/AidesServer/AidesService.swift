@@ -90,12 +90,25 @@ struct AidesService: Sendable {
             }
         }
         let recovered = await store.snapshot()
-        if recovered.runs.contains(where: {
+        // The explicit pair has no planner. The journal can open both
+        // jobs before either worker reaches dispatch.
+        let pendingPair = recovered.runs.contains {
+            !$0.status.isTerminal && recovered.context.requests[$0.id]?.selection?.delivery?.separateChecks == true
+        }
+        let startedPairs: Set<UUID> = pendingPair ? try await store.inspect { state, tx in
+            let ledger = TaskLedger(tx)
+            return try Set(state.runs.compactMap { run -> UUID? in
+                guard !run.status.isTerminal, state.context.requests[run.id]?.selection?.delivery?.separateChecks == true,
+                      try ledger.summary(run.id)?.subagentAttempt != nil else { return nil }
+                return run.id
+            })
+        } : []
+        if !startedPairs.isEmpty || recovered.runs.contains(where: {
             $0.status == .running || (!$0.status.isTerminal && recovered.retryRequiresNewMessage($0.id))
         }) || !recovered.interruptedMailApprovals.isEmpty ||
             !recovered.interruptedGmailReviews.isEmpty || !recovered.interruptedFileHandoffs.isEmpty {
             try await store.update { state in
-                state.recoverChatQueue()
+                state.recoverChatQueue(startedPairs: startedPairs)
                 state.context.replyRevision = state.app.revision + 1
                 state.revise()
             }

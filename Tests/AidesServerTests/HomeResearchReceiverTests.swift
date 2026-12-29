@@ -2035,3 +2035,265 @@ extension HomeResearchReceiverTests {
         }
     }
 }
+
+extension HomeResearchReceiverTests {
+    private func separateProposal(_ base: HomeResearchReview, swapped: Bool = false) throws -> HomeResearchProposal {
+        let p = base.proposal
+        let originals = try #require(base.materials).map(\.text)
+        var draft = ComparisonDraft(question: Self.scopedQuestion, originals: originals, mode: .home)
+        draft.choices = swapped
+            ? [.secondAndMain, .firstAndMain, .checksAndMain, .main, .withheld]
+            : [.firstAndMain, .secondAndMain, .checksAndMain, .main, .withheld]
+        draft.separateChecks = true
+        let delivery = try #require(draft.delivery)
+        try #require(delivery.version == 3 && delivery.separateChecks && delivery.originals.isEmpty)
+        return HomeResearchProposal(workspaceID: p.workspaceID, requestID: p.requestID, chatID: p.chatID,
+            modelID: p.modelID, question: delivery.question(for: .answer), sources: p.sources,
+            subagents: .v2, delivery: delivery)
+    }
+
+    private func separatePair(_ f: Fixture) async throws -> HomeResearchReview {
+        let base = try await HomeResearchComparisonTests.approvedReview(service: f.service, owner: f.owner.deviceID,
+            destination: f.target.id, modelID: f.route.modelID, question: ComparisonWire.question)
+        let proposal = try separateProposal(base)
+        let result = try await f.read(f.post("compare/scoped/preview", proposal), as: HomeResearchReview.self)
+        try #require(result.proposal == proposal && result.materials == base.materials && result.route == f.route)
+        #expect(!String(decoding: try AppJSON.encoder().encode(result), as: UTF8.self).contains("CanopyLane"))
+        return result
+    }
+
+    @Test func separateHomeApprovalCannotBeChangedIntoAPlannerCall() async throws {
+        let receiver = Receiver()
+        try await isolated(jobClient: receiver.client(.text), setupComparison: true) { f in
+            let automatic = try await scopedPair(f)
+            try #require(automatic.proposal.delivery?.version == 2)
+            let separate = try separateProposal(automatic)
+            let baseline = await f.service.store.snapshot()
+            // Each attempt uses the currently live token. No request has
+            // been accepted yet, so a stale-ticket or duplicate check alone
+            // cannot explain the denial.
+            let upgrade = try await f.post("compare/scoped/confirm", recipientReview(automatic, separate))
+            #expect(upgrade.status == .conflict)
+            let review = try await f.read(f.post("compare/scoped/preview", separate), as: HomeResearchReview.self)
+            try #require(review.proposal == separate)
+            let changed = try separateProposal(automatic, swapped: true)
+            for replacement in [automatic.proposal, changed] {
+                let response = try await f.post("compare/scoped/confirm", recipientReview(review, replacement))
+                #expect(response.status == .conflict)
+            }
+            let old = try await f.post("compare/subagents/confirm", review)
+            #expect(old.status == .badRequest)
+            let denied = await f.service.store.snapshot()
+            #expect(denied.runs.map(\.id) == baseline.runs.map(\.id))
+            #expect(Set(denied.context.calls.keys) == Set(baseline.context.calls.keys))
+            let summary = try await f.read(f.post("compare/scoped/confirm", review), as: HomeResearchSummary.self)
+            try #require(summary.status == .queued && summary.subagents == .v2 && summary.requestsSent == 0)
+            let stale = try await f.post("compare/scoped/confirm", automatic)
+            #expect(stale.status == .conflict)
+            // Claim in a disposable copy of the real persisted queue. A
+            // changed version, a valid V2 delivery or a receipt for a
+            // planner that never ran must not confer new authority.
+            let reopened = try await f.reopen()
+            var state = await reopened.store.snapshot()
+            let claim = try #require(try state.claimReply())
+            let pin = try #require(state.context.requests[summary.id])
+            let model = try #require(state.replyProfile(for: claim.run))
+            try #require(claim.run.id == summary.id && pin.basisVersion == 10 && pin.permitsResearchSubagents)
+            try claim.validate(in: state, model: model)
+            try state.validateComparisonCalls()
+            for variant in [automatic.proposal, changed] {
+                var damaged = state
+                damaged.context.requests[summary.id]?.homeResearch?.delivery = variant.delivery
+                #expect(throws: (any Error).self) { try claim.validate(in: damaged, model: model) }
+            }
+            var downgraded = state
+            downgraded.context.requests[summary.id]?.basisVersion = 7
+            #expect(throws: (any Error).self) { try claim.validate(in: downgraded, model: model) }
+            #expect(throws: (any Error).self) { try HomeComparisonStep.plan.context(claim, in: state) }
+            let planner = SubagentDispatch(id: nil, round: 1, digest: String(repeating: "a", count: 64), researchSource: 0)
+            let call = UUID()
+            var attempted = state
+            #expect(throws: (any Error).self) {
+                try attempted.reserveCall(call, for: claim, purpose: .lookup, modelID: model.id, subagent: planner)
+            }
+            #expect(attempted.context.calls[call] == nil)
+            var forged = state
+            var row = ModelCallRecord(owner: claim.owner, purpose: .lookup, modelID: model.id)
+            row.dispatchedAt = .now
+            row.receivedAt = .now
+            row.researchResultDigest = try TaskBasis.fingerprint(["action": "solo"])
+            #expect(throws: (any Error).self) {
+                try row.bindSubagent(planner, id: call, pin: pin)
+                forged.context.calls[call] = row
+                try forged.validateComparisonCalls()
+            }
+            #expect(receiver.sent.isEmpty && state.context.calls.values.allSatisfy { $0.taskID != summary.id })
+        }
+    }
+
+    enum SeparateRun: CaseIterable, Sendable {
+        case firstReturnsFirst, secondReturnsFirst, stopSecond, interrupt, revokeFirst, revokeSecond
+        var withdrawn: Bool { self == .revokeFirst || self == .revokeSecond }
+        var finishes: Bool { !withdrawn && self != .interrupt }
+    }
+
+    /// For both successful checks reuse the V2 receiver's comparisons of
+    /// decoded text, signed originals, individual conditions and quoted
+    /// report fragments. A planner request is a failure even if cancelled.
+    private static func separateResponse(_ body: Data, wire: ScopedWire, mode: SeparateRun) async throws -> String {
+        let fields = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        let rules = try #require(fields["instructions"] as? String)
+        let check = HomeComparison.instructions + "\n" + HomeComparison.Focus.constraints.instruction
+        try #require(rules == check || rules.hasPrefix(ServerState.comparisonRules))
+        if rules == check { return try await wire.reply(body) }
+        try #require(mode.finishes)
+        guard mode == .stopSecond else { return try await wire.reply(body) }
+        try #require(rules.contains("1 of 2 subtask reports") && rules.contains("S2 no usable report"))
+        var request = URLRequest(url: URL(fileURLWithPath: "/"))
+        request.httpBody = body
+        let frame = try Flagship.Frame(request)
+        let originals = frame.blocks.filter { $0.kind == .reference }
+        #expect(frame.offers.isEmpty && originals.map(\.citation) == ["S1", "S2"])
+        #expect(originals.map(\.text) == wire.originals)
+        let text = String(decoding: body, as: UTF8.self)
+        #expect(!text.contains("CanopyLane") && !text.contains("SecondFinding") && text.contains("FirstFinding"))
+        let input = try #require(fields["input"] as? [[String: Any]])
+        let parts = try #require(input.last?["content"] as? [[String: String]])
+        #expect(parts.last?["text"] == wire.delivery.question(for: .answer))
+        return "S1 lists June 6. The S2 check stopped. Its original lists June 9."
+    }
+
+    @Test(arguments: SeparateRun.allCases)
+    func separateHomeStartsBothChecksWithoutAPlanner(_ mode: SeparateRun) async throws {
+        let selected = Mutex<ScopedWire?>(nil)
+        let receiver = Receiver(handoff: { body in
+            let wire = try #require(selected.withLock { $0 })
+            return try await Self.separateResponse(body, wire: wire, mode: mode)
+        })
+        try await isolated(jobClient: receiver.client(.text), setupComparison: true) { f in
+            let review = try await separatePair(f)
+            let wire = try ScopedWire(review, solo: false)
+            selected.withLock { $0 = wire }
+            let receipt = try await f.read(f.post("compare/scoped/confirm", review), as: HomeResearchSummary.self)
+            let id = receipt.id
+            try #require(receipt.requestsSent == 0 && receipt.subagents == .v2 && receiver.sent.isEmpty)
+            let queued = await f.service.store.snapshot()
+            let pin = try #require(queued.context.requests[id])
+            try #require(pin.homeResearch?.delivery == review.proposal.delivery && pin.basisVersion == 10)
+            let worker = Task { await f.service.jobs.start() }
+            do {
+                try await waitUntil { await wire.waiting == [1, 2] }
+                let progress = try await f.service.taskProgress(id, after: 0, deviceID: f.owner.deviceID)
+                let rows = try #require(progress.summary?.subagents)
+                let attempt = try #require(progress.summary?.attemptID)
+                try #require(rows.map(\.sourceOrdinal) == [1, 2] && rows.map(\.stage) == [.running, .running])
+                let live = await f.service.store.snapshot()
+                let calls = live.context.calls.values.filter { $0.taskID == id }
+                try #require(calls.count == 2 && receiver.sent.count == 2)
+                for child in rows {
+                    let call = try #require(calls.first { $0.subagent?.id == child.id })
+                    #expect(call.purpose == .lookup && call.subagent?.researchSource == child.sourceOrdinal)
+                    #expect(call.attemptID == attempt && call.dispatchedAt != nil && call.receivedAt == nil)
+                }
+                try live.validateComparisonCalls()
+                let pending = try await f.detail(receipt.reference)
+                #expect(pending.summary.requestsSent == 2 && pending.summary.status == .running && pending.answer == nil)
+
+                if mode == .stopSecond {
+                    _ = try await f.service.cancelSubagent(id, child: rows[1].id,
+                        input: .init(attemptID: attempt, round: rows[1].round), deviceID: f.owner.deviceID)
+                    try await waitUntil { await wire.waiting == [1] }
+                    await wire.release(1)
+                } else if mode != .interrupt {
+                    // Arrival order cannot determine scope. In the withdrawal
+                    // cases the first source already has a matched report and
+                    // the second is still in flight. Either revocation wins.
+                    let early = mode == .secondReturnsFirst ? 2 : 1
+                    let late = 3 - early
+                    await wire.release(early)
+                    try await waitUntil {
+                        let state = await f.service.store.snapshot()
+                        return state.context.calls.values.contains {
+                            $0.taskID == id && $0.subagent?.id == rows[early - 1].id &&
+                                $0.receivedAt != nil && $0.researchResultDigest != nil
+                        }
+                    }
+                    #expect(await wire.waiting == [late])
+                    #expect(receiver.sent.count == 2)
+                    if mode.withdrawn {
+                        let pair = try #require(review.proposal.sources)
+                        let chat = try #require(pair[mode == .revokeFirst ? 0 : 1].chat)
+                        for enabled in [false, true] {
+                            try await f.service.store.update { state in
+                                try state.editMemory(.init(state.contextRevision ?? 0, .automatic(.chat(chat), enabled)),
+                                                     device: f.peer.deviceID)
+                            }
+                        }
+                    }
+                    await wire.release(late)
+                }
+                if mode != .interrupt {
+                    try await waitUntil {
+                        await f.service.store.snapshot().runs.first { $0.id == id }?.status.isTerminal == true
+                    }
+                }
+            } catch {
+                worker.cancel()
+                await worker.value
+                throw error
+            }
+            worker.cancel()
+            await worker.value
+            try await waitUntil { await wire.waiting.isEmpty }
+
+            let reopened = try await f.reopen()
+            let saved = await reopened.store.snapshot()
+            let final = saved.context.calls.values.filter { $0.taskID == id }
+            let checks = final.filter { $0.purpose == .lookup }
+            let count = mode.finishes ? 3 : 2
+            try saved.validateComparisonCalls()
+            #expect(final.count == count && receiver.sent.count == count)
+            #expect(final.allSatisfy { $0.dispatchedAt != nil && $0.modelID == review.route.modelID })
+            #expect(checks.count == 2 && Set(checks.compactMap { $0.subagent?.researchSource }) == [1, 2])
+            #expect(Set(checks.compactMap { $0.subagent?.id }).count == 2)
+            #expect(final.filter { $0.purpose == .reply }.count == (mode.finishes ? 1 : 0))
+            #expect(saved.runs.filter { $0.submissionID == review.proposal.requestID }.map(\.id) == [id])
+            #expect(saved.agentReceipts(id).isEmpty && saved.handoffs == nil)
+            let chat = try #require(saved.app.chats.first { $0.id == f.target.id })
+            #expect(!chat.messages.contains { $0.text.contains("CanopyLane") })
+            let message = chat.messages.first { $0.id == id }
+            #expect((message != nil) == mode.finishes)
+            if mode.withdrawn {
+                await #expect(throws: (any Error).self) {
+                    try await reopened.researchConfirm(review, device: f.owner.deviceID)
+                }
+                await #expect(throws: (any Error).self) {
+                    try await reopened.researchDetail(receipt.reference, device: f.owner.deviceID)
+                }
+                #expect(saved.context.requests[id]?.homeResearch?.answerDigest == nil)
+            } else {
+                let repeated = try await reopened.researchConfirm(review, device: f.owner.deviceID)
+                #expect(repeated.reference == receipt.reference && repeated.subagents == .v2 && repeated.requestsSent == count)
+                #expect(repeated.status == (mode.finishes ? .completed : .failed))
+                let detail = try await reopened.researchDetail(receipt.reference, device: f.owner.deviceID)
+                #expect(detail.answer == message?.text && detail.question == review.proposal.question)
+                let progress = try await reopened.taskProgress(id, after: 0, deviceID: f.owner.deviceID)
+                let rows = try #require(progress.summary?.subagents)
+                #expect(rows.map(\.sourceOrdinal) == [1, 2])
+                switch mode {
+                case .stopSecond:
+                    #expect(rows.map(\.stage) == [.completed, .cancelled])
+                    #expect(rows.last?.sentToCloud == true && detail.comparisonRecord == .firstOnly)
+                case .interrupt:
+                    #expect(rows.map(\.stage) == [.cancelled, .cancelled])
+                    #expect(repeated.outcomeUnknown == true && detail.comparisonRecord == nil)
+                default:
+                    #expect(rows.map(\.stage) == [.completed, .completed] && detail.comparisonRecord == .both)
+                    #expect(detail.answer == ComparisonWire.answer)
+                    #expect(final.allSatisfy { $0.receivedAt != nil && $0.inputTokens == 41 && $0.outputTokens == 12 })
+                }
+            }
+            #expect(try await reopened.store.claimQueuedReply() == nil)
+        }
+    }
+}

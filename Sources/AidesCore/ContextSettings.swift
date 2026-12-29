@@ -284,6 +284,7 @@ public struct ContextOptions: Codable, Sendable {
     /// A missing or unknown version must never enable the cloud control.
     public var subagentVersion: Int?
     package var comparisonVersion: Int?
+    package var supportsSeparateChecks: Bool?
     public let supportsWorkspaceSearch: Bool?
     public let supportsSelectedOnly: Bool?
     public let supportsMessageOnly: Bool?

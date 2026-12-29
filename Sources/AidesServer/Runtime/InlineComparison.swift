@@ -39,25 +39,19 @@ extension TurnPreparation {
               !state.context.calls.values.contains(where: { $0.taskID == claim.run.id }),
               try await !gateway.store.hasPriorSubagents(claim) else { throw ObsoleteAttempt() }
         try claim.validate(in: state, model: model)
-        let parent = try InlineComparisonStep.planning.plan(claim, model: model, in: state)
+        guard let delivery = state.context.requests[claim.run.id]?.selection?.delivery else { throw ObsoleteAttempt() }
+        let parent = try InlineComparisonStep.sessionParent(claim, model: model, in: state)
         let team = SubagentSession(runtime: self, model: model, parent: parent, deadline: clock.now() + .seconds(90))
-        let proposal = try team.inlinePolicy(.planning, in: state)
-        let output = try await team.receive(proposal)
-        guard let fields = try? SubagentProtocol.object(output) else { throw ModelExecutionError.unexpectedResponse }
-        let digest = try TaskBasis.fingerprint(fields)
-        guard let decision = try InlineComparisonChoice.lookup(digest: digest) else {
-            throw ModelExecutionError.unexpectedResponse
-        }
-        let live = await gateway.store.snapshot()
-        try proposal.validate(live)
-        guard live.context.calls.values.contains(where: {
-            $0.taskID == claim.run.id && $0.attemptID == claim.owner.attemptID && $0.modelID == model.id &&
-                $0.purpose == .lookup && $0.subagent == nil && $0.receivedAt != nil && $0.inlineResultDigest == digest
-        }) else { throw ObsoleteAttempt() }
         let results: [SubagentJob]
-        switch decision {
-        case .solo: results = []
-        case .team: results = try await team.runInlineChecks()
+        if delivery.separateChecks {
+            // Explicitly approved pair. There is no planner reservation or
+            // model decision to infer, account for or replay on recovery.
+            results = try await team.runInlineChecks()
+        } else {
+            switch try await team.inlineChoice(in: state) {
+            case .solo: results = []
+            case .team: results = try await team.runInlineChecks()
+            }
         }
         try Task.checkCancellation()
         let final = await gateway.store.snapshot()
@@ -71,6 +65,23 @@ extension TurnPreparation {
 }
 
 extension SubagentSession {
+    fileprivate func inlineChoice(in state: ServerState) async throws -> InlineComparisonChoice {
+        let proposal = try inlinePolicy(.planning, in: state)
+        let output = try await receive(proposal)
+        guard let fields = try? SubagentProtocol.object(output) else { throw ModelExecutionError.unexpectedResponse }
+        let digest = try TaskBasis.fingerprint(fields)
+        guard let decision = try InlineComparisonChoice.lookup(digest: digest) else {
+            throw ModelExecutionError.unexpectedResponse
+        }
+        let live = await store.snapshot()
+        try proposal.validate(live)
+        guard live.context.calls.values.contains(where: {
+            $0.taskID == claim.run.id && $0.attemptID == claim.owner.attemptID && $0.modelID == model.id &&
+                $0.purpose == .lookup && $0.subagent == nil && $0.receivedAt != nil && $0.inlineResultDigest == digest
+        }) else { throw ObsoleteAttempt() }
+        return decision
+    }
+
     func inlinePolicy(_ step: InlineComparisonStep, in state: ServerState) throws -> DispatchPolicy {
         try claim.validate(in: state, model: model)
         let plan = try step.plan(claim, model: model, in: state)

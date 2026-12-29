@@ -42,8 +42,8 @@ extension ComparisonDelivery {
 extension ContextRequest {
     func permitsApprovedInputs(_ basis: TaskBasis) -> Bool {
         guard let delivery = selection?.delivery else { return !basis.blocksDiscovery && !basis.isolated }
-        guard basisVersion == 8, selection?.scopedComparisonOnly == true,
-              delivery.version == 2, basis.lookupScope == .messageOnly,
+        guard basisVersion == authorizationVersion, selection?.scopedComparisonOnly == true,
+              (delivery.version == 2 || delivery.version == 3), basis.lookupScope == .messageOnly,
               basis.recall == .excluded, basis.workspaceRead == nil, basis.operationGrants == nil,
               basis.selectedConnectors == nil, basis.notes.isEmpty, basis.bindings.isEmpty,
               basis.documents.isEmpty, basis.packages.isEmpty, basis.deviceDigest == nil,

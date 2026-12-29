@@ -164,18 +164,23 @@ extension StateStore where State == ServerState {
                   let pin = state.context.requests[claim.run.id], (claim.isHomeResearch ? pin.permitsResearchSubagents : pin.permitsSubagents), pin.steering.sequence == 0,
                   let model = state.replyProfile(for: claim.run) else { throw ObsoleteAttempt() }
             try claim.validate(in: state, model: model)
-            if pin.selection?.delivery != nil {
+            if let delivery = pin.selection?.delivery {
                 switch event {
                 case .spawn(let items):
                     let calls = state.context.calls.values.filter { $0.taskID == claim.run.id }
                     guard previous.subagentAttempt == nil, previous.display.subagents == nil,
-                          TaskLedger.inlinePair(items), calls.allSatisfy({
-                              $0.attemptID == claim.owner.attemptID && $0.subagent == nil &&
-                              ($0.purpose == .lookup || $0.inlineReviewFor == .lookup)
-                          }), let planner = calls.first(where: { $0.purpose == .lookup }),
-                          planner.modelID == pin.modelID, planner.dispatchedAt != nil, planner.receivedAt != nil,
-                          try InlineComparisonChoice.lookup(digest: planner.inlineResultDigest) == .team
-                    else { throw ObsoleteAttempt() }
+                          TaskLedger.inlinePair(items) else { throw ObsoleteAttempt() }
+                    if delivery.separateChecks {
+                        guard calls.isEmpty, (pin.lookupCount ?? 0) == 0 else { throw ObsoleteAttempt() }
+                    } else {
+                        guard calls.allSatisfy({
+                            $0.attemptID == claim.owner.attemptID && $0.subagent == nil &&
+                            ($0.purpose == .lookup || $0.inlineReviewFor == .lookup)
+                        }), let planner = calls.first(where: { $0.purpose == .lookup }),
+                            planner.modelID == pin.modelID, planner.dispatchedAt != nil, planner.receivedAt != nil,
+                            try InlineComparisonChoice.lookup(digest: planner.inlineResultDigest) == .team
+                        else { throw ObsoleteAttempt() }
+                    }
                 case .finish(let id, .completed, let round):
                     guard state.context.calls.values.contains(where: {
                         $0.taskID == claim.run.id && $0.attemptID == claim.owner.attemptID &&
@@ -191,11 +196,27 @@ extension StateStore where State == ServerState {
                 case .spawn(let items):
                     guard previous.display.subagents == nil, items.count == 2,
                           items.allSatisfy({ $0.source == .document }),
-                          Set(items.compactMap(\.sourceOrdinal)) == [1, 2],
+                          Set(items.compactMap(\.sourceOrdinal)) == [1, 2] else { throw ObsoleteAttempt() }
+                    if pin.requiresSeparateHomeChecks {
+                        // The approved fixed pair is the first step. Recovery
+                        // may not recreate either row after any handoff.
+                        guard previous.subagentAttempt == nil, HomeComparison.separatePair(items),
+                              !state.context.calls.values.contains(where: { $0.taskID == claim.run.id })
+                        else { throw ObsoleteAttempt() }
+                    } else {
+                        guard state.context.calls.values.contains(where: {
+                            $0.taskID == claim.run.id && $0.attemptID == claim.owner.attemptID &&
+                            $0.purpose == .lookup && $0.subagent?.researchSource == 0 &&
+                            $0.receivedAt != nil && $0.researchResultDigest != nil
+                        }) else { throw ObsoleteAttempt() }
+                    }
+                case .finish(let id, .completed, let round) where pin.requiresSeparateHomeChecks:
+                    guard let row = previous.display.subagents?.first(where: { $0.id == id }),
                           state.context.calls.values.contains(where: {
                               $0.taskID == claim.run.id && $0.attemptID == claim.owner.attemptID &&
-                              $0.purpose == .lookup && $0.subagent?.researchSource == 0 &&
-                              $0.receivedAt != nil && $0.researchResultDigest != nil
+                              $0.modelID == pin.modelID && $0.purpose == .lookup && $0.subagent?.id == id &&
+                              $0.subagent?.researchSource == row.sourceOrdinal && $0.subagent?.round == round &&
+                              $0.dispatchedAt != nil && $0.receivedAt != nil && $0.researchResultDigest != nil
                           }) else { throw ObsoleteAttempt() }
                 case .nextPage, .followUp: throw ObsoleteAttempt()
                 default: break

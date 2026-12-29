@@ -162,9 +162,11 @@ extension ServerState {
     /// any order. Local reviews use the same slots on a separate model.
     private func validateInlineCalls(_ rows: [ModelCallRecord], pin: ContextRequest) throws {
         let invalid = StorageError("Invalid or repeated inline comparison call.")
-        guard pin.selection?.delivery != nil, pin.homeResearch == nil, pin.basisVersion == 8,
+        guard let delivery = pin.selection?.delivery, delivery.mode == .inline, pin.homeResearch == nil,
+              delivery.version == 2 || delivery.version == 3, pin.basisVersion == pin.authorizationVersion,
               let basis = pin.basis, basis.subagentVersion == SubagentGrant.version,
-              rows.count <= 10, Set(rows.map(\.attemptID)).count == 1 else { throw invalid }
+              rows.count <= (delivery.separateChecks ? 8 : 10), Set(rows.map(\.attemptID)).count == 1
+        else { throw invalid }
         let reviewer = basis.target.provider.isLocal ? nil : basis.reviewer
         var calls = [InlineCallSlot: ModelCallRecord]()
         var reviews = [InlineCallSlot: ModelCallRecord]()
@@ -187,7 +189,9 @@ extension ServerState {
                     slot = .child(id)
                 } else { slot = .coordinate }
             } else {
-                guard row.subagentSeal == nil, operation == .lookup || operation == .reply else { throw invalid }
+                // A direct pair has no planner, not even a local review of one.
+                guard row.subagentSeal == nil,
+                      operation == .reply || (!delivery.separateChecks && operation == .lookup) else { throw invalid }
                 slot = operation == .lookup ? .plan : .answer
             }
             if row.purpose == .review {
@@ -204,6 +208,9 @@ extension ServerState {
                 else { throw invalid }
             }
         }
+        // The reviewed delivery and the two ledger rows authorize the pair.
+        // Absent child calls can reflect cancellation before dispatch.
+        if delivery.separateChecks { return }
         guard !children.isEmpty || calls[.coordinate] != nil || reviews[.coordinate] != nil ||
                 calls[.answer] != nil || reviews[.answer] != nil else { return }
         guard let planner = calls[.plan], planner.receivedAt != nil,
@@ -227,7 +234,8 @@ extension ServerState {
         call.inlineReviewFor = reviewing
         if let dispatch { try call.bindSubagent(dispatch, id: id, pin: pin) }
         if purpose == .lookup && dispatch == nil {
-            guard consumedLookups(for: task) == 0 else { throw ObsoleteAttempt() }
+            guard pin.selection?.delivery?.separateChecks == false,
+                  consumedLookups(for: task) == 0 else { throw ObsoleteAttempt() }
             pin.lookupCount = 1
         }
         try validateInlineCalls(prior + [call], pin: pin)

@@ -446,6 +446,7 @@ func registerTurnRoutes(_ api: RoutesBuilder, service: AidesService) {
         if SubagentGrant.available {
             options.subagentVersion = SubagentGrant.version
             options.comparisonVersion = 2
+            options.supportsSeparateChecks = true
         }
         options.supportsShortInterval = options.supportsReviewedInterval
         if draft.reviewInterval != nil {

@@ -2,8 +2,8 @@ import AidesCore
 import AidesExecution
 import Foundation
 
-/// The planner sees the shared question and opaque source numbers. Only a
-/// closed vocabulary can cross into the two single-source requests.
+/// Optional planning and an explicit user request for two checks have
+/// distinct origins. Only a closed vocabulary can reach the two workers.
 struct HomeComparison: Sendable {
     enum Focus: String, Sendable, CaseIterable {
         case terms, amounts, schedule, constraints, evidence
@@ -22,7 +22,15 @@ struct HomeComparison: Sendable {
         let focus: Focus
     }
     let checks: [Check]
-    let receipt: String
+    /// Nil only for the fixed pair. Never synthesize a model decision or
+    /// planner receipt from an authorization the user granted directly.
+    let receipt: String?
+
+    init(separateFor pin: ContextRequest) throws {
+        guard pin.requiresSeparateHomeChecks, pin.permitsResearchSubagents else { throw ObsoleteAttempt() }
+        checks = [Check(source: 1, focus: .constraints), Check(source: 2, focus: .constraints)]
+        receipt = nil
+    }
 
     static let planner = """
     Home comparison planner. You have the question and the numbers of two approved originals S1 and S2.
@@ -71,8 +79,14 @@ struct HomeComparison: Sendable {
         return check
     }
 
-    func validateReceipt(_ calls: [ModelCallRecord]) throws {
-        guard calls.contains(where: {
+    func validateReceipt(_ calls: [ModelCallRecord], separate: Bool = false) throws {
+        if separate {
+            guard receipt == nil, checks.count == 2, checks[0].source == 1, checks[1].source == 2,
+                  checks.allSatisfy({ $0.focus == .constraints }),
+                  !calls.contains(where: { $0.subagent?.researchSource == 0 }) else { throw ObsoleteAttempt() }
+            return
+        }
+        guard let receipt, calls.contains(where: {
             $0.purpose == .lookup && $0.subagent?.researchSource == 0 &&
                 $0.receivedAt != nil && $0.researchResultDigest == receipt
         }) else { throw ObsoleteAttempt() }
@@ -163,10 +177,19 @@ struct HomeComparison: Sendable {
 
 extension SubagentSession {
     func compareOriginals(in state: ServerState) async throws -> DispatchPolicy {
-        let proposal = try researchPolicy(.plan, in: state)
-        let team = try HomeComparison(try await receive(proposal))
-        let live = await store.snapshot()
-        try proposal.validate(live)
+        guard let pin = state.context.requests[claim.run.id] else { throw ObsoleteAttempt() }
+        let team: HomeComparison
+        let live: ServerState
+        if pin.requiresSeparateHomeChecks {
+            try claim.validate(in: state, model: model)
+            team = try HomeComparison(separateFor: pin)
+            live = state
+        } else {
+            let proposal = try researchPolicy(.plan, in: state)
+            team = try HomeComparison(try await receive(proposal))
+            live = await store.snapshot()
+            try proposal.validate(live)
+        }
         guard let sources = live.context.requests[claim.run.id]?.selection?.workspaceSources, sources.count == 2
         else { throw ObsoleteAttempt() }
         let jobs = team.checks.enumerated().map { offset, check in
@@ -290,10 +313,13 @@ extension HomeComparison {
             guard let delivery else { return question }
             return .init(role: .user, text: delivery.question(for: role), sourceMessageID: question.sourceMessageID)
         }
-        try validate(ModelContext(applicationInstructions: delivery == nil ? planner : scopedPlanner,
-                                  currentMessage: message(.planning)))
+        let separate = delivery?.separateChecks == true
+        if !separate {
+            try validate(ModelContext(applicationInstructions: delivery == nil ? planner : scopedPlanner,
+                                      currentMessage: message(.planning)))
+        }
         for (index, block) in original.blocks.enumerated() {
-            for focus in Focus.allCases {
+            for focus in Focus.allCases where !separate || focus == .constraints {
                 try validate(ModelContext(applicationInstructions: instructions + "\n" + focus.instruction,
                     currentMessage: message(index == 0 ? .first : .second))
                     .including([block], localOnly: false, removalOrder: []))
