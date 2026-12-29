@@ -10,17 +10,6 @@ struct ChatSubmissionApproval: Equatable {
     var comparison: ChatComparisonGrant? = nil
     var whole: ChatWholeGrant? = nil
     var shared: ChatSharedSubagentGrant? = nil
-    private(set) var legacyLocalOptOut: ChatTurnTarget? = nil
-
-    // Some earlier hosts selected local subtasks by default. Veto those
-    // only for an existing, checked selection on a known legacy host.
-    mutating func declineLegacyLocalChecks(target: ChatTurnTarget, options: ContextOptions,
-                                          selection: TurnSelection) {
-        guard target.route.kind == .mlx, options.subagentVersion == 1, options.sharedSubagentVersion == nil,
-              selection.subagents == nil, selection.permitsSubagents(local: true),
-              target.accepts(selection, in: options) else { return }
-        legacyLocalOptOut = target
-    }
 }
 
 @MainActor
@@ -1324,6 +1313,44 @@ final class Workspace {
         return (intent, version)
     }
 
+    private func localSoloNotice(messageOnly: Bool = false) -> String {
+        if messageOnly {
+            return ccText("Draft kept. This host can’t guarantee a reply from just the local model. Update it or choose “This message only”, which skips chat history and lookups.",
+                          "草稿已保留。当前主机无法保证只由本地主模型回答。请更新主机，或选「仅本条消息」。选用后不读聊天历史，也不检索。")
+        }
+        return ccText("Draft kept. This host couldn’t confirm a reply from just the local model. Check the connection or update the host.",
+                      "草稿已保留。暂时无法确认仅由本地主模型回答。请检查连接或更新主机。")
+    }
+
+    /// Every host with implicit local teams advertised them from the same
+    /// capability check in context/options. Only unversioned older hosts
+    /// need a probe. It contains no draft, conversation text or file content.
+    private func localSoloAction(_ session: ServerClient, chat: Chat, source: UUID,
+                                 input: MessageRequest) async throws -> ChatRoutes.Action? {
+        guard input.expectedRoute.kind == .mlx, input.selection == nil,
+              input.attachments == nil, input.operation == nil, input.targetDevice == nil else { return nil }
+        if state.supportsLocalSolo { return .localReply }
+        let options: ContextOptions
+        do {
+            options = try await session.post(["context", "options"], body: OptionsRequest(chat))
+        } catch is CancellationError { throw CancellationError() }
+        catch { throw ServerError.response(status: 409, message: localSoloNotice()) }
+        try requireCurrentSession(session)
+        guard let current = state.chats.first(where: { $0.id == chat.id }), current.archivedAt == nil,
+              current.areaID == chat.areaID, current.projectID == chat.projectID,
+              chatRoutesSeen[source] == input.expectedRoute, input.expectedRoute.available(in: state),
+              turnSelections[source] == nil, files.targets[source] == nil, projectSelections[source] == nil
+        else { throw ChatModelProblem.changed }
+        switch (options.subagentVersion, options.sharedSubagentVersion) {
+        // Hosts before teams and the first explicitly reviewed builds
+        // both preserve nil selection without automatic delegation.
+        case (nil, nil), (1, 1): return .messages
+        default:
+            throw ServerError.response(status: 409,
+                message: localSoloNotice(messageOnly: options.supportsMessageOnly == true))
+        }
+    }
+
     private func submitMessage(in id: UUID, from source: UUID, _ input: MessageRequest,
                                comparison: ChatComparisonGrant?, whole: ChatWholeGrant?,
                                shared: ChatSharedSubagentGrant?) async throws {
@@ -1407,6 +1434,7 @@ final class Workspace {
         } else if input.selection?.sharedSubagentInput != nil || (comparison == nil && input.selection?.subagents == true) {
             throw ServerError.response(status: 409, message: ChatComparisonReview.changed)
         }
+        let localSolo = try await localSoloAction(session, chat: chat, source: source, input: input)
         var body = input
         body.requestID = attempt.requestID
         pendingSends[id] = PendingSend(attempt: attempt, comparison: comparison != nil || whole != nil || shared != nil,
@@ -1416,6 +1444,7 @@ final class Workspace {
             let action: ChatRoutes.Action
             if comparison != nil { action = .comparison }
             else if shared != nil { action = .shared }
+            else if let localSolo { action = localSolo }
             else if input.selection?.messageOnly == true { action = .messageOnly }
             else if input.selection?.selectedOnly == true { action = .selected }
             else { action = labels.isEmpty ? .messages : .attachments }
@@ -1429,6 +1458,9 @@ final class Workspace {
         } catch let ServerError.response(status, message) where (400..<500).contains(status) &&
             (status != 408 || (comparison == nil && shared == nil)) {
             pendingSends[id] = nil
+            if localSolo == .localReply, status == 404 || status == 405 {
+                throw ServerError.response(status: status, message: localSoloNotice())
+            }
             if shared != nil, status == 404 || status == 405 {
                 throw ServerError.response(status: status, message: ChatSharedSubagentReview.unsupported)
             }
@@ -1660,10 +1692,11 @@ final class Workspace {
             } else if selection?.subagents == true {
                 // Neither an old caller nor a retry can bypass either review.
                 throw ServerError.response(status: 409, message: ChatComparisonReview.changed)
-            } else if let legacy = approval?.legacyLocalOptOut, whole == nil,
-                      legacy.chatID == source, legacy.route == route, legacy.session == ChatSession(self),
-                      legacy.workspaceID == currentWorkspaceID, selection?.subagents == nil,
+            } else if route.kind == .mlx, whole == nil, selection?.subagents == nil,
                       selection?.permitsSubagents(local: true) == true {
+                // A paired host can be downgraded after its menu was loaded.
+                // Preserve the user's selection and veto implicit delegation
+                // on the outbound copy, even if the menu advertised opt-in.
                 sending?.subagents = false
             }
             guard !hasRetiredName(in: source), !hasRetiredName(in: chatID) else {

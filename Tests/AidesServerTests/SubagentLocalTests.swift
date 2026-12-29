@@ -270,7 +270,7 @@ struct SubagentLocalTests {
                 _ = try await service.message(in: chat.id, input: message(scenario.question, selection: invalid), deviceID: device)
                 Issue.record("Shared two recognized originals with a local team.")
             } catch let refusal as Abort {
-                try #require(refusal.status.code == 409 && refusal.reason == SharedSubagentGrant.notice)
+                try #require(refusal.status.code == 409 && refusal.reason == SharedSubagentGrant.pairNotice)
             }
             let rejected = await service.store.snapshot()
             try #require(rejected.context.calls.isEmpty && rejected.runs.isEmpty && rejected.context.requests.isEmpty)

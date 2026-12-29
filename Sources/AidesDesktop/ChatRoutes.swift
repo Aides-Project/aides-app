@@ -38,6 +38,7 @@ enum ChatRoutes: String {
         case messageOnly = "message-only"
         case comparison = "comparison-v2"
         case shared = "shared-checks"
+        case localReply = "local-reply"
         case followUp = "follow-ups"
         case withdrawFollowUp = "withdraw-follow-up"
     }

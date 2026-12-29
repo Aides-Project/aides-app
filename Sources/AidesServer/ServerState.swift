@@ -130,6 +130,7 @@ struct ServerState: Codable, Sendable {
     func chatState(for deviceID: UUID?) -> AppState {
         var chat = app
         chat.supportsExtendedAreaAppearance = true
+        chat.supportsLocalSolo = true
         chat.areas = app.areas
         chat.projects = app.projects.map { project in
             var result = project.forWorkspaceClient

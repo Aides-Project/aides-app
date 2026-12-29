@@ -13,7 +13,7 @@ enum SubagentFixture {
 
     // Only report an admission rejection when the disposable host has neither
     // accepted a run nor dispatched anything. Never retry with weaker consent.
-    enum AdmissionFailure: String, Error { case sharedInputRequired, grantRejected, sourceConflict, notAdmitted, notClaimed }
+    enum AdmissionFailure: String, Error { case sharedInputRequired, scopedInputRequired, grantRejected, sourceConflict, notAdmitted, notClaimed }
 
     struct Receipt: Encodable, Sendable {
         let id: UUID
@@ -115,6 +115,10 @@ enum SubagentFixture {
             // Match only the host's explicit read-only refusal. A generic
             // conflict (e.g. stale route) must never count as a grant check.
             if let abort = error as? Abort {
+                if abort.status.code == 409, abort.reason == SharedSubagentGrant.pairNotice,
+                   consent.sharedSubagentInput != nil, ComparisonDraft.inline(question) != nil {
+                    throw AdmissionFailure.scopedInputRequired
+                }
                 if abort.status.code == 409, abort.reason == SharedSubagentGrant.notice {
                     throw AdmissionFailure.sharedInputRequired
                 }

@@ -48,19 +48,28 @@ struct SubagentAPITests {
         }
     }
 
+    private static let proposal = #"{"spawn":[{"source":"I1","focus":"requirements"},{"source":"I2","focus":"requirements"}]}"#
+
+    private static func approvedRevisionChecks() throws -> ComparisonDelivery {
+        var draft = try #require(ComparisonDraft.inline(SubagentRevisionTests.question))
+        draft.shareAll()
+        return try #require(draft.delivery)
+    }
+
     @Test(arguments: [true, false])
     func typedRefusalsCannotOrderWorkOrBecomeEvidence(_ duringPlanning: Bool) async throws {
-        let result = try await SubagentFixture.observe(SubagentRevisionTests.question, grants: "none",
-            solo: false, clock: .init(), billing: .openai) { body, _ in
+        let delivery = try Self.approvedRevisionChecks()
+        let result = try await SubagentFixture.observe(delivery.question(for: .answer), grants: "none",
+            solo: false, clock: .init(), billing: .openai, delivery: delivery) { body, _ in
             let rules = try Self.instructions(body)
             let plan = rules.contains("\"spawn\"")
-            if plan && !duringPlanning { return .text(SubagentRevisionTests.proposal) }
+            if plan && !duringPlanning { return .text(Self.proposal) }
             if rules.contains("Subagent coordinator") { return .text(#"{"action":"wait"}"#) }
             if !plan && !rules.contains("Read-only subagent") {
                 #expect(!String(decoding: body, as: UTF8.self).contains("RefusedFinding"))
                 return .text("No verified reports.")
             }
-            let refusal = plan ? SubagentRevisionTests.proposal :
+            let refusal = plan ? Self.proposal :
                 #"{"report":"RefusedFinding","quotes":["posters"]}"#
             let response: [String: Any] = ["status": "completed", "output": [
                 ["type": "message", "role": "assistant", "content": [["type": "refusal", "refusal": refusal]]]
@@ -76,10 +85,14 @@ struct SubagentAPITests {
     }
 
     @Test func plannerAndWorkersAllUseResponses() async throws {
-        let report = try await SubagentFixture.observe(SubagentRevisionTests.question, grants: "none",
-            solo: false, clock: .init(), billing: .openai) { body, _ in
+        let delivery = try Self.approvedRevisionChecks()
+        let report = try await SubagentFixture.observe(delivery.question(for: .answer), grants: "none",
+            solo: false, clock: .init(), billing: .openai, delivery: delivery) { body, _ in
             let rules = try Self.instructions(body)
-            if rules.contains("\"spawn\"") { return .text(SubagentRevisionTests.proposal) }
+            if rules.contains("\"spawn\"") {
+                #expect(!String(decoding: body, as: UTF8.self).contains("posters"))
+                return .text(Self.proposal)
+            }
             if rules.contains("Read-only subagent") {
                 let wire = String(decoding: body, as: UTF8.self)
                 #expect(wire.contains("Monday") != wire.contains("Tuesday"))

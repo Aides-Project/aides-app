@@ -1,0 +1,285 @@
+#if DEBUG
+import AidesCore
+import AppKit
+import SwiftUI
+import Testing
+@testable import AidesDesktop
+
+/// Opt-in, process-local snapshots. The picker and the source bar run
+/// their normal SwiftUI tasks. No socket, model, or global input is used.
+@MainActor @Suite(.serialized)
+struct ChatInlineReviewScreensTests {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_INLINE_REVIEW_SCREENS"]?.isEmpty == false))
+    func reviewAndReturnToDraft() async throws {
+        let path = try #require(ProcessInfo.processInfo.environment["AIDES_INLINE_REVIEW_SCREENS"])
+        try #require(path.hasPrefix("/"))
+        let folder = URL(fileURLWithPath: path, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+
+        _ = NSApplication.shared
+        let application = AXUIElementCreateApplication(getpid())
+        var windows: CFTypeRef?
+        if AXUIElementCopyAttributeValue(application, kAXWindowsAttribute as CFString, &windows) != .success {
+            NSApplication.shared.finishLaunching()
+        }
+
+        let defaults = UserDefaults.standard, key = UserDefaults.argumentDomain
+        let prior = defaults.volatileDomain(forName: key)
+        defer { defaults.setVolatileDomain(prior, forName: key) }
+        for language in [AppLanguage.simplifiedChinese, .english] {
+            var domain = prior
+            domain["aides.language"] = language.rawValue
+            defaults.setVolatileDomain(domain, forName: key)
+            let name = "synthetic.inline-review." + UUID().uuidString
+            let preferences = try #require(UserDefaults(suiteName: name))
+            defer { preferences.removePersistentDomain(forName: name) }
+            let localization = DesktopLocalization(preferences: preferences)
+            localization.language = language
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.urlCache = nil
+            configuration.protocolClasses = [InlineReviewTransport.self]
+            let session = URLSession(configuration: configuration)
+            defer { session.invalidateAndCancel() }
+
+            try await DesktopLocalization.$shared.withValue(localization) {
+                try await ServerClient.$testSession.withValue(session) {
+                    try await capture(folder, zh: language == .simplifiedChinese, preferences: preferences)
+                }
+            }
+        }
+    }
+
+    private func capture(_ folder: URL, zh: Bool, preferences: UserDefaults) async throws {
+        var state = AppState()
+        let connection = CloudPreviewData.save(.chatGPTSubscription, to: &state)
+        let enabled = state.enableCloudConnection(connection)
+        try #require(enabled)
+        let model = try #require(state.chatModels.first { $0.connectionID == connection })
+        var room = Chat(title: zh ? "交货核对" : "Delivery dates", role: .task)
+        room.modelID = model.id
+        let chat = room
+        state.chats = [chat]
+        let workspace = Workspace()
+        workspace.testingAppleRegistry = { AppleServiceRegistry([]) }
+        defer { workspace.stopTestPeer() }
+        // Loopback preserves the fixture session in independent SwiftUI
+        // tasks. The test protocol intercepts every request to this URL.
+        let peer = try ServerClient(endpoint: ServerEndpoint("https://127.0.0.1:54731"),
+                                    credential: .init(token: "synthetic", deviceID: UUID()))
+        let cursor = SyncCursor(workspaceID: UUID(), generation: UUID(), position: 0)
+        try workspace.activateLoopbackPeer(.init(state: state, cursor: cursor, progress: []), using: peer, local: false)
+        workspace.files.stop()
+        let target = try #require(ChatTurnTarget(workspace, chat: chat, model: model))
+        var initial = target.initialSelection(7)
+        initial.lookup = true
+        workspace.chatRoutesSeen[chat.id] = target.route
+        workspace.turnSelections[chat.id] = initial
+        let draft = zh ? "请核对两份清单里的交货日期。" : "Check the delivery dates on both lists."
+        let recipient = ccText("Cloud recipient ", "云端接收方 ") + model.name + "\n" + state.billingLabel(for: model)
+        let priorPosts = InlineReviewTransport.messagePosts
+        let priorLoads = InlineReviewTransport.optionRequests
+        var choice = ChatInlineSubagentChoice()
+        var confirmations = 0
+        let picker = ChatContextPicker(workspace: workspace, chat: chat, model: model, target: target,
+            consume: { _ in Issue.record("This draft contains no mentions.") },
+            previewChecks: { selection, options in
+                ChatSharedSubagentReview(original: draft, target: target, approval: workspace.submissionApproval(for: chat),
+                    selection: selection, options: options, recipient: recipient,
+                    localHost: workspace.isLocalMode, protection: .init())
+            },
+            confirmChecks: { shown, current in
+                confirmations += 1
+                choice.confirm(shown, current: current)
+            })
+
+        let type = DesktopTypography(ui: DesktopTypography.uiRange.upperBound,
+                                     content: DesktopTypography.contentRange.upperBound)
+        let scheme: ColorScheme = zh ? .light : .dark
+        let prefix = zh ? "zh-light" : "en-dark"
+        @MainActor func styled(_ content: some View, _ height: CGFloat) -> AnyView {
+            AnyView(content.frame(width: 390, height: height)
+                .background(DesktopSurface.content(in: scheme))
+                .desktopColors().defaultAppStorage(preferences)
+                .environment(\.desktopTypography, type)
+                .environment(\.colorScheme, scheme)
+                .environment(\.locale, L10n.locale)
+                .font(type.uiFont(.body)))
+        }
+        let host = NSHostingView(rootView: styled(picker, 780))
+        let panel = NSPanel(contentRect: CGRect(x: 0, y: 0, width: 390, height: 780),
+                            styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.isReleasedWhenClosed = false
+        panel.alphaValue = 0
+        panel.ignoresMouseEvents = true
+        panel.appearance = NSAppearance(named: zh ? .aqua : .darkAqua)
+        panel.contentView = host
+        panel.orderBack(nil)
+        defer { panel.close() }
+
+        @MainActor func node(_ identifier: String) -> AnyObject? {
+            let app = AXUIElementCreateApplication(getpid())
+            var windows: CFTypeRef?
+            _ = AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &windows)
+            _ = host.accessibilityHitTest(panel.convertPoint(toScreen: .init(x: 24, y: 24)))
+            var seen = Set<ObjectIdentifier>(), pending: [AnyObject] = [host]
+            while let item = pending.popLast(), seen.count < 1800 {
+                guard seen.insert(ObjectIdentifier(item)).inserted else { continue }
+                if item.accessibilityIdentifier?() == identifier { return item }
+                pending += (item.accessibilityChildren?() ?? []).map { $0 as AnyObject }
+            }
+            return nil
+        }
+
+        @MainActor func settle(at location: Testing.SourceLocation = #_sourceLocation,
+                               _ ready: @MainActor () -> Bool) async throws {
+            for _ in 0..<50 {
+                try await Task.sleep(for: .milliseconds(50))
+                host.layoutSubtreeIfNeeded()
+                if ready() { return }
+            }
+            try #require(ready(), sourceLocation: location)
+        }
+
+        // Only scroll the form inside the synthetic panel. The action bar
+        // stays fixed and is included in both picker captures.
+        @MainActor func scroll(_ fraction: CGFloat, anchor: String? = nil, top: CGFloat = 0) {
+            var pending: [NSView] = [host], views = [NSScrollView]()
+            while let item = pending.popLast() {
+                if let scroll = item as? NSScrollView { views.append(scroll) }
+                pending += item.subviews
+            }
+            let scroll = views.max {
+                ($0.documentView?.bounds.height ?? 0) < ($1.documentView?.bounds.height ?? 0)
+            }
+            guard let scroll, let document = scroll.documentView else { return }
+            let clip = scroll.contentView
+            let distance = max(0, document.bounds.height - clip.bounds.height)
+            var offset = fraction * distance
+            if let anchor, let frame = node(anchor)?.accessibilityFrame?(), !frame.isEmpty {
+                let box = document.convert(panel.convertFromScreen(frame), from: nil)
+                if box.intersects(document.bounds) && document.isFlipped { offset = box.minY - top }
+            }
+            offset = min(distance, max(0, offset))
+            clip.scroll(to: CGPoint(x: 0, y: document.isFlipped ? offset : distance - offset))
+            scroll.reflectScrolledClipView(clip)
+        }
+
+        @MainActor func snapshot(_ suffix: String) async throws {
+            try await Task.sleep(for: .milliseconds(180))
+            host.layoutSubtreeIfNeeded()
+            try #require(abs(host.bounds.width - 390) < 0.5)
+            let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            let data = try #require(bitmap.representation(using: .png, properties: [:]))
+            try data.write(to: folder.appending(path: "\(prefix)-\(suffix).png"), options: .atomic)
+        }
+
+        try await settle { InlineReviewTransport.optionRequests > priorLoads && node("chat-context-use-once")?.isAccessibilityEnabled?() == true }
+        scroll(0.77, anchor: "chat-context-subagents", top: 30)
+        try await settle { node("chat-context-subagents") != nil }
+        let toggle = try #require(node("chat-context-subagents"))
+        if let control = toggle as? NSSwitch {
+            try #require(control.state == .off && control.isEnabled)
+            _ = control.accessibilityPerformPress() // NSSwitch can deliver the event and return false.
+        } else {
+            _ = toggle.accessibilityPerformPress?()
+        }
+        try await settle { node("chat-context-shared-draft") != nil }
+        let label = zh ? "仅本次允许按整条分工" : "Allow full-message sharing"
+        let action = try #require(node("chat-context-use-once"))
+        #expect(action.accessibilityLabel?() == label || action.accessibilityTitle?() == label)
+        #expect(!choice.active && confirmations == 0)
+        #expect(workspace.turnSelections[chat.id]?.subagents != true)
+        scroll(0.56, anchor: "chat-context-subagents", top: 14)
+        try await snapshot("scope")
+        scroll(0.91, anchor: "chat-context-shared-text", top: 290)
+        try await snapshot("preview")
+        let confirm = try #require(node("chat-context-use-once"))
+        try #require(confirm.accessibilityPerformPress?() == true)
+        try await settle { confirmations == 1 && choice.active }
+        let staged = try #require(workspace.turnSelections[chat.id])
+        #expect(staged.subagents == true && staged.lookup)
+        #expect(staged.sharedSubagentInput == nil && staged.delivery == nil)
+        #expect(InlineReviewTransport.messagePosts == priorPosts)
+
+        // Mount the actual toolbar and text field in their composer card.
+        // No production Send button is present in this fixture.
+        let sources = ChatTurnSources(), editor = ChatComposerFocus()
+        var reopened = false
+        let card = ChatComposerCard(focused: false) {
+            ChatTurnBar(workspace: workspace, chat: chat, target: target, sources: sources, editor: editor,
+                        document: .constant(nil), sharedConfirmed: choice.active) { _ in
+                reopened = true
+                choice.clear()
+            }
+            ChatComposerInput(text: .constant(draft), placeholder: "", fontSize: type.contentSize,
+                              send: { Issue.record("Review must not send.") }, focus: editor, sources: sources,
+                              presentSelection: nil)
+                .frame(height: 140)
+        }
+        host.rootView = styled(card, 340)
+        panel.setContentSize(CGSize(width: 390, height: 340))
+        try await settle { sources.loaded == target && node("chat-shared-checks-allowed") != nil && editor.field?.string == draft }
+        let live = choice.stillValid(target: target, localHost: workspace.isLocalMode, original: draft,
+            recipient: recipient, approval: workspace.submissionApproval(for: chat), selection: staged, options: sources.options)
+        try #require(live)
+        try await snapshot("returned")
+        let edited = choice.stillValid(target: target, localHost: workspace.isLocalMode, original: draft + "!",
+            recipient: recipient, approval: workspace.submissionApproval(for: chat), selection: staged, options: sources.options)
+        #expect(!edited)
+        let again = try #require(node("chat-subagent-review"))
+        try #require(again.accessibilityPerformPress?() == true)
+        try await settle { reopened }
+        #expect(!choice.active && confirmations == 1 && editor.field?.string == draft)
+        #expect(InlineReviewTransport.messagePosts == priorPosts && workspace.state.chats.first?.messages.isEmpty == true)
+    }
+}
+
+/// The session installs this protocol first for every URL. Unrelated
+/// long-polls remain pending until fixture teardown, without forwarding.
+private final class InlineReviewTransport: URLProtocol, @unchecked Sendable {
+    @MainActor static var optionRequests = 0
+    @MainActor static var messagePosts = 0
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+
+    private struct Delivery: Sendable {
+        let owner: InlineReviewTransport
+        @MainActor func run() { owner.deliver() }
+    }
+
+    override func startLoading() {
+        let delivery = Delivery(owner: self)
+        Task { @MainActor in delivery.run() }
+    }
+
+    @MainActor private func deliver() {
+        guard let url = request.url, url.host == "127.0.0.1", url.port == 54731 else {
+            client?.urlProtocol(self, didFailWithError: URLError(.unsupportedURL))
+            return
+        }
+        if request.httpMethod == "POST", url.path.hasPrefix("/api/v1/chats") || url.path.hasPrefix("/api/v1/threads") {
+            Self.messagePosts += 1
+            client?.urlProtocol(self, didFailWithError: URLError(.unsupportedURL))
+            return
+        }
+        guard request.httpMethod == "POST", url.path == "/api/v1/context/options" else { return }
+        Self.optionRequests += 1
+        var options = ContextOptions(revision: 7, items: [], supportsMessageOnly: true)
+        options.subagentVersion = 1
+        options.sharedSubagentVersion = 1
+        options.comparisonVersion = 2
+        guard let data = try? AppJSON.encoder().encode(options),
+              let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
+                                             headerFields: ["Content-Type": "application/json"]) else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+            return
+        }
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: data)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
+#endif
