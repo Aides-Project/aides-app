@@ -23,8 +23,16 @@ def distinct(items):
         raise ValueError
     return result
 
-def valid(row):
-    if not isinstance(row,dict) or set(row) != {"question","proposal"}:
+def valid(row,preview=False):
+    if not isinstance(row,dict):
+        return False
+    if preview:
+        if row.get("grants","both") not in ("tasks","notes","both","none"):
+            return False
+        if type(row.get("noLookup",False)) is not bool or row.get("noLookup") and row.get("grants")!="none":
+            return False
+        row={k:v for k,v in row.items() if k not in ("grants","noLookup")}
+    if set(row) != {"question","proposal"}:
         return False
     q, p = row["question"], row["proposal"]
     if not isinstance(q,str) or not 1 <= len(q.encode()) <= 2048 or not isinstance(p,dict):
@@ -40,6 +48,7 @@ def main():
     ap.add_argument("--sha256",required=True)
     ap.add_argument("--mirror",type=Path,required=True)
     ap.add_argument("--synthetic",type=Path,required=True)
+    ap.add_argument("--first-preview",action="store_true",help="Also estimate a synthetic proposal-only directory before the normal menu gate. Never execute.")
     args = ap.parse_args()
     if not args.mirror.is_dir():
         raise SystemExit("Missing fixture mirror.")
@@ -47,7 +56,7 @@ def main():
         content = stream.read(150001)
     try:
         rows = json.loads(content,object_pairs_hook=distinct)
-        if len(content)>150000 or not isinstance(rows,list) or not 1<=len(rows)<=100 or not all(map(valid,rows)):
+        if len(content)>150000 or not isinstance(rows,list) or not 1<=len(rows)<=100 or not all(valid(row,args.first_preview) for row in rows):
             raise ValueError
     except (ValueError,RecursionError):
         raise SystemExit("Invalid synthetic input.") from None
@@ -60,6 +69,9 @@ def main():
     env = {k:os.environ[k] for k in ("HOME","PATH","TMPDIR","LANG","LC_ALL","USER","LOGNAME") if k in os.environ}
     env.update(AIDES_REAL_COMPONENTS=str(args.mirror.resolve(strict=True)), AIDES_FLAGSHIP_MATRIX="synthetic",
                AIDES_FIELD_OBSERVATION="synthetic", AIDES_ENABLE_MLX="0", GIT_ALLOW_PROTOCOL="file")
+    if args.first_preview:
+        env["AIDES_FIRST_FIELD_PREVIEW"]="synthetic"
+    previews=set()
     seen = set()
     with tempfile.TemporaryDirectory(prefix="aides-column-observe-") as tmp:
         path = Path(tmp)/"cases.json"
@@ -67,6 +79,13 @@ def main():
         env["AIDES_FIELD_INPUT"] = str(path)
         with subprocess.Popen(cmd,env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True) as run:
             for line in run.stdout:
+                if args.first_preview:
+                    preview=re.fullmatch(r"field-preview n=(-?\d+) route=[A-Za-z]+ (?:sources=\d+ )?outcome=[A-Za-z]+ frames=0 receipts=0\n",line)
+                    if preview:
+                        if int(preview[1]) in previews:
+                            raise SystemExit("Duplicate preview.")
+                        previews.add(int(preview[1]))
+                        print(line,end='',flush=True)
                 match = re.fullmatch(r"field-observe n=(-?\d+) action=(?:ask|none|suggest) (?:[A-Za-z]+=[A-Za-z0-9]+ )+frames=0 receipts=0\n",line)
                 if match:
                     index = int(match[1])
@@ -74,7 +93,7 @@ def main():
                         raise SystemExit("Duplicate observation.")
                     seen.add(index)
                     print(line,end='',flush=True)
-    if run.returncode or seen != set(range(-7,len(rows))):
+    if run.returncode or (args.first_preview and previews!=seen) or seen != set(range(-7,len(rows))):
         raise SystemExit("Incomplete CPU observation. Check the bundle, fixture mirror and input shape.")
 
 if __name__ == "__main__":
