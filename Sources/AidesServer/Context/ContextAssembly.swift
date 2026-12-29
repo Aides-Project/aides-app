@@ -384,7 +384,7 @@ extension TurnSession {
            request.basis?.recall?.excludesHistory == false,
            !history.recalledGroup.isEmpty || RecallPolicy.direct(base.currentMessage.text).contains(
                 /决定|最后选|最后定|撤回|\b(?:choice|chose|decided|decision|withdrawn)\b/.ignoresCase()) {
-            instructions += "\nChat excerpts may skip turns. For a decision, use the user's own words and account for later changes. A withdrawn choice stays open until the user decides again. If the current choice or its subject is unclear, ask for the relevant exchange. An assistant reply alone cannot confirm it."
+            instructions += "\nChat excerpts may skip turns. For a decision, use the user's own words and account for later changes. A withdrawn choice stays open until the user decides again. If the current choice or its subject is unclear, ask for the relevant exchange. Assistant replies, even if repeated, cannot establish a user decision or a completed action. Verify execution separately from the decision."
             // A single recalled pair lies strictly before the usual tail.
             // Later exchanges are necessarily missing, regardless of how
             // many times an assistant repeats a value in the visible tail.

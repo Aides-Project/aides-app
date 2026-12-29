@@ -12,7 +12,7 @@ struct SubscriptionRecall {
         case questionSize, sensitive, negativeScope, notFollowUp, multipleIDs, weakSubject
         case named, numbered, inspected, discontinuity, textBudget, pairBudget, topicBoundary
         case ambiguousIDs, quotedHit, directHit, tooManyHits, noHit, singleNameHit
-        case sharedName, tiedNames, uniqueExactHit, anchors, linked, adjacentID
+        case sharedName, tiedNames, uniqueExactHit, qualifiedRevision, anchors, linked, adjacentID
         case groupBudget, tailOnly, unreplayable, selected, interveningRule
         case decisionUpdate, interveningQuestion, staleRevision, uncertainRevision, proposalDependency
     }
@@ -89,7 +89,7 @@ struct SubscriptionRecall {
     // require corroboration. Never fall back from a single precise hit to
     // a shorter shared suffix. Equally strong, inconsistent chains abstain.
     private static func namedSlots(_ candidates: [Int: String], question: String,
-                                   subject: HistoryQuery) -> Set<Int>? {
+                                   subject: HistoryQuery, turns: [[Message]]) -> Set<Int>? {
         guard (2...8).contains(candidates.count) else { emit(.singleNameHit); return nil }
         let keys = Set(subject.searchTerms)
         let words = HistoryQuery.orderedWords(question)
@@ -110,6 +110,12 @@ struct SubscriptionRecall {
             }
         }
         guard let winner else { emit(best == 0 ? .sharedName : .tiedNames); return nil }
+        if winner.count == 1, let i = winner.first,
+           candidates.count == 2, candidates[i + 1] != nil,
+           UserDecision.repeatsQualifiedSubject(in: turns, at: i, question: question, strongest: best) {
+            emit(.qualifiedRevision)
+            return [i, i + 1]
+        }
         guard winner.count >= 2 else { emit(.uniqueExactHit); return nil }
         return winner
     }
@@ -160,6 +166,38 @@ struct SubscriptionRecall {
             guard !line.contains(/如果|假如|假设|要是|据说|转述|例如|举例|\b(?:if|unless|suppose|assuming|reportedly)\b/),
                   !line.contains(/(?:^|[.!,;]\s*)(?:quote|example|excerpt)\s*[:：]|\b(?:said|wrote|says|writes|quoted|reported)\b|原话|写道|提到过/) else { return nil }
             return line
+        }
+
+        // With an attributive 的, the longest exact phrase can include both
+        // the owner and the field. A later user can make the owner the
+        // subject of a choice and name the field in the next clause. Bind
+        // both parts back to the *whole* original address, never a suffix.
+        static func repeatsQualifiedSubject(in turns: [[Message]], at i: Int,
+                                            question: String, strongest: Int) -> Bool {
+            let later = turns[i + 1][0]
+            guard (0...86400).contains(later.createdAt.timeIntervalSince(turns[i][1].createdAt)),
+                  let original = assertion(turns[i][0].text), let revision = assertion(later.text),
+                  question.contains(/我(?:们)?[^。！？?，,]{0,12}(?:选|定|决定)/) else { return false }
+            let clauses = revision.split { "，,。；;！!".contains($0) }
+            guard clauses.count >= 2,
+                  let change = clauses[0].wholeMatch(of: /([\p{L} ]{2,24}?)(?:我(?:们)?)?(?:最后|最终|现在|已(?:经)?)?(?:选[择定]?|决定用|改[用为成])([^的和与、或]{1,32})/),
+                  let target = clauses[1].wholeMatch(of: /(?:这|那)?(?:是|作为|用于)?([^的和与、或]{2,16})的(?:新|最终|最新)?(?:决定|选择|调整|改动)/)
+            else { return false }
+            let name = change.1.trimmingCharacters(in: .whitespaces)
+            let field = target.1.trimmingCharacters(in: .whitespaces)
+            let address = name + "的" + field
+            func regions(_ value: String) -> (before: Substring, after: Substring)? {
+                guard let match = value.range(of: address), !value[match.upperBound...].contains(address) else { return nil }
+                return (value[..<match.lowerBound], value[match.upperBound...])
+            }
+            guard !name.contains(/[的和与或]/), !field.contains(/[^\p{L} ]/),
+                  HistoryQuery.orderedWords(address).count == strongest,
+                  let asked = regions(question.lowercased()),
+                  let declared = regions(original) else { return false }
+            return asked.before.contains(/(?:^|[，,。！？?]|核对|确认|关于|查看|查|回顾|问)\s*$/) &&
+                asked.after.contains(/^\s*(?:$|[，,。！？?]|我|是|选|定)/) &&
+                declared.before.contains(/^我(?:们)?[^，,。；;]{0,16}(?:定|选|把|将|让|为|给)\s*$/) &&
+                declared.after.contains(/^\s*(?:[，,。；;]|先|暂|选|定|用|为|是|改)/)
         }
 
         static func commitment(_ text: String) -> Bool {
@@ -403,7 +441,7 @@ struct SubscriptionRecall {
         guard !candidates.isEmpty else { emit(.noHit); return nil }
         let anchors: Set<Int>
         if identifiers.isEmpty {
-            guard let named = Self.namedSlots(candidates, question: direct, subject: query) else { return nil }
+            guard let named = Self.namedSlots(candidates, question: direct, subject: query, turns: turns) else { return nil }
             anchors = named
         } else {
             anchors = Set(candidates.keys)
