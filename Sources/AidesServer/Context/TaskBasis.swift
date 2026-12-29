@@ -360,9 +360,9 @@ extension ContextRequest {
         // Check unresolved delivery boundaries before reporting a conflicting
         // selection. A precise ordinal in one clause cannot settle a second
         // request to withhold an unidentified passage.
-        if !local, lookup != .messageOnly,
-           let index = chat.messages.firstIndex(where: { $0.id == origin }),
-           TurnOmission.needsCloudRangeReview(message.text, prior: chat.messages[..<index]) {
+        if !local, let index = chat.messages.firstIndex(where: { $0.id == origin }),
+           TurnOmission.needsCloudRangeReview(message.text, prior: chat.messages[..<index],
+                                               messageOnly: lookup == .messageOnly) {
             throw Abort(.badRequest, reason: TurnOmission.cloudRangeNotice)
         }
         // A turn-specific veto is not permanent forgetting. An unscoped

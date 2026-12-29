@@ -51,10 +51,10 @@ struct DispatchPolicy: Sendable {
             // transfer checks. Validate the user's original, not a model
             // prompt, summary or output instruction, on restart as well.
             if !model.kind.isLocal, let pin = state.context.requests[claim.run.id],
-               pin.basis?.lookupScope != .messageOnly,
                let chat = state.app.chats.first(where: { $0.id == pin.scope.chatID }),
                let index = chat.messages.firstIndex(where: { $0.id == pin.origin }),
-               TurnOmission.needsCloudRangeReview(chat.messages[index].text, prior: chat.messages[..<index]) {
+               TurnOmission.needsCloudRangeReview(chat.messages[index].text, prior: chat.messages[..<index],
+                                                   messageOnly: pin.basis?.lookupScope == .messageOnly) {
                 throw StorageError(TurnOmission.cloudRangeNotice)
             }
             if let pin = state.context.requests[claim.run.id], pin.usesPreferredName {

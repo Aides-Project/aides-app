@@ -195,7 +195,8 @@ struct SubscriptionHistoryReplayTests {
         }
     }
 
-    private func replay(_ row: Story, window: Int, text: Bool, lookup: Bool = false, interval: Range<Int>? = nil, testSkippedPreview: Bool = false, messageOnly: Bool = false, pick: Reviewed? = nil) async throws -> Data {
+    private func replay(_ row: Story, window: Int, text: Bool, lookup: Bool = false, interval: Range<Int>? = nil, testSkippedPreview: Bool = false, messageOnly: Bool = false, pick: Reviewed? = nil,
+                        refusedDraft: String? = nil) async throws -> Data {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let start = ContinuousClock.now
@@ -230,6 +231,20 @@ struct SubscriptionHistoryReplayTests {
             stage = "reviewSelection"
             let registry = ComponentRegistry(workspace: host.directory)
             let device = row.peer == true ? peer : owner
+            if let refusedDraft {
+                let before = await service.store.snapshot()
+                do {
+                    _ = try await service.message(in:id,input:Self.message(refusedDraft,route:route),deviceID:device)
+                    throw Invalid.route
+                } catch let failure as Abort where failure.reason == TurnOmission.cloudRangeNotice {
+                    let after = await service.store.snapshot()
+                    guard before.runs.map(\.id) == after.runs.map(\.id),
+                          Set(before.context.calls.keys) == Set(after.context.calls.keys),
+                          before.app.chats.first(where: { $0.id == id })?.messages.map(\.id) ==
+                              after.app.chats.first(where: { $0.id == id })?.messages.map(\.id) else { throw Invalid.route }
+                    result["draftDeclined"] = true
+                }
+            }
             var reviewed = try await reviewedSelection(in: await service.store.snapshot(), chatID: id,
                                                        device: device, model: model, registry: registry, pick: pick)
             if let interval {
@@ -474,6 +489,7 @@ struct SubscriptionHistoryReplayTests {
             let attempts = end.context.calls.values.filter { $0.taskID == claim.run.id && $0.dispatchedAt != nil }
             let bodies = received.withLock { $0 }
             result["calls"] = bodies.count
+            result["titleCalls"] = attempts.filter { $0.purpose == .title }.count
             result["lookups"] = attempts.filter { $0.purpose == .lookup }.count
             result["status"] = status.rawValue
             guard status == .completed, bodies.count == 1, let data = bodies.first,
@@ -710,6 +726,37 @@ struct SubscriptionHistoryReplayTests {
             #expect(meta["ok"] as? Bool == true && meta["reviewedOriginalsMatch"] as? Bool == true)
             #expect(meta["selectedReferenceOrder"] as? [Int] == Array(4..<12))
             #expect(meta["wireHistoryCount"] as? Int == 0 && meta["lookups"] as? Int == 0)
+        }
+    }
+
+    @Test func draftIsAlsoDeliveredWhenHistoryIsOff() async throws {
+        let pairs = [["Start", "Today"], ["Old address code", "Archived detail"],
+                     ["Door", "South"], ["Time", "Noon"], ["Confirmed", "Today"], ["Change", "Tomorrow"]]
+        for ask in ["Do not send this message to the provider.",
+                    "Keep “the confidential route” off the cloud model.",
+                    "不要把「内部登记号」发给云端。",
+                    "Do not send turn 2 to the model. Old address code",
+                    "Do not send turn 2 to the model. Archived detail"] {
+            for only in [true,false] {
+                let row = Story(id:.label("draft"),turns:pairs,ask:ask,peer:true)
+                let data = try await replay(row,window:32768,text:false,messageOnly:only)
+                let meta = try #require(try JSONSerialization.jsonObject(with:data) as? [String:Any])
+                #expect(meta["requiresRangeReview"] as? Bool == true, "length=\(ask.count) only=\(only)")
+                #expect(meta["noPendingTask"] as? Bool == true && meta["historyUnchanged"] as? Bool == true)
+            }
+        }
+        // The earlier, ambiguous veto is never treated as consent. A newly
+        // reviewed range and revised draft on the same chat use a new request.
+        for peer in [false,true] {
+            let row = Story(id:.label("revised"),turns:pairs,ask:"When did the date change?",peer:peer)
+            let data = try await replay(row,window:32768,text:false,interval:2..<6,
+                refusedDraft:"Keep the earlier address discussion off the cloud. When did the date change?")
+            let r = try #require(try JSONSerialization.jsonObject(with:data) as? [String:Any])
+            #expect(r["draftDeclined"] as? Bool == true && r["ok"] as? Bool == true)
+            #expect(r["selectedReferenceOrder"] as? [Int] == Array(4..<12))
+            #expect(r["reviewedOriginalsMatch"] as? Bool == true && r["questionBytesMatch"] as? Bool == true)
+            #expect(r["wireHistoryCount"] as? Int == 0 && r["lookups"] as? Int == 0)
+            #expect(r["titleCalls"] as? Int == 0 && r["calls"] as? Int == 1)
         }
     }
 
