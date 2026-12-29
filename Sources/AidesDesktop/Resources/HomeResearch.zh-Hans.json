@@ -19,6 +19,7 @@
   "Connection v[[1]], context v[[2]]": "连接版本 [[1]]，上下文版本 [[2]]",
   "Paired devices with chat access can see the question and report and cancel the task.": "有权查看此聊天的配对设备能看到问题和报告，也能取消任务。",
   "Delivery is uncertain. Check the original task and provider records. This request won’t be sent again.": "无法确认是否送达。请核对原任务和服务商记录。此请求不会重发。",
+  "Cancelling…": "正在取消…",
   "More below": "下方还有内容",
   "Context version [[1]]": "上下文版本 [[1]]",
   "Send only this question to [[1]] for read-only analysis. No history, memory, browsing or tools.": "仅将本题发给[[1]]做一次只读分析。不附聊天记录或记忆，不搜索网页，不用工具。",

@@ -209,28 +209,26 @@ struct HomeResearchSheet: View {
                 .desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        route(review.route, context: review.contextRevision, showProvider: false)
+        SettingsDetail(L10n.text("Model"), value: review.route.model)
         Divider()
         Text(verbatim: review.proposal.question)
             .desktopContentFont().fixedSize(horizontal: false, vertical: true)
             .textSelection(.enabled)
             .accessibilityIdentifier("home-research-reviewed-question")
+        routeVersion(review.route, context: review.contextRevision)
     }
 
     private func provider(_ route: ChatModelRoute) -> String {
         route.method?.chatBillingLabel(in: DesktopLocalization.shared.language) ?? route.kind.label
     }
 
-    private func route(_ route: ChatModelRoute, context: Int, showProvider: Bool = true) -> some View {
-        return VStack(alignment: .leading, spacing: 6) {
-            SettingsDetail(L10n.text("Model"), value: showProvider ? provider(route) + " / " + route.model : route.model)
-            if let version = route.credentialRevision {
-                Text(L10n.text("Connection v\(version), context v\(context)"))
-                    .desktopUIFont(.caption).foregroundStyle(palette.secondary.color)
-            } else {
-                Text(L10n.text("Context version \(context)"))
-                    .desktopUIFont(.caption).foregroundStyle(palette.secondary.color)
-            }
+    @ViewBuilder private func routeVersion(_ route: ChatModelRoute, context: Int) -> some View {
+        if let version = route.credentialRevision {
+            Text(L10n.text("Connection v\(version), context v\(context)"))
+                .desktopUIFont(.caption).foregroundStyle(palette.secondary.color)
+        } else {
+            Text(L10n.text("Context version \(context)"))
+                .desktopUIFont(.caption).foregroundStyle(palette.secondary.color)
         }
     }
 
@@ -295,7 +293,8 @@ struct HomeResearchSheet: View {
             .desktopContentFont().fixedSize(horizontal: false, vertical: true)
             .textSelection(.enabled)
         SettingsDetail(L10n.text("Chat"), value: chatLabel(summary.chatID))
-        route(summary.route, context: summary.contextRevision)
+        SettingsDetail(L10n.text("Model"), value: provider(summary.route) + " / " + summary.route.model)
+        routeVersion(summary.route, context: summary.contextRevision)
         if draft.failure != nil {
             Button(L10n.text("Refresh")) {
                 Task {
@@ -371,7 +370,9 @@ struct HomeResearchSheet: View {
 
     @ViewBuilder private func taskActions(_ summary: HomeResearchSummary) -> some View {
         if summary.canCancel {
-            Button(L10n.text("Cancel research")) { cancelling = summary.reference }
+            Button(draft.cancelling ? L10n.text("Cancelling…") : L10n.text("Cancel research")) {
+                cancelling = summary.reference
+            }
                 .disabled(draft.busy)
                 .accessibilityIdentifier("home-research-cancel")
         }
