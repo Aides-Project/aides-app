@@ -2062,7 +2062,7 @@ extension HomeResearchReceiverTests {
             : [.firstAndMain, .secondAndMain, .checksAndMain, .main, .withheld]
         draft.separateChecks = true
         let delivery = try #require(draft.delivery)
-        try #require(delivery.version == 3 && delivery.separateChecks && delivery.originals.isEmpty)
+        try #require(delivery.version == 5 && delivery.separateChecks && delivery.originals.isEmpty)
         return HomeResearchProposal(workspaceID: p.workspaceID, requestID: p.requestID, chatID: p.chatID,
             modelID: p.modelID, question: delivery.question(for: .answer), sources: p.sources,
             subagents: .v2, delivery: delivery)
@@ -2082,7 +2082,7 @@ extension HomeResearchReceiverTests {
         let receiver = Receiver()
         try await isolated(jobClient: receiver.client(.text), setupComparison: true) { f in
             let automatic = try await scopedPair(f)
-            try #require(automatic.proposal.delivery?.version == 2)
+            try #require(automatic.proposal.delivery?.version == 4)
             let separate = try separateProposal(automatic)
             let baseline = await f.service.store.snapshot()
             // Each attempt uses the currently live token. No request has
@@ -2366,9 +2366,9 @@ extension HomeResearchReceiverTests {
         }
     }
 
-    /// Reproduce a crash just after the old planner handoff. As in the
-    /// standalone interrupted-research test, no response is committed.
-    private func sendOldPlannerOnce(_ f: Fixture, receiver: Receiver) async throws {
+    /// Stop at a genuine provider handoff or after both checks have been
+    /// recorded. In neither case has a final answer been requested.
+    private func interruptOldComparison(_ f: Fixture, receiver: Receiver, afterChecks: Bool) async throws {
         let claim = try #require(try await f.service.store.claimQueuedReply())
         let state = await f.service.store.snapshot()
         let model = try #require(state.replyProfile(for: claim.run))
@@ -2380,6 +2380,10 @@ extension HomeResearchReceiverTests {
                                           clock: .init(), useLoop: true)
         let session = SubagentSession(runtime: preparation, model: model, parent: plan,
                                       deadline: preparation.clock.now() + .seconds(47))
+        if afterChecks {
+            _ = try await session.compareOriginals(in: state)
+            return
+        }
         let policy = try session.researchPolicy(.plan, in: state)
         _ = try await gateway.invoke(policy)
         try #require(receiver.sent.count == 1)
@@ -2395,7 +2399,7 @@ extension HomeResearchReceiverTests {
             let accepted = try await HomeLegacyComparison.$allowReplay.withValue(true) {
                 let summary = try await f.service.researchConfirm(old, device: f.owner.deviceID)
                 try #require(summary.status == .queued && summary.requestsSent == 0 && summary.subagents == .v1)
-                if interrupted { try await sendOldPlannerOnce(f, receiver: oldReceiver) }
+                if interrupted { try await interruptOldComparison(f, receiver: oldReceiver, afterChecks: false) }
                 return summary
             }
             let original = await f.service.store.snapshot()
@@ -2501,6 +2505,184 @@ extension HomeResearchReceiverTests {
             #expect(revoked.runs.map(\.id) == before.runs.map(\.id))
             #expect(Set(revoked.context.calls.keys) == Set(before.context.calls.keys))
             #expect(receiver.sent.count == 4)
+        }
+    }
+}
+#endif
+
+#if DEBUG
+extension HomeResearchReceiverTests {
+    /// Make the older client packet before preview. The host seals it and
+    /// persists the authentic old digest, without altering any saved rows.
+    private func earlierScopedReview(_ f: Fixture, version: Int) async throws
+        -> (old: HomeResearchReview, current: HomeResearchReview) {
+        let current = try await (version == 2 ? scopedPair(f) : separatePair(f))
+        let p = current.proposal
+        let delivery = try #require(p.delivery)
+        try #require(delivery.version == version + 2 && p.subagents == .v2)
+        let bytes = try AppJSON.encoder().encode(delivery)
+        var fields = try #require(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+        fields["version"] = version
+        let previous = try AppJSON.decoder().decode(ComparisonDelivery.self,
+            from: JSONSerialization.data(withJSONObject: fields))
+        try #require(previous.separateChecks == (version == 3) && previous.conditions == delivery.conditions)
+        let input = HomeResearchProposal(workspaceID: p.workspaceID, requestID: p.requestID, chatID: p.chatID,
+            modelID: p.modelID, question: previous.question(for: .answer), sources: p.sources,
+            subagents: .v2, delivery: previous)
+        let old = try await HomeLegacyComparison.$allowReplay.withValue(true) {
+            try await f.service.researchPreview(input, device: f.owner.deviceID)
+        }
+        try #require(old.proposal == input && old.materials == current.materials && old.route == current.route)
+        return (old, current)
+    }
+
+    @Test(arguments: [2, 3])
+    func earlierScopedHomeNeedsANewReview(_ version: Int) async throws {
+        let receiver = Receiver()
+        try await isolated(jobClient: receiver.client(.text), setupComparison: true) { f in
+            let (old, current) = try await earlierScopedReview(f, version: version)
+            let before = await f.service.store.snapshot()
+            #expect(try await f.home(f.owner).researchSubagentVersion == 4)
+            let confirm = "compare/scoped/confirm"
+            let preview = "compare/scoped/preview"
+            // The original ticket is still live. A protocol denial must
+            // occur even with a valid seal, before a replacement preview.
+            let denied = try await f.post(confirm, old)
+            let outdated = try await f.post(preview, old.proposal)
+            for response in [denied, outdated] {
+                #expect(response.status == .conflict)
+                #expect(response.body.string?.contains(HomeLegacyComparison.notice) == true)
+                #expect(response.body.string?.contains("CedarWave") != true)
+            }
+            let relabeled = try await f.post(confirm, recipientReview(old, current.proposal))
+            #expect(relabeled.status == .conflict)
+            let fresh = try await f.read(f.post(preview, current.proposal), as: HomeResearchReview.self)
+            let downgraded = try await f.post(confirm, recipientReview(fresh, old.proposal))
+            #expect(downgraded.status == .conflict)
+            let after = await f.service.store.snapshot()
+            #expect(after.runs.map(\.id) == before.runs.map(\.id))
+            #expect(Set(after.context.calls.keys) == Set(before.context.calls.keys))
+            #expect(after.app.chats.first { $0.id == f.target.id }?.messages ==
+                    before.app.chats.first { $0.id == f.target.id }?.messages)
+            #expect(try await f.service.store.claimQueuedReply() == nil && receiver.sent.isEmpty)
+
+            // A reviewed current packet can use this request ID. The old
+            // packet cannot retrieve its receipt or replace the delivery.
+            let accepted = try await f.read(f.post(confirm, fresh), as: HomeResearchSummary.self)
+            try #require(accepted.status == .queued && accepted.subagents == .v2 && accepted.requestsSent == 0)
+            #expect(try await f.post(confirm, old).status == .conflict)
+            let saved = await f.service.store.snapshot()
+            var pin = try #require(saved.context.requests[accepted.id])
+            try #require(pin.permitsResearchSubagents && pin.homeResearch?.delivery == current.proposal.delivery)
+            #expect(pin.basisVersion == (version == 2 ? 7 : 10))
+            pin.homeResearch?.delivery = old.proposal.delivery
+            #expect(throws: (any Error).self) { try pin.validateFormat() }
+            #expect(!pin.permitsResearchSubagents && receiver.sent.isEmpty)
+        }
+    }
+
+    @Test(arguments: [2, 3], [false, true])
+    func earlierScopedHomeCannotResumeAfterRestart(_ version: Int, _ afterChecks: Bool) async throws {
+        try await isolated(setupComparison: true) { f in
+            let (old, _) = try await earlierScopedReview(f, version: version)
+            let wire = try ScopedWire(old, solo: false)
+            await wire.release(1)
+            await wire.release(2)
+            let receiver = Receiver(handoff: { try await wire.reply($0) })
+            let accepted = try await HomeLegacyComparison.$allowReplay.withValue(true) {
+                let summary = try await f.service.researchConfirm(old, device: f.owner.deviceID)
+                try #require(summary.status == .queued && summary.requestsSent == 0)
+                if afterChecks { try await interruptOldComparison(f, receiver: receiver, afterChecks: true) }
+                return summary
+            }
+            let previous = await f.service.store.snapshot()
+            let calls = previous.context.calls.values.filter { $0.taskID == accepted.id }
+            let sent = afterChecks ? (version == 2 ? 3 : 2) : 0
+            try #require(calls.count == sent && receiver.sent.count == sent)
+            try #require(calls.allSatisfy { $0.purpose == .lookup && $0.receivedAt != nil })
+            let pin = try #require(previous.context.requests[accepted.id])
+            try pin.validateFormat()
+            #expect(pin.comparisonConsent == .v2 && !pin.permitsResearchSubagents)
+            let current = try await f.reopen()
+            let receipt = try await current.researchConfirm(old, device: f.owner.deviceID)
+            #expect(receipt.reference == accepted.reference && receipt.status == .failed)
+            #expect(receipt.requestsSent == sent && receipt.dispatched == afterChecks)
+            let detail = try await current.researchDetail(receipt.reference, device: f.owner.deviceID)
+            #expect(detail.answer == nil && detail.comparisonRecord == nil)
+            #expect(try await current.store.claimQueuedReply() == nil)
+            let saved = await current.store.snapshot()
+            try saved.validateComparisonCalls()
+            let run = try #require(saved.runs.first { $0.id == accepted.id })
+            #expect(run.status == .failed && run.error == RunSummary.reselectForNewMessage)
+            #expect(saved.runs.map(\.id) == previous.runs.map(\.id))
+            #expect(Set(saved.context.calls.keys) == Set(previous.context.calls.keys))
+            #expect(saved.context.requests[accepted.id]?.homeResearch?.answerDigest == nil)
+            #expect(saved.app.chats.first { $0.id == f.target.id }?.messages.contains { $0.id == accepted.id } == false)
+        }
+    }
+
+    @Test(arguments: [2, 3], [0, 1])
+    func earlierScopedHomeReceiptDependsOnEachOriginal(_ version: Int, _ index: Int) async throws {
+        try await isolated(setupComparison: true) { f in
+            let (old, current) = try await earlierScopedReview(f, version: version)
+            let wire = try ScopedWire(old, solo: false)
+            await wire.release(1)
+            await wire.release(2)
+            let receiver = Receiver(handoff: { try await wire.reply($0) })
+            let accepted = try await HomeLegacyComparison.$allowReplay.withValue(true) {
+                let summary = try await f.service.researchConfirm(old, device: f.owner.deviceID)
+                try #require(try await f.execute(receiver.client(.text)) == .completed)
+                return summary
+            }
+            let count = version == 2 ? 4 : 3
+            let before = await f.service.store.snapshot()
+            try #require(receiver.sent.count == count)
+            let confirm = "compare/scoped/confirm"
+            let repeated = try await f.read(f.post(confirm, old), as: HomeResearchSummary.self)
+            #expect(repeated.reference == accepted.reference && repeated.status == .completed)
+            #expect(try await f.post(confirm, recipientReview(current, old.proposal)).status == .conflict)
+            #expect(try await f.post(confirm, current).status == .conflict)
+            #expect(try await f.post(confirm, old, as: f.peer).status == .notFound)
+            let reopened = try await f.reopen()
+            let receipt = try await reopened.researchConfirm(old, device: f.owner.deviceID)
+            #expect(receipt.reference == accepted.reference && receipt.status == .completed)
+            #expect(receipt.subagents == .v2 && receipt.requestsSent == count && receipt.dispatched)
+            let detail = try await reopened.researchDetail(receipt.reference, device: f.owner.deviceID)
+            #expect(detail.question == old.proposal.question && detail.answer == ComparisonWire.answer)
+            #expect(detail.materials == old.materials && detail.comparisonRecord == .both)
+            let saved = await reopened.store.snapshot()
+            try saved.validateComparisonCalls()
+            let pin = try #require(saved.context.requests[accepted.id])
+            #expect(pin.comparisonConsent == .v2 && !pin.permitsResearchSubagents)
+            #expect(pin.homeResearch?.delivery == old.proposal.delivery && pin.basisVersion == (version == 2 ? 7 : 10))
+            #expect(saved.runs.map(\.id) == before.runs.map(\.id))
+            #expect(Set(saved.context.calls.keys) == Set(before.context.calls.keys))
+            #expect(try await reopened.store.claimQueuedReply() == nil)
+
+            let sources = try #require(old.proposal.sources)
+            let chat = try #require(sources[index].chat)
+            for enabled in [false, true] {
+                try await reopened.store.update { state in
+                    try state.editMemory(.init(state.contextRevision ?? 0, .automatic(.chat(chat), enabled)),
+                                         device: f.peer.deviceID)
+                }
+            }
+            let again = try await f.reopen()
+            await #expect(throws: (any Error).self) { try await again.researchConfirm(old, device: f.owner.deviceID) }
+            await #expect(throws: (any Error).self) {
+                try await again.researchDetail(accepted.reference, device: f.owner.deviceID)
+            }
+            let revoked = await again.store.snapshot()
+            let home = try await again.homeSnapshot(f.owner.deviceID)
+            #expect(home.research?.contains { $0.reference == accepted.reference } != true)
+            for device in [f.owner.deviceID, f.peer.deviceID] {
+                let view = revoked.chatState(for: device)
+                let target = try #require(view.chats.first { $0.id == f.target.id })
+                #expect(target.messages.first { $0.id == accepted.id }?.text == "The source is no longer available.")
+            }
+            #expect(try await again.store.claimQueuedReply() == nil)
+            #expect(revoked.runs.map(\.id) == before.runs.map(\.id))
+            #expect(Set(revoked.context.calls.keys) == Set(before.context.calls.keys))
         }
     }
 }

@@ -1122,7 +1122,7 @@ struct ChatView: View {
     private func canApprove(_ review: ChatComparisonReview) -> Bool {
         canSendDraft && chat.archivedAt == nil && review.target.sameReview(as: turnTarget) &&
             review.approval == workspace.submissionApproval(for: chat) &&
-            sources.options?.comparisonVersion == 2 && (!review.supportsSeparateChecks || sources.options?.supportsSeparateChecks == true) &&
+            ChatComparisonReview.supported(by: sources.options, separate: review.supportsSeparateChecks) &&
             review.selection.matches(workspace.turnSelections[chat.id]) && review.localHost == workspace.isLocalMode &&
             workspace.canUseMessageOnly(in: chat.id, attached: !draftAttachments.isEmpty) &&
             review.originalDigest == ChatComparisonReview.digest(draft)
@@ -1187,7 +1187,7 @@ struct ChatView: View {
                                          "这份原稿要求仅在本机处理。请选择本地模型或调整原稿。")
                 return
             }
-            guard sources.options?.comparisonVersion == 2 else {
+            guard ChatComparisonReview.supported(by: sources.options) else {
                 workspace.error = ChatComparisonReview.unsupported
                 return
             }

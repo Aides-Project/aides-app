@@ -265,6 +265,26 @@ struct SubagentComparisonDesktopTests {
         }
     }
 
+    @Test(arguments: [0, 1, 2, 3, 4, 5], [false, true])
+    func copyAwareHostIsRequiredEvenAfterAnEarlierReview(_ host: Int, _ separate: Bool) async throws {
+        try await isolated { peer in
+            var options = ContextOptions(revision: 7, items: [], supportsMessageOnly: true)
+            options.comparisonVersion = host == 0 ? nil : host
+            options.subagentVersion = 1
+            options.sharedSubagentVersion = 1
+            options.supportsSeparateChecks = separate
+            #expect(!ChatComparisonReview.supported(by: nil))
+            #expect(ChatComparisonReview.supported(by: options) == (host == 4))
+            #expect(ChatComparisonReview.supported(by: options, separate: true) == (host == 4 && separate))
+            let snapshot = try peer.review(original)
+            let grant = try approved(snapshot)
+            #expect(grant.delivery.version == 4)
+            options.comparisonVersion = 2
+            #expect(!ChatComparisonReview.supported(by: options, separate: snapshot.supportsSeparateChecks))
+            #expect(peer.bodies.isEmpty && peer.probes.isEmpty)
+        }
+    }
+
     @Test func missingRouteNeverFallsBack() async throws {
         try await isolated { peer in
             let grant = try approved(peer.review(original))

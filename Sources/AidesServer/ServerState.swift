@@ -175,6 +175,11 @@ struct ServerState: Codable, Sendable {
     /// even if its response was never saved. A claim alone does not.
     func retryRequiresNewMessage(_ task: UUID) -> Bool {
         guard let pin = context.requests[task] else { return false }
+        // Scoped Home grants have no ordinary subagentVersion. Even a
+        // queued comparison needs a fresh review if the old client could
+        // not confirm duplicate copies.
+        if let grant = pin.homeResearch, let delivery = grant.delivery,
+           !HomeLegacyComparison.permits(grant.subagents, delivery: delivery) { return true }
         if pin.basis?.subagentVersion != nil, !pin.hasReviewedTeamInput, !SharedSubagentGrant.allowReplay { return true }
         return pin.usesPreferredName || (pin.hasReviewedTeamInput && context.calls.values.contains {
             $0.taskID == task && $0.dispatchedAt != nil

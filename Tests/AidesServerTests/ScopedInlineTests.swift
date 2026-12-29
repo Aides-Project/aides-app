@@ -283,7 +283,7 @@ struct ScopedInlineTests {
         draft.choices = [.firstAndMain, .secondAndMain, .checksAndMain, .main, .withheld]
         if scenario.separateChecks { draft.separateChecks = true }
         let delivery = try #require(draft.delivery)
-        try #require(delivery.version == (scenario.separateChecks ? 3 : 2))
+        try #require(delivery.version == (scenario.separateChecks ? 5 : 4))
         #expect(delivery.separateChecks == scenario.separateChecks)
         let text = delivery.question(for: .answer)
         try #require(Self.originals.allSatisfy { text.contains($0) })
@@ -318,6 +318,29 @@ struct ScopedInlineTests {
         try #require(pin.basisVersion == (scenario.separateChecks ? 9 : 8) && pin.permitsSubagents)
         #expect(pin.basis?.subagentVersion == 1)
         #expect(pin.selection?.delivery == delivery)
+        #expect(pin.hasReviewedTeamInput)
+        if scenario == .team || scenario == .separate {
+            // Even matching the old basis number cannot turn this signed
+            // delivery into its predecessor or switch its scheduling mode.
+            for version in [2, 3, 4, 5] where version != delivery.version {
+                packet["version"] = version
+                let bytes = try JSONSerialization.data(withJSONObject: packet)
+                var altered = pin
+                altered.selection?.delivery = try AppJSON.decoder().decode(ComparisonDelivery.self, from: bytes)
+                altered.basisVersion = (version == 3 || version == 5) ? 9 : 8
+                #expect(throws: StorageError.self) { try altered.validateFormat() }
+                var replaced = accepted
+                replaced.context.requests[claim.run.id] = altered
+                #expect(throws: (any Error).self) { try claim.validate(in: replaced, model: model) }
+                if version < 4 {
+                    #expect(!altered.hasReviewedTeamInput && !altered.permitsSubagents)
+                    #expect(throws: (any Error).self) {
+                        try replaced.reserveCall(UUID(), for: claim, purpose: .reply, modelID: model.id)
+                    }
+                    #expect(replaced.context.calls.isEmpty)
+                }
+            }
+        }
         if scenario.separateChecks {
             // A stale or forged proposal cannot restore automatic planning
             // on the direct pair, even before either child has dispatched.
@@ -513,7 +536,7 @@ struct ScopedInlineTests {
             #expect(restored.context.calls[id]?.subagent == row.subagent)
             #expect(restored.context.calls[id]?.receivedAt == nil)
         }
-        #expect(restored.context.requests[task]?.selection?.delivery?.version == 3)
+        #expect(restored.context.requests[task]?.selection?.delivery?.version == 5)
         let chat = try #require(restored.chatState(for: peer).chats.first { $0.id == claim.chatID })
         #expect(chat.messages.map(\.role) == [.user])
         #expect(chat.messages.allSatisfy { !$0.text.contains(withheld) })

@@ -16,6 +16,12 @@ enum SharedSubagentGrant {
     static let allowReplay = false
     #endif
 
+    // Earlier projections remain readable, but only their original client
+    // saw the withheld copies. The host cannot upgrade that review itself.
+    static func permitsComparison(_ delivery: ComparisonDelivery) -> Bool {
+        delivery.isKnownFormat && (delivery.hasCopyReview || allowReplay)
+    }
+
     static func validate(_ choice: TurnSelection, message: String, local: Bool) throws {
         guard choice.subagents == true, choice.lookup, choice.delivery == nil,
               choice.sharedSubagentInput?.matches(message) == true else { throw Abort(.conflict, reason: notice) }
@@ -32,7 +38,9 @@ enum SharedSubagentGrant {
 extension ContextRequest {
     var hasReviewedTeamInput: Bool {
         guard let selection, selection.subagents == true else { return false }
-        if selection.delivery != nil { return basisVersion == 8 || basisVersion == 9 }
+        if let delivery = selection.delivery {
+            return (basisVersion == 8 || basisVersion == 9) && SharedSubagentGrant.permitsComparison(delivery)
+        }
         return basisVersion == 11 && selection.sharedSubagentInput != nil
     }
 

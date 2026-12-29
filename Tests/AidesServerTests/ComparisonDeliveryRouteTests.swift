@@ -1,5 +1,6 @@
 #if DEBUG
 import AidesCore
+@testable import AidesExecution
 @testable import AidesServer
 import Foundation
 import Testing
@@ -8,11 +9,21 @@ import Vapor
 /// Exercise the authenticated /chats and /threads routes in process.
 @Suite(.enabled(if: SubagentGrant.available))
 struct ComparisonDeliveryRouteTests {
-    private func submission(_ state: ServerState, model: ModelProfile, id: UUID, price: Int = 3) throws -> NewMessage {
+    private func submission(_ state: ServerState, model: ModelProfile, id: UUID, price: Int = 3,
+                            version: Int = 4) throws -> NewMessage {
         var draft = ComparisonDraft(question: "Compare the totals.",
                                     originals: ["Offer A: 5 items at 2.", "Offer B: 4 items at \(price)."], mode: .inline)
+        draft.separateChecks = version == 3 || version == 5
         draft.shareAll()
-        let delivery = try #require(draft.delivery)
+        var delivery = try #require(draft.delivery)
+        try #require(delivery.version == (draft.separateChecks ? 5 : 4))
+        if version < 4 {
+            let data = try AppJSON.encoder().encode(delivery)
+            var packet = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            packet["version"] = version
+            delivery = try AppJSON.decoder().decode(ComparisonDelivery.self,
+                from: JSONSerialization.data(withJSONObject: packet))
+        }
         let route = try #require(ChatModelRoute(model, in: state.app))
         var selection = TurnSelection(revision: try #require(state.contextRevision))
         selection.modelID = model.id
@@ -36,9 +47,15 @@ struct ComparisonDeliveryRouteTests {
                 state.app.chats = [chat]
                 state.revise()
             }
+            let response = try await WorkspaceSessionTests.send(app, .POST, "/api/v1/context/options",
+                token: sender.token, body: AppJSON.encoder().encode(OptionsRequest(chat)))
+            try #require(response.status == .ok)
+            let options = try AppJSON.decoder().decode(ContextOptions.self, from: #require(response.body.data))
+            #expect(options.comparisonVersion == 4 && options.supportsSeparateChecks == true)
             let state = await service.store.snapshot()
             let id = UUID()
             let message = try submission(state, model: model, id: id)
+            #expect(message.selection?.delivery?.version == 4)
             let payload = try AppJSON.encoder().encode(message)
             let dedicated = "comparison-v2"
             func post(_ group: String, _ action: String, _ body: Data) async throws -> HTTPStatus {
@@ -284,6 +301,199 @@ struct ComparisonDeliveryRouteTests {
                 #expect(pin.basis?.selectedConnectors == [connector])
                 #expect(pin.basis?.operationGrants?[connector.uuidString] != nil)
             }
+        }
+    }
+
+    enum PreviousStage: CaseIterable, Sendable {
+        case queued, waiting, running, dispatched, completed
+    }
+
+    /// Only this writer emulates an earlier host. Use the actual reservation,
+    /// receipt and journal writers with synthetic responses and no model.
+    private func stagePrevious(_ stage: PreviousStage, service: AidesService, message: NewMessage,
+                               chat: UUID, sender: UUID, model: ModelProfile) async throws -> ClaimedReply? {
+        let store = service.store
+        _ = try await service.message(in: chat, input: message, deviceID: sender)
+        if stage == .queued { return nil }
+        let claim = try #require(try await store.claimQueuedReply())
+        if stage == .running { return claim }
+        if stage == .waiting {
+            try await store.update { state in
+                try state.stopReply(claim, status: .waiting, reason: ServerState.interruptedReplyReason)
+            }
+            return claim
+        }
+        let delivery = try #require(message.selection?.delivery)
+        if delivery.version == 2 {
+            let proposal = #"{"spawn":[{"source":"I1","focus":"requirements"},{"source":"I2","focus":"requirements"}]}"#
+            try await store.update { state in
+                let result = CallResult(id: UUID(), output: .init(text: proposal, inputTokens: 12, outputTokens: 8))
+                try state.reserveCall(result.id, for: claim, purpose: .lookup, modelID: model.id)
+                state.context.calls[result.id]?.dispatchedAt = .now
+                let received = state.receive(result, for: claim.owner)
+                try #require(received)
+                state.revise()
+            }
+        }
+        let children = (1...2).map {
+            SubagentProgress(id: UUID(), ordinal: $0, local: true, source: .message, sourceOrdinal: $0)
+        }
+        try await store.updateSubagent(claim, event: .spawn(children))
+        for child in children {
+            try await store.updateSubagent(claim, event: .start(child.id))
+            // The new host must not need to build an obsolete model prompt
+            // to reopen receipts already signed by a previous host.
+            let question = delivery.question(for: child.ordinal == 1 ? .first : .second)
+            let dispatch = SubagentDispatch(id: child.id, round: 1, digest: try TaskBasis.fingerprint(question))
+            let quote = delivery.originals[child.ordinal - 1]
+            let report = try SubagentProtocol.json(["report": CJ.string("Checked"), "quotes": CJ.array([.string(quote)])])
+            try await store.update { state in
+                let call = UUID()
+                try state.reserveCall(call, for: claim, purpose: .lookup, modelID: model.id, subagent: dispatch)
+                state.context.calls[call]?.dispatchedAt = .now
+                if stage == .completed {
+                    let result = CallResult(id: call, output: .init(text: report, inputTokens: 20, outputTokens: 9))
+                    let received = state.receive(result, for: claim.owner)
+                    try #require(received)
+                }
+                state.revise()
+            }
+            if stage == .dispatched { return claim }
+            try await store.updateSubagent(claim, event: .finish(child.id, .completed))
+        }
+        try await store.update { state in
+            let result = CallResult(id: UUID(), output: .init(text: "A costs 10 and B costs 12.", inputTokens: 30, outputTokens: 8))
+            try state.reserveCall(result.id, for: claim, purpose: .reply, modelID: model.id)
+            state.context.calls[result.id]?.dispatchedAt = .now
+            try state.completeReply(claim, model: model, result: result, trace: ContextTrace())
+        }
+        return claim
+    }
+
+    @Test(arguments: [2, 3], PreviousStage.allCases)
+    func earlierDeliveriesAllowOnlyMatchingReceipts(_ version: Int, _ stage: PreviousStage) async throws {
+        try await WorkspaceSessionTests.isolated { app, service in
+            let sender = try await service.pair(code: service.host.createInvite(), name: "Sender")
+            let peer = try await service.pair(code: service.host.createInvite(), name: "Peer")
+            let model = ModelProfile(name: "Fixture", kind: .mock, endpoint: "", model: "context-fixture")
+            let chat = Chat(title: "Compatibility", role: .task)
+            try await service.store.update { state in
+                state.app.models = [model]
+                state.app.chats = [chat]
+                state.revise()
+            }
+            let initial = await service.store.snapshot()
+            let id = UUID()
+            let message = try submission(initial, model: model, id: id, version: version)
+            let payload = try AppJSON.encoder().encode(message)
+            func post(_ group: String, body: Data) async throws -> HTTPStatus {
+                let path = "/api/v1/\(group)/\(chat.id)/comparison-v2"
+                return try await WorkspaceSessionTests.send(app, .POST, path, token: sender.token, body: body).status
+            }
+            if stage == .queued {
+                for group in ["chats", "threads"] { #expect(try await post(group, body: payload) == .conflict) }
+                let refused = await service.store.snapshot()
+                try #require(refused.runs.isEmpty && refused.context.requests.isEmpty && refused.context.calls.isEmpty)
+                #expect(refused.app.chats.first?.messages.isEmpty == true)
+            }
+            let claim = try await SharedSubagentGrant.$allowReplay.withValue(true) {
+                try await stagePrevious(stage, service: service, message: message, chat: chat.id,
+                                        sender: sender.deviceID, model: model)
+            }
+            try #require(!SharedSubagentGrant.allowReplay)
+            let prior = await service.store.snapshot()
+            let run = try #require(prior.runs.first)
+            let task = run.id
+            let pin = try #require(prior.context.requests[task])
+            try pin.validateFormat()
+            #expect(pin.basisVersion == (version == 2 ? 8 : 9))
+            #expect(pin.selection?.delivery?.version == version)
+            #expect(!pin.hasReviewedTeamInput && !pin.permitsSubagents)
+            let digest = try TaskBasis.fingerprint(message)
+            #expect(run.submissionDigest == digest)
+            if stage == .running {
+                let current = try #require(claim)
+                var probe = prior
+                #expect(throws: (any Error).self) {
+                    _ = try InlineComparisonStep.sessionParent(current, model: model, in: prior)
+                }
+                #expect(throws: (any Error).self) {
+                    try probe.reserveCall(UUID(), for: current, purpose: .reply, modelID: model.id)
+                }
+                #expect(probe.context.calls.isEmpty)
+            }
+            if stage == .waiting {
+                let page = try await service.taskProgress(task, after: 0, deviceID: sender.deviceID)
+                let waiting = try #require(page.summary)
+                try #require(waiting.status == .waiting)
+                await #expect(throws: Abort.self) {
+                    try await service.resumeTask(task, after: waiting.sequence, deviceID: sender.deviceID)
+                }
+            }
+            // A lost acknowledgement returns the original task. Neither
+            // version replacement nor editing an original is a valid retry.
+            #expect(try await post("chats", body: payload) == .ok)
+            #expect(try await post("threads", body: payload) == .ok)
+            if stage == .queued {
+                let other = try await WorkspaceSessionTests.send(app, .POST, "/api/v1/chats/\(chat.id)/comparison-v2",
+                    token: peer.token, body: payload)
+                #expect(other.status == .conflict)
+                let ordinary = try await WorkspaceSessionTests.send(app, .POST, "/api/v1/chats/\(chat.id)/messages",
+                    token: sender.token, body: payload)
+                #expect(ordinary.status == .badRequest)
+            }
+            let changed = try submission(initial, model: model, id: id, price: 4, version: version)
+            #expect(try await post("chats", body: AppJSON.encoder().encode(changed)) == .conflict)
+            let upgraded = try submission(initial, model: model, id: id, version: version + 2)
+            var relabelled = pin
+            relabelled.selection?.delivery = upgraded.selection?.delivery
+            #expect(throws: StorageError.self) { try relabelled.validateFormat() }
+            #expect(try await post("threads", body: AppJSON.encoder().encode(upgraded)) == .conflict)
+            let acknowledged = await service.store.snapshot()
+            #expect(acknowledged.app.revision == prior.app.revision && acknowledged.runs.map(\.id) == [task])
+            #expect(acknowledged.runs.first?.status == run.status)
+            #expect(Set(acknowledged.context.calls.keys) == Set(prior.context.calls.keys))
+
+            let reopened = try await AidesService(host: service.host)
+            _ = try await reopened.message(in: chat.id, input: message, deviceID: sender.deviceID)
+            let page = try await reopened.taskProgress(task, after: 0, deviceID: sender.deviceID)
+            let last = try #require(page.summary)
+            let restored = await reopened.store.snapshot()
+            let frozen = try #require(restored.context.requests[task])
+            try frozen.validateFormat()
+            try restored.validateSubagentCalls()
+            #expect(restored.runs.map(\.id) == [task] && restored.runs.first?.submissionDigest == run.submissionDigest)
+            #expect(frozen.selection?.delivery == pin.selection?.delivery && frozen.basisVersion == pin.basisVersion)
+            #expect(frozen.basis?.selectionDigest == pin.basis?.selectionDigest)
+            #expect(!frozen.hasReviewedTeamInput && !frozen.permitsSubagents)
+            #expect(Set(restored.context.calls.keys) == Set(prior.context.calls.keys))
+            #expect(restored.app.metrics.requests == prior.app.metrics.requests)
+            #expect(restored.app.metrics.inputTokens == prior.app.metrics.inputTokens)
+            #expect(restored.app.metrics.outputTokens == prior.app.metrics.outputTokens)
+            for (key, old) in prior.context.calls {
+                let saved = try #require(restored.context.calls[key])
+                #expect(saved.dispatchedAt != nil && saved.attemptID == old.attemptID)
+                #expect(saved.subagentSeal == old.subagentSeal && saved.inlineResultDigest == old.inlineResultDigest)
+                #expect(saved.inputTokens == old.inputTokens && saved.outputTokens == old.outputTokens)
+                #expect((saved.receivedAt == nil) == (old.receivedAt == nil))
+            }
+            let texts = restored.app.chats.first?.messages.map(\.text)
+            if stage == .completed {
+                #expect(last.status == .completed && last.subagents?.map(\.stage) == [.completed, .completed])
+                #expect(texts == [message.text, "A costs 10 and B costs 12."])
+                #expect(restored.context.calls.count == (version == 2 ? 4 : 3))
+            } else {
+                #expect(last.status == .failed && restored.runs.first?.summary().error == RunSummary.reselectForNewMessage)
+                #expect(texts == [message.text])
+                if stage == .dispatched {
+                    #expect(last.subagents?.map(\.stage) == [.cancelled, .cancelled])
+                    #expect(restored.context.calls.count == (version == 2 ? 2 : 1))
+                } else { #expect(restored.context.calls.isEmpty) }
+            }
+            await #expect(throws: Abort.self) {
+                try await reopened.resumeTask(task, after: last.sequence, deviceID: sender.deviceID)
+            }
+            #expect(try await reopened.store.claimQueuedReply() == nil)
         }
     }
 }

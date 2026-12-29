@@ -45,6 +45,9 @@ extension ServerState {
         reply.submissionDigest = submissionDigest
         reply.handoffID = handoff?.id
         reply.handoffDigest = try handoff?.digest()
+        if let homeResearch, !HomeLegacyComparison.permits(homeResearch.subagents, delivery: homeResearch.delivery) {
+            throw Abort(.conflict, reason: HomeLegacyComparison.notice)
+        }
         if let selection = input.selection {
             if selection.sharedSubagentInput != nil {
                 guard input.requestID != nil, selection.delivery == nil,
@@ -53,6 +56,9 @@ extension ServerState {
                 else { throw Abort(.conflict, reason: SharedSubagentGrant.notice) }
             }
             if let delivery = selection.delivery {
+                guard SharedSubagentGrant.permitsComparison(delivery) else {
+                    throw Abort(.conflict, reason: SharedSubagentGrant.pairNotice)
+                }
                 guard selection.scopedComparisonOnly, input.requestID != nil,
                       input.cloudPreferenceRevision == nil, input.expectedApproval == nil,
                       delivery.permitsInline(message.text, local: model.kind.isLocal)

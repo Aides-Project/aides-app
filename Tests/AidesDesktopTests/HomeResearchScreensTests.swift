@@ -325,7 +325,7 @@ struct HomeResearchScreensTests {
         func snapshot() -> HomeAgentSnapshot {
             var home = HomeAgentSnapshot(workspaceID: id, revision: workspace.state.revision + (visible ? 0 : 1))
             home.researchComparison = true
-            if subagents { home.researchSubagentVersion = HomeSubagentConsent.v2.version }
+            if subagents { home.researchSubagentVersion = ComparisonDelivery.reviewVersion }
             if separate && previewProbe.canCheckSeparately { home.researchSeparateChecks = true }
             home.research = visible ? accepted : []
             return home

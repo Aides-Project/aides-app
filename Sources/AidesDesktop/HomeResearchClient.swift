@@ -205,7 +205,7 @@ final class HomeResearchDraft {
 
     func subagentsAvailable(in workspace: Workspace) -> Bool {
         guard let stamp = projection(in: workspace), stamp.comparison,
-              stamp.subagentVersion == HomeSubagentConsent.v2.version, let lease,
+              stamp.subagentVersion == ComparisonDelivery.reviewVersion, let lease,
               let api = workspace.home.researchAPI(for: lease) else { return false }
         return api.subagentPreview != nil && api.subagentConfirm != nil
     }
@@ -862,7 +862,8 @@ final class HomeResearchDraft {
                 // validate a scoped receipt, and future versions need their own check.
                 guard consent.supportsChecks,
                       key.projection.subagentVersion == consent.version ||
-                        key.projection.subagentVersion == HomeSubagentConsent.v2.version,
+                        key.projection.subagentVersion == HomeSubagentConsent.v2.version ||
+                        key.projection.subagentVersion == ComparisonDelivery.reviewVersion,
                       value.materials != nil else { throw ServerError.invalidResponse }
             }
             if let materials = value.materials {

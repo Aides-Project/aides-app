@@ -48,7 +48,7 @@ struct OfflineComparisonScope: Sendable {
             draft.setCopiesApproved(true)
             guard draft.copiesApproved else { throw Refusal.invalidAudience }
         }
-        guard let confirmed = draft.delivery, confirmed.version == (separate ? 3 : 2)
+        guard let confirmed = draft.delivery, confirmed.version == (separate ? 5 : 4)
         else { throw Refusal.invalidAudience }
         let permitted = zip(draft.slots, selected).filter { $0.1 != .withheld }
         let withheld = zip(draft.slots, selected).compactMap { $0.1 == .withheld ? $0.0 : nil }

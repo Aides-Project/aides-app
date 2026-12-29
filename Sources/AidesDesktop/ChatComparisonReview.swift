@@ -26,6 +26,11 @@ struct ChatComparisonReview: Identifiable {
     let originalDigest: Data
     var localHost = false
 
+    static func supported(by options: ContextOptions?, separate: Bool = false) -> Bool {
+        options?.comparisonVersion == ComparisonDelivery.reviewVersion &&
+            (!separate || options?.supportsSeparateChecks == true)
+    }
+
     static var changed: String {
         ccText("Your draft was kept. Review the materials, recipient and permissions again.",
                "已保留草稿，请重新核对材料、接收方和授权。")
@@ -66,8 +71,8 @@ struct ChatComparisonGrant: Equatable {
               review.target.permitsOriginal(review.draft.question, localHost: review.localHost),
               edited.question.utf8.elementsEqual(review.draft.question.utf8),
               edited.originals.elementsEqual(review.draft.originals, by: { $0.utf8.elementsEqual($1.utf8) }),
-              let result = edited.delivery, result.version == 2 ||
-                (review.supportsSeparateChecks && result.version == 3) else { return nil }
+              let result = edited.delivery, result.hasCopyReview,
+              !result.separateChecks || review.supportsSeparateChecks else { return nil }
         reviewID = review.id
         localHost = review.localHost
         version = review.approval.version

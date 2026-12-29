@@ -416,7 +416,7 @@ final class OfflineSubagentSession: Sendable {
             return
         }
         let summary = Summary(realtime: realtime, noLookup: noLookup, scoped: scope == nil ? nil : true,
-                              separate: scope?.delivery.version == 3 ? true : nil,
+                              separate: scope?.delivery.separateChecks == true ? true : nil,
                               sharedInput: inputMode == .sharedInput ? true : nil,
                               legacyReplay: inputMode == .legacyReplay ? true : nil,
                               route: route, taskID: report.taskID,
