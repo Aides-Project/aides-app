@@ -219,8 +219,28 @@ enum ReadOrder {
     private static func purpose(_ text: String) -> Bool {
         let phrase = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if phrase.wholeMatch(of: /(?:i|we) (?:owe (?:the|my|our) (?:team|group|manager) (?:an update|a reply|a report)|need (?:it|this) for (?:a|the|my|our) (?:meeting|report|review|check-in)|want to avoid (?:adding |creating )?a duplicate)/) != nil { return true }
-        if phrase.wholeMatch(of: /(?:i am|i['’]m|we are|we['’]re) (?:sorting out|preparing|organizing|planning) (?:my|our|(?:today|tomorrow)['’]s) (?:work|schedule|report|meeting)/) != nil { return true }
+        if phrase.wholeMatch(of: /(?:i am|i['’]m|we are|we['’]re) (?:sorting out|preparing|organizing|planning) (?:for )?(?:a|an|the|my|our|(?:today|tomorrow)['’]s) (?:work|schedule|report|meeting)/) != nil { return true }
         return phrase.wholeMatch(of: /(?:我|我们)?(?:(?:要|得|需要)给(?:同事|团队|经理)回个?话|在(?:准备|找|整理)(?:会议|汇报|工作)(?:材料|资料)|(?:今天|明天|明早)?(?:排|安排)(?:工作|日程)时(?:需)?要用|(?:想避免|怕)重复(?:记|添加|创建))/) != nil
+    }
+
+    /// A salutation or delivery constraint is not an operand. Consume
+    /// a whole sentence, never a keyword inside a second instruction.
+    /// In particular a quoted title, a name, a condition or a question
+    /// cannot be disposed of here. The caller still requires a single
+    /// resolved, explicitly selected, read-only field or existence proof.
+    private static func surroundingClause(_ raw: String) -> Bool {
+        let text = raw.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !text.isEmpty, !text.contains(where: { "？?".contains($0) }),
+              RecallPolicy.direct(text) == text else { return false }
+        let phrase = text.trimmingCharacters(in:CharacterSet(charactersIn: ".!。！;；，,")).lowercased()
+        if purpose(phrase) || readOnlyPolicy(text) { return true }
+        if phrase.wholeMatch(of: /(?:劳驾|谢谢|多谢|麻烦了|辛苦了|thanks|thank you|please help)(?:你| so much)?/) != nil { return true }
+        // Output length and explanation, with no destination or selector.
+        if phrase.wholeMatch(of: /(?:(?:请)?(?:简短|简洁|简单|用一句话)(?:回答|回复|说)(?:即可|就好|就行)?|(?:不必|不用|无需)(?:解释|说明)(?:过程|步骤)|(?:please )?(?:(?:reply|answer|respond) (?:briefly|in one sentence)|keep it (?:brief|short)|no need to explain (?:the steps|how you did it)))/) != nil {
+            return true
+        }
+        // A field-only read cannot send a notification or inspect other rows.
+        return phrase.wholeMatch(of: /(?:先)?(?:不必|不用|无需|不要|别)(?:发(?:送)?通知|(?:查|看|翻|读取|查看)其他记录)|(?:please )?(?:(?:do not|don['’]t|never) send (?:a |any )?notifications?|leave (?:the )?other records alone)/) != nil
     }
 
     // Resolve one complete policy sentence separately from a lookup.
@@ -232,22 +252,27 @@ enum ReadOrder {
         if let first = beforeFollowUp(raw) { return first }
         guard raw.utf8.count <= 768 else { return nil }
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let cut = text.firstIndex(where: { ".。，,;；\n".contains($0) }),
-           purpose(String(text[..<cut])) {
-            let query = text[text.index(after:cut)...].trimmingCharacters(in:.whitespacesAndNewlines)
-            // No recursive decomposition. Only a complete independent
-            // question can use the original operation and selector.
-            guard !query.isEmpty, !query.dropLast().contains(where: { ".!?。！？;；\n".contains($0) }) else { return nil }
-            return query
-        }
         let stops = ".!?。！？;；\n"
-        guard let cut = text.firstIndex(where: { stops.contains($0) }) else { return nil }
-        let left = String(text[...cut])
-        let right = text[text.index(after:cut)...].trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !right.isEmpty, !right.dropLast().contains(where: { stops.contains($0) }) else { return nil }
-        let first = readOnlyPolicy(left), second = readOnlyPolicy(right)
-        guard first != second else { return nil }
-        return first ? right : left
+        var clauses = [String]()
+        var start = text.startIndex
+        for index in text.indices where stops.contains(text[index]) {
+            let next = text.index(after:index)
+            let part = text[start..<next].trimmingCharacters(in:.whitespacesAndNewlines)
+            if !part.isEmpty { clauses.append(part) }
+            start = next
+        }
+        if start < text.endIndex { clauses.append(String(text[start...])) }
+        guard (1...4).contains(clauses.count) else { return nil }
+        let remaining = clauses.filter { !surroundingClause($0) }
+        guard remaining.count == 1, let body = remaining.first else { return nil }
+        // Only an initial courtesy/purpose before the first comma can
+        // detach. A later qualifier must be proved by the field parser.
+        if let cut = body.firstIndex(where: { ",，".contains($0) }),
+           surroundingClause(String(body[..<cut])) {
+            let command = body[body.index(after:cut)...].trimmingCharacters(in:.whitespaces)
+            return command.isEmpty ? nil : command
+        }
+        return clauses.count > 1 ? body : nil
     }
 
     private static func readOnlyPolicy(_ raw: String) -> Bool {
@@ -276,8 +301,8 @@ enum ReadOrder {
             #"(?:查|看|读|核对)完(?:了|以后|之后)?(?:就|再)?(?:停下|停)[，,]?等我(?:说|确认|决定)下一步"#,
             #"(?:我(?:同意|允许)你(?:现在)?(?:看一眼|查看|读取|查询)|你只有(?:读取|查看|查询)权限)(?:[，,]?但(?:不许|不要|不能)(?:改动?|编辑|修改))?"#,
             #"(?:这次|本次)?(?:禁止|不要|别)(?:修改|编辑|改写|改动|删除)(?:记录|条目|数据)"#,
-            #"(?:read[- ]only|you (?:may|can) (?:read|check|look it up)(?: now)?)"#,
-            #"(?:please )?(?:do not|don['’]t|never) \#(change)(?: anything)?"#,
+            #"(?:read[- ]only(?:, no \#(mutation))?|leave (?:the |this )?(?:record|entry|item) (?:unchanged|untouched)|you (?:may|can) (?:read|check|look it up)(?: now)?)"#,
+            #"(?:please )?(?:do not|don['’]t|never) (?:\#(change)(?: anything)?|make (?:any )?changes)"#,
             #"(?:(?:any|all|each|every) )?\#(mutation) (?:needs?|requires?) \#(consent)"#,
             #"(?:现在)?可以(?:查看|读取|查阅)|(?:只读|只看|只查)(?:[，,]?(?:别|不要|不能)(?:改|修改|写入))?"#,
             #"(?:请)?(?:不要|别|不许|禁止)(?:修改|编辑|写入|改动|删除)"#,

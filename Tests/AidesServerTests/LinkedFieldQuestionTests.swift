@@ -1,0 +1,51 @@
+#if DEBUG
+import AidesCore
+@testable import AidesExecution
+@testable import AidesServer
+import Foundation
+import Testing
+
+@Suite(.serialized, .enabled(if: RealComponentFixture.enabled))
+struct LinkedFieldQuestionTests {
+    @Test func strictFieldsAcrossSentences() async throws {
+        let samples: [(String,String,String?)] = [
+            ("这项任务名叫 Kite。它的状态是什么？","tasks",#"{"items":[{"status":"open"}]}"#),
+            ("我说的是名为「Kite」的笔记。请读一下它的正文。","notes",#"{"items":[{"body":"Quartz"}]}"#),
+            ("There is a note called Kite. Could you check its body?","notes",#"{"items":[{"body":"Quartz"}]}"#),
+            ("Tell me, if possible, the status.","tasks",nil),
+            ("只读，不要改。任务「Kite」的状态是什么？","tasks",#"{"items":[{"status":"open"}]}"#),
+            ("What status does the task called Kite have? Thanks.","tasks",#"{"items":[{"status":"open"}]}"#),
+            ("What status does the task called Kite have? Wait for my consent to read.","tasks",nil),
+            ("任务名叫 Kite。等我确认后再看它的状态。","tasks",nil),
+            ("The task is called Kite. Wait before opening it.","tasks",nil),
+            ("There is a note called Kite. Show me its status if I approve.","notes",nil),
+            ("任务名叫 Kite。笔记名叫 Kite。它的状态是什么？","tasks",nil),
+            ("There is a note called Kite. Translate 'show me its body'.","notes",nil)
+        ]
+        for (i,sample) in samples.enumerated() {
+            let (text,owner,projection) = sample
+            for mode in projection == nil ? ["stop"] : ["exact","wrong","missing","bare"] {
+                let allowed = mode == "missing" ? ["notes","tasks"].filter { $0 != owner } : ["notes","tasks"]
+                let trial = Flagship.Single(id:"linkedField", question:text, skill:"none", tables:allowed)
+                let result = try await Flagship.run(.notes,.unrestricted,withSkill:false,single:trial) { n,purpose,frame in
+                    #expect(frame.pages.isEmpty)
+                    let refs = frame.blocks.filter { $0.kind == .reference }
+                    if purpose == .reply {
+                        #expect(refs.map(\.text) == (mode == "exact" ? [projection!] : []), "sample \(i) \(mode)")
+                        return "Reviewed."
+                    }
+                    guard n == 1 else { return #"{"action":"answer"}"# }
+                    #expect(frame.reads.count == (mode == "missing" || mode == "stop" ? 0 : 1), "sample \(i)")
+                    guard let op = frame.reads.first else { return #"{"action":"answer"}"# }
+                    #expect(op.name.lowercased().contains(owner))
+                    let title = mode == "wrong" ? (owner == "tasks" ? "Pine" : "Lake") : "Kite"
+                    let args:[String:CJ] = mode == "bare" ? [:] : ["filter":.object(["title":.string(title)])]
+                    return try RealComponentFixture.proposal(op.handle,args)
+                }
+                #expect(result.receipts.map(\.table) == (mode == "exact" ? [owner] : []), "sample \(i) \(mode)")
+                #expect(result.completed && result.pairedAnswer && result.answerMatchesWire)
+            }
+        }
+    }
+}
+#endif

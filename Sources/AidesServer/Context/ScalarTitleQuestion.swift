@@ -32,6 +32,8 @@ extension TitleReadIntent {
             read.column = passive.1.lowercased()
             return .bound(read)
         }
+        if let linked = linkedField(parts, interrogative: raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .last.map({ "?？".contains($0) }) == true) { return .bound(linked) }
         if let field = addressedProjection(parts, lists:lists) { return field }
         if let field = separateRead(parts, lists:lists) { return field }
         if let query = singleField(parts, lists:lists) { return query }
