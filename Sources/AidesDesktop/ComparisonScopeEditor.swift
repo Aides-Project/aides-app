@@ -62,6 +62,9 @@ struct ComparisonScopeEditor: View {
                 if let block = shown.block {
                     warning(block)
                 } else if let delivery = shown.delivery {
+                    if shown.hasWithheld && !delivery.conditions.isEmpty {
+                        destinations(shown, prefix: prefix)
+                    }
                     DisclosureGroup(isExpanded: $expanded) {
                         if expanded {
                             ComparisonScopePreview(delivery: delivery, originals: shown.originals)
@@ -223,6 +226,33 @@ struct ComparisonScopeEditor: View {
             .fixedSize(horizontal: false, vertical: true)
             .multilineTextAlignment(.leading)
             .padding(.vertical, 4)
+    }
+
+    private func destinations(_ shown: ComparisonDraft, prefix: String) -> some View {
+        let optional = shown.separateChecks ? "" : ccText(" (if assigned)", "（如分工）")
+        return VStack(alignment: .leading, spacing: 6) {
+            Divider()
+            heading(ccText("Who gets each part", "补充段落的去向"))
+            explanation(ccText(
+                "The model won’t see parts kept on this Mac or the instructions in them. Check that each step has what it needs.",
+                "仅留本机的段落不会发给模型，模型看不到其中的要求。请核对各项所需的条件是否齐全。"))
+            destination(ccText("\(prefix)1 assistant", "\(prefix)1 助手") + optional, shown.partNumbers(for: .first))
+            destination(ccText("\(prefix)2 assistant", "\(prefix)2 助手") + optional, shown.partNumbers(for: .second))
+            destination(ccText("Main answer", "主答"), shown.partNumbers(for: .answer))
+            destination(ccText("On this Mac only", "仅留本机"), shown.partNumbers(for: nil))
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("comparison-scope-destinations")
+    }
+
+    private func destination(_ name: String, _ numbers: [Int]) -> some View {
+        let parts = numbers.map(String.init)
+        let label = numbers.isEmpty ? ccText("Its original only", "仅对应原文") : ccText(
+            (numbers.count == 1 ? "Part " : "Parts ") + parts.joined(separator: ", "),
+            "第 " + parts.joined(separator: "、") + " 段")
+        return Text(verbatim: name + ccText(" — ", "　") + label)
+            .desktopUIFont(.callout, weight: .medium)
+            .fixedSize(horizontal: false, vertical: true)
     }
 
     private func summary(_ choices: [Audience?]) -> String {

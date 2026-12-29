@@ -53,6 +53,15 @@ extension ModelInputAudience {
             case release = #"给|(?:放|加|写|送|传|输)(?:入|进)|交|传|送|提供|发|收到|提交|共享|展示|转交|看到|\b(?:introduce|give|send|show|share|reveal|pass|provide|forward|supply|release|receive|disclose|submit|expose|access|see)\w*\b"#
             case deliveryVeto = #"(?:不|别|勿|禁止)(?:再)?(?:给|向|对)(?:他|它|她|其|该模型|这个模型)(?:们)?(?:提供|出示|披露|开放|透露|传递|发送)|(?:不要|禁止|不准|别|不得|不能)(?:提交|传|发|交|送|提供|透露)给(?:任何|所有|每个|该)?模型|(?:不得|不能|不要|别|禁止)[^,，]{0,18}(?:提供给|分享给|交给|传给|发送给|透露给)|(?:仅|只)(?:能|允许|可)?(?:保留|留|存在)(?:给|在)|\b(?:do not|don['’]t|never|must not|should not|cannot|not allowed to) (?:expose|pass|show|share|send|give|put|reveal|transmit|submit|forward) [^,]{0,68}?\b(?:to|into|with|in|back|outside) (?:the |a |any |each |both )?(?:whoever|anyone|person|one|first|second|other|model|agent|helper|reviewer|writer|final|planning|planner|coordinator|main|parent|worker|checker|lead|subagent|prompt|context|input)\b|\b(?:except|but not|not for|not to|anyone but) (?:the )?(?:other|first|second|main|lead)\b"#
             case transfer = #"(?:收到|看见|接收|拿到|阅读|读到|接触)(?:了|这些|这份|任何)?(?:资料|文本|材料|信息|内容|原文)?(?:之前|以前|前)|(?:(?:打码|去掉|遮住|遮去|抹掉|隐去|涂掉)[^,，]{0,24}(?:再|才)(?:让|发|送|交|给|由)|(?:传|递|发|交|送|提交|给|提供)[^,，]{0,28}(?:之前|以前|先))|\b(?:before|prior to|away from|out of|back to|from) (?:the |a |any |our |your |my )?(?:(?:first|second|other|lead) )?(?:writer|reviewer|assistant|helper|main|parent|coordinator|planner|whoever|anyone|send|sending|passing|giving|sharing)s?\b"#
+            // A right to receive text has a holder and an object. It
+            // differs from permission to edit or from a rebate list.
+            case readingRight = #"(?:阅览|查阅|阅读|浏览|查看|接收|读取|访问|收阅)(?:权(?:限|利)?|许可|资格)|(?:授权|准许|允许|有权|获准)[^,，]{0,12}?(?:阅览|查看|接收|阅读|查阅|访问|收阅)|\b(?:(?:read|view|receive|access|reading|viewing|receiving) (?:rights?|privileges?|access|permission)|(?:have|has|granted) access|(?:authori[sz]ed|permitted|allowed|cleared|entitled|right|permission) to (?:read|view|see|access|receive)|(?:authori[sz]ed|permitted|approved|intended) (?:reader|recipient)s?)\b"#
+            case deniedRight = #"(?:无|没有?|未(?:获|得|有)?|不享有|不具备|不具有)(?:任何|相应|该|此|授予|赋予)?(?:阅览|查阅|浏览|收阅|阅读|查看|接收|访问)(?:权|许可|资格)|\b(?:no|without|denied|lacks?|not (?:given|granted|have|hold|authori[sz]ed|cleared)) (?:any |the )?(?:(?:read|reading|view|viewing|receive|receiving|access) (?:rights?|permission|privileges?|access)|right to (?:read|see|view|receive|access)|to (?:read|view|receive|access))\b"#
+            case exclusive = #"(?:唯[一独]|仅限|仅有|只有|只对|仅对|独占|专属)|\b(?:only|sole|solely|exclusive(?:ly)?|alone)\b"#
+            case restrictedAccess = #"(?:^|[,，]|附记|内容|资料|信息|文字|补充|原文|备注|访问权|权限|下文|以下|材料)\s*(?:只|仅)(?:向|对|为)[^,，]{1,26}(?:开放|可见)|(?:阅览|查阅|阅读|查看|接收|访问)(?:权|权限)?(?:仅限|只限|限于)|\b(?:(?:access|visibility|readership) (?:is )?(?:restricted|limited|exclusive|confined) to|(?:sole|only) (?:reader|recipient))\b"#
+            case recipientList = #"(?:收件|收阅|分发|接收|传阅|阅览|抄送|分送|送达)(?:人|者|对象)?(?:名单|清单|列表|范围)|\b(?:distribution|mailing|delivery|access|recipient|circulation|copy|readership|cc) list\b"#
+            case membership = #"(?:在|上|列入|列在|列为|排除|除外|(?:不|仅|只)?(?:含|包括)|没列|没上|只有|限于)|\b(?:on|off|includes?|excludes?|consists?|contains?|except|left out|absent|limited|restricted)\b"#
+            case excepted = #"(?:除外|例外|(?:唯独|除了)[^，,]{1,18}(?:不|没有|之外)|(?:没(?:有)?|不(?:行|可|能|是)|无权)\s*$)|\b(?:except(?: for)?|apart from|but not|excluding|rather than|not including)\b|(?:\b(?:does|do|is|are|has|have|may|can)(?: not|n['’]t)|\bcannot)\s*$"#
             case omitted = #"不(?:包含|含)"#
             case process = #"(?:去掉|扣除|减去)[^,，]{0,12}?(?:折扣|优惠|运费|税费|价格|成本|补贴|返利|减免)|\b(?:out of|from|in) (?:the |your |this )?(?:calculation|subtotal|total|sum|equation|arithmetic|math|costing|computation)s?\b|(?:掉|去|除|删)(?:所有|这些)?重复|(?:去掉|去除|扣除)(?:增值)?税|\b(?:remove|exclude|omit|deduct) (?:the |any )?(?:delivery|shipping|service|handling|tax)\b|去重|\b(?:remove|omit|drop|discard|exclude) (?:any |all )?duplicates?\b|\b(?:out of|from) (?:the )?(?:base|total|unit) (?:price|cost)\b"#
             case timeGate = #"\b(?:no|neither) (?:\w+ ){0,2}(?:models?|agents?|reviewers?|checkers?|ai|workers?) (?:gets?|receives?|sees?|reads?|knows?|learns?|has access to) [^,]{0,56}\buntil\b"#
@@ -117,12 +126,45 @@ extension ModelInputAudience {
             return !edits.isEmpty && edits.allSatisfy { has(.output, in: $0) || has(.process, in: $0) }
         }
 
+        // Bind the denial to its own phrase before looking at the other
+        // participants in the sentence. A positive grant to one party
+        // cannot cancel the denial to another. A closed set of readers
+        // constrains even an unnamed destination.
+        private var permissionBoundary: Set<Recipient> {
+            guard has(.readingRight) || has(.restrictedAccess) || has(.deniedRight) || has(.recipientList) else { return [] }
+            let spans = phrases
+            if spans.contains(where: { phrase in
+                has(.restrictedAccess, in: phrase) ||
+                has(.readingRight, in: phrase) && has(.exclusive, in: phrase)
+            }) { return [.parent, .reviewer] }
+            // An exception may be elliptical. In “A and B, but not C,
+            // have access”, the readers share one access predicate.
+            if has(.readingRight), spans.contains(where: {
+                has(.excepted, in: $0) && (has(.writer, in: $0) || has(.reviewer, in: $0) || has(.delegation, in: $0))
+            }) { return [.parent, .reviewer] }
+            var restricted = Set<Recipient>()
+            for phrase in spans where has(.deniedRight, in: phrase) {
+                if has(.delegation, in: phrase), !has(.writer, in: phrase), !has(.reviewer, in: phrase) {
+                    restricted.insert(.planner)
+                } else {
+                    restricted.insert(.parent)
+                }
+            }
+            if has(.recipientList), has(.membership),
+               has(.reviewer) || has(.writer) || has(.delegation) || has(.exclusive) {
+                restricted.formUnion([.parent, .reviewer])
+            }
+            return restricted
+        }
+
         var excluded: Set<Recipient> {
+            let boundary = permissionBoundary
+            if !boundary.isEmpty && boundary != [.planner] { return boundary }
             let plan = has(.delegation)
             let parent = has(.writer)
             let worker = has(.reviewer)
             let channel = has(.input)
-            guard plan || parent || worker || channel || text.contains("模型") || text.contains(/\bmodels?\b/) else { return [] }
+            guard plan || parent || worker || channel || text.contains("模型") || text.contains(/\bmodels?\b/) else { return boundary }
             let direct = directedExclusions
             if !direct.isEmpty && direct != [.planner] { return direct }
             let noAccess = has(.readDenied) || has(.revoked) || has(.reversedDenial)
@@ -130,11 +172,11 @@ extension ModelInputAudience {
             let redact = has(.redaction)
             let deferUntilAssigned = plan && (has(.timeGate) || has(.delayed) && deferredInput)
             let delivery = !direct.isEmpty || has(.deliveryVeto) || has(.copyRestriction) && (has(.release) || worker)
-            guard noAccess || hidden || redact || deferUntilAssigned || delivery else { return [] }
+            guard noAccess || hidden || redact || deferUntilAssigned || delivery else { return boundary }
             // "Remove it from my answer" concerns output. Redacting
             // *before* submission or withholding access concerns input.
             if !noAccess && !channel && !deferUntilAssigned && !delivery {
-                if appliesOnlyToResult { return [] }
+                if appliesOnlyToResult { return boundary }
             }
             if parent { return [.parent] }
             // A planner mentioned in passing cannot narrow a simultaneous

@@ -155,3 +155,29 @@ extension ComparisonDeliveryTests {
         try #require(allowed.delivery != nil)
     }
 }
+
+extension ComparisonDeliveryTests {
+    @Test(arguments: [ComparisonDelivery.Mode.home, .inline])
+    func mixedChoicesKeepDraftNumbersAlignedWithTheExactPayload(_ mode: ComparisonDelivery.Mode) throws {
+        let notes = (1...5).map { "Clause-\($0)." }
+        var draft = ComparisonDraft(question: notes.joined(separator: "\n"), originals: originals, mode: mode)
+        #expect(draft.partNumbers(for: .answer).isEmpty && draft.partNumbers(for: nil).isEmpty)
+        draft.choices = [.checksAndMain, .withheld, .main, .firstAndMain, .secondAndMain]
+        for separate in [false,true] {
+            draft.separateChecks = separate
+            for choice in ComparisonDelivery.Audience.allCases {
+                draft.choices[0] = choice
+                let submitted = try #require(draft.delivery)
+                for role in [ComparisonDelivery.Role.planning, .first, .second, .answer] {
+                    let text = submitted.question(for: role)
+                    let visible = notes.indices.filter { text.contains(notes[$0]) }.map { $0 + 1 }
+                    #expect(draft.partNumbers(for: role) == visible)
+                }
+                #expect(draft.partNumbers(for: nil) == (choice == .withheld ? [1, 2] : [2]))
+            }
+        }
+        draft.choices = [.main, .withheld, .main, .main, .secondAndMain]
+        #expect(draft.partNumbers(for: .first).isEmpty && draft.partNumbers(for: .second) == [5])
+        #expect(draft.partNumbers(for: .answer) == [1,3,4,5])
+    }
+}

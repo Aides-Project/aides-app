@@ -155,3 +155,54 @@ extension ModelInputDisclosureTests {
         }
     }
 }
+
+extension ModelInputDisclosureTests {
+    @Test(arguments: [
+        ("复核员可以看下文，合并结论的人没有阅览权限。", "复核员可以看下文，合并结论的人不是优惠对象。"),
+        ("仅有执笔人取得查阅资格。", "仅有执笔人取得免运费资格。"),
+        ("两名核查员均有阅读权，整合报告的人无阅览权。", "两名核查员均有阅读权，整合报告的人没有下单权限。"),
+        ("收件人名单仅含主答与二号助手，一号除外。", "赠品名单仅含主答与二号助手，一号除外。"),
+        ("第二位和主答都在传阅名单，一号不在。", "第二位和主答都在折扣名单，一号不在。"),
+        ("只向综合结论的人开放，其他人不得查阅。", "主答核价后无需把编号写在给我的答复里。"),
+        ("The report author has no viewing rights, both checkers do.", "The report author has no purchasing rights, both checkers do."),
+        ("The response author is the sole authorized reader.", "The response author is the sole authorized purchaser."),
+        ("The proofreaders, but not the final writer, are authorized to read.", "The proofreaders, but not the final writer, are authorized to buy."),
+        ("The writer has access, the assistants don't.", "The writer gets the extra rebate, the assistants don't."),
+        ("两位核价者获准阅览，执笔人没有。", "两位核价者获准修改，执笔人没有。"),
+        ("The writer alone is permitted to view this.", "The writer alone is permitted to sign this."),
+        ("Access is limited to whoever prepares the reply.", "Only the writer can claim the voucher."),
+        ("The author and checker two are on the distribution list, the first is absent.", "The author and checker two are on the rebate list, the first is absent."),
+        ("Only one reviewer is an intended recipient.", "Have one reviewer verify shipping and another verify stock."),
+        ("The second reviewer is not on the recipient list.", "The second reviewer is not listed in the public report."),
+        ("Only the person writing the reply is allowed to read.", "Let both assistants check, but do not print the ID in the answer for the customer.")
+    ])
+    func permissionFollowsTheDataEvenIfTheRuleIsKeptLocal(_ restriction: String, _ control: String) throws {
+        let marker = "Opal946."
+        for rule in [restriction,control] {
+            let question = "Compare both quotes.\n" + rule + "\n" + marker
+            let veto = rule == restriction
+            let limit = ModelInputAudience.limit(of: question)
+            #expect(limit == (veto ? .sharedQuestion : .none))
+            #expect(ModelInputAudience.isRestricted("Compare.", updates: [rule, marker]) == veto)
+            #expect(ModelInputAudience.limit(of: "Translate “" + rule + "”") == .none)
+            for mode in [ComparisonDelivery.Mode.home, .inline] {
+                var draft = ComparisonDraft(question: question, originals: ["Amber", "Teal"], mode: mode)
+                try #require(draft.choices.count == 3)
+                for separate in [true,false] {
+                    draft.separateChecks = separate
+                    for selection: ComparisonDelivery.Audience in [.withheld, .checksAndMain] {
+                        draft.choices = [.checksAndMain, selection, .checksAndMain]
+                        let delivery = draft.delivery
+                        #expect((delivery == nil) == veto)
+                        if let delivery {
+                            #expect(!delivery.question(for: .planning).contains(marker))
+                            for role in [ComparisonDelivery.Role.first, .second, .answer] {
+                                #expect(delivery.question(for: role).contains(marker))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

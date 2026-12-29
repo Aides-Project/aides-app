@@ -86,6 +86,13 @@ struct ComparisonScopeScreensTests {
         let delivery = try #require(mixed.delivery)
         try #require(mixed.block == nil)
         try await editor("mixed", mixed)
+        var separate = mixed
+        separate.separateChecks = true
+        separate.choices = [.main, .withheld, .secondAndMain, .main, .withheld]
+        try #require(separate.delivery != nil && separate.partNumbers(for: .first).isEmpty)
+        try await capture(ComparisonScopeEditor(draft: .constant(separate), supportsSeparateChecks: true),
+                          defaults: defaults, choices: separate.choices.count + 1,
+                          file: directory.appending(path: prefix + "mixed-separate.png"))
         let privateText = mixed.slots[4].trimmingCharacters(in: .whitespacesAndNewlines)
         for text in [delivery.question(for: .planning), delivery.question(for: .first),
                      delivery.question(for: .second), delivery.question(for: .answer)] {
