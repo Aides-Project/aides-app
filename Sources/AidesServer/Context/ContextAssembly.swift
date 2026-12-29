@@ -550,7 +550,10 @@ extension TurnSession {
         }
         if fitted.history.count < input.history.count { trace.omissions.append("Older turns trimmed to fit.") }
         guard lookup || dependencies.keepsReference(in: fitted) else { throw ModelExecutionError.inputLimit }
-        guard titleReferences.count == titleProofs.count,
+        // Earlier checkpoints can have several approved reads with different
+        // limits but the same evidence point. Keep every fitted citation and
+        // require coverage of each distinct proof, including a sibling list.
+        guard Set(titleReferences.map { $0.1.point }) == Set(titleProofs.map(\.point)),
               titleReferences.allSatisfy({ fitted.blocks.contains($0.0) }) else { throw ModelExecutionError.inputLimit }
         if let interval {
             let messages = selected.compactMap { $0.source.workspaceSource }

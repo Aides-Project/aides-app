@@ -131,13 +131,15 @@ struct SubagentSingleTitleTests {
                     registry: fixture.registry, base: base, recovering: recovering, componentStore: store, componentHost: service.host)
             }
             var turn = try await open(recovering: false)
+            var loop = AgentLoop()
             var query: [String: CJ] = ["filter": .object(["title": .string("Pine")]), "limit": .int(1)]
             // The Notes absence is definitive. The Tasks source has one
             // or two matches. Only the latter requires a second exact read.
             if paired {
                 let plan = try turn.plan(.lookup, model:model)
                 let note = try #require(plan.input.blocks.flatMap { $0.offers ?? [] }.first { $0.name.contains("Notes") })
-                _ = try await turn.evaluate(RealComponentFixture.proposal(note.handle,query),latest:latest)
+                _ = loop.observe(try await turn.evaluate(RealComponentFixture.proposal(note.handle,query),latest:latest))
+                #expect(!loop.finished && loop.missing > 0)
                 #expect(turn.needsLookup && turn.titleFieldProofs.map(\.count) == [0])
             }
             for step in 0..<(duplicate ? 2 : 1) {
@@ -149,8 +151,11 @@ struct SubagentSingleTitleTests {
                     query["limit"] = nil
                 }
                 let request = try RealComponentFixture.proposal(offer.handle, query)
-                _ = try await turn.evaluate(request, latest: latest)
+                _ = loop.observe(try await turn.evaluate(request, latest: latest))
                 if step == 0 && duplicate {
+                    // The first list may already have been completed. A hit
+                    // on the other list is insufficient to end the loop.
+                    #expect(!loop.finished && loop.missing > 0)
                     #expect(turn.needsLookup && turn.titleFieldEvidence == nil)
                     let partial = try turn.plan(.reply, model: model)
                     #expect(!partial.input.applicationInstructions.contains("exactly one matching record"))
@@ -162,6 +167,7 @@ struct SubagentSingleTitleTests {
             }
             let count = duplicate ? 2 : 1
             let counts = paired ? [0, count] : [count]
+            #expect(loop.missing == 0)
             #expect(!turn.needsLookup && turn.titleFieldProofs.map(\.count).sorted() == counts)
             if !paired { #expect(turn.titleFieldEvidence?.count == count) }
             let saved = try turn.evidence()

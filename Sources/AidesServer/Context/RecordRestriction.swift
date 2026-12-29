@@ -46,13 +46,23 @@ struct RecordRestriction: Equatable, Sendable {
     }
 
     func titleField(for source: SourceLocation) -> String? {
-        guard exactTitleRead, !existenceCheck, !hasUnverifiedList,
-              exactRecordCommand || exactColumnPair, targets.contains(source) else { return nil }
+        // This describes only the approved projection. A named subject can
+        // bind one column without consuming every request in the question.
+        guard kind == .title, resolved, exactTitleRead, !existenceCheck, !hasUnverifiedList,
+              qualifier.isEmpty, targets.contains(source) else { return nil }
         return requestedColumn(for: source)
     }
 
     var singleTitleField: String? { target.flatMap { titleField(for: $0) } }
-    var canFinishFromTitle: Bool { existenceCheck || exactColumnPair || singleTitleField != nil }
+    func canVerifyTitleResult(for source: SourceLocation) -> Bool {
+        existenceCheck ? targets.contains(source) : titleField(for: source) != nil
+    }
+
+    // A complete field question can finish discovery without becoming a
+    // record command (in particular, it grants no authority to edit a key).
+    var canFinishFromTitle: Bool {
+        existenceCheck || exactColumnPair || ((exactRecordCommand || asksForField) && singleTitleField != nil)
+    }
 
     // A subject can bind a single output column without proving that the
     // entire task is finished. Never turn this into an exactRecordCommand

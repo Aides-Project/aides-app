@@ -16,6 +16,8 @@ struct SubagentJob: Sendable {
     var locations = Set<SourceLocation>()
     enum Verification: String, Encodable, Sendable { case exactTitleFilter }
     var verification: Verification?
+    // In-memory only. Never accept proof text or a result count from a job proposal.
+    var titleProof: TurnSession.TitleFieldEvidence?
     var mayReadNext = false
     var requestedPage = false
     var previous: SubagentProtocol.Report?

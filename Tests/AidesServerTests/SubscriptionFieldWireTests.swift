@@ -184,13 +184,52 @@ struct SubscriptionFieldWireTests {
         }
     }
 
-    // A host attribution of the entire command is stronger than proof of
-    // the applicable source, filter and column. Observe both on the wire.
+    // The receiver always asks for a larger window if invited to plan
+    // again. The host must stop based on the actual projected result.
+    @Test(arguments: [SubagentFixture.Route.subscription, .openai])
+    func completeSubjectStopsAfterOneRead(_ route: SubagentFixture.Route) async throws {
+        for (question, list, column, value) in [
+            ("What is the current status of the task titled Kite?", "Tasks", "status", "open"),
+            ("任务「Kite」的优先级是多少？", "Tasks", "priority", "high"),
+            ("What is the priority of the task titled Kite?", "Tasks", "priority", "high"),
+            ("What is the body of the note titled Kite?", "Notes", "body", "Quartz")
+        ] {
+            let report = try await SubagentFixture.observe(question, grants:"both", solo:true,
+                clock:.init(), billing:route) { body,_ in
+                var request = URLRequest(url:URL(fileURLWithPath:"/"))
+                request.httpBody = body
+                let frame = try Flagship.Frame(request, expectsStream:route == .subscription)
+                let envelope = try #require(JSONSerialization.jsonObject(with:body) as? [String:Any])
+                let rules = try #require(envelope["instructions"] as? String)
+                let refs = frame.blocks.filter { $0.kind == .reference }
+                #expect(frame.pages.isEmpty && !rules.contains("Kite"))
+                if rules.contains("Next step only.") {
+                    let offer = try #require(frame.reads.count == 1 ? frame.reads.first : nil)
+                    #expect(offer.name.contains(list) && refs.isEmpty)
+                    let repeated = frame.blocks.contains { $0.text.contains(#"{"matched":true}"#) }
+                    let input: [String:CJ] = ["filter":.object(["title":.string("Kite")]), "limit":.int(repeated ? 10 : 1)]
+                    return .text(try RealComponentFixture.proposal(offer.handle,input))
+                }
+                let ref = try #require(refs.count == 1 ? refs.first : nil)
+                #expect(ref.label.hasPrefix(list) && ref.label.contains("verified exact title filter"))
+                #expect(ref.text == #"{"items":[{"\#(column)":"\#(value)"}]}"#)
+                #expect(rules.contains("Host verification for \(ref.citation):"))
+                #expect(rules.contains("exactly one matching record"))
+                return .text("Checked.")
+            }
+            #expect(report.calls.map(\.purpose) == [.lookup,.reply])
+            #expect(report.receipts.map(\.package) == [list.lowercased()])
+            #expect(report.status == .completed && report.answer == "Checked.")
+        }
+    }
+
+    // A field proof identifies the projected result. It need not be
+    // permission to replace the original record command.
     @Test func projectedColumnAndSingleCommandAttestation() async throws {
-        for (question, closed) in [
-            ("What is the status of the task named Pine?", false),
-            ("No edits. What is the status of the task named Pine?", false),
-            ("Check the task titled Pine in Tasks, not Kite. What is its status?", true)
+        for question in [
+            "What is the status of the task named Pine?",
+            "No edits. What is the status of the task named Pine?",
+            "Check the task titled Pine in Tasks, not Kite. What is its status?"
         ] {
             let row = Flagship.Single(id:"proofBoundary",question:question,skill:"none",tables:["notes","tasks"])
             let result = try await Flagship.run(.tasks,.unrestricted,withSkill:false,single:row) { n,purpose,frame in
@@ -204,8 +243,7 @@ struct SubscriptionFieldWireTests {
                     let rules = try #require(data?["instructions"] as? String)
                     let tagged = ref.label.contains("verified exact title filter")
                     let attributed = rules.contains("Host verification for \(ref.citation):")
-                    print("field-proof closed=\(closed) label=\(tagged) citation=\(attributed)")
-                    #expect(tagged == closed && attributed == closed)
+                    #expect(tagged && attributed)
                     return "Reviewed."
                 }
                 #expect(refs.allSatisfy { $0.text == #"{"matched":true}"# })

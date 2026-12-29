@@ -1424,6 +1424,7 @@ struct TurnSession: Sendable {
         let initial: ReadConditions
         let operations: [ComponentContextRead]
         let reads: [VerifiedEvidence.Read]
+        let hasTitleFieldProof: Bool
 
         // Equal results share the same reopenable location, but each
         // distinct request in the checked log contributes its own point.
@@ -1432,6 +1433,12 @@ struct TurnSession: Sendable {
         }
 
         func validate(_ updates: SteeringSnapshot) throws {
+            // A fitted field attribution describes the original question.
+            // Do not carry it into a later generation, even if the new
+            // message omits the list and cannot establish a new selector.
+            if hasTitleFieldProof && updates.sequence > sequence {
+                throw ApprovalExpired(StorageError("The question changed. Review the selection and send a new message."))
+            }
             var combined = initial
             for item in updates.entries where item.sequence > sequence {
                 let added = combined.revision(item.text, operations: operations)
@@ -1452,7 +1459,7 @@ struct TurnSession: Sendable {
         guard !reads.isEmpty else { return nil }
         let initial = conditions ?? ReadConditions("", operations: catalog.operations)
         return ReadScope(sequence: request.steering.sequence, initial: initial,
-                         operations: catalog.operations, reads: reads)
+                         operations: catalog.operations, reads: reads, hasTitleFieldProof: !titleFieldProofs.isEmpty)
     }
 
     private func withdraws(_ read: Read) throws -> Bool {
@@ -1959,8 +1966,7 @@ struct TurnSession: Sendable {
     }
 
     var titleFieldProofs: [TitleFieldEvidence] {
-        guard let row = conditions?.recordRestriction, !row.existenceCheck,
-              row.canFinishFromTitle else { return [] }
+        guard let row = conditions?.recordRestriction, !row.existenceCheck else { return [] }
         return row.targets.compactMap { completedTitleResult(for:$0)?.field }
     }
 
@@ -2859,8 +2865,7 @@ struct TurnSession: Sendable {
         // and use the same projection for the plan and the final answer.
         var required = required
         if !local, kind == .reference, case let .operation(target, _) = use,
-           let predicate = conditions?.recordRestriction, predicate.canFinishFromTitle,
-           predicate.targets.contains(target) { required = true }
+           conditions?.recordRestriction?.canVerifyTitleResult(for: target) == true { required = true }
         if let i = items.firstIndex(where: { $0.source == source && $0.kind == kind }) {
             guard !items[i].required, required || text.count > items[i].text.count else { return }
             items.remove(at: i)
@@ -3032,7 +3037,7 @@ struct TurnSession: Sendable {
     private func completedTitleResult(for source: SourceLocation) -> (read: Read, field: TitleFieldEvidence?)? {
         guard !local, !checked.isEmpty, request.steering.sequence == 0, !request.steering.noLookup,
               readBarrier == .ready, let row = conditions?.recordRestriction,
-              row.canFinishFromTitle, row.targets.contains(source),
+              row.canVerifyTitleResult(for: source),
               let op = try? catalog.operation(source), catalog.unambiguous(op) else { return nil }
         var result: (read: Read, field: TitleFieldEvidence?)?
         for read in checked where read.operation == .read_operation && read.target == source {
@@ -3129,6 +3134,15 @@ struct TurnSession: Sendable {
             }
             return false
         }
+        // A hit can be just the first of several namesakes or a row
+        // without a usable field. Do not clear the sibling gap in AgentLoop
+        // until the complete, verified projection exists for this source.
+        if !local, request.steering.sequence == 0, let row = conditions?.recordRestriction,
+           !row.existenceCheck, row.targets.contains(where: { source in
+               row.titleField(for:source) != nil &&
+                   checked.contains { $0.target == source && $0.operation == .read_operation && $0.outcome == .hit } &&
+                   completedTitleResult(for:source) == nil
+           }) { return true }
         if let required = conditions?.recordRestriction?.targets, required.count > 1 {
             // Two addresses with one literal still need independent evidence.
             // An absent result for one cannot be answered using its namesake.
@@ -3198,6 +3212,17 @@ struct TurnSession: Sendable {
                 throw invalid
             }
             if op.op == .read_operation && action.mutatingAction { throw invalid }
+            // Check every title request before starting the batch. A repeated
+            // selector must pass the same schema and dataset limits even
+            // when the existing proof avoids another storage call.
+            if !local, op.op == .read_operation,
+               conditions?.recordRestriction?.canVerifyTitleResult(for: action.location) == true {
+                guard let input = op.input, let schema = action.descriptor["input"],
+                      (try? ComponentSchema.check(input, schema)) != nil,
+                      input["revision"] == nil || input["revision"] == action.revision.map(CJ.int),
+                      input["limit"] == nil || (1...500).contains(input["limit"]?.intValue ?? 0)
+                else { throw invalid }
+            }
             #if DEBUG
             if op.op == .read_operation {
                 ListReadProbe.observe?(request.taskID, .selector(conditions, action, op.input, rejected: false))
@@ -4499,7 +4524,12 @@ extension TurnSession {
                 // Keep a typed predicate receipt, not its operands or private
                 // row. This is derived from the same verified page as the
                 // limited wire projection and cannot be set by the planner.
-                if verifiedTitleProjection(read) != nil { jobs[index].verification = .exactTitleFilter }
+                if let row = conditions?.recordRestriction, !row.singleID, verifiedTitleProjection(read) != nil {
+                    jobs[index].verification = .exactTitleFilter
+                    if let proof = completedTitleResult(for: target)?.field, read.points == [proof.point] {
+                        jobs[index].titleProof = proof
+                    }
+                }
                 jobs[index].mayReadNext = try nextRead(for: jobs[index]) != nil
             }
         }
