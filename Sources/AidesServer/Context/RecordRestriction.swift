@@ -358,14 +358,18 @@ struct RecordRestriction: Equatable, Sendable {
         // title. Both clauses must be self-contained, with a known output
         // field and no condition, second action, quote or incoming record.
         if raw == direct, raw.utf8.count <= 1024,
-           let edit = marked.wholeMatch(of: /\s*(?:原[来本先]?|之前|先前)(?:想|准备|打算)(?:看|读|查阅?)\s+([\p{L}\p{N}_-]{1,120})\s+那(?:篇|条|项|份)(\p{Han}{1,32})\s*[，,。]\s*(?:请)?改(?:成|为)?(?:查[看询]?|看|读[取]?)\s+([\p{L}\p{N}_-]{1,120})\s+的(\p{Han}{1,24}?)(?:吧)?[。！？]?\s*/) {
+           let edit = marked.wholeMatch(of: /\s*(?:原[来本先]?|之前|先前)(?:想|准备|打算)(?:看|读|查阅?)\s+([\p{L}\p{N}_-]{1,120})\s+那(?:篇|条|项|份|张)(\p{Han}{1,32})\s*[，,。]\s*(?:请)?改(?:成|为)?(?:查[看询]?|看|读[取]?)\s+([\p{L}\p{N}_-]{1,120})\s+的(\p{Han}{1,24}?)(?:吧)?[。！？]?\s*/) {
             guard edit.1 != edit.3 else { return RowLookup() }
-            names = [String(edit.2)]
+            let noun = String(edit.2)
+            let tables = lists.filter { $0.localListNoun == noun }
+            // A column must not break a tie between two identically
+            // addressed tables. First resolve the owner, then the field.
+            guard tables.count == 1, let source = tables.first,
+                  source.localListFields.contains(String(edit.4)) else { return RowLookup() }
+            names = [noun]
             title = String(edit.3)
             complete = true
-            owners = { op, name in
-                op.localListNoun == name && op.localListFields.contains(String(edit.4))
-            }
+            owners = { op, name in op.localListNoun == name }
         // An instruction about what to report on an empty result does
         // not condition the read. Check the named table AND record kind.
         } else if raw == direct, raw.utf8.count <= 1024,
@@ -654,7 +658,10 @@ struct RecordRestriction: Equatable, Sendable {
         // Extra predicates can manufacture an empty result even when
         // the requested item exists. Compare the complete selection.
         let selection = args.filter { !["limit", "offset", "fields", "revision"].contains($0.key) }
-        if existenceCheck, (args["offset"] ?? .int(0)) != .int(0) { return false }
+        if existenceCheck {
+            guard (args["offset"] ?? .int(0)) == .int(0) else { return false }
+            if let fields = args["fields"], fields != .array([.string("title")]) { return false }
+        }
         if singleID {
             // DatasetQuery applies offset after filtering; skipping past
             // the only eligible row must not manufacture an empty answer.

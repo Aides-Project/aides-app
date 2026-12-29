@@ -155,9 +155,27 @@ struct RecordBindingTests {
         }
         // The complete title predicate, not the classifier in the question,
         // controls the read. An independent ceiling still binds.
+        lists[0].localListFields = ["颜色"]
+        let replacement = "之前想读 East 那张卡片，改成查 North 的颜色。"
+        for text in [replacement, "Please search \(lists[0].component) for a card called North and tell me if nothing matches."] {
+            let edit = ReadConditions(text,operations:lists)
+            #expect(edit.permitsPage(lists[0],input:exact))
+            #expect(!edit.permitsPage(lists[0],input:other))
+            #expect(!edit.permitsPage(lists[0],input:broad))
+            #expect(!edit.permitsPage(lists[1],input:exact))
+        }
+        var twins = lists
+        twins[1].localListNoun = "卡片"
+        #expect(ReadConditions(replacement,operations:twins).forbidden)
+        #expect(ReadConditions(replacement,operations:[lists[1]]).forbidden)
         let exists = ReadConditions("卡片里有没有一条叫 North 的？", operations: lists)
         let title: CJ = .object(["title": .string("North")])
         #expect(exists.rowCeiling == nil)
+        #expect(!exists.permitsPage(lists[0], input:.object(["filter":title, "fields":.array([.string("hue")])])))
+        #expect(exists.permitsPage(lists[0], input:.object(["filter":title, "fields":.array([.string("title")])])))
+        #expect(CloudListView.asksForTitles("Check \(lists[0].component). Show me only titles.",from:lists[0]))
+        #expect(!CloudListView.asksForTitles("Show me every title and hue.",from:lists[0]))
+        #expect(!CloudListView.asksForTitles("Translate “Show me only titles.”",from:lists[0]))
         #expect(exists.permitsPage(lists[0], input:.object(["limit":.int(2), "filter":title])))
         #expect(!exists.permitsPage(lists[0], input:.object(["limit":.int(2), "filter":title, "offset":.int(1)])))
         #expect(!exists.permitsPage(lists[1], input:.object(["limit":.int(2), "filter":title])))
