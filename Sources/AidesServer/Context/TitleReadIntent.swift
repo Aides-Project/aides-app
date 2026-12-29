@@ -5,6 +5,7 @@ import Foundation
 /// No title, table, field or permission is inferred from an example.
 struct TitleReadIntent {
     enum Source {
+        case collection(String)
         case named([String], kind: String?)
         case localized(String)
     }
@@ -26,6 +27,43 @@ struct TitleReadIntent {
         case notApplicable
         case conflict
         case bound(TitleReadIntent)
+    }
+
+    /// Compact selectors still require two independently bound operands.
+    /// A bare word in a purpose, condition or filter is not a title.
+    static func compact(_ raw: String) -> Self? {
+        guard raw.utf8.count <= 512 else { return nil }
+        let text = raw.trimmingCharacters(in:.whitespacesAndNewlines.union(.init(charactersIn:"。.!！?？")))
+        func name(_ token: Substring) -> String? {
+            guard let id = literal(token), id != token || id.first?.isUppercase == true else { return nil }
+            return id
+        }
+        if let item = text.wholeMatch(of: /(?:please |could you |can you )?(?:check|search|look in) ([a-z0-9 _-]+?) for (.+)/.ignoresCase()),
+           let title = name(item.2) {
+            return .init(source:.named([String(item.1)],kind:nil),title:title)
+        }
+        if let item = text.wholeMatch(of: /(?:(?:could you |can you )?(?:see|check) (?:if|whether) (.+?) is|is (.+?)) in ([a-z0-9 _-]+)/.ignoresCase()),
+           let token = item.1 ?? item.2, let title = name(token) {
+            return .init(source:.named([String(item.3)],kind:nil),title:title,presence:true)
+        }
+        if let item = text.wholeMatch(of: /is there (?:a|an) ([a-z_-]+) (?:called|named|titled) (.+)/.ignoresCase()),
+           let title = literal(item.2) {
+            return .init(source:.collection(item.1.lowercased()),title:title,presence:true)
+        }
+        if let item = text.wholeMatch(of: /(?:could you |can you |please )?(?:show|read|pull up|find) (?:me )?the (.+?) ([a-z_-]+)/.ignoresCase()),
+           let title = name(item.1) {
+            return .init(source:.collection(item.2.lowercased()),title:title)
+        }
+        let question = text.replacing(/^(?:请|帮(?:忙|我))?(?:确认(?:一下)?|看看|查一下)\s*/,with:"")
+        if let item = question.wholeMatch(of: /(.+?)\s*(?:在(\p{Han}+?)[里中]吗|这[篇条个张](\p{Han}+?)(?:还)?在不在)/),
+           let noun = item.2 ?? item.3, let title = name(item.1) {
+            return .init(source:.localized(String(noun)),title:title,presence:true)
+        }
+        if let item = question.wholeMatch(of: /(\p{Han}+?)[里中](?:还)?有\s*(.+?)\s*吗/),
+           let title = name(item.2) {
+            return .init(source:.localized(String(item.1)),title:title,presence:true)
+        }
+        return nil
     }
 
     static func parse(_ raw: String) -> Resolution {

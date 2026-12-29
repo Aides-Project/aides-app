@@ -28,7 +28,7 @@ struct RecordRestriction: Equatable, Sendable {
         set { targets = Set([newValue].compactMap { $0 }) }
     }
 
-    init?(_ raw: String, direct: String, operations: [ComponentContextRead]) {
+    init?(_ raw: String, direct: String, operations: [ComponentContextRead], cloudLists: Bool = false) {
         var lists = operations.filter(ReadConditions.pagedList)
         guard !lists.isEmpty else { return nil }
         if operations.contains(where: \.explicit) { lists.removeAll { !$0.explicit } }
@@ -42,7 +42,7 @@ struct RecordRestriction: Equatable, Sendable {
         let specified = direct.contains(identifier) && direct.split(whereSeparator: { ".。!！?？;\n".contains($0) }).contains {
             $0.contains(identifier) && $0.trimmingCharacters(in: .whitespaces).wholeMatch(of: columns) == nil
         }
-        if !specified, let lookup = Self.rowLookup(raw, direct: direct, lists: lists) {
+        if !specified, let lookup = Self.rowLookup(raw, direct: direct, lists: lists, cloudLists: cloudLists) {
             value = lookup.title
             targets = lookup.locations
             existenceCheck = lookup.existence && !targets.isEmpty
@@ -351,7 +351,7 @@ struct RecordRestriction: Equatable, Sendable {
         var scoped = false
     }
 
-    private static func rowLookup(_ raw: String, direct: String, lists: [ComponentContextRead]) -> RowLookup? {
+    private static func rowLookup(_ raw: String, direct: String, lists: [ComponentContextRead], cloudLists: Bool) -> RowLookup? {
         let marked = direct == raw ? raw : RecallPolicy.direct(raw, quoteMarker: "\u{fffc}")
         let chinese = /[里中]\s*(?:都)?查(?:一下)?\s+[\p{L}\p{N}_-]+|[里中]\s*有没有(?:一条)?(?:正好)?叫/
         let field = /\b([\p{L}_-]+)\s+of\s+(?:my|the)\s+(\p{Lu}[\p{L}\p{N}_-]{0,119}|\u{fffc})\s+([a-z][a-z_-]{0,63})\b/
@@ -362,7 +362,7 @@ struct RecordRestriction: Equatable, Sendable {
         var complete = false
         let read: TitleReadIntent?
         switch TitleReadIntent.parse(raw) {
-        case .notApplicable: read = nil
+        case .notApplicable: read = cloudLists && lists.allSatisfy(\.explicit) ? TitleReadIntent.compact(raw) : nil
         case .conflict: return RowLookup()
         case .bound(let command): read = command
         }
@@ -381,6 +381,12 @@ struct RecordRestriction: Equatable, Sendable {
                     guard let kind else { return true }
                     guard let table = op.descriptor["execution"]?["collection"]?.text.lowercased() else { return false }
                     return table == kind || table == kind + "s"
+                }
+            case .collection(let noun):
+                names = [noun]
+                owners = { op, name in
+                    guard let collection = op.descriptor["execution"]?["collection"]?.text.lowercased() else { return false }
+                    return collection == name || collection == name + "s"
                 }
             }
         // A single replacement can inherit the *table*, never the old
