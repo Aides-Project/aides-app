@@ -122,9 +122,15 @@ struct SubscriptionHistoryReplayTests {
     /// Synthetic manual selection. A position alone cannot mint a source.
     /// Use an actual page search and require an exact, cloud-eligible hit.
     private func reviewedSelection(in state: ServerState, chatID: UUID, device: UUID,
-                                   model: ModelProfile, registry: ComponentRegistry) async throws -> TurnSelection? {
-        guard let path = ProcessInfo.processInfo.environment["AIDES_SUBSCRIPTION_REVIEW"] else { return nil }
-        let selected = try JSONDecoder().decode([Reviewed].self, from: Data(contentsOf: URL(fileURLWithPath: path)))
+                                   model: ModelProfile, registry: ComponentRegistry,
+                                   pick: Reviewed? = nil) async throws -> TurnSelection? {
+        let selected: [Reviewed]
+        if let pick {
+            selected = [pick]
+        } else {
+            guard let path = ProcessInfo.processInfo.environment["AIDES_SUBSCRIPTION_REVIEW"] else { return nil }
+            selected = try JSONDecoder().decode([Reviewed].self, from: Data(contentsOf: URL(fileURLWithPath: path)))
+        }
         guard (1...8).contains(selected.count), Set(selected.map(\.position)).count == selected.count,
               let workspace = state.workspaceID,
               let chat = state.app.chats.first(where: { $0.id == chatID }) else { throw Invalid.input }
@@ -189,7 +195,7 @@ struct SubscriptionHistoryReplayTests {
         }
     }
 
-    private func replay(_ row: Story, window: Int, text: Bool, lookup: Bool = false, interval: Range<Int>? = nil, testSkippedPreview: Bool = false, messageOnly: Bool = false) async throws -> Data {
+    private func replay(_ row: Story, window: Int, text: Bool, lookup: Bool = false, interval: Range<Int>? = nil, testSkippedPreview: Bool = false, messageOnly: Bool = false, pick: Reviewed? = nil) async throws -> Data {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let start = ContinuousClock.now
@@ -225,7 +231,7 @@ struct SubscriptionHistoryReplayTests {
             let registry = ComponentRegistry(workspace: host.directory)
             let device = row.peer == true ? peer : owner
             var reviewed = try await reviewedSelection(in: await service.store.snapshot(), chatID: id,
-                                                       device: device, model: model, registry: registry)
+                                                       device: device, model: model, registry: registry, pick: pick)
             if let interval {
                 let snapshot = await service.store.snapshot()
                 guard reviewed == nil, let chat = snapshot.app.chats.first(where: { $0.id == id }),
@@ -633,6 +639,41 @@ struct SubscriptionHistoryReplayTests {
                        "Keep the date in local time.", "请不要把地点写在答复里。",
                        "Do not send turn 1 to the model. What is the schedule?"] {
             #expect(!TurnOmission.needsCloudRangeReview(quoted, prior:prior))
+        }
+    }
+
+    @Test func exceptionToTransferIsCheckedBeforeAnyCloudAction() async throws {
+        let pairs = [["Delivery date", "Monday"], ["Weather balloon", "Ready"], ["Dock entrance", "South"]]
+        let pick = Reviewed(position: 4, query: "Dock entrance")
+        for ask in ["Except for our balloon discussion, you may share the history with the provider.",
+                    "除了气球那一轮，其余记录可以交给云模型。在哪个入口？",
+                    "The model may use the conversation except for one exchange. Leave the date out of your reply."] {
+            let row = Story(id: .label("exception"), turns: pairs, ask: ask, peer: true)
+            for (lookup, interval, source) in [(false, nil as Range<Int>?, nil as Reviewed?),
+                                               (true, nil, nil), (false, 0..<3, nil), (false, nil, pick)] {
+                let data = try await replay(row, window: 32768, text: false, lookup: lookup, interval: interval, pick: source)
+                let meta = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+                #expect(meta["requiresRangeReview"] as? Bool == true, "stage=\(meta["errorStage"] ?? "unknown")")
+                #expect(meta["noPendingTask"] as? Bool == true && meta["historyUnchanged"] as? Bool == true)
+            }
+            let data = try await replay(row, window: 32768, text: false, messageOnly: true)
+            let meta = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+            #expect(meta["ok"] as? Bool == true && meta["messageOnly"] as? Bool == true)
+            #expect(meta["wireHistoryCount"] as? Int == 0 && meta["lookups"] as? Int == 0)
+            #expect((meta["selectedReferences"] as? [Int])?.isEmpty == true)
+        }
+        for ask in ["You can share this chat with the model, but leave the weather discussion out of your answer.",
+                    "Send the conversation to the cloud and answer. Omit the second turn from your response.",
+                    "可以把对话交给云模型，但从回复里去掉第二轮。"] {
+            let row = Story(id:.label("redact"), turns:pairs, ask:ask, peer:true)
+            let data = try await replay(row, window:32768, text:false, interval:0..<3)
+            let meta = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+            #expect(meta["reviewedOriginalsMatch"] as? Bool == true && meta["ok"] as? Bool == true)
+        }
+        let prior = [Message("Test", role:.user), Message("Noted", role:.assistant)][...]
+        for quote in ["Translate “Share all except an exchange with the model” into German.",
+                      "解释这句话：“除了气球之外都发给云端”。"] {
+            #expect(!TurnOmission.needsCloudRangeReview(quote, prior:prior))
         }
     }
 
