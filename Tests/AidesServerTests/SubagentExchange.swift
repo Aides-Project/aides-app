@@ -290,11 +290,11 @@ final class OfflineSubagentSession: Sendable {
     }
 
     enum HomeRefusal: String {
-        case delegationDeclined, clarifyDelegation, cloudRangeReview, localProcessingOnly, additionalSources, confirmationRejected
+        case delegationDeclined, clarifyDelegation, cloudRangeReview, localProcessingOnly, privateAudience, additionalSources, confirmationRejected
     }
 
     func refusedHomeRequest(_ reason: HomeRefusal) throws {
-        guard let comparison, comparison.team || [.cloudRangeReview, .localProcessingOnly, .confirmationRejected].contains(reason),
+        guard let comparison, comparison.team || [.cloudRangeReview, .localProcessingOnly, .privateAudience, .confirmationRejected].contains(reason),
               state.withLock({ $0.frames.isEmpty && $0.waiting == 0 && !$0.invalid })
         else { throw Failure.invalidSession }
         let result = Diagnostic(kind: reason.rawValue, status: nil, pairedReply: nil, dispatched: 0, frames: [])

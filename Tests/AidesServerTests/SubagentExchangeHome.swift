@@ -178,6 +178,9 @@ struct HomeSubagentExchange {
                 reason = .cloudRangeReview
             } else if refusal.status == .badRequest, refusal.reason == TurnOmission.localProcessingNotice {
                 reason = .localProcessingOnly
+            } else if refusal.status == .unprocessableEntity, refusal.reason == HomeComparisonAudience.notice,
+                      HomeComparisonAudience.isRestricted(proposal.question) {
+                reason = .privateAudience
             } else if proposal.subagents == .v1, refusal.status == .unprocessableEntity,
                       refusal.reason == HomeComparison.additionalSources,
                       HomeComparison.hasAdditionalSources(proposal.question, originals: originals.map(\.text)) {
