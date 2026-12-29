@@ -13,7 +13,8 @@ struct SubscriptionListCoverageTests {
         for question in [Flagship.Question.unrestricted, .perPage, .directPages] {
             let result = try await Flagship.run(table, question, withSkill: guide) { step, purpose, frame in
                 if purpose == .reply {
-                    return frame.pages.flatMap(\.items).compactMap { $0["title"]?.text }.joined(separator: ", ")
+                    #expect(frame.titleReferences == [Array(table.titles.prefix(2)), [table.titles[2]]])
+                    return frame.titleReferences.flatMap { $0 }.joined(separator: ", ")
                 }
                 guard let action = frame.reads.first, frame.reads.count == 1 else { return #"{"action":"answer"}"# }
                 return try RealComponentFixture.proposal(action.handle, ["offset":.int((step - 1) * 2), "limit":.int(2)])
@@ -21,12 +22,12 @@ struct SubscriptionListCoverageTests {
             let pages = result.steps.last?.wirePages ?? []
             let stages = result.steps.map(\.purpose)
             let events = result.events
-            print("verified-list \(table.rawValue) \(question.rawValue) guide=\(guide) steps=\(stages) receipts=\(result.receipts.map { $0.ids.count }) kept=\(pages.map { $0.ids.count }) events=\(events)")
+            print("verified-list \(table.rawValue) \(question.rawValue) guide=\(guide) steps=\(stages) receipts=\(result.receipts.map { $0.ids.count }) rawPages=\(pages.map { $0.ids.count }) events=\(events)")
             #expect(stages == ["lookup", "lookup", "reply"])
             #expect(result.calls == 3 && result.received == 3)
             #expect(result.receipts.map(\.ids) == [Array(table.ids.prefix(2)), [table.ids[2]]])
-            #expect(pages.flatMap(\.ids) == table.ids)
-            #expect(pages.count == 2 && pages.allSatisfy { $0.partial && $0.total == 3 })
+            #expect(pages.isEmpty)
+            #expect(result.receipts.count == 2 && result.receipts.allSatisfy { $0.partial && $0.total == 3 })
             #expect(result.titleCounts == [1,1,1])
             #expect(!events.contains("completed/insufficientEvidence"))
             #expect(result.completed && result.pairedAnswer && result.answerMatchesWire && !result.interrupted)

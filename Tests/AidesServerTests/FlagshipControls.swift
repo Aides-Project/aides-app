@@ -4,6 +4,16 @@ import AidesCore
 import Foundation
 import Testing
 
+extension Flagship.Frame {
+    var titleReferences: [[String]] {
+        blocks.filter { $0.kind == .reference }.compactMap {
+            guard let data = try? JSONDecoder().decode([String:[String]].self,from:Data($0.text.utf8)),
+                  data.count == 1 else { return nil }
+            return data["titles"]
+        }
+    }
+}
+
 @Suite(.serialized, .enabled(if: RealComponentFixture.enabled))
 struct FlagshipControls {
     enum Choice: String { case read, stop, stale, wrongTitle, malformed }
@@ -13,6 +23,12 @@ struct FlagshipControls {
                          _ choice: Choice = .read, withSkill: Bool = false) async throws -> Flagship.Report {
         let result = try await Flagship.run(package,question,withSkill:withSkill) { index, purpose, frame in
             if purpose == .reply {
+                if question.goal != .named {
+                    #expect(frame.pages.isEmpty)
+                    let titles = frame.titleReferences.flatMap { $0 }
+                    #expect(titles == question.expected.map { package.titles[$0] })
+                    return titles.joined(separator:", ")
+                }
                 let titles = frame.pages.flatMap(\.items).compactMap { $0["title"]?.text }
                 return titles.isEmpty ? "No rows in context." : titles.joined(separator:", ")
             }
@@ -46,7 +62,7 @@ struct FlagshipControls {
             let expected = question.expected.map { package.ids[$0] }
             #expect(result.steps.first?.readOffers == 1 && result.steps.first?.guidance == false)
             #expect(result.receipts.flatMap(\.ids) == expected)
-            #expect(result.steps.last?.wirePages.flatMap(\.ids) == expected)
+            #expect(result.steps.last?.wirePages.flatMap(\.ids) == (question.goal == .named ? expected : []))
             #expect(result.receipts.allSatisfy { $0.table == package.rawValue })
             #expect(result.receipts.map(\.total) == (question.twoPages ? [3,3] : question.goal == .named ? [1] : [3]))
             #expect(result.titleCounts == package.ids.indices.map { question.expected.contains($0) ? 1 : 0 })
@@ -77,7 +93,7 @@ struct FlagshipControls {
             let result = try await control(package,question)
             #expect(result.eligible && result.selected && result.frozenGrant && result.listCandidates == 1)
             let ids = result.receipts.flatMap(\.ids)
-            #expect(result.steps.last?.wirePages.flatMap(\.ids) == ids)
+            #expect(result.steps.last?.wirePages.flatMap(\.ids) == (question.goal == .named ? ids : []))
             if result.blockedScope {
                 #expect(ids.isEmpty && result.steps.allSatisfy { $0.readOffers == 0 })
             } else if question.twoPages && result.steps.contains(where:{ $0.host.contains("selector-rejected") }) {
