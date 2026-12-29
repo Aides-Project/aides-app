@@ -19,6 +19,61 @@ struct DesktopWorkspaceLookupTests {
         return result
     }
 
+    @Test func onlyBareLookupCanBeReplacedByAnExplicitInterval() {
+        var menu = TurnSelection(revision: 6)
+        #expect(ChatHistoryReview.mayReviewInterval(menu))
+        menu.lookup = true
+        let original = ChatReviewBaseline(menu)
+        #expect(ChatHistoryReview.mayReviewInterval(menu))
+        #expect(original.matches(menu))
+        var edited = menu
+        edited.subagents = true
+        #expect(!ChatHistoryReview.mayReviewInterval(edited))
+        edited = menu
+        edited.messageOnly = true
+        #expect(!ChatHistoryReview.mayReviewInterval(edited))
+        edited = menu
+        edited.workspaceSources = [locator()]
+        #expect(!ChatHistoryReview.mayReviewInterval(edited))
+        #expect(!original.matches(edited))
+    }
+
+    @Test func localRangeSearchKeepsTheQuestionAndTheChoicesForManualReview() throws {
+        var state = AppState()
+        let account = CloudPreviewData.save(.chatGPTSubscription, to: &state)
+        let enabled = state.enableCloudConnection(account)
+        try #require(enabled)
+        let model = try #require(state.models.first { $0.connectionID == account })
+        let route = try #require(ChatModelRoute(model, in: state))
+        var thread = Chat(title: "Same name", role: .task, areaID: work.id)
+        thread.messages = [
+            Message("A side discussion", role: .user), Message("Not relevant", role: .assistant),
+            Message("Give two options", role: .user), Message("Orchard or Harbor", role: .assistant),
+            Message("就定第二个", role: .user), Message("I'll note it.", role: .assistant),
+            Message("Wait", role: .user), Message("Pending", role: .assistant),
+        ]
+        let answer = LocalTurnPreview.starts(in: thread, matching: "harbor")
+        #expect(answer.map(\.id) == [thread.messages[2].id])
+        let user = LocalTurnPreview.starts(in: thread, matching: "第二")
+        #expect(user.map(\.number) == [3])
+        let chosen = try #require(ReviewedInterval(chat: thread, messages: thread.messages[4...7], route: route))
+        let earlier = try #require(LocalTurnPreview.preceding(chosen, in: thread))
+        #expect(earlier.ids == thread.messages[2...7].map(\.id))
+        #expect(chosen.ids == thread.messages[4...7].map(\.id))
+        let available = LocalTurnPreview.starts(in: thread, matching: "第二", keeping: earlier.ids.first)
+        #expect(available.map(\.number) == [2, 3])
+        var removed = thread
+        removed.messages[3] = removed.messages[3].displaying("Harbor", until: .now.addingTimeInterval(120))
+        #expect(LocalTurnPreview.starts(in: removed, matching: "harbor").isEmpty)
+        #expect(LocalTurnPreview.preceding(chosen, in: removed) == nil)
+        #expect(earlier.start(in: removed) == nil)
+        var changed = thread
+        changed.messages[4] = Message("Wait", role: .user, id: thread.messages[4].id)
+        #expect(LocalTurnPreview.preceding(chosen, in: changed) == nil)
+        let other = Chat(title: thread.title, role: .task, areaID: work.id)
+        #expect(LocalTurnPreview.preceding(chosen, in: other) == nil)
+    }
+
     @Test func continuousPicksNeedAnUnchangedChatAndCapableHost() throws {
         var state = AppState()
         let account = CloudPreviewData.save(.chatGPTSubscription, to: &state)

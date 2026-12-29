@@ -23,16 +23,21 @@ package struct ReviewedInterval: Codable, Equatable, Sendable {
               Set(messages.map(\.id)).count == messages.count else { return nil }
         var hash = SHA256()
         for (n, message) in messages.enumerated() {
-            guard message.role == (n.isMultiple(of: 2) ? .user : .assistant),
-                  message.attachments?.isEmpty != false, message.notificationKind == nil,
-                  message.privateReplyExpiry == nil, message.presentation == nil, message.handoff == nil, !message.text.isEmpty,
-                  message.text.utf8.count <= Self.messageBytes else { return nil }
+            guard Self.supports(message, as: n.isMultiple(of: 2) ? .user : .assistant) else { return nil }
             hash.update(data: Data(SHA256.hash(data: Data(message.text.utf8))))
         }
         self.chat = chat.id
         self.route = route
         self.ids = messages.map(\.id)
         digest = Data(hash.finalize())
+    }
+
+    // The local picker can filter out incomplete pairs without hashing
+    // every message on every keystroke. The host still checks the interval.
+    package static func supports(_ message: Message, as role: MessageRole) -> Bool {
+        message.role == role && message.attachments?.isEmpty != false && message.notificationKind == nil &&
+            message.privateReplyExpiry == nil && message.presentation == nil && message.handoff == nil &&
+            !message.text.isEmpty && message.text.utf8.count <= messageBytes
     }
 
     package func start(in current: Chat) -> Int? {

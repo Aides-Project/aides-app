@@ -12,6 +12,7 @@ struct ConversationRangePicker: View {
     let allowsShort: Bool
     @Binding var selection: TurnSelection
     @Binding var choosing: Bool
+    @ViewState private var localSearch = ""
     @ViewState private var startID: UUID?
     @ViewState private var count = 1
     @ViewState private var checking = false
@@ -39,21 +40,33 @@ struct ConversationRangePicker: View {
                         .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                if choosing { choices.disabled(checking) }
+                if choosing {
+                    if selection.lookup {
+                        Text(ccText("Using this range instead of lookups replaces automatic chat history. Cancel to keep your current choices.",
+                                    "使用选段将替代本次额外查找和自动聊天记录。取消可保留原选择。"))
+                            .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    choices.disabled(checking)
+                }
                 if let interval = selection.reviewedInterval ?? proposed, let first = interval.start(in: chat) {
                     Text(verbatim: interval.summary(in: chat))
                         .desktopUIFont(.body, weight: .semibold)
                     DisclosureGroup(ccText("Preview all \(interval.ids.count) messages", "预览全部 \(interval.ids.count) 条消息")) {
-                        ForEach(chat.messages[first..<(first + interval.ids.count)]) { message in
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(message.role == .user ? ccText("You", "你") : ccText("Assistant", "助手"))
-                                    .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
-                                Text(verbatim: message.text).desktopContentFont().textSelection(.enabled)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                        }
+                        transcript(chat.messages[first..<(first + interval.ids.count)])
                     }
                     if choosing {
+                        if let previous = LocalTurnPreview.preceding(interval, in: chat) {
+                            DisclosureGroup(ccText("Review the previous exchange on this Mac", "在本机查看上一轮问答")) {
+                                transcript(chat.messages[(first - 2)..<first])
+                                Button(ccText("Include this exchange at the start", "把这一轮加入选段开头")) {
+                                    startID = previous.ids.first
+                                    count = previous.ids.count / 2
+                                }
+                                .accessibilityIdentifier("chat-interval-prepend")
+                                .disabled(checking)
+                            }
+                        }
                         Button(ccText("Check on host", "在主机上核对")) { check(interval) }
                             .disabled(checking)
                             .accessibilityIdentifier("chat-interval-check")
@@ -77,7 +90,8 @@ struct ConversationRangePicker: View {
                 }
                 Button(choosing ? L10n.text("Cancel") : ccText("Remove range", "移除这段对话")) {
                     operation?.cancel()
-                    selection = target.initialSelection(revision)
+                    if !choosing { selection = target.initialSelection(revision) }
+                    localSearch = ""
                     choosing = false
                     failed = false
                     checking = false
@@ -85,7 +99,9 @@ struct ConversationRangePicker: View {
                     startID = nil
                 }
             } else {
-                Button(ccText("Use only a range from this chat…", "只用本聊天的一段原文…")) {
+                Button(selection.lookup
+                       ? ccText("Review earlier turns instead of looking up…", "查看早前问答，改用选段…")
+                       : ccText("Use only a range from this chat…", "只用本聊天的一段原文…")) {
                     count = allowsShort ? 1 : ReviewedInterval.legacyMinimum
                     choosing = true
                 }.accessibilityIdentifier("chat-select-interval")
@@ -96,11 +112,31 @@ struct ConversationRangePicker: View {
         }
     }
 
+    private func transcript(_ messages: ArraySlice<Message>) -> some View {
+        ForEach(messages) { message in
+            VStack(alignment: .leading, spacing: 4) {
+                Text(message.role == .user ? ccText("You", "你") : ccText("Assistant", "助手"))
+                    .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+                Text(verbatim: message.text).desktopContentFont().textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
     @ViewBuilder private var choices: some View {
-        let users = chat.messages.filter { $0.role == .user }
+        TextField(ccText("Find a question or reply on this Mac", "在这台 Mac 上查找问题或回复"), text: $localSearch)
+            .desktopInput(.search)
+            .accessibilityIdentifier("chat-interval-search")
+            .onChange(of: localSearch) { _, _ in startID = nil; failed = false; tooLarge = false }
+        let matches = LocalTurnPreview.starts(in: chat, matching: localSearch, keeping: startID)
         let none = DesktopOption<UUID?>(nil, ccText("Choose a turn", "选择起点"))
-        DesktopPicker(ccText("Start with", "起始轮次"), selection: $startID, options: [none] + users.enumerated().map { index, message in
-            DesktopOption(Optional(message.id), "\(index + 1). " + (message.privateReplyExpiry == nil ? String(message.text.prefix(42)) : ccText("Unavailable", "不可用")))
+        if matches.isEmpty {
+            Text(ccText("No complete text exchange here. Change the search or check the original chat.",
+                        "未找到可选的完整文字问答。请调整搜索或回到原对话核对。"))
+                .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+        }
+        DesktopPicker(ccText("Start with", "起始轮次"), selection: $startID, options: [none] + matches.map { item in
+            DesktopOption(Optional(item.id), "\(item.number). " + String(item.question.prefix(42)))
         })
         .onChange(of: startID) { _, _ in failed = false; tooLarge = false }
         DesktopPicker(ccText("Number of turns", "连续轮数"), selection: $count,
@@ -109,7 +145,8 @@ struct ConversationRangePicker: View {
     }
 
     private func check(_ range: ReviewedInterval) {
-        guard !checking, !selection.hasChoices, choosing else { return }
+        guard !checking, ChatHistoryReview.mayReviewInterval(selection), choosing else { return }
+        let previous = ChatReviewBaseline(selection)
         var request = OptionsRequest(chat)
         request.reviewInterval = range
         let initial = workspace.state.revision
@@ -120,7 +157,7 @@ struct ConversationRangePicker: View {
             defer { if !Task.isCancelled { checking = false } }
             do {
                 let options: ContextOptions = try await workspace.authenticated().post(["context", "options"], body: request)
-                guard !Task.isCancelled, choosing, !selection.hasChoices, proposed == range else { return }
+                guard !Task.isCancelled, choosing, previous.matches(selection), proposed == range else { return }
                 var next = target.initialSelection(revision)
                 next.reviewedInterval = range
                 next.workspaceSources = options.intervalSources
@@ -132,6 +169,7 @@ struct ConversationRangePicker: View {
                     failed = true
                     return
                 }
+                localSearch = ""
                 selection = next
                 choosing = false
             } catch ServerError.response(413, _) {
@@ -140,5 +178,38 @@ struct ConversationRangePicker: View {
                 if !Task.isCancelled { failed = true }
             }
         }
+    }
+}
+
+/// An index into this window's copy of a single chat. No search string,
+/// preview, or adjacent message is sent to find possible starting points.
+/// A reply hit points to the original question so it cannot be picked alone.
+struct LocalTurnPreview {
+    let number: Int
+    let id: UUID
+    let question: String
+
+    // Never skip over an unavailable pair to fill the requested length.
+    static func preceding(_ interval: ReviewedInterval, in chat: Chat) -> ReviewedInterval? {
+        guard let first = interval.start(in: chat), first >= 2 else { return nil }
+        return ReviewedInterval(chat: chat, messages: chat.messages[(first - 2)..<(first + interval.ids.count)],
+                                route: interval.route)
+    }
+
+    static func starts(in chat: Chat, matching input: String, keeping selected: UUID? = nil) -> [Self] {
+        guard chat.archivedAt == nil else { return [] }
+        let query = input.trimmed
+        var index = 0
+        var matches = [Self]()
+        for i in chat.messages.indices where chat.messages[i].role == .user {
+            index += 1
+            guard i + 1 < chat.messages.count else { continue }
+            let question = chat.messages[i], reply = chat.messages[i + 1]
+            guard ReviewedInterval.supports(question, as: .user), ReviewedInterval.supports(reply, as: .assistant),
+                  selected == question.id || query.isEmpty || question.text.localizedCaseInsensitiveContains(query)
+                    || reply.text.localizedCaseInsensitiveContains(query) else { continue }
+            matches.append(Self(number: index, id: question.id, question: question.text))
+        }
+        return matches
     }
 }

@@ -18,6 +18,13 @@ struct ChatReviewBaseline: Equatable {
 }
 
 enum ChatHistoryReview {
+    // Browsing a replacement must not clear the existing selection. Only
+    // an otherwise empty, lookup-only turn can make this transition.
+    static func mayReviewInterval(_ selection: TurnSelection) -> Bool {
+        selection.messageOnly != true && (selection.compatibleWithMessageOnly ||
+            permitsEarlier(selection, subscription: true, attached: false))
+    }
+
     static func permitsEarlier(_ selection: TurnSelection, subscription: Bool, attached: Bool) -> Bool {
         guard subscription, !attached, selection.lookup, selection.messageOnly != true else { return false }
         var other = selection
@@ -331,7 +338,8 @@ struct ChatContextPicker: View {
                     }
                     if selection.reviewedInterval != nil || choosingInterval ||
                        (model.kind == .chatGPT && options.supportsReviewedInterval == true &&
-                        !attached && origin == nil && !selection.hasChoices && !workspace.nameDrafts.contains(chat.id) &&
+                        !attached && origin == nil && reference == nil && !workspace.nameDrafts.contains(chat.id) &&
+                        ChatHistoryReview.mayReviewInterval(selection) &&
                         chat.messages.count >= 2 * (options.supportsShortInterval == true ? 1 : ReviewedInterval.legacyMinimum)) {
                         ConversationRangePicker(workspace: workspace, chat: chat, target: target,
                             revision: options.revision, recipient: workspace.state.billingLabel(for: model),
