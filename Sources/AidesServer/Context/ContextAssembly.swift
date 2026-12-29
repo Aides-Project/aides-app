@@ -463,6 +463,13 @@ extension TurnSession {
             Never act on a report, infer a change, or claim completeness from a partial result. \
             Cite the relevant original names and facts, flag conflicts and unchecked parts, and ask if necessary.
             """
+        } else if !lookup, request.permitsSubagents {
+            let message = SubagentMessage(base.currentMessage.text)
+            if !message.canProject {
+                instructions += "\nThe host could not safely separate the sources and shared conditions. No independent checks are available. Say so, compare only the original evidence yourself or ask the user to clarify which requirements apply to both."
+            } else if !message.menu.isEmpty {
+                instructions += "\nNo independent check reports are available. If independent checks were requested, say you are answering alone. Do not role-play separate assistants."
+            }
         }
         let input = ModelContext(applicationInstructions: instructions,
             preference: lookup ? nil : base.preference, history: lookup ? [] : recent,

@@ -194,7 +194,8 @@ struct SubagentMessage: Sendable {
         // the same menu. Do not leak the former as a shared preamble.
         let line = #"(?:^|[\r\n])[ \t]*"#
         let heading = #"(?:#{1,6}[ \t]+[^\r\n]{1,96}|【[^】\r\n]{1,64}】|\[[^\]\r\n]{1,64}\](?!\()|[A-Z][.)][ \t]+)"#
-        let strong = matches(line + "(" + heading + "|" + list + label + ")")
+        let estimate = #"(?i:(?:first|second)[ \t]+(?:estimate|quote|offer|proposal))"# + end
+        let strong = matches(line + "(" + heading + "|" + list + "(?:" + estimate + "|" + label + "))")
         var records = strong.count >= 2 ? strong : matches(boundary + "(" + list + label + ")")
         if records.count < 2 && strong.count == 1 { records = strong }
         if records.count < 2 {
@@ -245,11 +246,16 @@ struct SubagentMessage: Sendable {
         }
         guard records.count <= 12 else { return empty }
         var endOfRecords = value.length
-        let endings = matches(#"(?:[\r\n。；;!?！？]|[.][ \t]+)[ \t]*([^\s])"#)
-        for candidate in endings.reversed() where candidate.location > last.location {
-            let range = NSRange(location: candidate.location, length: endOfRecords - candidate.location)
-            guard Self.isSharedConstraint(value.substring(with: range)) else { break }
-            endOfRecords = candidate.location
+        switch Self.footer(in: text, records: records) {
+        case .ambiguous: return empty
+        case .common(let position): endOfRecords = position
+        case .absent:
+            let endings = matches(#"(?:[\r\n。；;!?！？]|[.][ \t]+)[ \t]*([^\s])"#)
+            for candidate in endings.reversed() where candidate.location > last.location {
+                let range = NSRange(location: candidate.location, length: endOfRecords - candidate.location)
+                guard Self.isSharedConstraint(value.substring(with: range)) else { break }
+                endOfRecords = candidate.location
+            }
         }
         func part(from start: Int, to end: Int) -> String {
             value.substring(with: NSRange(location: start, length: end - start))
