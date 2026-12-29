@@ -8,18 +8,19 @@ import Testing
 @Suite(.serialized, .enabled(if: RealComponentFixture.enabled))
 struct ListDeliveryTests {
     enum Example: CaseIterable, Sendable {
-        case key, record, field, presence
+        case key, record, field, attributed, presence
         var question: String {
             switch self {
             case .key: "In Tasks, find T42 and tell me its title."
             case .record: "Workshop 里有篇 Aides Notes 笔记叫「Kite」。请只打开这篇，把正文原样抄给我。"
+            case .attributed: "What is the priority of the task named Kite?"
             case .field: "在 Workshop 的 Aides Tasks 里查标题为「Kite」的任务，告诉我优先级。"
             case .presence: "Check whether the exact title Kite appears in both Tasks and Notes. No helpers."
             }
         }
         var owners: [Flagship.Package] {
             switch self {
-            case .key, .field: [.tasks]
+            case .key, .field, .attributed: [.tasks]
             case .record: [.notes]
             case .presence: [.tasks,.notes]
             }
@@ -28,7 +29,7 @@ struct ListDeliveryTests {
             switch self {
             case .key: #"{"items":[{"title":"Cedar"}]}"#
             case .record: #"{"items":[{"body":"Quartz"}]}"#
-            case .field: #"{"items":[{"priority":"high"}]}"#
+            case .field, .attributed: #"{"items":[{"priority":"high"}]}"#
             case .presence: #"{"matched":true}"#
             }
         }

@@ -101,6 +101,12 @@ struct RecordRestriction: Equatable, Sendable {
             value = subject.title
             target = subject.address
             needsExactList = !value.isEmpty && target == nil
+            if cloudLists, let field = subject.column {
+                guard let key = lists.first(where: { $0.location == subject.address })?.projectionKey(field)
+                else { target = nil; return }
+                requestedColumn = key
+                exactTitleRead = true
+            }
             // Leave the usual eligibility, veto, method and list-name
             // checks in place. A subject is not itself a read command.
             return
@@ -569,8 +575,9 @@ struct RecordRestriction: Equatable, Sendable {
     }
 
     private static func fieldSubject(_ raw: String, direct: String, lists: [ComponentContextRead])
-        -> (address: SourceLocation?, title: String)? {
-        let uncertain: (SourceLocation?, String) = (nil, "")
+        -> (address: SourceLocation?, title: String, column: String?)? {
+        let uncertain: (SourceLocation?, String, String?) = (nil, "", nil)
+        var column: String?
         let named = /\b([\p{L}_-]+)\s+(?:named|called|titled)\b/.ignoresCase()
         let marked = direct == raw ? direct : RecallPolicy.direct(raw, quoteMarker: "\u{fffc}")
         let literal: String
@@ -586,6 +593,9 @@ struct RecordRestriction: Equatable, Sendable {
                   let title = literalName(String(slot.1), raw: raw, marked: marked)
             else { return uncertain }
             literal = title
+            if let attribute = prefix.firstMatch(of: /\b([a-z_]+) (?:of|on) (?:the |my |a |an )?$/.ignoresCase()) {
+                column = attribute.1.lowercased()
+            }
             eligible = lists.filter { op in
                 guard let table = op.descriptor["execution"]?["collection"]?.text.lowercased() else { return false }
                 return table == noun || table == noun + "s"
@@ -629,16 +639,20 @@ struct RecordRestriction: Equatable, Sendable {
             guard slots.count == 1, !direct.contains(/如果|假如|[若别勿不]|或者|除了|除外/),
                   let title = literalName(token, raw: raw, marked: marked) else { return uncertain }
             literal = title
-            eligible = owners.filter { op in
-                slot.2 == nil || op.localListFields.contains { field.hasPrefix($0) }
+            eligible = owners
+            if slot.2 != nil {
+                guard owners.count == 1, let owner = owners.first else { return uncertain }
+                let fields = owner.localListFields.filter { field.hasPrefix($0) }
+                guard fields.count == 1 else { return uncertain }
+                column = fields.first
             }
         }
         guard eligible.count == 1, let op = eligible.first, op.effects == "read", !op.mutatingAction,
               op.listStringFields.contains("title"), !op.listStringFields.contains("name"),
               let inputs = op.descriptor["input"]?["properties"],
               inputs["filter"]?["type"] == .string("object") || inputs["where"]?["type"] == .string("array")
-        else { return (nil, literal) }
-        return (op.location, literal)
+        else { return (nil, literal, nil) }
+        return (op.location, literal, column)
     }
 
     private static func literalName(_ value: String, raw: String, marked: String) -> String? {
