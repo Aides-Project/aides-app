@@ -7,6 +7,8 @@ import Vapor
 enum SharedSubagentGrant {
     static let notice = "Review who can see this message before using subtasks. Update the app if needed."
 
+    static let pairNotice = "Review both originals and choose who may receive each requirement before using subtasks."
+
     #if DEBUG
     /// Task-scoped access for synthetic compatibility tests only.
     @TaskLocal static var allowReplay = false
@@ -16,14 +18,14 @@ enum SharedSubagentGrant {
 
     static func validate(_ choice: TurnSelection, message: String, local: Bool) throws {
         guard choice.subagents == true, choice.lookup, choice.delivery == nil,
-              choice.sharedSubagentInput?.matches(message) == true,
-              ComparisonDraft.inline(message) == nil else { throw Abort(.conflict, reason: notice) }
+              choice.sharedSubagentInput?.matches(message) == true else { throw Abort(.conflict, reason: notice) }
         guard !ModelInputAudience.isRestricted(message) else {
             throw Abort(.badRequest, reason: TurnOmission.audienceNotice)
         }
         guard local || !CloudDeliveryRestriction.applies(to: message) else {
             throw Abort(.badRequest, reason: TurnOmission.localProcessingNotice)
         }
+        guard ComparisonDraft.inline(message) == nil else { throw Abort(.conflict, reason: pairNotice) }
     }
 }
 

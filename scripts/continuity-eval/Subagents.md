@@ -34,7 +34,7 @@ python3 -B "$F" run --bundle "$B" --sha256 "$H" --team --shared \
 | 命令 | 合成人类在本轮作出的选择 |
 |---|---|
 | `run --solo` | 单独作答，仍可按原有授权检索。与分工对照时保留同一 `--grants` |
-| `run --team --shared` | 明确同意每位助手都可看到本条完整的合成问题。可见来源仍由 `--grants` 和正式主机决定，核对 `SUMMARY.sharedInput=true` |
+| `run --team --shared` | 明确同意每位助手都可看到本条完整的合成问题。可见来源仍由 `--grants` 和正式主机决定，核对 `SUMMARY.sharedInput=true`。两份明确的内嵌原文仍须逐段选择 |
 | `run --team --grants none --choices …`、`home --subagents --choices …` | 按段逐一指定接收方。可加 `--separate` |
 | `run --team`、`home --subagents` | 未指明共享范围，向正式准入流程提交旧格式，预期主机拒绝且没有 `STEP`。普通聊天不加 `--team`、`--solo` 或 `--no-lookup` 的旧命令也属于此类 |
 | `run --team --legacy-replay`、`home --subagents --legacy-replay` | 仅在本次隔离的合成任务内重放旧版行为，核对 `legacyReplay=true`。此类结果必须与正式准入结果分开统计 |
@@ -44,6 +44,15 @@ python3 -B "$F" run --bundle "$B" --sha256 "$H" --team --shared \
 未按段划分的团队请求使用独立的 `team-input.txt`，旧包无法读取普通问题文件来提交这些内容。脚本在首次显示请求前核对主机的 `mode.json`。只有显式选择旧版对照才在对应测试任务中开启临时兼容开关。未确认的请求使用 `reviewRequired=true`，若仍出现模型请求则立即停止验收。
 
 ## 按段选择两份原文的比较范围
+
+用下列合成问题验证整题共享仍受主机的双原文限制。预期退出码为 2，只有 `DIAGNOSTIC`，其中 `kind=scopedInputRequired`、`sharedInput=true`、`dispatched=0`。若继续复验，保留两份原文，另行指定每一段的接收方。脚本不会自动重试或为你选择范围。
+
+~~~sh
+python3 -B "$F" run --bundle "$B" --sha256 "$H" --team --shared --grants none \
+  --question 'Compare.
+Quote A: Lark31 costs 870.
+Quote B: Finch62 costs 910.'
+~~~
 
 普通聊天用 `run --team --grants none --choices`，Home 用 `home --subagents --choices`。两者都只允许只读判断。保留每段文字、原始顺序、标题、数字和出处。仅使用合成数据，草稿仍会出现在本机命令参数中。
 
@@ -196,6 +205,7 @@ python3 -B scripts/continuity-eval/subagents.py fail "$STEP"
 | `noOriginalPair`、`incompleteAudience`、`invalidAudience` | 本机无法识别两份内嵌原文、条件选择数量不符，或该组合未通过范围校验。尚未提交主机，不会重试或自动补选 |
 | `grantRejected` | 主机明确拒绝本轮只读协作授权，且没有新消息、任务或模型请求 |
 | `sharedInputRequired` | 普通聊天旧格式欠缺本条整题共享确认，主机返回对应的 409，未创建任务或发送请求 |
+| `scopedInputRequired` | 普通聊天已明确允许整题共享，但主机识别出两份内嵌原文并要求逐段确认。未创建任务或发送请求。这条诊断仅适用于普通聊天的 `--team --shared`，不适用于 Home、旧版对照或已按段选择的请求 |
 | `scopedComparisonRequired` | Home 旧版团队比较欠缺逐段选择，主机预览返回对应的 409，未创建比较任务或发送比较请求 |
 | `sourceUnavailable` | Home 比较尚未提交，`source` 标出 S1 或 S2。`stage=restricted` 表示原聊天正常完成但不允许后续引用，`stage=notFound` 表示签名来源查询没有返回这条原文 |
 | `delegationDeclined` | Home 勾选了 `--subagents`，问题明确要求不分工，主机在分工预检拒绝提案。没有创建比较任务，也没有派发比较请求 |

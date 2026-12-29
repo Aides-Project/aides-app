@@ -344,6 +344,67 @@ class SubagentRelay(TestCase):
         with redirect_stdout(StringIO()):
             self.assertTrue(relay.monitor(child, self.root, 1, False, input_mode="sharedInput")["sharedInput"])
 
+    def test_shared_pair_host_refusal_is_a_private_zero_frame_cli_result(self):
+        question = "Compare.\nQuote A: Lark31 costs 870.\nQuote B: Finch62 costs 910."
+        argv = ["subagents.py", "run", "--bundle", "/fixture", "--sha256", "f"*64, "--team",
+                "--shared", "--grants", "none", "--question", question, "--repos", str(self.root), "--show-bodies"]
+        def launch(command, **kwargs):
+            env = kwargs["env"]
+            self.assertEqual(env["AIDES_SUBAGENT_INPUT"], "sharedInput")
+            self.assertEqual(env["AIDES_SUBAGENT_GRANTS"], "none")
+            root = Path(env["TMPDIR"])
+            self.assertEqual((root / "team-input.txt").read_text(), question)
+            write(root / "mode.json", b'{"realtime":false,"noLookup":false,"sharedInput":true}')
+            write(root / "started.txt", b"started")
+            write(root / "diagnostic.json", b'{"kind":"scopedInputRequired","frames":[],"dispatched":0}')
+            child = mock.Mock(returncode=0)
+            child.poll.return_value = 0
+            return child
+        output = StringIO()
+        with mock.patch.object(relay.os, "umask"), mock.patch.object(relay.sys, "argv", argv), \
+             mock.patch.object(relay.home, "verified_binary", return_value="dummy"), \
+             mock.patch.object(relay.shutil, "which", return_value="node"), mock.patch.object(relay.subprocess, "run"), \
+             mock.patch.object(relay.subprocess, "Popen", side_effect=launch) as called, \
+             redirect_stdout(output), self.assertRaises(relay.Diagnostic) as result:
+            relay.main()
+        called.assert_called_once()
+        self.assertEqual(result.exception.code, 2)
+        prefix, line = output.getvalue().strip().split(" ", 1)
+        self.assertEqual(prefix, "DIAGNOSTIC")
+        self.assertEqual(json.loads(line), dict(authorization="synthetic", grants="none", sharedInput=True,
+                                                binarySHA256="f"*64, solo=False, kind="scopedInputRequired", dispatched=0))
+
+    def test_shared_pair_refusal_cannot_be_reused_across_modes_or_after_a_dispatch(self):
+        report = self.report()
+        (self.root / "summary.json").unlink()
+        row = dict(kind="scopedInputRequired", frames=[], dispatched=0)
+        write(self.root / "diagnostic.json", json.dumps(row).encode())
+        with relay.directory(self.root) as root:
+            for flags in ({}, dict(input_mode="legacyReplay"), dict(input_mode="reviewRequired"),
+                          dict(input_mode="sharedInput", comparison=True, team=True),
+                          dict(input_mode="sharedInput", scoped=True), dict(input_mode="sharedInput", team=True)):
+                with self.assertRaisesRegex(SystemExit, "Invalid team input refusal"):
+                    relay.verified_diagnostic(root, {}, **flags)
+            digests = {frame["name"]: frame["requestSHA256"] for frame in report["frames"]}
+            for requests, changed in (({}, dict(row, status="private")), (digests, dict(row, dispatched=len(digests),
+                                                                                      frames=report["frames"]))):
+                write(self.root / "diagnostic.json", json.dumps(changed).encode())
+                with self.assertRaisesRegex(SystemExit, "Invalid team input refusal"):
+                    relay.verified_diagnostic(root, requests, input_mode="sharedInput")
+
+    def test_shared_pair_diagnostic_needs_matching_mode_receipt_even_without_steps(self):
+        self.no_requests()
+        write(self.root / "started.txt", b"started")
+        write(self.root / "diagnostic.json", b'{"kind":"scopedInputRequired","frames":[],"dispatched":0}')
+        child = mock.Mock(returncode=0)
+        child.poll.return_value = 0
+        for wrong in ({}, dict(legacyReplay=True), dict(reviewRequired=True), dict(sharedInput=True, legacyReplay=True)):
+            mode = dict(wrong, realtime=False, noLookup=False)
+            write(self.root / "mode.json", json.dumps(mode).encode())
+            with self.assertRaises(relay.Diagnostic) as mismatch:
+                relay.monitor(child, self.root, 1, True, input_mode="sharedInput")
+            self.assertEqual(mismatch.exception.fields, dict(kind="modeUnsupported"))
+
     def test_review_refusals_bound_to_mode_and_origin(self):
         self.no_requests()
         with relay.directory(self.root) as root:
@@ -355,7 +416,8 @@ class SubagentRelay(TestCase):
                                                    (home, True, dict(row, dispatched=1))):
                     write(self.root / "diagnostic.json", json.dumps(data).encode())
                     with self.assertRaises(SystemExit) as err:
-                        relay.verified_diagnostic(root, {}, comparison=comparison, team=True, review_required=required)
+                        relay.verified_diagnostic(root, {}, comparison=comparison, team=comparison,
+                                                  input_mode="reviewRequired" if required else None)
                     self.assertNotIsInstance(err.exception, relay.Diagnostic)
                     self.assertNotIn("private", str(err.exception))
 

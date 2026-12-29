@@ -101,7 +101,10 @@ struct LocalProcessingBoundaryTests {
         for (i, instruction) in (Self.privateInstructions + Self.recipientScope).enumerated() {
             let phaseOnly = Self.planningOnly.contains(instruction)
             for (noLookup,team) in [(true,false),(false,true)] + (phaseOnly ? [(false,false)] : []) {
-                let text = i.isMultiple(of: 2) ? instruction + Self.material : Self.material + "\n" + instruction
+                // Match the exact string shown in the composer and bound to the
+                // single-message grant. A leading separator is not user content.
+                let text = (i.isMultiple(of: 2) ? instruction + Self.material : Self.material + "\n" + instruction)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
                 // A recipient exclusion on an unspecified passage still
                 // needs resolution. No-planning is not a history grant.
                 let unresolved = noLookup && instruction == "不要把这一段发给规划模型。"

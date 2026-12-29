@@ -355,6 +355,13 @@ final class OfflineSubagentSession: Sendable {
     func rejected(_ issue: SubagentFixture.AdmissionFailure) throws {
         guard state.withLock({ $0.frames.isEmpty && !$0.invalid }) else { throw Failure.invalidSession }
         if issue == .sharedInputRequired && inputMode != .reviewRequired { throw Failure.invalidSession }
+        if issue == .scopedInputRequired {
+            // The fixture has already matched the precise host conflict and
+            // verified an empty run ledger. Never export this for a replay.
+            guard inputMode == .sharedInput, !SharedSubagentGrant.allowReplay, !solo, !noLookup,
+                  comparison == nil, scope == nil, ComparisonDraft.inline(question) != nil
+            else { throw Failure.invalidSession }
+        }
         let result = Diagnostic(kind: issue.rawValue, status: nil, pairedReply: nil, dispatched: 0, frames: [])
         try root.publish(AppJSON.encoder().encode(result), as: "diagnostic.json")
     }

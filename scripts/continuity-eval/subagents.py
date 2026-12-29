@@ -14,7 +14,8 @@ For scoped comparisons use 'run --team --grants none' or 'home --subagents'
 with --choices, one comma-separated audience per condition in the draft.
 Add --separate to request both checks directly without a planning frame.
 For ordinary run --team, use --shared only if the complete synthetic question
-is approved for every assistant. --legacy-replay is a test-only historical
+is approved for every assistant. Two recognized inline originals still require
+--choices. --legacy-replay is a test-only historical
 control. Without a choice, unscoped team requests test the real host rejection.
 DIAGNOSTIC with a nonzero exit is not a verified model exchange. In particular,
 grantRejected means the host refused the synthetic read-only authorization.
@@ -272,17 +273,23 @@ def verified_summary(root, requests):
     return summary
 
 
-def verified_diagnostic(root, requests, *, comparison=False, team=False, scoped=False, review_required=False):
+def verified_diagnostic(root, requests, *, comparison=False, team=False, scoped=False, input_mode=None):
     # Never echo diagnostic.json. Only constrained enums, counts and flags may leave the session.
     row = json.loads(read_file(root, "diagnostic.json"))
     if not isinstance(row, dict) or type(row.get("dispatched")) is not int or row["dispatched"] != len(requests):
         raise SystemExit("Invalid diagnostic receipt.")
     kind = row.get("kind")
     verify_frames(root, requests, row.get("frames"), timed_out=kind == "operatorTimeout")
-    if kind in ("sharedInputRequired", "scopedComparisonRequired"):
-        expected = "scopedComparisonRequired" if comparison else "sharedInputRequired"
-        if (not review_required or scoped or kind != expected or (comparison and not team)
-                or requests or set(row) != {"kind", "frames", "dispatched"}):
+    if kind in ("sharedInputRequired", "scopedComparisonRequired", "scopedInputRequired"):
+        # The verified mode and the fixture's exact admission failure must
+        # agree. Never infer an inline pair from prose or a generic refusal.
+        if input_mode == "sharedInput" and not comparison and not team:
+            expected = "scopedInputRequired"
+        elif input_mode == "reviewRequired" and (not comparison or team):
+            expected = "scopedComparisonRequired" if comparison else "sharedInputRequired"
+        else:
+            expected = None
+        if scoped or kind != expected or requests or set(row) != {"kind", "frames", "dispatched"}:
             raise SystemExit("Invalid team input refusal.")
         return Diagnostic(kind, dispatched=0)
     if kind in ("noOriginalPair", "incompleteAudience", "invalidAudience"):
@@ -543,7 +550,7 @@ def monitor(child, path, timeout, show_bodies, *, api=False, realtime=False, no_
             if "summary.json" in files or home.read_file(root, "started.txt") != b"started":
                 raise SystemExit("Conflicting or unbound reports.")
             raise verified_diagnostic(root, requests, comparison=comparison is not None, team=mode.get("team", False),
-                                      scoped=scope is not None, review_required=input_mode == "reviewRequired")
+                                      scoped=scope is not None, input_mode=input_mode)
         summary = verified_summary(root, requests)
         if any(summary.get(key) is not mode.get(key) for key in INPUT_MODES):
             raise SystemExit("The reported team input mode differs from this run.")
@@ -744,7 +751,8 @@ def main():
                         help="Default: both, or none when --no-lookup is set.")
     runner.add_argument("--solo", action="store_true")
     runner.add_argument("--team", action="store_true", help="Request read-only checks. No implicit input approval.")
-    runner.add_argument("--shared", action="store_true", help="Confirm all assistants may see the full synthetic question.")
+    runner.add_argument("--shared", action="store_true",
+                        help="Confirm full-question sharing. Two recognized inline originals still require --choices.")
     runner.add_argument("--choices", type=audiences, help="One approved audience per comparison condition.")
     runner.add_argument("--api", action="store_true", help="Use the offline OpenAI Responses API fixture.")
     runner.add_argument("--realtime", action="store_true", help="Keep lookup deadlines running during handoffs.")
