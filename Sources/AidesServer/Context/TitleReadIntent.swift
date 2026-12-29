@@ -81,6 +81,28 @@ struct TitleReadIntent {
         return nil
     }
 
+    private static func projectedName(_ token: Substring) -> String? {
+        guard let value = literal(token),
+              value != token.trimmingCharacters(in: .whitespaces) || value.first?.isUppercase == true
+        else { return nil }
+        return value
+    }
+    static func projectedSubject(_ subject: String) -> Self? {
+        if let pair = subject.wholeMatch(of: /(.+?) in ([a-z0-9 _-]{1,96})/.ignoresCase()),
+           let title = projectedName(pair.1) {
+            return .init(source:.named([String(pair.2)],kind:nil),title:title)
+        }
+        if let pair = subject.wholeMatch(of: /(?:the |my )(.+?) ([a-z_-]+)/.ignoresCase()),
+           let title = projectedName(pair.1) {
+            return .init(source:.collection(pair.2.lowercased()),title:title)
+        }
+        if let pair = subject.wholeMatch(of: /(.+?)\s*这[条个篇张](\p{Han}{1,32})/),
+           let title = projectedName(pair.1) {
+            return .init(source:.localized(String(pair.2)),title:title)
+        }
+        return nil
+    }
+
     // Bind one output to one record. Never use a requested field to select a
     // table, and never let an unknown remainder fall back to a general read.
     // Only called for explicitly approved cloud storage operations.
@@ -89,36 +111,14 @@ struct TitleReadIntent {
         let parts = raw.split { "，,。.!！？?;；\n".contains($0) }.map { $0.trimmingCharacters(in: .whitespaces) }
         guard (1...3).contains(parts.count), let first = parts.first, let last = parts.last else { return nil }
 
-        func name(_ token: Substring) -> String? {
-            guard let value = literal(token),
-                  value != token.trimmingCharacters(in: .whitespaces) || value.first?.isUppercase == true
-            else { return nil }
-            return value
-        }
-        func target(_ subject: String) -> Self? {
-            if let pair = subject.wholeMatch(of: /(.+?) in ([a-z0-9 _-]{1,96})/.ignoresCase()),
-               let title = name(pair.1) {
-                return .init(source:.named([String(pair.2)],kind:nil),title:title)
-            }
-            if let pair = subject.wholeMatch(of: /(?:the |my )(.+?) ([a-z_-]+)/.ignoresCase()),
-               let title = name(pair.1) {
-                return .init(source:.collection(pair.2.lowercased()),title:title)
-            }
-            if let pair = subject.wholeMatch(of: /(.+?)\s*这[条个篇张](\p{Han}{1,32})/),
-               let title = name(pair.1) {
-                return .init(source:.localized(String(pair.2)),title:title)
-            }
-            return nil
-        }
-
         if parts.count == 1 {
             if let item = first.wholeMatch(of: /what(?: is|['’]s) the ([a-z_]+) of (.+)/.ignoresCase()),
-               var row = target(String(item.2)) {
+               var row = projectedSubject(String(item.2)) {
                 row.column = item.1.lowercased()
                 return row
             }
             if let item = first.wholeMatch(of: /(.+?)的(\p{Han}{1,24}?)是什么/),
-               var row = target(String(item.1)) {
+               var row = projectedSubject(String(item.1)) {
                 row.column = String(item.2)
                 return row
             }
@@ -127,7 +127,7 @@ struct TitleReadIntent {
                 return .init(source:.named([String(item.3)],kind:nil),title:title,presence:true)
             }
             if let item = first.wholeMatch(of: /(?:请)?(?:查一下|确认一下)?(\p{Han}{1,32}?)[里中]有没有(?:一[条篇个张])?(?:叫|名为|标题为)\s*(.+?)\s*的/),
-               let title = name(item.2) {
+               let title = projectedName(item.2) {
                 return .init(source:.localized(String(item.1)),title:title,presence:true)
             }
             return nil
@@ -148,7 +148,7 @@ struct TitleReadIntent {
         var result: Self?
         if parts.count == 3 {
             if let action = first.wholeMatch(of: /(?:请)?(?:查一下|找找|查看)\s*(.+)/),
-               let title = name(action.1),
+               let title = projectedName(action.1),
                let address = parts[1].wholeMatch(of: /在(\p{Han}{1,32}?)[里中]/) {
                 result = .init(source:.localized(String(address.1)),title:title)
             }
@@ -157,9 +157,9 @@ struct TitleReadIntent {
         } else if let item = compact(first) {
             result = item
         } else if let query = first.wholeMatch(of: /(?:please )?(?:look up|find|check) (.+)/.ignoresCase()) {
-            result = target(String(query.1))
+            result = projectedSubject(String(query.1))
         } else if let item = first.wholeMatch(of: /(?:请)?在(\p{Han}{1,32}?)[里中]查(?:一下)?\s*(.+)/),
-                  let title = name(item.2) {
+                  let title = projectedName(item.2) {
             result = .init(source:.localized(String(item.1)),title:title)
         }
         guard var row = result, !row.presence, row.column == nil else { return nil }
@@ -173,7 +173,7 @@ struct TitleReadIntent {
     // never supply a source, add a field, or discharge a read prohibition.
     static func excludesOtherOutputs(_ text: String, retaining fields: [String]) -> Bool {
         guard !fields.isEmpty, let request = text.lowercased().wholeMatch(of:
-            /(?:do not (?:include|show|return)|no|omit|exclude) (.+)/) else { return false }
+            /(?:do not (?:include|show|return)|no|omit|exclude|leave out) (?:the )?(.+?)(?: please)?/) else { return false }
         let limits = request.1.replacing(" or ",with:" and ").components(separatedBy:" and ")
         guard (1...3).contains(limits.count) else { return false }
         var excluded = Set<String>()
@@ -181,10 +181,10 @@ struct TitleReadIntent {
             switch term {
             case "other fields", "other columns": continue
             case "ids", "identifiers": excluded.formUnion(["id","version"])
-            case "dates": excluded.formUnion(["due","date"])
-            case "bodies", "body text": excluded.insert("body")
-            case "statuses": excluded.insert("status")
-            case "priorities": excluded.insert("priority")
+            case "date", "dates": excluded.formUnion(["due","date"])
+            case "body", "bodies", "body text": excluded.insert("body")
+            case "status", "statuses": excluded.insert("status")
+            case "priority", "priorities": excluded.insert("priority")
             default: return false
             }
         }
@@ -597,7 +597,7 @@ struct TitleReadIntent {
                            projections: [(first, nil), (second, nil)]))
     }
 
-    private static func outputField(_ phrase: Substring) -> String? {
+    static func outputField(_ phrase: Substring) -> String? {
         if phrase.wholeMatch(of: /(?:当前|完成)?状态(?:是什么|如何)?|(?:已经)?(?:办完|办好|办结|做完|完成|处理完)了?(?:吗|没|没有)|是否(?:已经)?(?:办完|完成|办结)了?/) != nil { return "status" }
         if phrase.wholeMatch(of: /(?:内容|正文)(?:是什么)?|(?:记|写|记录)(?:的是什么|了些?什么)/) != nil { return "body" }
         if phrase.wholeMatch(of: /(?:截止|到期)(?:日|日期|时间)(?:是什么|是哪天)?|(?:哪天|什么时候)(?:截止|到期)/) != nil { return "due" }

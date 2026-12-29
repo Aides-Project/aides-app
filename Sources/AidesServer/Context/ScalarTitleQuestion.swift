@@ -51,9 +51,102 @@ extension TitleReadIntent {
         if parts.count == 2, parts[1].wholeMatch(of: /that(?: is|['’]s) all(?: I need)?/.ignoresCase()) != nil {
             parts.removeLast()
         }
+        if let question = focusedField(parts) { return question }
         if let result = addressedQuestion(parts) { return result }
         if parts.count == 1, let read = englishScalar(parts[0]) { return read }
         return localizedScalar(parts, lists: lists)
+    }
+
+    /// Reduce only a complete single-record question. A contrast must carry
+    /// its own address, and a prior observation cannot turn into a second
+    /// read. The existing row resolver still checks uniqueness, schema and
+    /// the actual proposed selector against the frozen operation.
+    private static func focusedField(_ clauses: [String]) -> Resolution? {
+        guard (1...4).contains(clauses.count) else { return nil }
+        var parts = clauses[...]
+        var selected: String?
+        var excluded: String?
+        var mentionedTitle: String?
+        var ownerIsLocal = false
+        if parts.count > 1, let first = parts.first {
+            if let mention = first.wholeMatch(of: /(.+?) is also in ([a-z0-9_-]+)/.ignoresCase()),
+               let value = literal(mention.1) {
+                mentionedTitle = value
+                excluded = String(mention.2)
+                parts = parts.dropFirst()
+            } else if let mention = first.wholeMatch(of: /(\p{Han}{1,32})也有同名的/) {
+                excluded = String(mention.1)
+                parts = parts.dropFirst()
+            } else if parts.count >= 3, let address = first.wholeMatch(of:
+                /(?:check|look in|search) ([a-z0-9_-]+)|(?:我查的是|[仅只](?:查|看))(\p{Han}{1,32})/.ignoresCase()),
+                      let exception = parts.dropFirst().first?.wholeMatch(of:
+                /not ([a-z0-9_-]+)|(?:不是|(?:不用|不要|别)(?:看|查))(\p{Han}{1,32})/.ignoresCase()) {
+                selected = (address.1 ?? address.2).map(String.init)
+                excluded = (exception.1 ?? exception.2).map(String.init)
+                ownerIsLocal = address.2 != nil
+                parts = parts.dropFirst(2)
+            }
+        }
+        guard let predicate = parts.first,
+              var item = attribute(predicate, address:selected, localized:ownerIsLocal),
+              let column = item.column else { return nil }
+        if let mentionedTitle, !mentionedTitle.utf8.elementsEqual(item.title.utf8) { return .conflict }
+        if let excluded { item.excludedName = excluded }
+        for clause in parts.dropFirst() {
+            if clause.lowercased() == "please" || excludesOtherOutputs(clause,retaining:[column]) { continue }
+            if let omit = clause.wholeMatch(of: /(?:不用|无需|不要)(?:告诉我|显示|返回)(\p{Han}+)|(\p{Han}+)(?:不用|不需要)/),
+               let field = omit.1 ?? omit.2, let ignored = outputField(field) ?? (field == "日期" ? "due" : nil),
+               ["body","status","priority","due","tags"].contains(column), ignored != column { continue }
+            if let echo = clause.wholeMatch(of: /(?:说|显示|给)(\p{Han}+)(?:即可|就好)/),
+               outputField(echo.1) == column { continue }
+            return .conflict
+        }
+        return .bound(item)
+    }
+
+    private static func attribute(_ text: String, address: String?, localized: Bool) -> Self? {
+        func named(_ subjectText: Substring, _ field: String) -> Self? {
+            if let address {
+                guard let name = standalone(subjectText) else { return nil }
+                return Self(source:localized ? .localized(address) : .named([address],kind:nil), title:name,column:field)
+            }
+            if case var .bound(item)? = subject(String(subjectText), address:nil, choices:nil) {
+                item.presence = false
+                item.column = field
+                return item
+            }
+            // The projected form already understands "title in table" and
+            // "the title noun". Only reuse its address and literal grammar.
+            guard let pair = projectedSubject(String(subjectText)) else { return nil }
+            return Self(source:pair.source,title:pair.title,column:field)
+        }
+        func standalone(_ token: Substring) -> String? {
+            guard let name = literal(token),
+                  name != token.trimmingCharacters(in:.whitespaces) || name.first?.isUppercase == true else { return nil }
+            return name
+        }
+        if let query = text.wholeMatch(of: /what ([a-z_]+) does (.+) have/.ignoresCase()) {
+            return named(query.2,query.1.lowercased())
+        }
+        if let query = text.wholeMatch(of: /what does (.+) say|what (?:is|['’]s) written in (.+)/.ignoresCase()),
+           let phrase = query.1 ?? query.2 { return named(phrase,"body") }
+        if let query = text.wholeMatch(of: /(?:what is|just|only|i (?:only |just )?need) (?:the )?([a-z_]+) (?:of|for) (.+)/.ignoresCase()) {
+            return named(query.2,query.1.lowercased())
+        }
+        let question = text.replacing(/^(?:请|麻烦|帮我|我)?(?:确认|看下|看看|查一下|只想看|要的是)\s*/, with:"")
+        if address != nil, localized, let query = question.wholeMatch(of: /(.+?)\s*的?(\p{Han}+?)(?:是多少|是什么)?/),
+           let key = outputField(query.2) { return named(query.1,key) }
+        if address == nil, let query = question.wholeMatch(of:
+            /(\p{Han}{1,32}?)\s*([「“『"《‘'].+?[」”』"》’'])的(\p{Han}+)/),
+           let name = literal(query.2), let key = outputField(query.3) {
+            return Self(source:.localized(String(query.1)),title:name,column:key)
+        }
+        if address == nil, let query = question.wholeMatch(of:
+            /(.+?)\s*这[个条篇项张](\p{Han}{1,32}?)(?:现在|目前)?(?:是什么|的|(?=写|记))(.+)/),
+           let name = standalone(query.1), let key = outputField(query.3) {
+            return Self(source:.localized(String(query.2)),title:name,column:key)
+        }
+        return nil
     }
 
     // A table may be introduced before the existence question. Reuse the
@@ -170,13 +263,13 @@ extension TitleReadIntent {
         // Bind the explicit list before looking up a localized column.
         // A record noun is either generic or must agree with that list.
         guard let scope = first.wholeMatch(of:
-            /(\p{Han}{1,32}?)[里中](有(?:没有)?)?(?:标题(?:为|是)|题为|名为)\s*(.+?)\s*的(\p{Han}{1,32}?)(?:的(\p{Han}{1,24})是什么)?/),
+            /(\p{Han}{1,32}?)[里中](有(?:没有)?)?(?:标题(?:为|是)|题为|名为|叫)\s*(.+?)\s*的(\p{Han}{1,32}?)(?:的(\p{Han}{1,24})是什么)?/),
               let title = literal(scope.3) else { return nil }
         let owner = String(scope.1)
         let kind = String(scope.4)
         if let test = scope.2, parts.count == 1, scope.5 == nil {
             guard test == "有没有" || kind.hasSuffix("吗") else { return nil }
-            let noun = kind.replacing(/吗$/,with:"")
+            let noun = kind.replacing(/吗$/,with:"").replacing(/^那一(?:项|条|个)$/,with:"条目")
             guard noun == owner || ["记录","条目"].contains(noun) else { return .conflict }
             return .bound(Self(source:.localized(owner), title:title, presence:true))
         }
