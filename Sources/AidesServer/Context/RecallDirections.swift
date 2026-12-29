@@ -111,7 +111,7 @@ struct RecallDirections {
 
     private static func consult(_ text: String) -> Bool {
         guard !text.contains(/\u{fffc}|[不没无别禁勿]|(?:如果|假如|是否|除了)|\b(?:if|unless|not|no|without|except|never|don['’]t|refuse)\b/) else { return false }
-        return text.contains(/^(?:请|这次|本轮|本次|但)?(?:只|仅|可以|可|允许|只允许|准许)?(?:参考|读取?|翻|查看|看|用|使用|查阅|查一下|保留|以)|(?:准许使用|可用|为准|作依据)$|^(?:please )?(?:(?:you|we) (?:can|may) )?(?:use|read|consult|check|look up|base this on)\b|\b(?:is|are) allowed$/)
+        return text.contains(/^(?:请|这次|本轮|本次|但)?(?:只|仅|可以|可|允许|只允许|准许)?(?:参考|读取?|翻|查看|看|用|使用|查阅|查一下|查(?=之前的聊天记录|聊天记录|项目记忆|前文|上文)|保留|以)|(?:准许使用|可用|为准|作依据)$|^(?:please )?(?:(?:you|we) (?:can|may) )?(?:use|read|consult|check|look up|base this on)\b|\b(?:is|are) allowed$/)
     }
 
     private static func exclusiveSource(_ clause: String) -> Bool {
