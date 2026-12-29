@@ -859,6 +859,14 @@ struct SubscriptionHistoryReplayTests {
         let revision = ["更正，最终改为浅灰，之前的决定作废。", "好。"]
         let rows: [([[String]], String, [Int])] = [
             ([en], enAsk, [0,1]),
+            ([["For Alder-432 rental quote I have decided on a square.", "OK."], interlude, withdrawal],
+             enAsk, [0,1,4,5]),
+            ([["For Alder-432, the manager wrote: I decided on a square.", "OK."], interlude, withdrawal],
+             enAsk, [0,1]),
+            ([["For Alder-432, the manager said “I decided on a square.”", "OK."], interlude, withdrawal],
+             enAsk, [0,1]),
+            ([en, ["Quote: I withdraw my previous decision.", "OK."]], enAsk, [0,1]),
+            ([en, ["Could this fit on one page?", "I think you chose a square instead."]], enAsk, [0,1]),
             ([en,interlude,["What paper is best?", "Heavy paper."],withdrawal], enAsk, []),
             ([en,withdrawal], enAsk, [0,1,2,3]),
             ([en,interlude,newChoice], enAsk, [0,1,4,5]),

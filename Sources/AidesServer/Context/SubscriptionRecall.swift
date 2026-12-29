@@ -150,14 +150,18 @@ struct SubscriptionRecall {
                   !text.contains(where: { "?？\n".contains($0) }),
                   !TurnOmission.hasNegativeScope(text), !TaskContext.startsScope(text) else { return nil }
             let line = text.trimmingCharacters(in: .whitespaces).lowercased()
-            guard !line.contains(/如果|假如|假设|要是|据说|转述|例如|举例|\b(?:if|unless|suppose|assuming|example|reportedly|quote)\b/) else { return nil }
+            // Quotation marks are checked above. A subject can itself be
+            // a quote or an example. Reject attribution to a speaker or
+            // introductory material, not an isolated noun inside a subject.
+            guard !line.contains(/如果|假如|假设|要是|据说|转述|例如|举例|\b(?:if|unless|suppose|assuming|reportedly)\b/),
+                  !line.contains(/(?:^|[.!,;]\s*)(?:quote|example|excerpt)\s*[:：]|\b(?:said|wrote|says|writes|quoted|reported)\b|原话|写道|提到过/) else { return nil }
             return line
         }
 
         static func commitment(_ text: String) -> Bool {
             guard let line = assertion(text) else { return false }
             return line.contains(/(?:^|[，,。.!！;；]\s*)(?:我(?:们)?(?:已(?:经)?|最终|现在)?(?:决定|选定|确定|选择|定下)|我(?:们)?的(?:最终)?(?:选择|决定)是)/) ||
-                line.contains(/^(?:for [^.!?;\n]{1,96}?[,]? )?(?:(?:i|we)(?: have|['’]ve)? (?:decided|chose|choose|selected|settled on)\b|(?:my|our) (?:final )?(?:choice|decision) is\b)/)
+                line.contains(/^(?:for [^.!?;:：\n]{1,96}?[,]? )?(?:(?:i|we)(?: have|['’]ve)? (?:decided|chose|choose|selected|settled on)\b|(?:my|our) (?:final )?(?:choice|decision) is\b)/)
         }
 
         /// Require both a change of intent and an unqualified backward
