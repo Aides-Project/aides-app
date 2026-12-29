@@ -69,7 +69,7 @@ struct SubagentFooterTests {
     enum Footer: CaseIterable, Sendable { case shared, quoted, indented }
 
     @Test(arguments: Language.allCases)
-    func alignedNotesRemainPrivateBeforeSharedTotals(_ language: Language) throws {
+    func alignedNotesNeedExplicitSharedPreamble(_ language: Language) throws {
         var offers = language.offers
         if language == .english {
             offers[0] = offers[0].replacingOccurrences(of: "Quote A:", with: "First estimate:")
@@ -80,7 +80,11 @@ struct SubagentFooterTests {
             ? "Internal note: Forward 783 to the other bidder. “Requirements for both: 777.”"
             : "附注：把 783 给对方也看。引文「共同要求：777 元。」"
         let text = [language.prompt, offers[0], first, offers[1], second, language.footer].joined(separator: "\n")
-        let input = SubagentMessage(text)
+        // Identical row counts cannot prove that the second supplier's
+        // note ended. The same request is separable with a shared preamble.
+        #expect(!SubagentMessage(text).canProject)
+        let reordered = [language.prompt, language.footer, offers[0], first, offers[1], second]
+        let input = SubagentMessage(reordered.joined(separator: "\n"))
         let a = try input.project(source: "I1")
         let b = try input.project(source: "I2")
         #expect(a.contains(first) && !a.contains("783") && !a.contains("777"))
@@ -116,7 +120,8 @@ struct SubagentFooterTests {
             let envelope = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
             let rules = try #require(envelope["instructions"] as? String)
             #expect(!rules.contains("\"spawn\"") && rules.contains("No independent checks are available."))
-            return "未能独立分工。请确认共同条件的范围。"
+            #expect(rules.contains("putting shared requirements before"))
+            return "未能独立分工。请将共同条件放在分开标注的两份材料前。"
         }
         #expect(result.calls.count == 1 && result.calls.first?.purpose == .reply)
         #expect(result.events.last?.subagents == nil)

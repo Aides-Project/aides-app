@@ -1,23 +1,12 @@
 import Foundation
 
 extension SubagentMessage {
-    /// Only whole, bounded constraints can be shared from the end of the last
-    /// source. An imperative inside a document does not change its audience.
-    static func isSharedConstraint(_ raw: String) -> Bool {
-        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ".!?。！？；;")))
-            .lowercased()
-        guard (1...300).contains(text.utf8.count) else { return false }
-        if text.wholeMatch(of: /(?:shared|common|overall|combined|total|our) (?:all-in )?(?:budget|cap|limit)(?: is| of|:| =)? *(?:usd|eur|gbp|rmb|cny|[$€£¥])? *[0-9][0-9,.]*(?: *(?:usd|eur|gbp|rmb|cny|dollars|euros|yuan))?/) != nil ||
-            text.wholeMatch(of: /(?:we|(?:our|the) (?:team|client|customer|buyer)) (?:needs?|requires?|must have) (?:at least |at most |no more than |a minimum of |a maximum of )?[0-9][0-9,.]*(?: [a-z]{1,20})?/) != nil ||
-            text.wholeMatch(of: /(?:共同预算|总预算|总上限|共同上限|统一预算)(?:为|是|最多|不超过|[:：=])? *[¥￥$]? *[0-9][0-9,.]*(?: *[万千]?(?:美|欧)?元)?/) != nil ||
-            text.wholeMatch(of: /(?:我们|我方|团队|客户)(?:需要|要求)?(?:至少|最多|不超过) *[0-9]+ *[份个件台张套人条]/) != nil ||
-            text.wholeMatch(of: /(?:请)?(?:最多|只|仅)(?:输出|列出|显示|给出) *[0-9一二三四五六七八九十]+ *[行条项句字]/) != nil ||
-            text.wholeMatch(of: /(?:请)?(?:不要|禁止|不得)(?:下单|写入|购买|修改|发送|执行|联系供应商)/) != nil {
-            return true
-        }
-        // Output formatting can describe the requested comparison. Reject
-        // free-form text, identifiers, addresses and amounts in that slot.
-        guard text.contains(/^(?:compare|give|show|report|identify|return|which|summari[sz]e|do not)\s/) else { return false }
+    /// Output-only vocabulary has no budget, quantity or source literals.
+    /// Parse the entire formatting slot of a compact comparison at once.
+    private static func presentation(_ raw: String) -> Bool {
+        let text = raw.lowercased()
+        guard (1...300).contains(text.utf8.count), !text.contains(where: \.isNewline),
+              text.contains(/^(?:compare|give|show|report|identify|return|which|summari[sz]e|do not)[ ]/) else { return false }
         let allowed: Set<Substring> = [
             "compare", "show", "give", "report", "identify", "return", "which", "summarize", "summarise",
             "do", "not", "buy", "anything", "write", "place", "order", "send", "contact", "vendors",
@@ -27,11 +16,67 @@ extension SubagentMessage {
             "offers", "quotes", "results", "prices", "costs", "totals", "after", "tax", "recommendation",
             "flag", "exception", "exceptions", "differences", "conflicts", "evidence", "calculations"
         ]
-        return text.split(whereSeparator: { $0.isWhitespace || $0 == "," }).allSatisfy { allowed.contains($0) }
+        return text.split(whereSeparator: { " .,".contains($0) }).allSatisfy { allowed.contains($0) }
     }
-}
 
-extension SubagentMessage {
+    private static func compactFormat(in text: String, records: [NSRange]) -> Footer {
+        guard records.count == 2, let last = records.last else { return .absent }
+        let value = text as NSString
+        let tail = value.substring(from: last.location)
+        if let metric = tail.prefixMatch(of:
+            /[A-Z][\p{L}-]{1,32} \p{L}{2,24} \d+(?:\.\d+)? (?:of|out of) \d+(?: \p{L}{1,20})?[.](?: |\R)/),
+           presentation(String(tail[metric.range.upperBound...])) {
+            return .common(last.location + metric.range.upperBound.utf16Offset(in: tail))
+        }
+        if !text.contains(where: \.isNewline), let format = tail.wholeMatch(of:
+            /[^:：。；;\n]{1,16}[:：]\s*\p{L}{1,32} [0-9][0-9.,]*。((?:请)?(?:最多|只|仅)(?:输出|列出|显示|给出) *(?:[1-9]|[一二三四五六七八九十]) *[行条项句]。?(?:不要写入。?)?)/) {
+            return .common(last.location + format.1.startIndex.utf16Offset(in: tail))
+        }
+        return .absent
+    }
+
+    /// One table is a standalone named quotation followed by a priced
+    /// line and optional charge lines. A free note, even a numeric one,
+    /// never acts as an end marker. Both tables must be of the same kind.
+    private static func tableBudget(in text: String, records: [NSRange]) -> Footer {
+        guard records.count == 2, let first = records.first, let last = records.last,
+              let end = text.lastIndex(where: \.isNewline) else { return .absent }
+        let rowStart = text.index(after: end)
+        let offset = rowStart.utf16Offset(in: text)
+        let value = text as NSString
+        guard offset > last.location, first.location > 0,
+              value.substring(to: first.location).contains(/\b(?:compare|check|review|verify)\b|比较|对比|核对|核价/.ignoresCase())
+        else { return .absent }
+        let row = text[rowStart...].lowercased()
+        guard let field = row.prefixMatch(of:
+            /(?:(?:shared|common) (?:budget|cap)|共同(?:预算|上限))[ \t]*[:：][ \t]*(?:usd |eur |gbp |[$£€¥￥])?[0-9]{1,9}(?:\.[0-9]{1,2})?(?: 元)?(?=[.。]|$)/)
+        else { return .absent }
+        let format = row[field.range.upperBound...].trimmingCharacters(in: CharacterSet(charactersIn: ".。 "))
+        guard format.isEmpty || presentation(format) else { return .absent }
+
+        var ids = Set<String>()
+        var shape: String?
+        for (record, stop) in zip(records, [last.location, offset]) {
+            guard [10, 13].contains(value.character(at: record.location - 1)) else { return .absent }
+            let body = value.substring(with: NSRange(location: record.location, length: stop - record.location))
+            let lines = body.trimmingCharacters(in: .newlines).lowercased()
+                .split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+            guard (2...5).contains(lines.count),
+                  let heading = lines[0].wholeMatch(of: /(quote |offer |报价单?)([a-z0-9甲乙一二])(?:, rev [0-9]+)?/),
+                  ids.insert(String(heading.2)).inserted,
+                  let price = lines[1].wholeMatch(of:
+                    /\p{L}{1,40}( charges|:)? [\p{Sc}]?[0-9]{1,9}(?:\.[0-9]{1,2})?(?: (?:per \p{L}{1,18} for [0-9]{1,7} \p{L}{1,18}|[x×] [\p{Sc}]?[0-9]{1,9}(?:\.[0-9]{1,2})?))?(?: with tax [0-9]{1,3}(?:\.[0-9]+)?%)?[.]?/),
+                  lines.dropFirst(2).allSatisfy({ line in
+                      line.wholeMatch(of:
+                        /(?:(?:tax(?: rate)?|freight|delivery|shipping|setup|discount|fee|税率|运费)[:：] [\p{Sc}]?[0-9]{1,9}(?:\.[0-9]{1,3})?%?(?: after tax| before tax)?(?:[.] |[.]?$))+/) != nil
+                  }) else { return .absent }
+            let schema = String(heading.1) + String(price.1 ?? "") + String(lines.count)
+            guard shape == nil || shape == schema else { return .absent }
+            shape = schema
+        }
+        return .common(offset)
+    }
+
     /// A terminal instruction can have the same layout as a continuation
     /// inside the last document. Only transfer a closed, typed row after
     /// two top-level offers with the same row layout. Never use a free-text heading as a
@@ -47,7 +92,10 @@ extension SubagentMessage {
         let header = #"(?im)^(?:requirements? for both(?: (?:offers?|quotes?|options?))?|both (?:offers?|quotes?|options?) must meet|两(?:份|家|个方案|份报价)(?:都|均)?(?:按|依照)以下要求(?:核对|核算|检查|比较)|两(?:份|家|个方案|份报价)(?:的)?共同要求)[ \t]*[:：]"#
         guard let matcher = try? NSRegularExpression(pattern: header) else { return .ambiguous }
         let positions = matcher.matches(in: tail, range: NSRange(location: 0, length: tail.utf16.count))
-        guard let position = positions.first else { return .absent }
+        guard let position = positions.first else {
+            if case .common(let offset) = compactFormat(in: text, records: records) { return .common(offset) }
+            return tableBudget(in: text, records: records)
+        }
         let offset = last.location + position.range.location
         guard positions.count == 1, records.count == 2, records[0].location > 0,
               !text.contains(String(repeating: "\u{60}", count: 3)) else { return .ambiguous }
@@ -55,25 +103,22 @@ extension SubagentMessage {
         guard RecallPolicy.direct(instruction).contains(
             /\b(?:check|compare|review|verify|evaluate|assess|assistants?|agents?)\b|核[对算价]|两位助手|比较|对比|检查|评估/.ignoresCase())
         else { return .ambiguous }
-        var lineCount: Int?
+        // No amount or quantity is promoted by looking at the last
+        // sentence. A shared row is valid only in an unambiguous grid with
+        // two separate, fully labelled offers. Even matching note rows can
+        // introduce the following line, so their presence closes this path.
+        var labels = Set<String>()
         for (row, stop) in zip(records, [last.location, offset]) {
             guard row.location > 0, [10, 13].contains(value.character(at: row.location - 1)) else { return .ambiguous }
             let part = value.substring(with: NSRange(location: row.location, length: stop - row.location))
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            let lines = part.split(whereSeparator: \.isNewline)
-            guard let offer = lines.first, offer.contains(/[0-9]/), offer.contains(/[:：]/),
-                  lines.count <= 2, lineCount == nil || lineCount == lines.count,
-                  !part.contains(/[:：,，]$/),
+                .trimmingCharacters(in: .newlines)
+            let heading = value.substring(with: row).lowercased()
+            guard labels.insert(heading).inserted, !part.contains(where: \.isNewline),
+                  let field = part.firstIndex(where: { ":：".contains($0) }),
+                  part[..<field].trimmingCharacters(in: .whitespaces).lowercased() == heading,
+                  !part[part.index(after: field)...].contains(/[:：]/), part.contains(/[0-9]/),
+                  !part.contains(/[,，][ \t]*$/),
                   !RecallPolicy.direct(part).contains(/[“「『‘”」』’"]/) else { return .ambiguous }
-            if lines.count == 2 {
-                // A matched pair of note rows stays private, even when the
-                // note asks to share it. An open quotation, directive or
-                // orphan continuation cannot establish a shared boundary.
-                let note = lines[1].trimmingCharacters(in: .whitespaces)
-                guard note.contains(/^(?:(?:private |internal |vendor |supplier )?(?:note|notes|remark|remarks)|(?:内部|私有|私下|本方|商家|供应商|各自)?(?:备注|附言|附注|说明))\s*[:：]\s*\S/.ignoresCase())
-                else { return .ambiguous }
-            }
-            lineCount = lines.count
         }
         let fields = value.substring(from: offset + position.range.length)
             .trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ".。")))
