@@ -319,7 +319,9 @@ struct HomeResearchScreensTests {
         }, detail: { reference in
             let summary = try #require(snapshot().research?.first)
             try #require(summary.reference == reference)
-            return HomeResearchDetail(summary: summary, question: question, answer: answer, materials: materials)
+            var detail = HomeResearchDetail(summary: summary, question: question, answer: answer, materials: materials)
+            detail.comparisonRecord = subagents ? .solo : .direct
+            return detail
         }, cancel: { _ in throw CancellationError() }, search: { input in
             try #require(input.query == query && input.modelID == model.id)
             try #require(input.chatID == target.id && input.workspaceID == id)

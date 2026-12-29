@@ -27,6 +27,20 @@ struct HomeResearchButton: View {
     }
 }
 
+extension HomeResearchDetail {
+    var checkSummary: String {
+        switch comparisonRecord {
+        case .direct: L10n.text("Subtasks were off. The model compared both messages directly.")
+        case .solo: L10n.text("Subtasks were allowed. The model started none.")
+        case .firstOnly: L10n.text("Only the S1 check returned matching quotes.")
+        case .secondOnly: L10n.text("Only the S2 check returned matching quotes.")
+        case .both: L10n.text("Quotes from both checks match S1 and S2.")
+        case .noneReturned: L10n.text("Neither check returned a verified quote.")
+        case .none: L10n.text("Subtask activity could not be confirmed.")
+        }
+    }
+}
+
 struct HomeResearchSheet: View {
     let workspace: Workspace
     @Bindable var draft: HomeResearchDraft
@@ -344,6 +358,15 @@ struct HomeResearchSheet: View {
             HomeResearchProgress(workspace: workspace, summary: summary)
                 .disabled(draft.busy)
         }
+        if let detail, detail.answer != nil, detail.materials?.count == 2 {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(L10n.text("Host record")).desktopUIFont(.caption, weight: .semibold)
+                Text(verbatim: detail.checkSummary).desktopUIFont(.callout, weight: .medium)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("home-research-check-summary")
+        }
         if summary.canCancel && !draft.cancelling {
             Text(L10n.text("Closing this window keeps the task running."))
                 .desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
@@ -354,7 +377,7 @@ struct HomeResearchSheet: View {
         if let answer = detail?.answer {
             Text(detail?.materials == nil
                  ? L10n.text("One model response based only on your question. No sources were fetched. Check any action against its receipt.")
-                 : L10n.text("This comparison uses only your question and two messages. Check any action against its receipt."))
+                 : L10n.text("The comparison uses both messages. Check the conclusions yourself and confirm actions against receipts."))
                 .desktopUIFont(.callout, weight: .medium).foregroundStyle(palette.secondary.color)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("home-research-report-scope")
