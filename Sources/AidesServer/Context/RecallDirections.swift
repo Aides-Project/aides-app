@@ -89,7 +89,7 @@ struct RecallDirections {
         clause.wholeMatch(of: /(?:已?保存(?:过)?的?)?(?:项目|长期)?(?:记忆|偏好|事实)(?:本次|这次|这轮)?(?:不要|别|不许|请勿|禁止)(?:改动|更新|修改|删除|更改|覆盖)/) != nil ||
         clause.wholeMatch(of: /(?:请|先|本次|这次|这轮)?(?:别|不要|不能|请勿|不得|禁止)(?:更改|修改|更新|改写|删除|保存|新增|写入)(?:已?保存(?:过)?的?)?(?:项目|长期)?(?:记忆|偏好|事实|新内容)/) != nil ||
         clause.wholeMatch(of: /(?:please )?(?:(?:do not|don['’]t|never) (?:edit|change|update|modify|delete|overwrite|save|store)|skip (?:saving|updating)|leave) (?:the |our |my )?(?:(?:saved|stored|project|long-term) )*(?:memor(?:y|ies)|preferences?|facts?|anything new|a new one)(?: unchanged| this time)?/) != nil &&
-            (!clause.contains(/^(?:please )?leave /) || clause.hasSuffix(" unchanged"))
+            (!clause.contains(/^(?:please )?leave\s/) || clause.hasSuffix(" unchanged"))
     }
 }
 
