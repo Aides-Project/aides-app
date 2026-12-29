@@ -2442,6 +2442,9 @@ struct TurnSession: Sendable {
             if conditions?.recordRestriction?.needsExactList == true {
                 return fact + " Ask which selected list is intended. Do not substitute another list."
             }
+            if let row = conditions?.recordRestriction, row.resolved, !row.boundCloudOutput {
+                return fact + " If a read was requested, ask which field or existence check is wanted for the named item. Do not substitute its full contents."
+            }
             return fact + " If a read was requested, clarify only the missing or conflicting list, record or field."
         case .denied where conditions?.unresolvedComparison == true:
             return "No list read is permitted for this request. Respect any exclusions. Clarify the selected lists, output fields and per-list page size if needed. Do not infer missing results."

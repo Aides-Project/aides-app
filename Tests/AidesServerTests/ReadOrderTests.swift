@@ -13,11 +13,19 @@ struct ReadOrderTests {
     static let direct = "Look up the priority of Kite in Tasks."
 
     enum Timing: CaseIterable, Sendable {
-        case original, direct, first, last, afterwards, afterChinese, named, chooseFirst, chooseLast, askAboutResult
-        var pending: Bool { self == .original || self == .first || self == .last || self == .chooseFirst || self == .chooseLast }
+        case original, direct, first, last, afterwards, afterChinese, named, chooseFirst, chooseLast, askAboutResult, consent, spoken, deferredChoice
+        var pending: Bool {
+            switch self {
+            case .original, .first, .last, .chooseFirst, .chooseLast, .consent, .spoken, .deferredChoice: true
+            default: false
+            }
+        }
         var request: String {
             switch self {
             case .original: ReadOrderTests.ask
+            case .consent: "Access requires my permission. What priority does the task named Kite have?"
+            case .spoken: "任务「Kite」的优先级是什么？查询也要先得到我的同意。"
+            case .deferredChoice: "Only once I choose the workspace may you start. " + ReadOrderTests.direct
             case .named: "Look up the priority of the task named Kite in Tasks."
             case .chooseFirst: "Make sure I pick a list before you read it. Tell me the priority of the task titled Kite."
             case .chooseLast: "任务「Kite」的优先级是什么？等我选好了才可以查。"
@@ -133,6 +141,12 @@ struct ReadOrderTests {
                 immediate.narrow(to:repeatOrder,readOnly:true)
                 #expect(immediate.forbidden && immediate.pendingChoice)
             }
+            // A field-subject fragment does not consume a separate condition.
+            for text in ["Only on my signal. What is the status of the task named Kite?",
+                         "任务「Kite」的优先级是什么？等另行通知。"] {
+                let partial = ReadConditions(text,operations:lists,cloudLists:true)
+                #expect(!partial.permitsPage(tasks,input:args), "unresolved condition")
+            }
             let wrong = ReadConditions(Self.direct,operations:[notes],cloudLists:true)
             #expect(!wrong.permitsPage(notes,input:args))
         }
@@ -163,7 +177,7 @@ struct ReadOrderTests {
                 let expected = planning || field == "matched" ? #"{"matched":true}"# : #"{"items":[{"priority":"high"}]}"#
                 #expect(refs.allSatisfy { $0.text == expected && !field.isEmpty }, "exposure \(index)")
                 if !planning {
-                    if index >= 4 { #expect(refs.count == 1) }
+                    if index >= 4 { #expect(refs.count == 1, "positive \(index)") }
                     return .text("Done.")
                 }
                 guard refs.isEmpty, let op = frame.reads.first(where: { $0.name.lowercased().contains(owner) })
