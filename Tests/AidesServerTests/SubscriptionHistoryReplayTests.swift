@@ -101,11 +101,25 @@ struct SubscriptionHistoryReplayTests {
                       start >= 0, start < end, end <= story.turns.count else { throw Invalid.input }
                 interval = start..<end
             }
+            // Synthetic opt-in only. 0:2 requests four separate, ordinary
+            // message references through the existing signed search path.
+            // The range permission cannot be used as a reference ticket.
+            var references: Range<Int>?
+            if let spec = env["AIDES_SUBSCRIPTION_REFERENCE_TURNS"] {
+                let fields = spec.components(separatedBy: ":")
+                guard interval == nil, env["AIDES_SUBSCRIPTION_REVIEW"] == nil,
+                      env["AIDES_SUBSCRIPTION_HISTORY_LOOKUP"] != "1",
+                      fields.count == 2, let start = Int(fields[0]), let end = Int(fields[1]),
+                      start >= 0, start < end, end <= story.turns.count, end - start <= 4
+                else { throw Invalid.input }
+                references = start..<end
+            }
             for window in windows {
                 try Task.checkCancellation()
                 let data = try await replay(story, window: window, text: env["AIDES_SUBSCRIPTION_HISTORY_TEXT"] == "1",
                                             lookup: env["AIDES_SUBSCRIPTION_HISTORY_LOOKUP"] == "1", interval: interval,
-                                            auditEdits: env["AIDES_SUBSCRIPTION_HISTORY_MEMORY_AUDIT"] == "1")
+                                            auditEdits: env["AIDES_SUBSCRIPTION_HISTORY_MEMORY_AUDIT"] == "1",
+                                            referenceTurns: references)
                 try file.write(contentsOf: data)
                 try file.write(contentsOf: Data([10]))
                 if (try JSONSerialization.jsonObject(with: data) as? [String: Any])?["ok"] as? Bool != true {
@@ -124,9 +138,18 @@ struct SubscriptionHistoryReplayTests {
     /// Use an actual page search and require an exact, cloud-eligible hit.
     private func reviewedSelection(in state: ServerState, chatID: UUID, device: UUID,
                                    model: ModelProfile, registry: ComponentRegistry,
-                                   pick: Reviewed? = nil) async throws -> TurnSelection? {
+                                   pick: Reviewed? = nil, referenceTurns: Range<Int>? = nil) async throws -> TurnSelection? {
         let selected: [Reviewed]
-        if let pick {
+        if let referenceTurns {
+            guard pick == nil, let chat = state.app.chats.first(where: { $0.id == chatID }),
+                  referenceTurns.upperBound * 2 <= chat.messages.count else { throw Invalid.input }
+            selected = try ((2 * referenceTurns.lowerBound)..<(2 * referenceTurns.upperBound)).map { position in
+                let message = chat.messages[position]
+                guard ReviewedInterval.supports(message, as: position.isMultiple(of: 2) ? .user : .assistant)
+                else { throw Invalid.input }
+                return Reviewed(position: position, query: String(message.text.prefix(20)))
+            }
+        } else if let pick {
             selected = [pick]
         } else {
             guard let path = ProcessInfo.processInfo.environment["AIDES_SUBSCRIPTION_REVIEW"] else { return nil }
@@ -197,7 +220,7 @@ struct SubscriptionHistoryReplayTests {
     }
 
     private func replay(_ row: Story, window: Int, text: Bool, lookup: Bool = false, interval: Range<Int>? = nil, testSkippedPreview: Bool = false, messageOnly: Bool = false, pick: Reviewed? = nil,
-                        refusedDraft: String? = nil, auditEdits: Bool = false) async throws -> Data {
+                        refusedDraft: String? = nil, auditEdits: Bool = false, referenceTurns: Range<Int>? = nil) async throws -> Data {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let start = ContinuousClock.now
@@ -247,7 +270,7 @@ struct SubscriptionHistoryReplayTests {
                 }
             }
             var reviewed = try await reviewedSelection(in: await service.store.snapshot(), chatID: id,
-                                                       device: device, model: model, registry: registry, pick: pick)
+                                                       device: device, model: model, registry: registry, pick: pick, referenceTurns: referenceTurns)
             if let interval {
                 let snapshot = await service.store.snapshot()
                 guard reviewed == nil, let chat = snapshot.app.chats.first(where: { $0.id == id }),
