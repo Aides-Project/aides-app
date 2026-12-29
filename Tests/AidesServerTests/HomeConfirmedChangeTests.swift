@@ -112,6 +112,51 @@ struct HomeConfirmedChangeTests {
     }
 
     @Test(arguments: [false, true])
+    func restatingStatusCountsThePinnedRouteAfterOneEndpointIsRemoved(_ origin: Bool) async throws {
+        let host = try await fixture()
+        defer { host.cleanup() }
+        let initial = await host.service.store.snapshot()
+        var ask = HomeAgentAction(workspaceID: try #require(initial.workspaceID), action: .ask)
+        ask.conversationID = UUID()
+        ask.question = "List failed jobs sent from MacBook to Studio."
+        _ = try await host.service.homeAction(ask, device: host.owner)
+        ask.question = origin ? "Remove the restriction on the origin." : "Remove the restriction on the target."
+        let expected = origin ? ["f00", "f10"] : ["f10", "f11"]
+        let changed = await host.service.store.snapshot()
+        try members(HomeReplyPlan(ask, in: changed, device: host.owner, now: .now), expected, host)
+        _ = try await host.service.homeAction(ask, device: host.owner)
+        let state = await host.service.store.snapshot()
+        for count in ["How many failed jobs still match?", "现在还有几项失败任务符合条件？"] {
+            ask.question = count
+            let result = try HomeReplyPlan(ask, in: state, device: host.owner, now: .now)
+            try members(result, expected, host)
+            #expect(result.page.countOnly)
+        }
+        ask.question = "How many queued jobs still match?"
+        let other = try HomeReplyPlan(ask, in: state, device: host.owner, now: .now)
+        #expect(!other.supportsGeneration && other.tasks.isEmpty && other.page.totalMatches == nil)
+        ask.question = "List all queued jobs in the workspace."
+        let separate = try HomeReplyPlan(ask, in: state, device: host.owner, now: .now)
+        try members(separate, ["q00", "q01", "q10", "q11"], host)
+    }
+
+    @Test func aBareReplacementIsNotFreeTextAfterAnUnresolvedRoute() async throws {
+        let host = try await fixture()
+        defer { host.cleanup() }
+        let initial = await host.service.store.snapshot()
+        var ask = HomeAgentAction(workspaceID: try #require(initial.workspaceID), action:.ask)
+        ask.conversationID = UUID()
+        ask.question = "列出从 Studio 发起、交给 Unknown 处理的失败任务。"
+        _ = try await host.service.homeAction(ask, device:host.owner)
+        let state = await host.service.store.snapshot()
+        for change in ["改查 MacBook 的。","Switch to Studio."] {
+            ask.question = change
+            let blocked = try HomeReplyPlan(ask, in:state, device:host.owner, now:.now)
+            #expect(!blocked.supportsGeneration && blocked.tasks.isEmpty && blocked.page.totalMatches == nil)
+        }
+    }
+
+    @Test(arguments: [false, true])
     func roleEditorRechecksThePriorListAndOnlyActsOnExplicitSubmission(_ origin: Bool) async throws {
         let host = try await fixture()
         defer { host.cleanup() }
