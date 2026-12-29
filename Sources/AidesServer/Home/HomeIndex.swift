@@ -359,11 +359,16 @@ extension ServerState {
             guard let current = homeOverviewHistory(record, now: now, cache: &cache),
                   current.values.allSatisfy({ $0.status != .waiting || visibleTasks.contains($0.reference.taskID) })
             else { return nil }
-            if record.pendingLookup != nil || record.pendingOrigin?.awaitingRole != nil,
+            let conversation = record.projecting(current)
+            let currentRoute = record.pendingOrigin.map { anchor in
+                let index = anchor.cursor.page
+                return anchor.awaitingRole != nil && conversation.turns.indices.contains(index) &&
+                    conversation.turns[index].updatedTaskIDs?.isEmpty != false
+            } ?? false
+            if record.pendingLookup != nil || currentRoute,
                let edit = homeScopeCorrection(record, caller: device, choices: &choices) {
                 corrections[record.value.id] = edit
             }
-            let conversation = record.projecting(current)
             if !conversation.archived {
                 // Only a current, already visible citation can be edited. A
                 // historical status update is a read-only way back to the chat.
