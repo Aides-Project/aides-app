@@ -1568,8 +1568,8 @@ final class Workspace {
         isLocalMode
             ? ccText("Draft kept. Choose a model that runs on this Mac.",
                      "草稿已保留。请选择能在这台 Mac 上运行的模型。")
-            : ccText("Draft kept. This paired workspace runs models on another Mac or in the cloud.",
-                     "草稿已保留。这个配对工作区的模型在另一台 Mac 或云端运行。")
+            : ccText("Draft kept. To use this Mac only, use a local model in a local workspace.",
+                     "草稿已保留。请在这台 Mac 的本地工作区使用本机模型。")
     }
 
     func processingIssue(_ text: String, provider: ProviderKind, thisMacOnly: Bool = false) -> String? {
