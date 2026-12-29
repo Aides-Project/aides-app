@@ -57,8 +57,43 @@ struct SubscriptionFieldWireTests {
         }
     }
 
+    @Test func scopedExistenceDoesNotBorrowAnotherListsHit() async throws {
+        for (i, question) in [
+            "只看笔记。标题为「Pine」的笔记存在吗？不要把同名任务算进去。只告诉我有没有。",
+            "只查笔记标题有没有「Pine」。", "只查笔记标题有没有「Pine」。这次别分工，任务先不用管。",
+            "只查笔记。题为「Pine」的笔记是否存在？只回答有无。"
+        ].enumerated() {
+            for mode in ["exact", "broad", "wrong", "revoked"] {
+                let row = Flagship.Single(id:"scoped", question:question, skill:"none",
+                                          tables:mode == "revoked" ? ["tasks"] : ["notes","tasks"])
+                let exact = mode == "exact"
+                let result = try await Flagship.run(.notes,.unrestricted,withSkill:false,single:row) { step,purpose,frame in
+                    let refs = frame.blocks.filter { $0.kind == .reference }
+                    #expect(frame.pages.isEmpty && refs.allSatisfy { $0.text == #"{"matched":false}"# })
+                    if purpose == .reply {
+                        #expect(refs.count == (exact ? 1 : 0), "scope \(i) \(mode)")
+                        return "Checked."
+                    }
+                    if step != 1 || frame.reads.isEmpty { return #"{"action":"answer"}"# }
+                    try #require(frame.reads.count == 1 && frame.reads[0].name.lowercased().contains("notes"))
+                    let title = mode == "wrong" ? "Lake" : "Pine"
+                    let args: [String:CJ] = mode == "broad" ? [:] : ["filter":.object(["title":.string(title)])]
+                    return try RealComponentFixture.proposal(frame.reads[0].handle,args)
+                }
+                #expect(result.receipts.map(\.table) == (exact ? ["notes"] : []), "scope \(i) \(mode)")
+                #expect(result.receipts.flatMap(\.ids).isEmpty)
+                #expect(result.completed && result.pairedAnswer && result.answerMatchesWire)
+            }
+        }
+    }
+
     @Test func aColumnCannotResolveAnUnprovenOwner() async throws {
         let controls = [
+            "只看笔记。标题为「Kite」的任务存在吗？",
+            "只查笔记标题有没有「Kite」。笔记先不用管。",
+            "只查笔记标题有没有「Kite」。不确定就再看全部。",
+            "In Tasks, does an entry titled Kite exist? Confirm the same in Notes if the priority is low.",
+            "In Tasks, does a task titled Kite exist? And can you confirm the same in Notes?",
             "In Notes, what is the status of the task named Kite?",
             "In Tasks, what is the body of the entry called Kite in Notes?",
             "In Notes, what is the version of the entry titled Kite?",
@@ -215,12 +250,14 @@ struct SubscriptionFieldWireTests {
         #expect(result.completed && result.pairedAnswer && result.answerMatchesWire)
     }
 
-    @Test(arguments: ["single", "both", "separate"], [false, true])
+    @Test(arguments: ["single", "both", "separate", "repeat"], [false, true])
     func answerFromSeparatePresenceReceipts(_ mode: String, _ stopEarly: Bool) async throws {
         let both = mode != "single"
         let names = both ? "任务和笔记" : "任务"
         let label = both ? "Lake" : "Kite"
-        let question = mode == "separate" ?
+        let question = mode == "repeat" ?
+            "In Tasks, does an entry titled Lake exist? And can you confirm the same in Notes? Use the approved sources only. Mark anything you cannot check as unverified." :
+            mode == "separate" ?
             "Check Notes and Tasks separately for an entry titled Lake. Tell me which lists have it." :
             both ? "\(names)里都查一下 \(label)，分别告诉我有没有。" : "只在\(names)里查一下 \(label)，告诉我有没有。"
         let row = Flagship.Single(id:"results",question:question,skill:"none",tables:["tasks","notes"])
