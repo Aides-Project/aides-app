@@ -2230,6 +2230,9 @@ struct TurnSession: Sendable {
     }
 
     var readConstraint: String? {
+        if readBarrier == .ready, conditions?.recordRestriction?.hasUnverifiedList == true {
+            return "Only the explicitly offered list can be checked. Identify the other requested list as unverified, never absent. A message-only assistant cannot verify a missing list."
+        }
         if completeCloudList {
             return "The selected list is fully covered by these verified pages. A page's partial flag refers to that page alone."
         }
@@ -2384,6 +2387,28 @@ struct TurnSession: Sendable {
         }
     }
 
+    /// Ordinary reads and independent checks see the same input data. Do
+    /// not copy user-controlled strings into application instructions, or
+    /// include the example in the dispatched child, final answer or ledger.
+    private var titleReadExamples: String? {
+        guard request.steering.sequence == 0, readBarrier == .ready,
+              let conditions, let row = conditions.recordRestriction,
+              row.existenceCheck || row.exactTitleRead else { return nil }
+        var examples = [CJ]()
+        for op in catalog.operations where delegatedRead(op) && row.targets.contains(op.location) {
+            guard !checked.contains(where: { $0.target == op.location && $0.operation == .read_operation }),
+                  let input = row.titleExample(for: op.location, in: question),
+                  let schema = op.descriptor["input"],
+                  schema["properties"]?["filter"]?["type"] == .string("object"),
+                  !conditions.blocks(op), conditions.permitsPage(op, input: input),
+                  (try? ComponentSchema.check(input, schema)) != nil else { continue }
+            examples.append(.object(["handle": .string(op.handle + actionSuffix), "input": input]))
+        }
+        guard !examples.isEmpty, let data = try? JSONEncoder.sortedComponent(CJ.object(["titleReads": .array(examples)])),
+              data.count <= 2048 else { return nil }
+        return String(decoding: data, as: UTF8.self)
+    }
+
     var lookupFormat: String {
         let responses = Set(offers.map(\.op))
         let raw = "One raw JSON object. No Markdown, extra fields or reply text."
@@ -2424,7 +2449,7 @@ struct TurnSession: Sendable {
             if received {
                 lines.append("The previous read returned evidence. Do not repeat it. Stop unless a different request is still needed.")
             }
-            if local, let row = conditions?.recordRestriction, responses.contains("read_operation") {
+            if local, titleReadExamples == nil, let row = conditions?.recordRestriction, responses.contains("read_operation") {
                 if row.singleID {
                     lines.append(#"For this read include "ids":["<exact record ID>"] in input."#)
                 } else if row.ordered {
@@ -2433,7 +2458,9 @@ struct TurnSession: Sendable {
                     lines.append("Match the exact requested title in input using a listed filter or equality condition.")
                 }
             }
-            if received && offers.count == 1, responses.contains("read_operation") {
+            if titleReadExamples != nil {
+                lines.append(#"For an exact-title read, copy the handle AND the entire input from the same titleReads entry in the catalog. Use {"requests":[{"op":"read_operation","handle":"<copy>","input":{"filter":{"title":"<copy exact title>"},"limit":1}}]}. A limit alone is invalid. Keep the title literal unchanged. These inputs are not results."#)
+            } else if received && offers.count == 1, responses.contains("read_operation") {
                 lines.append(#"Only for another required input use {"requests":[{"op":"read_operation","handle":"<copy>","input":{}}]} with its listed fields."#)
             } else if responses.contains("read_operation") {
                 if simpleLimit {
@@ -2607,6 +2634,7 @@ struct TurnSession: Sendable {
         let unavailable = prepareOffers()
         if readBarrier != .ready || singleList { ops = [] }
         var lines = ops + workspaceDirectory + unavailable + results
+        if let examples = titleReadExamples { lines.insert(examples, at: 0) }
         // Keep the original user decision next to the branch it selects.
         // Guidance remains untrusted and never supplies a grant or a cap.
         lines += singleList ? evidence + choice : choice + evidence
@@ -2857,7 +2885,8 @@ struct TurnSession: Sendable {
     var missingCount: Int {
         let gap = planningIncomplete || pendingPage || incompletePageCount != nil ||
             (!reasoningOnly && (calls > 0 || !checked.isEmpty || !consulted.isEmpty) && verifiedCount == 0)
-        return analysisGaps + max(gaps.count, gap ? 1 : 0)
+        let unverified = conditions?.recordRestriction?.hasUnverifiedList == true ? 1 : 0
+        return analysisGaps + unverified + max(gaps.count, gap ? 1 : 0)
     }
 
     private func permitsPage(_ op: ComponentContextRead, input: CJ?) -> Bool {
@@ -4093,7 +4122,12 @@ extension TurnSession {
         if !SubagentMessage(question).menu.isEmpty {
             menu += "\nFor separate sections in the message, replace message with the exact I1, I2, etc. ID shown in the catalog. Previews only identify sections. Each job receives its complete section and shared constraints. No whole-message option."
         }
-        if !tools.isEmpty {
+        if !tools.isEmpty, titleReadExamples != nil {
+            menu += #"""
+
+            For independent title reads use {"spawn":[{"goal":"what to verify","handle":"<copy>","input":{"filter":{"title":"<copy exact title>"},"limit":1}}]}. Copy each handle and its entire input together from titleReads. Never omit the filter or substitute an unfiltered page. Use each required source separately.
+            """#
+        } else if !tools.isEmpty {
             menu += """
 
             For a delegated list read use {"goal":"what to verify","handle":"<copy>","input":{"limit":N}} as the job instead. Only the following listed handles qualify: \(tools.joined(separator: ", ")). Use the listed input schema and respect every user limit. Assign separate sources for independent checks. The original results will also return to you.

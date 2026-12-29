@@ -18,6 +18,7 @@ struct RecordRestriction: Equatable, Sendable {
     // Set only by a complete existence predicate. Its indefinite article
     // is part of the subject, never a requested page size.
     private(set) var existenceCheck = false
+    private(set) var hasUnverifiedList = false
     private(set) var requestedColumn: String?
     private var columns = [SourceLocation: String]()
 
@@ -51,6 +52,7 @@ struct RecordRestriction: Equatable, Sendable {
             value = lookup.title
             targets = lookup.locations
             existenceCheck = lookup.existence && !targets.isEmpty
+            hasUnverifiedList = existenceCheck && lookup.hasUnverifiedList
             exactRecordCommand = lookup.complete && targets.count == 1
             requestedColumn = lookup.column
             self.columns = lookup.columns
@@ -352,6 +354,7 @@ struct RecordRestriction: Equatable, Sendable {
         var title = ""
         var locations = Set<SourceLocation>()
         var existence = false
+        var hasUnverifiedList = false
         var complete = false
         var column: String?
         var scoped = false
@@ -454,6 +457,13 @@ struct RecordRestriction: Equatable, Sendable {
         guard (1...2).contains(names.count), !names.contains("") else { return lookup }
         for (index, name) in names.enumerated() {
             let eligible = lists.filter { owners($0, name) }
+            if eligible.isEmpty, read?.allowAuthorizedSubset == true, existence, names.count == 2 {
+                // A missing grant is not a negative result. An ambiguous
+                // binding, invalid schema or alias collision still fails
+                // the whole request below. Never infer an alternate source.
+                lookup.hasUnverifiedList = true
+                continue
+            }
             guard eligible.count == 1, let op = eligible.first,
                   op.effects == "read", !op.mutatingAction, op.listStringFields.contains("title"),
                   lookup.column.map({ op.listFieldNames.contains($0) }) != false,
@@ -716,6 +726,17 @@ struct RecordRestriction: Equatable, Sendable {
     }
 
     var resolved: Bool { !value.isEmpty && !targets.isEmpty }
+
+    /// A proposal hint, never a fallback for missing or invalid parameters.
+    /// Only copy a literal already present in this user message. Never
+    /// materialize a value from history, a record, an edit or a prior turn.
+    func titleExample(for location: SourceLocation, in message: String) -> CJ? {
+        guard kind == .title, resolved, targets.contains(location), qualifier.isEmpty,
+              existenceCheck || exactTitleRead, message.utf8.count <= 4096,
+              message.range(of: value, options: .literal) != nil else { return nil }
+        let input = CJ.object(["filter": .object(["title": .string(value)]), "limit": .int(1)])
+        return matches(input, target: location) ? input : nil
+    }
 
     func matches(_ input: CJ?, target: SourceLocation? = nil) -> Bool {
         guard resolved, let args = input?.objectValue else { return false }
