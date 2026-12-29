@@ -1024,8 +1024,11 @@ struct TurnSession: Sendable {
             approvedCloudList($0) && conditions?.permitsSource(.read_operation, $0.location) != false
         }
         guard let list = lists.first else { return false }
-        let dependencies = (skill.entry.requires ?? []) + (skill.entry.optionalRequires ?? [])
-        let connectors = dependencies.filter { $0.hasPrefix("connector:") }
+        // An active required binding makes the Skill available. Approval of
+        // an optional connector cannot stand in for that required source.
+        let required = (skill.entry.requires ?? []).filter { $0.hasPrefix("connector:") }
+        let connectors = required.isEmpty
+            ? (skill.entry.optionalRequires ?? []).filter { $0.hasPrefix("connector:") } : required
         // A standalone writing guide can accompany a separately approved list.
         guard !connectors.isEmpty else { return true }
         return lists.allSatisfy { $0.binding.id == list.binding.id } &&
