@@ -1171,11 +1171,21 @@ struct SubscriptionHistoryReplayTests {
         let instruction = "先把松塔剧场的侧门颜色定成银灰，等我确认。"
         let together = "松塔剧场的侧门颜色最后选深蓝，这是新决定，先不要下单。"
         let ask = "请核对松塔剧场的侧门颜色，我最后亲自选定的是什么？订单已经提交了吗？分别说决定和进度。"
+        let instructionByValue = "松塔剧场的侧门颜色按银灰办，这是我正式选的。先别动手。"
+        let own = "松塔剧场的侧门颜色，最后我本人定的是哪一个？"
         let en = "I tentatively chose silver for the side entrance at Cedar Theatre. Wait for confirmation."
         let selected = "At Cedar Theatre I chose navy for the side entrance. Do not order yet."
         let check = "For the side entrance at Cedar Theatre, what did I choose? Was anything ordered?"
         let scenarios: [(String, String, String, Bool, Bool)] = [
             (zh, choice, ask, true, true),
+            (instructionByValue, together, own, true, true),
+            (instructionByValue, "松塔剧场的侧门颜色的决定作废，还没重新选。", own, true, true),
+            (instructionByValue, "松塔剧场的侧门颜色不再按银灰办，最终选择待定。", own, true, true),
+            (instructionByValue, together, own, false, false),
+            ("客户说，" + instructionByValue, together, own, true, false),
+            ("西" + instructionByValue, together, own, true, false),
+            ("松塔剧场的侧门颜色标签按照样稿制作。", together, own, true, false),
+            ("松塔剧场的侧门颜色按钮设为灰色。", together, own, true, false),
             (instruction, together, ask, true, true),
             (instruction, choice, ask, true, true),
             ("我" + instruction, choice, ask, true, true),
@@ -1226,6 +1236,9 @@ struct SubscriptionHistoryReplayTests {
         let withdraw = "松塔剧场关于侧门颜色的决定先取消，暂时没有最终选择。"
         let scenarios: [(String, Bool)] = [
             (withdraw, true),
+            ("松塔剧场的侧门颜色取消，暂时没有最终选择。", true),
+            ("松塔剧场的侧门颜色的决定已撤销，还没定。", true),
+            ("松塔剧场的侧门颜色标签按照样稿制作。", false),
             ("松塔剧场最后选米白，这是侧门颜色的新决定。", true),
             ("西松塔剧场的侧门颜色最后选嫩绿。", false),
             ("松塔剧场新区的侧门颜色最后选金黄。", false),
