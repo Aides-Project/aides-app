@@ -114,3 +114,86 @@ enum HomeListAmendment: Equatable {
         self = .replace(field, id)
     }
 }
+
+/// A continuation may request a count and change at most one field.
+/// The output projection never changes membership. A release quantifies
+/// over one role; a negative device or "of those" is not a release.
+struct HomeRouteUpdate {
+    let field: HomeListAmendment?
+    let count: Bool
+
+    init?(_ text: String, in state: ServerState) {
+        guard text.utf8.count <= 512 else { return nil }
+        let subject = HomeWorkspaceLanguage.subject(text)
+        guard subject.label == nil, !subject.ambiguous else { return nil }
+        let raw = text.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.init(charactersIn: "。！.!?？")))
+        let amount = /\b(?:how many|count)\b|多少|几[项条个]|数数/
+        count = raw.contains(amount)
+        if count && raw.wholeMatch(of: /(?:how many (?:does that leave|are (?:there|on (?:that|the) list))|(?:can i get |give me )?a count)|(?:那么?|这样)?(?:算下来|一共|总共|先)?(?:数数)?有?(?:多少|几)[项条个]?/) != nil {
+            field = nil
+            return
+        }
+
+        let clause = raw
+            .replacing(/^(?:now |actually,\s*|(?:这次|接下来|先))/, with: "")
+            .replacing(/(?:[，,]\s*)?(?:列出来吧?|再查一下|还有多少|有几[项条]|this time)$/, with: "")
+            .trimmingCharacters(in: .whitespaces)
+        // Quantifiers only govern the immediately attached device role.
+        // "Both" is not a universal quantifier in a larger inventory.
+        let all = clause.replacing(/^(?:include|count) /, with: "")
+        if all != clause {
+            if all.wholeMatch(of: /(?:all|both) (?:destinations|targets|origins|sources)/) != nil {
+                if all.hasPrefix("both "), HomeCorrectionDevices(in: state).devices.count != 2 { return nil }
+                field = .remove(all.hasSuffix("targets") || all.hasSuffix("destinations") ? .target : .origin)
+                return
+            }
+            if all.wholeMatch(of: /(?:submissions|tasks|jobs) from (?:any|either) (?:computer|device)/) != nil {
+                if all.contains("either "), HomeCorrectionDevices(in: state).devices.count != 2 { return nil }
+                field = .remove(.origin)
+                return
+            }
+        }
+        let any = clause.replacing(/^(?:不用管|不再?管|不再?限[定制]?)(?:是)?/, with: "")
+            .replacing(/(?:都算呢?|了)$/, with: "")
+        if any != clause, clause.hasPrefix("不") || clause.contains("都算") {
+            if any.wholeMatch(of: /从哪台(?:提交|发起|发出)(?:去)?的?/) != nil {
+                field = .remove(.origin)
+                return
+            }
+            if any.wholeMatch(of: /(?:在|交给)哪台(?:跑|执行|处理)的?/) != nil {
+                field = .remove(.target)
+                return
+            }
+        }
+
+        let status = HomeWorkspaceLanguage(raw).states
+        if status.count == 1, let value = status.first, !raw.contains(HomeListIntent.subsetCue),
+           raw.contains(/\binstead\b|same route|其他条件|其余条件|^这次|^再看|^还是这/) {
+            let rest = raw.replacing(/\b(?:instead|same route|let['’]s look at)\b|(?:其他|其余)条件(?:照旧|不变)|还是这两台|这次|再看看|还在/, with: "")
+                .replacing(/\b(?:show|list|me|the|ones|jobs|tasks|for|queued|failed|completed)\b|只看|列出|看看|任务|失败|排队|已完成|正在|的|有哪些/, with: "")
+            if rest.trimmingCharacters(in: .whitespacesAndNewlines.union(.init(charactersIn: ",，"))).isEmpty {
+                field = .status(value)
+                return
+            }
+        }
+
+        // A role and one *complete* alias must consume the edit. Sharing
+        // the role decoder with the role prompt prevents ID reinterpretation.
+        let role: HomeListAmendment.Role?
+        let name: String
+        if let pair = clause.wholeMatch(of: /(?:switch|change|set) (?:the )?(.+?) to (.+)/) {
+            role = HomeListIntent.roleName(String(pair.1))
+            name = String(pair.2)
+        } else if let pair = clause.wholeMatch(of: /make (.+) (?:the )?(\w+)/) {
+            role = HomeListIntent.roleName(String(pair.2))
+            name = String(pair.1)
+        } else if let pair = clause.wholeMatch(of: /(?:把|将)?(.+?)(?:换成|改成|改为)\s*(.+)/) {
+            role = HomeListIntent.roleName(String(pair.1))
+            name = String(pair.2)
+        } else { return nil }
+        guard let role else { return nil }
+        let choices = HomeCorrectionDevices(in: state).devices.filter { $0.name.lowercased() == name }
+        guard choices.count == 1, let chosen = choices.first else { return nil }
+        field = .replace(role, chosen.id)
+    }
+}

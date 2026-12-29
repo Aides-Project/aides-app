@@ -705,28 +705,74 @@ extension ServerState {
             else { return .unverifiedDevice() }
             return askForRole()
         }
-        if let record, bound == nil, let cursor = record.overviewCursor,
-           turn.operation == .progress, turn.writing == .none,
-           let edit = HomeListAmendment(question, in: self) {
-            guard record.pendingLookup == nil, record.pendingOrigin == nil,
-                  record.previousList == nil, record.lastWasDraft != true,
-                  record.generalIndices?.isEmpty != false, (record.generalTail ?? 0) == 0,
-                  let scope = record.overviewScope, !cursor.exceptions,
-                  let source = originalHomeSearch(cursor, in: conversation, device: device),
+        func amend(_ edit: HomeListAmendment, at index: Int, anchor: HomeOverviewAnchor,
+                   countOnly: Bool = false) -> HomeOverviewPage {
+            let cursor = anchor.cursor
+            guard !cursor.exceptions, let source = originalHomeSearch(cursor, in: conversation, device: device),
                   let changed = edit.applying(to: source, in: self, caller: device)
             else { return .unverifiedDevice() }
             let selected = changed.resolveDevice(in: self, caller: device)
             guard changed.deviceRole == nil || selected != nil else { return .unverifiedDevice() }
             var page = HomeOverviewPage(.progress)
             page.refreshedSearch = cursor.search
-            page.originFilter = edit.role == .origin ? conversation.turns.count : cursor.originFilter
-            page.targetFilter = edit.role == .target ? conversation.turns.count : cursor.targetFilter
-            page.statusFilter = edit.role == nil ? conversation.turns.count : cursor.statusFilter
+            page.originFilter = edit.role == .origin ? index : cursor.originFilter
+            page.targetFilter = edit.role == .target ? index : cursor.targetFilter
+            page.statusFilter = edit.role == nil ? index : cursor.statusFilter
             page.deviceRole = changed.deviceRole
+            page.status = changed.statuses.count == 1 ? changed.statuses.first : nil
             page.recent = changed.recent
+            page.countOnly = countOnly
             page.restrictions = HomeSearchRestrictions(query: changed, selected: selected)
-            return projectTasks(changed, parent: (source, scope), page: page,
+            return projectTasks(changed, parent: (source, anchor.scope), page: page,
                                 scan: .init(absolute: nil, start: 0), replacingFilter: true)
+        }
+        // Resolve the hole before treating a role description as a new,
+        // underspecified target query. Re-bind the prior alias as well as
+        // the selected ID. No model text is used as a member or a filter.
+        if bound == nil, turn.operation == .progress, turn.writing == .none,
+           let pending = record?.pendingOrigin, let selected = pending.awaitingRole,
+           pending.cursor.restrictions?.role == .origin, pending.cursor.restrictions?.assignedTarget != nil,
+           let role = intent.suppliedRole {
+            guard conversation.turns.indices.contains(selected.turn),
+                  let name = homeOverviewDeviceName(selected.id),
+                  case .named(let key) = homeDeviceAnswer(HomeListIntent(conversation.turns[selected.turn].question),
+                                                          caller: device, resolvingRole: true),
+                  HomeOverviewQuery.key(name) == key else { return .unverifiedDevice() }
+            return amend(.replace(role, selected.id), at: selected.turn, anchor: pending)
+        }
+        if let record, bound == nil, let cursor = record.overviewCursor,
+           let pin = cursor.restrictions, pin.role != nil, !pin.states.isEmpty,
+           turn.writing == .none, turn.operation == .progress || turn.operation == .receipt,
+           let update = HomeRouteUpdate(question, in: self) {
+            guard record.pendingLookup == nil, record.pendingOrigin == nil, !cursor.exceptions,
+                  record.previousList == nil, record.lastWasDraft != true,
+                  record.generalIndices?.isEmpty != false, (record.generalTail ?? 0) == 0,
+                  let scope = record.overviewScope else { return .unverifiedDevice() }
+            if let field = update.field {
+                return amend(field, at: conversation.turns.count, anchor: .init(scope: scope, cursor: cursor),
+                             countOnly: update.count)
+            }
+            guard update.count, let source = originalHomeSearch(cursor, in: conversation, device: device),
+                  source.focus == .progress, !source.replyCheck else { return .unverifiedDevice() }
+            var page = HomeOverviewPage(.progress)
+            page.countOnly = true
+            page.deviceRole = source.deviceRole
+            page.restrictions = pin
+            page.refreshedSearch = cursor.search
+            page.targetFilter = cursor.targetFilter
+            page.originFilter = cursor.originFilter
+            page.statusFilter = cursor.statusFilter
+            return projectTasks(source, parent: (source, scope), page: page, scan: .init(absolute: nil, start: 0))
+        }
+        if let record, bound == nil, let cursor = record.overviewCursor,
+           turn.operation == .progress, turn.writing == .none,
+           let edit = HomeListAmendment(question, in: self) {
+            guard record.pendingLookup == nil, record.pendingOrigin == nil,
+                  record.previousList == nil, record.lastWasDraft != true,
+                  record.generalIndices?.isEmpty != false, (record.generalTail ?? 0) == 0,
+                  let scope = record.overviewScope else { return .unverifiedDevice() }
+            return amend(edit, at: conversation.turns.count, anchor: .init(scope: scope, cursor: cursor),
+                         countOnly: query.countOnly || intent.language.asksForTotal)
         }
         if let retained = turn.preservedRole {
             guard let prior = record?.overviewCursor?.restrictions, prior.role == .origin,

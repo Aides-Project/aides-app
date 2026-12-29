@@ -550,12 +550,15 @@ extension ServerState {
         // Replay independent edits in their original order. Removing an
         // origin after changing the state must not require the device to
         // still be selected at the end of the replay.
+        func field(_ text: String) -> HomeListAmendment? {
+            HomeRouteUpdate(text, in: self)?.field ?? HomeListAmendment(text, in: self)
+        }
         let statusFirst = (cursor.statusFilter ?? .max) < (cursor.originFilter ?? .min)
         func applyStatus() -> Bool {
             guard let index = cursor.statusFilter else { return true }
             guard conversation.turns.indices.contains(index) else { return false }
             let text = conversation.turns[index].question
-            if let edit = HomeListAmendment(text, in: self), edit.role == nil {
+            if let edit = field(text), edit.role == nil {
                 guard let changed = edit.applying(to: base, in: self, caller: device, restoring: restrictions) else { return false }
                 base = changed
                 return true
@@ -585,7 +588,7 @@ extension ServerState {
             if turn.updatesTarget(), let id = turn.request.assignedTarget, let name = homeOverviewDeviceName(id) {
                 answer = .named(HomeOverviewQuery.key(name))
             }
-            if let edit = HomeListAmendment(amendment, in: self) {
+            if let edit = field(amendment) {
                 guard edit.role == .origin, let changed = edit.applying(to: base, in: self, caller: device, restoring: restrictions)
                 else { return nil }
                 base = changed
@@ -612,7 +615,7 @@ extension ServerState {
             guard conversation.turns.indices.contains(index) else { return nil }
             let update = homeTurn(conversation.turns[index].question, initial: false)
             let answer = homeDeviceAnswer(update.request, caller: device, resolvingRole: true)
-            if let edit = HomeListAmendment(conversation.turns[index].question, in: self) {
+            if let edit = field(conversation.turns[index].question) {
                 guard edit.role == .target, let changed = edit.applying(to: base, in: self, caller: device, restoring: restrictions)
                 else { return nil }
                 base = changed
