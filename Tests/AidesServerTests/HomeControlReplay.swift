@@ -281,4 +281,77 @@ struct HomeControlReplayTests {
         try reports.write(to: output, options: .withoutOverwriting)
     }
 }
+
+extension HomeControlReplayTests {
+    private func story(_ text: String, _ pick: String, peer: Bool = false,
+                       after: [[String: String]] = []) throws -> Data {
+        let tasks = [
+            ["id":"left", "status":"failed", "device":"owner", "target":"owner"],
+            ["id":"center", "status":"failed", "device":"owner", "target":"peer"],
+            ["id":"right", "status":"failed", "device":"peer", "target":"peer"],
+            ["id":"later", "status":"queued", "device":"owner", "target":"peer"]
+        ].map { $0.merging(["title":"Hidden card"]) { old, _ in old } }
+        let events = [
+            ["op":"ask", "text":"List failed tasks from Studio assigned to MacBook"],
+            ["op":"restart"],
+            ["op":"probe", "device":peer ? "peer" : "owner", "text":text]
+        ] + after
+        return try JSONSerialization.data(withJSONObject: [
+            "id":"private-fixture", "fixture":"tasks", "tasks":tasks, "events":events, "proposal":pick
+        ])
+    }
+
+    @Test func proposedEditRetainsExactlyTheOtherPredicates() async throws {
+        let cases: [(String, HomeControlReplay.Choice, [String])] = [
+            ("How many in total?", .keep, ["center"]),
+            ("把发起设备改成 MacBook。", .replaceOrigin, ["right"]),
+            ("Change the target filter to Studio.", .replaceTarget, ["left"]),
+            ("Clear the origin filter.", .clearOrigin, ["center", "right"]),
+            ("解除目标设备限制。", .clearTarget, ["left", "center"]),
+            ("状态改为排队。", .requeryStatus, ["later"]),
+            ("Set the status filter to completed.", .requeryStatus, [])
+        ]
+        for (text, pick, ids) in cases {
+            let (input, report) = try await HomeControlReplay.run(story(text, pick.rawValue))
+            let prompt = try #require(input?.ask)
+            #expect(prompt.contains(text) && !prompt.contains("Hidden card") && !prompt.contains("List failed tasks"))
+            #expect(!prompt.contains("private-fixture") && !prompt.contains("Private replay question"))
+            #expect(report.input == "injected" && report.decision == pick && report.total == ids.count, "\(text) \(report)")
+            #expect(report.shown?.sorted() == ids.sorted(), "\(text)")
+        }
+    }
+
+    @Test func aProposalCannotGrantARoleOrOutliveEitherSearch() async throws {
+        let status = "Set the status filter to queued."
+        let cases: [(String, String, [[String: String]], String)] = [
+            ("Change the target filter to Studio.", "replaceOrigin", [], "unverifiedEdit"),
+            ("I meant Studio.", "replaceTarget", [], "unverifiedEdit"),
+            ("Among those tasks, keep only the ones from MacBook.", "replaceOrigin", [], "unverifiedEdit"),
+            ("排除来自 MacBook 的。", "replaceOrigin", [], "unverifiedEdit"),
+            ("解除目标设备限制。", "clearTarget extra", [], "invalidResponse"),
+            (status, "clarify", [], "requestedClarification"),
+            (status, "requeryStatus", [["op":"startTask", "task":"later"]], "changed"),
+            (status, "requeryStatus", [["op":"pauseTaskSource", "task":"center"]], "changed"),
+            (status, "requeryStatus", [["op":"revoke"]], "changed")
+        ]
+        for (text, pick, changes, reason) in cases {
+            let (_, report) = try await HomeControlReplay.run(story(text, pick, after: changes))
+            #expect(report.reason == reason && report.decision == .clarify, "\(text) \(report)")
+            #expect(report.total == nil && report.shown == nil)
+        }
+        let (export, cross) = try await HomeControlReplay.run(story(status, "requeryStatus", peer: true))
+        #expect(export == nil && cross.reason == "noVerifiedAnchor" && cross.shown == nil)
+    }
+
+    @Test func externalResponsesNeverFallBackToInjectedChoices() async throws {
+        let data = try story("把目标设备改为 Studio。", "clearOrigin")
+        let (input, missing) = try await HomeControlReplay.run(data, answers: [:])
+        let id = try #require(input?.id)
+        #expect(missing.input == "qa" && missing.reason == "noResponse" && missing.total == nil)
+        let (_, accepted) = try await HomeControlReplay.run(data, answers: [
+            id: .init(id: id, result: "replaceTarget\n", error: nil)
+        ])
+        #expect(accepted.decision == .replaceTarget && accepted.shown == ["left"])
+    }
+}
 #endif
