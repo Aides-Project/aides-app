@@ -231,6 +231,7 @@ final class HomeResearchDraft {
               subagents == .v2, subagentsAvailable(in: workspace),
               !separately || separateChecksAvailable(in: workspace),
               var value = comparisonDraft, matchesDraft(value, in: workspace) else { return }
+        value.setCopiesApproved(false)
         value.separateChecks = separately
         needsCheckChoice = false
         sharingID = UUID()
@@ -263,6 +264,12 @@ final class HomeResearchDraft {
         guard id == sharingID, !busy, pending == nil, presented, page == .compose,
               !needsCheckChoice, subagents == .v2, comparing, subagentsAvailable(in: workspace),
               comparisonDraft != nil, matchesDraft(value, in: workspace) else { return }
+        // Confirming a copy must be a separate action on the currently
+        // displayed selection. A delayed checkbox cannot restore old choices.
+        if value.copiesApproved {
+            guard let current = comparisonDraft, current.copyRevision == value.copyRevision,
+                  current.choices == value.choices, current.separateChecks == value.separateChecks else { return }
+        }
         // A picker may report its default as a removed option disappears,
         // before the sheet observes the capability change. Never take that
         // binding update as a decision to switch back to automatic planning.

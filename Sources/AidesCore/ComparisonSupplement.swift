@@ -38,6 +38,14 @@ enum ComparisonSupplement {
         let text = question.precomposedStringWithCompatibilityMapping.lowercased()
             .replacingOccurrences(of: CloudDeliveryRestriction.quotedMaterialPattern,
                                   with: "\u{fffc}", options: .regularExpression)
+        // Universal denials attach to the information even when the
+        // instruction itself is withheld or no model role is named.
+        for clause in text.split(whereSeparator: { "。；！？;.!?".contains($0) }) {
+            let nobody = clause.contains(/(?:任何人|其他人|别人|谁|任何一方)|\b(?:anyone|anybody|everyone|everybody|nobody|no one)\b/)
+            let deny = clause.contains(/(?:不得|不能|不许|不可|禁止|不要|请勿|不让|别)|\b(?:cannot|can['’]t|must not|may not|don['’]t|do not|never|nobody|no one|not to be)\b/)
+            let access = clause.contains(/(?:透露|知道|知晓|看到|获悉|发送|转发|披露|接收|阅读|告知|传给)|\b(?:disclos|shar|see|view|read|know|reveal|tell|receiv|learn|show|forward|communicat|pass|access|send)\w*\b/)
+            if nobody && deny && access { return true }
+        }
         return text.contains(/(?:仅|只)(?:限|留|存)(?:在)?本机|保密(?!协议|条款|合同|义务|期限|费用)|不得外传|不可外传|不要外发|禁止(?:公开|披露|共享)|\b(?:confidential(?! (?:agreements?|clauses?|contracts?|terms?)\b)|keep (?:this|it|the [^,;.]{1,36}) (?:private|secret)|do not (?:disclose|share|forward|reveal)|keep (?:this|it) to yourself)\b/)
     }
 

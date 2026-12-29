@@ -124,11 +124,14 @@ struct ComparisonScopeEditor: View {
                                           "受限文字有多份副本。请核对原文和各段去向，移除受限内容后再发送。"))
                         .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
                         .fixedSize(horizontal: false, vertical: true)
-                } else if let delivery = shown.delivery {
+                } else if let delivery = shown.previewDelivery {
                     if shown.allPartsShared && shown.mode == .home {
                         explanation(shown.reviewedSummary)
                     } else if !shown.allPartsShared && !delivery.conditions.isEmpty {
                         destinations(shown, prefix: prefix)
+                    }
+                    if shown.requiresCopyReview {
+                        ComparisonCopyReview(draft: $draft, shown: shown)
                     }
                     DisclosureGroup(isExpanded: $expanded) {
                         if expanded {
@@ -355,7 +358,8 @@ struct ComparisonScopeEditor: View {
     // A menu callback can outlive the question or source order that opened
     // it. Never move a choice to replacement text at the same index.
     private func current(_ snapshot: ComparisonDraft) -> Bool {
-        draft.mode == snapshot.mode && draft.separateChecks == snapshot.separateChecks && draft.choices == snapshot.choices &&
+        draft.copyRevision == snapshot.copyRevision && draft.copiesApproved == snapshot.copiesApproved &&
+            draft.mode == snapshot.mode && draft.separateChecks == snapshot.separateChecks && draft.choices == snapshot.choices &&
             draft.question.utf8.elementsEqual(snapshot.question.utf8) &&
             draft.originals.elementsEqual(snapshot.originals, by: { $0.utf8.elementsEqual($1.utf8) }) &&
             draft.slots.elementsEqual(snapshot.slots, by: { $0.utf8.elementsEqual($1.utf8) })
@@ -528,5 +532,74 @@ struct ComparisonScopePreview: View {
             .textSelection(.enabled)
             .fixedSize(horizontal: false, vertical: true)
             .accessibilityIdentifier("comparison-scope-\(id)")
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var comparisonCopyFocus: Int = 0
+}
+
+struct ComparisonCopyLocation: View {
+    static let anchor = "comparison-copy-choice"
+    @Binding var request: Int
+    var body: some View {
+        Button(ccText("Review and confirm duplicate text", "查看并确认副本去向")) { request += 1 }
+            .desktopLink()
+            .accessibilityIdentifier("comparison-copy-location")
+    }
+}
+
+private struct ComparisonCopyReview: View {
+    @Binding var draft: ComparisonDraft
+    let shown: ComparisonDraft
+    @FocusState private var focused: Bool
+    @Environment(\.comparisonCopyFocus) private var focusRequest
+
+    private func recipients(_ copy: ComparisonDraft.OtherCopies) -> [String] {
+        let prefix = shown.mode == .home ? "S" : "I"
+        var destinations = [[String]](repeating: [], count: 4)
+        for n in copy.originals { destinations[n].append("\(prefix)\(n)") }
+        for n in copy.sent {
+            let bits = (shown.partNumbers(for: .first).contains(n) ? 1 : 0) +
+                       (shown.partNumbers(for: .second).contains(n) ? 2 : 0)
+            destinations[bits].append(ccText("part \(n)", "第 \(n) 段"))
+        }
+        return destinations.indices.compactMap { bits in
+            guard !destinations[bits].isEmpty else { return nil }
+            let sources = destinations[bits].joined(separator: ccText(", ", "、"))
+            let main = ccText("Part \(copy.local)’s text goes to the main model with \(sources).",
+                              "第 \(copy.local) 段的文字随 \(sources) 发给主答。")
+            if bits == 0 { return main }
+            let actor = bits == 3 ? ccText("Both assistants", "两位助手")
+                : ccText("The \(prefix)\(bits) assistant", "\(prefix)\(bits) 助手")
+            return main + (shown.separateChecks
+                ? ccText(" \(actor) also \(bits == 3 ? "get" : "gets") it.", "\(actor)也会收到。")
+                : ccText(" \(actor) will also get it if assigned.", "如有分工，\(actor)也会收到。"))
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Divider()
+            Text(verbatim: ccText("Where the other copies go", "相同文字的发送范围"))
+                .desktopUIFont(.body, weight: .semibold)
+            if shown.changedCopyReview {
+                Text(verbatim: ccText("The selection changed. Confirm the new scope.", "选择已变化，请重新确认。"))
+                    .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+            }
+            ForEach(shown.otherCopies, id: \.local) { copy in
+                Text(verbatim: recipients(copy).joined(separator: "\n")).desktopUIFont(.callout)
+            }
+            Toggle(ccText("I agree to send this text as shown above", "我确认按上述范围发送相同文字"),
+                   isOn: Binding(get: { shown.copiesApproved }, set: { next in
+                       guard draft == shown else { return }
+                       draft.setCopiesApproved(next)
+                   }))
+                .focused($focused)
+                .accessibilityIdentifier("comparison-copy-approval")
+                .id(ComparisonCopyLocation.anchor)
+                .onChange(of: focusRequest) { _, _ in focused = true }
+        }
+        .fixedSize(horizontal: false, vertical: true)
     }
 }

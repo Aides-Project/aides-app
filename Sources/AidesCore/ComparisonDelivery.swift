@@ -100,12 +100,43 @@ package struct ComparisonDraft: Equatable, Sendable {
     package let question: String
     package let originals: [String]
     package let slots: [String]
-    package var choices: [ComparisonDelivery.Audience?]
+    package var choices: [ComparisonDelivery.Audience?] {
+        didSet { if oldValue != choices { invalidateCopies() } }
+    }
     package let block: Block?
     private let matches: [OtherCopies]
     /// Local decision only. It cannot be encoded into a request or grant.
     package let requiresWithholding: Bool
-    package var separateChecks = false
+    package var separateChecks = false {
+        didSet { if oldValue != separateChecks { invalidateCopies() } }
+    }
+
+    // These fields belong to a single device editor, never to a delivery.
+    package private(set) var copiesApproved = false
+    package private(set) var copyRevision: UInt64 = 0
+    package private(set) var changedCopyReview = false
+
+    private mutating func invalidateCopies() {
+        changedCopyReview = copiesApproved || changedCopyReview
+        copiesApproved = false
+        copyRevision &+= 1
+    }
+
+    package var requiresCopyReview: Bool {
+        !matches.isEmpty && !choices.contains(nil) && block == nil &&
+            !otherCopies.isEmpty && !disclosureConflict
+    }
+
+    package mutating func setCopiesApproved(_ confirmed: Bool) {
+        if confirmed {
+            guard requiresCopyReview, previewDelivery != nil else { return }
+            changedCopyReview = false
+            copiesApproved = true
+        } else if copiesApproved {
+            invalidateCopies()
+            changedCopyReview = false
+        }
+    }
 
     package init(question: String, originals: [String], mode: ComparisonDelivery.Mode) {
         self.question = question
@@ -154,6 +185,13 @@ package struct ComparisonDraft: Equatable, Sendable {
     package mutating func withholdAll() { choices = Array(repeating: .withheld, count: slots.count) }
 
     package var delivery: ComparisonDelivery? {
+        guard !requiresCopyReview || copiesApproved else { return nil }
+        return previewDelivery
+    }
+
+    /// For local rendering only. Only delivery may be submitted, including
+    /// to a paired host to obtain a signed preview.
+    package var previewDelivery: ComparisonDelivery? {
         guard block == nil, choices.count == slots.count, !choices.contains(nil),
               !requiresWithholding || choices.allSatisfy({ $0 == .withheld }) else { return nil }
         guard !disclosureConflict else { return nil }

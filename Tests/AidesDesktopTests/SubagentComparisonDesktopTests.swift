@@ -965,7 +965,26 @@ extension SubagentComparisonDesktopTests {
                             try await pick(3, 4)
                             try await pick(0, separate ? 1 : 0)
                             try await settle { node("comparison-scope-destinations") != nil }
-                            if copies { try await settle { node("comparison-copy-3") != nil } }
+                            if copies {
+                                try await settle { node("comparison-copy-3") != nil }
+                                #expect(node("comparison-send-once")?.isAccessibilityEnabled?() == false)
+                                try snapshot("copy-unapproved")
+                                try await press("comparison-copy-location")
+                                try await Task.sleep(for: .milliseconds(250))
+                                try snapshot("copy-review")
+                                try await press("comparison-copy-approval")
+                                try await settle { node("comparison-send-once")?.isAccessibilityEnabled?() == true }
+                                try await pick(1, 0)
+                                try await settle { node("comparison-send-once")?.isAccessibilityEnabled?() == false }
+                                try await pick(1, 1)
+                                try await press("comparison-copy-location")
+                                try await Task.sleep(for: .milliseconds(250))
+                                #expect(node("comparison-send-once")?.isAccessibilityEnabled?() == false)
+                                try snapshot("copy-invalidated")
+                                try await press("comparison-copy-approval")
+                                try await settle { node("comparison-send-once")?.isAccessibilityEnabled?() == true }
+                                #expect(peer.bodies.isEmpty && accepted == nil)
+                            }
                             try snapshot("reselected")
                             try await press("comparison-send-once")
                             try await settle { accepted != nil }

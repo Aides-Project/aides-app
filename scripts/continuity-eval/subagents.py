@@ -13,6 +13,7 @@ offer independent checks. 'refuse STEP_DIRECTORY' simulates a typed refusal.
 For scoped comparisons use 'run --team --grants none' or 'home --subagents'
 with --choices, one comma-separated audience per condition in the draft.
 Add --separate to request both checks directly without a planning frame.
+Use --approve-copies only after reviewing other copies of withheld segments.
 For ordinary run --team, use --shared only if the complete synthetic question
 is approved for every assistant. Two recognized inline originals still require
 --choices. --legacy-replay is a test-only historical
@@ -273,7 +274,8 @@ def verified_summary(root, requests):
     return summary
 
 
-def verified_diagnostic(root, requests, *, comparison=False, team=False, scoped=False, input_mode=None):
+def verified_diagnostic(root, requests, *, comparison=False, team=False, scoped=False, input_mode=None,
+                        approve_copies=False):
     # Never echo diagnostic.json. Only constrained enums, counts and flags may leave the session.
     row = json.loads(read_file(root, "diagnostic.json"))
     if not isinstance(row, dict) or type(row.get("dispatched")) is not int or row["dispatched"] != len(requests):
@@ -292,8 +294,9 @@ def verified_diagnostic(root, requests, *, comparison=False, team=False, scoped=
         if scoped or kind != expected or requests or set(row) != {"kind", "frames", "dispatched"}:
             raise SystemExit("Invalid team input refusal.")
         return Diagnostic(kind, dispatched=0)
-    if kind in ("noOriginalPair", "incompleteAudience", "invalidAudience"):
-        if (not scoped or (comparison and kind == "noOriginalPair")
+    if kind in ("noOriginalPair", "incompleteAudience", "invalidAudience", "copyReviewRequired"):
+        if (not scoped or input_mode or (comparison and (not team or kind == "noOriginalPair"))
+                or (kind == "copyReviewRequired" and approve_copies)
                 or requests or set(row) != {"kind", "frames", "dispatched"}):
             raise SystemExit("Invalid scoped comparison receipt.")
         return Diagnostic(kind, dispatched=0)
@@ -392,11 +395,14 @@ class ScopedComparison:
         self.home = args.cmd == "home"
         self.separate = getattr(args, "separate", False)
         self.ids = ("S1", "S2") if self.home else ("I1", "I2")
-        if (not isinstance(layout, dict) or set(layout) != {"slots", "originals", "choices"}
+        if (not isinstance(layout, dict) or set(layout) != {"slots", "originals", "choices", "copiesApproved"}
+                or type(layout["copiesApproved"]) is not bool
+                or (layout["copiesApproved"] and getattr(args, "approve_copies", False) is not True)
                 or layout["choices"] != args.choices or not isinstance(layout["slots"], list)
                 or len(layout["slots"]) != len(args.choices) or not isinstance(layout["originals"], list)
                 or len(layout["originals"]) != (0 if self.home else 2)):
             raise SystemExit("Unbound comparison layout.")
+        self.copies_approved = layout["copiesApproved"]
         rest = args.question.encode()
         parts = []
         for size in layout["slots"] + layout["originals"]:
@@ -548,6 +554,7 @@ def monitor(child, path, timeout, show_bodies, *, api=False, realtime=False, no_
     scoped = None
     if scope:
         mode["scoped"] = True
+        mode["approveCopies"] = getattr(scope, "approve_copies", False)
         if getattr(scope, "separate", False):
             mode["separate"] = True
     if comparison:
@@ -596,12 +603,20 @@ def monitor(child, path, timeout, show_bodies, *, api=False, realtime=False, no_
             if "summary.json" in files or home.read_file(root, "started.txt") != b"started":
                 raise SystemExit("Conflicting or unbound reports.")
             raise verified_diagnostic(root, requests, comparison=comparison is not None, team=mode.get("team", False),
-                                      scoped=scope is not None, input_mode=input_mode)
+                                      scoped=scope is not None, input_mode=input_mode,
+                                      approve_copies=mode.get("approveCopies", False))
         summary = verified_summary(root, requests)
         if any(summary.get(key) is not mode.get(key) for key in INPUT_MODES):
             raise SystemExit("The reported team input mode differs from this run.")
         if summary.get("route", "subscription") != ("openai" if api else "subscription"):
             raise SystemExit("The reported route differs from this run.")
+        # Copy review belongs to the editor. The model request and the
+        # host's delivery do not contain this local decision.
+        if "approveCopies" in summary or "copiesApproved" in summary:
+            raise SystemExit("Unexpected copy review field in the host summary.")
+        if scoped:
+            summary["approveCopies"] = mode["approveCopies"]
+            summary["copiesApproved"] = scoped.copies_approved
         if any(summary.get(key, None if bound else False) is not value for key, value in mode.items()):
             raise SystemExit("The reported clock or lookup mode differs from this run.")
         if comparison or scope:
@@ -739,13 +754,15 @@ def run(args):
                 raise Diagnostic("mirrorFailed") from None
         if scoped:
             env["AIDES_SUBAGENT_AUDIENCE"] = "3" if getattr(args, "separate", False) else "2"
+            if getattr(args, "approve_copies", False):
+                env["AIDES_SUBAGENT_APPROVE_COPIES"] = "1"
             with os.fdopen(os.open(root / "choices.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as out:
                 out.write(json.dumps(args.choices).encode())
         # Old bundles understand neither the scopes nor the shared-input
         # marker. Never give them an ordinary question to submit instead.
         if input_mode:
             env["AIDES_SUBAGENT_INPUT"] = input_mode
-        name = "draft.txt" if scoped else ("team-input.txt" if input_mode else "question.txt")
+        name = "copy-review-draft.txt" if scoped else ("team-input.txt" if input_mode else "question.txt")
         with os.fdopen(os.open(root / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as out:
             out.write(question)
         api = getattr(args, "api", False)
@@ -820,6 +837,8 @@ def main():
     comparison.add_argument("--show-bodies", action="store_true")
     comparison.set_defaults(api=False, no_lookup=False, grants="none", solo=False)
     for action in (runner, comparison):
+        action.add_argument("--approve-copies", action="store_true",
+                            help="Confirm reviewed copies in other approved text. Requires --choices.")
         action.add_argument("--legacy-replay", action="store_true", help="Test-only replay of pre-review team behavior.")
         action.add_argument("--separate", action="store_true", help="Request both checks directly. Requires --choices.")
     actions.add_parser("fail").add_argument("step", type=Path)
@@ -829,6 +848,8 @@ def main():
     answer.add_argument("--raw", action="store_true", help="Read a complete Responses JSON body for an API frame.")
     args = cli.parse_args()
     if args.cmd in ("run", "home"):
+        if args.approve_copies and args.choices is None:
+            cli.error("--approve-copies requires explicit --choices.")
         if args.separate and args.choices is None:
             cli.error("--separate requires explicit --choices.")
         if args.legacy_replay and (args.choices is not None or not (args.team if args.cmd == "run" else args.subagents)):
@@ -859,6 +880,7 @@ def main():
                 fields["route"] = "openai"
             if args.choices is not None:
                 fields["scoped"] = True
+                fields["approveCopies"] = args.approve_copies
             if args.separate:
                 fields["separate"] = True
             input_mode = team_input(args)

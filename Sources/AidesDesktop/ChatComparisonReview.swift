@@ -103,6 +103,7 @@ struct ChatComparisonReviewSheet: View {
     let decide: (ChatComparisonGrant?) -> Void
     @ViewState private var draft: ComparisonDraft
     @ViewState private var reviewedContinuations = false
+    @ViewState private var locateCopies = 0
 
     init(review: ChatComparisonReview, current: Bool, decide: @escaping (ChatComparisonGrant?) -> Void) {
         self.review = review
@@ -131,7 +132,8 @@ struct ChatComparisonReviewSheet: View {
                 .desktopUIFont(.headline)
             Text(verbatim: ccText("Recipient ", "接收方 ") + review.recipient)
                 .fixedSize(horizontal: false, vertical: true)
-            ScrollView {
+            ScrollViewReader { reader in
+              ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
                     Text(verbatim: requestSummary)
                         .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
@@ -165,6 +167,11 @@ struct ChatComparisonReviewSheet: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .environment(\.comparisonCopyFocus, locateCopies)
+              }
+              .onChange(of: locateCopies) { _, _ in
+                  reader.scrollTo(ComparisonCopyLocation.anchor, anchor: .center)
+              }
             }
             if !current {
                 Text(verbatim: ChatComparisonReview.changed).foregroundStyle(DesktopWarning())
@@ -184,6 +191,8 @@ struct ChatComparisonReviewSheet: View {
                 let remaining = draft.choices.filter { $0 == nil }.count
                 Text(verbatim: ccText("Choose recipients for \(remaining) more.", "还有 \(remaining) 段待选择"))
                     .desktopUIFont(.callout)
+            } else if draft.requiresCopyReview && !draft.copiesApproved && draft.previewDelivery != nil {
+                ComparisonCopyLocation(request: $locateCopies)
             } else if ready {
                 Text(verbatim: draft.reviewedSummary)
                     .desktopUIFont(.callout, weight: .medium)

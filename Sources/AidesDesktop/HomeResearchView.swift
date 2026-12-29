@@ -64,6 +64,7 @@ struct HomeResearchSheet: View {
     @ViewState private var choosing = false
     @FocusState private var backFocused: Bool
     @FocusState private var checkChoiceFocused: Bool
+    @ViewState private var locateCopies = 0
 
     private var current: Bool { draft.current(in: workspace) }
     private var picking: Bool {
@@ -80,6 +81,16 @@ struct HomeResearchSheet: View {
     }
 
     var body: some View {
+        ScrollViewReader { reader in
+            contents
+                .environment(\.comparisonCopyFocus, locateCopies)
+                .onChange(of: locateCopies) { _, _ in
+                    reader.scrollTo(ComparisonCopyLocation.anchor, anchor: .center)
+                }
+        }
+    }
+
+    private var contents: some View {
         VStack(alignment: .leading, spacing: validReview && draft.review?.materials != nil ? 6 : 14) {
             heading
             if current {
@@ -542,6 +553,10 @@ struct HomeResearchSheet: View {
 
     private var footer: some View {
         VStack(alignment: .leading, spacing: 10) {
+            if picking, let scope = draft.comparisonDraft, scope.requiresCopyReview, !scope.copiesApproved,
+               !showCheckChoice, !draft.localDeliveryConflict, !draft.audienceConflict, scope.previewDelivery != nil {
+                ComparisonCopyLocation(request: $locateCopies)
+            }
             if current, validReview, let review = draft.review {
                 Text(verbatim: reviewScope(review))
                     .desktopUIFont(.callout, weight: .medium)
