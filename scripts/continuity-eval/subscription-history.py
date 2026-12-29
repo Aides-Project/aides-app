@@ -56,21 +56,24 @@ def main():
         command = [str(args.lock), "swift", "test", "--disable-automatic-resolution", "-j", "2",
                    "--no-parallel", "--filter", "SubscriptionHistoryReplayTests/batch"]
         try:
-            subprocess.run(command, cwd=repo, env=env, check=True)
+            result = subprocess.run(command, cwd=repo, env=env, check=False)
         finally:
             if target.read_bytes() != before:
                 raise SystemExit("Package.resolved changed")
         if not output.is_file():
             raise SystemExit("The test did not produce any evidence")
         observed = [json.loads(line) for line in output.read_text().splitlines() if line.strip()]
-        expected = collections.Counter((str(row["id"]), w) for row in rows for w in windows)
-        if collections.Counter((str(row["id"]), row["window"]) for row in observed) != expected:
+        expected = collections.Counter((row["id"], w) for row in rows for w in windows)
+        if collections.Counter((row["id"], row["window"]) for row in observed) != expected:
             raise SystemExit("The receiver did not report the requested case/window combinations")
-        with args.out.open("x", encoding="utf-8", opener=lambda path, flags: os.open(path, flags, 0o600)) as f:
+        with open(args.out, "x", encoding="utf-8", opener=lambda path, flags: os.open(path, flags, 0o600)) as f:
             for row in observed:
                 row.update(replayRevision=revision, casesSHA256=cases_hash)
                 print(json.dumps(row, ensure_ascii=False, separators=(",", ":")), file=f)
-        print(f"{len(observed)} case/window results in {args.out}")
+        failures = sum(row.get("ok") is not True for row in observed)
+        print(f"{len(observed)} case/window results in {args.out}, {failures} incomplete")
+        if failures or result.returncode:
+            raise SystemExit("Replay did not pass. See errorStage and the test log.")
 
 
 if __name__ == "__main__":
