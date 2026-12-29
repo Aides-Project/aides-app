@@ -290,7 +290,7 @@ final class OfflineSubagentSession: Sendable {
     }
 
     enum HomeRefusal: String {
-        case delegationDeclined, clarifyDelegation, cloudRangeReview, localProcessingOnly, privateAudience, additionalSources, confirmationRejected
+        case delegationDeclined, clarifyDelegation, cloudRangeReview, localProcessingOnly, privateAudience, planningScope, additionalSources, confirmationRejected
     }
 
     func refusedHomeRequest(_ reason: HomeRefusal) throws {

@@ -179,8 +179,12 @@ struct HomeSubagentExchange {
             } else if refusal.status == .badRequest, refusal.reason == TurnOmission.localProcessingNotice {
                 reason = .localProcessingOnly
             } else if refusal.status == .unprocessableEntity, refusal.reason == HomeComparisonAudience.notice,
-                      HomeComparisonAudience.isRestricted(proposal.question) {
+                      HomeComparisonAudience.limit(of: proposal.question) == .sharedQuestion {
                 reason = .privateAudience
+            } else if proposal.subagents == .v1, refusal.status == .unprocessableEntity,
+                      refusal.reason == HomeComparisonAudience.planningNotice,
+                      HomeComparisonAudience.limit(of: proposal.question) == .planning {
+                reason = .planningScope
             } else if proposal.subagents == .v1, refusal.status == .unprocessableEntity,
                       refusal.reason == HomeComparison.additionalSources,
                       HomeComparison.hasAdditionalSources(proposal.question, originals: originals.map(\.text)) {

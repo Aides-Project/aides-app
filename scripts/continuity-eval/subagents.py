@@ -252,7 +252,7 @@ def verified_diagnostic(root, requests, *, comparison=False, team=False):
                 or row["source"] not in ("S1", "S2") or row["stage"] not in ("restricted", "notFound")):
             raise SystemExit("Invalid Home source receipt.")
         return Diagnostic(kind, dispatched=0, source=row["source"], stage=row["stage"])
-    if kind in ("delegationDeclined", "clarifyDelegation", "cloudRangeReview", "localProcessingOnly", "privateAudience", "additionalSources", "confirmationRejected"):
+    if kind in ("delegationDeclined", "clarifyDelegation", "cloudRangeReview", "localProcessingOnly", "privateAudience", "planningScope", "additionalSources", "confirmationRejected"):
         if (not comparison or (not team and kind not in ("cloudRangeReview", "localProcessingOnly", "privateAudience", "confirmationRejected")) or requests
                 or set(row) != {"kind", "frames", "dispatched"}):
             raise SystemExit("Invalid Home delegation refusal.")

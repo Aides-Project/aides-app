@@ -141,6 +141,7 @@ python3 -B scripts/continuity-eval/subagents.py fail "$STEP"
 | `clarifyDelegation` | 允许分工的勾选与含糊的独做要求存在冲突。用户可在原界面取消勾选或改写问题，再主动核对。未向模型发出请求 |
 | `confirmationRejected` | Home 预览已通过，确认时主机拒绝了请求。测试还会核对没有比较任务、目标消息或新增模型调用。此状态不说明限制类型 |
 | `localProcessingOnly` | 问题直接要求本机处理或禁止请求云模型。Home 不能向已选订阅模型提交，关闭分工也不允许发送 |
+| `planningScope` | 判断是否分工时必须发送完整问题。问题排除了这个环节，勾选分工时不发出请求。关闭分工仅可由用户重新选择并确认 |
 | `privateAudience` | 共同问题限制了补充内容的接收者，主模型会看到完整问题和两份原文。两种比较方式均拒绝，未调用模型 |
 | `additionalSources` | 共同问题中检测到分项材料或整段复制的已选原文。允许分工时停止预览，用户须改写问题或明确取消勾选再核对。再次选择直接比较会发送完整问题和两条原文 |
 | `cloudRangeReview` | 用户对云端接收方或可发送内容有未解决的限制。两份原文的比较需要重新核对共享范围，关闭分工也不会绕过限制 |
@@ -149,6 +150,6 @@ python3 -B scripts/continuity-eval/subagents.py fail "$STEP"
 | `operatorTimeout`、`handoffTimeout` | 未及时人工回填或交接超时 |
 | `hostFailed`、`hostTimeout` | 主机已启动，未能按时交付完整报表 |
 
-Home 选源及预览阶段的拒绝（含 `sourceUnavailable`、`delegationDeclined`、`localProcessingOnly`、`privateAudience`、`additionalSources`）不会输出 `STEP`，`dispatched=0` 只统计比较请求，排除准备合成来源的原聊天。按不同原因记录，不计入比较模型执行失败或选择独做。脚本不会删改原文、换来源或重试。要复核授权与问题的冲突，保留两份可用原文，使用 `home --subagents --question '请自己回答，不要分工。哪家交付更早？'` 并照常提供测试包及其摘要。
+Home 选源及预览阶段的拒绝（含 `sourceUnavailable`、`delegationDeclined`、`localProcessingOnly`、`privateAudience`、`planningScope`、`additionalSources`）不会输出 `STEP`，`dispatched=0` 只统计比较请求，排除准备合成来源的原聊天。按不同原因记录，不计入比较模型执行失败或选择独做。脚本不会删改原文、换来源或重试。要复核授权与问题的冲突，保留两份可用原文，使用 `home --subagents --question '请自己回答，不要分工。哪家交付更早？'` 并照常提供测试包及其摘要。
 
 同一问题先独做再允许分工时，保持 `--grants` 一致。仅对明确授权的合成材料使用 `--show-bodies`。检查两路各自的输入、开销和答案，不能把主机拒绝一次授权记成模型选择独做。
