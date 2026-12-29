@@ -74,6 +74,15 @@ struct DispatchPolicy: Sendable {
                                                    audience: inputAudience(pin)) {
                 throw StorageError(issue)
             }
+            // A local team still has separate recipients. A steered
+            // cloud turn was checked above only for its original question.
+            if !claim.isHomeResearch, let pin = state.context.requests[claim.run.id],
+               model.kind.isLocal ? pin.basis?.subagentVersion != nil : !plan.input.userUpdates.isEmpty {
+                guard let original = state.app.chats.first(where: { $0.id == claim.chatID })?
+                    .messages.first(where: claim.run.matches),
+                    !ModelInputAudience.isRestricted(original.text, updates: plan.input.userUpdates)
+                else { throw StorageError(TurnOmission.audienceNotice) }
+            }
             if claim.isHomeResearch { try validateHomeResearchPlan(in: state) }
             if let pin = state.context.requests[claim.run.id], pin.usesPreferredName {
                 try validatePreferredName(pin, in: state)

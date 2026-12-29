@@ -1,6 +1,8 @@
 import AidesCore
+import AidesExecution
 import Foundation
 import Testing
+import struct Vapor.Abort
 @testable import AidesServer
 
 /// In-memory admission only. No provider, account, host storage or model.
@@ -154,5 +156,134 @@ struct SubagentGrantTests {
         #expect(choice.subagents == nil)
         let wire = String(decoding: try AppJSON.encoder().encode(choice), as: UTF8.self)
         #expect(!wire.contains("subagents"))
+    }
+}
+
+extension SubagentGrantTests {
+    @Test func recipientLimitsApplyToEligibleTeamsOnBothRoutes() throws {
+        for cloud in [false, true] {
+            var fixture = GrantFixture(cloud: cloud)
+            let team = cloud ? fixture.selection() : nil
+            for text in [
+                "报价有两条。送入负责汇总的模型之前，请先遮去附记。",
+                "助手拿到的输入不能含这串标记。", "Blank out my memo in the planning prompt."
+            ] {
+                var fresh = fixture
+                do {
+                    _ = try fresh.admit(team, text: text)
+                    Issue.record("A restricted question obtained a team grant.")
+                } catch let denial as Abort {
+                    #expect(denial.status == .badRequest && denial.reason == TurnOmission.audienceNotice)
+                }
+                #expect(fresh.state.context.calls.isEmpty)
+            }
+            let shared = try fixture.admit(team, text: "One checker only checks price and the other checks delivery.")
+            #expect(shared.permitsSubagents)
+        }
+        // Local-only is a destination decision, not a refusal of local checks.
+        var local = GrantFixture(cloud: false)
+        let allowed = try local.admit(text: "仅限本机处理。请分头核对价格与日期。")
+        #expect(allowed.permitsSubagents)
+        var direct = local.selection()
+        direct.lookup = false
+        direct.subagents = nil
+        direct.messageOnly = true
+        let plain = try local.admit(direct, text: "Blank out my memo in the planning prompt.")
+        #expect(!plain.permitsSubagents)
+    }
+}
+
+// Only the queued snapshot is persisted. The pending amendment is injected
+// into the claimed attempt to test the dispatch gate separately from admission.
+extension SubagentGrantTests {
+    @Test func reopenedLocalTeamRechecksOriginalAndPendingAmendment() throws {
+        enum Case: CaseIterable { case oldTeam, missingVersion, disabled, restrictedUpdate, ordinaryUpdate }
+        let restricted = "Blank out my memo in the planning prompt."
+        for example in Case.allCases {
+            let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let fixture = GrantFixture(cloud: false)
+            let model = fixture.model
+            var old = fixture.state
+            let updating = example == .restrictedUpdate || example == .ordinaryUpdate
+            let message = Message(updating ? "Compare the milestones." : restricted, role: .user)
+            old.app.chats[0].messages.append(message)
+            old.app.chats[0].modelID = model.id
+            let scope = try old.resolve(old.app.chats[0])
+            let run = Run(chatID: scope.chatID, input: message, modelID: model.id,
+                          authority: .frozen(cutoff: old.app.revision))
+            var pin = ContextRequest(scope: scope, deviceID: fixture.device.id, taskID: run.id,
+                origin: message.id, modelID: model.id, connectionID: nil, credentialRevision: nil,
+                preferenceRevision: old.app.settings.preferenceRevision, cutoff: old.app.revision)
+            pin.contextLength = model.contextLength
+            if example == .disabled {
+                var choice = fixture.selection()
+                choice.lookup = false
+                choice.subagents = false
+                pin.selection = choice
+            }
+            old.runs.append(run)
+            // freeze constructs the complete immutable basis before its final
+            // audience gate. Recreate exactly the marker a previous host wrote.
+            do { try pin.freeze(work: run, model: model, in: old) }
+            catch let refusal as Abort {
+                try #require(example == .oldTeam || example == .missingVersion)
+                try #require(refusal.status == .badRequest && refusal.reason == TurnOmission.audienceNotice)
+            }
+            if example == .oldTeam { pin.basis?.subagentVersion = SubagentGrant.version }
+            if example == .missingVersion { pin.basis?.subagentVersion = nil }
+            try #require(pin.basis != nil)
+            try pin.validateFormat()
+            old.context.requests[run.id] = pin
+            old.revise()
+            _ = try StateStore(directory: root, defaultState: old)
+            var state = try #require(try StateStore<ServerState>.readExisting(directory: root))
+            try #require(state.runs.first?.status == .queued)
+            let claim = try #require(try state.claimReply())
+            try claim.validate(in: state, model: model)
+            let marked = example == .oldTeam || updating
+            try #require(state.context.requests[run.id]?.permitsSubagents == marked)
+            if updating {
+                let text = example == .restrictedUpdate ? restricted : "Use one sentence."
+                let request = ChatFollowUpRequest(workspaceID: claim.owner.workspaceID, chatID: claim.chatID,
+                    taskID: run.id, originMessageID: claim.origin, attemptID: claim.owner.attemptID,
+                    requestID: UUID(), mode: .steer, text: text,
+                    expectedRoute: try #require(ChatModelRoute(model, in: state.app)),
+                    approveCloud: false, cloudPreferenceRevision: nil)
+                let display = ChatFollowUp(id: UUID(), chatID: claim.chatID, taskID: run.id, originMessageID: claim.origin,
+                    attemptID: claim.owner.attemptID, mode: .steer, text: text, sequence: 1,
+                    status: .received, queuedTaskID: nil)
+                state.context.requests[run.id]?.followUps = [RunFollowUp(deviceID: fixture.device.id,
+                    requestID: request.requestID, digest: try TaskBasis.fingerprint(request), display: display)]
+                #expect(state.context.requests[run.id]?.permitsSubagents == false)
+            }
+            let restored = try #require(state.context.requests[run.id])
+            let base = try ChatContextPreparation.prepare(work: claim.run, model: model, snapshot: state)
+            let input = base.including([], localOnly: true, removalOrder: [])
+            for purpose in [ContextPurpose.lookup, .reply] {
+                let plan = try ContextPlan(purpose: purpose, input: input, trace: .init(),
+                    dependencies: .init(local: true, scopeRevision: scope.revision, taskID: run.id,
+                                        attemptID: claim.owner.attemptID)).incorporating(restored.steering, model: model)
+                #expect(plan.input.userUpdates.count == (updating ? 1 : 0))
+                var policy = DispatchPolicy(claim: claim, model: model, plan: plan, registry: ComponentRegistry(workspace: root))
+                if example == .oldTeam || example == .restrictedUpdate {
+                    do {
+                        try policy.validate(state)
+                        Issue.record("A restricted local team input reached dispatch.")
+                    } catch let denied as ApprovalExpired {
+                        #expect(denied.errorDescription == TurnOmission.audienceNotice)
+                    }
+                } else {
+                    try policy.validate(state)
+                }
+                if !marked && purpose == .lookup {
+                    policy.lookupDeadline = .now + .seconds(10)
+                    policy.subagentSource = "message"
+                    policy.subagent = .init(id: UUID(), round: 1, digest: String(repeating: "a", count: 64))
+                    #expect(throws: ApprovalExpired.self) { try policy.validate(state) }
+                }
+            }
+            #expect(state.context.calls.isEmpty && state.agentReceipts(run.id).isEmpty)
+        }
     }
 }

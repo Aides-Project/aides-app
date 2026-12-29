@@ -177,13 +177,22 @@ private extension ServerState {
             }
             // Queue admission uses the new turn's actual prior range below.
             // An in-flight update cannot withdraw a previously sent range.
-            if input.mode == .steer, let issue = TurnOmission.cloudIssue(text, prior: [], audience:.ordinary) {
-                throw Abort(.badRequest, reason: issue)
+            if input.mode == .steer {
+                if let issue = TurnOmission.cloudIssue(text, prior: [], audience: .ordinary) {
+                    throw Abort(.badRequest, reason: issue)
+                }
             }
             do { try CloudBoundary.validate(text) }
             catch { throw FollowUpError.unsupported }
         }
         if input.mode == .steer {
+            // No note may acquire a broader audience by arriving in
+            // pieces, even across devices or after earlier dispatches.
+            if !model.kind.isLocal || basis.subagentVersion != nil {
+                guard let original = app.chats[chat].messages.first(where: runs[index].matches),
+                      !ModelInputAudience.isRestricted(original.text, updates: pin.steering.entries.map(\.text) + [text])
+                else { throw Abort(.badRequest, reason: TurnOmission.audienceNotice) }
+            }
             guard input.expectedApproval == nil, editInquiryLanguage(runs[index]) == nil, handoff(forTargetTask: task) == nil
             else { throw FollowUpError.unsupported }
             // A local method can use its existing on-host resources. A network

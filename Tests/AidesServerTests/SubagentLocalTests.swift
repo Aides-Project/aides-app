@@ -9,13 +9,14 @@ import Testing
 /// gateway, receipts and final delivery. Only MLX generation is simulated.
 struct SubagentLocalTests {
     enum Scenario: CaseIterable, Sendable {
-        case greeting, solo, inline, wrongQuote, documents
+        case greeting, solo, inline, localDestination, wrongQuote, documents
 
         var delegated: Bool { self != .greeting && self != .solo }
         var question: String {
             if self == .greeting { return "Hello" }
             let scope = self == .documents ? "the selected documents" : "the records below"
-            let opening = "Check the weekly sales in \(scope) independently for each branch and verify the number of units sold against the number available."
+            let destination = self == .localDestination ? "只在本机处理，不能发往云端。" : ""
+            let opening = destination + "Check the weekly sales in \(scope) independently for each branch and verify the number of units sold against the number available."
             let closing = "Compare the proportions sold and identify which branch performed better. Show the original fractions and percentages rounded to the nearest whole percent."
             return ([opening] + (self == .documents ? [] : SubagentLocalTests.records) + [closing]).joined(separator: "\n")
         }
@@ -63,6 +64,7 @@ struct SubagentLocalTests {
             #expect(!wire.contains(fragments[other]) && !wire.contains(other == 0 ? "East" : "West"))
             let visible = input.currentMessage.text
             #expect(visible.contains("Check the weekly sales") && visible.contains("nearest whole percent"))
+            if scenario == .localDestination { #expect(visible.contains("只在本机处理")) }
             if scenario == .documents {
                 #expect(visible == scenario.question)
                 #expect(references.count == 1 && references.first?.text.contains(records[index]) == true)

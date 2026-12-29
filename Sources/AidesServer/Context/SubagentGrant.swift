@@ -19,6 +19,12 @@ extension ContextRequest {
             }
             return
         }
+        // A local team has no cloud destination, but still shares the
+        // question with separate model calls. Standalone local replies
+        // never reach this point unless they are eligible for delegation.
+        if basis?.target.provider.isLocal == true, ModelInputAudience.isRestricted(message.text) {
+            throw Abort(.badRequest, reason: TurnOmission.audienceNotice)
+        }
         basis?.subagentVersion = SubagentGrant.version
     }
 
