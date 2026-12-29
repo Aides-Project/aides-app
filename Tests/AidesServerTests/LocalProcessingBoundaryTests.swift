@@ -97,7 +97,10 @@ struct LocalProcessingBoundaryTests {
             let phaseOnly = Self.planningOnly.contains(instruction)
             for (noLookup,team) in [(true,false),(false,true)] + (phaseOnly ? [(false,false)] : []) {
                 let text = i.isMultiple(of: 2) ? instruction + Self.material : Self.material + "\n" + instruction
-                if phaseOnly && noLookup {
+                // A recipient exclusion on an unspecified passage still
+                // needs resolution. No-planning is not a history grant.
+                let unresolved = noLookup && instruction == "不要把这一段发给规划模型。"
+                if phaseOnly && noLookup && !unresolved {
                     let result = try await SubagentFixture.observe(text, grants:"none", solo:true, clock:.init(),
                         billing:api ? .openai : .subscription,noLookup:true) { _, _ in .text("Direct answer.") }
                     #expect(result.calls.map(\.purpose) == [.reply] && result.receipts.isEmpty)
@@ -107,7 +110,8 @@ struct LocalProcessingBoundaryTests {
                 }
                 await #expect(throws: SubagentFixture.AdmissionFailure.notAdmitted) {
                     try await SubagentFixture.observe(text, grants:"none",solo:!team,clock:.init(),
-                        billing:api ? .openai : .subscription,noLookup:noLookup,verifyRefusal:TurnOmission.audienceNotice) { _, _ in
+                        billing:api ? .openai : .subscription,noLookup:noLookup,
+                        verifyRefusal:unresolved ? TurnOmission.cloudRangeNotice : TurnOmission.audienceNotice) { _, _ in
                         Issue.record("Forbidden private material reached a receiver")
                         return .text(#"{"action":"answer"}"#)
                     }
