@@ -111,7 +111,7 @@ public enum CloudDeliveryRestriction {
     private static let object = #"\b(?:bids?|estimates?|items?|passages?|materials?|texts?|messages?|documents?|summar(?:y|ies)|offers?|quotes?|data|information|files?|inputs?|attachments?|sections?|parts?|second|first|it|this|these|either|both)\b"#
 
     private static let model = #"(?:local|on-device|offline) model"#
-    private static let cloud = #"(?:云(?:端|上)(?:模型|服务)?|云(?:模型|服务)|(?:远程|远端|外部|在线)(?:模型|服务|处理|推理|计算|服务器)|云(?=[，,]|$))"#
+    private static let cloud = #"(?:(?:远程)?云(?:端|上)?(?:模型|服务|处理|推理|计算)|云(?:端|上)|(?:远程|远端|外部|在线|线上)(?:模型|服务|处理|推理|计算|服务器|\s*ai\b)|云(?=[，,]|$))"#
     private static let remote = #"\b(?:cloud|(?:remote|external|online) (?:models?|services?|servers?|providers?|processing|inference))\b"#
     private static let provider = #"(?:openai|chatgpt|api)\b"#
     private static let quotes = try? NSRegularExpression(pattern: quotedMaterialPattern)
@@ -123,6 +123,7 @@ public enum CloudDeliveryRestriction {
     // to the computer at the keyboard cannot be satisfied there.
     private static func localDestination(includingCloud: Bool) -> [String] {
         let model = includingCloud ? Self.model : #"on-device model"#
+        let processor = includingCloud ? "(?:local|offline|on-device)" : "on-device"
         let localType = includingCloud ? #"(?:本机|本地|离线)"# : "本机"
         let only = #"(?:必须|务必|(?:只|仅)(?:能|可|限|允许|同意|授权|准许|准)?)\s*"#
         let request = #"(?:^|[，,：:])\s*(?:这次|本次|此次)?(?:请|麻烦)?\s*"#
@@ -138,7 +139,7 @@ public enum CloudDeliveryRestriction {
             #"\#(request)(?:在|由)\#(device)\s*(?:上|内)?(?:来|进行|做)?\#(computation)\s*(?:[，,]|$)"#,
             #"\#(request)(?:用|使用|通过|调用|交给)\#(localType)(?:的)?模型(?=\s*(?:\#(computation)|来|[，,]|$))"#,
             #"\#(imperative)use (?:a |an |the |my |this )?\#(model)(?=\s*(?:for\b|to \#(compute)\b|,|$))"#,
-            #"\b(?:local|offline|on-device) (?:processing|inference|execution) only(?:\s*[,]|$)"#,
+            #"\b\#(processor) (?:processing|inference|execution) only(?:\s*[,]|$)"#,
             #"\#(only)(?:在|由|用|使用|通过|交给|让)?\s*\#(device)\s*(?:(?:的)?模型|(?:上|内)?(?:来|进行|做)?\s*\#(computation)|[，,]|$)"#,
             #"\#(only)(?:允许|同意|授权)?[^，,]{0,28}(?:由|在|交给)\s*\#(device)\s*(?:上|内)?(?:来|进行|做)?\#(computation)"#,
             #"离线(?:进行)?\#(computation)|(?:全程|必须|保持|只允许|只用|仅限|要求)离线(?:[，,]|$)"#,
@@ -150,7 +151,7 @@ public enum CloudDeliveryRestriction {
             #"\b(?:keep|leave)\s+[^,]{0,96}?(?:\#(object)|one|them)(?: private)?\s+(?:\#(machine)|(?:offline|local(?:ly)?)(?=\s*[,]|$))"#,
             #"\b(?:keep|stay|remain|work|run)\s+(?:fully |entirely )?offline\b"#,
             #"\b\#(compute)\b[^,]{0,96}?\b(?:only |entirely |strictly |exclusively )?\#(onDevice)\b"#,
-            #"\b(?:\#(onDevice)|local (?:processing|inference)) only\b(?! (?:has|costs|supports)\b)"#,
+            #"\b(?:\#(onDevice)|\#(processor) (?:processing|inference)) only\b(?! (?:has|costs|supports)\b)"#,
             #"\#(object)[^,]{0,32}\b(?:must|should|can|may|shall)(?: not leave (?:my|this) (?:computer|machine|device|mac|laptop)| (?:stay|remain|be processed) (?:only )?\#(onDevice))\b"#
         ]
     }
@@ -160,14 +161,15 @@ public enum CloudDeliveryRestriction {
     /// by the cloud and paired-host vetoes; no match can grant access.
     private static var deviceBoundary: [String] {
         let boundary = #"(?:^|[,，:：])\s*"#
-        let here = #"(?:我(?:正?在打字的|手上|面前的)|当前)?(?:这台|这部|此|当前|本)\s*(?:mac|机器|电脑|计算机|设备|手机)|本机"#
+        let hw = #"(?:mac|机器|电脑|计算机|设备|手机|笔记本(?:电脑)?)"#
+        let here = #"(?:我(?:正?在打字的|手上|面前的)|当前)?(?:这台|这部|此|当前|本)\s*\#(hw)|我(?:面前|眼前|手上)的\#(hw)|本机"#
         let place = #"(?:\#(here))"#
-        let other = #"(?:工作区(?:的)?主机|配对(?:的)?(?:设备|主机|电脑|mac)|(?:其他|其它|别的|另一台?|其余)\s*(?:设备|电脑|机器|mac|主机|计算机))"#
+        let other = #"(?:工作区(?:的)?主机|配对(?:的)?\s*(?:\#(hw)|主机)|(?:其他|其它|别的|另一台?|其余)\s*(?:设备|电脑|机器|mac|主机|计算机))"#
         let refusal = #"(?:请勿|勿|别|不要|不能|不得|不准|不可(?:以)?|禁止|不允许|不)"#
-        let transfer = #"(?:转发?|交|提供|发送?|传送?|提交|同步|分享|转交|上传)"#
+        let transfer = #"(?:转发?|交|提供|发送?|送|传送?|提交|同步|分享|转交|上传|走)"#
         let hardware = #"(?:mac|computer|machine|device|laptop)"#
-        let origin = #"(?:(?:this|my(?: current)?|the current) \#(hardware)|the \#(hardware) (?:in my hands|i(?: am|['’]m) (?:typing|working) on))\b"#
-        let peer = #"(?:(?:the |a |our |any )?(?:paired|other|workspace|another|remote) (?:\#(hardware)|host))\b"#
+        let origin = #"(?:(?:this|my(?: current)?|the current) \#(hardware)|the \#(hardware) (?:in my hands|i(?: am|['’]m) (?:(?:typing|working) )?on|where i (?:typed|wrote) (?:it|this)))\b"#
+        let peer = #"(?:(?:the |a |our |any )?(?:(?:paired|other|workspace|another|remote) (?:\#(hardware)|host)|host \#(hardware)))\b"#
         let use = #"(?:use|run|work|process|handle|compute|analy[sz]e|summari[sz]e|review|evaluate|check|do|read)"#
         let request = #"\#(boundary)(?:please )?"#
         return [
@@ -175,11 +177,18 @@ public enum CloudDeliveryRestriction {
             #"\#(boundary)(?:连)?\#(other)(?:上)?(?:也)?\#(refusal)\#(transfer)"#,
             #"(?:\#(item)|原稿|正文|记录|备注)[^,，]{0,16}(?:请|须|必须|只能|应当)?(?:留|保留|存放)在\#(place)"#,
             #"(?:\#(item)|原稿|正文|记录|备注)[^,，]{0,16}\#(refusal)(?:离开|出)(?:这里|\#(place))"#,
-            #"(?:只|仅)(?:能|准|可|允许|同意|授权|限)?(?:用|在|让|由|使用|交给)?\s*\#(place)\s*(?:自己|上|来|的模型|上的模型|上运行的模型){0,2}\s*(?:\#(computation)|读|做|生成|提取|[，,]|$)"#,
+            #"(?:只|仅)(?:能|准|可|允许|同意|授权|限)?(?:用|在|让|由|使用|交给)?(?:正?在(?:输入|编辑|撰写)[^，,]{0,12}的)?\s*\#(place)\s*(?:自己|上|来|的模型|上的模型|上运行的模型){0,2}\s*(?:\#(computation)|读|做|生成|提取|给[^,，]{1,12}(?:排序|分类|打分)|[，,]|$)"#,
+            #"\#(refusal)(?:让[^,，]{1,12})?(?:离开|移出|发出|传出)\s*\#(place)"#,
+            #"(?:就|都|必须|只能|只许)在\#(place)\s*(?:上|本机)?(?:做|完成|\#(computation))"#,
             #"\#(boundary)(?:请)?(?:全程|全部|所有)?(?:处理|计算|操作|工作|分析|推理)?(?:都|须|必须)?在\#(place)(?:上)?(?:做|完成|进行|计算|生成|处理|提取|读|总结|分析|核对)"#,
             #"\#(request)(?:use (?:only )?|\#(use)\b[^,]{0,72}?\b(?:on |with |using ))\#(origin)(?: (?:only|alone))?(?:\s*[,]|$)"#,
             #"\b(?:only \#(origin) (?:may|can|should|must) \#(use)|(?:only on|on) \#(origin) (?:only|alone))\b"#,
             #"\#(request)(?:only )?(?:use|run) (?:only )?(?:the |a )?model (?:running |installed )?on \#(origin)"#,
+            #"\#(request)(?:keep|limit|restrict|confine) (?:all |the |this )?(?:processing|inference|execution|work|task|job|analysis) (?:confined |restricted |limited )?(?:to|on) \#(origin)"#,
+            #"\#(boundary)\#(origin) only(?:[, ]*$)"#,
+            #"\b(?:without|no) (?:moving|sending|transferring|copying) [^,]{0,40}?\b(?:off|outside) \#(origin)"#,
+            #"\b\#(peer) (?:must not|should not|may not|cannot) (?:see|receive|process|read|access)\b"#,
+            #"\#(request)(?:use|run) (?:a |an |the )?\#(model) (?:here|on \#(origin))(?:[, ]*$|,)"#,
             #"\#(request)(?:keep|leave|retain) (?:this|these|the|my) [^,]{0,48}?\bon \#(origin)"#,
             #"\b(?:do not|don['’]t|never|must not|cannot|may not) (?:send|transfer|transmit|forward|pass|relay|share|copy|upload)\b[^,]{0,72}?\b(?:to|with) \#(peer)"#
         ]
@@ -213,7 +222,10 @@ public enum CloudDeliveryRestriction {
             #"\#(no)(?:把|将)?[^，,]{0,36}\#(item)\s*(?:发送?|传送?|转发|提交|交)(?:给|往|到|至)\s*(?:我的|该)?\s*(?:\#(provider)|外部|远端|外网)"#,
             #"\#(no)(?:用于|交由|交给|经由|经过)\s*(?:\#(cloud)|远程)(?:进行)?(?:分析|处理|推理|运算|训练)?"#,
             #"(?:只|仅)(?:准|能|允许|可)?(?:把|将)?(?:结果|结论|摘要)(?:可以|能|可)?(?:发|发送|传|交)(?:往|给|到|至)\s*(?:\#(cloud)|\#(provider))"#,
-            #"\#(negative)(?:send|transmit|upload|pass|forward|share)\b[^,]{0,48}?\b(?:to|with) (?:a |an |the |any )?\#(service)"#,
+            #"\#(no)(?:把|将|让)?[^，,]{0,36}?(?:发|送|发送|传|提交|交|上传)(?:到|给|至|往)\s*(?:任何|任意|其他)?\s*\#(cloud)"#,
+            #"(?:^|[，,])\s*\#(cloud)(?:不要|不得|不能|不许|不准)(?:参与|接收|读取|处理|访问)"#,
+            #"\#(negative)(?:send|transmit|upload|pass|forward|share|sharing|sending|uploading)\b[^,]{0,48}?\b(?:to|with) (?:a |an |the |any )?\#(service)"#,
+            #"(?:^|,)\s*(?:please )?avoid (?:any )?\#(remote) (?:processing|inference|calls?|services?|models?)\b"#,
             #"\b(?:but not|never|not) (?:in|on|via|through|to) (?:the )?\#(remote)(?:[, ]*$| (?:model|service|provider)s?\b)"#,
             #"\b(?:keep|leave) (?:it|this|that|them|these|the [a-z]+) off (?:the |any )?\#(service)"#,
             #"(?:^|[,，])\s*(?:全程|请|本次|这次)?(?:不用|不调用|不上传到|不发给|不发往|不传给|不传到)\s*\#(cloud)"#,
