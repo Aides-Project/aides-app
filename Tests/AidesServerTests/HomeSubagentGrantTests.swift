@@ -176,7 +176,7 @@ extension HomeSubagentGrantTests {
             let receipt = try await f.service.researchConfirm(review, device: f.owner.deviceID)
             let claim = try #require(try await f.service.store.claimQueuedReply())
             var state = await f.service.store.snapshot()
-            let model = claim.run.modelID
+            let model = try #require(claim.run.modelID)
             let planner = SubagentDispatch(id: nil, round: 1, digest: String(repeating: "a", count: 64), researchSource: 0)
             func check(_ source: Int, id: UUID = UUID(), round: Int = 1) -> SubagentDispatch {
                 .init(id: id, round: round, digest: planner.digest, researchSource: source)
@@ -224,6 +224,44 @@ extension HomeSubagentGrantTests {
             try state.validateSubagentCalls()
             state.context.calls[call] = nil
             #expect(throws: (any Error).self) { try state.validateSubagentCalls() }
+        }
+    }
+}
+
+extension HomeSubagentGrantTests {
+    @Test func narrowComparisonKeepsBothFullOriginalsAndVerbatimQuotePositions() async throws {
+        try await isolated { f in
+            let state = await f.service.store.snapshot()
+            var model = try #require(state.app.models.first { $0.id == f.comparison.route.modelID })
+            model.contextLength = 8192
+            let blocks = [1, 2].map { index in
+                ContextBlock(.reference, citation: "S\(index)", label: "Source \(index)",
+                             text: String(index) + String(repeating: "x", count: 4095))
+            }
+            let input = ModelContext(applicationInstructions: ServerState.comparisonInstructions,
+                currentMessage: .init(role: .user, text: "Compare the terms.", sourceMessageID: UUID()))
+                .including(blocks, localOnly: false, removalOrder: [])
+            try HomeComparison.preflight(input, model: model)
+            let jobs = blocks.enumerated().map { offset, block -> SubagentJob in
+                var p = SubagentProgress(id: UUID(), ordinal: offset + 1, local: false,
+                                         source: .document, sourceOrdinal: offset + 1)
+                p.start(at: .now)
+                p.finish(.completed, at: .now)
+                var job = SubagentJob(progress: p, material: .document(UUID()), goal: "Check each total.")
+                job.result = .init(report: String(repeating: "z", count: 1400),
+                                   quotes: [.init(citation: block.citation, text: String(block.text.prefix(480)))])
+                return job
+            }
+            let check = try HomeComparison.compact(jobs, originals: blocks)
+            let slim = ModelContext(applicationInstructions: HomeComparison.synthesis(jobs),
+                                    currentMessage: input.currentMessage)
+                .including(check, localOnly: false, removalOrder: [])
+            #expect(ContextBudget(model: model, purpose: .reply).accommodates(slim))
+            #expect(Array(slim.blocks.prefix(2)) == blocks)
+            #expect(check.last?.text.contains("[0,480]") == true)
+            #expect(check.last?.text.contains("zzz") == false)
+            model.contextLength = 4096
+            #expect(throws: (any Error).self) { try HomeComparison.preflight(input, model: model) }
         }
     }
 }

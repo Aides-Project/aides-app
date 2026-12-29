@@ -99,3 +99,41 @@ extension ServerState {
         return Record(summary: summary, chat: chat, input: accepted.index, grant: grant)
     }
 }
+
+extension ServerState {
+    /// Report what actually reached synthesis. A worker's words cannot stand in
+    /// for a matching receipt and a completed journal entry on this attempt.
+    func comparisonRecord(_ summary: HomeResearchSummary, ledger: TaskLedger) throws -> HomeComparisonRecord? {
+        guard summary.status == .completed else { return nil }
+        if summary.subagents == nil { return .direct }
+        guard let pin = context.requests[summary.id], let attempt = pin.attemptID,
+              let record = try ledger.summary(summary.id), record.display.status == .completed,
+              record.display.taskID == summary.id, record.display.workspaceID == summary.reference.workspaceID,
+              record.display.originMessageID == summary.inputMessageID, record.display.chatID == summary.chatID
+        else { return nil }
+        let checks = context.calls.values.filter {
+            $0.taskID == summary.id && $0.attemptID == attempt && $0.purpose == .lookup &&
+                $0.modelID == pin.modelID && $0.dispatchedAt != nil
+        }
+        guard let planner = checks.first(where: { $0.subagent?.researchSource == 0 }),
+              let decision = planner.researchResultDigest, planner.receivedAt != nil else { return nil }
+        if decision == (try TaskBasis.fingerprint(["action": "solo"])) {
+            return checks.count == 1 && record.display.subagents == nil ? .solo : nil
+        }
+        guard record.subagentAttempt == attempt, let rows = record.display.subagents,
+              rows.count == 2, Set(rows.compactMap(\.sourceOrdinal)) == [1, 2],
+              SubagentProgress.valid(rows, status: .completed) else { return nil }
+        let completed = rows.filter { $0.stage == .completed }
+        for item in completed {
+            guard checks.contains(where: {
+                $0.subagent?.id == item.id && $0.subagent?.researchSource == item.sourceOrdinal &&
+                    $0.receivedAt != nil && $0.researchResultDigest != nil
+            }) else { return nil }
+        }
+        switch completed.count {
+        case 0: return .noneReturned
+        case 1: return completed.first?.sourceOrdinal == 1 ? .firstOnly : .secondOnly
+        default: return .both
+        }
+    }
+}

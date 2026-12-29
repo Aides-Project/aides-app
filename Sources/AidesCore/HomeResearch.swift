@@ -137,10 +137,17 @@ package struct HomeResearchSummary: Identifiable, Codable, Equatable, Sendable {
     }
 }
 
+/// The host verifies receipt identity and verbatim excerpts, never the
+/// accuracy of a model's conclusion. Older hosts omit this field.
+package enum HomeComparisonRecord: String, Codable, Sendable {
+    case direct, solo, firstOnly, secondOnly, both, noneReturned
+}
+
 package struct HomeResearchDetail: Codable, Equatable, Sendable {
     package let summary: HomeResearchSummary
     package let question: String
     package let answer: String?
+    package var comparisonRecord: HomeComparisonRecord?
     package let materials: [HomeResearchMaterial]?
 
     package init(summary: HomeResearchSummary, question: String, answer: String?,

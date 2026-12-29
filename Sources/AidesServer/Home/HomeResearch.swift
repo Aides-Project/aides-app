@@ -307,7 +307,13 @@ extension AidesService {
     }
 
     func researchDetail(_ reference: HomeResearchReference, device: UUID) async throws -> HomeResearchDetail {
-        try await store.snapshot().researchDetail(reference, device: device)
+        try await store.inspect { state, tx in
+            var detail = try state.researchDetail(reference, device: device)
+            if detail.answer != nil, detail.materials?.count == 2 {
+                detail.comparisonRecord = try state.comparisonRecord(detail.summary, ledger: TaskLedger(tx))
+            }
+            return detail
+        }
     }
 
     func researchCancel(_ reference: HomeResearchReference, device: UUID) async throws -> HomeResearchSummary {

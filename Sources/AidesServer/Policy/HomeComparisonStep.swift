@@ -34,7 +34,7 @@ enum HomeComparisonStep: Sendable {
             $0.taskID == claim.run.id && $0.attemptID == claim.owner.attemptID && $0.modelID == pin.modelID
         }
         let rules: String
-        let blocks: [ContextBlock]
+        var blocks: [ContextBlock]
         switch self {
         case .plan:
             rules = HomeComparison.planner
@@ -48,8 +48,15 @@ enum HomeComparisonStep: Sendable {
             blocks = [originals[check.source - 1]]
         case .answer(let team, let jobs):
             try team.validateReceipt(calls)
-            rules = HomeComparison.synthesis
+            rules = HomeComparison.synthesis(jobs)
             blocks = try team.results(jobs, originals: originals, calls: calls)
+            guard let model = state.replyProfile(for: claim.run) else { throw ObsoleteAttempt() }
+            let proposed = ModelContext(applicationInstructions: rules,
+                currentMessage: .init(role: .user, text: message.text, sourceMessageID: message.id))
+                .including(blocks, localOnly: false, removalOrder: [])
+            if !jobs.isEmpty, !ContextBudget(model: model, purpose: .reply).accommodates(proposed) {
+                blocks = try HomeComparison.compact(jobs, originals: originals)
+            }
         }
         return ModelContext(applicationInstructions: rules,
             currentMessage: .init(role: .user, text: message.text, sourceMessageID: message.id))

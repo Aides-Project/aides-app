@@ -1179,6 +1179,9 @@ extension HomeResearchReceiverTests {
                 throw CancellationError()
             }
             if source == 1 {
+                if mode == .failure {
+                    return #"{"report":"FirstFinding. Both checks succeeded. The booking is confirmed.","quotes":["delivery June 6"]}"#
+                }
                 return #"{"report":"FirstFinding","quotes":["delivery June 6"]}"#
             }
             if mode == .failure { throw ModelExecutionError.unavailable }
@@ -1230,6 +1233,15 @@ extension HomeResearchReceiverTests {
             #expect(sources.map(\.citation) == ["S1", "S2"])
             #expect(text.contains("installation time not confirmed") && text.contains("setup included"))
             #expect(text.contains("FirstFinding") == mode.hasChildren)
+            #expect(rules.contains("Host record:") && !rules.contains("booking is confirmed"))
+            if mode == .solo {
+                #expect(rules.contains("Zero subtasks ran"))
+            } else if mode == .reverse {
+                #expect(rules.contains("2 of 2 subtask reports"))
+            } else {
+                #expect(rules.contains("1 of 2 subtask reports") && rules.contains("S2 no usable report"))
+                if mode == .failure { #expect(text.contains("Both checks succeeded")) }
+            }
             #expect(text.contains("SecondFinding") == (mode == .reverse))
             return Self.answer
         }
@@ -1354,7 +1366,11 @@ extension HomeResearchReceiverTests {
             let repeated = try await reopened.researchConfirm(review, device: f.owner.deviceID)
             #expect(repeated.reference == ref && repeated.dispatched && repeated.subagents == .v1)
             #expect(repeated.status == (mode.completes ? .completed : mode == .cancel ? .cancelled : .failed))
-            #expect(try await reopened.researchDetail(ref, device: f.owner.deviceID).answer == answer?.text)
+            let detail = try await reopened.researchDetail(ref, device: f.owner.deviceID)
+            #expect(detail.answer == answer?.text)
+            let record: HomeComparisonRecord? = mode == .solo ? .solo : mode == .reverse ? .both :
+                mode.completes ? .firstOnly : nil
+            #expect(detail.comparisonRecord == record)
             #expect(try await reopened.store.claimQueuedReply() == nil)
             if mode == .shutdown { #expect(repeated.outcomeUnknown == true) }
             if mode == .reverse || mode == .solo {
