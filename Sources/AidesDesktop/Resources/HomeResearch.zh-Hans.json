@@ -1,4 +1,6 @@
 {
+  "Your question may require local processing. This subscription model needs the question and both messages sent to the cloud. Use a local model in Home instead. No request was sent to the model.": "问题可能要求仅在本机处理。当前订阅模型需要将问题和两条原文发往云端。请返回主页，改用本地模型提问。本次未向模型发送请求。",
+  "Each subtask sees the full question. Keep the material in the two source messages only, or turn off subtasks. Direct comparison still sends the full question and both messages. No request was sent this time.": "每项子任务都能看到完整问题。请返回，只在问题里保留比较要求，分别选择两条原文。也可取消勾选，直接比较时模型仍会收到完整问题和两条原文。本次未向模型发送请求。",
   "You allowed subtasks, but your question may rule them out. Uncheck the box or go back and clarify which parts can be delegated. No request was sent to the model or counted toward your plan’s limit.": "已允许子任务，但问题可能要求不分工。请取消勾选，或返回修改问题，说明哪些部分可以分工。未向模型发送请求，未占用订阅额度。",
   "The host couldn’t verify what may be sent to the model. Clarify the sharing limits in your question. No model request was sent.": "主机无法确认哪些内容可以发送给模型。请在问题中写明允许共享的范围。未向模型发送请求。",
   "Host record": "主机记录",

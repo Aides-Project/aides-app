@@ -32,6 +32,7 @@ private final class ResearchPeer {
     var subagentReceipts = [HomeResearchReview]()
     var alterConsent = false, stripReceipt = false
     var delegationConflict = false
+    var previewIssue: ServerError?
     var pausePreview = false, pauseDetail = false, pauseConfirm = false
     var tamperPreview = false, reject = false, lostResponse = false, lostBeforeReceipt = false
     var status = WorkStatus.running
@@ -125,6 +126,7 @@ private final class ResearchPeer {
         }
         research.comparePreview = { input in
             self.comparisonInputs.append(input)
+            if let issue = self.previewIssue { throw issue }
             let route = try #require(self.workspace.state.researchRoute(input.modelID))
             if self.pausePreview { await withCheckedContinuation { self.delayedPreview = $0 } }
             let materials = input.sources?.compactMap { source in self.materials.first { $0.source == source } }
@@ -141,6 +143,7 @@ private final class ResearchPeer {
         }
         research.subagentPreview = { input in
             self.subagentInputs.append(input)
+            if let issue = self.previewIssue { throw issue }
             if self.delegationConflict {
                 throw ServerError.response(status: 422, message: "Check whether the question allows subtasks before comparing these messages.")
             }
@@ -455,6 +458,51 @@ struct HomeResearchClientTests {
         #expect(review.proposal.subagents == nil)
         await draft.confirm(review, in: workspace)
         #expect(peer.comparisonReceipts == [review] && peer.subagentInputs.isEmpty && peer.subagentReceipts.isEmpty)
+    }
+
+    @Test(arguments: [false, true])
+    func aLocalOnlyQuestionCannotBeSentByUncheckingSubtasks(_ enabled: Bool) async throws {
+        let peer = try ResearchPeer()
+        let draft = peer.draft, workspace = peer.workspace
+        defer { workspace.home.disconnect() }
+        peer.enableComparison()
+        peer.state.researchSubagentVersion = 1
+        peer.previewIssue = .response(status: 400, message: "Select a local model to process this message.")
+        try await peer.start()
+        try await peer.choosePair()
+        draft.question = "只在本地模型处理下列信息，不要请求云模型。"
+        draft.setSubagents(enabled, in: workspace)
+        await draft.prepare(in: workspace)
+        if enabled {
+            draft.setSubagents(false, in: workspace)
+            await draft.prepare(in: workspace)
+        }
+        #expect(draft.failure != nil && draft.review == nil && !draft.delegationConflict)
+        #expect(peer.subagentInputs.isEmpty && peer.comparisonInputs.isEmpty)
+        #expect(draft.selection(in: workspace).count == 2)
+        #expect(peer.comparisonReceipts.isEmpty && peer.subagentReceipts.isEmpty)
+    }
+
+    @Test func inlineSourcesRequireAnotherExplicitReview() async throws {
+        let peer = try ResearchPeer()
+        let draft = peer.draft, workspace = peer.workspace
+        defer { workspace.home.disconnect() }
+        peer.enableComparison()
+        peer.state.researchSubagentVersion = 1
+        peer.previewIssue = .response(status: 422, message: "Separate the shared question from additional material before using comparison subtasks.")
+        try await peer.start()
+        try await peer.choosePair()
+        draft.setSubagents(true, in: workspace)
+        await draft.prepare(in: workspace)
+        #expect(draft.subagents == .v1 && draft.delegationConflict && draft.failure != nil)
+        #expect(draft.review == nil && !draft.canPrepare(in: workspace))
+        #expect(peer.subagentInputs.count == 1 && peer.comparisonInputs.isEmpty)
+        draft.setSubagents(false, in: workspace)
+        peer.previewIssue = nil
+        #expect(draft.canPrepare(in: workspace) && draft.review == nil)
+        await draft.prepare(in: workspace)
+        #expect(draft.review?.proposal.subagents == nil && draft.review?.materials?.count == 2)
+        #expect(peer.comparisonReceipts.isEmpty && peer.subagentReceipts.isEmpty)
     }
 
     @Test(arguments: [false, true])

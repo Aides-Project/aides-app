@@ -224,6 +224,7 @@ final class HomeResearchDraft {
                   source.kind == .message, source.position == MessageRole.user.rawValue,
                   source.version >= 0, !source.fingerprint.isEmpty, !source.signature.isEmpty, !source.localOnly,
                   (1...4096).contains(material.text.utf8.count), !material.text.trimmed.isEmpty,
+                  !CloudDeliveryRestriction.applies(to: material.text),
                   case .ordinary = ModelContent.classify(material.text) else { return false }
             return material.destination(in: workspace.state) != nil
         }
@@ -369,6 +370,7 @@ final class HomeResearchDraft {
               proposal.chatID == chatID, proposal.modelID == modelID,
               proposal.subagents == subagents,
               subagents == nil || (comparing && subagentsAvailable(in: workspace)),
+              !CloudDeliveryRestriction.applies(to: proposal.question),
               proposal.question.utf8.elementsEqual(question.trimmed.utf8),
               let chat = workspace.state.researchChat(chatID),
               chat.title.utf8.elementsEqual(value.chatTitle.utf8),
@@ -404,6 +406,12 @@ final class HomeResearchDraft {
     func prepare(in workspace: Workspace) async {
         guard canPrepare(in: workspace), let chatID, let modelID, let lease,
               let api = workspace.home.researchAPI(for: lease), allowsPreview(question.trimmed) else { return }
+        guard !CloudDeliveryRestriction.applies(to: question.trimmed) else {
+            failure = comparing
+                ? L10n.text("Your question may require local processing. This subscription model needs the question and both messages sent to the cloud. Use a local model in Home instead. No request was sent to the model.")
+                : L10n.text("Remove sensitive details or ask locally in Home.")
+            return
+        }
         let selected = selection(in: workspace)
         if comparing && !valid(selected, destination: chatID, in: workspace) {
             clearSources()
@@ -432,6 +440,17 @@ final class HomeResearchDraft {
             expires = expiry
         } catch {
             if self.lease == lease && presented && previewID == input.requestID {
+                if comparing, case ServerError.response(400,
+                    "Select a local model to process this message.") = error {
+                    failure = L10n.text("Your question may require local processing. This subscription model needs the question and both messages sent to the cloud. Use a local model in Home instead. No request was sent to the model.")
+                    return
+                }
+                if input.subagents != nil, case ServerError.response(422,
+                    "Separate the shared question from additional material before using comparison subtasks.") = error {
+                    delegationConflict = true
+                    failure = L10n.text("Each subtask sees the full question. Keep the material in the two source messages only, or turn off subtasks. Direct comparison still sends the full question and both messages. No request was sent this time.")
+                    return
+                }
                 if input.subagents != nil, case ServerError.response(422,
                     "Check whether the question allows subtasks before comparing these messages.") = error {
                     // The pair is still selected. A changed question or an
