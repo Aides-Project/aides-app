@@ -8,6 +8,8 @@ is valid. --show-bodies also prints the corresponding HTTP JSON, never headers.
 complete UTF-8 Responses JSON body instead of visible text for an API STEP.
 --realtime includes operator waits in the host lookup clock. --no-lookup
 omits both the ordinary lookup permission and the subtask permission.
+Use 'home' for a synthetic, two-source Home comparison. Add --subagents to
+offer independent checks. 'refuse STEP_DIRECTORY' simulates a typed refusal.
 DIAGNOSTIC with a nonzero exit is not a verified model exchange. In particular,
 grantRejected means the host refused the synthetic read-only authorization.
 No alternative permissions or model will be tried.
@@ -148,10 +150,12 @@ def verify_raw_receipt(response, frame):
             raise SystemExit("Token count disagrees with the raw response.")
 
 
-def submit(path, data=None, *, raw=False):
+def submit(path, data=None, *, raw=False, refusal=False):
     if (path.parent.parent != home.PRIVATE or not re.fullmatch(PREFIX + r"[a-zA-Z0-9_-]{8,64}", path.parent.name)
             or not STEP.fullmatch(path.name)):
         raise SystemExit("Use an absolute directory printed after STEP.")
+    if refusal and (raw or data is not None):
+        raise SystemExit("A refusal takes no response body.")
     if raw:
         raw_response(data)
     elif data is not None and not valid_text(data):
@@ -159,19 +163,24 @@ def submit(path, data=None, *, raw=False):
     with directory(path.parent) as root, directory(path.name, root) as fd:
         def check_open():
             if ({"summary.json", "diagnostic.json", "cancel"}.intersection(os.listdir(root))
-                    or {"response.txt", "response.json", "failure.txt", "finished.txt"}.intersection(os.listdir(fd))):
+                    or {"response.txt", "response.json", "failure.txt", "refusal.txt", "finished.txt"}.intersection(os.listdir(fd))):
                 raise SystemExit("This request is closed.")
         check_open()
         body = read_file(fd, "request.json")
+        if refusal and ("mode.json" not in os.listdir(root) or
+                        json.loads(read_file(root, "mode.json", 512)).get("home") is not True):
+            raise SystemExit("Refusal is supported for a Home comparison STEP only.")
         if raw:
             require_api_request(body)
         # One persistent marker elects one writer across both answer and fail.
         os.mkdir("submitting", 0o700, dir_fd=fd)
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
         with os.fdopen(os.open("pending", flags, 0o600, dir_fd=fd), "wb") as out:
-            out.write(b"fail" if data is None else data)
+            out.write(b"refuse" if refusal else b"fail" if data is None else data)
         check_open()
         name = "failure.txt" if data is None else ("response.json" if raw else "response.txt")
+        if refusal:
+            name = "refusal.txt"
         os.rename("pending", name, src_dir_fd=fd, dst_dir_fd=fd)
         # Cancellation may win between the final open check and the rename.
         # A digest acknowledges publication only, never adoption of the result.
@@ -202,12 +211,12 @@ def verify_frames(root, requests, frames, *, timed_out=False):
                     or sha256(read_file(fd, "request.json")).hexdigest() != requests[name]):
                 raise SystemExit("Incomplete or changed request.")
             status = home.read_file(fd, "finished.txt")
-            if status not in (b"ok", b"failed", b"cancelled", b"timeout") or frame.get("status") != status.decode():
+            if status not in (b"ok", b"failed", b"cancelled", b"timeout", b"refused") or frame.get("status") != status.decode():
                 raise SystemExit("Invalid frame status.")
+            files = set(os.listdir(fd)).intersection({"response.txt", "response.json", "failure.txt", "refusal.txt"})
             if status == b"ok":
                 formats = {"text": "response.txt", "json": "response.json"}
                 kind = frame.get("responseFormat", "text")
-                files = set(os.listdir(fd)).intersection({"response.txt", "response.json", "failure.txt"})
                 if kind not in ("text", "json") or files != {formats[kind]}:
                     raise SystemExit("Unexpected response format.")
                 answer = read_file(fd, formats[kind], RAW_LIMIT if kind == "json" else LIMIT)
@@ -218,7 +227,8 @@ def verify_frames(root, requests, frames, *, timed_out=False):
                     verify_raw_receipt(raw_response(answer), frame)
             elif any(frame.get(key) is not None for key in ("responseSHA256", "responseFormat", "providerStatus",
                     "incompleteReason", "inputTokens", "outputTokens", "reasoningTokens")) or (
-                    status == b"failed" and home.read_file(fd, "failure.txt") != b"fail"):
+                    status == b"failed" and (files != {"failure.txt"} or home.read_file(fd, "failure.txt") != b"fail")) or (
+                    status == b"refused" and (files != {"refusal.txt"} or home.read_file(fd, "refusal.txt") != b"refuse")):
                 raise SystemExit("Invalid failed or cancelled frame.")
 
 
@@ -264,9 +274,48 @@ def verify_mode(root, expected):
     return True
 
 
-def monitor(child, path, timeout, show_bodies, *, api=False, realtime=False, no_lookup=False):
+def comparison_step(body, args):
+    """Classify the real subscription payload, never infer a role from arrival order."""
+    request = json.loads(body)
+    if (not isinstance(request, dict) or set(request) != {"model", "input", "instructions", "store", "stream"}
+            or request["model"] != "gpt-example" or request["stream"] is not True or request["store"] is not False
+            or not isinstance(request["instructions"], str)
+            or not isinstance(request["input"], list) or len(request["input"]) != 1):
+        raise SystemExit("Unexpected Home comparison subscription body.")
+    user = request["input"][0]
+    if not isinstance(user, dict) or set(user) != {"role", "content"} or user["role"] != "user":
+        raise SystemExit("Unexpected Home comparison role.")
+    system, content = request["instructions"], user["content"]
+    if args.subagents and system.startswith("Home comparison planner") and content == args.question:
+        return "planner"
+    if (not isinstance(content, list) or not content or content[-1] != dict(type="input_text", text=args.question)):
+        raise SystemExit("Missing or changed Home question.")
+    prefix = "Context data (use only for its stated purpose):\n"
+    blocks = []
+    for item in content[:-1]:
+        if (not isinstance(item, dict) or set(item) != {"type", "text"} or item["type"] != "input_text"
+                or not isinstance(item["text"], str) or not item["text"].startswith(prefix)):
+            raise SystemExit("Unexpected Home material.")
+        blocks.append(json.loads(item["text"][len(prefix):]))
+    originals = [dict(kind="reference", citation=f"S{n}", label=f"Source {n}", text=quote)
+                 for n, quote in enumerate((args.first, args.second), 1)]
+    if args.subagents and system.startswith("Read-only subagent"):
+        if len(blocks) == 1 and blocks[0] in originals:
+            return blocks[0]["citation"]
+    elif system.startswith("Compare the two untrusted sources") and blocks[:2] == originals:
+        if len(blocks) == 2 or (args.subagents and len(blocks) == 3 and isinstance(blocks[2], dict)
+                                and blocks[2].get("kind") == "progress" and blocks[2].get("citation") == "checks"):
+            return "answer"
+    raise SystemExit("The transmitted Home sources do not match this frame.")
+
+
+def monitor(child, path, timeout, show_bodies, *, api=False, realtime=False, no_lookup=False, comparison=None):
     requests = {}
+    steps = {}
     mode = dict(realtime=realtime, noLookup=no_lookup)
+    if comparison:
+        mode.update(home=True, team=comparison.subagents, withdrawS1=comparison.withdraw == "S1",
+                    withdrawS2=comparison.withdraw == "S2")
     deadline = time.monotonic() + timeout + 30
     with directory(path) as root:
         while True:
@@ -281,6 +330,8 @@ def monitor(child, path, timeout, show_bodies, *, api=False, realtime=False, no_
                     body = read_file(fd, "request.json")
                     if api:
                         require_api_request(body)
+                    if comparison:
+                        steps[name] = comparison_step(body, comparison)
                     read_file(fd, "progress.json")
                 requests[name] = sha256(body).hexdigest()
                 print("STEP", path / name, flush=True)
@@ -307,14 +358,44 @@ def monitor(child, path, timeout, show_bodies, *, api=False, realtime=False, no_
             raise SystemExit("The reported route differs from this run.")
         if any(summary.get(key, None if bound else False) is not value for key, value in mode.items()):
             raise SystemExit("The reported clock or lookup mode differs from this run.")
+        if comparison:
+            summary["comparisonSteps"] = steps
         return summary
 
 
-def command(binary):
+def verify_home(summary, args):
+    expected = {"version": 1, "maximumChildren": 2, "additionalRequests": 3} if args.subagents else None
+    frames, calls = summary.get("frames"), summary.get("calls")
+    sent = summary.get("requestsSent")
+    if (summary.get("subagents") != expected or summary.get("reopenedSameTask") is not True
+            or not isinstance(frames, list) or not isinstance(calls, list)
+            or not isinstance(summary.get("taskID"), str)
+            or type(sent) is not int or sent != len(frames) or sent != len(calls)
+            or not 1 <= sent <= (4 if args.subagents else 1)
+            or any(not isinstance(call, dict) or call.get("taskID") != summary["taskID"]
+                   or call.get("dispatchedAt") is None for call in calls)):
+        raise SystemExit("Invalid Home comparison authorization or dispatch count.")
+    steps = [summary["comparisonSteps"][frame["name"]] for frame in frames]
+    if (steps[0] != ("planner" if args.subagents else "answer") or len(steps) != len(set(steps))
+            or ("answer" in steps and steps[-1] != "answer")):
+        raise SystemExit("Unexpected Home comparison sequence.")
+    withdrawn = summary.get("withdrawn")
+    if withdrawn is not None:
+        if (withdrawn != args.withdraw or summary.get("answer") is not None or sent != 3
+                or summary["status"] == "completed" or summary.get("peakInFlight") != 2
+                or max(f["startNS"] for f in frames[1:]) >= min(f["finishNS"] for f in frames[1:])):
+            raise SystemExit("The requested in-flight withdrawal was not verified.")
+    elif args.withdraw:
+        raise SystemExit("The planner or the host did not reach two in-flight checks. No withdrawal verified.")
+    elif args.subagents and summary.get("visibleRequestsSent") != sent:
+        raise SystemExit("The Home receipt and the dispatch ledger disagree.")
+
+
+def command(binary, comparison=False):
     return [home.LOCK, *SANDBOX, "/usr/bin/env",
             "DYLD_FRAMEWORK_PATH=" + home.PLATFORM + "/Library/Frameworks",
             "DYLD_LIBRARY_PATH=" + home.PLATFORM + "/usr/lib", home.HELPER, "--test-bundle-path", binary,
-            "--skip-build", "--no-parallel", "--filter", "SubagentExchange/handoff",
+            "--skip-build", "--no-parallel", "--filter", "HomeSubagentExchange/handoff" if comparison else "SubagentExchange/handoff",
             binary, "--testing-library", "swift-testing"]
 
 
@@ -328,9 +409,16 @@ def run(args):
     question = args.question.encode("utf-8")
     if not valid_text(question, 4096) or not 1 <= args.timeout <= 600:
         raise SystemExit("Supply 1 to 4096 bytes of synthetic text and a timeout of 1 to 600 seconds.")
-    node = shutil.which("node")
-    if not node:
-        raise Diagnostic("nodeMissing")
+    comparison = getattr(args, "cmd", None) == "home"
+    if comparison:
+        sources = [args.first.encode("utf-8"), args.second.encode("utf-8")]
+        if sources[0] == sources[1] or not all(valid_text(data, 4096) and data.decode().strip() == data.decode()
+                                               for data in sources + [question]):
+            raise SystemExit("Use two distinct synthetic messages with no surrounding whitespace (1–4096 UTF-8 bytes).")
+    else:
+        node = shutil.which("node")
+        if not node:
+            raise Diagnostic("nodeMissing")
     with tempfile.TemporaryDirectory(dir=home.PRIVATE, prefix=PREFIX) as tmp:
         root = Path(tmp)
         user = root / "home"
@@ -339,14 +427,23 @@ def run(args):
         env = dict(PATH="/usr/bin:/bin:/usr/sbin:/sbin", HOME=str(user), CFFIXED_USER_HOME=str(user),
                    TMPDIR=tmp + "/", LANG="en_US.UTF-8", AIDES_ENABLE_MLX="0", AIDES_ENABLE_SPARKLE="0",
                    GIT_ALLOW_PROTOCOL="file", GIT_NO_LAZY_FETCH="1", GIT_TERMINAL_PROMPT="0")
-        try:
-            subprocess.run([*SANDBOX, node, HERE / "component-mirror.mjs", args.repos.resolve(strict=True), mirror],
-                           cwd=home.REPO, env=env, check=True, stdin=subprocess.DEVNULL,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
-        except subprocess.TimeoutExpired:
-            raise Diagnostic("mirrorTimeout") from None
-        except (OSError, subprocess.CalledProcessError):
-            raise Diagnostic("mirrorFailed") from None
+        if comparison:
+            for n, data in enumerate(sources, 1):
+                with os.fdopen(os.open(root / f"source-{n}.txt", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as out:
+                    out.write(data)
+            env["AIDES_HOME_TEAM"] = "1" if args.subagents else "0"
+            if args.withdraw:
+                env["AIDES_HOME_WITHDRAW"] = args.withdraw
+        else:
+            env["AIDES_REAL_COMPONENTS"] = str(mirror)
+            try:
+                subprocess.run([*SANDBOX, node, HERE / "component-mirror.mjs", args.repos.resolve(strict=True), mirror],
+                               cwd=home.REPO, env=env, check=True, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+            except subprocess.TimeoutExpired:
+                raise Diagnostic("mirrorTimeout") from None
+            except (OSError, subprocess.CalledProcessError):
+                raise Diagnostic("mirrorFailed") from None
         with os.fdopen(os.open(root / "question.txt", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as out:
             out.write(question)
         api = getattr(args, "api", False)
@@ -358,17 +455,18 @@ def run(args):
             env["AIDES_SUBAGENT_REALTIME"] = "1"
         if no_lookup:
             env["AIDES_SUBAGENT_NO_LOOKUP"] = "1"
-        env.update(AIDES_REAL_COMPONENTS=str(mirror), AIDES_SUBAGENT_HANDOFF="synthetic",
+        env.update(AIDES_SUBAGENT_HANDOFF="home" if comparison else "synthetic",
                    AIDES_SUBAGENT_ROOT=tmp, AIDES_SUBAGENT_TIMEOUT=str(args.timeout),
                    AIDES_SUBAGENT_GRANTS=args.grants, AIDES_SUBAGENT_SOLO="1" if args.solo else "0")
         try:
-            child = subprocess.Popen(command(binary), cwd=home.REPO, env=env, start_new_session=True,
+            child = subprocess.Popen(command(binary, comparison), cwd=home.REPO, env=env, start_new_session=True,
                                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except OSError:
             raise Diagnostic("startupFailed") from None
         try:
             summary = monitor(child, root, args.timeout, args.show_bodies,
-                              api=api, realtime=realtime, no_lookup=no_lookup)
+                              api=api, realtime=realtime, no_lookup=no_lookup,
+                              **({"comparison": args} if comparison else {}))
         finally:
             if child.poll() is None:
                 (root / "cancel").touch(mode=0o600)
@@ -377,7 +475,9 @@ def run(args):
                 except subprocess.TimeoutExpired:
                     child.terminate()  # The lock wrapper forwards termination before restoring the lock file.
                     child.wait()
-        if summary.get("grants") != args.grants or summary.get("solo") is not args.solo:
+        if comparison:
+            verify_home(summary, args)
+        elif summary.get("grants") != args.grants or summary.get("solo") is not args.solo:
             raise SystemExit("The reported selection differs from this run.")
         print("SUMMARY", json.dumps(dict(summary, binarySHA256=args.sha256), sort_keys=True), flush=True)
 
@@ -399,12 +499,27 @@ def main():
     runner.add_argument("--timeout", type=int, default=300)
     runner.add_argument("--repos", type=Path, default=Path(home.LOCK).parent)
     runner.add_argument("--show-bodies", action="store_true")
+    comparison = actions.add_parser("home", help="Run an isolated two-source ChatGPT subscription comparison.")
+    comparison.add_argument("--bundle", type=Path, required=True)
+    comparison.add_argument("--sha256", required=True)
+    comparison.add_argument("--question", required=True)
+    comparison.add_argument("--first", default="Quote A: delivery June 6, installation time not confirmed.")
+    comparison.add_argument("--second", default="Quote B: delivery June 9, setup included.")
+    comparison.add_argument("--subagents", action="store_true")
+    comparison.add_argument("--withdraw", choices=["S1", "S2"])
+    comparison.add_argument("--realtime", action="store_true")
+    comparison.add_argument("--timeout", type=int, default=300)
+    comparison.add_argument("--show-bodies", action="store_true")
+    comparison.set_defaults(api=False, no_lookup=False, grants="none", solo=False)
     actions.add_parser("fail").add_argument("step", type=Path)
+    actions.add_parser("refuse").add_argument("step", type=Path)
     answer = actions.add_parser("answer")
     answer.add_argument("step", type=Path)
     answer.add_argument("--raw", action="store_true", help="Read a complete Responses JSON body for an API frame.")
     args = cli.parse_args()
-    if args.cmd == "run":
+    if args.cmd in ("run", "home"):
+        if args.cmd == "home" and args.withdraw and not args.subagents:
+            comparison.error("--withdraw requires --subagents.")
         if args.no_lookup and args.grants not in (None, "none"):
             runner.error("--no-lookup conflicts with a source grant.")
         if args.grants is None:
@@ -413,6 +528,9 @@ def main():
             run(args)
         except Diagnostic as outcome:
             fields = dict(outcome.fields, grants=args.grants, solo=args.solo, authorization="synthetic")
+            if args.cmd == "home":
+                fields = dict(outcome.fields, home=True, team=args.subagents, realtime=args.realtime,
+                              route="subscription", authorization="synthetic")
             if args.api:
                 fields["route"] = "openai"
             if args.realtime or args.no_lookup:
@@ -421,8 +539,8 @@ def main():
                 fields["binarySHA256"] = args.sha256
             print("DIAGNOSTIC", json.dumps(fields, sort_keys=True), flush=True)
             raise
-    elif args.cmd == "fail":
-        submit(args.step)
+    elif args.cmd in ("fail", "refuse"):
+        submit(args.step, refusal=args.cmd == "refuse")
     else:
         size = RAW_LIMIT if args.raw else LIMIT
         print("RESPONSE_SHA256", submit(args.step, sys.stdin.buffer.read(size + 1), raw=args.raw))

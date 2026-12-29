@@ -46,7 +46,7 @@ struct HomeResearchComparisonTests {
             registry: .init(workspace: service.host.directory), useLoop: true).run()
     }
 
-    private static func ordinarySource(_ text: String, service: AidesService, owner: UUID,
+    static func ordinarySource(_ text: String, service: AidesService, owner: UUID,
                                        modelID: UUID, messageOnly: Bool = false) async throws -> Run {
         let chat = UUID()
         let app = try await service.createChat(.init(title: "Supplier notes WM73", role: .task,
@@ -72,7 +72,22 @@ struct HomeResearchComparisonTests {
         if model.kind.isLocal {
             try #require(receiver.sent.isEmpty)
         } else {
-            try #require(receiver.sent.contains { String(decoding: $0, as: UTF8.self).contains(text) })
+            // Compare decoded user content, including quotes and line breaks.
+            // An escaped JSON substring can miss those or match instructions.
+            let sent = try receiver.sent.contains { data in
+                guard let fields = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let input = fields["input"] as? [[String: Any]] else { return false }
+                return input.contains { message in
+                    guard message["role"] as? String == "user" else { return false }
+                    if let value = message["content"] as? String { return value.utf8.elementsEqual(text.utf8) }
+                    guard let blocks = message["content"] as? [[String: Any]] else { return false }
+                    return blocks.contains { block in
+                        block["type"] as? String == "input_text" &&
+                            (block["text"] as? String)?.utf8.elementsEqual(text.utf8) == true
+                    }
+                }
+            }
+            try #require(sent)
         }
         let state = await service.store.snapshot()
         let run = try #require(state.runs.first { $0.id == claim.run.id })

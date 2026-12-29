@@ -1,6 +1,6 @@
 # 普通聊天子任务的离线逐帧复验
 
-只用虚构问题和经批准的测试材料。脚本创建一次性主机，在普通聊天里提交一条消息，经真实的授权、调度前的任务认领、AgentRuntime 和所选路线的请求编码，再由内存接收器逐帧停住。模型目录和凭证都是合成的，默认订阅型号为 `gpt-example`。可用 `--api` 单独复验 OpenAI Responses API 路线。本机不登录、不监听、不向外发送内容。每次运行从本地仓库导出固定版本的 Tasks 与 Notes，用临时签名目录安装到一次性主机。两处均只提供 `list`，该次消息可用的来源由 `--grants` 决定。
+只用虚构问题和经批准的测试材料。脚本创建一次性主机，在普通聊天里提交一条消息，经真实的授权、调度前的任务认领、AgentRuntime 和所选路线的请求编码，再由内存接收器逐帧停住。模型目录和凭证都是合成的，默认订阅型号为 `gpt-example`。可用 `--api` 单独复验 OpenAI Responses API 路线。本机不登录、不监听、不向外发送内容。普通聊天的 `run` 命令从本地仓库导出固定版本的 Tasks 与 Notes，用临时签名目录安装到一次性主机。两处均只提供 `list`，该次消息可用的来源由 `--grants` 决定。
 
 ## 准备
 
@@ -28,6 +28,32 @@ python3 -B "$F" run --bundle "$B" --sha256 "$H" \
 - `--solo` 保留同一问题和来源授权，省略本轮的云端子任务授权。可用作单模型对照。
 - `--show-bodies` 会在每个 `STEP` 后输出一行 `BODY`。默认只显示路径和最后的回执，回执含合成主答。本工具不会代发任何请求。不要传入密钥、请求头或真实用户资料。
 - `--timeout` 为每帧的实际等待秒数，默认 300，允许 1 至 600。问题上限为 4096 个 UTF-8 字节。
+
+## Home 两份原文的订阅对照
+
+`home` 单独使用已核验的 CPU 测试包和合成 ChatGPT 订阅，无需组件镜像、Node 或 API 密钥。`home-research.py` 的原有复验方式保留。用 `--first`、`--second` 传入两份不同的合成消息，分别对应 S1 和 S2。省略它们时沿用两份六月交货的默认报价。问题和每份原文各限 4096 个非空白 UTF-8 字节，首尾不留空白。
+
+~~~sh
+F=scripts/continuity-eval/subagents.py
+Q='Which supplier can deliver before the June 8 opening? Identify what is missing.'
+A='Quote A: delivery June 6, installation time not confirmed.'
+C='Quote B: delivery June 9, setup included.'
+python3 -B "$F" home --bundle "$B" --sha256 "$H" --question "$Q" --first "$A" --second "$C"
+python3 -B "$F" home --bundle "$B" --sha256 "$H" --question "$Q" --first "$A" --second "$C" --subagents
+~~~
+
+脚本先在一次性主机上分别完成两次普通消息提交，再用原始消息标识查找对应的真实签名来源，按 S1、S2 顺序核对原文和接收方后确认。两次准备消息的账本另记在 `setupCalls`。两条命令都可加 `--show-bodies`、`--timeout` 和 `--realtime`。默认暂停检索时钟。勾选仅表示允许，独做与分工由收到问题的主模型决定。按每帧真实请求在另一个终端使用下节的 `answer` 或 `fail` 原样回填。独立验收不要给判断者附带示例答案。
+
+| 路径 | 实际提交的上下文 | 正常派发次数 |
+|---|---|---|
+| 未勾选 | 直接比较问题和两份原文 | 1 |
+| 已勾选，规划选择独做 | 仅问题的规划帧，再交两份原文比较 | 2 |
+| 已勾选，规划选择分工 | 规划、分别只收一份原文的两项检查、基于两份原文和检查结果的汇总 | 4 |
+
+- `SUMMARY.comparisonSteps` 按帧目录名标明 `planner`、`S1`、`S2` 或 `answer`，顺序以 `frames` 为准。脚本在显示每个 `STEP` 前校验对应问题和原文。两项检查可以同时挂起，允许后到先回。用时间戳核对实际重叠。
+- `requestsSent` 核对该比较任务的已派发调用和实际截获帧，排除准备消息。重新打开同一主机后，还会核对任务、派发计数和可见结果。勾选时 `subagents` 记录本次许可，`visibleRequestsSent` 来自仍可查看的 Home 回执。未勾选时旧版 Home 回执未提供后两个字段。
+- 在勾选时另加 `--withdraw S1` 或 `--withdraw S2` 可测试撤权。仅在两项检查同时派发后，由另一台合成设备停用指定原文所属聊天的自动上下文权限。测试会在撤权完成前暂缓接收两份答复。撤权后不能看到答案或再次派发汇总，原来的派发保留在计数中。主模型选择独做或提前停止时，未触发撤权的回合不能算作撤权通过。
+- 用 `python3 -B "$F" refuse "$STEP"` 模拟订阅提供方的结构化拒绝，帧状态为 `refused`。这与模型返回一段文字、`fail` 模拟传输故障、主机主动取消分别记录。`home` 不支持 `--api` 或 `answer --raw`。
 
 ## 真实时钟和关闭检索的对照
 
