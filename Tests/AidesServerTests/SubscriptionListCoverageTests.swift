@@ -49,3 +49,72 @@ struct SubscriptionListCoverageTests {
     }
 }
 #endif
+
+#if DEBUG
+struct StoragePageSequenceTests {
+    let target = AidesCore.SourceLocation(UUID(), version: 7, position: "collection")
+    func page(_ keys: [String], total: Int = 3, offset: Int, limit: Int = 2,
+              revision: Int = 9, other: AidesCore.SourceLocation? = nil, extra: [String: CJ] = [:],
+              partial: Bool? = nil, truncate: Bool = false) throws -> (VerifiedEvidence.Read,String) {
+        let address = other ?? target
+        var fields = extra
+        fields["limit"] = .int(limit)
+        fields["offset"] = .int(offset)
+        let proposal = Lookup(op: .read_operation, handle: nil, query: nil, filter: nil, input: .object(fields))
+        let fingerprint = try VerifiedEvidence.Read.key(proposal, target: address)
+        let value = CJ.object(["items":.array(keys.map { .object(["id":.string($0)]) }),
+            "total":.int(total), "revision":.int(revision),
+            "partial":.bool(partial ?? (offset > 0 || keys.count < total))])
+        let bytes = try JSONEncoder.sortedComponent(value)
+        let text = String(decoding: bytes, as: UTF8.self)
+        let location = AidesCore.SourceLocation(address.id, version: address.version,
+            position:"operation/collection/\(revision)/" + LocalImport.digest(bytes))
+        let read = VerifiedEvidence.Read(operation:.read_operation, target:address, fingerprint:fingerprint,
+            outcome:truncate ? .partial : keys.isEmpty ? .noMatch : .hit, points:[.init(location,text)])
+        return (read,text)
+    }
+    @Test func onlyTheSameOrderedUnfilteredQueryCanComplete() throws {
+        var proof = StoragePageSequence(target:target,revision:9,operation:"collection")
+        let first = try page(["A","B"], offset:0)
+        let last = try page(["C"], offset:2)
+        let ok = try proof.accept(first.0,text:first.1,limitHint:nil)
+        try #require(ok)
+        #expect(!proof.complete)
+        let bad = try [
+            first, page(["B"],offset:2), page(["B","C"],offset:1), page([],offset:4),
+            page(["C"],offset:2,revision:10), page(["C"],offset:2,other:AidesCore.SourceLocation(UUID())),
+            page(["C"],offset:2,other:AidesCore.SourceLocation(target.id,version:8,position:target.position)),
+            page(["C"],offset:2,other:AidesCore.SourceLocation(target.id,version:7,position:"other")),
+            page(["C"],total:4,offset:2), page(["C"],offset:2,partial:false),
+            page(["C"],offset:2,truncate:true), page(["C"],offset:2,extra:["sort":.string("title")]),
+            page(["C"],offset:2,extra:["filter":.object(["tag":.string("blue")])]),
+            (last.0,first.1)
+        ]
+        for (read, text) in bad {
+            let accepted = try proof.accept(read,text:text,limitHint:2)
+            #expect(!accepted && !proof.complete && proof.ids.count == 2)
+        }
+        let final = try proof.accept(last.0,text:last.1,limitHint:nil)
+        try #require(final)
+        #expect(proof.complete && proof.ids == ["A","B","C"])
+        let extra = try page([],offset:4)
+        let accepted = try proof.accept(extra.0,text:extra.1,limitHint:2)
+        #expect(!accepted && proof.complete)
+    }
+
+    @Test func onlyEmptyPageZeroOfAZeroTotalProvesAnEmptyList() throws {
+        var proof = StoragePageSequence(target:target,revision:9,operation:"collection")
+        for (read,text) in try [page([],total:3,offset:4), page([],total:0,offset:2),
+            page([],total:0,offset:0,partial:true),
+            page([],total:0,offset:0,extra:["filter":.object(["title":.string("D")])]),
+            page(["A","A"],total:2,offset:0)] {
+            let accepted = try proof.accept(read,text:text,limitHint:2)
+            #expect(!accepted && !proof.complete)
+        }
+        let empty = try page([],total:0,offset:0)
+        let success = try proof.accept(empty.0,text:empty.1,limitHint:2)
+        try #require(success)
+        #expect(proof.complete && proof.ids.isEmpty)
+    }
+}
+#endif
