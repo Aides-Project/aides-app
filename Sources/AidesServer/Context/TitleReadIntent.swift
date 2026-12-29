@@ -95,7 +95,7 @@ struct TitleReadIntent {
         if text.wholeMatch(of: /(?:更正一下|我想确认(?:一下)?)/) != nil { return .introduction }
         if let old = text.wholeMatch(of: /(?:之前|先前|刚才)(?:说|提到)的\s*(.+?)\s*(?:不用|不要|别)查了?/),
            let title = literal(old.1) { return .discard(title, owner:nil) }
-        if let old = text.wholeMatch(of: /那(?:条|个|篇)(?:叫|名为)\s*(.+?)\s*的(\p{Han}{1,32}?)先放一边/),
+        if let old = text.wholeMatch(of: /那(?:条|个|篇|张)(?:叫|名为)\s*(.+?)\s*的(\p{Han}{1,32}?)先放一边/),
            let title = literal(old.1) { return .discard(title, owner:String(old.2)) }
         if let old = text.wholeMatch(of: /not (.+)/.ignoresCase()),
            let title = literal(old.1) { return .discard(title, owner:nil) }
