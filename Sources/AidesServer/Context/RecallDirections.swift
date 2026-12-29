@@ -26,6 +26,12 @@ struct RecallDirections {
             (excludeChat ? consultFacts : consultHistory)
     }
 
+    // The negation governs "mind", not the read. Recognize only the
+    // complete clause. This does not request a lookup or name a source.
+    static func negatesObjection(_ clause: String) -> Bool {
+        clause.wholeMatch(of: /\s*i (?:do not|don['’]t) mind (?:the model|you) (?:reading|seeing|using) (?:it|them)\.?\s*/) != nil
+    }
+
     // Keep quoted material opaque. Analyze individual clauses so that,
     // for example, permission to consult notes cannot cancel a chat veto.
     init(_ original: String) {
@@ -86,11 +92,7 @@ struct RecallDirections {
             readClauses.append(clause)
             if Self.exclusiveSource(clause) { currentOnly = true }
             let direct = RecallPolicy.vetoText(clause)
-            // A complete denial of an objection carries neither a new
-            // grant nor a veto. Keep other clauses and compound limits.
-            if direct.wholeMatch(of: /i (?:do not|don['’]t) mind (?:the model|you) (?:reading|seeing|using) (?:it|them)/) != nil {
-                continue
-            }
+            if Self.negatesObjection(direct) { continue }
             let boundary = InputBoundary(direct)
             if boundary.newInput { currentOnly = true }
             if boundary.emptyChat { excludeChat = true }
