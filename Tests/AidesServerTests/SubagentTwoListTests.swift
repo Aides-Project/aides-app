@@ -7,6 +7,9 @@ import Testing
 
 @Suite(.enabled(if: RealComponentFixture.enabled))
 struct SubagentTwoListTests {
+    private static let english = "Have one assistant read Tasks and a second read Notes. Page through each list two records at a time. Report all titles, grouped into shared and unique. Do not include other columns."
+    private static let chinese = "请两位助手分别查 Tasks 和 Notes 的全部标题，每页两条。列出两表都有的标题，另列出各自特有的标题。不用给我正文。"
+
     @Test func aStrideCannotReplaceASeparateCapOrAWrongSource() async throws {
         let query = "List the titles in Tasks and Notes. Use pages of two. Which are unique to each?"
         try await RealComponentFixture.isolated(syntheticSubscription: true) { fixture in
@@ -33,6 +36,30 @@ struct SubagentTwoListTests {
                          query + " Stop after two records.", query.replacingOccurrences(of: "Notes", with: "Tasks"),
                          "对比任务和笔记的标题，每页两条。找出共同标题。只看前两条。"] {
                 #expect(ListTitleComparison.stride(text, lists: lists) == nil)
+            }
+            for text in [Self.english, Self.chinese] {
+                let limits = ReadConditions(text, operations: lists)
+                let binding = try #require(limits.titleComparison)
+                #expect(!limits.forbidden && limits.readOnly && limits.rowCeiling == 2)
+                #expect(Set(binding.revisions.keys) == Set(lists.map(\.location)))
+                for op in lists {
+                    #expect(binding.contains(op))
+                    #expect(limits.permitsPage(op, input: .object(["limit": .int(2)])))
+                    #expect(!limits.permitsPage(op, input: .object(["limit": .int(3)])))
+                    #expect(!limits.permitsPage(op, input: .object(["limit": .int(2), "offset": .int(2)])))
+                }
+                #expect(ReadConditions(text, operations: [lists[0]]).forbidden)
+                #expect(ReadConditions(text, operations: lists + [lists[0]]).forbidden)
+            }
+            for text in [Self.english + " Also send priority.", Self.english + " Only read one page.",
+                         Self.english + " Do not read Tasks.", Self.chinese + "别查笔记。",
+                         Self.chinese + "全部只读两行。", Self.chinese + "另给我标签。",
+                         Self.english.replacingOccurrences(of: "Notes", with: "Tasks"),
+                         Self.chinese.replacingOccurrences(of: "Tasks", with: "Other"),
+                         Self.chinese.replacingOccurrences(of: "两条", with: "0条")] {
+                let limits = ReadConditions(text, operations: lists)
+                #expect(limits.forbidden && limits.comparisonStride == nil)
+                #expect(lists.allSatisfy { !limits.permitsSource(.read_operation, $0.location) })
             }
             #expect(ListTitleComparison.stride(query, lists: [lists[0]]) == nil)
             #expect(ListTitleComparison.stride(query, lists: lists + [lists[0]]) == nil)
@@ -123,6 +150,7 @@ struct SubagentTwoListTests {
             let wire = String(decoding: body, as: UTF8.self)
             let refs = frame.blocks.filter { $0.kind == .reference }
             #expect(frame.pages.isEmpty)
+            #expect(!rules.contains("The user forbids lookup"))
             let privateValues = Flagship.Package.allCases.flatMap(\.ids) + ["Quartz", "Drift", "Spruce", "2027-04-0"]
             for value in privateValues { #expect(!wire.contains(value)) }
             let unescaped = wire.replacingOccurrences(of: "\\", with: "")
@@ -183,6 +211,9 @@ struct SubagentTwoListTests {
     }
 
     @Test(arguments: [
+        SubagentTwoListTests.english, SubagentTwoListTests.chinese,
+        "Check all titles in Notes and Tasks. Use 2 rows per page. Group into shared and unique titles. No other fields.",
+        "对比笔记和任务的标题，每页取2条。列出共同标题和各自独有的标题。不要显示正文。",
         "List the titles in Tasks and Notes. For each list use pages of two. Which titles are in both lists, and which are unique to each?",
         "列出任务和笔记的标题。每个列表每页两条。哪些标题两个列表都有，哪些各自独有？"
     ], [false, true])
@@ -194,6 +225,7 @@ struct SubagentTwoListTests {
                 #expect(lists.count == 2)
                 #expect(ListTitleComparison.stride(question, lists: lists) == 2)
                 #expect(limits?.comparisonStride == 2)
+                #expect(limits?.forbidden == false)
             }
         }) {
             try await SubagentFixture.run(question, grants: "both", solo: solo) { try await receiver.respond($0) }
@@ -209,6 +241,7 @@ struct SubagentTwoListTests {
             #expect(rows.map(\.stage) == [.completed, .completed])
             #expect(rows.map(\.continuation) == [.page, .page])
             #expect(Set(calls) == Set(rows.map(\.id)))
+            for row in rows { #expect(calls.filter { $0 == row.id }.count == 2) }
         }
     }
 }
