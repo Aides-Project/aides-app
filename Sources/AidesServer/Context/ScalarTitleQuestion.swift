@@ -148,7 +148,7 @@ extension TitleReadIntent {
         func requested(_ raw: Substring) -> String? {
             let field = raw.trimmingCharacters(in: .whitespaces)
                 .replacing(/^(?:(?:现在|目前|当前)(?:是|的)?)?(?:是什么|什么|啥|的)?/, with:"")
-                .replacing(/(?:是多少|设的是啥|写的啥|了)?(?:吗)?$/, with:"")
+                .replacing(/(?:是多少|设的是啥|写的啥|了)?[吗呢]?$/, with:"")
             return outputField(field[...])
         }
         if clauses.count == 2, let q = first.wholeMatch(of: /(?:请|麻烦|帮忙|帮我)?(?:翻|看|查|读)(?:一下|下)?\s*(.+?)\s*这[个条篇项张](\p{Han}+)/),

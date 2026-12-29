@@ -71,15 +71,34 @@ extension Policy {
     // request. Only discard that one occurrence for device routing.
     // All source, method and operation checks still see the original.
     private static func reportsOwnActivity(_ text: String) -> Bool {
-        guard let end = text.firstIndex(where: { "。.\n".contains($0) }) else { return false }
+        guard let end = text.firstIndex(where: { "。.\n，,".contains($0) }) else { return false }
         let first = text[..<end].trimmingCharacters(in: .whitespaces)
         let rest = text[text.index(after: end)...].trimmingCharacters(in: .whitespacesAndNewlines)
         guard !rest.isEmpty, FileAction.intent(rest) == nil else { return false }
+        // A comma can also join the object to a request for action.
+        // Only a separate read can follow it in this interpretation.
+        if "，,".contains(text[end]),
+           !rest.contains(/^(?:请|帮我|帮忙|麻烦)?(?:查|核对|找出|确认|看)|^(?:please )?(?:find|check|look up)\b/) { return false }
         let subject = first.prefixMatch(of: /(?:我(?:们)?正?在整理|(?:i|we) organize\s+)/)
         guard let subject else { return false }
         let object = first[subject.range.upperBound...].trimmingCharacters(in: .whitespaces)
         return object.wholeMatch(of: /[\p{L}\p{N} _-]{1,96}/) != nil &&
             !object.contains(/[请你您]|\b(?:you|please)\b/) && FileAction.intent(object) == nil
+    }
+
+    // A condition against a future save is not an instruction to save.
+    // The same ordering check used by the list gateway must account for
+    // the complete policy; the remaining question must stand on its own.
+    private static func constrainsSave(_ text: String) -> Bool {
+        guard let read = ReadOrder.independentRead(text),
+              FileAction.intent(read) == nil, !ReadOrder.pending(RecallPolicy.direct(text)),
+              case let .bound(intent)? = TitleReadIntent.scalar(read, lists: []),
+              intent.presence || intent.column != nil, !intent.recordAction else { return false }
+        switch intent.source {
+        case .collection: return true
+        case let .named(names,_): return names.count == 1
+        default: return false
+        }
     }
 
     func resolveTurn(_ request:ContextRequest,text:String,selected:UUID?,cloud:Bool,
@@ -131,7 +150,9 @@ extension Policy {
             let mentionsDocument = q.range(of: document, options: .regularExpression) != nil
             let localChat = !cloud && request.selection == nil
             if let choice = request.selection, choice.lookup, !choice.limitedToMessage,
-               action == .organize, !mentionsDocument, Self.reportsOwnActivity(q),
+               !mentionsDocument,
+               (action == .organize && Self.reportsOwnActivity(q)) ||
+                (cloud && action == .save && Self.constrainsSave(text)),
                state.bindings?.contains(where: {
                    $0.kind == .connector && $0.area == request.scope.areaID && choice.approved.contains($0.id)
                }) == true {

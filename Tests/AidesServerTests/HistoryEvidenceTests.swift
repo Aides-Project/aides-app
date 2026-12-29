@@ -380,6 +380,7 @@ extension HistoryEvidenceTests {
             try Policy().resolveTurn(pin, text: text, selected: target, cloud: true, in: f.state)
         }
         for q in ["我在整理资料。查一下活动安排。", "我们正在整理夏季计划。请确认预算。",
+                  "我在整理周报，帮我找出名为 Orchid 的笔记正文。",
                   "I organize conferences. Find the approved schedule."] {
             let turn = try resolve(q)
             #expect(turn.action == nil && turn.target == nil && !turn.clarify)
@@ -393,7 +394,19 @@ extension HistoryEvidenceTests {
                   "I organize conferences. Check report.pdf.", "I organize files. Check the plan."] {
             #expect(try resolve(q).action == .organize)
         }
+        let base = "Check the status of the task called Lotus."
+        for q in ["Wait for my OK before you save the record. " + base,
+                  base + " Let me know before you save anything."] {
+            let turn = try resolve(q)
+            #expect(turn.action == nil && !turn.clarify)
+            #expect(try resolve(q, target:pin.deviceID).action == .save)
+        }
+        for q in [base + " Save a copy.", base + " Wait for me before you read and save anything.",
+                  "Save the report. " + base, "Check my folder. Wait for my OK before you save anything."] {
+            #expect(try resolve(q).action == .save)
+        }
         pin.selection = nil
+        #expect(try resolve(base + " Let me know before you save anything.").action == .save)
         #expect(try resolve("我在整理资料。检查下一项。").action == .organize)
     }
 
