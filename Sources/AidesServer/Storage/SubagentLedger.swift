@@ -9,6 +9,7 @@ enum SubagentEvent: Sendable {
     case start(UUID, round: Int = 1)
     case finish(UUID, SubagentProgress.Stage, round: Int = 1)
     case followUp(UUID)
+    case nextPage(UUID)
 
     fileprivate func advancing(_ old: [SubagentProgress], at now: Date) throws -> [SubagentProgress] {
         var next = old
@@ -28,6 +29,12 @@ enum SubagentEvent: Sendable {
                 throw ObsoleteAttempt()
             }
             next[index].finish(stage, at: now)
+        case .nextPage(let id):
+            guard let index = old.firstIndex(where: { $0.id == id && $0.stage == .running && $0.round == 1 })
+            else { throw ObsoleteAttempt() }
+            // Transition directly to the second inference. Only the next
+            // queued state is visible, never an intermediate success.
+            next[index].continueReading()
         case .followUp(let id):
             guard let index = old.firstIndex(where: { $0.id == id }) else { throw ObsoleteAttempt() }
             next[index].followUp()

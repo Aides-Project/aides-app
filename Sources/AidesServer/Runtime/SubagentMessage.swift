@@ -115,7 +115,7 @@ struct SubagentMessage: Sendable {
         if line.contains(where: \.isNumber) {
             return line.lowercased().contains(/^(?:only|limit|at most|no more than|do not|never|最多|不得|不要|仅限|不超过)/)
         }
-        return line.lowercased().contains(/^(?:(?:please\s+)?(?:check|compare|compute|verify|review|analy[sz]e|show|find|report|list|summari[sz]e|identify|explain|cite|return|give|use|only|never|do not|don't|avoid|without|respect|which|what|how|can you|could you)\b|请|只[能允许用看读需查列要]|仅|不得|不要|禁止|勿|别|不能|核对|比较|对比|分别|分析|检查|验证|指出|计算|列出|总结|说明|找出|给出|判断|根据|用中文|用英文)/)
+        return line.lowercased().contains(/^(?:(?:please\s+)?(?:check|read|look up|tell|compare|compute|verify|review|analy[sz]e|show|find|report|list|summari[sz]e|identify|explain|cite|return|give|use|only|never|do not|don't|avoid|without|respect|which|what|how|can you|could you)\b|请|只[能允许用看读需查列要]|仅|不得|不要|禁止|勿|别|不能|核对|比较|对比|分别|分析|检查|验证|指出|计算|列出|总结|说明|找出|给出|判断|根据|用中文|用英文)/)
     }
 
     private static func clauses(_ text: String) -> [String] {

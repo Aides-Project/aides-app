@@ -4085,8 +4085,59 @@ extension TurnSession {
                let read = checked.first(where: { $0.target == target && $0.fingerprint == key }),
                read.outcome == .hit || verifiedAbsence(read) {
                 jobs[index].locations = Set(read.points.map(\.location))
+                jobs[index].mayReadNext = try nextRead(for: jobs[index]) != nil
             }
         }
         return jobs
+    }
+}
+
+extension TurnSession {
+    // The only tool a child can request is a host-computed continuation.
+    // The command contains no user-controllable selector or new destination.
+    private func nextRead(for job: SubagentJob) throws -> Lookup? {
+        guard case let .operation(target, revision?, key) = job.material,
+              let action = try? catalog.operation(target), action.revision == revision,
+              delegatedRead(action), readBarrier == .ready, !job.locations.isEmpty,
+              LookupLimits.permitsRead(after: reads), now() < deadline,
+              action.descriptor["input"]?["properties"]?["offset"]?["type"] == .string("integer"),
+              let first = checked.first(where: { $0.target == target && $0.fingerprint == key }),
+              let point = first.points.first, let item = items.first(where: { $0.source == point.location }),
+              provenance[point.location] == action.dependency else { return nil }
+        var proof = StoragePageSequence(target: target, revision: revision, operation: action.id)
+        guard try proof.accept(first, text: item.text, limitHint: nil), !proof.complete,
+              let stride = proof.stride, proof.ids.count == stride else { return nil }
+        let limit: Int
+        if let nextPage, nextPage.target == target, nextPage.offset == stride {
+            limit = min(stride, nextPage.limit)
+        } else {
+            // A request for a capped prefix or a selected record can never
+            // become permission to continue through the collection.
+            guard conditions?.pageLimit(target) == nil, conditions?.projection == nil,
+                  conditions?.recordRestriction == nil, conditions?.methodPages.requiresChoice != true,
+                  conditions?.requestedPages.isEmpty != false else { return nil }
+            limit = stride
+        }
+        let input = CJ.object(["limit": .int(limit), "offset": .int(stride)])
+        let read = Lookup(op: .read_operation, handle: action.handle + actionSuffix,
+                          query: nil, filter: nil, input: input)
+        guard limit > 0, let schema = action.descriptor["input"],
+              (try? ComponentSchema.check(input, schema)) != nil,
+              (try? resolve(read)) == target else { return nil }
+        return read
+    }
+
+    mutating func readNext(for job: SubagentJob, claim: ClaimedReply,
+                           latest: @Sendable () async -> ServerState) async throws -> Set<SourceLocation>? {
+        guard let read = try nextRead(for: job), let componentStore,
+              case let .operation(target, _, _) = job.material,
+              try await componentStore.subagents(claim).contains(where: {
+                  $0.id == job.progress.id && $0.round == 1 && $0.stage == .running
+              }) else { return nil }
+        let key = try Read.key(read, target: target)
+        _ = try await runBatch([read], latest: latest)
+        guard let receipt = checked.first(where: { $0.target == target && $0.fingerprint == key }),
+              receipt.outcome == .hit, !receipt.points.isEmpty else { return nil }
+        return Set(receipt.points.map(\.location))
     }
 }

@@ -14,6 +14,8 @@ struct SubagentJob: Sendable {
     var goal: String
     var messageSource: String?
     var locations = Set<SourceLocation>()
+    var mayReadNext = false
+    var requestedPage = false
     var previous: SubagentProtocol.Report?
     var result: SubagentProtocol.Report?
 
@@ -33,7 +35,9 @@ struct SubagentJob: Sendable {
                 return locations.contains(source.location) && sources.contains(.operation(target, revision))
             }
         }
-        guard !blocks.isEmpty else { throw SubagentProtocol.Invalid() }
+        guard !blocks.isEmpty, locations.isSubset(of: Set(parent.trace.sources.filter { item in
+            blocks.contains(where: { $0.citation == item.id })
+        }.map(\.location))) else { throw SubagentProtocol.Invalid() }
         return blocks
     }
 

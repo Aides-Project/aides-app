@@ -348,7 +348,7 @@ struct TurnPreparation: Sendable {
         if !jobs.isEmpty {
             // The finished parent decision and source receipts have been
             // checkpointed. Recovery never replays an uncertain child dispatch.
-            try await collaborate(jobs, turn: &turn, model: model)
+            try await collaborate(jobs, turn: &turn, model: model, step: step)
             (lookups, inputTokens) = lookupUsage(in: await latestState())
         }
         var review: DocumentReview?
@@ -372,7 +372,7 @@ struct TurnPreparation: Sendable {
         return final
     }
 
-    private func record(_ saved: TaskCheckpoint, turn: TurnSession, phase: TaskPhase, reason: ProgressReason?) async throws {
+    func record(_ saved: TaskCheckpoint, turn: TurnSession, phase: TaskPhase, reason: ProgressReason?) async throws {
         let stepID = UUID()
         // File validation happens outside SQLite. A concurrent edit triggers
         // dependency revalidation, never a blanket grant from a revision number.

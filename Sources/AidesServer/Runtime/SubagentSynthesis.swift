@@ -25,14 +25,15 @@ extension TurnSession {
 }
 
 extension TurnPreparation {
-    func collaborate(_ jobs: [SubagentJob], turn: inout TurnSession, model: ModelProfile) async throws {
+    func collaborate(_ jobs: [SubagentJob], turn: inout TurnSession, model: ModelProfile, step: Int) async throws {
         let original = try turn.plan(.reply, model: model)
         let parent = DispatchPolicy(claim: claim, model: model, plan: original, registry: registry)
         let session = SubagentSession(runtime: self, model: model, parent: original,
                                       deadline: clock.now() + .seconds(90))
         do {
             try parent.validate(await gateway.store.snapshot())
-            let results = try await session.run(jobs)
+            let results = try await session.run(jobs, turn: &turn, step: step)
+            let updated = try turn.plan(.reply, model: model)
             try parent.validate(await gateway.store.snapshot())
             turn.analysisGaps += results.filter { $0.progress.stage != .completed }.count
             var staged = turn
@@ -42,7 +43,7 @@ extension TurnPreparation {
                 // Never retain a report when its evidence was trimmed or its
                 // citation changed during the second fit.
                 for job in results where job.result != nil || job.previous != nil {
-                    guard try job.references(in: fitted) == job.references(in: original)
+                    guard try job.references(in: fitted) == job.references(in: updated)
                     else { throw SubagentProtocol.Invalid() }
                 }
                 turn = staged

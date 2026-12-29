@@ -53,7 +53,15 @@ public struct SubagentProgress: Codable, Equatable, Identifiable, Sendable {
     }
 
     package mutating func followUp() {
-        guard stage == .completed, round < Self.maximumRounds else { return }
+        enqueueNextRound(after: .completed)
+    }
+
+    package mutating func continueReading() {
+        enqueueNextRound(after: .running)
+    }
+
+    private mutating func enqueueNextRound(after expected: Stage) {
+        guard stage == expected, round < Self.maximumRounds else { return }
         round += 1
         stage = .queued
         started = nil
