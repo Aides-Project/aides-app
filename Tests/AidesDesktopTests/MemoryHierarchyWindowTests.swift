@@ -370,7 +370,7 @@ struct MemoryHierarchyWindowTests {
                 try await settle { named(L10n.text("Lookups may send this cloud model permitted results beyond your selection, including other areas and projects. Local-only content is excluded.")) != nil }
                 try await reveal("chat-context-lookup")
                 let model = try #require(workspace.state.chatModels.first { $0.id == workspace.state.chats.first?.modelID })
-                let recipient = (zh ? "接收方 · " : "Recipient · ") + workspace.state.billingLabel(for: model)
+                let recipient = (zh ? "接收方 " : "Recipient ") + workspace.state.billingLabel(for: model)
                 let frame = try #require(named(recipient)?.accessibilityFrame?())
                 #expect(host.bounds.contains(host.convert(panel.convertFromScreen(frame), from: nil)))
                 try capture(screen)

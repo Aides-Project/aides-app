@@ -177,7 +177,7 @@ struct ChatContextPicker: View {
         let required = selection.lookup && selection.requiresCloudLookup(in: options)
         return Section {
             VStack(alignment: .leading, spacing: 6) {
-                Text(verbatim: ccText("Recipient · ", "接收方 · ") + workspace.state.billingLabel(for: model))
+                Text(verbatim: ccText("Recipient ", "接收方 ") + workspace.state.billingLabel(for: model))
                     .desktopUIFont(.body, weight: .semibold)
                     .fixedSize(horizontal: false, vertical: true)
                 Toggle(L10n.text("Allow up to 3 additional lookup requests"), isOn: Binding(
@@ -186,11 +186,13 @@ struct ChatContextPicker: View {
                         selection.lookup = enabled
                         if !enabled { selection.subagents = nil }
                     }))
+                    .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("chat-context-lookup")
                     .disabled(required || selection.canvasSummary != nil || selection.selectedOnly == true)
                 Text(selection.lookup
                      ? L10n.text("Lookups may send this cloud model permitted results beyond your selection, including other areas and projects. Local-only content is excluded.")
-                     : L10n.text("Expand sources to review them before allowing this cloud model to use them. Additional lookups are off."))
+                     : ccText("If enabled, lookups can send this cloud model approved results beyond your selection, including other areas and projects. Local-only content is excluded.",
+                              "开启后，检索可向此云端模型发送所选范围以外的获准结果，包括其他领域和项目的资料。仅限本地的内容不会发往云端。"))
                     .desktopUIFont(.callout)
                     .foregroundStyle(selection.lookup ? AnyShapeStyle(DesktopWarning()) : AnyShapeStyle(DesktopSecondary()))
                     .fixedSize(horizontal: false, vertical: true)
@@ -198,10 +200,6 @@ struct ChatContextPicker: View {
                     Text(ccText("Deselect components and document analysis before turning lookups off.",
                                 "如需关闭额外检索，请先取消所选组件和文档分析。"))
                         .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
-                }
-                if target.supportsCloudSubagents(in: options) && selection.selectedOnly != true {
-                    ChatSubagentConsent(selection: $selection,
-                        compatible: workspace.canUseMessageOnly(in: chat.id, attached: attached))
                 }
                 if selection.selectedOnly != true && selection.canvasSummary == nil {
                     let earlier = ChatHistoryReview.permitsEarlier(selection, subscription: model.kind == .chatGPT,
@@ -218,6 +216,10 @@ struct ChatContextPicker: View {
                         .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                         .fixedSize(horizontal: false, vertical: true)
                 }
+            }
+            if target.supportsCloudSubagents(in: options) && selection.selectedOnly != true {
+                ChatSubagentConsent(selection: $selection,
+                    compatible: workspace.canUseMessageOnly(in: chat.id, attached: attached))
             }
             if !preference.isEmpty && selection.selectedOnly != true {
                 VStack(alignment: .leading, spacing: 6) {

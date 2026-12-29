@@ -8,17 +8,22 @@ struct ChatSubagentConsent: View {
 
     private var available: Bool { compatible && selection.permitsSubagents(local: false) }
 
+    static var scope: String {
+        ccText(
+            "Up to 3 subtasks can use only this message and selected material approved for this model. Ordinary lookups are limited to 3 requests. All subtasks, coordination and follow-ups can make up to 6 additional requests in total to the same model.",
+            "最多 3 项，只使用本条消息和已选且获准发给此模型的材料。常规检索最多 3 次。所有子任务连同协调和追问，合计最多再向同一模型请求 6 次。")
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Toggle(ccText("Allow read-only subtasks for this message", "仅本条允许按需分配只读子任务"),
                    isOn: Binding(get: { selection.subagents == true }, set: { on in
                        if !on || available { selection.subagents = on ? true : nil }
                    }))
+                .fixedSize(horizontal: false, vertical: true)
                 .disabled(!available && selection.subagents != true)
                 .accessibilityIdentifier("chat-context-subagents")
-            Text(verbatim: ccText(
-                "This model can split the work into up to 3 subtasks. Beyond the 3 ordinary lookups, it can make up to 6 more requests, including coordination and follow-ups. Subtasks use only this message and selected material approved for this model.",
-                "此模型可按需分配最多 3 项子任务。除上述 3 次检索外，还可向同一模型发送最多 6 次请求，含协调和追问。子任务仅使用本条消息和已选且允许发给此模型的材料。"))
+            Text(verbatim: Self.scope)
                 .desktopUIFont(.caption)
                 .foregroundStyle(DesktopSecondary())
                 .fixedSize(horizontal: false, vertical: true)

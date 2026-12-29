@@ -108,6 +108,31 @@ struct ChatSubagentProgressTests {
         #expect(next.cancellation(of: one, displayed: next, task: parent, workspace: workspaceID)?.round == 2)
     }
 
+    @Test func aPendingStopSurvivesSiblingProgressUntilTheHostReportsTheOutcome() {
+        var one = SubagentProgress(id: UUID(), ordinal: 1, local: false, source: .tasks)
+        var two = SubagentProgress(id: UUID(), ordinal: 2, local: false, source: .notes)
+        one.start(at: now)
+        two.start(at: now)
+        let stop = PendingSubagentStop(workspaceID: workspaceID, taskID: taskID, attemptID: attempt,
+                                       childID: two.id, round: two.round)
+        var pending = Set([stop])
+        let duplicate = pending.insert(stop)
+        #expect(!duplicate.inserted)
+        one.finish(.completed, at: now)
+        let update = event(5, [one, two])
+        #expect(stop.isCurrent(in: update))
+        #expect(update.subagents?.last?.stage == .running)
+        #expect(!stop.isCurrent(in: event(6, [one, two], owner: UUID())))
+        #expect(!stop.isCurrent(in: nil))
+        var cancelled = two
+        cancelled.finish(.cancelled, at: now)
+        #expect(!stop.isCurrent(in: event(6, [one, cancelled])))
+        two.finish(.completed, at: now)
+        #expect(!stop.isCurrent(in: event(6, [one, two])))
+        two.followUp()
+        #expect(!stop.isCurrent(in: event(7, [one, two])))
+    }
+
     @Test func archivedResultsRetainChildStatusAndRejectAnEarlierAttempt() throws {
         var item = SubagentProgress(id: UUID(), ordinal: 1, local: true, source: .document)
         let parent = task(.completed)
@@ -166,18 +191,50 @@ struct ChatSubagentProgressTests {
         let localization = DesktopLocalization(preferences: preferences)
         try DesktopLocalization.$shared.withValue(localization) {
             localization.language = .simplifiedChinese
-            #expect(ChatSubagentProgress.summary(agents) == "3 项子任务 · 1 项失败 · 1 项超时 · 1 项已取消")
-            #expect(ChatSubagentProgress.title(notes) == "2. 笔记 · 云端")
-            #expect(ChatSubagentProgress.status(tasks).contains("第 2 轮"))
+            #expect(ChatSubagentConsent.scope == "最多 3 项，只使用本条消息和已选且获准发给此模型的材料。常规检索最多 3 次。所有子任务连同协调和追问，合计最多再向同一模型请求 6 次。")
+            #expect(ChatSubagentProgress.summary(agents) == "3 项子任务，1 项失败，1 项超时，1 项已取消")
+            #expect(ChatSubagentProgress.summary(agents, replyRunning: true).hasSuffix("正在生成回复…"))
+            #expect(ChatSubagentProgress.title(notes) == "2. 笔记（云端）")
+            #expect(ChatSubagentProgress.status(tasks) == "第 2 轮，失败")
+            #expect(ChatSubagentProgress.status(notes) == "第 1 轮，已超时")
+            #expect(ChatSubagentProgress.stopLabel(notes, stopping: false) == "停止第 2 项")
+            #expect(ChatSubagentProgress.stopLabel(notes, stopping: true) == "正在停止第 2 项…")
             localization.language = .english
-            #expect(ChatSubagentProgress.summary(agents) == "3 subtasks · 1 failed · 1 timed out · 1 cancelled")
-            #expect(ChatSubagentProgress.title(tasks) == "1. Tasks · Cloud")
-            for scheme in [ColorScheme.light, .dark] {
-                let view = ChatSubagentProgress(agents: agents) { _ in }
-                    .frame(width: 176)
+            #expect(ChatSubagentConsent.scope.contains("up to 6 additional requests in total to the same model"))
+            #expect(ChatSubagentProgress.summary(agents) == "3 subtasks, 1 failed, 1 timed out, 1 cancelled")
+            #expect(ChatSubagentProgress.summary(agents, replyRunning: true).hasSuffix("Generating your reply…"))
+            #expect(ChatSubagentProgress.title(tasks) == "1. Tasks (Cloud)")
+            #expect(ChatSubagentProgress.status(notes) == "Round 1, Timed out")
+            #expect(ChatSubagentProgress.stopLabel(notes, stopping: false) == "Stop #2")
+            #expect(ChatSubagentProgress.stopLabel(notes, stopping: true) == "Stopping #2…")
+            var selection = TurnSelection(revision: 1)
+            selection.lookup = true
+            selection.subagents = true
+            var running = SubagentProgress(id: UUID(), ordinal: 2, local: false, source: .notes)
+            running.start(at: .now)
+            let mixed = [tasks, running, message]
+            #expect(ChatSubagentProgress.summary(mixed, replyRunning: true) == "3 subtasks, 1 running, 1 failed, 1 cancelled")
+            for language in [AppLanguage.simplifiedChinese, .english] {
+                localization.language = language
+                for scheme in [ColorScheme.light, .dark] {
+                    let type = DesktopTypography(ui: DesktopTypography.uiRange.upperBound)
+                    let view = VStack(alignment: .leading, spacing: 10) {
+                        ChatSubagentConsent(selection: .constant(selection), compatible: true)
+                            .toggleStyle(.switch)
+                        Text(verbatim: ChatSubagentProgress.summary(mixed, replyRunning: true))
+                            .fixedSize(horizontal: false, vertical: true)
+                        ChatSubagentProgress(agents: mixed) { _ in }
+                        ChatSubagentProgress(agents: mixed, stopping: [running.id]) { _ in }
+                        ChatSubagentProgress(agents: agents, cancel: nil)
+                    }
+                    .font(type.uiFont(.body))
+                    .environment(\.desktopTypography, type)
                     .environment(\.colorScheme, scheme)
-                let image = try #require(ImageRenderer(content: view).cgImage)
-                #expect(image.width == 176 && image.height > 80)
+                    let narrow = try #require(ImageRenderer(content: view.frame(width: 208)).cgImage)
+                    let wide = try #require(ImageRenderer(content: view.frame(width: 550)).cgImage)
+                    #expect(narrow.width == 208 && wide.width == 550)
+                    #expect(narrow.height > wide.height && wide.height > 300)
+                }
             }
         }
     }

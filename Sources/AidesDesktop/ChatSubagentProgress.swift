@@ -28,11 +28,28 @@ extension TaskProgress {
     }
 }
 
+/// The POST returns workspace state, but only the progress stream confirms
+/// a child's outcome. Hold the stop button across that gap, even in other windows.
+struct PendingSubagentStop: Hashable {
+    let workspaceID: UUID
+    let taskID: UUID
+    let attemptID: UUID
+    let childID: UUID
+    let round: Int
+
+    func isCurrent(in event: TaskProgress?) -> Bool {
+        guard let event, event.status == .running, event.workspaceID == workspaceID,
+              event.taskID == taskID, event.attemptID == attemptID else { return false }
+        return event.subagents?.contains { $0.id == childID && $0.round == round && !$0.isFinished } == true
+    }
+}
+
 struct ChatSubagentProgress: View {
     let agents: [SubagentProgress]
+    var stopping: Set<UUID> = []
     let cancel: ((SubagentProgress) -> Void)?
 
-    static func summary(_ agents: [SubagentProgress]) -> String {
+    static func summary(_ agents: [SubagentProgress], replyRunning: Bool = false) -> String {
         let count = agents.count
         var parts = [ccText(count == 1 ? "1 subtask" : "\(count) subtasks", "\(count) 项子任务")]
         for stage in [SubagentProgress.Stage.running, .queued, .completed, .failed, .timedOut, .cancelled] {
@@ -47,7 +64,9 @@ struct ChatSubagentProgress: View {
             case .cancelled: parts.append(ccText("\(n) cancelled", "\(n) 项已取消"))
             }
         }
-        return parts.joined(separator: " · ")
+        let counts = parts.joined(separator: ccText(", ", "，"))
+        guard replyRunning && agents.allSatisfy(\.isFinished) else { return counts }
+        return counts + ccText(". Generating your reply…", "。正在生成回复…")
     }
 
     static func title(_ agent: SubagentProgress) -> String {
@@ -59,7 +78,7 @@ struct ChatSubagentProgress: View {
         case .notes: ccText("Notes", "笔记")
         }
         let route = agent.local ? ccText("Local", "本机") : ccText("Cloud", "云端")
-        return "\(agent.ordinal). \(source) · \(route)"
+        return "\(agent.ordinal). \(source)" + ccText(" (\(route))", "（\(route)）")
     }
 
     static func status(_ agent: SubagentProgress) -> String {
@@ -71,45 +90,62 @@ struct ChatSubagentProgress: View {
         case .timedOut: ccText("Timed out", "已超时")
         case .cancelled: ccText("Cancelled", "已取消")
         }
-        guard agent.round > 1 else { return label }
-        return ccText("Round \(agent.round)", "第 \(agent.round) 轮") + " · " + label
+        return ccText("Round \(agent.round), ", "第 \(agent.round) 轮，") + label
+    }
+
+    static func stopLabel(_ agent: SubagentProgress, stopping: Bool) -> String {
+        stopping ? ccText("Stopping #\(agent.ordinal)…", "正在停止第 \(agent.ordinal) 项…")
+                 : ccText("Stop #\(agent.ordinal)", "停止第 \(agent.ordinal) 项")
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             ForEach(agents) { agent in
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(verbatim: Self.title(agent)).fontWeight(.medium)
-                        HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            Text(verbatim: Self.status(agent))
-                            if let start = agent.started {
-                                if let end = agent.ended {
-                                    duration(start, end)
-                                } else {
-                                    TimelineView(.periodic(from: .now, by: 1)) { duration(start, $0.date) }
-                                }
-                            }
+                if let cancel, !agent.isFinished {
+                    let pending = stopping.contains(agent.id)
+                    let stop = Button(Self.stopLabel(agent, stopping: pending)) { cancel(agent) }
+                        .desktopLink()
+                        .disabled(pending)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("stop-subagent-\(agent.ordinal)")
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .firstTextBaseline, spacing: 12) {
+                            details(agent)
+                            stop
                         }
-                        .desktopUIFont(.caption)
+                        .fixedSize()
+                        VStack(alignment: .leading, spacing: 4) {
+                            details(agent)
+                            stop
+                        }
                     }
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityElement(children: .combine)
-                    if let cancel, !agent.isFinished {
-                        let stop = ccText("Stop subtask \(agent.ordinal)", "停止子任务 \(agent.ordinal)")
-                        Button(ccText("Stop", "停止")) { cancel(agent) }
-                            .desktopLink()
-                            .fixedSize()
-                            .help(stop)
-                            .accessibilityLabel(stop)
-                            .accessibilityIdentifier("stop-subagent-\(agent.ordinal)")
-                    }
+                } else {
+                    details(agent)
                 }
             }
         }
         .padding(.leading, 18)
         .desktopUIFont(.callout)
         .accessibilityIdentifier("reply-subagents")
+    }
+
+    private func details(_ agent: SubagentProgress) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(verbatim: Self.title(agent)).fontWeight(.medium)
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(verbatim: Self.status(agent))
+                if let start = agent.started {
+                    if let end = agent.ended {
+                        duration(start, end)
+                    } else {
+                        TimelineView(.periodic(from: .now, by: 1)) { duration(start, $0.date) }
+                    }
+                }
+            }
+            .desktopUIFont(.caption)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityElement(children: .combine)
     }
 
     private func duration(_ start: Date, _ end: Date) -> some View {

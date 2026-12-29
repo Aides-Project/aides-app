@@ -120,7 +120,8 @@ struct ReplyProgressView: View {
                     }
                     if expanded && hasHistory {
                         if let resolved, let agents = resolved.validatedSubagents(for: task) {
-                            ChatSubagentProgress(agents: agents) { agent in
+                            let stops = workspace.subagentStops.filter { $0.isCurrent(in: resolved) }
+                            ChatSubagentProgress(agents: agents, stopping: Set(stops.map(\.childID))) { agent in
                                 Task { await workspace.cancelSubagent(agent, displayed: resolved, session: session) }
                             }
                             .disabled(workspace.isWorking || archived)
@@ -176,8 +177,8 @@ struct ReplyProgressView: View {
         if task.researchFailure == RunSummary.researchOutcomeUnknown {
             title = L10n.text("Result unknown")
         } else if let agents = event?.validatedSubagents(for: task) {
-            let summary = ChatSubagentProgress.summary(agents)
-            title = task.status == .running || task.status == .completed ? summary : fallbackTitle + " · " + summary
+            let summary = ChatSubagentProgress.summary(agents, replyRunning: task.status == .running)
+            title = task.status == .running || task.status == .completed ? summary : fallbackTitle + ccText(". ", "。") + summary
         } else if task.projectEditReview == true {
             title = ccText("File changes awaiting review", "文件更改待确认")
         } else if turn != nil, task.hasOperations == true || event?.operation != nil || event?.workers?.isEmpty == false {
