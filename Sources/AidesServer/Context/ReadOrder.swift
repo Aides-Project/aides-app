@@ -74,7 +74,11 @@ enum ReadOrder {
             if let m = clause.wholeMatch(of: /(?:请)?(?:先)?(?:问过我|征得我同意|等我点头)(?:以后|之后)?再(.+)/) {
                 return governed(m.1)
             }
-            if let m = clause.wholeMatch(of: /(.+?) (?:needs?|requires?) (?:(?:my|our) (?:permission|approval|consent|go-ahead|nod)|(?:a |an )?(?:nod|go-ahead|approval|permission|consent) from (?:me|us))/) {
+            // Determiners qualify the action as a whole. Only a single
+            // complete write can be separated from a read. A delivery
+            // condition stays in the request for the usual action checks.
+            if let m = clause.wholeMatch(of: /(?:(?:any|all|each|every) )?(.+?) (?:needs?|requires?) (?:(?:my|our) (?:permission|approval|consent|confirmation|go-ahead|nod)|(?:a |an )?(?:nod|go-ahead|approval|permission|consent) from (?:me|us))/) {
+                if m.1.wholeMatch(of: /(?:sending|sharing|publishing) (?:it|a copy|the result)/) != nil { return nil }
                 return governed(m.1)
             }
             if let m = clause.wholeMatch(of: /(?:请)?先(?:跟我|与我|和我|向我)(?:核对|确认)(?:了)?再(.+)|(?:若|如果|要)(.+?)(?:的话)?[，,](?:请)?先问我(?:一下|一声)?|(.+?)(?:也)?(?:得|必须|要)(?:先)?等我(?:点头|同意|确认|批准)/),
@@ -335,7 +339,6 @@ enum ReadOrder {
         if let approval = Approval(line) { return approval == .mutation }
         let change = #"(?:edit|change|modify|write|update|delete)"#
         let mutation = #"(?:edits?|changes?|modifications?|writes?|updates?|deletions?)"#
-        let consent = #"(?:my|our) (?:permission|consent|approval|confirmation)"#
         // A pause after a completed read confers no right to take a
         // further step. This view is used only to recognise one policy
         // around an independently authorized, exact field question.
@@ -352,7 +355,6 @@ enum ReadOrder {
             #"(?:这次|本次)?(?:禁止|不要|别)(?:修改|编辑|改写|改动|删除)(?:记录|条目|数据)"#,
             #"(?:read[- ]only(?:, no \#(mutation))?|leave (?:the |this )?(?:record|entry|item) (?:unchanged|untouched)|you (?:may|can) (?:read|check|look it up)(?: now)?)"#,
             #"(?:please )?(?:do not|don['’]t|never) (?:\#(change)(?: anything)?|make (?:any )?changes)"#,
-            #"(?:(?:any|all|each|every) )?\#(mutation) (?:needs?|requires?) \#(consent)"#,
             #"(?:现在)?可以(?:查看|读取|查阅)|(?:只读|只看|只查)(?:[，,]?(?:别|不要|不能)(?:改|修改|写入))?"#,
             #"(?:请)?(?:不要|别|不许|禁止)(?:修改|编辑|写入|改动|删除)"#,
             #"(?:任何|所有)?(?:编辑|修改|改动|写入|删除)(?:都)?(?:需要|要|必须)(?:先)?(?:征得|得到|获得)?我(?:的)?(?:同意|许可|批准|确认)"#
