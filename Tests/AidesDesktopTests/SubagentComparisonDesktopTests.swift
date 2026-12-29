@@ -323,6 +323,9 @@ struct SubagentComparisonDesktopTests {
     var acceptWhole = false
     var acceptShared = false
     var acceptPlain = false
+    var localSoloPath: String?
+    var legacyOptions: ContextOptions?
+    var probes = [Data]()
     var submissions = [Submission]()
     var opening: String?
     var messagePaths = [String]()
@@ -408,6 +411,18 @@ struct SubagentComparisonDesktopTests {
             state.chats.append(chat)
         } else {
             messagePaths.append(path)
+            if let localSoloPath {
+                guard path == "/api/v1/chats/\(chat.id.uuidString)/\(localSoloPath)", outcome != .unsupported else { return 404 }
+                let fields = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+                #expect(fields["selection"] == nil && fields["approveCloud"] as? Bool == false)
+                let text = try #require(fields["text"] as? String)
+                let request = try #require((fields["requestID"] as? String).flatMap(UUID.init(uuidString:)))
+                let id = ChatSubmission.messageID(device: device, chat: chat.id, request: request)
+                guard let row = state.chats.firstIndex(where: { $0.id == chat.id }) else { return 409 }
+                state.chats[row].messages.append(Message(text, role: .user, id: id))
+                state.revision += 1
+                return 200
+            }
             let action = acceptWhole ? "message-only" : acceptShared ? "shared-checks" : acceptPlain ? "messages" : "comparison-v2"
             guard path == "/api/v1/chats/\(chat.id.uuidString)/\(action)" else { return 404 }
             let input = try AppJSON.decoder().decode(Submission.self, from: body)
@@ -451,11 +466,19 @@ private final class ComparisonDesktopTransport: URLProtocol, @unchecked Sendable
         let status: Int
         if request.httpMethod == "POST", url.path.hasPrefix("/api/v1/chats") || url.path.hasPrefix("/api/v1/threads") {
             status = try peer.receive(url.path, body())
+        } else if url.path == "/api/v1/context/options" {
+            peer.probes.append(try body())
+            status = peer.legacyOptions == nil ? 404 : 200
         } else if url.path == "/api/v1/state" {
             if peer.outcome == .lostReceipt { throw URLError(.notConnectedToInternet) }
             status = 200
         } else { return } // Unrelated subscription polls remain pending until teardown.
-        let data = try status == 200 ? AppJSON.encoder().encode(peer.state) : AppJSON.encoder().encode(["reason":"Unknown route"])
+        let data: Data
+        if url.path == "/api/v1/context/options", let options = peer.legacyOptions {
+            data = try AppJSON.encoder().encode(options)
+        } else {
+            data = try status == 200 ? AppJSON.encoder().encode(peer.state) : AppJSON.encoder().encode(["reason":"Unknown route"])
+        }
         guard let reply = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)
         else { throw ServerError.invalidResponse }
         client?.urlProtocol(self, didReceive: reply, cacheStoragePolicy: .notAllowed)
@@ -646,10 +669,12 @@ extension SubagentComparisonDesktopTests {
             #expect(peer.bodies.isEmpty)
             let options = ContextOptions(revision: 7, items: [], supportsMessageOnly: true)
             if text.contains("Quote") {
-                seen.whole = try #require(ChatWholeGrant(afterClosing, options: options))
+                let grant = try #require(ChatWholeGrant(afterClosing, options: options))
+                seen.whole = grant
             } else {
                 peer.workspace.turnSelections[id]?.subagents = true
-                seen.whole = try #require(ChatWholeGrant(review, options: options))
+                let grant = try #require(ChatWholeGrant(review, options: options))
+                seen.whole = grant
             }
             #expect(protected.accepts(seen, original: text))
             peer.acceptWhole = true
@@ -657,6 +682,35 @@ extension SubagentComparisonDesktopTests {
             let sent = try #require(peer.submissions.first)
             #expect(sent.selection.messageOnly == true && sent.selection.subagents != true)
             #expect(sent.selection.sharedSubagentInput == nil && sent.selection.delivery == nil)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func returningFromThePickerApprovesExactlyOneSubmission(_ local: Bool) async throws {
+        try await isolated(local: local) { peer in
+            let text = "Check the delivery time in this brief."
+            let first = UUID()
+            let shown = try #require(try peer.prepareShared(text, documents: [first]))
+            var choice = ChatInlineSubagentChoice()
+            choice.confirm(shown, current: try peer.prepareShared(text, version: nil, documents: [first]))
+            #expect(!choice.active)
+            for (currentText, source) in [(text + " Revised.", first), (text, UUID())] {
+                choice.confirm(shown, current: try peer.prepareShared(text, documents: [first]))
+                let now = try #require(try peer.prepareShared(currentText, documents: [source]))
+                #expect(choice.take(now) == nil)
+                #expect(!choice.active)
+            }
+            choice.confirm(shown, current: try peer.prepareShared(text, documents: [first]))
+            let now = try #require(try peer.prepareShared(text, documents: [first]))
+            var approval = now.approval
+            approval.shared = choice.take(now)
+            #expect(approval.shared != nil && peer.bodies.isEmpty)
+            peer.acceptShared = true
+            try #require(await peer.workspace.send(text, in: peer.chat.id, modelID: peer.model.id,
+                                                   approveCloud: !local, approval: approval))
+            let next = try #require(try peer.prepareShared(text, documents: [first]))
+            #expect(choice.take(next) == nil)
+            #expect(peer.messagePaths == ["/api/v1/chats/\(peer.chat.id.uuidString)/shared-checks"])
         }
     }
 
@@ -688,8 +742,46 @@ extension SubagentComparisonDesktopTests {
         }
     }
 
+    enum LocalCompatibility: CaseIterable { case current, beforeTeams, reviewed, implicit, unknown, missing, downgraded }
+
+    @Test(arguments: LocalCompatibility.allCases)
+    func ordinaryLocalWithoutSourcesKeepsItsActualScope(_ host: LocalCompatibility) async throws {
+        try await isolated(local: true) { peer in
+            let id = peer.chat.id
+            let target = try #require(ChatTurnTarget(peer.workspace, chat: peer.chat, model: peer.model))
+            peer.workspace.chatRoutesSeen[id] = target.route
+            let current = host == .current || host == .downgraded
+            peer.workspace.state.supportsLocalSolo = current
+            peer.localSoloPath = current ? "local-reply" : "messages"
+            if host != .missing {
+                var options = ContextOptions(revision: 7, items: [])
+                if host == .implicit || host == .reviewed { options.subagentVersion = 1 }
+                if host == .reviewed { options.sharedSubagentVersion = 1 }
+                if host == .unknown { options.subagentVersion = 2 }
+                peer.legacyOptions = options
+            }
+            if host == .downgraded { peer.outcome = .unsupported }
+            let text = "Only use the local model. Explain the earlier note about Glacier493."
+            let accepted = await peer.workspace.send(text, in: id, modelID: peer.model.id, approveCloud: false)
+            let success = host == .current || host == .beforeTeams || host == .reviewed
+            #expect(accepted == success)
+            #expect(peer.workspace.turnSelections[id] == nil)
+            #expect(peer.probes.count == (current ? 0 : 1))
+            for data in peer.probes {
+                let fields = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+                #expect(Set(fields.keys).isSubset(of: ["id", "area", "project"]))
+                #expect(!String(decoding: data, as: UTF8.self).contains("Glacier493"))
+            }
+            let expected = current ? "local-reply" : "messages"
+            let paths = current || success ? ["/api/v1/chats/\(id.uuidString)/\(expected)"] : []
+            #expect(peer.messagePaths == paths)
+            #expect((peer.state.chats.first?.messages.last?.text == text) == success)
+            if !current && !success { #expect(peer.bodies.isEmpty) }
+        }
+    }
+
     @Test(arguments: [false, true], [false, true])
-    func ordinaryLookupAddsOnlyTheKnownLegacyLocalVeto(_ local: Bool, _ legacy: Bool) async throws {
+    func existingLookupVetoesLocalDelegationEvenAfterHostDowngrade(_ local: Bool, _ current: Bool) async throws {
         try await isolated(local: local) { peer in
             let target = try #require(ChatTurnTarget(peer.workspace, chat: peer.chat, model: peer.model))
             var selection = target.initialSelection(7)
@@ -697,16 +789,13 @@ extension SubagentComparisonDesktopTests {
             let id = peer.chat.id
             peer.workspace.turnSelections[id] = selection
             peer.workspace.chatRoutesSeen[id] = target.route
-            var options = ContextOptions(revision: 7, items: [])
-            options.subagentVersion = 1
-            if !legacy { options.sharedSubagentVersion = 1 }
-            var approval = peer.workspace.submissionApproval(for: peer.chat)
-            approval.declineLegacyLocalChecks(target: target, options: options, selection: selection)
+            peer.workspace.state.supportsLocalSolo = current
+            let approval = peer.workspace.submissionApproval(for: peer.chat)
             peer.acceptPlain = true
             try #require(await peer.workspace.send("Check the order total.", in: id, modelID: peer.model.id,
                                                    approveCloud: !local, approval: approval))
             let input = try #require(peer.submissions.first)
-            if local && legacy { selection.subagents = false }
+            if local { selection.subagents = false }
             #expect(ChatReviewBaseline(selection).matches(input.selection))
             #expect(peer.messagePaths == ["/api/v1/chats/\(id.uuidString)/messages"])
         }
@@ -868,7 +957,7 @@ extension SubagentComparisonDesktopTests {
                             #expect(confirmed == nil && !cancelled && peer.submissions.count == 1)
                             showShared(true)
                             try await settle { node("shared-checks-confirm")?.isAccessibilityEnabled?() == true }
-                            let shareLabel = zh ? "仅本次允许按整条分工" : "Share the full message this time"
+                            let shareLabel = zh ? "允许整条分工并继续发送" : "Allow subtasks and continue sending"
                             let action = try #require(node("shared-checks-confirm"))
                             #expect(action.accessibilityLabel?() == shareLabel || action.accessibilityTitle?() == shareLabel)
                             try snapshot("shared")

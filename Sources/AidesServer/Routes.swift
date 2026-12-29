@@ -269,6 +269,19 @@ private func registerChatRoutes(_ api: RoutesBuilder, service: AidesService) {
         }
         return try await json(service.message(in: id(request), input: input, deviceID: device))
     }
+    // Keep nil selection: replacing it with an empty grant would change
+    // history, named-file and follow-up behavior. The route also prevents
+    // an older host from inferring a team after a version change.
+    api.on(.POST, ":id", "local-reply", body: .collect(maxSize: "768kb")) { request in
+        let device = try await service.authenticatedDevice(request)
+        let input = try chatSubmission(request)
+        guard input.selection == nil, input.attachments?.isEmpty != false,
+              input.operation == nil, input.targetDevice == nil, input.sensitiveReply == nil,
+              input.approveCloud == false, input.cloudPreferenceRevision == nil, input.requestID != nil,
+              let route = input.expectedRoute, route.kind.isLocal, route.modelID == input.modelID
+        else { throw Abort(.badRequest) }
+        return try await json(service.message(in: id(request), input: input, deviceID: device))
+    }
     api.on(.POST, ":id", "messages", body: .collect(maxSize: "768kb")) { request in
         let device = try await service.authenticatedDevice(request)
         let input = try chatSubmission(request)

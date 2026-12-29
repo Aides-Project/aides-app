@@ -3,7 +3,7 @@ import SwiftUI
 
 /// A second window may change the staged turn while this review is open.
 /// Compare the complete wire value only when committing. No material leaves memory.
-struct ChatReviewBaseline {
+struct ChatReviewBaseline: Equatable {
     private let value: Data?
 
     init(_ initial: TurnSelection?) {
@@ -37,6 +37,8 @@ struct ChatContextPicker: View {
     var attached = false
     var origin: String? = nil
     var sourceIsCurrent: () -> Bool = { true }
+    var previewChecks: (@MainActor (TurnSelection, ContextOptions) -> ChatSharedSubagentReview?)? = nil
+    var confirmChecks: (@MainActor (ChatSharedSubagentReview, ChatSharedSubagentReview?) -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
     @ViewState private var options: ContextOptions?
     @ViewState private var selection = TurnSelection(revision: 0)
@@ -62,6 +64,13 @@ struct ChatContextPicker: View {
     private var live: Bool {
         guard let opened, opened == target, sourceIsCurrent(), chat.archivedAt == nil else { return false }
         return opened.sameReview(as: ChatTurnTarget(workspace, chat: chat, model: model))
+    }
+
+    private var fullMessage: ChatSharedSubagentReview? {
+        guard selection.subagents == true, requested?.mention == nil, origin == nil,
+              let options, live, checkedRevision == workspace.state.revision,
+              !choosingInterval, confirmChecks != nil else { return nil }
+        return previewChecks?(selection, options)
     }
 
     private var confirmLabel: String {
@@ -139,7 +148,7 @@ struct ChatContextPicker: View {
         }
     }
 
-    private func commit(_ next: TurnSelection?) {
+    private func commit(_ next: TurnSelection?, displayed: ChatSharedSubagentReview? = nil) {
         guard live, !workspace.isWorking else { return }
         guard baseline?.matches(workspace.turnSelections[chat.id]) == true else {
             error = L10n.text("This chat’s sources changed in another window. Close and review them again.")
@@ -151,11 +160,13 @@ struct ChatContextPicker: View {
             error = NameDraftWarning.reason
             return
         }
+        let current = displayed == nil ? nil : fullMessage
         if let next { workspace.turnSelections[chat.id] = next }
         else { workspace.clearSources(in: chat.id) }
         if let requested, let mention = requested.mention, next?.approved.contains(requested.id) == true {
             consume(mention)
         }
+        if let displayed { confirmChecks?(displayed, current) }
         dismiss()
     }
 
@@ -173,13 +184,30 @@ struct ChatContextPicker: View {
         }
     }
 
-    private func subagentConsent(_ options: ContextOptions) -> some View {
+    @ViewBuilder private func subagentConsent(_ options: ContextOptions, _ displayed: ChatSharedSubagentReview?) -> some View {
         ChatSubagentConsent(selection: $selection,
                             compatible: workspace.canUseMessageOnly(in: chat.id, attached: attached),
-                            local: model.kind.isLocal, supported: target.supportsSubagents(in: options))
+                            local: model.kind.isLocal, supported: target.supportsSubagents(in: options),
+                            showingFullMessage: displayed != nil)
+        if let displayed {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(verbatim: displayed.recipient).desktopUIFont(.body, weight: .medium)
+                Text(verbatim: ChatSharedSubagentReview.notice)
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                Text(verbatim: ccText("Full message", "本条全文")).desktopUIFont(.body, weight: .medium)
+                Text(verbatim: displayed.original.trimmed)
+                    .desktopContentFont().textSelection(.enabled).lineLimit(nil)
+                    .accessibilityIdentifier("chat-context-shared-text")
+                if !model.kind.isLocal {
+                    Text(verbatim: ChatSharedSubagentReview.cost)
+                        .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
     }
 
-    private func cloudReview(_ options: ContextOptions) -> some View {
+    private func cloudReview(_ options: ContextOptions, _ displayed: ChatSharedSubagentReview?) -> some View {
         let required = selection.lookup && selection.requiresCloudLookup(in: options)
         return Section {
             VStack(alignment: .leading, spacing: 6) {
@@ -223,7 +251,7 @@ struct ChatContextPicker: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            if selection.selectedOnly != true { subagentConsent(options) }
+            if selection.selectedOnly != true { subagentConsent(options, displayed) }
             if !preference.isEmpty && selection.selectedOnly != true {
                 VStack(alignment: .leading, spacing: 6) {
                     let safe = ModelContent.classify(preference) != .credential
@@ -275,6 +303,7 @@ struct ChatContextPicker: View {
 
     var body: some View {
         let names = ChatReferenceNames(workspace.state)
+        let displayed = fullMessage
         VStack(alignment: .leading, spacing: 10) {
             DesktopSectionHeader(L10n.text("Context for next message"))
             if let options, live, checkedRevision == workspace.state.revision {
@@ -342,9 +371,9 @@ struct ChatContextPicker: View {
                             }
                         }
                         if !model.kind.isLocal {
-                            cloudReview(options)
+                            cloudReview(options, displayed)
                         } else if model.kind == .mlx && selection.selectedOnly != true {
-                            Section { subagentConsent(options) }
+                            Section { subagentConsent(options, displayed) }
                         }
                         catalog(options)
                         if selection.selectedOnly != true && model.kind.isLocal && !options.replyWidgets.isEmpty {
@@ -438,6 +467,12 @@ struct ChatContextPicker: View {
                 ProgressView(L10n.text("Checking selected sources")).frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             Divider()
+            if displayed != nil {
+                Text(ccText("Returns to your draft without sending.", "确认后返回草稿，不会发送。"))
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("chat-context-shared-draft")
+            }
             SettingsActions(alignment: .trailing) {
                 if workspace.turnSelections[chat.id] != nil || workspace.nameDrafts.contains(chat.id) {
                     Button(workspace.nameDrafts.contains(chat.id) ? ccText("Remove from message", "从本条消息移除")
@@ -445,9 +480,9 @@ struct ChatContextPicker: View {
                         .disabled(!live || workspace.isWorking || baseline == nil)
                 }
                 Button(L10n.text("Cancel")) { exit.request(dismiss) }.keyboardShortcut(.cancelAction)
-                Button(confirmLabel) {
+                Button(displayed == nil ? confirmLabel : ChatSharedSubagentReview.allowLabel) {
                     guard canUse else { return }
-                    if selection.hasChoices { commit(selection) }
+                    if selection.hasChoices { commit(selection, displayed: displayed) }
                     else if workspace.turnSelections[chat.id] == nil && !workspace.nameDrafts.contains(chat.id) { dismiss() }
                     else { commit(nil) }
                 }

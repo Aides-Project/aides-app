@@ -7,6 +7,7 @@ struct ChatSubagentConsent: View {
     let compatible: Bool
     var local = false
     var supported = true
+    var showingFullMessage = false
 
     private var available: Bool {
         supported && compatible && selection.grantingSubagents(local: local) != nil
@@ -53,7 +54,7 @@ struct ChatSubagentConsent: View {
                                 "同时开启本次检索。核对由工作区主机上的同一本地模型完成。"))
                 }
                 note(Self.scope)
-                if selection.subagents == true {
+                if selection.subagents == true && !showingFullMessage {
                     note(Self.finalReview)
                         .accessibilityIdentifier("chat-context-subagents-final-review")
                 }

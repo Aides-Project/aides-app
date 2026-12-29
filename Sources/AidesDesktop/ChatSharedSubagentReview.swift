@@ -60,9 +60,23 @@ struct ChatSharedSubagentReview: Identifiable {
     let baseline: ChatReviewBaseline
     let recipient: String
     let localHost: Bool
-    private let sourceDigest: Data
+    fileprivate let sourceDigest: Data
 
-    private static func sources(_ selection: TurnSelection, in options: ContextOptions) -> Data? {
+    static var allowLabel: String {
+        ccText("Allow full-message sharing", "仅本次允许按整条分工")
+    }
+
+    static var notice: String {
+        ccText(
+            "We couldn’t identify two separate originals. When you send this message, the planner, coordinator, every assistant and the main model can see this entire message. To keep the originals separate, go back and give each a heading.",
+            "未识别出两份原文。继续按整条分工时，规划、协调、每位助手和主答都能看到本条全文。如需分开，请返回编辑，给两份原文分别加标题。")
+    }
+
+    static var cost: String {
+        ccText("Cloud requests may count toward your plan or incur charges.", "云端请求可能占用额度或产生费用。")
+    }
+
+    fileprivate static func sources(_ selection: TurnSelection, in options: ContextOptions) -> Data? {
         var ids = Set(selection.approved + selection.documents)
         if let skill = selection.skill { ids.insert(skill) }
         let chosen = options.items.filter { ids.contains($0.id) }.sorted { $0.id.uuidString < $1.id.uuidString }
@@ -146,6 +160,64 @@ struct ChatSharedSubagentGrant: Equatable {
     }
 }
 
+/// Owned by one composer, only between the explicit picker action and
+/// the next send attempt. Neither the draft nor a wire grant is retained.
+struct ChatInlineSubagentChoice {
+    private struct Stamp {
+        let target: ChatTurnTarget
+        let localHost: Bool
+        let baseline: ChatReviewBaseline
+        let version: UUID?
+        let text, recipient, sources: Data
+
+        init(_ review: ChatSharedSubagentReview) {
+            target = review.target
+            localHost = review.localHost
+            baseline = review.baseline
+            version = review.approval.version
+            text = ChatComparisonReview.digest(review.original)
+            recipient = ChatComparisonReview.digest(review.recipient)
+            sources = review.sourceDigest
+        }
+
+        func matches(_ review: ChatSharedSubagentReview) -> Bool {
+            target.sameReview(as: review.target) && localHost == review.localHost &&
+                version == review.approval.version && baseline == review.baseline &&
+                text == ChatComparisonReview.digest(review.original) &&
+                recipient == ChatComparisonReview.digest(review.recipient) && sources == review.sourceDigest
+        }
+    }
+
+    private var stamp: Stamp?
+    var active: Bool { stamp != nil }
+    mutating func clear() { stamp = nil }
+
+    mutating func confirm(_ displayed: ChatSharedSubagentReview, current: ChatSharedSubagentReview?) {
+        let shown = Stamp(displayed)
+        stamp = current.map { shown.matches($0) } == true ? shown : nil
+    }
+
+    func stillValid(target: ChatTurnTarget?, localHost: Bool, original: String, recipient: String,
+                    approval: ChatSubmissionApproval, selection: TurnSelection?, options: ContextOptions?) -> Bool {
+        guard let stamp, stamp.target.sameReview(as: target), localHost == stamp.localHost,
+              stamp.version == approval.version, approval.draft == nil,
+              stamp.text == ChatComparisonReview.digest(original),
+              stamp.recipient == ChatComparisonReview.digest(recipient),
+              let selection, stamp.baseline.matches(selection) else { return false }
+        // The toolbar briefly clears its catalog while refreshing. Send
+        // still requires a fresh, complete review with the reloaded options.
+        guard let options else { return true }
+        return stamp.target.accepts(selection, in: options) &&
+            stamp.sources == ChatSharedSubagentReview.sources(selection, in: options)
+    }
+
+    mutating func take(_ current: ChatSharedSubagentReview) -> ChatSharedSubagentGrant? {
+        defer { clear() }
+        guard stamp?.matches(current) == true else { return nil }
+        return ChatSharedSubagentGrant(current)
+    }
+}
+
 struct ChatSharedSubagentReviewSheet: View {
     let review: ChatSharedSubagentReview
     let current: Bool
@@ -158,10 +230,9 @@ struct ChatSharedSubagentReviewSheet: View {
                 .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text(verbatim: ccText(
-                        "We couldn’t identify two separate originals. If you continue, the planner, coordinator, every assistant and the main model can see this entire message. To keep the originals separate, go back and give each a heading.",
-                        "未识别出两份原文。继续按整条分工时，规划、协调、每位助手和主答都能看到本条全文。如需分开，请返回编辑，给两份原文分别加标题。"))
+                    Text(verbatim: ChatSharedSubagentReview.notice)
                         .desktopUIFont(.callout).fixedSize(horizontal: false, vertical: true)
+                    Text(verbatim: ccText("Full message", "本条全文")).desktopUIFont(.body, weight: .semibold)
                     Text(verbatim: review.original.trimmed)
                         .desktopContentFont().textSelection(.enabled).lineLimit(nil)
                         .fixedSize(horizontal: false, vertical: true)
@@ -170,8 +241,7 @@ struct ChatSharedSubagentReviewSheet: View {
                         .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                         .fixedSize(horizontal: false, vertical: true)
                     if !review.target.route.kind.isLocal {
-                        Text(verbatim: ccText("Cloud requests may count toward your plan or incur charges.",
-                                              "云端请求可能占用额度或产生费用。"))
+                        Text(verbatim: ChatSharedSubagentReview.cost)
                             .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                     }
                 }
@@ -182,7 +252,7 @@ struct ChatSharedSubagentReviewSheet: View {
                 Button(ccText("Back to edit", "返回编辑")) { decide(nil) }
                     .keyboardShortcut(.cancelAction)
                     .accessibilityIdentifier("shared-checks-cancel")
-                Button(ccText("Share the full message this time", "仅本次允许按整条分工")) {
+                Button(ccText("Allow subtasks and continue sending", "允许整条分工并继续发送")) {
                     if current { decide(ChatSharedSubagentGrant(review)) }
                 }
                 .disabled(!current)

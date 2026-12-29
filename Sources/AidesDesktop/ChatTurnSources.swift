@@ -296,6 +296,7 @@ struct ChatTurnBar: View {
     let sources: ChatTurnSources
     let editor: ChatComposerFocus
     @Binding var document: ChatDocumentRequest?
+    var sharedConfirmed = false
     let review: (TurnReview?) -> Void
 
     private var selection: TurnSelection? { workspace.turnSelections[chat.id] }
@@ -319,6 +320,13 @@ struct ChatTurnBar: View {
             if let selection {
                 if valid, let items = sources.options?.items {
                     chips(selection, items: items)
+                    if sharedConfirmed && selection.subagents == true {
+                        Text(ccText("Full-message sharing is allowed for this turn. You can change it in Sources.",
+                                    "本条已允许整条分工，可在来源中更改。"))
+                            .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("chat-shared-checks-allowed")
+                    }
                 } else if scoped || target == nil {
                     if scoped, let issue = sources.options?.unavailableAccounts?.first(where: {
                         selection.approved.contains($0.id) && $0.workspace == workspace.currentWorkspaceID
@@ -459,9 +467,13 @@ struct ChatTurnBar: View {
                         .accessibilityIdentifier("chat-selected-only-review")
                 }
                 if selection.subagents == true {
-                    Button(target?.route.kind.isLocal == true
-                           ? ccText("Local subtasks for this message", "仅本条允许本地子任务")
-                           : ccText("Cloud subtasks for this message", "仅本条允许云端子任务")) { review(nil) }
+                    let local = target?.route.kind.isLocal == true
+                    let label = local ? ccText("Local subtasks for this message", "仅本条允许本地子任务")
+                                      : ccText("Cloud subtasks for this message", "仅本条允许云端子任务")
+                    let short = local ? ccText("Local subtasks", "本地子任务") : ccText("Cloud subtasks", "云端子任务")
+                    Button(sharedConfirmed ? short : label) { review(nil) }
+                        .padding(.trailing, sharedConfirmed ? 10 : 0)
+                        .accessibilityLabel(label)
                         .accessibilityIdentifier("chat-subagent-review")
                 }
                 let picks = selection.workspaceSources ?? []
