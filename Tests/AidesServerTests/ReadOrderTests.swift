@@ -13,11 +13,15 @@ struct ReadOrderTests {
     static let direct = "Look up the priority of Kite in Tasks."
 
     enum Timing: CaseIterable, Sendable {
-        case original, direct, first, last, afterwards, afterChinese
-        var pending: Bool { self == .original || self == .first || self == .last }
+        case original, direct, first, last, afterwards, afterChinese, named, chooseFirst, chooseLast, askAboutResult
+        var pending: Bool { self == .original || self == .first || self == .last || self == .chooseFirst || self == .chooseLast }
         var request: String {
             switch self {
             case .original: ReadOrderTests.ask
+            case .named: "Look up the priority of the task named Kite in Tasks."
+            case .chooseFirst: "Make sure I pick a list before you read it. Tell me the priority of the task titled Kite."
+            case .chooseLast: "任务「Kite」的优先级是什么？等我选好了才可以查。"
+            case .askAboutResult: "What priority does the task named Kite have? After you check it, ask if I need more."
             case .direct: ReadOrderTests.direct
             case .first: "Please ask me which workspace to use first. " + ReadOrderTests.direct
             case .last: ReadOrderTests.direct + " Wait for me to select the workspace before you do that."
@@ -61,6 +65,23 @@ struct ReadOrderTests {
         #expect(result.receipts.map(\.package) == (pending ? [] : ["tasks"]))
         #expect(result.status == .completed)
         if pending { #expect(!result.calls.contains { $0.purpose == .lookup }) }
+    }
+
+    @Test func aChoiceIsAReadDependencyRegardlessOfSentenceOrder() {
+        let request = "Tell me the status of the note named Cedar."
+        for before in ["Make sure we choose the account before reading.",
+                       "Wait for the notebook name before you look it up.",
+                       "Ask which I mean before checking.",
+                       "先问清楚我要用哪个再读。", "等我选了来源才可以查。", "让我确认以后才能打开。"] {
+            for text in [before + " " + request, request + " " + before] {
+                #expect(ReadConditions.requiresChoiceBeforeReading(RecallPolicy.direct(text)), "\(before)")
+            }
+        }
+        for text in ["Ask me after the lookup.", "Before publishing, ask me which list to use.",
+                     "After you check, ask whether it is useful.", "查到后再问我。", "确认后才能改动。",
+                     "Translate “Choose an account before checking.”"] {
+            #expect(!ReadConditions.requiresChoiceBeforeReading(RecallPolicy.direct(text)), "\(text)")
+        }
     }
 
     @Test func orderIsCheckedBeforeExtractionAndSurvivesNarrowing() async throws {
