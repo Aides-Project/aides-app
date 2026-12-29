@@ -181,7 +181,7 @@ actor AgentRuntime {
         }
         // A preview is readable by paired devices without reopening its
         // sources. Hold revocable document replies for the final live check.
-        let privateTurn = initial.input.blocks.contains { $0.citation == "checks" } ||
+        let privateTurn = initial.inlineComparison != nil || initial.input.blocks.contains { $0.citation == "checks" } ||
             snapshot.context.requests[claim.run.id]?.usesPreferredName == true ||
             snapshot.context.mail[claim.run.id] != nil || initial.dependencies.uses.contains { use in
             switch use {
@@ -414,7 +414,7 @@ actor AgentRuntime {
                     try state.stopReply(self.claim, status: .failed, reason: reason)
                     return WorkStatus.failed
                 }
-                if state.context.requests[self.claim.run.id]?.usesPreferredName == true {
+                if state.retryRequiresNewMessage(self.claim.run.id) {
                     try state.stopReply(self.claim, status: .failed, reason: RunSummary.reselectForNewMessage)
                     return WorkStatus.failed
                 }

@@ -169,6 +169,16 @@ struct ServerState: Codable, Sendable {
 
     static let interruptedReplyReason = "The server stopped during this reply. Try again to continue."
 
+    /// The name ticket is process-local. For a scoped comparison the
+    /// first dispatch (including a local review) spends the one-turn grant,
+    /// even if its response was never saved. A claim alone does not.
+    func retryRequiresNewMessage(_ task: UUID) -> Bool {
+        guard let pin = context.requests[task] else { return false }
+        return pin.usesPreferredName || (pin.selection?.delivery != nil && context.calls.values.contains {
+            $0.taskID == task && $0.dispatchedAt != nil
+        })
+    }
+
     mutating func recoverChatQueue() {
         pruneAppleReviews(restarting:true)
         pruneMail(restarting:true)
@@ -178,10 +188,7 @@ struct ServerState: Codable, Sendable {
             runs[index].error = "Private review expired. Start a new request."
             runs[index].updatedAt = .now
         }
-        // The preferred-name ticket is process-local. A queued or waiting
-        // request has lost it just as surely as an interrupted generation.
-        for index in runs.indices where !runs[index].status.isTerminal &&
-            context.requests[runs[index].id]?.usesPreferredName == true {
+        for index in runs.indices where !runs[index].status.isTerminal && retryRequiresNewMessage(runs[index].id) {
             transitionRun(at: index, to: .failed)
             runs[index].error = RunSummary.reselectForNewMessage
             runs[index].updatedAt = .now

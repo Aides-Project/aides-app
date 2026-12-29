@@ -23,7 +23,10 @@ struct ScopedInlineTests {
     private static let markers = ["Orchid41", "Sycamore82", "Cobalt56", "Juniper73", "Lark31", "Finch62"]
     private static let proposal = #"{"spawn":[{"source":"I2","focus":"requirements"},{"source":"I1","focus":"requirements"}]}"#
 
-    enum Scenario: CaseIterable, Sendable { case team, solo, falseEvidence, invalidPlan, revoke }
+    enum Scenario: CaseIterable, Sendable {
+        case team, solo, falseEvidence, invalidPlan, revoke
+        case beforeDispatch, reviewInterrupted, legacyWaitAfterPlan
+    }
 
     /// Only inspect posted JSON, never the credentials or the URLRequest in diagnostics.
     private struct Frame: Sendable {
@@ -231,6 +234,11 @@ struct ScopedInlineTests {
             state.app.chats = [chat]
             state.revise()
         }
+        if scenario == .reviewInterrupted {
+            _ = try await ReviewTestLibrary(root: root, store: service.store)
+            let reviewer = try #require(await service.store.snapshot().app.models.first { $0.supportsLocalReview })
+            try await service.store.update { $0.app.settings.reviewModelID = reviewer.id }
+        }
         let state = await service.store.snapshot()
         var draft = ComparisonDraft(question: Self.conditions.joined(separator: "\n"),
                                     originals: Self.originals, mode: .inline)
@@ -274,6 +282,54 @@ struct ScopedInlineTests {
         downgraded.basisVersion = 5
         #expect(throws: StorageError.self) { try downgraded.validateFormat() }
 
+        if [Scenario.beforeDispatch, .reviewInterrupted, .legacyWaitAfterPlan].contains(scenario) {
+            let id = claim.run.id
+            if scenario != .beforeDispatch {
+                let call = UUID()
+                try await service.store.update { state in
+                    if scenario == .reviewInterrupted {
+                        let reviewer = try #require(claim.reviewModelID)
+                        try state.reserveCall(call, for: claim, purpose: .review, modelID: reviewer, reviewing: .lookup)
+                    } else {
+                        try state.reserveCall(call, for: claim, purpose: .lookup, modelID: model.id)
+                    }
+                    state.context.calls[call]?.dispatchedAt = .now
+                    if scenario == .legacyWaitAfterPlan {
+                        try state.stopReply(claim, status: .waiting, reason: ServerState.interruptedReplyReason)
+                    }
+                }
+                if scenario == .legacyWaitAfterPlan {
+                    let page = try await service.taskProgress(id, after: 0, deviceID: peer)
+                    let wait = try #require(page.summary)
+                    try #require(wait.status == .waiting)
+                    await #expect(throws: (any Error).self) {
+                        try await service.resumeTask(id, after: wait.sequence, deviceID: peer)
+                    }
+                }
+            }
+            let restarted = try await Self.open(host, route: route)
+            let page = try await restarted.taskProgress(id, after: 0, deviceID: peer)
+            let last = try #require(page.summary)
+            #expect(try await restarted.store.claimQueuedReply() == nil)
+            if scenario == .beforeDispatch {
+                try #require(last.status == .waiting)
+                _ = try await restarted.resumeTask(id, after: last.sequence, deviceID: peer)
+                let retry = try #require(try await restarted.store.claimQueuedReply())
+                #expect(retry.owner != claim.owner)
+                #expect(await restarted.store.snapshot().context.calls.isEmpty)
+            } else {
+                #expect(last.status == .failed)
+                let snapshot = await restarted.store.snapshot()
+                #expect(snapshot.runs.first?.summary().error == RunSummary.reselectForNewMessage)
+                #expect(snapshot.context.calls.count == 1)
+                await #expect(throws: (any Error).self) {
+                    try await restarted.resumeTask(id, after: last.sequence, deviceID: peer)
+                }
+                #expect(try await restarted.store.claimQueuedReply() == nil)
+            }
+            return
+        }
+
         let receiver = Receiver(scenario, delivery: delivery) {
             _ = try await service.removeCloudConnection(connection, deviceID: owner)
         }
@@ -289,6 +345,10 @@ struct ScopedInlineTests {
         #expect(end.agentReceipts(claim.run.id).isEmpty)
         let complete = scenario != .invalidPlan && scenario != .revoke
         #expect((status == .completed) == complete)
+        if scenario == .invalidPlan {
+            #expect(status == .failed)
+            #expect(end.runs.first?.summary().error == RunSummary.reselectForNewMessage)
+        }
         if scenario == .revoke {
             #expect(end.app.cloudConnections?.contains { $0.id == connection } != true)
         }
