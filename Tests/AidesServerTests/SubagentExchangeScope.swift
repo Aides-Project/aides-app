@@ -2,7 +2,7 @@
 import AidesCore
 import Foundation
 
-/// Local editor state never becomes a host argument. Share only the v2
+/// Local editor state never becomes a host argument. Share only the reviewed
 /// projection with the host. The independent verifier gets segment lengths,
 /// so it can compare the wire against the exact bytes in its own input.
 struct OfflineComparisonScope: Sendable {
@@ -18,7 +18,7 @@ struct OfflineComparisonScope: Sendable {
     let delivery: ComparisonDelivery
     private let omitted: [String]
 
-    init(_ input: String, home: OfflineHomeComparison?, choices: String) throws {
+    init(_ input: String, home: OfflineHomeComparison?, choices: String, separate: Bool = false) throws {
         // Apply the device-side veto to the original before any omission,
         // just as the two cloud editors do, even if its slot is withheld.
         guard !CloudDeliveryRestriction.applies(to: input) else { throw Refusal.invalidAudience }
@@ -32,7 +32,9 @@ struct OfflineComparisonScope: Sendable {
         guard let selected = try? JSONDecoder().decode([ComparisonDelivery.Audience].self, from: Data(choices.utf8)),
               draft.slots.count == selected.count else { throw Refusal.incompleteAudience }
         draft.choices = selected.map { Optional($0) }
-        guard let confirmed = draft.delivery else { throw Refusal.invalidAudience }
+        draft.separateChecks = separate
+        guard let confirmed = draft.delivery, confirmed.version == (separate ? 3 : 2)
+        else { throw Refusal.invalidAudience }
         let permitted = zip(draft.slots, selected).filter { $0.1 != .withheld }
         let withheld = zip(draft.slots, selected).compactMap { $0.1 == .withheld ? $0.0 : nil }
         let roles: [ComparisonDelivery.Role] = [.planning, .first, .second, .answer]

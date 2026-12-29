@@ -438,24 +438,92 @@ class SubagentRelay(TestCase):
         with self.assertRaises(SystemExit):
             relay.verify_home(dict(result, subagents=dict(result["subagents"], version=1)), args)
 
-    def test_scoped_cli_uses_no_legacy_question_and_rejects_incomplete_choices_before_dispatch(self):
+    def test_separate_checks_never_offer_planner_or_downgrade_to_v2(self):
         for home in (True, False):
+            args, layout, _, _ = self.scoped_case(home)
+            args.separate = True
+            scope = relay.ScopedComparison(layout, args)
+            mode = dict(scoped=True, noLookup=False, realtime=False)
+            if home:
+                mode.update(home=True, team=True, withdrawS1=False, withdrawS2=False)
+            write(self.root / "scope.json", json.dumps(layout).encode())
+            body = self.scoped_body("Home comparison planner." if home else "Inline comparison planner.",
+                                    scope.question("planner"))
+            write(self.steps[0] / "request.json", body)
+            child = mock.Mock(returncode=0)
+            child.poll.return_value = 0
+            for receipt in (mode, dict(mode, separate=True)):
+                write(self.root / "mode.json", json.dumps(receipt).encode())
+                output = StringIO()
+                with redirect_stdout(output), self.assertRaises(SystemExit) as result:
+                    relay.monitor(child, self.root, 1, True, comparison=args if home else None, scope=args)
+                self.assertEqual(output.getvalue(), "")
+                if "separate" in receipt:
+                    self.assertIn("planner", str(result.exception))
+                else:
+                    self.assertEqual(result.exception.fields["kind"], "modeUnsupported")
+
+    def test_separate_inline_can_coordinate_without_a_planner(self):
+        report = dict(scoped=True, separate=True, status="completed")
+        for steps in (["I2", "I1", "answer"], ["I1", "I2", "coordinator", "answer"]):
+            relay.verify_separate_steps(report, steps, home=False)
+        for steps in (["planner", "I1", "I2", "answer"], ["answer"], ["I1", "answer"],
+                      ["I1", "I1", "answer"], ["I1", "I2", "answer", "coordinator"]):
+            with self.assertRaises(SystemExit):
+                relay.verify_separate_steps(report, steps, home=False)
+
+    def test_separate_home_checks_v2_consent_and_two_in_flight_before_withdrawal(self):
+        args, _, _, _ = self.scoped_case(True)
+        args.separate = True
+        def receipt(steps):
+            return dict(scoped=True, separate=True, taskID="t", reopenedSameTask=True,
+                        subagents=dict(version=2, maximumChildren=2, additionalRequests=3),
+                        calls=[dict(taskID="t", dispatchedAt=i) for i in range(len(steps))],
+                        frames=[dict(status="ok", name=r, startNS=i, finishNS=i+2) for i, r in enumerate(steps)],
+                        comparisonSteps={r: r for r in steps}, requestsSent=len(steps), peakInFlight=2,
+                        status="completed", answer="ok", comparisonRecord="both", visibleRequestsSent=len(steps))
+        report = receipt(["S2", "S1", "answer"])
+        relay.verify_home(report, args)
+        for delta in (dict(comparisonRecord="solo"), dict(separate=False),
+                      dict(subagents=dict(report["subagents"], version=3)),
+                      dict(frames=[dict(report["frames"][0], status="refused"), *report["frames"][1:]])):
+            with self.assertRaises(SystemExit):
+                relay.verify_home(dict(report, **delta), args)
+        for steps in (["planner", "S1", "S2", "answer"], ["S2", "answer"], ["S1", "S2", "coordinator"]):
+            with self.assertRaises(SystemExit):
+                relay.verify_home(receipt(steps), args)
+        args.withdraw = "S2"
+        stopped = dict(receipt(["S1", "S2"]), withdrawn="S2", status="failed", answer=None,
+                       comparisonRecord=None, visibleRequestsSent=None)
+        relay.verify_home(stopped, args)
+        stopped["frames"][1]["startNS"] = stopped["frames"][0]["finishNS"]
+        with self.assertRaises(SystemExit):
+            relay.verify_home(stopped, args)
+
+    def test_scoped_cli_uses_no_legacy_question_and_rejects_incomplete_choices_before_dispatch(self):
+        for home, separate in ((True, False), (False, False), (True, True), (False, True)):
             args, _, _, _ = self.scoped_case(home)
             base = ["subagents.py", args.cmd, "--bundle", "/fixture", "--sha256", "f"*64,
                     "--question", args.question, "--show-bodies", "--realtime"]
             grant = ["--subagents"] if home else ["--team", "--grants", "none"]
+            if separate:
+                grant += ["--separate"]
             invalid = [["--choices", "main"], grant + ["--choices", "main,"], grant + ["--choices", "unknown"]]
+            if separate:
+                invalid.append(grant)
             if not home:
                 invalid.extend([grant, grant + ["--solo", "--choices", "main"],
                                 ["--team", "--grants", "both", "--choices", "main"]])
             def launch(command, **params):
                 env = params["env"]
-                self.assertEqual(env["AIDES_SUBAGENT_AUDIENCE"], "2")
+                self.assertEqual(env["AIDES_SUBAGENT_AUDIENCE"], "3" if separate else "2")
                 root = Path(env["TMPDIR"])
                 self.assertFalse((root / "question.txt").exists())
                 self.assertEqual((root / "draft.txt").read_bytes(), args.question.encode())
                 self.assertEqual(json.loads((root / "choices.json").read_bytes()), ["main"])
                 mode = dict(scoped=True, realtime=True, noLookup=False)
+                if separate:
+                    mode["separate"] = True
                 if home:
                     mode.update(home=True, team=True, withdrawS1=False, withdrawS2=False)
                 write(root / "mode.json", json.dumps(mode).encode())
@@ -477,6 +545,7 @@ class SubagentRelay(TestCase):
                      redirect_stdout(output), self.assertRaises(relay.Diagnostic) as diagnostic:
                     relay.main()
                 self.assertEqual(diagnostic.exception.fields, dict(kind="incompleteAudience", dispatched=0))
+                self.assertEqual('"separate": true' in output.getvalue(), separate)
                 self.assertNotIn("STEP ", output.getvalue())
                 self.assertNotIn("私人笔记", output.getvalue())
                 called.assert_called_once()

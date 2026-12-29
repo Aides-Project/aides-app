@@ -12,6 +12,7 @@ Use 'home' for a synthetic, two-source Home comparison. Add --subagents to
 offer independent checks. 'refuse STEP_DIRECTORY' simulates a typed refusal.
 For scoped comparisons use 'run --team --grants none' or 'home --subagents'
 with --choices, one comma-separated audience per condition in the draft.
+Add --separate to request both checks directly without a planning frame.
 DIAGNOSTIC with a nonzero exit is not a verified model exchange. In particular,
 grantRejected means the host refused the synthetic read-only authorization.
 No alternative permissions or model will be tried.
@@ -350,6 +351,7 @@ class ScopedComparison:
 
     def __init__(self, layout, args):
         self.home = args.cmd == "home"
+        self.separate = getattr(args, "separate", False)
         self.ids = ("S1", "S2") if self.home else ("I1", "I2")
         if (not isinstance(layout, dict) or set(layout) != {"slots", "originals", "choices"}
                 or layout["choices"] != args.choices or not isinstance(layout["slots"], list)
@@ -380,6 +382,8 @@ class ScopedComparison:
     def question(self, role):
         a, b = self.ids
         if role in ("planner", "coordinator"):
+            if self.separate:
+                return f"Read-only comparison of two approved originals {a} and {b}. Separate checks were requested."
             return f"Read-only comparison of two approved originals {a} and {b}. Decide whether independent checks would help."
         answer = role == "answer"
         pieces = [f"Compare {a} and {b} against the approved requirements." if answer
@@ -413,6 +417,8 @@ class ScopedComparison:
         references = [dict(kind="reference", citation=name, label=f"Source {n}", text=text)
                       for n, (name, text) in enumerate(zip(self.ids, self.originals), 1)] if self.home else []
         if rules.startswith("Home comparison planner" if self.home else "Inline comparison planner") and not blocks:
+            if self.separate:
+                raise SystemExit("Separate checks must not issue a planner request.")
             role = "planner"
         elif self.home and rules.startswith("Read-only subagent") and len(blocks) == 1 and blocks[0] in references:
             role = blocks[0]["citation"]
@@ -459,6 +465,8 @@ def monitor(child, path, timeout, show_bodies, *, api=False, realtime=False, no_
     scoped = None
     if scope:
         mode["scoped"] = True
+        if getattr(scope, "separate", False):
+            mode["separate"] = True
     if comparison:
         mode.update(home=True, team=comparison.subagents, withdrawS1=comparison.withdraw == "S1",
                     withdrawS2=comparison.withdraw == "S2")
@@ -511,10 +519,24 @@ def monitor(child, path, timeout, show_bodies, *, api=False, realtime=False, no_
             raise SystemExit("The reported clock or lookup mode differs from this run.")
         if comparison or scope:
             summary["comparisonSteps"] = steps
+        if summary.get("separate") is not mode.get("separate"):
+            raise SystemExit("The reported comparison mode differs from this run.")
+        if mode.get("separate") and not comparison:
+            verify_separate_steps(summary, [steps[frame["name"]] for frame in summary["frames"]], home=False)
         return summary
 
 
-def verify_comparison_record(summary, steps, team):
+def verify_separate_steps(summary, steps, *, home):
+    workers = {"S1", "S2"} if home else {"I1", "I2"}
+    allowed = workers | ({"answer"} if home else {"answer", "coordinator"})
+    if (summary.get("scoped") is not True or summary.get("separate") is not True
+            or not steps or steps[0] not in workers or not set(steps).issubset(allowed)
+            or len(steps) != len(set(steps)) or ("answer" in steps and steps[-1] != "answer")
+            or (summary["status"] == "completed" and (steps[-1] != "answer" or not workers.issubset(steps)))):
+        raise SystemExit("Unexpected separate comparison sequence.")
+
+
+def verify_comparison_record(summary, steps, team, *, separate=False):
     # The reopened host alone certifies what reached synthesis. Check for
     # contradictions with observed traffic, never infer a missing record.
     record = summary.get("comparisonRecord")
@@ -526,7 +548,7 @@ def verify_comparison_record(summary, steps, team):
             or (record == "direct") != (not team) or (record == "solo" and steps != ["planner", "answer"])):
         raise SystemExit("Invalid Home comparison record.")
     required = {"answer"}
-    if team:
+    if team and not separate:
         required.add("planner")
     if record in ("firstOnly", "both"):
         required.add("S1")
@@ -539,6 +561,8 @@ def verify_comparison_record(summary, steps, team):
 
 def verify_home(summary, args):
     version = 2 if getattr(args, "choices", None) is not None else 1
+    separate = getattr(args, "separate", False)
+    limit = 3 if separate else (4 if args.subagents else 1)
     expected = {"version": version, "maximumChildren": 2, "additionalRequests": 3} if args.subagents else None
     frames, calls = summary.get("frames"), summary.get("calls")
     sent = summary.get("requestsSent")
@@ -546,20 +570,23 @@ def verify_home(summary, args):
             or not isinstance(frames, list) or not isinstance(calls, list)
             or not isinstance(summary.get("taskID"), str)
             or type(sent) is not int or sent != len(frames) or sent != len(calls)
-            or not 1 <= sent <= (4 if args.subagents else 1)
+            or not 1 <= sent <= limit
             or any(not isinstance(call, dict) or call.get("taskID") != summary["taskID"]
                    or call.get("dispatchedAt") is None for call in calls)):
         raise SystemExit("Invalid Home comparison authorization or dispatch count.")
     steps = [summary["comparisonSteps"][frame["name"]] for frame in frames]
-    if (steps[0] != ("planner" if args.subagents else "answer") or len(steps) != len(set(steps))
-            or ("answer" in steps and steps[-1] != "answer")):
+    if separate:
+        verify_separate_steps(summary, steps, home=True)
+    elif (steps[0] != ("planner" if args.subagents else "answer") or len(steps) != len(set(steps))
+          or ("answer" in steps and steps[-1] != "answer")):
         raise SystemExit("Unexpected Home comparison sequence.")
-    verify_comparison_record(summary, steps, args.subagents)
+    verify_comparison_record(summary, steps, args.subagents, separate=separate)
     withdrawn = summary.get("withdrawn")
     if withdrawn is not None:
-        if (withdrawn != args.withdraw or summary.get("answer") is not None or sent != 3
+        if (withdrawn != args.withdraw or summary.get("answer") is not None or sent != limit - 1
+                or set(steps[-2:]) != {"S1", "S2"}
                 or summary["status"] == "completed" or summary.get("peakInFlight") != 2
-                or max(f["startNS"] for f in frames[1:]) >= min(f["finishNS"] for f in frames[1:])):
+                or max(f["startNS"] for f in frames[-2:]) >= min(f["finishNS"] for f in frames[-2:])):
             raise SystemExit("The requested in-flight withdrawal was not verified.")
     elif args.withdraw:
         raise SystemExit("The planner or the host did not reach two in-flight checks. No withdrawal verified.")
@@ -623,7 +650,7 @@ def run(args):
             except (OSError, subprocess.CalledProcessError):
                 raise Diagnostic("mirrorFailed") from None
         if scoped:
-            env["AIDES_SUBAGENT_AUDIENCE"] = "2"
+            env["AIDES_SUBAGENT_AUDIENCE"] = "3" if getattr(args, "separate", False) else "2"
             with os.fdopen(os.open(root / "choices.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as out:
                 out.write(json.dumps(args.choices).encode())
         # Older bundles must never be able to submit the unsent draft.
@@ -698,6 +725,8 @@ def main():
     comparison.add_argument("--timeout", type=int, default=300)
     comparison.add_argument("--show-bodies", action="store_true")
     comparison.set_defaults(api=False, no_lookup=False, grants="none", solo=False)
+    for action in (runner, comparison):
+        action.add_argument("--separate", action="store_true", help="Request both checks directly. Requires --choices.")
     actions.add_parser("fail").add_argument("step", type=Path)
     actions.add_parser("refuse").add_argument("step", type=Path)
     answer = actions.add_parser("answer")
@@ -705,6 +734,8 @@ def main():
     answer.add_argument("--raw", action="store_true", help="Read a complete Responses JSON body for an API frame.")
     args = cli.parse_args()
     if args.cmd in ("run", "home"):
+        if args.separate and args.choices is None:
+            cli.error("--separate requires explicit --choices.")
         if args.cmd == "run" and (args.team != (args.choices is not None) or
                                   (args.team and (args.grants != "none" or args.solo or args.no_lookup))):
             runner.error("Scoped inline checks require --team --grants none --choices without --solo or --no-lookup.")
@@ -727,6 +758,8 @@ def main():
                 fields["route"] = "openai"
             if args.choices is not None:
                 fields["scoped"] = True
+            if args.separate:
+                fields["separate"] = True
             if args.realtime or args.no_lookup:
                 fields.update(realtime=args.realtime, noLookup=args.no_lookup)
             if fields["kind"] != "binaryInvalid":

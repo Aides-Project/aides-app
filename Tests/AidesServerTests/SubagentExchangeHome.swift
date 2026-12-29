@@ -25,6 +25,7 @@ struct OfflineHomeReport: Encodable {
     let noLookup = false
     let realtime: Bool
     let scoped: Bool?
+    let separate: Bool?
     let team: Bool
     let withdrawS1: Bool
     let withdrawS2: Bool
@@ -243,7 +244,9 @@ struct HomeSubagentExchange {
         let finished = await service.store.snapshot()
         let calls = finished.context.calls.values.filter { $0.taskID == receipt.id && $0.dispatchedAt != nil }
             .sorted { $0.reservedAt < $1.reservedAt }
-        try #require(calls.count <= (input.team ? 4 : 1))
+        let separate = delivery?.version == 3
+        let limit = separate ? 3 : (input.team ? 4 : 1)
+        try #require(calls.count <= limit)
         try #require(calls.allSatisfy { $0.modelID == model.id && $0.attemptID == claim.owner.attemptID })
         try #require(finished.runs.count == setup.runs.count + 1)
         let reopened = try await SubscriptionBudgetTests.subscriptionHost(host, jobClient: blocked) { "" }
@@ -258,7 +261,7 @@ struct HomeSubagentExchange {
         if withdrawal.complete {
             // The private history vanishes with its original. Count only
             // dispatches already in the ledger. Never expose a hidden reply.
-            try #require(status != .completed && calls.count == 3)
+            try #require(status != .completed && calls.count == limit - 1)
             try #require(!state.researchSummaries(for: owner).contains { $0.id == receipt.id })
             try #require(state.context.requests[receipt.id]?.homeResearch?.answerDigest == nil)
             answer = nil
@@ -276,7 +279,8 @@ struct HomeSubagentExchange {
             answer = detail.answer
             comparisonRecord = detail.comparisonRecord
         }
-        try session.finishHome(.init(realtime: session.realtime, scoped: delivery == nil ? nil : true, team: input.team,
+        try session.finishHome(.init(realtime: session.realtime, scoped: delivery == nil ? nil : true,
+            separate: separate ? true : nil, team: input.team,
             withdrawS1: input.withdrawal == "S1", withdrawS2: input.withdrawal == "S2",
             withdrawn: withdrawal.complete ? input.withdrawal : nil, taskID: receipt.id, status: status, answer: answer,
             comparisonRecord: comparisonRecord, subagents: receipt.subagents, requestsSent: calls.count,

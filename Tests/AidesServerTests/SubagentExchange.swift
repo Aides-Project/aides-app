@@ -126,7 +126,8 @@ final class OfflineSubagentSession: Sendable {
               let mode = env["AIDES_SUBAGENT_SOLO"], ["1", "0"].contains(mode)
         else { throw Failure.invalidSession }
         root = try Directory(path)
-        let scoped = env["AIDES_SUBAGENT_AUDIENCE"] == "2"
+        let separate = env["AIDES_SUBAGENT_AUDIENCE"] == "3"
+        let scoped = separate || env["AIDES_SUBAGENT_AUDIENCE"] == "2"
         guard let input = try root.read(scoped ? "draft.txt" : "question.txt", limit: scoped ? 32_768 : 4096)
         else { throw Failure.invalidSession }
         self.grants = grants
@@ -154,13 +155,14 @@ final class OfflineSubagentSession: Sendable {
             comparison = nil
         }
         if scoped { flags["scoped"] = true }
+        if separate { flags["separate"] = true }
         try root.publish(AppJSON.encoder().encode(flags), as: "mode.json")
         try root.publish(Data("started".utf8), as: "started.txt")
         if scoped {
             guard !noLookup, grants == "none", !solo, comparison?.team != false,
                   let choices = try root.read("choices.json", limit: 2048) else { throw Failure.invalidSession }
             do {
-                let approval = try OfflineComparisonScope(input, home: comparison, choices: choices)
+                let approval = try OfflineComparisonScope(input, home: comparison, choices: choices, separate: separate)
                 scope = approval
                 question = approval.delivery.question(for: .answer)
                 try root.publish(AppJSON.encoder().encode(approval.layout), as: "scope.json")
@@ -284,6 +286,7 @@ final class OfflineSubagentSession: Sendable {
         let realtime: Bool
         let noLookup: Bool
         let scoped: Bool?
+        let separate: Bool?
         let route: SubagentFixture.Route
         let taskID: UUID
         let status: WorkStatus
@@ -382,6 +385,7 @@ final class OfflineSubagentSession: Sendable {
             return
         }
         let summary = Summary(realtime: realtime, noLookup: noLookup, scoped: scope == nil ? nil : true,
+                              separate: scope?.delivery.version == 3 ? true : nil,
                               route: route, taskID: report.taskID,
                               status: report.status, grants: grants, solo: solo,
                               answer: report.answer, calls: report.calls, receipts: report.receipts, events: report.events,
