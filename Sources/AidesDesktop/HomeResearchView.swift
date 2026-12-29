@@ -35,6 +35,7 @@ struct HomeResearchSheet: View {
     @Environment(\.desktopTypography) private var type
     @ViewState private var cancelling: HomeResearchReference?
     @ViewState private var discarding = false
+    @ViewState private var moreBelow = false
 
     private var current: Bool { draft.current(in: workspace) }
     private var summaries: [HomeResearchSummary] { draft.summaries(in: workspace) }
@@ -78,6 +79,22 @@ struct HomeResearchSheet: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .scrollBounceBehavior(.basedOnSize)
+                .id(draft.review?.token)
+                .onScrollGeometryChange(for: Bool.self) { geometry in
+                    geometry.visibleRect.maxY + 2 < geometry.contentSize.height
+                } action: { _, overflow in
+                    moreBelow = overflow
+                }
+                .overlay(alignment: .bottom) {
+                    if moreBelow {
+                        Image(systemName: "chevron.down")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(palette.secondary.color)
+                            .frame(height: 14)
+                            .offset(y: 14).allowsHitTesting(false)
+                            .accessibilityLabel(L10n.text("More below"))
+                    }
+                }
             } else {
                 ProgressView(L10n.text("Checking the workspace…"))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -139,7 +156,7 @@ struct HomeResearchSheet: View {
         let chats = state.chats.filter { $0.archivedAt == nil }
         let models = state.models.filter { state.researchRoute($0.id) != nil }
         return VStack(alignment: .leading, spacing: 12) {
-            Text(L10n.text("Write a new question. The model can only analyze what you enter here."))
+            Text(L10n.text("Include the facts needed to answer. The model can’t see earlier messages or files."))
                 .fixedSize(horizontal: false, vertical: true)
             TextEditor(text: $draft.question)
                 .desktopContentFont()
@@ -174,7 +191,7 @@ struct HomeResearchSheet: View {
     }
 
     private var visibility: some View {
-        Text(L10n.text("The question and report will appear in the selected chat on devices with access. Only this Mac shows the task in Home."))
+        Text(L10n.text("Paired devices with chat access can see the question and report and cancel the task. Only this Mac tracks it in Home."))
             .desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
             .fixedSize(horizontal: false, vertical: true)
     }
@@ -186,22 +203,29 @@ struct HomeResearchSheet: View {
     }
 
     @ViewBuilder private func reviewContent(_ review: HomeResearchReview) -> some View {
-        SettingsDetail(L10n.text("Save in chat"), value: chatLabel(review.proposal.chatID))
-        route(review.route, context: review.contextRevision)
+        VStack(alignment: .leading, spacing: 5) {
+            SettingsDetail(L10n.text("Save in chat"), value: chatLabel(review.proposal.chatID))
+            Text(L10n.text("Paired devices with chat access can see the question and report and cancel the task."))
+                .desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        route(review.route, context: review.contextRevision, showProvider: false)
         Divider()
         Text(verbatim: review.proposal.question)
             .desktopContentFont().fixedSize(horizontal: false, vertical: true)
             .textSelection(.enabled)
             .accessibilityIdentifier("home-research-reviewed-question")
-        visibility
     }
 
-    private func route(_ route: ChatModelRoute, context: Int) -> some View {
-        let method = route.method?.chatBillingLabel(in: DesktopLocalization.shared.language) ?? route.kind.label
+    private func provider(_ route: ChatModelRoute) -> String {
+        route.method?.chatBillingLabel(in: DesktopLocalization.shared.language) ?? route.kind.label
+    }
+
+    private func route(_ route: ChatModelRoute, context: Int, showProvider: Bool = true) -> some View {
         return VStack(alignment: .leading, spacing: 6) {
-            SettingsDetail(L10n.text("Model"), value: method + " / " + route.model)
+            SettingsDetail(L10n.text("Model"), value: showProvider ? provider(route) + " / " + route.model : route.model)
             if let version = route.credentialRevision {
-                Text(L10n.text("Connection version \(version) · Context version \(context)"))
+                Text(L10n.text("Connection v\(version), context v\(context)"))
                     .desktopUIFont(.caption).foregroundStyle(palette.secondary.color)
             } else {
                 Text(L10n.text("Context version \(context)"))
@@ -230,7 +254,7 @@ struct HomeResearchSheet: View {
                     VStack(alignment: .leading, spacing: 5) {
                         Text(verbatim: task.questionTitle.isEmpty ? task.chatTitle : task.questionTitle)
                             .desktopContentFont().lineLimit(2).multilineTextAlignment(.leading)
-                        Text(verbatim: task.progressLabel + " · " + HomeAgentCopy.date(task.updatedAt))
+                        Text(verbatim: task.progressLabel + "  " + HomeAgentCopy.date(task.updatedAt))
                             .desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
                     }
                     Spacer()
@@ -249,10 +273,15 @@ struct HomeResearchSheet: View {
         Text(draft.cancelling ? L10n.text("Cancelling research…") : summary.progressLabel)
             .desktopUIFont(.body, weight: .semibold)
             .accessibilityIdentifier("home-research-progress")
+        if summary.canCancel && !draft.cancelling {
+            Text(L10n.text("Closing this window keeps the task running."))
+                .desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
+                .fixedSize(horizontal: false, vertical: true)
+        }
         Text(L10n.text("Last updated \(HomeAgentCopy.date(summary.updatedAt))"))
             .desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
         if let answer = detail?.answer {
-            Text(L10n.text("Read-only model report. Verify any external action with its original receipt."))
+            Text(L10n.text("One model response based only on your question. No sources were fetched. Check any action against its receipt."))
                 .desktopUIFont(.callout, weight: .medium).foregroundStyle(palette.secondary.color)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("home-research-report-scope")
@@ -267,10 +296,6 @@ struct HomeResearchSheet: View {
             .textSelection(.enabled)
         SettingsDetail(L10n.text("Chat"), value: chatLabel(summary.chatID))
         route(summary.route, context: summary.contextRevision)
-        if summary.canCancel {
-            Text(L10n.text("You can close this window. The task will continue in the background."))
-                .desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
-        }
         if draft.failure != nil {
             Button(L10n.text("Refresh")) {
                 Task {
@@ -284,8 +309,8 @@ struct HomeResearchSheet: View {
 
     private var footer: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if current && validReview {
-                Text(L10n.text("Send only this question once. Read-only analysis, with no chat history, memory, browsing or tools."))
+            if current, validReview, let review = draft.review {
+                Text(L10n.text("Send only this question to \(provider(review.route)) for read-only analysis. No history, memory, browsing or tools."))
                     .desktopUIFont(.callout, weight: .medium)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("home-research-scope")
@@ -370,10 +395,12 @@ private extension HomeResearchSummary {
         case .scheduled: L10n.text("Scheduled")
         case .running: dispatched ? L10n.text("Requesting analysis…") : L10n.text("Preparing research…")
         case .waitingApproval: L10n.text("Waiting for approval")
-        case .waiting: L10n.text("Waiting")
         case .completed: L10n.text("Report ready")
+        case .waiting where outcomeUnknown == true, .failed where dispatched && outcomeUnknown != false:
+            L10n.text("Delivery is uncertain. Check the original task and provider records. This request won’t be sent again.")
+        case .waiting: L10n.text("Waiting")
         case .failed:
-            dispatched ? L10n.text("The model request started, but no report could be verified.")
+            dispatched ? L10n.text("No report could be verified. Check the original task.")
                 : L10n.text("Research failed before the model request started.")
         case .cancelled: L10n.text("Cancelled")
         }

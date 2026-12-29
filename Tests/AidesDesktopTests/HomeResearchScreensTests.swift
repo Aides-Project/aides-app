@@ -43,12 +43,17 @@ struct HomeResearchScreensTests {
                 localization.language = language
                 try await DesktopLocalization.$shared.withValue(localization) {
                     try await exercise(english: english, compact: compact, defaults: defaults, in: directory)
+                    if compact {
+                        try await exercise(english: english, compact: true, defaults: defaults,
+                                           in: directory, cancelAfterConfirmation: true)
+                    }
                 }
             }
         }
     }
 
-    private func exercise(english: Bool, compact: Bool, defaults: UserDefaults, in directory: URL) async throws {
+    private func exercise(english: Bool, compact: Bool, defaults: UserDefaults, in directory: URL,
+                          cancelAfterConfirmation: Bool = false) async throws {
         let workspace = Workspace(preview: true)
         let id = UUID(), device = PairedDevice(name: "Studio")
         // Only install a routing identity. Disable transport before mounting
@@ -93,10 +98,11 @@ struct HomeResearchScreensTests {
                 home.research = [.init(reference: ref, chatID: chat.id, chatTitle: title,
                     inputMessageID: input, route: route, contextRevision: review.contextRevision,
                     status: task.status, dispatched: true, updatedAt: task.updatedAt,
-                    questionTitle: String(question.prefix(40)))]
+                    questionTitle: question)]
             }
             return home
         }
+        let cancellation = CancellationProbe()
         let research = HomeResearchAPI(preview: { proposal in
             try #require(proposal.workspaceID == id && proposal.question == question)
             try #require(proposal.chatID == chat.id && proposal.modelID == model.id)
@@ -119,7 +125,17 @@ struct HomeResearchScreensTests {
             try #require(summary.reference == reference)
             return HomeResearchDetail(summary: summary, question: question,
                                       answer: summary.status == .completed ? answer : nil)
-        }, cancel: { _ in throw CancellationError() })
+        }, cancel: { reference in
+            try #require(cancelAfterConfirmation && !cancellation.recorded)
+            try #require(reference == snapshot().research?.first?.reference)
+            let inspect = try #require(cancellation.inspect)
+            try await inspect()
+            workspace.state.tasks[0].status = .cancelled
+            workspace.state.tasks[0].updatedAt = .now
+            workspace.state.revision += 1
+            cancellation.recorded = true
+            return try #require(snapshot().research?.first)
+        })
         let api = HomeAgentAPI(fetch: { snapshot() }, action: { _ in throw CancellationError() },
                                claim: { _ in throw CancellationError() }, research: research)
         workspace.home.connect(workspaceID: id, deviceID: device.id, revision: state.revision, api: api, notices: .disabled)
@@ -139,7 +155,7 @@ struct HomeResearchScreensTests {
             defer { home.contentView = nil; home.close() }
             try await capture(home, in: directory, name: prefix + step, control: "home-research")
         }
-        try await showHome("home")
+        if !cancelAfterConfirmation { try await showHome("home") }
 
         // Mount the production sheet separately so AppKit never orders it in.
         let draft = reading.research
@@ -157,17 +173,35 @@ struct HomeResearchScreensTests {
         func save(_ step: String, _ control: String) async throws {
             try await capture(sheet, in: directory, name: prefix + step, control: "home-research-" + control)
         }
-        try await save("question", "preview")
+        if cancelAfterConfirmation { try await Task.sleep(for: .milliseconds(250)) }
+        else { try await save("question", "preview") }
         try #require(reviewed == nil && confirmations == 0 && draft.canPrepare(in: workspace))
         try #require(control("home-research-preview", in: sheet, press: true))
         try await waitFor { draft.review != nil }
         let review = try #require(draft.review)
-        try await save("preview", "confirm")
+        if cancelAfterConfirmation { try await Task.sleep(for: .milliseconds(250)) }
+        else { try await save("preview", "confirm") }
         try #require(reviewed == review && confirmations == 0 && draft.canConfirm(review, in: workspace))
         try #require(control("home-research-confirm", in: sheet, press: true))
         try await waitFor { draft.selected(in: workspace) != nil && !draft.busy }
         let task = try #require(draft.selected(in: workspace))
         try #require(task.status == .running && confirmations == 1)
+        if cancelAfterConfirmation {
+            // Enter the same handler as the destructive confirmation button,
+            // without ordering an AppKit alert or sending keys to the user.
+            cancellation.inspect = {
+                try #require(draft.cancelling && draft.selected(in: workspace)?.status == .running)
+                try await save("cancelling", "progress")
+            }
+            defer { cancellation.inspect = nil }
+            await draft.cancel(task.reference, in: workspace)
+            try #require(cancellation.recorded && !draft.cancelling && confirmations == 1)
+            try #require(draft.selected(in: workspace)?.status == .cancelled)
+            try await save("cancelled", "open")
+            #expect(!control("home-research-cancel", in: sheet))
+            #expect(reading.draft == privateDraft && draft.report(in: workspace)?.answer == nil)
+            return
+        }
         try await save("running", "cancel")
         try #require(draft.report(in: workspace)?.question == question)
         try #require(control("home-research-close", in: sheet, press: true))
@@ -192,6 +226,11 @@ struct HomeResearchScreensTests {
         try await waitFor { !destination.opened.isEmpty }
         #expect(destination.opened == [original])
         #expect(reading.draft == privateDraft && confirmations == 1 && workspace.state.metrics.requests == 0)
+    }
+
+    @MainActor private final class CancellationProbe {
+        var inspect: (@MainActor () async throws -> Void)?
+        var recorded = false
     }
 
     @MainActor private final class DestinationProbe {
