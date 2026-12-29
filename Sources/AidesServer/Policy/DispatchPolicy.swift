@@ -21,6 +21,9 @@ struct DispatchPolicy: Sendable {
     var lookupDeadline: ContinuousClock.Instant?
     var clock = LookupClock()
     var subagent: SubagentDispatch?
+    // The host re-derives this bounded view from the accepted message at
+    // every authorization check. The planner cannot supply replacement text.
+    var subagentSource: String?
 
     func checkDeadline() throws {
         if let lookupDeadline, clock.now() >= lookupDeadline { throw LookupTimedOut() }
@@ -139,6 +142,22 @@ struct DispatchPolicy: Sendable {
         }
     }
 
+    private func matchesAcceptedMessage(_ state: ServerState) throws -> Bool {
+        let message = plan.input.currentMessage
+        guard message.sourceMessageID == claim.origin else { return false }
+        guard subagent?.id != nil else {
+            return subagentSource == nil && LocalImport.digest(Data(message.text.utf8)) == claim.run.inputDigest
+        }
+        guard let pin = state.context.requests[claim.run.id],
+              let chat = state.app.chats.first(where: { $0.id == claim.chatID }) else { return false }
+        let original = try claim.run.acceptedInput(in: chat, request: pin).message
+        guard original.id == claim.origin, LocalImport.digest(Data(original.text.utf8)) == claim.run.inputDigest,
+              subagentSource == nil || !plan.input.blocks.contains(where: { $0.kind == .reference })
+        else { return false }
+        let expected = try SubagentMessage(original.text).project(source: subagentSource)
+        return expected.utf8.elementsEqual(message.text.utf8)
+    }
+
     private func checkPurpose(_ state: ServerState) throws {
         let input = plan.input
         let pin = state.context.requests[claim.owner.taskID]
@@ -167,8 +186,7 @@ struct DispatchPolicy: Sendable {
                       input.blocks.isEmpty, input.attachments.isEmpty, input.userUpdates.isEmpty,
                       input.preference == nil else { throw invalid }
             }
-            guard input.currentMessage.sourceMessageID == claim.origin,
-                  LocalImport.digest(Data(input.currentMessage.text.utf8)) == claim.run.inputDigest,
+            guard try matchesAcceptedMessage(state),
                   model.kind.isLocal || (input.attachments.isEmpty && !input.localOnly),
                   pin == nil || (plan.dependencies.taskID == claim.run.id &&
                       plan.dependencies.attemptID == claim.owner.attemptID &&

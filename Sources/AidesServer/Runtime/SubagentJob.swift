@@ -12,6 +12,7 @@ struct SubagentJob: Sendable {
     var progress: SubagentProgress
     let material: Material
     var goal: String
+    var messageSource: String?
     var locations = Set<SourceLocation>()
     var previous: SubagentProtocol.Report?
     var result: SubagentProtocol.Report?
@@ -73,7 +74,14 @@ struct SubagentSession: Sendable {
             deps.blocks[block.citation] = uses
             blocks.append(block)
         }
-        let input = ModelContext(applicationInstructions: instructions, currentMessage: parent.input.currentMessage)
+        var message = parent.input.currentMessage
+        if let job {
+            let input = SubagentMessage(message.text)
+            guard input.allows(goal: job.goal, source: job.messageSource) else { throw SubagentProtocol.Invalid() }
+            message = .init(role: .user, text: try input.project(source: job.messageSource),
+                            localOnly: message.localOnly, sourceMessageID: message.sourceMessageID)
+        }
+        let input = ModelContext(applicationInstructions: instructions, currentMessage: message)
         let fitted = try ContextBudget(model: model, purpose: .lookup).fit(input, blocks: blocks, scores: [:])
         var trace = ContextTrace()
         try deps.fit(fitted, trace: &trace)
@@ -82,6 +90,7 @@ struct SubagentSession: Sendable {
         let digest = try TaskBasis.fingerprint([TaskBasis.fingerprint(parent.trace.sources),
                                                LocalImport.digest(Data(try fitted.reviewableText().utf8))])
         policy.subagent = .init(id: job?.progress.id, round: round, digest: digest)
+        policy.subagentSource = job?.messageSource
         policy.clock = runtime.clock
         policy.lookupDeadline = min(deadline, runtime.clock.now() + .seconds(35))
         return policy

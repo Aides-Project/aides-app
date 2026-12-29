@@ -397,12 +397,15 @@ struct SubagentIntegrationTests {
             if instructions.contains("Read-only subagent") {
                 let north = content.contains("Compute north rate")
                 #expect(north != content.contains("Compute south rate"))
+                let posted = String(decoding: body, as: UTF8.self)
+                #expect(posted.contains(north ? "21 of 30" : "20 of 24"))
+                #expect(!posted.contains(north ? "20 of 24" : "21 of 30"))
                 return north ? #"{"report":"North rate 70%","quotes":["21 of 30"]}"#
                     : #"{"report":"South rate 83.3%","quotes":["20 of 24"]}"#
             }
             if instructions.contains("Subagent coordinator") { return #"{"action":"wait"}"# }
             if instructions.contains("\"spawn\"") {
-                return #"{"spawn":[{"goal":"Compute north rate","source":"message"},{"goal":"Compute south rate","source":"message"}]}"#
+                return #"{"spawn":[{"goal":"Compute north rate","source":"I1"},{"goal":"Compute south rate","source":"I2"}]}"#
             }
             #expect(content.contains("North rate 70%") && content.contains("South rate 83.3%"))
             return "South 20/24 exceeds north 21/30."

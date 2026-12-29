@@ -32,7 +32,7 @@ extension SubagentSession {
         let plan = try policy(job: job, round: job.progress.round, instructions: instructions,
                               packet: SubagentProtocol.json(job.update), references: references)
         let output = try await receive(plan)
-        let sources = references.isEmpty ? [("message", parent.input.currentMessage.text)]
+        let sources = references.isEmpty ? [(job.messageSource ?? "message", plan.plan.input.currentMessage.text)]
             : references.map { ($0.citation, $0.text) }
         return try SubagentProtocol.report(output, sources: sources, local: model.kind.isLocal)
     }
