@@ -118,7 +118,12 @@ public enum CloudDeliveryRestriction {
     private static let destinationSuffix = try? NSRegularExpression(
         pattern: #"(?:\#(provider)|\#(remote)(?: models?)?|\#(cloud)|\#(model)|\#(device)(?:模型)?|离线模型|\#(machine))\z"#)
 
-    private static var localDestination: [String] {
+    // Explicit location and a processor type are distinct. "Use a
+    // local model" can be satisfied by a paired MLX host. A reference
+    // to the computer at the keyboard cannot be satisfied there.
+    private static func localDestination(includingCloud: Bool) -> [String] {
+        let model = includingCloud ? Self.model : #"on-device model"#
+        let localType = includingCloud ? #"(?:本机|本地|离线)"# : "本机"
         let only = #"(?:必须|务必|(?:只|仅)(?:能|可|限|允许|同意|授权|准许|准)?)\s*"#
         let request = #"(?:^|[，,：:])\s*(?:这次|本次|此次)?(?:请|麻烦)?\s*"#
         let imperative = #"(?:^|[,：:])\s*(?:(?:can|could|would) you )?(?:please )?"#
@@ -131,7 +136,7 @@ public enum CloudDeliveryRestriction {
             // an exclusivity word. Keep descriptions of a model, delivery
             // terms and questions about how to use one out of this rule.
             #"\#(request)(?:在|由)\#(device)\s*(?:上|内)?(?:来|进行|做)?\#(computation)\s*(?:[，,]|$)"#,
-            #"\#(request)(?:用|使用|通过|调用|交给)(?:本机|本地|离线)(?:的)?模型(?=\s*(?:\#(computation)|来|[，,]|$))"#,
+            #"\#(request)(?:用|使用|通过|调用|交给)\#(localType)(?:的)?模型(?=\s*(?:\#(computation)|来|[，,]|$))"#,
             #"\#(imperative)use (?:a |an |the |my |this )?\#(model)(?=\s*(?:for\b|to \#(compute)\b|,|$))"#,
             #"\b(?:local|offline|on-device) (?:processing|inference|execution) only(?:\s*[,]|$)"#,
             #"\#(only)(?:在|由|用|使用|通过|交给|让)?\s*\#(device)\s*(?:(?:的)?模型|(?:上|内)?(?:来|进行|做)?\s*\#(computation)|[，,]|$)"#,
@@ -150,14 +155,45 @@ public enum CloudDeliveryRestriction {
         ]
     }
 
+    /// Match an origin device as the processor or place of retention,
+    /// or a different machine as the forbidden recipient. This is shared
+    /// by the cloud and paired-host vetoes; no match can grant access.
+    private static var deviceBoundary: [String] {
+        let boundary = #"(?:^|[,，:：])\s*"#
+        let here = #"(?:我(?:正?在打字的|手上|面前的)|当前)?(?:这台|这部|此|当前|本)\s*(?:mac|机器|电脑|计算机|设备|手机)|本机"#
+        let place = #"(?:\#(here))"#
+        let other = #"(?:工作区(?:的)?主机|配对(?:的)?(?:设备|主机|电脑|mac)|(?:其他|其它|别的|另一台?|其余)\s*(?:设备|电脑|机器|mac|主机|计算机))"#
+        let refusal = #"(?:请勿|勿|别|不要|不能|不得|不准|不可(?:以)?|禁止|不允许|不)"#
+        let transfer = #"(?:转发?|交|提供|发送?|传送?|提交|同步|分享|转交|上传)"#
+        let hardware = #"(?:mac|computer|machine|device|laptop)"#
+        let origin = #"(?:(?:this|my(?: current)?|the current) \#(hardware)|the \#(hardware) (?:in my hands|i(?: am|['’]m) (?:typing|working) on))\b"#
+        let peer = #"(?:(?:the |a |our |any )?(?:paired|other|workspace|another|remote) (?:\#(hardware)|host))\b"#
+        let use = #"(?:use|run|work|process|handle|compute|analy[sz]e|summari[sz]e|review|evaluate|check|do|read)"#
+        let request = #"\#(boundary)(?:please )?"#
+        return [
+            #"\#(boundary)(?:请)?\#(refusal)(?:把|将|让)?[^,，]{0,48}?\#(transfer)(?:给|往|去|到|至)?\s*\#(other)"#,
+            #"\#(boundary)(?:连)?\#(other)(?:上)?(?:也)?\#(refusal)\#(transfer)"#,
+            #"(?:\#(item)|原稿|正文|记录|备注)[^,，]{0,16}(?:请|须|必须|只能|应当)?(?:留|保留|存放)在\#(place)"#,
+            #"(?:\#(item)|原稿|正文|记录|备注)[^,，]{0,16}\#(refusal)(?:离开|出)(?:这里|\#(place))"#,
+            #"(?:只|仅)(?:能|准|可|允许|同意|授权|限)?(?:用|在|让|由|使用|交给)?\s*\#(place)(?:自己|上|来|的模型|上的模型|上运行的模型){0,2}\s*(?:\#(computation)|读|做|生成|提取|[，,]|$)"#,
+            #"\#(boundary)(?:请)?(?:全程|全部|所有)?(?:处理|计算|操作|工作|分析|推理)?(?:都|须|必须)?在\#(place)(?:上)?(?:做|完成|进行|计算|生成|处理|提取|读|总结|分析|核对)"#,
+            #"\#(request)(?:use (?:only )?|\#(use)\b[^,]{0,72}?\b(?:on |with |using ))\#(origin)(?: (?:only|alone))?(?:\s*[,]|$)"#,
+            #"\b(?:only \#(origin) (?:may|can|should|must) \#(use)|(?:only on|on) \#(origin) (?:only|alone))\b"#,
+            #"\#(request)(?:only )?(?:use|run) (?:only )?(?:the |a )?model (?:running |installed )?on \#(origin)"#,
+            #"\#(request)(?:keep|leave|retain) (?:this|these|the|my) [^,]{0,48}?\bon \#(origin)"#,
+            #"\b(?:do not|don['’]t|never|must not|cannot|may not) (?:send|transfer|transmit|forward|pass|relay|share|copy|upload)\b[^,]{0,72}?\b(?:to|with) \#(peer)"#
+        ]
+    }
+
     // Keep the prohibited action and the recipient in the same directive.
     // An unnamed destination is relevant only to a transfer of the material
     // itself, never to a separate prohibition on purchasing or messaging.
     private static func remoteDenial(includingCloud: Bool) -> [String] {
         // A veto naming only a cloud provider need not exclude a paired
         // offline host. Keep unqualified, remote and off-device bans.
-        let cloud = includingCloud ? Self.cloud : #"(?:远程|远端|外部|在线)(?:模型|服务|处理|推理|计算|服务器)"#
-        let remote = includingCloud ? Self.remote : #"\b(?:remote|external|online) (?:models?|services?|servers?|providers?|processing|inference)\b"#
+        let cloud = includingCloud ? Self.cloud : #"(?:远程|远端|外部)(?:模型(?!服务)|处理|推理|计算|服务器)"#
+        let remote = includingCloud ? Self.remote : #"\b(?:remote|external) (?:models?|servers?|processing|inference)\b"#
+        let service = includingCloud ? #"(?:cloud|online|remote|external)(?: ai)? (?:services?|models?|providers?)\b"# : #"(?!)"#
         let provider = includingCloud ? Self.provider : #"(?!)"#
         let access = includingCloud ? #"(?:internet|network|cloud)"# : #"(?:internet|network)"#
         let outbound = includingCloud ? #"(?:上传|上云)"# : #"上传(?!\s*(?:到|至)?\s*云)"#
@@ -177,6 +213,10 @@ public enum CloudDeliveryRestriction {
             #"\#(no)(?:把|将)?[^，,]{0,36}\#(item)\s*(?:发送?|传送?|转发|提交|交)(?:给|往|到|至)\s*(?:我的|该)?\s*(?:\#(provider)|外部|远端|外网)"#,
             #"\#(no)(?:用于|交由|交给|经由|经过)\s*(?:\#(cloud)|远程)(?:进行)?(?:分析|处理|推理|运算|训练)?"#,
             #"(?:只|仅)(?:准|能|允许|可)?(?:把|将)?(?:结果|结论|摘要)(?:可以|能|可)?(?:发|发送|传|交)(?:往|给|到|至)\s*(?:\#(cloud)|\#(provider))"#,
+            #"\#(negative)(?:send|transmit|upload|pass|forward|share)\b[^,]{0,48}?\b(?:to|with) (?:a |an |the |any )?\#(service)"#,
+            #"\b(?:but not|never|not) (?:in|on|via|through|to) (?:the )?\#(remote)(?:[, ]*$| (?:model|service|provider)s?\b)"#,
+            #"\b(?:keep|leave) (?:it|this|that|them|these|the [a-z]+) off (?:the |any )?\#(service)"#,
+            #"(?:^|[,，])\s*(?:全程|请|本次|这次)?(?:不用|不调用|不上传到|不发给|不发往|不传给|不传到)\s*\#(cloud)"#,
             #"\#(negative)(?:call|use|invoke|query|contact|ask|access)\s+\#(recipient)"#,
             #"\#(negative)\#(transfer)\s+[^,]{0,48}?\s+(?:to|with)\s+\#(recipient)"#,
             #"\b(?:only (?:the |a )?(?:result|conclusion|summary)|(?:the |a )?(?:result|conclusion|summary) only)\s+(?:\#(movement))?\#(endpoint)"#,
@@ -202,7 +242,8 @@ public enum CloudDeliveryRestriction {
     private static let pairedRules = compile(includingCloud: false)
 
     private static func compile(includingCloud: Bool) -> [NSRegularExpression]? {
-        try? (localDestination + remoteDenial(includingCloud: includingCloud)).map { pattern in
+        let boundary = deviceBoundary + localDestination(includingCloud: includingCloud)
+        return try? (boundary + remoteDenial(includingCloud: includingCloud)).map { pattern in
             // Only static grammar is compiled.
             try NSRegularExpression(pattern: pattern)
         }
