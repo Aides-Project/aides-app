@@ -145,7 +145,7 @@ struct SubscriptionRecall {
     /// elliptical response to the last message. A short question need not
     /// replace that decision. It never becomes evidence by proximity.
     private enum UserDecision {
-        private static func assertion(_ text: String) -> String? {
+        static func assertion(_ text: String) -> String? {
             guard text.utf8.count <= 512, RecallPolicy.direct(text) == text,
                   !text.contains(where: { "?？\n".contains($0) }),
                   !TurnOmission.hasNegativeScope(text), !TaskContext.startsScope(text) else { return nil }
@@ -193,6 +193,117 @@ struct SubscriptionRecall {
                   RecallPolicy.direct(body) == body, !HistoryQuery(body).hasIdentifier,
                   !TurnOmission.hasNegativeScope(body), !TaskContext.startsScope(body) else { return false }
             return !body.lowercased().contains(/另[一外]|别的|换个|决定|选择|改用|撤回|取消|\b(?:another|different|other|decision|choose|chose|choice|cancel|withdraw|instead)\b/)
+        }
+    }
+
+    /// An exact identifier is an anchor, not a verdict. A request, a
+    /// suggestion and the user's answer to it are different evidence.
+    /// Match only a short continuation of the same numbered exchange.
+    private struct DecisionThread {
+        let phrases: Set<[String]>
+        let repeated: Bool
+        let proposed: Bool
+        let declarative: Bool
+
+        init?(at i: Int, anchors: Set<Int>, turns: [[Message]], question: String) {
+            let root = turns[i][0].text
+            guard root.utf8.count <= 512, RecallPolicy.direct(root) == root,
+                  !TaskContext.historical(question), !TaskContext.startsScope(root),
+                  !TurnOmission.hasNegativeScope(root), !root.contains(/\n|[;；]/) else { return nil }
+            declarative = UserDecision.assertion(root) != nil
+            repeated = anchors.contains(i - 1) && UserDecision.assertion(turns[i - 1][0].text) != nil
+            guard declarative || repeated || root.last == "?" || root.last == "？" else { return nil }
+            let answer = turns[i][1].text
+            proposed = answer.utf8.count <= 384 && RecallPolicy.direct(answer) == answer &&
+                !answer.contains(/\n|[;；]|\b(?:or|either)\b|或者|还是/.ignoresCase()) &&
+                HistoryQuery(answer).identifiers.isSubset(of: HistoryQuery(root).identifiers) &&
+                answer.contains(/\b(?:i|we) (?:suggest|recommend|propose)\b|我(?:们)?(?:建议|推荐)/.ignoresCase())
+            phrases = Self.phrases(question).intersection(Self.phrases(root))
+        }
+
+        // Require the same whole words in the question AND in the keyed
+        // user turn. Preserve order. Three adjacent Han bigrams overlap.
+        private static func phrases(_ text: String) -> Set<[String]> {
+            let words = HistoryQuery.orderedWords(text)
+            let content = Set(HistoryQuery(text).searchTerms)
+            var found = Set<[String]>()
+            for i in words.indices {
+                let length = words[i].first?.isASCII == true ? 2 : 3
+                guard i + length <= words.count else { continue }
+                let span = words[i..<(i + length)]
+                guard span.allSatisfy({ content.contains($0) && !$0.contains(where: \.isNumber) }) else { continue }
+                found.insert(Array(span))
+            }
+            return found
+        }
+
+        // A new name in a follow-up can change the owner of the decision.
+        // Never use the occurrence of a known noun in a longer unrelated
+        // question to connect a later, otherwise unbound statement.
+        private func continuesSubject(_ text: String) -> Bool {
+            guard !phrases.isEmpty, !phrases.isDisjoint(with: Self.phrases(text)) else { return false }
+            if text.first?.unicodeScalars.first?.properties.isIdeographic == true {
+                let start = HistoryQuery.orderedWords(text).prefix(3)
+                return phrases.contains(Array(start))
+            }
+            return !text.dropFirst().contains(/\b[A-Z][a-z]+\b/)
+        }
+
+        /// The content of an intervening question is never needed just
+        /// to check continuity. Verify its grant like other dependencies.
+        func response(after i: Int, from start: Int, turns: [[Message]]) -> Int? {
+            guard start < i + 4 else { return nil }
+            for j in start..<min(i + 4, turns.count) {
+                let pair = turns[j], user = pair[0], text = user.text
+                let elapsed = user.createdAt.timeIntervalSince(turns[i][1].createdAt)
+                guard (0...86400).contains(elapsed), text.utf8.count <= 240, pair[1].text.utf8.count <= 768,
+                      RecallPolicy.direct(text) == text, !HistoryQuery(text).hasIdentifier,
+                      !TaskContext.startsScope(text), TurnOmission(text) == nil,
+                      !text.contains(/\n|[;；]|\b(?:other|another|different|else|someone|their|his|her|theirs)\b|其他|另外|别的|他[的们]|她[的们]/.ignoresCase()),
+                      !text.contains(/\b(?:for|of|by|to|from) [A-Z][a-z]+\b/) else { return nil }
+                let same = continuesSubject(text)
+                if UserDecision.question(text) {
+                    guard same else { return nil }
+                    continue
+                }
+                // A past cancellation with no object other than the choice
+                // is evidence. No free-form operand or addressed exclusion
+                // can pass this test. The current request's veto was checked
+                // before any candidate, independently of this content.
+                if repeated, Self.withdrawal(text.lowercased()) { return j }
+                guard let line = UserDecision.assertion(text) else { return nil }
+                if proposed, j == i + 1, Self.answersProposal(line) { return j }
+                guard declarative && !phrases.isEmpty || repeated || start > i + 1 else { return nil }
+                // A short demonstrative binds only within the current
+                // chain. Do not infer a change from an assistant claim.
+                if Self.amendsPrior(line) || UserDecision.refersBack(text) { return j }
+                guard same else { return nil }
+                if UserDecision.commitment(text) || TaskContext.amendment(text) ||
+                    line.contains(/\b(?:instead|replace|drop|switch|withdraw|retract)\b|改[成用为]|换[成用为]|还是|不算|作废|撤[销回]/) {
+                    return j
+                }
+                guard !line.contains(/[。.!！].+\S/) else { return nil }
+            }
+            return nil
+        }
+
+        private static func answersProposal(_ text: String) -> Bool {
+            text.wholeMatch(of: /(?:(?:(?:yes|no),?\s+)?(?:let['’]s (?:not )?go with|(?:i|we) (?:accept|reject|decline)) (?:that|it|this)(?: (?:one|proposal))?|(?:就)?按这(?:个|样)(?:办|做)|这(?:个)?(?:方案|建议)我(?:不)?(?:同意|接受))[.!。！]?/) != nil
+        }
+
+        private static func withdrawal(_ text: String) -> Bool {
+            // A second clause may qualify the change, never establish
+            // the reference on its own. Retain it verbatim or abstain.
+            let clauses = text.split { "。.!！,，".contains($0) }.map { $0.trimmingCharacters(in: .whitespaces) }
+            guard let head = clauses.first else { return false }
+            guard head.wholeMatch(of: /(?:scratch|drop|withdraw|retract) (?:that|it)|(?:刚才|之前|原来)(?:那|这)个先?(?:不算|取消|作废)(?:了)?/) != nil else { return false }
+            if clauses.count == 1 { return true }
+            guard clauses.count == 2 else { return false }
+            return clauses[1].wholeMatch(of: /(?:it(?:['’]s| is) )?(?:still )?(?:open|unsettled|undecided|pending)|(?:还|暂时)?(?:没|未)(?:有)?(?:定|决定|确定)/) != nil
+        }
+
+        private static func amendsPrior(_ text: String) -> Bool {
+            withdrawal(text) || text.wholeMatch(of: /(?:(?:actually,?\s+)?make (?:it|that) [\p{L}\d-]+(?: [\p{L}\d-]+)?|(?:那|这次)?(?:就)?改[用成为][\p{L}\d]{1,12}吧?)[.!。！]?/) != nil
         }
     }
 
@@ -256,23 +367,26 @@ struct SubscriptionRecall {
         guard anchors.count <= 4 else { emit(.groupBudget); return nil }
         var matches = anchors
         for i in anchors.sorted() {
+            let thread = identifiers.isEmpty ? nil :
+                DecisionThread(at: i, anchors: anchors, turns: turns, question: direct)
             var active = !identifiers.isEmpty && UserDecision.commitment(turns[i][0].text)
             var j = i + 1
             while j < turns.count, !anchors.contains(j) {
-                var next = j
-                if active, UserDecision.question(turns[j][0].text), j + 1 < turns.count,
+                let continuation = thread?.response(after: i, from: j, turns: turns)
+                var next = continuation ?? j
+                if continuation == nil, active, UserDecision.question(turns[j][0].text), j + 1 < turns.count,
                    !anchors.contains(j + 1), UserDecision.refersBack(turns[j + 1][0].text) {
                     next += 1
                 }
                 let user = turns[next][0]
                 let text = user.text
-                let previousDecision = active && UserDecision.refersBack(text)
+                let previousDecision = continuation != nil || active && UserDecision.refersBack(text)
                 if previousDecision {
                     let elapsed = user.createdAt.timeIntervalSince(turns[j - 1][1].createdAt)
                     guard (0...86400).contains(elapsed) else { emit(.staleRevision, order[user.id]); return nil }
-                    if next != j {
-                        checked.insert(j)
-                        emit(.interveningQuestion, order[turns[j][0].id])
+                    for middle in j..<next {
+                        checked.insert(middle)
+                        emit(.interveningQuestion, order[turns[middle][0].id])
                     }
                     checked.formUnion([i, next])
                     emit(.decisionUpdate, order[user.id])

@@ -390,6 +390,11 @@ extension TurnSession {
             // many times an assistant repeats a value in the visible tail.
             if history.recalledGroup.count == 2 {
                 instructions += "\nOne earlier exchange was retrieved with a gap after it. It establishes only what was said then. If asked what still stands, require subsequent user confirmation or a relevant verified receipt. Otherwise report the historical wording as such, say later turns are missing, and invite the user to select the relevant part of this chat."
+            } else if !history.recalledGroup.isEmpty {
+                // Six pairs include at least one outside the last six.
+                // A discontinuity may follow several otherwise related
+                // exchanges, even a repeated question on the same ID.
+                instructions += "\nThe retrieved exchanges are not continuous. Separate the user's decisions from proposals, requests to restate them and assistant summaries. Follow a change or withdrawal only for the same subject. For a current decision, if only an old choice and later restatements support it, describe it as historical and ask for the missing exchange. For an original version, use its own wording."
             }
         }
         if !lookup, selected.contains(where: { $0.kind == .instruction }) {

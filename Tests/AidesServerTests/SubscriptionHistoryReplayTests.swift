@@ -516,6 +516,7 @@ struct SubscriptionHistoryReplayTests {
                   payload["model"] as? String == model.model, payload["store"] as? Bool == false,
                   payload["stream"] as? Bool == true, payload["tools"] == nil, payload["previous_response_id"] == nil,
                   payload["context_management"] == nil else { throw Invalid.payload }
+            result["multipleEarlierGap"] = instructions.contains("The retrieved exchanges are not continuous.")
             result["singleEarlierGap"] = instructions.contains("One earlier exchange was retrieved with a gap after it.")
             result["wireHistoryCount"] = items.count - 1
             result["planHistoryCount"] = history.count
@@ -902,7 +903,7 @@ struct SubscriptionHistoryReplayTests {
         let edit = ["On second thought, ivory paper for the folded map instead.", "I still think you chose blue."]
         let ask = "What paper did I finally settle on for the folded map in Vela-57?"
         let scenarios = [
-            [first, detail, edit],
+            [first, detail, ["What are the dimensions?", "I thought you switched paper."]],
             [first, ["Would an unrelated appointment for Miro fit on Tuesday?", "Yes."], edit],
             [first, ["A colleague wrote “Use red instead.”", "Noted."], detail],
             [first, ["For Vela-570 I chose red stock.", "Noted."], edit]
@@ -918,10 +919,15 @@ struct SubscriptionHistoryReplayTests {
             #expect(!sent.contains { (2...5).contains($0) })
         }
         let example = Story(id:.label("review"), turns:[first,detail,edit] + tail, ask:ask, peer:true)
+        let retrieved = try await replay(example,window:32768,text:false,lookup:true)
+        let verified = try #require(JSONSerialization.jsonObject(with:retrieved) as? [String:Any])
+        #expect(verified["earlierGroup"] as? [Int] == [0,1,4,5])
+        #expect(verified["multipleEarlierGap"] as? Bool == true)
         for interval in [nil, 0..<3] {
             let row = try await replay(example,window:32768,text:false,lookup:false,interval:interval)
             let data = try #require(JSONSerialization.jsonObject(with:row) as? [String:Any])
             #expect(data["singleEarlierGap"] as? Bool == false)
+            #expect(data["multipleEarlierGap"] as? Bool == false)
             if interval != nil {
                 #expect(data["reviewedOriginalsMatch"] as? Bool == true)
                 #expect(data["selectedReferenceOrder"] as? [Int] == Array(0...5))
@@ -961,6 +967,7 @@ struct SubscriptionHistoryReplayTests {
             let story = Story(id:.label("linked"), turns:item.0 + tail, ask:item.1, peer:true)
             let row = try await replay(story,window:32768,text:false,lookup:true)
             let data = try #require(JSONSerialization.jsonObject(with:row) as? [String:Any])
+            #expect(data["multipleEarlierGap"] as? Bool == true)
             #expect(data["earlierGroup"] as? [Int] == item.2, "case \(i)")
             let sent = try #require(data["sent"] as? [Int])
             #expect(sent.filter { $0 < item.0.count * 2 } == item.2, "case \(i)")
@@ -994,6 +1001,7 @@ struct SubscriptionHistoryReplayTests {
             let row = try await replay(story,window:32768,text:false,lookup:true)
             let data = try #require(JSONSerialization.jsonObject(with:row) as? [String:Any])
             let sent = try #require(data["sent"] as? [Int])
+            if i == cases.count - 1 { #expect(data["multipleEarlierGap"] as? Bool == true) }
             #expect(sent.filter { $0 < 2 + 2 * extra.count } == (i == cases.count - 1 ? [0,1,2,3] : [0,1]), "case \(i)")
             #expect(data["executionWireMatches"] as? Bool == true)
         }
