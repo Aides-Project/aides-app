@@ -64,11 +64,15 @@ struct SubagentJob: Sendable {
         let round: Int
         let goal: String
         let status: String
+        let reason: SubagentProgress.Failure?
+        let source: SubagentProgress.Source
+        let sourceOrdinal: Int?
         let result: SubagentProtocol.Report?
         let previous: SubagentProtocol.Report?
     }
     var update: Update {
         .init(id: progress.ordinal, round: progress.round, goal: goal, status: progress.stage.rawValue,
+              reason: progress.failure, source: progress.source, sourceOrdinal: progress.sourceOrdinal,
               result: result, previous: previous)
     }
 }
