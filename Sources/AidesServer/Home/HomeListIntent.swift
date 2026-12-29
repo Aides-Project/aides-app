@@ -237,7 +237,7 @@ struct HomeListIntent {
 
     /// "I meant X" can repair a single slot but cannot tell two
     /// already-bound roles apart. Keep the same noun when replaying.
-    private var nominalCorrection: String? {
+    var nominalCorrection: String? {
         let expression = /(?:i (?:mean|meant)\s+|我?(?:指|说|问)(?:的)?是\s*)(.+)/
         guard let value = language.text.wholeMatch(of: expression) else { return nil }
         return HomeOverviewQuery.key(String(value.1))
@@ -517,7 +517,13 @@ extension ServerState {
         func applyStatus() -> Bool {
             guard let index = cursor.statusFilter else { return true }
             guard conversation.turns.indices.contains(index) else { return false }
-            let request = HomeListIntent(conversation.turns[index].question)
+            let text = conversation.turns[index].question
+            if let edit = HomeListAmendment(text, in: self), edit.role == nil {
+                guard let changed = edit.applying(to: base, in: self, caller: device) else { return false }
+                base = changed
+                return true
+            }
+            let request = HomeListIntent(text)
             if case .status(let states) = request.filterDirective {
                 guard !base.exact, !base.retryAdvice else { return false }
                 base.statuses = states
@@ -537,7 +543,11 @@ extension ServerState {
             if turn.updatesTarget(), let id = turn.request.assignedTarget, let name = homeOverviewDeviceName(id) {
                 answer = .named(HomeOverviewQuery.key(name))
             }
-            if turn.releasedRole != nil {
+            if let edit = HomeListAmendment(amendment, in: self) {
+                guard edit.role == .origin, let changed = edit.applying(to: base, in: self, caller: device)
+                else { return nil }
+                base = changed
+            } else if turn.releasedRole != nil {
                 guard let amended = turn.editing(.origin, of: base, in: self, caller: device) else { return nil }
                 base = amended
             } else if let answer, turn.request.topicClarification != nil {
@@ -560,7 +570,11 @@ extension ServerState {
             guard conversation.turns.indices.contains(index) else { return nil }
             let update = homeTurn(conversation.turns[index].question, initial: false)
             let answer = homeDeviceAnswer(update.request, caller: device)
-            if update.releasedRole != nil {
+            if let edit = HomeListAmendment(conversation.turns[index].question, in: self) {
+                guard edit.role == .target, let changed = edit.applying(to: base, in: self, caller: device)
+                else { return nil }
+                base = changed
+            } else if update.releasedRole != nil {
                 guard let amended = update.editing(.target, of: base, in: self, caller: device) else { return nil }
                 base = amended
             } else if update.request.topicClarification != nil ||

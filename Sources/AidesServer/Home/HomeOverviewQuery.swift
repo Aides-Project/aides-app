@@ -579,7 +579,7 @@ extension ServerState {
                           parent: (search: HomeOverviewQuery, scope: HomeOverviewScope)?,
                           page initial: HomeOverviewPage, scan initialScan: HomeOverviewScan,
                           previous: HomeOverviewScope? = nil, rechecking: Bool = false,
-                          excludingTitle: String? = nil) -> HomeOverviewPage {
+                          excludingTitle: String? = nil, replacingFilter: Bool = false) -> HomeOverviewPage {
             var page = initial
             var omitted: UUID?
             var duplicate = false
@@ -597,13 +597,18 @@ extension ServerState {
             if population.deviceRole != nil && origin == nil { return .init(.choose) }
             var proof = HomeOverviewScan(absolute: nil, start: 0)
             var original = HomeOverviewPage(.progress)
+            // A replacement can have disjoint membership. Validate the old
+            // and new searches in the same pass, resolving each allowed row once.
+            func qualifies(_ run: Run, _ search: HomeOverviewQuery, _ id: UUID?) -> Bool {
+                (search.statuses.isEmpty || search.statuses.contains(run.status))
+                    && (!search.recent || (earliest...now).contains(run.updatedAt))
+                    && search.accepts(context.requests[run.id], selected: id)
+                    && (run.status != .waiting || visible.contains(run.id))
+                    && (search.terms.isEmpty || index.mayMatch(search, run: run, in: self))
+            }
             let offsets = runs.indices.filter { offset in
                 let run = runs[offset]
-                return (population.statuses.isEmpty || population.statuses.contains(run.status))
-                    && (!population.recent || (earliest...now).contains(run.updatedAt))
-                    && population.accepts(context.requests[run.id], selected: origin)
-                    && (run.status != .waiting || visible.contains(run.id))
-                    && (population.terms.isEmpty || index.mayMatch(population, run: run, in: self))
+                return qualifies(run, population, origin) || (replacingFilter && qualifies(run, query, selected))
             }.sorted { a, b in
                 runs[a].updatedAt == runs[b].updatedAt ? a > b : runs[a].updatedAt > runs[b].updatedAt
             }
@@ -615,7 +620,12 @@ extension ServerState {
                       let task = homeOverviewTask(at: offset, device: device, now: now, chatIndex: chat) else { continue }
                 let candidate = item.map { row($0, resolved: task) } ?? .init(item: nil, task: task)
                 if case .task(let id) = population.exclusion, id == run.id { confirmed = true }
-                if parent != nil {
+                if replacingFilter {
+                    if qualifies(run, population, origin), matches(candidate, population, origin) {
+                        proof.add(candidate, to: &original, in: self)
+                    }
+                    guard qualifies(run, query, selected) else { continue }
+                } else if parent != nil {
                     guard matches(candidate, population, origin) else { continue }
                     proof.add(candidate, to: &original, in: self)
                     if let excludingTitle, task.title?.localizedCaseInsensitiveCompare(excludingTitle) == .orderedSame {
@@ -650,6 +660,29 @@ extension ServerState {
         }
 
         if turn.operation == .explanation { return .init(.general) }
+        if let record, bound == nil, let cursor = record.overviewCursor,
+           turn.operation == .progress, turn.writing == .none,
+           let edit = HomeListAmendment(question, in: self) {
+            guard record.pendingLookup == nil, record.pendingOrigin == nil,
+                  record.previousList == nil, record.lastWasDraft != true,
+                  record.generalIndices?.isEmpty != false, (record.generalTail ?? 0) == 0,
+                  let scope = record.overviewScope, !cursor.exceptions,
+                  let source = originalHomeSearch(cursor, in: conversation, device: device),
+                  let changed = edit.applying(to: source, in: self, caller: device)
+            else { return .unverifiedDevice() }
+            let selected = changed.resolveDevice(in: self, caller: device)
+            guard changed.deviceRole == nil || selected != nil else { return .unverifiedDevice() }
+            var page = HomeOverviewPage(.progress)
+            page.refreshedSearch = cursor.search
+            page.originFilter = edit.role == .origin ? conversation.turns.count : cursor.originFilter
+            page.targetFilter = edit.role == .target ? conversation.turns.count : cursor.targetFilter
+            page.statusFilter = edit.role == nil ? conversation.turns.count : cursor.statusFilter
+            page.deviceRole = changed.deviceRole
+            page.recent = changed.recent
+            page.restrictions = HomeSearchRestrictions(query: changed, selected: selected)
+            return projectTasks(changed, parent: (source, scope), page: page,
+                                scan: .init(absolute: nil, start: 0), replacingFilter: true)
+        }
         if let retained = turn.preservedRole {
             guard let prior = record?.overviewCursor?.restrictions, prior.role == .origin,
                   prior.device != nil, prior.assignedTarget != nil,
@@ -849,7 +882,9 @@ extension ServerState {
            query.countOnly || query.focus == .more || query.focus == .detail,
            let last = conversation.turns.last, last.tasks?.isEmpty != false,
            HomeListIntent(last.question).unspecifiedDeviceChange { return .unverifiedDevice() }
-        if !newTopic, !awaitingDevice, query.focus == .general,
+        if !newTopic, !awaitingDevice, dual, intent.nominalCorrection != nil,
+           !intent.bareDeviceAnswer(directDevice) { return .unverifiedDevice() }
+        if !newTopic, !awaitingDevice, query.focus == .general || (dual && intent.nominalCorrection != nil),
            intent.topicClarification != nil || (dual && intent.bareDeviceAnswer(directDevice)) {
             guard let cursor = saved, let scope = record?.overviewScope,
                   let selection = homeDeviceAnswer(intent, caller: device),

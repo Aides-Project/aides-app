@@ -96,6 +96,22 @@ struct HomeControlReplay {
         guard let text = action.question, !HomeReplyHistory.freshTopic(text) else { return nil }
         let turn = state.homeTurn(text, initial: false)
         let request = turn.request
+        if let amendment = HomeListAmendment(text, in: state) {
+            let required: Choice
+            switch amendment {
+            case .replace(.origin, _): required = .replaceOrigin
+            case .replace(.target, _): required = .replaceTarget
+            case .remove(.origin): required = .clearOrigin
+            case .remove(.target): required = .clearTarget
+            case .status: required = .requeryStatus
+            default: return nil
+            }
+            guard choice == required, turn.writing == .none, turn.operation == .progress,
+                  let changed = amendment.applying(to: base, in: state, caller: prior.device)
+            else { return nil }
+            return HomeSearchRestrictions(query: changed,
+                                          selected: changed.resolveDevice(in: state, caller: prior.device))
+        }
         guard turn.writing == .none, turn.operation == .progress, !request.quoted, !request.subject.ambiguous,
               !request.originClause.blocked, !request.invalidAssignment, choice == .keep || !request.subsetRequest,
               !turn.query.conflictingDeviceRoles, !request.language.negatesStatus,
@@ -304,6 +320,9 @@ extension HomeControlReplayTests {
     @Test func proposedEditRetainsExactlyTheOtherPredicates() async throws {
         let cases: [(String, HomeControlReplay.Choice, [String])] = [
             ("How many in total?", .keep, ["center"]),
+            ("Keep the other filters, switch the origin device to MacBook.", .replaceOrigin, ["right"]),
+            ("其余条件不变，目标换成 Studio。", .replaceTarget, ["left"]),
+            ("重新查询，把状态改为排队。", .requeryStatus, ["later"]),
             ("把发起设备改成 MacBook。", .replaceOrigin, ["right"]),
             ("Change the target filter to Studio.", .replaceTarget, ["left"]),
             ("Clear the origin filter.", .clearOrigin, ["center", "right"]),
@@ -326,6 +345,12 @@ extension HomeControlReplayTests {
         let cases: [(String, String, [[String: String]], String)] = [
             ("Change the target filter to Studio.", "replaceOrigin", [], "unverifiedEdit"),
             ("I meant Studio.", "replaceTarget", [], "unverifiedEdit"),
+            ("Keep everything else, change the origin to MacBook.", "replaceTarget", [], "unverifiedEdit"),
+            ("Keep everything else, change the target to Studio if it failed.", "replaceTarget", [], "unverifiedEdit"),
+            ("Change the target to Studio, change the origin to MacBook.", "replaceTarget", [], "unverifiedEdit"),
+            ("其他条件不变，不要解除目标限制。", "clearTarget", [], "unverifiedEdit"),
+            ("重新查询，把状态改为排队。", "requeryStatus", [["op":"startTask", "task":"later"]], "changed"),
+            ("其余条件不变，目标改为 Studio。", "replaceTarget", [["op":"pauseTaskSource", "task":"center"]], "changed"),
             ("Among those tasks, keep only the ones from MacBook.", "replaceOrigin", [], "unverifiedEdit"),
             ("排除来自 MacBook 的。", "replaceOrigin", [], "unverifiedEdit"),
             ("解除目标设备限制。", "clearTarget extra", [], "invalidResponse"),
