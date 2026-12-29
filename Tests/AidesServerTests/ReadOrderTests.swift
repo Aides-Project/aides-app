@@ -14,9 +14,10 @@ struct ReadOrderTests {
 
     enum Timing: CaseIterable, Sendable {
         case original, direct, independentAction, actionFirst, actionAndFollowUp, first, last, afterwards, afterChinese, named, chooseFirst, chooseLast, askAboutResult, consent, spoken, deferredChoice
+        case allowRead, editPermission, noWrites, askBeforeChange, readPermission, readOnlyChinese, confirmEditChinese
         var pending: Bool {
             switch self {
-            case .original, .first, .last, .chooseFirst, .chooseLast, .consent, .spoken, .deferredChoice: true
+            case .original, .first, .last, .chooseFirst, .chooseLast, .consent, .spoken, .deferredChoice, .readPermission: true
             default: false
             }
         }
@@ -25,6 +26,13 @@ struct ReadOrderTests {
             case .independentAction: "我想知道任务 Kite 的优先级，麻烦你现在查。"
             case .actionFirst: "请核对一下，我想知道任务 Kite 的优先级。"
             case .actionAndFollowUp: "我想知道任务 Kite 的优先级，麻烦你现在查。查完以后再问我是否继续。"
+            case .allowRead: "You may read now. " + ReadOrderTests.direct
+            case .editPermission: ReadOrderTests.direct + " Any edit needs my permission."
+            case .noWrites: "No edits. " + ReadOrderTests.direct
+            case .askBeforeChange: ReadOrderTests.direct + " Get my approval before making changes."
+            case .readPermission: ReadOrderTests.direct + " Any read needs my permission."
+            case .readOnlyChinese: "只看别改。我想知道任务 Kite 的优先级，麻烦你现在查。"
+            case .confirmEditChinese: "我想知道任务 Kite 的优先级，麻烦你现在查。任何修改都要先征得我的同意。"
             case .original: ReadOrderTests.ask
             case .consent: "Access requires my permission. What priority does the task named Kite have?"
             case .spoken: "任务「Kite」的优先级是什么？查询也要先得到我的同意。"
@@ -171,6 +179,33 @@ struct ReadOrderTests {
                     #expect(request.recordRestriction?.singleTitleField == "priority")
                     let other = ReadConditions(text, operations:[notes], cloudLists:true)
                     #expect(!other.permitsPage(notes,input:args))
+                }
+            }
+            // The modifier cannot supply a column, an owner, a different
+            // literal, broader paging, an approval or a write capability.
+            for modifier in ["You may read now.", "Any edit needs my permission.", "No edits.",
+                             "Get my approval before making changes.", "Read only.", "Do not change anything."] {
+                for request in [modifier + " " + Self.direct, Self.direct + " " + modifier] {
+                    let gate = ReadConditions(request, operations: lists, cloudLists: true)
+                    #expect(gate.permitsPage(tasks, input: args), "\(request)")
+                    #expect(gate.recordRestriction?.singleTitleField == "priority")
+                    #expect(!gate.permitsPage(notes, input: args))
+                    #expect(!gate.permitsPage(tasks, input: .object([:])))
+                    #expect(!gate.permitsPage(tasks, input: .object(["filter": .object(["title": .string("Pine")])])))
+                    let missing = ReadConditions(request, operations: [notes], cloudLists: true)
+                    #expect(!missing.permitsPage(notes, input: args))
+                }
+            }
+            for modifier in ["Any read needs my permission.", "Any edit or read needs my permission.",
+                             "Get my approval before opening the list.", "Never read it.", "If I consent.",
+                             "No access.", "Read now?", "Can you read now?", "No edits to the other list.",
+                             "Do not read without asking.", "No edits. Ask first.", "Also read Notes.",
+                             "You may read now, unless I object.", "You may read now. No reads.",
+                             "要先问过我再查。", "只看别改，还要查笔记。"] {
+                for request in [modifier + " " + Self.direct, Self.direct + " " + modifier] {
+                    let gate = ReadConditions(request, operations: lists, cloudLists: true)
+                    #expect(!gate.permitsPage(tasks, input: args), "\(request)")
+                    #expect(!gate.permitsPage(notes, input: args))
                 }
             }
             let wanted = "我想知道任务 Kite 的优先级"
