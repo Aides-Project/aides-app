@@ -111,5 +111,59 @@ struct MessageLocationTests {
             }
         }
     }
+    @Test(arguments: [false, true])
+    func reviewFilesAndLostReceipt(_ current: Bool) async throws {
+        let peer = try FollowWindowPeer()
+        defer { peer.close() }
+        peer.model = ModelProfile(name: "Synthetic MLX", kind: .mlx, endpoint: "", model: "fixture", downloadAvailable: true)
+        peer.state.models = [peer.model]
+        peer.state.supportsLocalSolo = current
+        peer.contextOptions = ContextOptions(revision: 8, items: [], supportsMessageOnly: true)
+        peer.state.chats[0].modelID = peer.model.id
+        peer.state.chats[0].messages = []
+        peer.state.tasks = []
+        let workspace = Workspace()
+        workspace.testingAppleRegistry = { AppleServiceRegistry([]) }
+        defer { workspace.stopTestPeer() }
+        try await ServerClient.$testSession.withValue(peer.session) {
+            try workspace.activateTestPeer(.init(state: peer.state, cursor: peer.cursor, progress: []), device: peer.device)
+            workspace.files.stop()
+            let id = peer.chat.id
+            let target = try #require(ChatTurnTarget(workspace, chat: peer.chat, model: peer.model))
+            workspace.chatRoutesSeen[id] = target.route
+            let restricted = Example.current.question
+            let files = [ChatFileAttachment(name: "synthetic.txt", text: "Sample date")]
+            try #require(ChatSendCheck.attachments(files, model: peer.model) == nil)
+            let opening = ChatRequest.opening(restricted, in: peer.chat, id: id, selection: nil, attached: true)
+            #expect(opening.title != restricted && !opening.automaticallyTitle)
+            #expect(!target.permitsOriginal(restricted, localHost: workspace.isLocalMode))
+            let rejected = await workspace.send(restricted, in: id, modelID: peer.model.id, approveCloud: false,
+                                                  attachments: files)
+            #expect(!rejected && peer.initialBodies.isEmpty && peer.contextRequests == 0)
+            #expect(workspace.pendingSubmission(in: id) == nil && workspace.error != nil)
+
+            // A previously allowed submission is awaiting readback. A
+            // restricted edit must not take its place, even with its files.
+            peer.loseAcknowledgement = true
+            peer.offlineReadback = true
+            let plain = Example.plain.question
+            let lost = await workspace.send(plain, in: id, modelID: peer.model.id, approveCloud: false)
+            let pending = try #require(workspace.pendingSubmission(in: id)?.request)
+            try #require(!lost && peer.initialSubmissions == [pending])
+            let previousReads = peer.readFailures
+            let options = peer.contextRequests
+            let edited = await workspace.send(restricted, in: id, modelID: peer.model.id, approveCloud: false)
+            let attached = await workspace.send(restricted, in: id, modelID: peer.model.id, approveCloud: false,
+                                                 attachments: files)
+            #expect(!edited && !attached && peer.initialSubmissions == [pending])
+            #expect(workspace.pendingSubmission(in: id)?.request == pending)
+            #expect(peer.readFailures == previousReads && peer.contextRequests == options)
+            peer.offlineReadback = false
+            let recovered = await workspace.send(plain, in: id, modelID: peer.model.id, approveCloud: false)
+            #expect(recovered && workspace.pendingSubmission(in: id) == nil)
+            #expect(peer.initialSubmissions == [pending])
+        }
+    }
+
 }
 #endif
