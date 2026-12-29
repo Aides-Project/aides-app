@@ -48,7 +48,7 @@ struct PersonalChoice {
         if english {
             if address.wholeMatch(of: /(?:my|our) (?:confirmed |final )?(?:choice|decision|selection) for (?:the )?<a> is [a-z-]+(?: [a-z-]+){0,4}[.!]?(?: (?:hold off on acting|do not act yet|planning only)[.!]?)?/) != nil ||
                 address.wholeMatch(of: /for (?:the )?<o>, (?:i|we)(?:'ve| have)? (?:chose|picked|selected|settled on) [a-z-]+(?: [a-z-]+){0,4} (?:for|as) (?:the )?<p>[.!]?(?: (?:planning only|do not act yet|(?:do not|don't) contact anyone)[.!]?){0,2}/) != nil { return .change }
-            let command = address.replacing(/^correction[.!,] /, with: "")
+            let command = address.replacing(/^correction[.!,][ ]/, with: "")
             if command.wholeMatch(of: /(?:change|switch|set) (?:the )?<a> to [a-z-]+(?: [a-z-]+){0,4}[.!]?/) != nil ||
                 command.wholeMatch(of: /(?:change to|make it|finalize|choose) [a-z-]+(?: [a-z-]+){0,4} (?:as|for) (?:the )?<a>[.!]?(?: do not act yet[.!]?)?/) != nil { return .change }
             if address.wholeMatch(of: /(?:what are|i'd like|suggest|give me|please suggest) two (?:other )?(?:options|alternatives) (?:for|to) (?:the )?(?:original )?<a>[.?]?/) != nil {
