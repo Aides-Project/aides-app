@@ -1,9 +1,11 @@
-"""Offline, concurrent ChatGPT subscription handoff for synthetic Tasks and Notes.
+"""Offline, concurrent subscription or OpenAI Responses handoff for synthetic Tasks and Notes.
 
 Run with a private CPU DEBUG AidesServerTests.xctest clone and its executable SHA-256.
 Each STEP line identifies one independent pending request. In a second terminal use
 'answer STEP_DIRECTORY' (exact UTF-8 on stdin) or 'fail STEP_DIRECTORY'. Any order
 is valid. --show-bodies also prints the corresponding HTTP JSON, never headers.
+--api selects the isolated API fixture. 'answer STEP_DIRECTORY --raw' accepts a
+complete UTF-8 Responses JSON body instead of visible text for an API STEP.
 DIAGNOSTIC with a nonzero exit is not a verified model exchange. In particular,
 grantRejected means the host refused the synthetic read-only authorization.
 No alternative permissions or model will be tried.
@@ -31,6 +33,8 @@ spec.loader.exec_module(home)
 PREFIX = "aides-subagents-"
 STEP = re.compile(r"step-([1-9][0-9]{0,2})-[A-F0-9]{8}(?:-[A-F0-9]{4}){3}-[A-F0-9]{12}")
 LIMIT = 65_536
+RAW_LIMIT = 2 * 1_048_576  # ModelTransport.maximumResponseBytes
+API_MODEL = "gpt-6.3-astra"
 SANDBOX = ["/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)(deny network*)"]
 
 
@@ -61,26 +65,97 @@ def valid_text(data, limit=LIMIT):
         return False
 
 
-def submit(path, data=None):
+def require_api_request(data):
+    # Reject a subscription-only bundle before advertising any API STEP.
+    request = json.loads(data)
+    if (not isinstance(request, dict)
+            or set(request) != {"model", "input", "instructions", "store", "max_output_tokens"}
+            or request["model"] != API_MODEL or request["store"] is not False
+            or type(request["max_output_tokens"]) is not int or not 1 <= request["max_output_tokens"] <= 131_072
+            or not isinstance(request["input"], list) or len(request["input"]) != 1
+            or not isinstance(request["instructions"], str) or not request["instructions"]):
+        raise SystemExit("Expected an offline OpenAI Responses request body.")
+    message = request["input"][0]
+    if not isinstance(message, dict) or set(message) != {"role", "content"} or message["role"] != "user":
+        raise SystemExit("Unexpected synthetic message role.")
+    content = message["content"]
+    if not content or not (isinstance(content, str) or isinstance(content, list) and all(
+            isinstance(block, dict) and set(block) == {"type", "text"} and block["type"] == "input_text"
+            and isinstance(block["text"], str) and block["text"] for block in content)):
+        raise SystemExit("Unexpected synthetic message content.")
+
+
+def raw_response(data):
+    if not data or not valid_text(data, RAW_LIMIT):
+        raise SystemExit("Expected a complete UTF-8 Responses body of at most 2 MiB.")
+    # A duplicate status or usage key could be interpreted differently by
+    # the host and the independent receipt check. Decline it before posting.
+    def unique(items):
+        fields = dict(items)
+        if len(fields) != len(items):
+            raise ValueError()
+        return fields
+
+    def invalid_number(_):
+        raise ValueError()
+
+    try:
+        response = json.loads(data.decode("utf-8"), object_pairs_hook=unique, parse_constant=invalid_number)
+    except (ValueError, RecursionError):
+        raise SystemExit("Expected a single Responses JSON object.") from None
+    if (not isinstance(response, dict) or not isinstance(response.get("status"), str)
+            or {"headers", "authorization", "api_key"}.intersection(k.lower() for k in response)):
+        raise SystemExit("Supply only a Responses JSON body, without HTTP headers.")
+    return response
+
+
+def verify_raw_receipt(response, frame):
+    # Validate provider outcomes against the exact body independently of
+    # the transport status. A delivered response can still hit the token cap.
+    def tag(value, known):
+        return value if value is None or value in known else "unknown"
+
+    usage = response.get("usage") or {}
+    details = response.get("incomplete_details") or {}
+    if not isinstance(usage, dict) or not isinstance(details, dict):
+        raise SystemExit("Invalid usage or stop details.")
+    output = usage.get("output_tokens_details") or {}
+    if not isinstance(output, dict):
+        raise SystemExit("Invalid output token details.")
+    status = tag(response["status"], ("completed", "incomplete", "failed", "in_progress", "cancelled", "queued"))
+    reason = tag(details.get("reason"), ("max_output_tokens", "content_filter"))
+    if frame.get("providerStatus") != status or frame.get("incompleteReason") != reason:
+        raise SystemExit("Provider outcome disagrees with the raw response.")
+    for name, n in (("inputTokens", usage.get("input_tokens")), ("outputTokens", usage.get("output_tokens")),
+                    ("reasoningTokens", output.get("reasoning_tokens"))):
+        if n != frame.get(name) or (n is not None and (type(n) is not int or type(frame[name]) is not int or n < 0)):
+            raise SystemExit("Token count disagrees with the raw response.")
+
+
+def submit(path, data=None, *, raw=False):
     if (path.parent.parent != home.PRIVATE or not re.fullmatch(PREFIX + r"[a-zA-Z0-9_-]{8,64}", path.parent.name)
             or not STEP.fullmatch(path.name)):
         raise SystemExit("Use an absolute directory printed after STEP.")
-    if data is not None and not valid_text(data):
+    if raw:
+        raw_response(data)
+    elif data is not None and not valid_text(data):
         raise SystemExit("Expected 1 to 65536 nonblank UTF-8 bytes without NUL.")
     with directory(path.parent) as root, directory(path.name, root) as fd:
         def check_open():
             if ({"summary.json", "diagnostic.json", "cancel"}.intersection(os.listdir(root))
-                    or {"response.txt", "failure.txt", "finished.txt"}.intersection(os.listdir(fd))):
+                    or {"response.txt", "response.json", "failure.txt", "finished.txt"}.intersection(os.listdir(fd))):
                 raise SystemExit("This request is closed.")
         check_open()
-        read_file(fd, "request.json")
+        body = read_file(fd, "request.json")
+        if raw:
+            require_api_request(body)
         # One persistent marker elects one writer across both answer and fail.
         os.mkdir("submitting", 0o700, dir_fd=fd)
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
         with os.fdopen(os.open("pending", flags, 0o600, dir_fd=fd), "wb") as out:
             out.write(b"fail" if data is None else data)
         check_open()
-        name = "failure.txt" if data is None else "response.txt"
+        name = "failure.txt" if data is None else ("response.json" if raw else "response.txt")
         os.rename("pending", name, src_dir_fd=fd, dst_dir_fd=fd)
     if data is not None:
         return sha256(data).hexdigest()
@@ -110,8 +185,17 @@ def verify_frames(root, requests, frames, *, timed_out=False):
             if status not in (b"ok", b"failed", b"cancelled", b"timeout") or frame.get("status") != status.decode():
                 raise SystemExit("Invalid frame status.")
             if status == b"ok":
-                if sha256(home.read_file(fd, "response.txt")).hexdigest() != frame.get("responseSHA256"):
+                formats = {"text": "response.txt", "json": "response.json"}
+                kind = frame.get("responseFormat", "text")
+                files = set(os.listdir(fd)).intersection({"response.txt", "response.json", "failure.txt"})
+                if kind not in ("text", "json") or files != {formats[kind]}:
+                    raise SystemExit("Unexpected response format.")
+                answer = read_file(fd, formats[kind], RAW_LIMIT if kind == "json" else LIMIT)
+                if sha256(answer).hexdigest() != frame.get("responseSHA256"):
                     raise SystemExit("Response digest does not match the host receipt.")
+                if kind == "json":
+                    require_api_request(read_file(fd, "request.json"))
+                    verify_raw_receipt(raw_response(answer), frame)
             elif frame.get("responseSHA256") is not None or (
                     status == b"failed" and home.read_file(fd, "failure.txt") != b"fail"):
                 raise SystemExit("Invalid failed or cancelled frame.")
@@ -145,7 +229,7 @@ def verified_diagnostic(root, requests):
     return Diagnostic(kind, dispatched=len(requests), status=status, pairedReply=paired)
 
 
-def monitor(child, path, timeout, show_bodies):
+def monitor(child, path, timeout, show_bodies, *, api=False):
     requests = {}
     deadline = time.monotonic() + timeout + 30
     with directory(path) as root:
@@ -158,6 +242,8 @@ def monitor(child, path, timeout, show_bodies):
                     if "request.json" not in os.listdir(fd):
                         continue  # Published atomically after progress.json.
                     body = read_file(fd, "request.json")
+                    if api:
+                        require_api_request(body)
                     read_file(fd, "progress.json")
                 requests[name] = sha256(body).hexdigest()
                 print("STEP", path / name, flush=True)
@@ -178,7 +264,10 @@ def monitor(child, path, timeout, show_bodies):
             if "summary.json" in files or home.read_file(root, "started.txt") != b"started":
                 raise SystemExit("Conflicting or unbound reports.")
             raise verified_diagnostic(root, requests)
-        return verified_summary(root, requests)
+        summary = verified_summary(root, requests)
+        if summary.get("route", "subscription") != ("openai" if api else "subscription"):
+            raise SystemExit("The reported route differs from this run.")
+        return summary
 
 
 def command(binary):
@@ -220,6 +309,9 @@ def run(args):
             raise Diagnostic("mirrorFailed") from None
         with os.fdopen(os.open(root / "question.txt", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as out:
             out.write(question)
+        api = getattr(args, "api", False)
+        if api:
+            env["AIDES_SUBAGENT_ROUTE"] = "openai"
         env.update(AIDES_REAL_COMPONENTS=str(mirror), AIDES_SUBAGENT_HANDOFF="synthetic",
                    AIDES_SUBAGENT_ROOT=tmp, AIDES_SUBAGENT_TIMEOUT=str(args.timeout),
                    AIDES_SUBAGENT_GRANTS=args.grants, AIDES_SUBAGENT_SOLO="1" if args.solo else "0")
@@ -229,7 +321,7 @@ def run(args):
         except OSError:
             raise Diagnostic("startupFailed") from None
         try:
-            summary = monitor(child, root, args.timeout, args.show_bodies)
+            summary = monitor(child, root, args.timeout, args.show_bodies, api=api)
         finally:
             if child.poll() is None:
                 (root / "cancel").touch(mode=0o600)
@@ -253,17 +345,22 @@ def main():
     runner.add_argument("--question", required=True)
     runner.add_argument("--grants", choices=["both", "tasks", "notes", "none"], default="both")
     runner.add_argument("--solo", action="store_true")
+    runner.add_argument("--api", action="store_true", help="Use the offline OpenAI Responses API fixture.")
     runner.add_argument("--timeout", type=int, default=300)
     runner.add_argument("--repos", type=Path, default=Path(home.LOCK).parent)
     runner.add_argument("--show-bodies", action="store_true")
-    for action in ("answer", "fail"):
-        actions.add_parser(action).add_argument("step", type=Path)
+    actions.add_parser("fail").add_argument("step", type=Path)
+    answer = actions.add_parser("answer")
+    answer.add_argument("step", type=Path)
+    answer.add_argument("--raw", action="store_true", help="Read a complete Responses JSON body for an API frame.")
     args = cli.parse_args()
     if args.cmd == "run":
         try:
             run(args)
         except Diagnostic as outcome:
             fields = dict(outcome.fields, grants=args.grants, solo=args.solo, authorization="synthetic")
+            if args.api:
+                fields["route"] = "openai"
             if fields["kind"] != "binaryInvalid":
                 fields["binarySHA256"] = args.sha256
             print("DIAGNOSTIC", json.dumps(fields, sort_keys=True), flush=True)
@@ -271,7 +368,8 @@ def main():
     elif args.cmd == "fail":
         submit(args.step)
     else:
-        print("RESPONSE_SHA256", submit(args.step, sys.stdin.buffer.read(LIMIT + 1)))
+        size = RAW_LIMIT if args.raw else LIMIT
+        print("RESPONSE_SHA256", submit(args.step, sys.stdin.buffer.read(size + 1), raw=args.raw))
 
 
 if __name__ == "__main__":

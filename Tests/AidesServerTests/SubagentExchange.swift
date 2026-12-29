@@ -1,6 +1,6 @@
 #if DEBUG && !canImport(MLX)
 import AidesCore
-import AidesExecution
+@testable import AidesExecution
 @testable import AidesServer
 import Darwin
 import Foundation
@@ -64,6 +64,27 @@ private final class OfflineSubagentSession: Sendable {
         var finishNS: UInt64?
         var responseSHA256: String?
         var status: String?
+        var responseFormat: String?
+        var providerStatus: String?
+        var incompleteReason: String?
+        var inputTokens: Int?
+        var outputTokens: Int?
+        var reasoningTokens: Int?
+
+        mutating func note(_ value: SubagentAPI.Reply) throws {
+            responseSHA256 = LocalImport.digest(value.bytes)
+            switch value {
+            case .text: responseFormat = "text"
+            case .json(let data):
+                let receipt = try JSONDecoder().decode(SubagentAPI.Receipt.self, from: data)
+                responseFormat = "json"
+                providerStatus = receipt.providerStatus
+                incompleteReason = receipt.incompleteReason
+                inputTokens = receipt.usage?.input_tokens
+                outputTokens = receipt.usage?.output_tokens
+                reasoningTokens = receipt.usage?.output_tokens_details?.reasoning_tokens
+            }
+        }
     }
 
     private struct State {
@@ -82,6 +103,7 @@ private final class OfflineSubagentSession: Sendable {
     let question: String
     let grants: String
     let solo: Bool
+    let route: SubagentFixture.Route
 
     init() throws {
         let env = ProcessInfo.processInfo.environment
@@ -91,6 +113,7 @@ private final class OfflineSubagentSession: Sendable {
               env["AIDES_ENABLE_MLX"] == "0", env["AIDES_SUBAGENT_HANDOFF"] == "synthetic",
               let seconds = Int(env["AIDES_SUBAGENT_TIMEOUT"] ?? ""), (1...600).contains(seconds),
               let grants = env["AIDES_SUBAGENT_GRANTS"], ["both", "tasks", "notes", "none"].contains(grants),
+              let billing = SubagentFixture.Route(rawValue: env["AIDES_SUBAGENT_ROUTE"] ?? "subscription"),
               let mode = env["AIDES_SUBAGENT_SOLO"], ["1", "0"].contains(mode)
         else { throw Failure.invalidSession }
         root = try Directory(path)
@@ -98,6 +121,7 @@ private final class OfflineSubagentSession: Sendable {
         question = input
         self.grants = grants
         solo = mode == "1"
+        route = billing
         timeout = seconds
         try root.publish(Data("started".utf8), as: "started.txt")
     }
@@ -114,7 +138,7 @@ private final class OfflineSubagentSession: Sendable {
         })
     }
 
-    private func wait(in step: Directory) async throws -> String {
+    private func wait(in step: Directory) async throws -> SubagentAPI.Reply {
         let deadline = ContinuousClock.now + .seconds(timeout)
         while ContinuousClock.now < deadline {
             try Task.checkCancellation()
@@ -125,13 +149,17 @@ private final class OfflineSubagentSession: Sendable {
                 guard failure == "fail" else { throw Failure.invalidFile }
                 throw ModelExecutionError.unavailable
             }
-            if let answer = try step.read("response.txt", limit: 65_536) { return answer }
+            if let raw = try step.read("response.json", limit: ModelTransport.maximumResponseBytes) {
+                guard route == .openai else { throw Failure.invalidFile }
+                return .json(Data(raw.utf8))
+            }
+            if let answer = try step.read("response.txt", limit: 65_536) { return .text(answer) }
             try await Task.sleep(for: .milliseconds(50))
         }
         throw Failure.expired
     }
 
-    func handoff(_ body: Data, progress: TaskProgressPage) async throws -> String {
+    func handoff(_ body: Data, progress: TaskProgressPage) async throws -> SubagentAPI.Reply {
         let digest = LocalImport.digest(body)
         let (index, name) = state.withLock { state in
             let index = state.frames.count
@@ -143,12 +171,10 @@ private final class OfflineSubagentSession: Sendable {
             return (index, name)
         }
         var status = "cancelled"
-        var response: String?
         var directory: Directory?
         defer {
             state.withLock {
                 $0.frames[index].finishNS = DispatchTime.now().uptimeNanoseconds
-                $0.frames[index].responseSHA256 = response
                 $0.frames[index].status = status
                 $0.waiting -= 1
                 if $0.waiting == 0, let start = $0.pause {
@@ -164,10 +190,10 @@ private final class OfflineSubagentSession: Sendable {
             directory = step
             try step.publish(AppJSON.encoder().encode(progress), as: "progress.json")
             try step.publish(body, as: "request.json")
-            let text = try await wait(in: step)
-            response = LocalImport.digest(Data(text.utf8))
+            let response = try await wait(in: step)
+            try state.withLock { try $0.frames[index].note(response) }
             status = "ok"
-            return text
+            return response
         } catch Failure.expired {
             state.withLock { $0.timedOut = true }
             status = "timeout"
@@ -183,6 +209,7 @@ private final class OfflineSubagentSession: Sendable {
     }
 
     struct Summary: Encodable {
+        let route: SubagentFixture.Route
         let taskID: UUID
         let status: WorkStatus
         let grants: String
@@ -236,7 +263,7 @@ private final class OfflineSubagentSession: Sendable {
             try root.publish(AppJSON.encoder().encode(result), as: "diagnostic.json")
             return
         }
-        let summary = Summary(taskID: report.taskID, status: report.status, grants: grants, solo: solo,
+        let summary = Summary(route: route, taskID: report.taskID, status: report.status, grants: grants, solo: solo,
                               answer: report.answer, calls: report.calls, receipts: report.receipts, events: report.events,
                               frames: frames, peakInFlight: peak)
         try root.publish(AppJSON.encoder().encode(summary), as: "summary.json")
@@ -250,7 +277,7 @@ struct SubagentExchange {
         let session = try OfflineSubagentSession()
         do {
             let report = try await SubagentFixture.observe(session.question, grants: session.grants,
-                solo: session.solo, clock: session.clock) { body, progress in
+                solo: session.solo, clock: session.clock, billing: session.route) { body, progress in
                 try await session.handoff(body, progress: progress)
             }
             try session.finish(report)

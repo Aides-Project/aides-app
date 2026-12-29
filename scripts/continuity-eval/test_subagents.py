@@ -2,7 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stdout
 from hashlib import sha256
-from io import StringIO
+from io import BytesIO, StringIO
 import json
 import os
 from pathlib import Path
@@ -46,6 +46,105 @@ class SubagentRelay(TestCase):
             relay.submit(second)
         with self.assertRaises(SystemExit):
             relay.submit(first, raw)
+
+    def api_step(self, path):
+        request = dict(model="gpt-6.3-astra", instructions="Check.", store=False, max_output_tokens=384,
+                       input=[dict(role="user", content=[dict(type="input_text", text="Check the two figures.")])])
+        body = json.dumps(request, separators=(",", ":")).encode()
+        write(path / "request.json", body)
+        return body
+
+    def test_api_raw_cli_keeps_original_bytes_and_declines_duplicate_submissions(self):
+        step, subscription = self.steps
+        self.api_step(step)
+        args = ["subagents.py", "answer", str(step), "--raw"]
+        data = b' \r\n{"status":"completed", "output":[],"metadata":"' + b"x" * 100000 + b'"}\r\n'
+        output = StringIO()
+        with mock.patch.object(relay.sys, "argv", args), mock.patch.object(relay.os, "umask"), \
+             mock.patch.object(relay.sys, "stdin", SimpleNamespace(buffer=BytesIO(data))), redirect_stdout(output):
+            relay.main()
+        self.assertEqual(output.getvalue().strip(), "RESPONSE_SHA256 " + sha256(data).hexdigest())
+        self.assertEqual((step / "response.json").read_bytes(), data)
+        self.assertEqual((step / "response.json").stat().st_mode & 0o777, 0o600)
+        for method in (lambda: relay.submit(step, b"replace"), lambda: relay.submit(step),
+                       lambda: relay.submit(subscription, data, raw=True)):
+            with self.assertRaises(SystemExit):
+                method()
+        self.assertFalse((subscription / "submitting").exists())
+
+    def test_api_wrong_route_and_invalid_responses_never_publish(self):
+        step = self.steps[0]
+        child = mock.Mock(returncode=0)
+        child.poll.return_value = 0
+        output = StringIO()
+        with redirect_stdout(output), self.assertRaises(SystemExit):
+            relay.monitor(child, self.root, 10, True, api=True)
+        self.assertEqual(output.getvalue(), "")
+        request = json.loads(self.api_step(step))
+        for delta in [dict(model="gpt-example"), dict(store=True), dict(headers={}), dict(max_output_tokens=True),
+                      dict(max_output_tokens=0), dict(stream=True), dict(reasoning={}), dict(input=[]),
+                      dict(input=[dict(role="assistant", content="not a fixture")]),
+                      dict(input=[dict(role="user", content=[{"type": "output_text", "text": "no"}])])]:
+            with self.assertRaises(SystemExit):
+                relay.require_api_request(json.dumps(dict(request, **delta)).encode())
+        for bad in [b'{"status":"completed","headers":{}}', b'{"status":"completed","Authorization":"Fake"}',
+                    b'{"status":"failed","status":"completed"}', b'{"status":"failed","usage":NaN}',
+                    b"[]", b"\xff", b"null", b"{}", b'{"status":"failed"}{}', b"a" * (relay.RAW_LIMIT + 1)]:
+            with self.assertRaises(SystemExit):
+                relay.submit(step, bad, raw=True)
+        self.assertFalse((step / "submitting").exists())
+
+    def test_raw_status_and_usage_checked_independently_for_overlapping_requests(self):
+        frames = []
+        for n, step in enumerate(reversed(self.steps)):
+            request = self.api_step(step)
+            status = "incomplete" if n else "completed"
+            details = dict(reason="max_output_tokens") if n else None
+            usage = dict(input_tokens=n+2, output_tokens=n+3, output_tokens_details=dict(reasoning_tokens=n))
+            data = json.dumps(dict(status=status, incomplete_details=details, output=[], usage=usage)).encode()
+            receipt = dict(name=step.name, status="ok", providerStatus=status, responseFormat="json",
+                           requestSHA256=sha256(request).hexdigest(), responseSHA256=relay.submit(step, data, raw=True),
+                           inputTokens=n+2, outputTokens=n+3, reasoningTokens=n)
+            if n:
+                receipt["incompleteReason"] = "max_output_tokens"
+            write(step / "finished.txt", b"ok")
+            frames.append(receipt)
+        child = mock.Mock(returncode=0)
+        child.poll.return_value = 0
+
+        def check(route="openai", **fields):
+            summary = dict(route=route, status="completed", frames=[frames[0], dict(frames[1], **fields)])
+            write(self.root / "summary.json", json.dumps(summary).encode())
+            with redirect_stdout(StringIO()):
+                return relay.monitor(child, self.root, 10, False, api=True)
+        self.assertEqual(check()["frames"], frames)
+        for delta in [dict(route="subscription"), dict(inputTokens=0), dict(outputTokens=None),
+                      dict(reasoningTokens=True), dict(incompleteReason="content_filter"),
+                      dict(providerStatus="completed"), dict(responseFormat="text")]:
+            with self.assertRaises(SystemExit):
+                check(**delta)
+
+    def test_api_cli_and_solo_select_a_synthetic_route_without_secrets(self):
+        for solo in (True, False):
+            args = ["subagents.py", "run", "--bundle", "/fixture", "--sha256", "f"*64,
+                    "--question", "Which title?", "--repos", str(self.root), "--api"]
+            if solo:
+                args.append("--solo")
+            with mock.patch.object(relay.sys, "argv", args), mock.patch.object(relay.os, "umask"), \
+                 mock.patch.object(relay.home, "verified_binary", return_value="dummy"), \
+                 mock.patch.object(relay.shutil, "which", return_value="/fixture/node"), \
+                 mock.patch.object(relay.subprocess, "run") as mirror, \
+                 mock.patch.object(relay.subprocess, "Popen") as launch, \
+                 mock.patch.object(relay, "monitor", return_value=dict(grants="both", solo=solo)) as monitor, \
+                 redirect_stdout(StringIO()):
+                relay.main()
+            env = launch.call_args.kwargs["env"]
+            self.assertEqual(env["AIDES_SUBAGENT_ROUTE"], "openai")
+            self.assertEqual(env["AIDES_SUBAGENT_SOLO"], str(int(solo)))
+            self.assertTrue(monitor.call_args.kwargs["api"])
+            for child in (mirror, launch):
+                self.assertNotIn("OPENAI_API_KEY", child.call_args.kwargs["env"])
+                self.assertIn(relay.SANDBOX[-1], child.call_args.args[0])
 
     def test_racing_failure_and_answer_elect_one_writer(self):
         step = self.steps[0]
@@ -265,11 +364,12 @@ class SubagentRelay(TestCase):
     def test_runner_isolated_offline_and_stalled_session_cancelled(self):
         args = SimpleNamespace(bundle=None, sha256="f" * 64, timeout=10, question="Check both.", solo=True,
                                grants="notes", repos=self.root, show_bodies=False)
-        def stalled(child, root, timeout, show):
+        def stalled(child, root, timeout, show, *, api):
+            self.assertFalse(api)
             self.assertEqual((root / "question.txt").read_bytes(), b"Check both.")
             child.wait.side_effect = lambda timeout: self.assertTrue((root / "cancel").exists())
             raise SystemExit("timeout")
-        with mock.patch.dict(os.environ, {"AIDES_DATA_DIR": "old", "API_KEY": "never inherit"}), \
+        with mock.patch.object(os, "environ", {"AIDES_DATA_DIR": "old", "API_KEY": "never inherit"}), \
              mock.patch.object(relay.home, "verified_binary", return_value="dummy"), \
              mock.patch.object(relay.shutil, "which", return_value="/fixture/node"), \
              mock.patch.object(relay.subprocess, "run") as mirror, \

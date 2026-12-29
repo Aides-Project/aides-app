@@ -9,6 +9,8 @@ import struct Vapor.Abort
 
 /// Only the provider transport, subscription and data are synthetic.
 enum SubagentFixture {
+    enum Route: String, Sendable, Encodable { case subscription, openai }
+
     // Only report an admission rejection when the disposable host has neither
     // accepted a run nor dispatched anything. Never retry with weaker consent.
     enum AdmissionFailure: String, Error { case grantRejected, sourceConflict, notAdmitted, notClaimed }
@@ -32,10 +34,11 @@ enum SubagentFixture {
     static func run(_ question: String, grants: String = "both", solo: Bool = false, clock: LookupClock = .init(),
                     setup: @escaping @Sendable (RealComponentFixture, ClaimedReply) async throws -> Void = { _, _ in },
                     provider: @escaping @Sendable (Data) async throws -> String) async throws -> Report {
-        try await observe(question, grants: grants, solo: solo, clock: clock, setup: setup) { body, _ in try await provider(body) }
+        try await observe(question, grants: grants, solo: solo, clock: clock, setup: setup) { body, _ in .text(try await provider(body)) }
     }
 
-    static func submit(_ question: String, fixture f: RealComponentFixture, grants: String = "both", solo: Bool = false)
+    static func submit(_ question: String, fixture f: RealComponentFixture, grants: String = "both", solo: Bool = false,
+                       billing: Route = .subscription)
         async throws -> (ClaimedReply, [RealComponentFixture.Enabled], ServerState) {
         try #require(["both", "tasks", "notes", "none"].contains(grants))
         let tasks = try await f.install(.tasks, eligibleForSubscription: true)
@@ -43,9 +46,19 @@ enum SubagentFixture {
         let sources = [tasks, notes]
         let selected = sources.filter { grants == "both" || grants == $0.package.rawValue }
         let service = f.service
-        let profile = try await SubscriptionBudgetTests.authorize(service, device: f.owner)
-        let connection = try #require(profile.connectionID)
+        let connection: UUID
+        switch billing {
+        case .subscription:
+            let plan = try await SubscriptionBudgetTests.authorize(service, device: f.owner)
+            connection = try #require(plan.connectionID)
+        case .openai:
+            connection = try await SubagentAPI.connection(f)
+        }
         let enabled = try await service.enableCloudConnection(connection, deviceID: f.owner)
+        let profile = try #require(enabled.chatModels.first { $0.connectionID == connection })
+        if billing == .openai {
+            try #require(profile.kind == .openAI && profile.model == SubagentAPI.model)
+        }
         let route = try #require(ChatModelRoute(profile, in: enabled))
         let initial = await service.store.snapshot()
         var consent = TurnSelection(revision: initial.contextRevision ?? 0)
@@ -84,11 +97,12 @@ enum SubagentFixture {
         return (claim, sources, initial)
     }
 
-    static func observe(_ question: String, grants: String, solo: Bool, clock: LookupClock,
+    static func observe(_ question: String, grants: String, solo: Bool, clock: LookupClock, billing: Route = .subscription,
                         setup: @escaping @Sendable (RealComponentFixture, ClaimedReply) async throws -> Void = { _, _ in },
-                        provider: @escaping @Sendable (Data, TaskProgressPage) async throws -> String) async throws -> Report {
-        return try await RealComponentFixture.isolated(syntheticSubscription: true) { f in
-            let (claim, sources, initial) = try await submit(question, fixture: f, grants: grants, solo: solo)
+                        provider: @escaping @Sendable (Data, TaskProgressPage) async throws -> SubagentAPI.Reply) async throws -> Report {
+        return try await RealComponentFixture.isolated(syntheticSubscription: billing == .subscription,
+                                                       syntheticResponses: billing == .openai) { f in
+            let (claim, sources, initial) = try await submit(question, fixture: f, grants: grants, solo: solo, billing: billing)
             let selected = sources.filter { grants == "both" || grants == $0.package.rawValue }
             let service = f.service
             try await setup(f, claim)
@@ -97,10 +111,20 @@ enum SubagentFixture {
             // Successful completion purges ephemeral excerpt rows. Observe
             // their identities while the synthetic transport is still live.
             let observed = Mutex([UUID: CJ]())
-            let client = ModelClient(exchange: { _ in
-                Issue.record("Unexpected non-subscription transport")
-                throw ModelExecutionError.unavailable
+            let receiveBody: @Sendable (Data) async throws -> SubagentAPI.Reply = { body in
+                let progress = try await service.taskProgress(task, after: 0, deviceID: device)
+                let rows = await service.store.snapshot().agentReceipts(task)
+                observed.withLock { for (id, row) in rows { $0[id] = row } }
+                let result = try await provider(body, progress)
+                try Task.checkCancellation()
+                return result
+            }
+            let client = ModelClient(exchange: { request in
+                guard billing == .openai else { throw SubagentAPI.Failure.unexpectedWire }
+                let reply = try await receiveBody(SubagentAPI.body(request))
+                return try reply.payload()
             }, exchangeLines: { request, receive in
+                guard billing == .subscription else { throw SubagentAPI.Failure.unexpectedWire }
                 let body = try #require(request.httpBody)
                 try #require(request.url?.absoluteString == ChatGPTPlan.resource + "/responses")
                 try #require(request.httpMethod == "POST")
@@ -109,13 +133,9 @@ enum SubagentFixture {
                 try #require(fields["model"] as? String == "gpt-example")
                 try #require(fields["store"] as? Bool == false)
                 _ = try Flagship.Frame(request) // Validate role data. Export original bytes.
-                let progress = try await service.taskProgress(task, after: 0, deviceID: device)
-                let rows = await service.store.snapshot().agentReceipts(task)
-                observed.withLock { for (id, row) in rows { $0[id] = row } }
-                let answer = try await provider(body, progress)
-                try Task.checkCancellation()
+                guard case .text(let value) = try await receiveBody(body) else { throw SubagentAPI.Failure.invalidResponse }
                 var count = 0
-                for line in try HomeResearchReceiverTests.ProviderReply.text.events(answer: answer) {
+                for line in try HomeResearchReceiverTests.ProviderReply.text.events(answer: value) {
                     try await receive(line)
                     count += line.count
                 }
