@@ -55,7 +55,7 @@ struct RecallDirectionsTests {
         let plan = try await chat.plan(claim)
         let input = try plan.input.reviewableText()
         #expect(plan.input.currentMessage.text == question)
-        #expect(!state.automaticAllowed(for:pin))
+        #expect(!state.automaticAllowed(for: pin))
         let storedFact = try #require(state.context.notes[fact.id])
         let storedRule = try #require(state.context.notes[rule.id])
         #expect(basis.allows(storedFact) == (mode == .noSave))
@@ -122,7 +122,7 @@ struct RecallDirectionsTests {
         let result = try await chat.reply(text,answer:"OK.")
         let state = await chat.service.store.snapshot()
         let pin = try #require(state.context.requests[result.claim.run.id])
-        #expect(!state.automaticAllowed(for:pin))
+        #expect(!state.automaticAllowed(for: pin))
         #expect(state.context.summaries[result.claim.run.id] == nil)
         #expect(!state.context.notes.values.contains { $0.source == pin.origin && $0.automatic })
     }
@@ -131,7 +131,9 @@ struct RecallDirectionsTests {
         ("Use the stored fact, not our earlier messages.", false),
         ("Use our earlier messages, not the stored fact.", true),
         ("不要读聊天记录，可以查看已保存的项目记忆。", false),
-        ("项目记忆先别读，可以用之前的聊天记录。", true)
+        ("项目记忆先别读，可以用之前的聊天记录。", true),
+        ("之前的聊天记录，这次不要看。请读取项目记忆。", false),
+        ("项目记忆，这次别调取。可以查聊天记录。", true)
     ])
     func aSourceIsNotPermissionForItsNeighbour(_ sample: (String, Bool)) async throws {
         let f = try await OperationFixture()
@@ -180,7 +182,10 @@ struct RecallDirectionsTests {
             let prior = state.context.notes[result.claim.run.id]?.status == .candidate
             let candidate = restored.context.notes[result.claim.run.id]?.status == .candidate
             #expect(prior == candidate)
-            print("capture-boundary \(i) candidate=\(candidate)")
+            let pin = try #require(restored.context.requests[result.claim.run.id])
+            let eligible = restored.automaticAllowed(for: pin)
+            let restricted = restored.context.traces[result.claim.run.id]?.restricted == true
+            print("capture-boundary \(i) candidate=\(candidate) eligible=\(eligible) restricted=\(restricted) isolated=\(pin.basis?.isolated == true)")
         }
     }
 
@@ -216,7 +221,7 @@ struct RecallDirectionsTests {
             let prompt = try plan.input.reviewableText()
             let got = prompt.contains("XS85")
             #expect(got == plan.trace.sources.contains { $0.location.id == note.id })
-            print("source-boundary \(i) fact=\(got) rule=\(prompt.contains("FG15")) save=\(state.automaticAllowed(for:pin)) history=\(prompt.contains("BX76")) isolate=\(pin.basis?.isolated == true)")
+            print("source-boundary \(i) fact=\(got) rule=\(prompt.contains("FG15")) save=\(state.automaticAllowed(for: pin)) history=\(prompt.contains("BX76")) isolate=\(pin.basis?.isolated == true)")
         }
     }
 }

@@ -29,6 +29,9 @@ struct RecallDirections {
             .precomposedStringWithCompatibilityMapping.lowercased()
             .replacing(/[\u{200B}\u{2060}\u{FEFF}]/, with: "")
             .replacing(/[ \t\r\n]+/, with: " ")
+            // A fronted object can be separated by a comma from its
+            // governing prohibition. Do not join independent clauses.
+            .replacingOccurrences(of: #"((?:已保存的|保存的)?(?:项目|长期)?(?:记忆|偏好|事实)|聊天(?:记录|历史)|上文|前文),\s*(?=(?:请|这次|本轮|本次|先){0,2}(?:不要|别|勿|不能|禁止|不许|不准|不用|不看|不读))"#, with: "$1", options: .regularExpression)
             .replacing(/\b(?:and|but) (?=(?:skip|ignore|exclude|do not|never|don['’]t|use|read|consult)\b)/,with:";")
         // Repeated pasted rows cannot change a clause-local veto. Keep
         // the read clauses in order, even when evaluating them only once.
@@ -82,7 +85,7 @@ struct RecallDirections {
             // forbids reading it locally. Do not conflate a prohibition on
             // release with a direction about the layout of a result.
             let staysHere = direct.contains(/(?:禁止|不能|不许|不可|不得)(?:离开|离机|外发|出境)|(?:只能|只许|必须)?留在(?:这|本)|\b(?:off[- ]limits|must (?:remain|stay)|(?:may|must|can) not leave|cannot leave|keep .+ on this|none of .+ (?:may|can|should) leave)\b/)
-            let noRead = direct.contains(/(?:禁(?:止|用)|不能|不许|不准|不可以|不可|不要|不得|请勿|别|一律不)(?:再)?(?:参考|查|读|看|使用|用|取|翻|检索|传|交|发|带|将|把)|(?:排除|忽略)(?:在|掉)?|(?:这次|本次|本轮|这轮|暂时|先|都|一律)?不(?:再)?(?:读|查|取用|参考|翻看|看|使用)|\b(?:exclude|skip|disregard|without|ignore|no (?:conversation|chat|earlier|prior|past|previous)|(?:keep|leave) .+ out of|(?:do not|don['’]t|never) (?:look|read|search|retrieve|check|consult|include|send|forward|pass|share|use|rely|access))\b/)
+            let noRead = direct.contains(/(?:禁(?:止|用)|不能|不许|不准|不可以|不可|不要|不得|请勿|别|一律不)(?:再)?(?:参考|查|读|看|使用|用|取|调取|翻|检索|传|交|发|带|将|把)|(?:排除|忽略)(?:在|掉)?|(?:这次|本次|本轮|这轮|暂时|先|都|一律)?不(?:再)?(?:读|查|取用|参考|翻看|看|使用)|\b(?:exclude|skip|disregard|without|ignore|no (?:conversation|chat|earlier|prior|past|previous)|(?:keep|leave) .+ out of|(?:do not|don['’]t|never) (?:look|read|search|retrieve|check|consult|include|send|forward|pass|share|use|rely|access))\b/)
             let withheld = direct.contains(/(?:请)?(?:先)?放一边|不用(?:再)?(?:读|查|看|使用)|\b(?:leaving|keeping) .+ out of\b|^not (?:our |the |my )?/)
             guard staysHere || noRead || withheld else {
                 // Preserve a separately requested source only on a direct
