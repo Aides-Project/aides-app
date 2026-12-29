@@ -477,6 +477,48 @@ struct HomeRoleIntersectionTests {
     }
 
     @Test(arguments: [false, true])
+    func aReplacementRechecksTheOldGroupEvenWithoutAnExplicitKeepClause(_ zh: Bool) async throws {
+        let initial = "List failed tasks from Studio assigned to MacBook"
+        // A queued job becomes a second member of the *original* list.
+        // A disjoint replacement could otherwise return a perfectly valid
+        // new match even though its only anchor has changed.
+        let changes = [["op":"startTask", "task":"extra"], ["op":"failTask", "task":"extra"]]
+        let edits = zh ? ["把发起端改为 MacBook。", "状态改为排队。"] :
+            ["Change the target filter to Studio.", "Remove the origin filter."]
+        for edit in edits {
+            let steps = try await grid([initial, edit], peer: zh, afterFirst: changes)
+            try members(steps, 0, [1], initial)
+            #expect(steps[5].status == 200 && steps[6].status == 200)
+            let plan = try #require(steps[7].plan)
+            #expect(plan.clarification == .scopeChanged && plan.shown == 0 &&
+                    plan.totalMatches == nil && !plan.permitsGeneration, "\(edit)")
+            #expect(steps[7].snapshot?.conversations.first?.turns.last?.tasks?.isEmpty != false)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func aReplacementKeepsTheExclusionUntilItIsExplicitlyLifted(_ zh: Bool) async throws {
+        let omit = zh ? "分配给 MacBook 的除外。" : "Except those assigned to MacBook."
+        let replace = zh ? "其他条件不变，目标改为 MacBook。" : "Keep everything else, change the target to MacBook."
+        let clear = zh ? "其余条件不变，解除发起端限制。" : "Clear the origin filter, keep the other filters."
+        let steps = try await grid(["List failed tasks from Studio assigned to Studio", omit, replace,
+                                    "", "How many in total?", clear, "", "一共多少？",
+                                    "Remove the exclusion.", "", "How many in total?"], peer: zh)
+        for i in [0, 1] { try members(steps, i, [0], omit) }
+        for i in [2, 4, 5, 7] { try members(steps, i, [], replace) }
+        for i in [8, 10] { try members(steps, i, [1, 3], clear) }
+    }
+
+    @Test(arguments: [false, true])
+    func aRoleAddedAfterTheInitialListSurvivesReplacingItsCursorSlot(_ zh: Bool) async throws {
+        let replace = zh ? "其余条件照旧，目标改为 MacBook。" : "Change the origin to MacBook, keep everything else."
+        let steps = try await grid(["List failed tasks", "Only from Studio", "Target device Studio",
+                                    replace, "", "How many in total?"], peer: zh)
+        try members(steps, 2, [0], "two added roles")
+        for i in [3, 5] { try members(steps, i, [zh ? 1 : 2], replace) }
+    }
+
+    @Test(arguments: [false, true])
     func aNewMemberInvalidatesTheParentEvenWhenTheIntersectionIsEmpty(_ zh: Bool) async throws {
         // The queued owner -> peer row joins the failed list. It would
         // still be excluded by the requested target. The old scope must
