@@ -342,7 +342,7 @@ extension HomeOriginClause {
         let rest = text.replacingCharacters(in: range, with: " ")
         // When the noun is itself the term being defined, leave it for
         // the ordinary definition classifier rather than creating a gap.
-        if rest.lowercased().wholeMatch(of: /\s*what\s+is[\s?!.]*/) != nil { return nil }
+        if rest.lowercased().wholeMatch(of: /\s*(?:what\s+is|(?:please )?explain what\s+means|what does\s+mean)[\s?!.]*/) != nil { return nil }
         guard !rest.lowercased().contains(/\b(?:not|except|without|excluding|neither|either|or)\b|不含|并非|不是|排除|或者|还是/) else { return nil }
         return (direction, rest)
     }
