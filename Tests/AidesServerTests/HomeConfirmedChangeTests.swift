@@ -84,6 +84,33 @@ struct HomeConfirmedChangeTests {
         }
     }
 
+    @Test func anIncompleteEditCannotReuseAMatchingCountOrPage() async throws {
+        let host = try await fixture()
+        defer { host.cleanup() }
+        let initial = await host.service.store.snapshot()
+        var ask = HomeAgentAction(workspaceID: try #require(initial.workspaceID), action: .ask)
+        ask.conversationID = UUID()
+        ask.question = "Which queued jobs were sent from Studio to Studio?"
+        _ = try await host.service.homeAction(ask, device: host.owner)
+        let state = await host.service.store.snapshot()
+        for text in ["How many of those if we change the target to MacBook or Studio?",
+                     "Show the next page, but change the source to MacBook Air.",
+                     "How many of those if we switch the status to failed or complete?",
+                     "按刚才的结果，改成由 Studio 或 MacBook 发起，一共有多少？",
+                     "下一页，目标换成 MacBook 或 Studio。"] {
+            ask.question = text
+            let plan = try HomeReplyPlan(ask, in: state, device: host.owner, now: .now)
+            #expect(plan.tasks.isEmpty && plan.page.totalMatches == nil && !plan.supportsGeneration, "\(text)")
+        }
+        // Counts coincide but membership differs. Check each identity.
+        for (query, ids) in [("Can I get a count?", ["q00"]),
+                             ("Make MacBook the target.", ["q01"]),
+                             ("Switch the origin to MacBook.", ["q10"])] {
+            ask.question = query
+            try members(HomeReplyPlan(ask, in: state, device: host.owner, now: .now), ids, host)
+        }
+    }
+
     @Test(arguments: [false, true])
     func roleEditorRechecksThePriorListAndOnlyActsOnExplicitSubmission(_ origin: Bool) async throws {
         let host = try await fixture()

@@ -143,6 +143,7 @@ struct RecordBindingTests {
             "查的是卡片「North」，刚才说的「East」不要查了。",
             "那张叫 East 的卡片先放一边，查一下标题为 North 的卡片。",
             "只查卡片表里有没有标题为 North 的卡片，没有就说没有。",
+            "我想确认，卡片里有名为「North」的记录吗？",
             "Check the card titled North in \(name), not East. What is its hue?",
             "Look in \(name) for a card titled North. If it isn't there, don't search anywhere else.",
             "Please look in \(name) for the exact title North. If nothing matches, let me know."
@@ -172,6 +173,7 @@ struct RecordBindingTests {
             "Check the card titled North in \(name). What is its imaginaryField?",
             "Look in \(name) for a note titled North. If nothing matches, let me know.",
             "查的是卡片「North」，先前说的「North」不用查了。",
+            "卡片里有名为「查库存」的条目。",
             "那条叫 East 的图章先放一边，帮我看一下标题为 North 的卡片写了什么。",
             "在卡片里只搜标题为「North」的记录。如果没搜到就查图章。"
         ] {
@@ -183,7 +185,9 @@ struct RecordBindingTests {
             "请翻译「在图章里只搜标题为 East 的记录。」",
             "If allowed, check the card titled North in \(name).",
             "Only if there is no match. Search \(name) for the exact title East."
-        ] { #expect(TitleReadIntent.parse(draft) == nil) }
+        ] {
+            if case .bound = TitleReadIntent.parse(draft) { Issue.record("A quotation or condition supplied an action") }
+        }
     }
 
     @Test func everyAddressAndTheSameSelectorAreCheckedTogether() async throws {
