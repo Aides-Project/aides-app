@@ -32,7 +32,7 @@ struct RecallDirectionsTests {
     @Test(arguments: [
         "项目记忆本次不要更改，告诉我现有值。", "不要修改已保存的项目记忆，只需要查看现有值。", "读取项目记忆，但别保存新内容。",
         "Leave stored preferences unchanged. Read the project memory.",
-        "Don't update the project memory. Tell me what it says."
+        "不要改动项目记忆，可以查看聊天记录。", "Don't update the project memory. Tell me what it says."
     ])
     func readingIsNotSaving(_ phrase: String) async throws {
         try await inspect(phrase, mode: .noSave)
@@ -198,6 +198,7 @@ struct RecallDirectionsTests {
     @Test func retainingAnItemDoesNotPermitItsDisclosure() {
         let restricted = RecallDirections("项目记忆照常留着，但模型一条也不能读。")
         #expect(restricted.excludeSaved && !restricted.consultFacts)
+        #expect(RecallDirections("Keep the chat. I don’t mind the model reading it. Do not use our earlier conversation.").excludeChat)
         #expect(RecallDirections("Leave out anything earlier and all project memories.").excludeSaved)
         #expect(!RecallDirections("Let the model use our chat. Omit project memories from your final answer.").excludeSaved)
         #expect(!RecallDirections("保留项目记忆。请翻译「模型一条也不能读」。").excludeSaved)
