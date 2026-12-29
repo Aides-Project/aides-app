@@ -79,6 +79,18 @@ struct LocalProcessingBoundaryTests {
         "请勿调用「Ｃｈａｔ\nＧＰＴ」。", "Do\t not call\t  the API.", "Use only the\nlocal model."
     ]
 
+    @Test func aLongRunCannotHideTheDestinationOrChangeWhoIsRestricted() {
+        let run = String(repeating: "甲", count: 7705)
+        #expect(!CloudDeliveryRestriction.applies(to: run))
+        for text in [run + "份不得离开这台电脑", run + "乙方不要离开本机",
+                     run + "第十一份必须留在这台电脑", "第" + run + "份只能留在本机"] {
+            #expect(CloudDeliveryRestriction.applies(to: text))
+            #expect(CloudDeliveryRestriction.preventsSubmission(of: text, to: .mlx, localHost: false))
+        }
+        #expect(CloudDeliveryRestriction.applies(to: "不要把" + run + "份发送给 OpenAI"))
+        #expect(!CloudDeliveryRestriction.applies(to: "翻译「" + run + "份不得离开这台电脑」"))
+    }
+
     @Test func pastedRouteMayWrapWithinTheDirective() {
         for text in Self.wraps {
             #expect(CloudDeliveryRestriction.applies(to:text + Self.material), "\(text)")

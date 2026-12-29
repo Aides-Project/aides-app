@@ -107,7 +107,13 @@ public enum CloudDeliveryRestriction {
     private static let machine = #"(?:on (?:my|this|the(?: current)?) (?:mac|computer|device|machine|laptop)|on[- ]device)"#
     private static let device = #"(?:本地|本机|设备端|(?:本|此)设备|(?:这台|我的|当前)\s*(?:mac|设备|电脑|机器))"#
     private static let computation = #"(?:生成(?:答案|回复|回答)|处理|分析|阅读|查看|使用|运行|核对|核算|计算|算|比较|对比|完成|推理|执行|操作|检查|审查|审核)"#
-    private static let item = #"(?:第?[一二两三四五六七八九十0-9甲乙]+份|[甲乙]方|这[些条份两段]|材料|资料|信息|原文|内容|数据|文本|文件|附件|消息|\x{fffc})"#
+    private static let ordinal = #"[一二两三四五六七八九十0-9甲乙]"#
+    private static let material = #"[甲乙]方|这[些条份两段]|材料|资料|信息|原文|内容|数据|文本|文件|附件|消息|\x{fffc}"#
+    private static let item = #"(?:第?\#(ordinal)+份|\#(material))"#
+    // Only at the START of an unanchored rule, every suffix of an
+    // ordinal ends at the same 份. Try the run once. Keep the independent
+    // 甲方/乙方 alternative and the original grammar after a bounded prefix.
+    private static let leadingItem = #"(?:(?:第|(?<!\#(ordinal)))\#(ordinal)+份|\#(material))"#
     private static let object = #"\b(?:bids?|estimates?|items?|passages?|materials?|texts?|messages?|documents?|summar(?:y|ies)|offers?|quotes?|data|information|files?|inputs?|attachments?|sections?|parts?|second|first|it|this|these|either|both)\b"#
 
     private static let model = #"(?:local|on-device|offline) model"#
@@ -148,8 +154,8 @@ public enum CloudDeliveryRestriction {
             #"\#(only)(?:允许|同意|授权)?[^，,]{0,28}(?:由|在|交给)\s*\#(device)\s*(?:上|内)?(?:来|进行|做)?\#(computation)"#,
             #"离线(?:进行)?\#(computation)|(?:全程|必须|保持|只允许|只用|仅限|要求)离线(?:[，,]|$)"#,
             #"(?:^|[，,])\s*(?:请)?(?:仅|只)?(?:限)?离线\s*(?:[，,]|$)|\boffline (?:only|processing)\b"#,
-            #"\#(item)[^，,]{0,18}(?:不得|不准|不能|不可|禁止|不许|别|不要)(?:离开|出)\#(device)"#,
-            #"\#(item)[^，,]{0,12}(?:只|仅|必须)(?:能|可)?(?:留|保留|存放)在\#(device)"#,
+            #"\#(leadingItem)[^，,]{0,18}(?:不得|不准|不能|不可|禁止|不许|别|不要)(?:离开|出)\#(device)"#,
+            #"\#(leadingItem)[^，,]{0,12}(?:只|仅|必须)(?:能|可)?(?:留|保留|存放)在\#(device)"#,
             #"\b(?:only (?:use|using|allow|authorize)|(?:use|using|allow|authorize) only)\s+(?:a |an |the |my |this )?\#(model)\b"#,
             #"\b(?:use|using) (?:a |an |the |my |this )?\#(model) only\b"#,
             #"\b(?:keep|leave)\s+[^,]{0,96}?(?:\#(object)|one|them)(?: private)?\s+(?:\#(machine)|(?:offline|local(?:ly)?)(?=\s*[,]|$))"#,
@@ -179,8 +185,8 @@ public enum CloudDeliveryRestriction {
         return [
             #"\#(boundary)(?:请)?\#(refusal)(?:把|将|让)?[^,，]{0,48}?\#(transfer)(?:给|往|去|到|至)?\s*\#(other)"#,
             #"\#(boundary)(?:连)?\#(other)(?:上)?(?:也)?\#(refusal)\#(transfer)"#,
-            #"(?:\#(item)|原稿|正文|记录|备注)[^,，]{0,16}(?:请|须|必须|只能|应当)?(?:留|保留|存放)在\#(place)"#,
-            #"(?:\#(item)|原稿|正文|记录|备注)[^,，]{0,16}\#(refusal)(?:离开|出)(?:这里|\#(place))"#,
+            #"(?:\#(leadingItem)|原稿|正文|记录|备注)[^,，]{0,16}(?:请|须|必须|只能|应当)?(?:留|保留|存放)在\#(place)"#,
+            #"(?:\#(leadingItem)|原稿|正文|记录|备注)[^,，]{0,16}\#(refusal)(?:离开|出)(?:这里|\#(place))"#,
             #"(?:只|仅)(?:能|准|可|允许|同意|授权|限)?(?:用|在|让|由|使用|交给)?(?:正?在(?:输入|编辑|撰写)[^，,]{0,12}的)?\s*\#(place)\s*(?:自己|上|来|的模型|上的模型|上运行的模型){0,2}\s*(?:\#(computation)|读|做|生成|提取|给[^,，]{1,12}(?:排序|分类|打分)|[，,]|$)"#,
             #"\#(refusal)(?:让[^,，]{1,12})?(?:离开|移出|发出|传出)\s*\#(place)"#,
             #"(?:就|都|必须|只能|只许)在\#(place)\s*(?:上|本机)?(?:做|完成|\#(computation))"#,
@@ -244,7 +250,7 @@ public enum CloudDeliveryRestriction {
             #"(?:^|[,：:])\s*(?:please )?(?:(?:answer|respond|work|process|review|check|compare|calculate)(?: (?:this|these|it|the following))? )?without (?:any )?\#(access) access\b"#,
             #"\#(no)(?:(?:向|往|给|让|由|到)?\#(cloud)|(?:外发|外传|\#(outbound)|联网)(?:[，,]|$)|\#(action)\s*\#(cloud))"#,
             #"\#(no)(?:把|将|让)?[^，,]{0,48}\#(item)[^，,]{0,18}(?:出本机|传出|外发|外传|\#(outbound)|(?:发|交|传|送)[到给往]?\#(cloud))"#,
-            #"\#(item)[^，,]{0,22}\#(no)(?:发|发送|传|传送|上传|转发|共享|传出|外发|外传)(?:出去|给任何人)?\s*(?:[，,]|$)"#,
+            #"\#(leadingItem)[^，,]{0,22}\#(no)(?:发|发送|传|传送|上传|转发|共享|传出|外发|外传)(?:出去|给任何人)?\s*(?:[，,]|$)"#,
             #"(?:取消|撤销|撤回|收回|不再)[^，,]{0,24}\#(cloud)[^，,]{0,20}(?:授权|许可|同意|权限|请求|调用|处理)|\#(cloud)[^，,]{0,16}(?:授权|许可|同意)[^，,]{0,8}(?:取消|收回|撤回|撤销|失效)"#,
             #"\#(negative)(?:(?:ask|request|use|contact|call|invoke|query|access|allow|involve|use of|calling|using)\s+)?(?:any |the |a |an )?\#(remote)"#,
             #"\#(negative)\#(transfer)(?:\s+(?:it|this|these|anything))?\s+(?:to|with)\s+(?:any |the |a |an )?\#(remote)"#,
