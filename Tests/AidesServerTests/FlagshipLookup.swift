@@ -101,6 +101,10 @@ enum Flagship {
         let readOffers: Int
         let wirePages: [Rows]
         let receiptCountBefore: Int
+        // Count only actually transmitted, column-limited references.
+        // Never infer an ID or copy a column from the private receipt.
+        var wireTitleCounts: [Int]?
+        var wireMatches: [Bool]?
         var guides: [String]?
         var readTables: [String]?
         var proposal = [String]()
@@ -209,7 +213,15 @@ enum Flagship {
                 state.report.steps.append(Step(purpose:call.purpose.rawValue,
                     guidance:frame.blocks.contains { $0.text.contains(marker) },
                     menu:frame.offers.map(\.op), readOffers:frame.reads.count,
-                    wirePages:pages,receiptCountBefore:state.report.receipts.count))
+                    wirePages:pages,receiptCountBefore:state.report.receipts.count,
+                    wireTitleCounts:frame.titleReferences.map(\.count),
+                    wireMatches:frame.blocks.filter { $0.kind == .reference }.compactMap {
+                        switch $0.text {
+                        case #"{"matched":true}"#: true
+                        case #"{"matched":false}"#: false
+                        default: nil
+                        }
+                    }))
                 if state.report.grants != nil {
                     let last = state.report.steps.count-1
                     let copies = state.signedGuides
