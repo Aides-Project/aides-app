@@ -14,6 +14,7 @@ struct SubscriptionRecall {
         case ambiguousIDs, quotedHit, directHit, tooManyHits, noHit, singleNameHit
         case sharedName, tiedNames, uniqueExactHit, anchors, linked, adjacentID
         case groupBudget, tailOnly, unreplayable, selected, interveningRule
+        case decisionUpdate, interveningQuestion, staleRevision, uncertainRevision
     }
     #if DEBUG
     @TaskLocal static var observe: (@Sendable (Stage, Int?) -> Void)?
@@ -59,7 +60,8 @@ struct SubscriptionRecall {
         guard question.utf8.count <= 1024 else { Self.emit(.questionSize); return nil }
         guard CloudBoundary.classify(question) == .ordinary else { Self.emit(.sensitive); return nil }
         guard !TurnOmission.hasNegativeScope(question) else { Self.emit(.negativeScope); return nil }
-        guard let matches = Self.match(question, turns: turns, order: order, end: index) else { return nil }
+        var checked = Set<Int>()
+        guard let matches = Self.match(question, turns: turns, order: order, end: index, checked: &checked) else { return nil }
         guard matches.count <= count - 2 else { Self.emit(.groupBudget); return nil }
         guard let first = matches.min(), first < turns.count - count else { Self.emit(.tailOnly); return nil }
         // Do not silently bridge a gap, transfer an old answer to a different
@@ -68,7 +70,7 @@ struct SubscriptionRecall {
         for slot in turns.indices.reversed() where keep.count < count { keep.insert(slot) }
         let old = keep.filter { $0 < turns.count - count }
         let adapter = MemoryWorkspaceAdapter()
-        for slot in old {
+        for slot in old.union(checked).sorted() {
             let user = turns[slot][0]
             guard let pos = order[user.id], let run = runs[user.id],
                   adapter.permitsRecall(run, in: chat, at: pos, state: state, request: request, frozen: frozen)
@@ -139,9 +141,61 @@ struct SubscriptionRecall {
             !a.symmetricDifference(b).isEmpty
     }
 
+    /// A direct reference to a previous decision is different from an
+    /// elliptical response to the last message. A short question need not
+    /// replace that decision. It never becomes evidence by proximity.
+    private enum UserDecision {
+        private static func assertion(_ text: String) -> String? {
+            guard text.utf8.count <= 512, RecallPolicy.direct(text) == text,
+                  !text.contains(where: { "?？\n".contains($0) }),
+                  !TurnOmission.hasNegativeScope(text), !TaskContext.startsScope(text) else { return nil }
+            let line = text.trimmingCharacters(in: .whitespaces).lowercased()
+            guard !line.contains(/如果|假如|假设|要是|据说|转述|例如|举例|\b(?:if|unless|suppose|assuming|example|reportedly|quote)\b/) else { return nil }
+            return line
+        }
+
+        static func commitment(_ text: String) -> Bool {
+            guard let line = assertion(text) else { return false }
+            return line.contains(/(?:^|[，,。.!！;；]\s*)(?:我(?:们)?(?:已(?:经)?|最终|现在)?(?:决定|选定|确定|选择|定下)|我(?:们)?的(?:最终)?(?:选择|决定)是)/) ||
+                line.contains(/^(?:for [^.!?;\n]{1,96}?[,]? )?(?:(?:i|we)(?: have|['’]ve)? (?:decided|chose|choose|selected|settled on)\b|(?:my|our) (?:final )?(?:choice|decision) is\b)/)
+        }
+
+        /// Require both a change of intent and an unqualified backward
+        /// reference. A replacement value alone, a cancellation for a
+        /// named object or an assistant assertion cannot bind this edge.
+        static func refersBack(_ text: String) -> Bool {
+            guard let line = assertion(text), !HistoryQuery(text).hasIdentifier else { return false }
+            let parts = line.split { "，,。.!！;；".contains($0) }.map { $0.trimmingCharacters(in: .whitespaces) }
+            guard let first = parts.first else { return false }
+            let prior = #"(?:之前|前面|先前|刚才|原来|上次|上一个)的?(?:决定|选择|决定事项)"#
+            let previous = #"(?:(?:my|our|the) (?:previous|earlier|prior|last|original) |that )(?:decision|choice|selection)"#
+            let undo = #"(?:撤回|撤销|取消|收回|废止)"#
+            let retract = #"(?:withdraw|retract|revoke|cancel|discard|rescind)"#
+            func reference(_ clause: String) -> Bool {
+                clause.range(of: #"\A(?:(?:我(?:们)?|请)?\#(undo)\#(prior)|\#(prior)(?:已(?:经)?)?(?:作废|无效|取消)|(?:(?:i|we|please) )?\#(retract) \#(previous)|\#(previous) is (?:withdrawn|revoked|cancelled|void))\z"#, options:.regularExpression) != nil
+            }
+            if reference(first) { return true }
+            guard first.wholeMatch(of: /(?:请)?(?:更正|修改|改|调整)(?:一下)?|correction|revision/) != nil ||
+                    commitment(first) else { return false }
+            return parts.dropFirst().contains(where:reference)
+        }
+
+        /// Do not forward the question. Check its pair under the same
+        /// grant again so a hidden turn cannot connect two visible ones.
+        static func question(_ text: String) -> Bool {
+            let body = text.trimmingCharacters(in:.whitespacesAndNewlines)
+            guard body.utf8.count <= 240, body.last == "?" || body.last == "？",
+                  !body.dropLast().contains(where: { "。.!！?？;；\n".contains($0) }),
+                  RecallPolicy.direct(body) == body, !HistoryQuery(body).hasIdentifier,
+                  !TurnOmission.hasNegativeScope(body), !TaskContext.startsScope(body) else { return false }
+            return !body.lowercased().contains(/另[一外]|别的|换个|决定|选择|改用|撤回|取消|\b(?:another|different|other|decision|choose|chose|choice|cancel|withdraw|instead)\b/)
+        }
+    }
+
     /// Use only words supplied directly by the user. An assistant repeating a
     /// code, another identifier sharing its prefix, or a quotation cannot seed a chain.
-    static func match(_ question: String, turns: [[Message]], order: [UUID: Int], end: Int) -> Set<Int>? {
+    private static func match(_ question: String, turns: [[Message]], order: [UUID: Int], end: Int,
+                              checked: inout Set<Int>) -> Set<Int>? {
         let direct = RecallPolicy.direct(question)
         guard TaskContext.asksCurrent(direct) || TaskContext.recalls(direct) ||
               TaskContext.historical(direct) || TaskContext.continues(direct) ||
@@ -197,16 +251,52 @@ struct SubscriptionRecall {
         #endif
         guard anchors.count <= 4 else { emit(.groupBudget); return nil }
         var matches = anchors
-        for i in anchors {
+        for i in anchors.sorted() {
+            var active = !identifiers.isEmpty && UserDecision.commitment(turns[i][0].text)
             var j = i + 1
             while j < turns.count, !anchors.contains(j) {
-                let text = turns[j][0].text
-                guard text.utf8.count <= 240, RecallPolicy.direct(text) == text,
-                      DecisionResponse(text) != nil || TaskContext.amendment(text) else { break }
-                guard HistoryQuery(text).identifiers.isEmpty else { emit(.adjacentID, order[turns[j][0].id]); return nil }
-                emit(.linked, order[turns[j][0].id])
-                matches.insert(j)
+                var next = j
+                if active, UserDecision.question(turns[j][0].text), j + 1 < turns.count,
+                   !anchors.contains(j + 1), UserDecision.refersBack(turns[j + 1][0].text) {
+                    next += 1
+                }
+                let user = turns[next][0]
+                let text = user.text
+                let previousDecision = active && UserDecision.refersBack(text)
+                if previousDecision {
+                    let elapsed = user.createdAt.timeIntervalSince(turns[j - 1][1].createdAt)
+                    guard (0...86400).contains(elapsed) else { emit(.staleRevision, order[user.id]); return nil }
+                    if next != j {
+                        checked.insert(j)
+                        emit(.interveningQuestion, order[turns[j][0].id])
+                    }
+                    checked.formUnion([i, next])
+                    emit(.decisionUpdate, order[user.id])
+                } else {
+                    // A question after a decision does not establish a new
+                    // user decision, even if it mentions an assistant reply.
+                    if active && text.contains(where: { "?？".contains($0) }) { break }
+                    guard text.utf8.count <= 240, RecallPolicy.direct(text) == text,
+                          DecisionResponse(text) != nil || TaskContext.amendment(text) else { break }
+                    guard !HistoryQuery(text).hasIdentifier else { emit(.adjacentID, order[user.id]); return nil }
+                }
+                emit(.linked, order[user.id])
+                matches.insert(next)
                 if matches.count > 4 { emit(.groupBudget); return nil }
+                active = previousDecision || UserDecision.commitment(text)
+                j = next + 1
+            }
+            // Beyond the supported link, a clear back-reference can veto
+            // stale evidence but cannot add messages. Stop at a new object
+            // or another independent decision. Never scan beyond a break.
+            while active, j < turns.count, !anchors.contains(j) {
+                let user = turns[j][0]
+                if HistoryQuery(user.text).hasIdentifier || TaskContext.startsScope(user.text) { break }
+                if UserDecision.refersBack(user.text) {
+                    emit(.uncertainRevision, order[user.id])
+                    return nil
+                }
+                if UserDecision.commitment(user.text) { break }
                 j += 1
             }
         }
