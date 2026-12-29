@@ -14,7 +14,7 @@ struct CloudListPopulation {
         if label == "both lists" || label == "both tables" {
             return lists.count == 2 ? Set(lists.map(\.location)) : nil
         }
-        let parts = label.replacing(/^both /, with: "").split(separator: " ")
+        let parts = label.replacing(/^both[ ]/, with: "").split(separator: " ")
         guard let split = parts.firstIndex(of:"and"), parts.lastIndex(of:"and") == split else { return nil }
         let a = parts[..<split].joined(separator:" ")
         let b = parts[(split + 1)...].joined(separator:" ")
@@ -55,7 +55,7 @@ struct CloudListPopulation {
                 }
             }
             let request = body.replacing(/^(?:please |can you |could you )/, with:"")
-                .replacing(/ and (?:show|give) me (?:every|each) title(?: once)?$/, with:"")
+                .replacing(/[ ]and (?:show|give) me (?:every|each) title(?: once)?$/, with:"")
             if request.wholeMatch(of: /(?:只|仅)?(?:看|查|读取?)前[零一二两三四五六七八九十百0-9]+(?:条|行)(?:记录)?/) != nil {
                 population = true
                 continue
