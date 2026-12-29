@@ -76,8 +76,8 @@ struct SubagentSingleTitleTests {
 
     /// With two real rows of the same title, limit 1 is incomplete. A
     /// wider exact-title request is legitimate and must not be deduplicated.
-    @Test(arguments: [false, true])
-    func replayRebuildsTheProofWithoutCountingARequestAsAMatch(_ duplicate: Bool) async throws {
+    @Test(arguments: [false, true], [false, true])
+    func replayRebuildsTheProofWithoutCountingARequestAsAMatch(_ duplicate: Bool, paired: Bool) async throws {
         try await RealComponentFixture.isolated(syntheticSubscription: true) { fixture in
             let tasks = try await fixture.install(.tasks, eligibleForSubscription: true)
             let service = fixture.service
@@ -102,6 +102,7 @@ struct SubagentSingleTitleTests {
                     state.revise()
                 }
             }
+            let notes = paired ? try await fixture.install(.notes, eligibleForSubscription:true) : nil
             let latest: @Sendable () async -> ServerState = { await store.snapshot() }
             let profile = try await SubscriptionBudgetTests.authorize(service, device: fixture.owner)
             let id = try #require(profile.connectionID)
@@ -115,7 +116,9 @@ struct SubagentSingleTitleTests {
             selection.preferenceRevision = enabled.settings.preferenceRevision
             selection.lookup = true
             selection.approved = [tasks.connector]
-            let input = NewMessage(text: Self.question, modelID: route.modelID, approveCloud: true,
+            if let notes { selection.approved = [notes.connector,tasks.connector] }
+            let pairedQuestion = SubagentNaturalFieldTests.Request.addressed.text.replacingOccurrences(of:"Kite",with:"Pine")
+            let input = NewMessage(text: paired ? pairedQuestion : Self.question, modelID: route.modelID, approveCloud: true,
                 cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
                 toolkitResourceID: nil, toolkitMailAccountID: nil, selection: selection, expectedRoute: route, requestID: UUID())
             _ = try await service.message(in: fixture.chat.id, input: input, deviceID: fixture.peer)
@@ -129,12 +132,20 @@ struct SubagentSingleTitleTests {
             }
             var turn = try await open(recovering: false)
             var query: [String: CJ] = ["filter": .object(["title": .string("Pine")]), "limit": .int(1)]
+            // The Notes absence is definitive. The Tasks source has one
+            // or two matches. Only the latter requires a second exact read.
+            if paired {
+                let plan = try turn.plan(.lookup, model:model)
+                let note = try #require(plan.input.blocks.flatMap { $0.offers ?? [] }.first { $0.name.contains("Notes") })
+                _ = try await turn.evaluate(RealComponentFixture.proposal(note.handle,query),latest:latest)
+                #expect(turn.needsLookup && turn.titleFieldProofs.map(\.count) == [0])
+            }
             for step in 0..<(duplicate ? 2 : 1) {
                 let plan = try turn.plan(.lookup, model: model)
-                let offer = try #require(plan.input.blocks.flatMap { $0.offers ?? [] }.first { $0.op == "read_operation" })
+                let offer = try #require(plan.input.blocks.flatMap { $0.offers ?? [] }.first { $0.op == "read_operation" && $0.name.contains("Tasks") })
                 if step == 1 {
                     #expect(!plan.input.applicationInstructions.contains("exactly one matching record"))
-                    #expect(plan.input.applicationInstructions.contains("Never drop the filter."))
+                    if !paired { #expect(plan.input.applicationInstructions.contains("Never drop the filter.")) }
                     query["limit"] = nil
                 }
                 let request = try RealComponentFixture.proposal(offer.handle, query)
@@ -142,23 +153,35 @@ struct SubagentSingleTitleTests {
                 if step == 0 && duplicate {
                     #expect(turn.needsLookup && turn.titleFieldEvidence == nil)
                     let partial = try turn.plan(.reply, model: model)
-                    #expect(!partial.input.applicationInstructions.contains("Host verification for "))
-                    #expect(partial.input.blocks.filter { $0.kind == .reference }.map(\.text) == [#"{"evidence":"incomplete"}"#])
+                    #expect(!partial.input.applicationInstructions.contains("exactly one matching record"))
+                    let incomplete = #"{"evidence":"incomplete"}"#
+                    let expected = paired ? [#"{"matched":false}"#,incomplete] : [incomplete]
+                    #expect(partial.input.blocks.filter { $0.kind == .reference }.map(\.text) == expected)
+                    if !paired { #expect(!partial.input.applicationInstructions.contains("Host verification for ")) }
                 }
             }
             let count = duplicate ? 2 : 1
-            #expect(!turn.needsLookup && turn.titleFieldEvidence?.count == count)
+            let counts = paired ? [0, count] : [count]
+            #expect(!turn.needsLookup && turn.titleFieldProofs.map(\.count).sorted() == counts)
+            if !paired { #expect(turn.titleFieldEvidence?.count == count) }
             let saved = try turn.evidence()
             var restored = try await open(recovering: true)
             try await restored.restore(saved, latest: latest)
-            #expect(!restored.needsLookup && restored.titleFieldEvidence?.count == count)
+            #expect(!restored.needsLookup && restored.titleFieldProofs.map(\.count).sorted() == counts)
+            if !paired { #expect(restored.titleFieldEvidence?.count == count) }
             let reply = try restored.plan(.reply, model: model)
             let rules = reply.input.applicationInstructions
             let phrase = duplicate ? "multiple matching records" : "exactly one matching record"
-            #expect(restored.planningConstraint?.contains(phrase) == true)
+            if !paired { #expect(restored.planningConstraint?.contains(phrase) == true) }
+            if let notes {
+                #expect(rules.contains("matched no records"))
+                var retry = try await open(recovering:true)
+                try await fixture.manage("remove",["binding":.id(notes.connector)])
+                await #expect(throws:(any Error).self) { try await retry.restore(saved,latest:latest) }
+            }
             #expect(rules.contains(phrase) && !rules.contains("Pine"))
             #expect(rules.contains("exactly one matching record") == !duplicate)
-            #expect(await latest().agentReceipts(claim.run.id).count == count)
+            #expect(await latest().agentReceipts(claim.run.id).count == count + (paired ? 1 : 0))
         }
     }
 }
