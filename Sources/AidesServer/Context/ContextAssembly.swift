@@ -337,8 +337,12 @@ extension TurnSession {
         var references = 0
         for item in selected {
             let isDevice = item.kind == .progress && item.source.id == request.taskID && item.source.position == "device"
-            if !isDevice { references += 1 }
-            let key = isDevice ? DeviceTurn.citation : "R\(references)"
+            // A status or a report must never move the citations it quotes.
+            let team = allowsDelegation && !lookup && item.kind == .progress && item.source.id == request.taskID
+            let key: String
+            if isDevice { key = DeviceTurn.citation }
+            else if team { key = item.source.position == "subagents" ? "checks" : "coverage" }
+            else { references += 1; key = "R\(references)" }
             if item.kind == .progress && item.source.id == request.taskID {
                 // Both the planning catalog and a derived missing-evidence signal
                 // inherit the full transitive read set. Neither grants access.

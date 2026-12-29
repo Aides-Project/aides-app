@@ -4,6 +4,7 @@ import AidesCore
 @testable import AidesServer
 import Foundation
 import Testing
+import Synchronization
 
 /// Only the provider transport, subscription and data are synthetic.
 enum SubagentFixture {
@@ -68,6 +69,9 @@ enum SubagentFixture {
             try await setup(f, claim)
             let task = claim.run.id
             let device = f.peer
+            // Successful completion purges ephemeral excerpt rows. Observe
+            // their identities while the synthetic transport is still live.
+            let observed = Mutex([UUID: CJ]())
             let client = ModelClient(exchange: { _ in
                 Issue.record("Unexpected non-subscription transport")
                 throw ModelExecutionError.unavailable
@@ -81,6 +85,8 @@ enum SubagentFixture {
                 try #require(fields["store"] as? Bool == false)
                 _ = try Flagship.Frame(request) // Validate role data. Export original bytes.
                 let progress = try await service.taskProgress(task, after: 0, deviceID: device)
+                let rows = await service.store.snapshot().agentReceipts(task)
+                observed.withLock { for (id, row) in rows { $0[id] = row } }
                 let answer = try await provider(body, progress)
                 try Task.checkCancellation()
                 var count = 0
@@ -102,7 +108,11 @@ enum SubagentFixture {
             }
             let progress = try await service.taskProgress(task, after: 0, deviceID: device)
             let bindings = Dictionary(uniqueKeysWithValues: selected.map { ($0.connector, $0.package.rawValue) })
-            let receipts = try end.agentReceipts(task).map { id, row in
+            let rows = observed.withLock { seen in
+                for (id, row) in end.agentReceipts(task) { seen[id] = row }
+                return seen
+            }
+            let receipts = try rows.map { id, row in
                 let binding = try #require(row["binding"]?.uuid)
                 let name = try #require(bindings[binding])
                 let state = try #require(row["status"]?.text)

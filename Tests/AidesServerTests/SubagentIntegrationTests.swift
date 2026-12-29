@@ -372,7 +372,9 @@ struct SubagentIntegrationTests {
             let retry = final.context.calls.values.filter { $0.attemptID == next.owner.attemptID }
             #expect(retry.map(\.purpose) == [.reply])
             #expect(final.subagentCalls(id) == 2)
-            #expect(Set(final.agentReceipts(id).map(\.0)) == original)
+            // The resume has no access to a new read. Successful completion
+            // removes the private excerpts, including the original two.
+            #expect(final.agentReceipts(id).isEmpty)
             for (key, record) in pending {
                 #expect(final.context.calls[key]?.subagent == record.subagent)
                 #expect(final.context.calls[key]?.receivedAt == nil)

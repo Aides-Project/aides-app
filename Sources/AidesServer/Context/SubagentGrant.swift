@@ -4,7 +4,8 @@ import Vapor
 
 enum SubagentGrant {
     static let version = 1
-    static let available = ProcessInfo.processInfo.environment["AIDES_DISABLE_AGENT_LOOP"] != "1"
+    static let available = ProcessInfo.processInfo.environment["AIDES_DISABLE_AGENT_LOOP"] != "1" &&
+        ProcessInfo.processInfo.environment["AIDES_DISABLE_SYNC"] != "1"
 }
 
 extension ContextRequest {
