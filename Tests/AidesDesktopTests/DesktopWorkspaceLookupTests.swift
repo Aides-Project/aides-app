@@ -54,10 +54,15 @@ struct DesktopWorkspaceLookupTests {
         ]
         let answer = LocalTurnPreview.starts(in: thread, matching: "harbor")
         #expect(answer.map(\.id) == [thread.messages[2].id])
+        #expect(answer.first?.role == .assistant && answer.first?.excerpt.contains("Harbor") == true)
         let user = LocalTurnPreview.starts(in: thread, matching: "第二")
+        #expect(user.first?.role == .user)
         #expect(user.map(\.number) == [3])
         let chosen = try #require(ReviewedInterval(chat: thread, messages: thread.messages[4...7], route: route))
-        let earlier = try #require(LocalTurnPreview.preceding(chosen, in: thread))
+        let middle = try #require(ReviewedInterval(chat: thread, messages: thread.messages[4...5], route: route))
+        #expect(LocalTurnPreview.extending(middle, in: thread, before: false) == chosen)
+        #expect(LocalTurnPreview.extending(chosen, in: thread, before: false) == nil)
+        let earlier = try #require(LocalTurnPreview.extending(chosen, in: thread, before: true))
         #expect(earlier.ids == thread.messages[2...7].map(\.id))
         #expect(chosen.ids == thread.messages[4...7].map(\.id))
         let available = LocalTurnPreview.starts(in: thread, matching: "第二", keeping: earlier.ids.first)
@@ -65,13 +70,13 @@ struct DesktopWorkspaceLookupTests {
         var removed = thread
         removed.messages[3] = removed.messages[3].displaying("Harbor", until: .now.addingTimeInterval(120))
         #expect(LocalTurnPreview.starts(in: removed, matching: "harbor").isEmpty)
-        #expect(LocalTurnPreview.preceding(chosen, in: removed) == nil)
+        #expect(LocalTurnPreview.extending(chosen, in: removed, before: true) == nil)
         #expect(earlier.start(in: removed) == nil)
         var changed = thread
         changed.messages[4] = Message("Wait", role: .user, id: thread.messages[4].id)
-        #expect(LocalTurnPreview.preceding(chosen, in: changed) == nil)
+        #expect(LocalTurnPreview.extending(chosen, in: changed, before: true) == nil)
         let other = Chat(title: thread.title, role: .task, areaID: work.id)
-        #expect(LocalTurnPreview.preceding(chosen, in: other) == nil)
+        #expect(LocalTurnPreview.extending(chosen, in: other, before: true) == nil)
     }
 
     @Test func continuousPicksNeedAnUnchangedChatAndCapableHost() throws {

@@ -50,23 +50,14 @@ struct ConversationRangePicker: View {
                     choices.disabled(checking)
                 }
                 if let interval = selection.reviewedInterval ?? proposed, let first = interval.start(in: chat) {
-                    Text(verbatim: interval.summary(in: chat))
+                    Text(verbatim: interval.summary(in: chat) + ccText(", \(interval.ids.count) messages", "，共 \(interval.ids.count) 条消息"))
                         .desktopUIFont(.body, weight: .semibold)
                     DisclosureGroup(ccText("Preview all \(interval.ids.count) messages", "预览全部 \(interval.ids.count) 条消息")) {
                         transcript(chat.messages[first..<(first + interval.ids.count)])
                     }
                     if choosing {
-                        if let previous = LocalTurnPreview.preceding(interval, in: chat) {
-                            DisclosureGroup(ccText("Review the previous exchange on this Mac", "在本机查看上一轮问答")) {
-                                transcript(chat.messages[(first - 2)..<first])
-                                Button(ccText("Include this exchange at the start", "把这一轮加入选段开头")) {
-                                    startID = previous.ids.first
-                                    count = previous.ids.count / 2
-                                }
-                                .accessibilityIdentifier("chat-interval-prepend")
-                                .disabled(checking)
-                            }
-                        }
+                        neighbour(interval, first: first, before: true)
+                        neighbour(interval, first: first, before: false)
                         Button(ccText("Check on host", "在主机上核对")) { check(interval) }
                             .disabled(checking)
                             .accessibilityIdentifier("chat-interval-check")
@@ -98,6 +89,7 @@ struct ConversationRangePicker: View {
                     tooLarge = false
                     startID = nil
                 }
+                .accessibilityIdentifier("chat-interval-cancel")
             } else {
                 Button(selection.lookup
                        ? ccText("Review earlier turns instead of looking up…", "查看早前问答，改用选段…")
@@ -109,6 +101,26 @@ struct ConversationRangePicker: View {
         }.onDisappear {
             operation?.cancel()
             checking = false
+        }
+    }
+
+    @ViewBuilder private func neighbour(_ interval: ReviewedInterval, first: Int, before: Bool) -> some View {
+        if let wider = LocalTurnPreview.extending(interval, in: chat, before: before) {
+            let begin = before ? first - 2 : first + interval.ids.count
+            let preview = before ? ccText("Previous exchange (not selected)", "查看上一轮（未选）")
+                                 : ccText("Next exchange (not selected)", "查看下一轮（未选）")
+            DisclosureGroup(preview) {
+                transcript(chat.messages[begin..<(begin + 2)])
+                Button(before ? ccText("Include previous exchange", "加入上一轮")
+                              : ccText("Include next exchange", "加入下一轮")) {
+                    startID = wider.ids.first
+                    count = wider.ids.count / 2
+                }
+                .accessibilityIdentifier(before ? "chat-interval-prepend" : "chat-interval-append")
+                .disabled(checking)
+            }
+            .id(chat.messages[begin].id)
+            .accessibilityIdentifier(before ? "chat-interval-previous" : "chat-interval-next")
         }
     }
 
@@ -124,7 +136,13 @@ struct ConversationRangePicker: View {
     }
 
     @ViewBuilder private var choices: some View {
-        TextField(ccText("Find a question or reply on this Mac", "在这台 Mac 上查找问题或回复"), text: $localSearch)
+        if !allowsShort {
+            Text(verbatim: ccText("This host requires at least \(ReviewedInterval.legacyMinimum) consecutive exchanges.",
+                                "当前主机至少需要连续 \(ReviewedInterval.legacyMinimum) 轮完整问答。"))
+                .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+        }
+        TextField(ccText("Search this chat on this Mac", "在这台 Mac 上搜索本聊天的问答"), text: $localSearch)
+            .submitScope()
             .desktopInput(.search)
             .accessibilityIdentifier("chat-interval-search")
             .onChange(of: localSearch) { _, _ in startID = nil; failed = false; tooLarge = false }
@@ -136,11 +154,14 @@ struct ConversationRangePicker: View {
                 .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
         }
         DesktopPicker(ccText("Start with", "起始轮次"), selection: $startID, options: [none] + matches.map { item in
-            DesktopOption(Optional(item.id), "\(item.number). " + String(item.question.prefix(42)))
+            let speaker = item.role == .assistant ? ccText("Assistant", "助手") : ccText("You", "你")
+            return DesktopOption(Optional(item.id), "\(item.number). \(speaker)  \(item.excerpt)")
         })
+        .accessibilityIdentifier("chat-interval-start")
         .onChange(of: startID) { _, _ in failed = false; tooLarge = false }
         DesktopPicker(ccText("Number of turns", "连续轮数"), selection: $count,
                       options: ReviewedInterval.turns.filter { allowsShort || $0 >= ReviewedInterval.legacyMinimum }.map { DesktopOption($0, String($0)) })
+            .accessibilityIdentifier("chat-interval-count")
             .onChange(of: count) { _, _ in failed = false; tooLarge = false }
     }
 
@@ -187,13 +208,16 @@ struct ConversationRangePicker: View {
 struct LocalTurnPreview {
     let number: Int
     let id: UUID
-    let question: String
+    let role: MessageRole
+    let excerpt: String
 
     // Never skip over an unavailable pair to fill the requested length.
-    static func preceding(_ interval: ReviewedInterval, in chat: Chat) -> ReviewedInterval? {
-        guard let first = interval.start(in: chat), first >= 2 else { return nil }
-        return ReviewedInterval(chat: chat, messages: chat.messages[(first - 2)..<(first + interval.ids.count)],
-                                route: interval.route)
+    static func extending(_ interval: ReviewedInterval, in chat: Chat, before: Bool) -> ReviewedInterval? {
+        guard let first = interval.start(in: chat) else { return nil }
+        let start = before ? first - 2 : first
+        let end = start + interval.ids.count + 2
+        guard start >= 0, end <= chat.messages.count else { return nil }
+        return ReviewedInterval(chat: chat, messages: chat.messages[start..<end], route: interval.route)
     }
 
     static func starts(in chat: Chat, matching input: String, keeping selected: UUID? = nil) -> [Self] {
@@ -205,10 +229,23 @@ struct LocalTurnPreview {
             index += 1
             guard i + 1 < chat.messages.count else { continue }
             let question = chat.messages[i], reply = chat.messages[i + 1]
-            guard ReviewedInterval.supports(question, as: .user), ReviewedInterval.supports(reply, as: .assistant),
-                  selected == question.id || query.isEmpty || question.text.localizedCaseInsensitiveContains(query)
-                    || reply.text.localizedCaseInsensitiveContains(query) else { continue }
-            matches.append(Self(number: index, id: question.id, question: question.text))
+            guard ReviewedInterval.supports(question, as: .user), ReviewedInterval.supports(reply, as: .assistant) else { continue }
+            let hit: (Message, String.Index)?
+            if query.isEmpty {
+                hit = nil
+            } else if let range = question.text.localizedStandardRange(of: query) {
+                hit = (question, range.lowerBound)
+            } else if let range = reply.text.localizedStandardRange(of: query) {
+                hit = (reply, range.lowerBound)
+            } else {
+                guard selected == question.id else { continue }
+                hit = nil
+            }
+            let text = hit?.0.text ?? question.text
+            let start = hit.flatMap { text.index($0.1, offsetBy: -10, limitedBy: text.startIndex) } ?? text.startIndex
+            let summary = (start == text.startIndex ? "" : "…") + text[start...].prefix(42)
+            matches.append(Self(number: index, id: question.id, role: hit?.0.role ?? .user,
+                                excerpt: String(summary).replacingOccurrences(of: "\n", with: " ")))
         }
         return matches
     }

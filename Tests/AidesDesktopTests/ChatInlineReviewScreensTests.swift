@@ -12,7 +12,20 @@ struct ChatInlineReviewScreensTests {
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_INLINE_REVIEW_SCREENS"]?.isEmpty == false))
     func reviewAndReturnToDraft() async throws {
         let path = try #require(ProcessInfo.processInfo.environment["AIDES_INLINE_REVIEW_SCREENS"])
+        try await render(path, history: false)
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_INTERVAL_RENDER"]?.isEmpty == false))
+    func reviewEarlierExchange() async throws {
+        let path = try #require(ProcessInfo.processInfo.environment["AIDES_INTERVAL_RENDER"])
+        try #require(!FileManager.default.fileExists(atPath: path))
+        try await render(path, history: true)
+    }
+
+    private func render(_ path: String, history: Bool) async throws {
         try #require(path.hasPrefix("/"))
+        InlineReviewTransport.ranges = history
+        defer { InlineReviewTransport.ranges = false }
         let folder = URL(fileURLWithPath: path, isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
 
@@ -43,19 +56,31 @@ struct ChatInlineReviewScreensTests {
 
             try await DesktopLocalization.$shared.withValue(localization) {
                 try await ServerClient.$testSession.withValue(session) {
-                    try await capture(folder, zh: language == .simplifiedChinese, preferences: preferences)
+                    try await capture(folder, zh: language == .simplifiedChinese, preferences: preferences, history: history)
                 }
             }
         }
     }
 
-    private func capture(_ folder: URL, zh: Bool, preferences: UserDefaults) async throws {
+    private func capture(_ folder: URL, zh: Bool, preferences: UserDefaults, history: Bool) async throws {
         var state = AppState()
         let connection = CloudPreviewData.save(.chatGPTSubscription, to: &state)
         let enabled = state.enableCloudConnection(connection)
         try #require(enabled)
         let model = try #require(state.chatModels.first { $0.connectionID == connection })
         var room = Chat(title: zh ? "交货核对" : "Delivery dates", role: .task)
+        if history {
+            room.messages = [
+                Message(zh ? "先说包装。" : "Start with packaging.", role: .user),
+                Message(zh ? "纸盒。" : "Cartons.", role: .assistant),
+                Message(zh ? "有哪两个日期？" : "Which two dates?", role: .user),
+                Message(zh ? "周二或周六。" : "Tuesday or Saturday.", role: .assistant),
+                Message(zh ? "选第二个。" : "Choose the second.", role: .user),
+                Message(zh ? "记下了。" : "Noted.", role: .assistant),
+                Message(zh ? "先撤回刚才的决定。" : "Withdraw my latest decision.", role: .user),
+                Message(zh ? "待确认。" : "Pending.", role: .assistant),
+            ]
+        }
         room.modelID = model.id
         let chat = room
         state.chats = [chat]
@@ -175,6 +200,60 @@ struct ChatInlineReviewScreensTests {
         }
 
         try await settle { InlineReviewTransport.optionRequests > priorLoads && node("chat-context-use-once")?.isAccessibilityEnabled?() == true }
+        if history {
+            let loaded = InlineReviewTransport.optionRequests
+            let baseline = ChatReviewBaseline(initial)
+            let enter = try #require(node("chat-select-interval"))
+            try #require(enter.accessibilityPerformPress?() == true)
+            try await settle { node("chat-interval-start") != nil }
+            func findInput(in view: NSView) -> NSTextField? {
+                if let field = view as? NSTextField, field.isEditable { return field }
+                for child in view.subviews {
+                    if let field = findInput(in: child) { return field }
+                }
+                return nil
+            }
+            let search = try #require(findInput(in: host))
+            try #require(panel.makeFirstResponder(search))
+            let editor = try #require(search.currentEditor() as? NSTextView)
+            let query = zh ? "记下" : "Noted"
+            editor.insertText(query, replacementRange: editor.selectedRange())
+            try await settle { search.stringValue == query }
+            try await Task.sleep(for: .milliseconds(150))
+            let start = try #require(node("chat-interval-start") as? DesktopPickerTrigger)
+            try #require(start.accessibilityPerformPress())
+            let popup = try #require(panel.childWindows?.first as? DesktopPickerPanel)
+            let rows = try #require(popup.contentView?.accessibilityChildren() as? [DesktopPickerButton])
+            #expect(!rows.contains { $0.accessibilityLabel()?.contains("1.") == true })
+            let answer = try #require(rows.first { $0.accessibilityLabel()?.contains("3.") == true })
+            #expect(answer.accessibilityLabel()?.contains(query) == true)
+            try #require(answer.accessibilityPerformPress())
+            try await settle { node("chat-interval-previous") != nil }
+            scroll(0.45, anchor: "chat-interval-previous", top: 400)
+            let prior = try #require(node("chat-interval-previous"))
+            try #require(prior.accessibilityPerformPress?() == true)
+            try await settle { node("chat-interval-prepend") != nil }
+            #expect((start.accessibilityValue() as? String)?.contains("3.") == true)
+            #expect(node("chat-context-use-once")?.isAccessibilityEnabled?() != true)
+            try await snapshot("previous")
+            let add = try #require(node("chat-interval-prepend"))
+            try #require(add.accessibilityPerformPress?() == true)
+            try await settle { (start.accessibilityValue() as? String)?.contains("2.") == true }
+            let next = try #require(node("chat-interval-next"))
+            try #require(next.accessibilityPerformPress?() == true)
+            try await settle { node("chat-interval-append") != nil }
+            let append = try #require(node("chat-interval-append"))
+            try #require(append.accessibilityPerformPress?() == true)
+            try await settle { (node("chat-interval-count")?.accessibilityValue?() as? String) == "3" }
+            try await snapshot("included")
+            let cancel = try #require(node("chat-interval-cancel"))
+            try #require(cancel.accessibilityPerformPress?() == true)
+            try await settle { node("chat-select-interval") != nil }
+            #expect(baseline.matches(workspace.turnSelections[chat.id]))
+            #expect(InlineReviewTransport.optionRequests == loaded)
+            #expect(InlineReviewTransport.messagePosts == priorPosts && confirmations == 0)
+            return
+        }
         scroll(0.77, anchor: "chat-context-subagents", top: 30)
         try await settle { node("chat-context-subagents") != nil }
         let toggle = try #require(node("chat-context-subagents"))
@@ -238,6 +317,7 @@ struct ChatInlineReviewScreensTests {
 /// The session installs this protocol first for every URL. Unrelated
 /// long-polls remain pending until fixture teardown, without forwarding.
 private final class InlineReviewTransport: URLProtocol, @unchecked Sendable {
+    @MainActor static var ranges = false
     @MainActor static var optionRequests = 0
     @MainActor static var messagePosts = 0
 
@@ -268,6 +348,10 @@ private final class InlineReviewTransport: URLProtocol, @unchecked Sendable {
         guard request.httpMethod == "POST", url.path == "/api/v1/context/options" else { return }
         Self.optionRequests += 1
         var options = ContextOptions(revision: 7, items: [], supportsMessageOnly: true)
+        if Self.ranges {
+            options.supportsReviewedInterval = true
+            options.supportsShortInterval = true
+        }
         options.subagentVersion = 1
         options.sharedSubagentVersion = 1
         options.comparisonVersion = 2
