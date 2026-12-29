@@ -48,6 +48,33 @@ struct SubagentAPITests {
         }
     }
 
+    @Test(arguments: [true, false])
+    func typedRefusalsCannotOrderWorkOrBecomeEvidence(_ duringPlanning: Bool) async throws {
+        let result = try await SubagentFixture.observe(SubagentRevisionTests.question, grants: "none",
+            solo: false, clock: .init(), billing: .openai) { body, _ in
+            let rules = try Self.instructions(body)
+            let plan = rules.contains("\"spawn\"")
+            if plan && !duringPlanning { return .text(SubagentRevisionTests.proposal) }
+            if rules.contains("Subagent coordinator") { return .text(#"{"action":"wait"}"#) }
+            if !plan && !rules.contains("Read-only subagent") {
+                #expect(!String(decoding: body, as: UTF8.self).contains("RefusedFinding"))
+                return .text("No verified reports.")
+            }
+            let refusal = plan ? SubagentRevisionTests.proposal :
+                #"{"report":"RefusedFinding","quotes":["posters"]}"#
+            let response: [String: Any] = ["status": "completed", "output": [
+                ["type": "message", "role": "assistant", "content": [["type": "refusal", "refusal": refusal]]]
+            ]]
+            return .json(try JSONSerialization.data(withJSONObject: response))
+        }
+        let children = result.calls.compactMap { $0.subagent?.id }
+        #expect(children.count == (duringPlanning ? 0 : 2))
+        #expect(result.receipts.isEmpty)
+        if !duringPlanning {
+            #expect(result.events.last?.subagents?.map(\.stage) == [.failed, .failed])
+        }
+    }
+
     @Test func plannerAndWorkersAllUseResponses() async throws {
         let report = try await SubagentFixture.observe(SubagentRevisionTests.question, grants: "none",
             solo: false, clock: .init(), billing: .openai) { body, _ in
