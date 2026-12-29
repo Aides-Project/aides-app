@@ -174,8 +174,13 @@ struct HomeSubagentExchange {
             review = try await service.researchPreview(proposal, device: owner)
         } catch let refusal as Abort {
             let reason: OfflineSubagentSession.PreviewRefusal
-            if refusal.status == .badRequest, [TurnOmission.cloudRangeNotice, TurnOmission.localProcessingNotice].contains(refusal.reason) {
+            if refusal.status == .badRequest, refusal.reason == TurnOmission.cloudRangeNotice {
                 reason = .cloudRangeReview
+            } else if refusal.status == .badRequest, refusal.reason == TurnOmission.localProcessingNotice {
+                reason = .localProcessingOnly
+            } else if proposal.subagents == .v1, refusal.status == .unprocessableEntity,
+                      refusal.reason == HomeComparison.additionalSources, HomeComparison.hasAdditionalSources(proposal.question) {
+                reason = .additionalSources
             } else if proposal.subagents == .v1, refusal.status == .unprocessableEntity,
                       refusal.reason == HomeComparison.delegationConflict, SubagentMessage.declined(proposal.question) {
                 reason = DelegationIntent.decision(proposal.question) == .clarify ? .clarifyDelegation : .delegationDeclined

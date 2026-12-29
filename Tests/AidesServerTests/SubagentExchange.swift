@@ -289,10 +289,10 @@ final class OfflineSubagentSession: Sendable {
         try root.publish(AppJSON.encoder().encode(row), as: "diagnostic.json")
     }
 
-    enum PreviewRefusal: String { case delegationDeclined, clarifyDelegation, cloudRangeReview }
+    enum PreviewRefusal: String { case delegationDeclined, clarifyDelegation, cloudRangeReview, localProcessingOnly, additionalSources }
 
     func refusedHomePreview(_ reason: PreviewRefusal) throws {
-        guard let comparison, comparison.team || reason == .cloudRangeReview,
+        guard let comparison, comparison.team || reason == .cloudRangeReview || reason == .localProcessingOnly,
               state.withLock({ $0.frames.isEmpty && $0.waiting == 0 && !$0.invalid })
         else { throw Failure.invalidSession }
         let result = Diagnostic(kind: reason.rawValue, status: nil, pairedReply: nil, dispatched: 0, frames: [])
