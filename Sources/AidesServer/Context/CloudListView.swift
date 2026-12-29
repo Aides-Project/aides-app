@@ -6,6 +6,7 @@ import Foundation
 enum CloudListView {
     case presence(RecordRestriction)
     case titles
+    case comparedTitles(offset: Int?)
 
     /// A short read instruction and a single display column can be separate
     /// clauses. Reject mixed requests, quoted examples and additional fields.
@@ -73,13 +74,24 @@ enum CloudListView {
                 guard rows.isEmpty || predicate.existenceCheck else { return nil }
                 result = .object(["matched":.bool(!rows.isEmpty)])
             }
-        case .titles:
+        case .titles, .comparedTitles:
             let titles = rows.compactMap { $0["title"]?.stringValue }
             guard titles.count == rows.count else { return nil }
-            // Only the final response needs titles. A later planning call
-            // needs the page length, not even a prefix of the first row.
-            result = planning ? .object(["returned":.int(rows.count)]) :
-                .object(["titles":.array(titles.map(CJ.string))])
+            // A partial flag also describes a short *last* page. It cannot
+            // prove the next offset. Keep planning previews free of titles.
+            var fields: [String: CJ] = [:]
+            if case .comparedTitles(let offset) = self {
+                fields["returned"] = .int(rows.count)
+                fields["total"] = .int(total)
+                if let offset {
+                    guard (0...(total - rows.count)).contains(offset) else { return nil }
+                    fields["offset"] = .int(offset)
+                    fields["hasMore"] = .bool(offset + rows.count < total)
+                }
+            }
+            if planning { fields["returned"] = .int(rows.count) }
+            else { fields["titles"] = .array(titles.map(CJ.string)) }
+            result = .object(fields)
         }
         return result
     }

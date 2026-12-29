@@ -33,6 +33,7 @@ struct ReadConditions: Sendable {
     var probeNamedList: UUID? { namedList }
     #endif
     var rowCeiling: Int?
+    private(set) var comparisonStride: Int?
     enum Continuation { case pair, total, all }
     private(set) var continuation: Continuation?
     // A per-request bound and the extent of a projection are independent.
@@ -148,6 +149,12 @@ struct ReadConditions: Sendable {
         if text == raw, raw.utf8.count <= 1024, !prior, !revising,
            recordRestriction == nil, !method, !matches(noRead) {
             let direct = text.lowercased()
+            if !conditional, requestedPages.isEmpty, !forbidden,
+               let stride = ListTitleComparison.stride(direct, lists: operations.filter(Self.pagedList)),
+               rowCeiling == nil || rowCeiling == stride {
+                comparisonStride = stride
+                rowCeiling = stride
+            }
             if let width = Self.explicitStride(direct) {
                 rowCeiling = min(rowCeiling ?? width, width)
                 if let request = Self.projectedList(direct, width: width) {
@@ -992,6 +999,10 @@ struct ReadConditions: Sendable {
                   args.keys.allSatisfy({ $0 == "offset" || $0 == "limit" }) else { return false }
             if projection.extent == .firstPage, args["limit"] != .int(projection.stride) { return false }
         }
+        if let comparisonStride {
+            guard let args = input?.objectValue, args["limit"] == .int(comparisonStride),
+                  args.keys.allSatisfy({ $0 == "limit" || $0 == "offset" }) else { return false }
+        }
         let cap = pageLimit(action.location)
         let branch = methodPages.selected
         guard cap != nil || branch != nil else { return !needsCount }
@@ -1528,6 +1539,16 @@ struct TurnSession: Sendable {
         }
     }
 
+    static func selfContained(_ raw: String) -> Bool {
+        guard raw.utf8.count <= 1024 else { return false }
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if text.wholeMatch(of: /(?:what is |calculate |compute |请计算|计算|算一下)?\s*[-+]?\d+(?:\.\d+)?(?:\s*[-+*×÷\/]\s*[-+]?\d+(?:\.\d+)?)+\s*(?:等于多少|是多少)?[?？。.]?/) != nil {
+            return true
+        }
+        let direct = RecallPolicy.direct(text, quoteMarker: "@")
+        return direct != text && direct.wholeMatch(of: /(?:please )?(?:translate|rephrase|rewrite|uppercase|lowercase)\s+@(?: (?:into|in|to) [a-z]{2,16})?[.?!]?|请?(?:将|把)?\s*@\s*(?:翻译|译|改写|转换)成[\p{Han}]{1,6}[。！？]?/) != nil
+    }
+
     static func isGreeting(_ text: String) -> Bool {
         let short = text.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters)).lowercased()
         return ["hi", "hello", "hey", "你好", "嗨", "谢谢", "哈喽", "您好", "早上好", "晚上好", "早安", "晚安", "thanks", "thank you", "good morning", "good evening"].contains(short)
@@ -1819,6 +1840,11 @@ struct TurnSession: Sendable {
         let recalls = !continuing && !reminder && TaskContext.recalls(question)
         let short = question.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters)).lowercased()
         guard !Self.isGreeting(question) else { return false }
+        // A short, self-contained calculation or a transformation of a
+        // quoted literal needs no discovery, even with both lists selected.
+        if calls == 0, selection?.documents.isEmpty != false, selection?.skill == nil,
+           base.attachments.isEmpty, request.steering.sequence == 0, !recalls,
+           Self.selfContained(question) { return false }
         if request.basis?.lookupScope?.named != true && conditions?.scope == nil && base.attachments.isEmpty &&
             short.range(of: "^(只检查|仅限|限于|只看|only (check|consider)|scope:|limit to)\\s*[a-z0-9 ._-]+$",
             options: .regularExpression) != nil { return false }
@@ -1857,7 +1883,9 @@ struct TurnSession: Sendable {
             let severalDocuments = (selection?.documents.count ?? 0) > 1
             // A short question about two selected files still fits one local
             // reply. Extra sources alone should not trigger a planning pass.
-            if !local && selection?.subagents == true && (hasSources || severalDocuments || question.utf8.count >= 64)
+            let selectedRead = available && (conditions?.recordRestriction != nil ||
+                catalog.operations.contains { $0.explicit && CloudListView.asksForTitles(question, from: $0) })
+            if !local && selection?.subagents == true && (selectedRead || question.utf8.count >= 120)
                 || question.utf8.count >= 240 || (severalDocuments && question.count >= 32)
                 || !SubagentMessage(question).menu.isEmpty { return true }
         }
@@ -2225,6 +2253,9 @@ struct TurnSession: Sendable {
         switch readBarrier {
         case .ready:
             guard let cap = conditions?.rowCeiling else { return nil }
+            if let stride = conditions?.comparisonStride {
+                return "Use limit \(stride) per list, starting at offset 0. Continue separately only when that list hasMore, using offset plus returned."
+            }
             if let pages = conditions?.requestedPages, pages.count > 1 {
                 return "Each named list has a separate first-page count. Do not combine their rows or limits."
             }
@@ -2428,6 +2459,22 @@ struct TurnSession: Sendable {
         return lines.joined(separator:"\n")
     }
 
+    /// Only assert an offset when every retained page of this source up to
+    /// the citation forms a verified contiguous prefix. Other sources can
+    /// finish in any order and an unproved offset never restores raw rows.
+    private func titleSequence(_ op: ComponentContextRead, through source: SourceLocation? = nil) throws -> StoragePageSequence? {
+        guard let revision = op.revision else { return nil }
+        var proof = StoragePageSequence(target: op.location, revision: revision, operation: op.id)
+        for read in checked where read.target == op.location {
+            guard let point = read.points.first, provenance[point.location] == op.dependency,
+                  let retained = items.first(where: { $0.kind == .reference && $0.source == point.location }),
+                  try proof.accept(read, text: retained.text, limitHint: conditions?.pageLimit(op.location))
+            else { return nil }
+            if point.location == source { return proof }
+        }
+        return source == nil ? proof : nil
+    }
+
     /// All outbound representations of a read pass through the same
     /// evidence check, including the first plan rebuilt from a checkpoint.
     func modelText(_ item: ContextItem, planning: Bool) throws -> String {
@@ -2445,6 +2492,8 @@ struct TurnSession: Sendable {
             view = .titles
         } else if CloudListView.asksForTitles(question, from:op) {
             view = .titles
+        } else if ListTitleComparison.requested(question, lists: catalog.operations.filter(approvedCloudList)) {
+            view = .comparedTitles(offset: try titleSequence(op, through: item.source)?.lastOffset)
         } else { return item.text }
         guard approvedCloudList(op), revision == op.revision,
               conditions?.permitsSource(.read_operation,target) == true,
@@ -2812,6 +2861,12 @@ struct TurnSession: Sendable {
     }
 
     private func permitsPage(_ op: ComponentContextRead, input: CJ?) -> Bool {
+        if let width = conditions?.comparisonStride, let offset = input?["offset"]?.intValue, offset != 0 {
+            guard request.steering.sequence == 0, readBarrier == .ready,
+                  let proof = try? titleSequence(op), !proof.complete, proof.stride == width,
+                  proof.ids.count == offset else { return false }
+            return conditions?.permitsPage(op, input: input, next: (offset, width)) == true
+        }
         let next = nextPage.flatMap { $0.target == op.location ? ($0.offset, $0.limit) : nil }
         if conditions?.projection != nil && checked.contains(where: { $0.operation == .read_operation && $0.target == op.location }) {
             guard let next, input?["offset"] == .int(next.0) else { return false }
@@ -4156,6 +4211,8 @@ extension TurnSession {
         let limit: Int
         if let nextPage, nextPage.target == target, nextPage.offset == stride {
             limit = min(stride, nextPage.limit)
+        } else if conditions?.comparisonStride == stride, request.steering.sequence == 0 {
+            limit = stride
         } else {
             // A request for a capped prefix or a selected record can never
             // become permission to continue through the collection.
