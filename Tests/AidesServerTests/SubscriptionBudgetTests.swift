@@ -351,7 +351,15 @@ extension SubscriptionBudgetTests {
             if i == 7 {
                 #expect(base.history.count == 12)
                 #expect(!last.pairs.contains(0))
-                #expect(advertised < 65536 ? last.pairs.count < 6 : last.pairs.count == 6)
+                // Each user text alone costs at least 10,800 units.
+                // Count only whole pairs and prove that one more cannot fit.
+                let minimum = 1080 * 5 * 2
+                let expected = min(6,budget.limit / minimum)
+                #expect(last.pairs.count == expected)
+                #expect(budget.accommodates(projected.input))
+                if last.pairs.count < 6 {
+                    #expect((last.pairs.count+1) * minimum > budget.limit)
+                }
             }
             if i == 9 {
                 #expect(status == .failed)
