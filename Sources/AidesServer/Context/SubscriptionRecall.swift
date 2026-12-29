@@ -756,6 +756,8 @@ struct SubscriptionRecall {
         var expected = end
         var remaining = 256 * 1024
         var candidates = [Int: String]()
+        let personal = identifiers.isEmpty ? PersonalChoice(topic) : nil
+        var rollback: Int?
         var pendingBoundary: (change: Int, original: Int)?
         for i in turns.indices.reversed() {
             guard turns.count - i <= 256 else { emit(.pairBudget); break }
@@ -784,6 +786,15 @@ struct SubscriptionRecall {
                 } else { emit(.quotedHit, expected) }
             }
             if TaskContext.startsScope(user.text) {
+                // Defer one fully anaphoric rollback, never an ordinary
+                // cancellation or a new task. Its immediate predecessor
+                // and the rest of the group must be proved below.
+                if personal != nil, pendingBoundary == nil, rollback == nil,
+                   let line = UserDecision.directStatement(user.text),
+                   PersonalChoice.response(line, hasOptions: false) == .revision {
+                    rollback = i
+                    continue
+                }
                 // Do not treat "withdraw" as a general continuation. Inspect
                 // back only as far as one explicitly referenced field choice.
                 guard identifiers.isEmpty, pendingBoundary == nil, candidates[i] != nil,
@@ -794,12 +805,16 @@ struct SubscriptionRecall {
             if pendingBoundary?.original == i { break }
         }
         guard !candidates.isEmpty else { emit(.noHit); return nil }
-        if identifiers.isEmpty, pendingBoundary == nil, let personal = PersonalChoice(topic),
+        if pendingBoundary == nil, let personal,
            let group = personalGroup(personal, candidates: candidates, turns: turns, order: order) {
-            guard !group.isEmpty else { emit(.uncertainRevision); return nil }
+            guard !group.isEmpty, rollback.map({ group.contains($0) && group.contains($0 - 1) }) ?? true else {
+                emit(.uncertainRevision)
+                return nil
+            }
             guard group.count <= 4 else { emit(.groupBudget); return nil }
             return group
         }
+        guard rollback == nil else { emit(.uncertainRevision); return nil }
         let anchors: Set<Int>
         if identifiers.isEmpty {
             guard let named = Self.namedSlots(candidates, question: topic, subject: query, turns: turns, order: order, checked: &checked) else { return nil }

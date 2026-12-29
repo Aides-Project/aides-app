@@ -35,7 +35,8 @@ struct PersonalChoice {
     // a second owner or column. A request for options is not an adoption.
     func role(_ text: String, answer: String) -> Role {
         let line = text.lowercased()
-        guard line.contains(owner), line.contains(property) else { return .unrelated }
+        guard line.contains(owner) else { return .unrelated }
+        guard line.contains(property) else { return unresolvedDisposition(text) ? .uncertain : .unrelated }
         guard text.utf8.count <= 512, RecallPolicy.direct(text) == text,
               !TurnOmission.hasNegativeScope(text), !line.contains(/[<>]/),
               !line.contains(/如果|假如|假设|据说|转述|例如|写道|原话|\b(?:if|unless|suppose|assuming|said|wrote|reported)\b/) else { return .uncertain }
@@ -46,6 +47,11 @@ struct PersonalChoice {
             .replacingOccurrences(of: "<o>的<p>", with: "<a>")
             .replacingOccurrences(of: "<o>，<p>", with: "<a>")
         if english {
+            // A qualified owner is a distinct address. Do not acquire
+            // either its own value or an extra witness from that match.
+            if address.wholeMatch(of: /(?:change|switch|set) (?:the )?<a> [a-z-]+(?: [a-z-]+){0,3} to [a-z-]+[.!]?/) != nil {
+                return .unrelated
+            }
             if address.wholeMatch(of: /(?:my|our) (?:confirmed |final )?(?:choice|decision|selection) for (?:the )?<a> is [a-z-]+(?: [a-z-]+){0,4}[.!]?(?: (?:hold off on acting|do not act yet|planning only)[.!]?)?/) != nil ||
                 address.wholeMatch(of: /for (?:the )?<o>, (?:i|we)(?:'ve| have)? (?:chose|picked|selected|settled on) [a-z-]+(?: [a-z-]+){0,4} (?:for|as) (?:the )?<p>[.!]?(?: (?:planning only|do not act yet|(?:do not|don't) contact anyone)[.!]?){0,2}/) != nil { return .change }
             let command = address.replacing(/^correction[.!,][ ]/, with: "")
@@ -75,6 +81,7 @@ struct PersonalChoice {
     func unresolvedDisposition(_ text: String) -> Bool {
         let line = RecallPolicy.direct(text).lowercased()
         if line.contains(owner), line.contains(property) { return true }
+        if line.contains(/我说的是|对象.{0,3}错|\bi (?:meant|named)\b/) { return true }
         return line.contains(/^(?:只|请|我|先|把这项)?(?:改[为成选]|撤[销回掉]|取消|决定|前者|后者)|^(?:i |please )?(?:cancel|revoke|withdraw|undo|change|switch|choose|use|reverse) (?:only |the )?(?:it|this|that|my|last|previous|first|second|former|latter)\b/) ||
             line.contains(/(?:上一句|上句话|刚才).{0,12}(?:对象|写错|撤回|改选)|\b(?:wrong|right) (?:group|event|subject)\b/)
     }
@@ -91,7 +98,8 @@ struct PersonalChoice {
             if action.wholeMatch(of: /(?:定|选|改选|选择|用|要)(?:你刚才(?:说|提)的)?(?:第[一二两][个种项]|头一个|[前后]者)(?:吧|[，,]其余不动)?[。！]?/) != nil ||
                 action.wholeMatch(of: /(?:i (?:choose|pick|select|am (?:sticking with|switching to))|use|let's go with) the (?:(?:first|second)(?: one)?|former|latter|one you mentioned (?:first|second))(?:, everything else stays)?[.!]?/) != nil { return .selection }
         }
-        if text.wholeMatch(of: /(?:只)?(?:取消|撤销|撤回|撤掉)(?:刚才的|最后一次|上次的)(?:修改|变更|改动|更正)(?:[，,](?:恢复|保留|还是)(?:最初|前一次)(?:那个|定的|修改|决定))?[。！]?/) != nil ||
+        if text.wholeMatch(of: /(?:把)?这(?:项|个|次)(?:选择|决定|修改)(?:整个|全部)?(?:撤销|撤回|取消)[。！]?/) != nil ||
+            text.wholeMatch(of: /(?:只)?(?:取消|撤销|撤回|撤掉)(?:刚才的|最后一次|上次的)(?:修改|变更|改动|更正)(?:[，,](?:恢复|保留|还是)(?:最初|前一次)(?:那个|定的|修改|决定))?[。！]?/) != nil ||
             text.wholeMatch(of: /再改[成为用]\p{Han}{1,16}[，,]上一次不算[。！]?/) != nil ||
             text.wholeMatch(of: /(?:cancel|undo|reverse) (?:only )?(?:that|the (?:very )?last) (?:change|amendment|revision)[.!]?(?: (?:keep|go back to) (?:the|my) (?:earlier|original) (?:choice|revision)[.!]?)?/) != nil ||
             text.wholeMatch(of: /change that to [a-z-]+(?: [a-z-]+){0,2} instead[.!]?/) != nil { return .revision }
