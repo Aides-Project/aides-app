@@ -42,12 +42,22 @@ struct TurnOmission {
               outer.range(of: passage, options: .regularExpression) != nil ||
               outer.range(of: localOnly, options: .regularExpression) != nil else { return false }
         for piece in outer.split(whereSeparator: { "。.!！?？;；\n".contains($0) }) {
-            let clause = String(piece)
+            // A permission to transmit one set and an instruction to redact
+            // the answer can share a sentence. Only discard a whole,
+            // independently scoped output instruction; never its neighbours.
+            let clause = inputScope(String(piece))
             func has(_ pattern: String) -> Bool {
                 clause.range(of: pattern, options: .regularExpression) != nil
             }
             if has(localOnly) || has(#"(?:应当|必须|需要|只|都)?留在(?:本机|这台设备|本地)(?:[，。,.；;]|$)"#) { return true }
             let destination = has(receiver)
+            // Permission for a set minus an exception is not permission
+            // for the whole set. A topic cannot certify which messages,
+            // replies or derived sources would have to be removed.
+            if has(#"\b(?:except(?:ing)?|other than|apart from|excluding|but not)\b|除了|除[^，,；;\n]{1,128}(?:以外|之外)|除外"#),
+               destination || (has(passage) && has(#"\b(?:send|share|forward|upload|pass|submit|provide)\b|交给|\#(forwarding)"#)) {
+                return true
+            }
             let transfer = clause.range(of: noDelivery, options: .regularExpression)
             guard (transfer != nil && (destination || has(passage))) ||
                   (destination && (has(noAccess) || has(subtraction) || has(withheldInput))) else { continue }
@@ -62,6 +72,23 @@ struct TurnOmission {
                   requested.isSubset(of: excluded) else { return true }
         }
         return false
+    }
+
+    private static func inputScope(_ sentence: String) -> String {
+        // Keep adversative clauses joined when checking recipient and
+        // subtraction. Otherwise a comma can make the object invisible.
+        let parts = sentence.replacingOccurrences(of: #"\bbut\b(?!\s+not\b)|但(?:是)?"#,
+            with: ",", options: .regularExpression).split { $0 == "," || $0 == "，" }
+        let kept = parts.filter { !explicitOutputLimit(String($0)) }
+        return kept.count == parts.count ? sentence : kept.joined(separator: ",")
+    }
+
+    private static func explicitOutputLimit(_ text: String) -> Bool {
+        let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard body.utf8.count <= 512,
+              !body.contains(/\b(?:prompt|input|request|context|cloud|model|provider|share|send|upload|forward|pass|receive|locally|except|and|or|but)\b|模型|云|请求|输入|传|发给|交给|本机|本地|另外|同时|除了/) else { return false }
+        return body.wholeMatch(of: /(?:please )?(?:leave .+? out of|(?:exclude|omit|remove) .+? from) (?:your|the|this) (?:final )?(?:answer|reply|response)/) != nil ||
+            body.wholeMatch(of: /(?:请)?(?:从(?:最终)?(?:回复|回答|答案|答复)(?:里|中)(?:去掉|移除|删去|排除)|(?:回复|回答|答案|答复)(?:里|中)(?:请)?(?:略过|省略|去掉|排除)).+/) != nil
     }
 
     private static func outputOnly(_ clause: String) -> Bool {
@@ -87,7 +114,7 @@ struct TurnOmission {
             let clause = String(piece)
             // Omission explicitly addressed to the output alone does not
             // hide its input evidence. Never ignore a second instruction.
-            if Self.outputOnly(clause) { continue }
+            if Self.outputOnly(clause) || Self.explicitOutputLimit(clause) { continue }
             let targets: String
             if let denial = clause.range(of: Self.veto, options: .regularExpression) {
                 let object = String(clause[denial.upperBound...])
