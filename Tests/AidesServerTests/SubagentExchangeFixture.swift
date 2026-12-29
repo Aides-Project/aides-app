@@ -38,7 +38,7 @@ enum SubagentFixture {
     }
 
     static func submit(_ question: String, fixture f: RealComponentFixture, grants: String = "both", solo: Bool = false,
-                       billing: Route = .subscription, noLookup: Bool = false, verifyLocalVeto: Bool = false)
+                       billing: Route = .subscription, noLookup: Bool = false, verifyRefusal: String? = nil)
         async throws -> (ClaimedReply, [RealComponentFixture.Enabled], ServerState) {
         try #require(["both", "tasks", "notes", "none"].contains(grants))
         guard !noLookup || grants == "none" else { throw SubagentAPI.Failure.invalidFixture }
@@ -79,9 +79,9 @@ enum SubagentFixture {
             let end = await service.store.snapshot()
             guard end.runs.isEmpty, end.context.calls.isEmpty,
                   end.app.chats.first(where: { $0.id == f.chat.id })?.messages.isEmpty == true else { throw error }
-            if verifyLocalVeto {
+            if let verifyRefusal {
                 let refusal = try #require(error as? Abort)
-                try #require(refusal.status.code == 400 && refusal.reason == TurnOmission.localProcessingNotice)
+                try #require(refusal.status.code == 400 && refusal.reason == verifyRefusal)
             }
             // Match only the host's explicit read-only refusal. A generic
             // conflict (e.g. stale route) must never count as a grant check.
@@ -103,12 +103,12 @@ enum SubagentFixture {
     }
 
     static func observe(_ question: String, grants: String, solo: Bool, clock: LookupClock, billing: Route = .subscription,
-                        noLookup: Bool = false, verifyLocalVeto: Bool = false,
+                        noLookup: Bool = false, verifyRefusal: String? = nil,
                         setup: @escaping @Sendable (RealComponentFixture, ClaimedReply) async throws -> Void = { _, _ in },
                         provider: @escaping @Sendable (Data, TaskProgressPage) async throws -> SubagentAPI.Reply) async throws -> Report {
         return try await RealComponentFixture.isolated(syntheticSubscription: billing == .subscription,
                                                        syntheticResponses: billing == .openai) { f in
-            let (claim, sources, initial) = try await submit(question, fixture: f, grants: grants, solo: solo, billing: billing, noLookup: noLookup, verifyLocalVeto: verifyLocalVeto)
+            let (claim, sources, initial) = try await submit(question, fixture: f, grants: grants, solo: solo, billing: billing, noLookup: noLookup, verifyRefusal: verifyRefusal)
             let selected = sources.filter { grants == "both" || grants == $0.package.rawValue }
             let service = f.service
             try await setup(f, claim)

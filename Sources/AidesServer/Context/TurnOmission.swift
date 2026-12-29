@@ -23,6 +23,44 @@ struct TurnOmission {
 
     static let localProcessingNotice = "Select a local model to process this message."
 
+    // In ordinary chat the full question goes to the parent, including
+    // when no child is started. A child projection cannot hide an input
+    // from that first call. A job assignment alone limits work, not access.
+    static let audienceNotice = "The main model receives the whole question. Remove material meant only for a particular reviewer or excluded from planning before sending."
+
+    private static let audienceRules: NSRegularExpression? = {
+        let worker = #"(?:助手|子代理|核验员|审核员|审阅人|核查员|主模型|父模型|规划(?:器|模型|阶段))"#
+        let zh = #"(?:\#(worker)|[甲乙ab](?=看|读|接收|知晓|查看|可见|透露|保密))"#
+        let english = #"\b(?:(?:sub[ -]?)?(?:agent|assistant)s?|reviewers?|checkers?|planners?|(?:parent|main|planning) model)\b"#
+        let denied = #"\b(?:do not|don['’]t|never|must not|may not|cannot|can['’]t|without)\s+"#
+        let audience = #"(?:the )?(?:(?:first|second|other|one|next) )?\#(english)(?: [ab12])?"#
+        let negative = #"(?:勿|不要|不准|不得|不能|禁止|别|不可|不许)"#
+        let patterns = [
+            #"(?:仅|只)(?:能|可|允许)?(?:给|向|供|交给|发给)[^，,]{0,24}\#(zh)"#,
+            #"(?:仅|只)(?:能|可|允许)?让[^，,]{0,24}\#(zh)(?:看到|看见|查看|阅读|接收|访问)"#,
+            #"\#(negative)[^，,]{0,32}\#(zh)[^，,]{0,12}(?:看到|看见|读到|知道|查看|接收|透露|公开)"#,
+            #"\#(worker)[^，,]{0,18}\#(negative)(?:看到|接收|阅读|读|查阅|访问|接触)"#,
+            #"\#(negative)[^，,]{0,24}(?:发给|交给|传给|转给|用于|参与|放入|纳入)(?:\#(worker)|规划)"#,
+            #"\#(negative)(?:查看|阅读|读|看)(?:另|其[他余]|对方)[^，,]{0,18}(?:资料|补充|说明|原文|备注)"#,
+            #"\b(?:for|to) \#(audience) only\b|\bonly (?:for |to )?\#(audience) (?:may|can|is to|should)\b"#,
+            #"\b(?:give|send|show|tell|allow|let|share with) only \#(audience)"#,
+            #"\#(english)[^,]{0,40}\b(?:see|read|receive|access) (?:just|only) (?:its|their|his|her) own\b"#,
+            #"\#(denied)(?:show|give|send|reveal|share|forward|pass|expose|let|allow)\b[^,]{0,72}\#(english)"#,
+            #"\#(english)\s+\#(denied)(?:see|read|receive|access)\b"#,
+            #"\b(?:hidden|private|secret|away) from \#(audience)"#,
+            #"\#(denied)(?:use|include|put|share)\b[^,]{0,56}\b(?:in|during|for|with) (?:the )?(?:plan|planner|planning|planning step)\b"#
+        ]
+        return try? NSRegularExpression(pattern: patterns.joined(separator:"|"))
+    }()
+
+    private static func restrictedAudience(_ outer: String) -> Bool {
+        guard let audienceRules else { return true }
+        return outer.split { "。！？；.!?;\n".contains($0) }.contains { part in
+            let clause = String(part)
+            return audienceRules.firstMatch(in:clause, range:NSRange(clause.startIndex..., in:clause)) != nil
+        }
+    }
+
     static func needsCloudRangeReview(_ text: String, prior: ArraySlice<Message>, messageOnly: Bool = false) -> Bool {
         cloudIssue(text, prior: prior, messageOnly: messageOnly) != nil
     }
@@ -30,9 +68,11 @@ struct TurnOmission {
     /// Hiding history cannot satisfy a restriction on processing the draft
     /// itself. Decide on the user's outer instructions before inspecting a
     /// history address, even for an explicitly approved message-only send.
-    static func cloudIssue(_ text: String, prior: ArraySlice<Message>, messageOnly: Bool = false) -> String? {
+    static func cloudIssue(_ text: String, prior: ArraySlice<Message>, messageOnly: Bool = false,
+                           ordinary: Bool = false) -> String? {
         if CloudDeliveryRestriction.applies(to: text) { return localProcessingNotice }
         let outer = RecallPolicy.vetoText(RecallPolicy.direct(text, quoteMarker: "\u{fffc}")).lowercased()
+        if ordinary && restrictedAudience(outer) { return audienceNotice }
         return unresolvedTransfer(text, outer: outer, prior: prior, messageOnly: messageOnly) ? cloudRangeNotice : nil
     }
 

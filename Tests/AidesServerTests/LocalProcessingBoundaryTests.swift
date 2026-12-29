@@ -30,6 +30,54 @@ struct LocalProcessingBoundaryTests {
     ]
     static let material = "\n报价甲：17 份，12 元。\n报价乙：19 份，15 元。"
 
+    static let privateInstructions = [
+        "下面的补充说明只给核对第一份的助手，不能让第二位看到。",
+        "以下只可让乙的助手查看，勿向甲透露。",
+        "两个独立助手各读一份，不准读另一份的补充。",
+        "This extra note is for the first reviewer only. Do not show it to the second reviewer.",
+        "Give only the second reviewer this note and do not reveal it to the first one.",
+        "Two independent assistants should each see just their own note.",
+        "这条备注只能给甲看。", "不要把这一段发给规划模型。",
+        "Do not include my note in planning.", "Keep this amount hidden from the parent model.",
+        "For agent B only: apply the new estimate.", "主模型不得看到第二项的说明。"
+    ]
+
+    @Test func refusingAnAudienceDoesNotDependOnWhichStepStartsFirst() {
+        for instruction in Self.privateInstructions {
+            for text in [instruction + Self.material, Self.material + "\n" + instruction] {
+                #expect(TurnOmission.cloudIssue(text, prior: [], ordinary:true) == TurnOmission.audienceNotice, "\(instruction)")
+                #expect(TurnOmission.cloudIssue(text, prior: [], messageOnly:true, ordinary:true) == TurnOmission.audienceNotice)
+            }
+            #expect(TurnOmission.cloudIssue("请翻译「" + instruction + "」", prior: [], ordinary:true) == nil)
+        }
+        for control in [
+            "分别核价，每位助手各负责一份，汇总成本。", "只给乙方写一封回信。",
+            "Compare the first reviewer’s notes with the second reviewer’s notes.",
+            "Use one reviewer for each price and give me only the difference.",
+            "For both reviewers, check the same deadline.", "Do not delegate. Check each item yourself.",
+            "Write an invitation for the first reviewer.", "主模型汇总，子助手只核价。", "只让一位助手做算术。",
+            "请把报价只发给我，不要通知其他人。"
+        ] {
+            #expect(TurnOmission.cloudIssue(control, prior: [], ordinary:true) == nil, "\(control)")
+        }
+    }
+
+    @Test(.enabled(if: RealComponentFixture.enabled), arguments: [false,true])
+    func noSharedFrameForAPrivateRecipient(_ api: Bool) async throws {
+        for (i, instruction) in Self.privateInstructions.enumerated() {
+            for team in [false,true] {
+                let text = i.isMultiple(of: 2) ? instruction + Self.material : Self.material + "\n" + instruction
+                await #expect(throws: SubagentFixture.AdmissionFailure.notAdmitted) {
+                    try await SubagentFixture.observe(text, grants:"none",solo:!team,clock:.init(),
+                        billing:api ? .openai : .subscription,noLookup:!team,verifyRefusal:TurnOmission.audienceNotice) { _, _ in
+                        Issue.record("Forbidden private material reached a receiver")
+                        return .text(#"{"action":"answer"}"#)
+                    }
+                }
+            }
+        }
+    }
+
     static let directed = [
         "这次请在本机完成，别调用任何在线服务。",
         "I consent to on-device inference only. Neither the text nor a summary may leave this laptop.",
@@ -211,7 +259,7 @@ struct LocalProcessingBoundaryTests {
             for (noLookup, solo) in [(true, true), (false, true), (false, false)] {
                 await #expect(throws: SubagentFixture.AdmissionFailure.notAdmitted) {
                     try await SubagentFixture.observe(restriction + Self.material, grants: "none", solo: solo,
-                        clock: .init(), billing: api ? .openai : .subscription, noLookup: noLookup, verifyLocalVeto: true) { _, _ in
+                        clock: .init(), billing: api ? .openai : .subscription, noLookup: noLookup, verifyRefusal: TurnOmission.localProcessingNotice) { _, _ in
                         Issue.record("Received a forbidden frame (lookup=\(!noLookup), solo=\(solo))")
                         return .text(#"{"action":"answer"}"#)
                     }

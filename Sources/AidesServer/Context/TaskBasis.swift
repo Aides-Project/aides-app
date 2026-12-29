@@ -372,7 +372,7 @@ extension ContextRequest {
         // request to withhold an unidentified passage.
         if !local, let index = chat.messages.firstIndex(where: { $0.id == origin }),
            let issue = TurnOmission.cloudIssue(message.text, prior: chat.messages[..<index],
-                                               messageOnly: lookup == .messageOnly) {
+                                               messageOnly: lookup == .messageOnly, ordinary: homeResearch == nil) {
             throw Abort(.badRequest, reason: issue)
         }
         // A turn-specific veto is not permanent forgetting. An unscoped

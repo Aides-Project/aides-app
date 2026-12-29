@@ -358,6 +358,7 @@
   "This reply uses only attachments and selected documents. It skips history, saved preferences and additional lookups. A selected skill may guide formatting.": "本轮只使用附件和所选文档，不加入历史对话、已存偏好或补充查阅。所选技能可用于指导排版。",
   "When enabled, this reply uses only attachments and selected documents. It skips history, saved preferences and additional lookups. A selected skill may guide formatting.": "开启后，本轮只使用附件和所选文档，不加入历史对话、已存偏好或补充查阅。所选技能可用于指导排版。",
   "This host cannot guarantee a reply limited to selected material.": "此主机无法保证本轮仅使用所选资料。",
+  "The main model receives the whole question. Remove material meant only for a particular reviewer or excluded from planning before sending.": "主模型会收到完整问题。请移除仅供某位助手查看或禁止用于规划的内容，再发送。",
   "Select a local model to process this message.": "请改用本地模型处理这条消息。",
   "Nothing was sent to the cloud. Specify which turns to exclude, or remove previous sources and use only this message.": "未发送到云端。请注明要排除的轮次，或移除历史来源后选择仅用本条消息。",
   "Remove the prior source or clarify which material to use.": "请移除以前的来源，或明确说明要使用的资料。",

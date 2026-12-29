@@ -63,7 +63,8 @@ struct DispatchPolicy: Sendable {
                let chat = state.app.chats.first(where: { $0.id == pin.scope.chatID }),
                let index = chat.messages.firstIndex(where: { $0.id == pin.origin }),
                let issue = TurnOmission.cloudIssue(chat.messages[index].text, prior: chat.messages[..<index],
-                                                   messageOnly: pin.basis?.lookupScope == .messageOnly) {
+                                                   messageOnly: pin.basis?.lookupScope == .messageOnly,
+                                                   ordinary: !claim.isHomeResearch) {
                 throw StorageError(issue)
             }
             if claim.isHomeResearch { try validateHomeResearchPlan(in: state) }
@@ -95,7 +96,7 @@ struct DispatchPolicy: Sendable {
                                 $0.cloudModel == TaskBasis.Model(model) &&
                                     $0.cloudPreferenceRevision == state.app.settings.preferenceRevision &&
                                     CloudBoundary.classify($0.text) == .ordinary &&
-                                    !TurnOmission.needsCloudRangeReview($0.text, prior: [])
+                                    TurnOmission.cloudIssue($0.text, prior: [], ordinary: true) == nil
                             }
                     guard approved else { throw StorageError("Review these updates and the receiving model again.") }
                 }

@@ -177,7 +177,7 @@ private extension ServerState {
             }
             // Queue admission uses the new turn's actual prior range below.
             // An in-flight update cannot withdraw a previously sent range.
-            if input.mode == .steer, let issue = TurnOmission.cloudIssue(text, prior: []) {
+            if input.mode == .steer, let issue = TurnOmission.cloudIssue(text, prior: [], ordinary:true) {
                 throw Abort(.badRequest, reason: issue)
             }
             do { try CloudBoundary.validate(text) }
