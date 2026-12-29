@@ -1,0 +1,233 @@
+import AidesCore
+@testable import AidesExecution
+@testable import AidesServer
+import Darwin
+import Foundation
+import Synchronization
+import Testing
+
+/// Opt-in synthetic replay. No provider, device key, or model outside the temporary host.
+struct SubscriptionHistoryReplayTests {
+    private enum Invalid: Error { case input, window, seed, route, payload }
+    private struct Story: Decodable, Sendable {
+        enum ID: Decodable, Hashable, Sendable {
+            case number(Int), label(String)
+            init(from decoder: Decoder) throws {
+                let value = try decoder.singleValueContainer()
+                if let n = try? value.decode(Int.self) { self = .number(n) }
+                else { self = .label(try value.decode(String.self)) }
+            }
+            var json: Any {
+                switch self {
+                case .number(let n): return n
+                case .label(let s): return s
+                }
+            }
+        }
+        let id: ID
+        let turns: [[String]]
+        let ask: String
+        let peer: Bool?
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_SUBSCRIPTION_HISTORY_CASES"] != nil))
+    func batch() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let path = env["AIDES_SUBSCRIPTION_HISTORY_CASES"],
+              let out = env["AIDES_SUBSCRIPTION_HISTORY_OUTPUT"] else { throw Invalid.input }
+        let variants = [32768, 65536, 131072]
+        let windows = try env["AIDES_SUBSCRIPTION_HISTORY_WINDOWS"]?.components(separatedBy: ",").map {
+            guard let n = Int($0), variants.contains(n) else { throw Invalid.window }
+            return n
+        } ?? variants
+        let cases = try JSONDecoder().decode([Story].self, from: Data(contentsOf: URL(fileURLWithPath: path)))
+        guard !cases.isEmpty, Set(cases.map(\.id)).count == cases.count,
+              Set(windows).count == windows.count else { throw Invalid.input }
+        let fd = open(out, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW, 0o600)
+        guard fd >= 0 else { throw Invalid.input }
+        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? file.close() }
+        for (index, story) in cases.enumerated() {
+            for window in windows {
+                try Task.checkCancellation()
+                let data = try await replay(story, window: window, text: env["AIDES_SUBSCRIPTION_HISTORY_TEXT"] == "1")
+                try file.write(contentsOf: data)
+                try file.write(contentsOf: Data([10]))
+                if (try JSONSerialization.jsonObject(with: data) as? [String: Any])?["ok"] as? Bool != true {
+                    Issue.record("Subscription history replay failed at case \(index), window \(window)")
+                }
+            }
+        }
+    }
+
+    private static func message(_ text: String, route: ChatModelRoute) -> NewMessage {
+        NewMessage(text: text, modelID: route.modelID, approveCloud: true, cloudPreferenceRevision: nil,
+                   computerObservation: nil, attachments: nil, toolkitResourceID: nil, toolkitMailAccountID: nil,
+                   expectedRoute: route)
+    }
+
+    // Fixed past answers, no historical provider traffic. Preserve paired-device admission,
+    // frozen recipient, accepted message, owned attempt, call receipt and visibility revision.
+    private static func seed(_ turns: [[String]], in service: AidesService, chat: UUID, owner: UUID,
+                             route: ChatModelRoute, model: ModelProfile) async throws {
+        try await service.store.update { state in
+            guard let index = state.app.chats.firstIndex(where: { $0.id == chat }),
+                  route.available(in: state.app), model.kind == .chatGPT else { throw Invalid.route }
+            for pair in turns {
+                try Task.checkCancellation()
+                guard pair.count == 2, !pair[1].isEmpty else { throw Invalid.input }
+                let user = try AidesService.required(pair[0], max: 20_000)
+                try CloudBoundary.validate(user)
+                try CloudBoundary.validate(pair[1])
+                let input = Self.message(user, route: route)
+                let msg = Message(user, role: .user)
+                let scope = try state.resolve(state.app.chats[index])
+                state.app.chats[index].messages.append(msg)
+                state.app.chats[index].modelID = model.id
+                try state.enqueueMessage(msg, input: input, replyID: UUID(), deviceID: owner,
+                                         scope: scope, model: model, hostInfo: service.host.deviceDescription)
+                state.revise()
+                guard let claim = try state.claimReply(), claim.origin == msg.id, claim.run.approvedCloud
+                else { throw Invalid.seed }
+                let base = try ChatContextPreparation.prepare(work: claim.run, model: model, snapshot: state)
+                let result = CallResult(id: UUID(), output: .init(text: pair[1], inputTokens: nil, outputTokens: nil))
+                try state.reserveCall(result.id, for: claim, purpose: .reply, modelID: model.id)
+                state.context.calls[result.id]?.dispatchedAt = .now
+                var trace = ContextTrace()
+                trace.calls = 1
+                trace.approved = true
+                try state.completeReply(claim, model: model, result: result, trace: trace, history: base.history)
+            }
+        }
+    }
+
+    private func replay(_ row: Story, window: Int, text: Bool) async throws -> Data {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let start = ContinuousClock.now
+        var result: [String: Any] = ["id": row.id.json, "window": window, "peer": row.peer ?? false, "ok": false]
+        var stage = "fixture"
+        do {
+            let host = try Host(environment: ["AIDES_DATA_DIR": root.appending(path: "workspace").path,
+                                              "AIDES_MODEL_CACHE_DIR": root.appending(path: "cache").path],
+                                deviceDescription: .init(family: .mini))
+            let service = try await SubscriptionBudgetTests.subscriptionHost(host) {
+                #","context_window":\#(window)"#
+            }
+            let owner = try await service.pair(code: host.createInvite(), name: "Fixture").deviceID
+            let peer = try await service.pair(code: host.createInvite(), name: "Peer").deviceID
+            let model = try await SubscriptionBudgetTests.authorize(service, device: owner)
+            guard let connection = model.connectionID, let usable = model.contextLength else { throw Invalid.route }
+            let app = try await service.enableCloudConnection(connection, deviceID: owner)
+            guard let route = ChatModelRoute(model, in: app) else { throw Invalid.route }
+            let lookup = ContextBudget(model: model, purpose: .lookup).limit
+            let reply = ContextBudget(model: model, purpose: .reply)
+            result["usable"] = usable
+            result["lookupLimit"] = lookup
+            result["replyLimit"] = reply.limit
+            let created = try await service.createChat(
+                .init(title: "Replay", role: .task, projectID: nil, areaID: nil, id: nil), deviceID: owner)
+            guard let id = created.chats.first?.id else { throw Invalid.route }
+            stage = "seed"
+            try await Self.seed(row.turns, in: service, chat: id, owner: owner, route: route, model: model)
+            stage = "admission"
+            _ = try await service.message(in: id, input: Self.message(row.ask, route: route),
+                                          deviceID: row.peer == true ? peer : owner)
+            guard let claim = try await service.store.claimQueuedReply(), claim.run.approvedCloud else { throw Invalid.route }
+            let state = await service.store.snapshot()
+            guard let pin = state.context.requests[claim.run.id], let chat = state.app.chats.first(where: { $0.id == id }),
+                  chat.messages.count == row.turns.count * 2 + 1 else { throw Invalid.seed }
+            let prior = chat.messages.dropLast()
+            let offsets = Dictionary(uniqueKeysWithValues: prior.enumerated().map { ($1.id, $0) })
+            let raw = row.turns.flatMap { $0 }
+            let intact = prior.indices.allSatisfy { i in
+                prior[i].role == (i.isMultiple(of: 2) ? .user : .assistant) &&
+                    prior[i].text.utf8.elementsEqual(raw[i].utf8)
+            }
+            result["raw"] = Array(prior.indices)
+            result["sourceMatches"] = intact
+            let registry = ComponentRegistry(workspace: host.directory)
+            stage = "prepare"
+            let assembly = ContinuousClock.now
+            let base = try ChatContextPreparation.prepare(work: claim.run, model: model, snapshot: state)
+            var session = try await TurnSession(pin, latest: fixedState(state), work: claim.run,
+                                                model: model, registry: registry, base: base)
+            result["eligible"] = session.history.order.values.sorted()
+            result["recent"] = session.history.recent.compactMap { offsets[$0.id] }
+            result["prepared"] = base.history.compactMap { $0.sourceMessageID.flatMap { offsets[$0] } }
+            stage = "plan"
+            let plan = try session.plan(.reply, model: model)
+            result["assemblyMS"] = Self.ms(assembly)
+            let history = plan.input.history
+            let fitted = history.compactMap { $0.sourceMessageID.flatMap { offsets[$0] } }
+            result["fitted"] = fitted
+            result["fittedCost"] = ContextPurpose.estimatedCost(try plan.input.reviewableText()) + 16 * history.count
+            result["fittedBytes"] = try plan.input.inputBytes()
+            result["omissions"] = plan.trace.omissions.count
+            result["withinBudget"] = reply.accommodates(plan.input)
+            let received = Mutex<[Data]>([])
+            let client = ModelClient(exchange: { _ in throw Invalid.payload }, exchangeLines: { request, receive in
+                guard let data = request.httpBody else { throw Invalid.payload }
+                received.withLock { $0.append(data) }
+                let event = Data(#"data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Fixture complete."}]}]}}"#.utf8)
+                try await receive(event)
+                return event.count
+            })
+            let gateway = ModelGateway(host: host, store: service.store, chatGPT: service.chatGPT,
+                                       localModels: service.localModels, client: client)
+            stage = "runtime"
+            let status = await AgentRuntime(claim, gateway: gateway, notifications: ReplyNotifications(),
+                                            registry: registry, useLoop: true).run()
+            let end = await service.store.snapshot()
+            let attempts = end.context.calls.values.filter { $0.taskID == claim.run.id && $0.dispatchedAt != nil }
+            let bodies = received.withLock { $0 }
+            result["calls"] = bodies.count
+            result["lookups"] = attempts.filter { $0.purpose == .lookup }.count
+            result["status"] = status.rawValue
+            guard status == .completed, bodies.count == 1, let data = bodies.first,
+                  attempts.count == 1, attempts.first?.purpose == .reply, attempts.first?.receivedAt != nil
+            else { throw Invalid.payload }
+            stage = "wire"
+            guard let payload = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let items = payload["input"] as? [[String: Any]], let current = items.last,
+                  let instructions = payload["instructions"] as? String,
+                  payload["model"] as? String == model.model, payload["store"] as? Bool == false,
+                  payload["stream"] as? Bool == true, payload["tools"] == nil, payload["previous_response_id"] == nil,
+                  payload["context_management"] == nil, items.count == fitted.count + 1,
+                  fitted.count == history.count else { throw Invalid.payload }
+            let blocks = (current["content"] as? [[String: Any]])?.compactMap { $0["text"] as? String }
+                ?? (current["content"] as? String).map { [$0] } ?? []
+            let wire = items.dropLast()
+            let roles = wire.indices.allSatisfy { wire[$0]["role"] as? String == prior[fitted[$0]].role.rawValue }
+                && current["role"] as? String == "user"
+            let words = wire.indices.allSatisfy { i in
+                guard let value = wire[i]["content"] as? String else { return false }
+                let original = prior[fitted[i]].text.utf8
+                return value.utf8.elementsEqual(original) && history[i].text.utf8.elementsEqual(original)
+            }
+            let sameRequest = try blocks == plan.input.referenceBlocks() + [row.ask]
+                && instructions == plan.input.applicationInstructions
+            result["rolesMatch"] = roles
+            result["textMatches"] = words
+            result["requestMatches"] = sameRequest
+            result["wireBytes"] = data.count
+            guard roles, words, sameRequest else { throw Invalid.payload }
+            // Source IDs do not travel on the wire. Verify every role and complete text
+            // in order before assigning fitted offsets (including repeated identical replies).
+            result["sent"] = fitted
+            let sentCost = ContextPurpose.estimatedCost(try plan.input.reviewableText()) + 16 * wire.count
+            result["sentCost"] = sentCost
+            result["atOrAboveLookupLimit"] = sentCost >= lookup
+            if text { result["instructions"] = instructions; result["input"] = items }
+            result["ok"] = intact && lookup == 31744 && reply.accommodates(plan.input)
+        } catch is CancellationError { throw CancellationError() }
+        catch { result["errorStage"] = stage }
+        result["elapsedMS"] = Self.ms(start)
+        return try JSONSerialization.data(withJSONObject: result, options: [.sortedKeys])
+    }
+
+    private static func ms(_ start: ContinuousClock.Instant) -> Double {
+        let elapsed = start.duration(to: .now).components
+        return Double(elapsed.seconds) * 1000 + Double(elapsed.attoseconds) / 1e15
+    }
+}
