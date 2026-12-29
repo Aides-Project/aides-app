@@ -49,8 +49,12 @@ struct SubagentJob: Sendable {
               let message = try? input.project(source: messageSource),
               let assigned = try? references(in: parent) else { return false }
         let citations = Set(assigned.map(\.citation))
-        let visible = [message] + assigned.flatMap { [$0.label, $0.text] } +
+        var visible = [message] + assigned.flatMap { [$0.label, $0.text] } +
             [previous?.report, result?.report].compactMap { $0 }
+        // Only a completed task has actually received its original goal.
+        // A correction may repeat that task's own terminology, even when
+        // the coordinator used the same check for a second source.
+        if result != nil, progress.stage == .completed { visible.append(goal) }
         var other = otherReports
         for block in parent.input.blocks where !citations.contains(block.citation) && block.kind != .progress {
             other.append(block.label)
