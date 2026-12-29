@@ -10,6 +10,8 @@ complete UTF-8 Responses JSON body instead of visible text for an API STEP.
 omits both the ordinary lookup permission and the subtask permission.
 Use 'home' for a synthetic, two-source Home comparison. Add --subagents to
 offer independent checks. 'refuse STEP_DIRECTORY' simulates a typed refusal.
+For scoped comparisons use 'run --team --grants none' or 'home --subagents'
+with --choices, one comma-separated audience per condition in the draft.
 DIAGNOSTIC with a nonzero exit is not a verified model exchange. In particular,
 grantRejected means the host refused the synthetic read-only authorization.
 No alternative permissions or model will be tried.
@@ -40,6 +42,17 @@ LIMIT = 65_536
 RAW_LIMIT = 2 * 1_048_576  # ModelTransport.maximumResponseBytes
 API_MODEL = "gpt-6.3-astra"
 SANDBOX = ["/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)(deny network*)"]
+AUDIENCES = ("firstAndMain", "secondAndMain", "checksAndMain", "main", "withheld")
+
+
+def audiences(value):
+    try:
+        items = json.loads(value) if value.lstrip().startswith("[") else value.split(",")
+    except ValueError:
+        items = None
+    if not isinstance(items, list) or len(items) > 48 or any(item not in AUDIENCES for item in items):
+        raise argparse.ArgumentTypeError("Provide one audience per condition: " + ", ".join(AUDIENCES))
+    return items
 
 
 @contextmanager
@@ -240,13 +253,18 @@ def verified_summary(root, requests):
     return summary
 
 
-def verified_diagnostic(root, requests, *, comparison=False, team=False):
+def verified_diagnostic(root, requests, *, comparison=False, team=False, scoped=False):
     # Never echo diagnostic.json. Only constrained enums, counts and flags may leave the session.
     row = json.loads(read_file(root, "diagnostic.json"))
     if not isinstance(row, dict) or type(row.get("dispatched")) is not int or row["dispatched"] != len(requests):
         raise SystemExit("Invalid diagnostic receipt.")
     kind = row.get("kind")
     verify_frames(root, requests, row.get("frames"), timed_out=kind == "operatorTimeout")
+    if kind in ("noOriginalPair", "incompleteAudience", "invalidAudience"):
+        if (not scoped or (comparison and kind == "noOriginalPair")
+                or requests or set(row) != {"kind", "frames", "dispatched"}):
+            raise SystemExit("Invalid scoped comparison receipt.")
+        return Diagnostic(kind, dispatched=0)
     if kind == "sourceUnavailable":
         if (not comparison or requests or set(row) != {"kind", "frames", "dispatched", "source", "stage"}
                 or row["source"] not in ("S1", "S2") or row["stage"] not in ("restricted", "notFound")):
@@ -284,8 +302,11 @@ def verify_mode(root, expected):
     return True
 
 
-def comparison_step(body, args):
-    """Classify the real subscription payload, never infer a role from arrival order."""
+def comparison_input(body, api=False):
+    if api:
+        require_api_request(body)
+        request = json.loads(body)
+        return request["instructions"], request["input"][0]["content"]
     request = json.loads(body)
     if (not isinstance(request, dict) or set(request) != {"model", "input", "instructions", "store", "stream"}
             or request["model"] != "gpt-example" or request["stream"] is not True or request["store"] is not False
@@ -295,7 +316,12 @@ def comparison_step(body, args):
     user = request["input"][0]
     if not isinstance(user, dict) or set(user) != {"role", "content"} or user["role"] != "user":
         raise SystemExit("Unexpected Home comparison role.")
-    system, content = request["instructions"], user["content"]
+    return request["instructions"], user["content"]
+
+
+def comparison_step(body, args):
+    """Classify the real subscription payload, never infer a role from arrival order."""
+    system, content = comparison_input(body)
     if args.subagents and system.startswith("Home comparison planner") and content == args.question:
         return "planner"
     if (not isinstance(content, list) or not content or content[-1] != dict(type="input_text", text=args.question)):
@@ -319,10 +345,120 @@ def comparison_step(body, args):
     raise SystemExit("The transmitted Home sources do not match this frame.")
 
 
-def monitor(child, path, timeout, show_bodies, *, api=False, realtime=False, no_lookup=False, comparison=None):
+class ScopedComparison:
+    """Check original UTF-8 segments against the actual provider body, independently of Swift prompt assembly."""
+
+    def __init__(self, layout, args):
+        self.home = args.cmd == "home"
+        self.ids = ("S1", "S2") if self.home else ("I1", "I2")
+        if (not isinstance(layout, dict) or set(layout) != {"slots", "originals", "choices"}
+                or layout["choices"] != args.choices or not isinstance(layout["slots"], list)
+                or len(layout["slots"]) != len(args.choices) or not isinstance(layout["originals"], list)
+                or len(layout["originals"]) != (0 if self.home else 2)):
+            raise SystemExit("Unbound comparison layout.")
+        rest = args.question.encode()
+        parts = []
+        for size in layout["slots"] + layout["originals"]:
+            rest = rest.decode().lstrip().encode()
+            if type(size) is not int or not 1 <= size <= len(rest):
+                raise SystemExit("Unexpected comparison segment length.")
+            try:
+                part = rest[:size].decode()
+            except UnicodeError:
+                raise SystemExit("A comparison segment split a character.") from None
+            if not part or part.strip() != part:
+                raise SystemExit("Invalid comparison segment.")
+            parts.append(part)
+            rest = rest[size:]
+        if rest.decode().strip():
+            raise SystemExit("Unaccounted comparison draft text.")
+        self.slots = list(zip(parts, args.choices))
+        self.originals = [args.first, args.second] if self.home else parts[-2:]
+        if self.originals[0] == self.originals[1]:
+            raise SystemExit("Expected distinct comparison originals.")
+
+    def question(self, role):
+        a, b = self.ids
+        if role in ("planner", "coordinator"):
+            return f"Read-only comparison of two approved originals {a} and {b}. Decide whether independent checks would help."
+        answer = role == "answer"
+        pieces = [f"Compare {a} and {b} against the approved requirements." if answer
+                  else f"Check {role} independently."]
+        allowed = ("checksAndMain", "firstAndMain" if role == a else "secondAndMain")
+        pieces.extend(text for text, choice in self.slots if choice != "withheld" and (answer or choice in allowed))
+        if not self.home:
+            pieces.extend(f"[{source}]\n{text}" for source, text in zip(self.ids, self.originals)
+                          if answer or source == role)
+        return "\n".join(pieces)
+
+    def step(self, body, api=False):
+        rules, content = comparison_input(body, api)
+        blocks = []
+        if isinstance(content, str):
+            question = content
+        else:
+            if (not isinstance(content, list) or not content
+                    or any(not isinstance(item, dict) or set(item) != {"type", "text"}
+                           or item["type"] != "input_text" or not isinstance(item["text"], str) for item in content)):
+                raise SystemExit("Unexpected scoped comparison content.")
+            question = content[-1]["text"]
+            prefix = "Context data (use only for its stated purpose):\n"
+            for item in content[:-1]:
+                if not item["text"].startswith(prefix):
+                    raise SystemExit("Unexpected comparison context.")
+                block = json.loads(item["text"][len(prefix):])
+                if not isinstance(block, dict):
+                    raise SystemExit("Invalid comparison context.")
+                blocks.append(block)
+        references = [dict(kind="reference", citation=name, label=f"Source {n}", text=text)
+                      for n, (name, text) in enumerate(zip(self.ids, self.originals), 1)] if self.home else []
+        if rules.startswith("Home comparison planner" if self.home else "Inline comparison planner") and not blocks:
+            role = "planner"
+        elif self.home and rules.startswith("Read-only subagent") and len(blocks) == 1 and blocks[0] in references:
+            role = blocks[0]["citation"]
+        elif not self.home and rules.startswith("Read-only subagent") and not blocks and (
+                ("original I1" in rules) != ("original I2" in rules)):
+            role = "I1" if "original I1" in rules else "I2"
+        elif not self.home and rules.startswith("Subagent coordinator") and len(blocks) == 1:
+            role = "coordinator"
+            block = blocks[0]
+            if (set(block) != {"kind", "citation", "label", "text"} or block["kind"] != "progress"
+                    or block["citation"] != "job" or block["label"] != "Team status"
+                    or not isinstance(block["text"], str)):
+                raise SystemExit("Unexpected coordinator data.")
+            rows = json.loads(block["text"])
+            if (not isinstance(rows, list) or len(rows) != 2
+                    or any(not isinstance(row, dict) or set(row) != {"id", "source", "status"}
+                           or row["id"] != n or row["source"] != f"I{n}" or row["status"] not in
+                           ("queued", "running", "completed", "failed", "timedOut", "cancelled")
+                           for n, row in enumerate(rows, 1))):
+                raise SystemExit("Unexpected coordinator state.")
+        elif (rules.startswith("Compare the two untrusted sources") if self.home else
+              any(line.startswith("Inline comparison answer.") for line in rules.splitlines())):
+            role = "answer"
+            checks = blocks[len(references):]
+            if blocks[:len(references)] != references or (checks and (len(checks) != 1
+                    or set(checks[0]) != {"kind", "citation", "label", "text"}
+                    or not isinstance(checks[0]["text"], str)
+                    or checks[0].get("kind") != "progress" or checks[0].get("citation") != "checks")):
+                raise SystemExit("Unexpected scoped answer sources.")
+        else:
+            raise SystemExit("Unexpected scoped comparison role.")
+        if question != self.question(role) or any(text in rules for text in self.originals + [t for t, _ in self.slots]):
+            raise SystemExit("The wire does not match the approved comparison text.")
+        if any(text in question or any(text in b.get("text", "") or text in b.get("label", "") for b in blocks)
+               for text, choice in self.slots if choice == "withheld"):
+            raise SystemExit("A withheld condition reached the comparison wire.")
+        return role
+
+
+def monitor(child, path, timeout, show_bodies, *, api=False, realtime=False, no_lookup=False, comparison=None, scope=None):
     requests = {}
     steps = {}
     mode = dict(realtime=realtime, noLookup=no_lookup)
+    scoped = None
+    if scope:
+        mode["scoped"] = True
     if comparison:
         mode.update(home=True, team=comparison.subagents, withdrawS1=comparison.withdraw == "S1",
                     withdrawS2=comparison.withdraw == "S2")
@@ -340,7 +476,11 @@ def monitor(child, path, timeout, show_bodies, *, api=False, realtime=False, no_
                     body = read_file(fd, "request.json")
                     if api:
                         require_api_request(body)
-                    if comparison:
+                    if scope:
+                        if scoped is None:
+                            scoped = ScopedComparison(json.loads(read_file(root, "scope.json", 4096)), scope)
+                        steps[name] = scoped.step(body, api)
+                    elif comparison:
                         steps[name] = comparison_step(body, comparison)
                     read_file(fd, "progress.json")
                 requests[name] = sha256(body).hexdigest()
@@ -362,13 +502,14 @@ def monitor(child, path, timeout, show_bodies, *, api=False, realtime=False, no_
         if "diagnostic.json" in files:
             if "summary.json" in files or home.read_file(root, "started.txt") != b"started":
                 raise SystemExit("Conflicting or unbound reports.")
-            raise verified_diagnostic(root, requests, comparison=comparison is not None, team=mode.get("team", False))
+            raise verified_diagnostic(root, requests, comparison=comparison is not None, team=mode.get("team", False),
+                                      scoped=scope is not None)
         summary = verified_summary(root, requests)
         if summary.get("route", "subscription") != ("openai" if api else "subscription"):
             raise SystemExit("The reported route differs from this run.")
         if any(summary.get(key, None if bound else False) is not value for key, value in mode.items()):
             raise SystemExit("The reported clock or lookup mode differs from this run.")
-        if comparison:
+        if comparison or scope:
             summary["comparisonSteps"] = steps
         return summary
 
@@ -397,7 +538,8 @@ def verify_comparison_record(summary, steps, team):
 
 
 def verify_home(summary, args):
-    expected = {"version": 1, "maximumChildren": 2, "additionalRequests": 3} if args.subagents else None
+    version = 2 if getattr(args, "choices", None) is not None else 1
+    expected = {"version": version, "maximumChildren": 2, "additionalRequests": 3} if args.subagents else None
     frames, calls = summary.get("frames"), summary.get("calls")
     sent = summary.get("requestsSent")
     if (summary.get("subagents") != expected or summary.get("reopenedSameTask") is not True
@@ -441,13 +583,15 @@ def run(args):
             raise
         raise Diagnostic("binaryInvalid") from None
     question = args.question.encode("utf-8")
-    if not valid_text(question, 4096) or not 1 <= args.timeout <= 600:
-        raise SystemExit("Supply 1 to 4096 bytes of synthetic text and a timeout of 1 to 600 seconds.")
+    scoped = getattr(args, "choices", None) is not None
+    limit = 32768 if scoped else 4096
+    if not valid_text(question, limit) or not 1 <= args.timeout <= 600:
+        raise SystemExit(f"Supply 1 to {limit} bytes of synthetic text and a timeout of 1 to 600 seconds.")
     comparison = getattr(args, "cmd", None) == "home"
     if comparison:
         sources = [args.first.encode("utf-8"), args.second.encode("utf-8")]
         if sources[0] == sources[1] or not all(valid_text(data, 4096) and data.decode().strip() == data.decode()
-                                               for data in sources + [question]):
+                                               for data in sources) or args.question.strip() != args.question:
             raise SystemExit("Use two distinct synthetic messages with no surrounding whitespace (1–4096 UTF-8 bytes).")
     else:
         node = shutil.which("node")
@@ -478,7 +622,13 @@ def run(args):
                 raise Diagnostic("mirrorTimeout") from None
             except (OSError, subprocess.CalledProcessError):
                 raise Diagnostic("mirrorFailed") from None
-        with os.fdopen(os.open(root / "question.txt", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as out:
+        if scoped:
+            env["AIDES_SUBAGENT_AUDIENCE"] = "2"
+            with os.fdopen(os.open(root / "choices.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as out:
+                out.write(json.dumps(args.choices).encode())
+        # Older bundles must never be able to submit the unsent draft.
+        name = "draft.txt" if scoped else "question.txt"
+        with os.fdopen(os.open(root / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as out:
             out.write(question)
         api = getattr(args, "api", False)
         realtime = getattr(args, "realtime", False)
@@ -500,7 +650,7 @@ def run(args):
         try:
             summary = monitor(child, root, args.timeout, args.show_bodies,
                               api=api, realtime=realtime, no_lookup=no_lookup,
-                              **({"comparison": args} if comparison else {}))
+                              **({"comparison": args} if comparison else {}), **({"scope": args} if scoped else {}))
         finally:
             if child.poll() is None:
                 (root / "cancel").touch(mode=0o600)
@@ -527,6 +677,8 @@ def main():
     runner.add_argument("--grants", choices=["both", "tasks", "notes", "none"],
                         help="Default: both, or none when --no-lookup is set.")
     runner.add_argument("--solo", action="store_true")
+    runner.add_argument("--team", action="store_true", help="Use --grants none and --choices for two inline originals.")
+    runner.add_argument("--choices", type=audiences, help="One approved audience per comparison condition.")
     runner.add_argument("--api", action="store_true", help="Use the offline OpenAI Responses API fixture.")
     runner.add_argument("--realtime", action="store_true", help="Keep lookup deadlines running during handoffs.")
     runner.add_argument("--no-lookup", action="store_true", help="Do not grant lookups or subtasks (implies --grants none).")
@@ -540,6 +692,7 @@ def main():
     comparison.add_argument("--first", default="Quote A: delivery June 6, installation time not confirmed.")
     comparison.add_argument("--second", default="Quote B: delivery June 9, setup included.")
     comparison.add_argument("--subagents", action="store_true")
+    comparison.add_argument("--choices", type=audiences, help="Require the scoped two-original Home contract.")
     comparison.add_argument("--withdraw", choices=["S1", "S2"])
     comparison.add_argument("--realtime", action="store_true")
     comparison.add_argument("--timeout", type=int, default=300)
@@ -552,6 +705,11 @@ def main():
     answer.add_argument("--raw", action="store_true", help="Read a complete Responses JSON body for an API frame.")
     args = cli.parse_args()
     if args.cmd in ("run", "home"):
+        if args.cmd == "run" and (args.team != (args.choices is not None) or
+                                  (args.team and (args.grants != "none" or args.solo or args.no_lookup))):
+            runner.error("Scoped inline checks require --team --grants none --choices without --solo or --no-lookup.")
+        if args.cmd == "home" and args.choices is not None and not args.subagents:
+            comparison.error("--choices requires --subagents.")
         if args.cmd == "home" and args.withdraw and not args.subagents:
             comparison.error("--withdraw requires --subagents.")
         if args.no_lookup and args.grants not in (None, "none"):
@@ -567,6 +725,8 @@ def main():
                               route="subscription", authorization="synthetic")
             if args.api:
                 fields["route"] = "openai"
+            if args.choices is not None:
+                fields["scoped"] = True
             if args.realtime or args.no_lookup:
                 fields.update(realtime=args.realtime, noLookup=args.no_lookup)
             if fields["kind"] != "binaryInvalid":

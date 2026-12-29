@@ -24,6 +24,7 @@ struct OfflineHomeReport: Encodable {
     let route = "subscription"
     let noLookup = false
     let realtime: Bool
+    let scoped: Bool?
     let team: Bool
     let withdrawS1: Bool
     let withdrawS2: Bool
@@ -138,7 +139,7 @@ struct HomeSubagentExchange {
     }
 
     @Test func handoff() async throws {
-        let session = try OfflineSubagentSession(home: true)
+        guard let session = try OfflineSubagentSession.start(home: true) else { return }
         let input = try #require(session.comparison)
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -166,9 +167,13 @@ struct HomeSubagentExchange {
             return
         }
         let setup = await service.store.snapshot()
+        let delivery = session.scope?.delivery
+        if let delivery {
+            try #require(delivery.isValid(question: session.question, originals: originals.map(\.text), mode: .home))
+        }
         let proposal = HomeResearchProposal(workspaceID: workspace, requestID: UUID(), chatID: destination,
             modelID: model.id, question: session.question, sources: originals.map(\.source),
-            subagents: input.team ? .v1 : nil)
+            subagents: delivery == nil ? (input.team ? .v1 : nil) : .v2, delivery: delivery)
         let review: HomeResearchReview
         do {
             review = try await service.researchPreview(proposal, device: owner)
@@ -219,6 +224,10 @@ struct HomeSubagentExchange {
         try #require(receipt.reference.requestID == proposal.requestID && receipt.chatID == destination)
         let claim = try #require(try await service.store.claimQueuedReply())
         try #require(claim.isHomeResearch && claim.run.id == receipt.id)
+        if let delivery {
+            let admitted = await service.store.snapshot()
+            try #require(admitted.context.requests[receipt.id]?.homeResearch?.delivery == delivery)
+        }
         let withdrawal = HomeWithdrawal()
         let selected: UUID?
         if let key = input.withdrawal {
@@ -267,7 +276,7 @@ struct HomeSubagentExchange {
             answer = detail.answer
             comparisonRecord = detail.comparisonRecord
         }
-        try session.finishHome(.init(realtime: session.realtime, team: input.team,
+        try session.finishHome(.init(realtime: session.realtime, scoped: delivery == nil ? nil : true, team: input.team,
             withdrawS1: input.withdrawal == "S1", withdrawS2: input.withdrawal == "S2",
             withdrawn: withdrawal.complete ? input.withdrawal : nil, taskID: receipt.id, status: status, answer: answer,
             comparisonRecord: comparisonRecord, subagents: receipt.subagents, requestsSent: calls.count,

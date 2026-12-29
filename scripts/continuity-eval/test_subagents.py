@@ -322,6 +322,165 @@ class SubagentRelay(TestCase):
         with self.assertRaises(SystemExit):
             classify(child, originals[:1])
 
+    def scoped_case(self, home):
+        originals = ['Quote A: tax "x" $4.50', "Quote B: dinner 6 月 9 日"]
+        slots = ["Read the Orchid41 fee.", "Check the 桃82 date.", "Shared budget 5.5.",
+                 "Use one Juniper sentence.", "Omit the 私人笔记."]
+        choices = list(relay.AUDIENCES)
+        parts = slots if home else slots + originals
+        args = SimpleNamespace(cmd="home" if home else "run", choices=choices, question="\r\n".join(parts),
+                               first=originals[0], second=originals[1], subagents=True, withdraw=None)
+        layout = dict(choices=choices, slots=[len(s.encode()) for s in slots],
+                      originals=[] if home else [len(s.encode()) for s in originals])
+        return args, layout, slots, originals
+
+    def scoped_body(self, rules, question, blocks=(), api=False):
+        content = [dict(type="input_text", text="Context data (use only for its stated purpose):\n" + json.dumps(b))
+                   for b in blocks] + [dict(type="input_text", text=question)] if blocks or api else question
+        model = dict(model=relay.API_MODEL, max_output_tokens=480) if api else dict(model="gpt-example", stream=True)
+        return json.dumps(dict(**model, instructions=rules, store=False,
+                               input=[dict(role="user", content=content)])).encode()
+
+    def test_scoped_home_and_inline_keep_approved_utf8_and_reject_cross_source_leaks(self):
+        for home, api in ((True, False), (False, False), (False, True)):
+            args, layout, slots, originals = self.scoped_case(home)
+            scope = relay.ScopedComparison(layout, args)
+            ids = ("S1", "S2") if home else ("I1", "I2")
+            refs = [dict(kind="reference", label=f"Source {n}", citation=name, text=text)
+                    for n, (name, text) in enumerate(zip(ids, originals), 1)] if home else []
+            rules = "Home comparison planner." if home else "Inline comparison planner."
+            plan = (f"Read-only comparison of two approved originals {ids[0]} and {ids[1]}. "
+                    "Decide whether independent checks would help.")
+            self.assertEqual(scope.step(self.scoped_body(rules, plan, api=api), api), "planner")
+            with self.assertRaises(SystemExit):
+                scope.step(self.scoped_body(rules, plan + "\n" + slots[2], api=api), api)
+            for index in (1, 0):
+                name = ids[index]
+                rules = f"Read-only subagent. Check original {name}."
+                worker = f"Check {name} independently.\n{slots[index]}\n{slots[2]}"
+                if not home:
+                    worker += f"\n[{name}]\n{originals[index]}"
+                blocks = refs[index:index + 1]
+                self.assertEqual(scope.step(self.scoped_body(rules, worker, blocks, api), api), name)
+                for extra in (slots[1-index], slots[3], slots[4], originals[1-index]):
+                    with self.assertRaises(SystemExit):
+                        scope.step(self.scoped_body(rules, worker + "\n" + extra, blocks, api), api)
+                if home:
+                    with self.assertRaises(SystemExit):
+                        scope.step(self.scoped_body(rules, worker, [refs[1-index]]))
+            rules = "Compare the two untrusted sources." if home else "Chat rules.\nInline comparison answer. Use evidence."
+            answer = f"Compare {ids[0]} and {ids[1]} against the approved requirements.\n" + "\n".join(slots[:4])
+            if not home:
+                answer += f"\n[I1]\n{originals[0]}\n[I2]\n{originals[1]}"
+            self.assertEqual(scope.step(self.scoped_body(rules, answer, refs, api), api), "answer")
+            for changed in (answer + "\n" + slots[4], answer.replace("5.5", "5.6")):
+                with self.assertRaises(SystemExit):
+                    scope.step(self.scoped_body(rules, changed, refs, api), api)
+
+    def test_scoped_coordinator_only_accepts_status_rows(self):
+        args, layout, _, _ = self.scoped_case(False)
+        scope = relay.ScopedComparison(layout, args)
+        rows = [dict(id=1, source="I1", status="running"), dict(id=2, source="I2", status="completed")]
+        def step():
+            block = dict(kind="progress", citation="job", label="Team status", text=json.dumps(rows))
+            return scope.step(self.scoped_body("Subagent coordinator.", scope.question("planner"), [block]))
+        self.assertEqual(step(), "coordinator")
+        rows[1]["result"] = "Leak"
+        with self.assertRaises(SystemExit):
+            step()
+
+    def test_scoped_layout_binds_every_segment_to_the_submitted_draft(self):
+        for home in (True, False):
+            args, layout, _, _ = self.scoped_case(home)
+            for altered in (dict(choices=args.choices[:-1]), dict(choices=args.choices[::-1]),
+                            dict(slots=layout["slots"][:-1]), dict(slots=[True] + layout["slots"][1:]),
+                            dict(slots=layout["slots"][:-1] + [1]), dict(originals=[1])):
+                with self.assertRaises(SystemExit):
+                    relay.ScopedComparison(dict(layout, **altered), args)
+
+    def test_scoped_home_verifies_v2_before_showing_any_body_and_preserves_original_steps(self):
+        args, layout, slots, _ = self.scoped_case(True)
+        child = mock.Mock(returncode=0)
+        child.poll.return_value = 0
+        mode = dict(home=True, team=True, withdrawS1=False, withdrawS2=False,
+                    noLookup=False, realtime=False, scoped=True)
+        write(self.root / "mode.json", json.dumps(mode).encode())
+        write(self.root / "scope.json", json.dumps(layout).encode())
+        scope = relay.ScopedComparison(layout, args)
+        rules = "Home comparison planner."
+        bad = self.scoped_body(rules, scope.question("planner") + "\n" + slots[-1])
+        write(self.steps[0] / "request.json", bad)
+        output = StringIO()
+        with redirect_stdout(output), self.assertRaises(SystemExit):
+            relay.monitor(child, self.root, 1, True, scope=args, comparison=args)
+        self.assertEqual(output.getvalue(), "")
+        refs = [dict(kind="reference", label=f"Source {n}", citation=f"S{n}", text=text)
+                for n, text in enumerate((args.first, args.second), 1)]
+        bodies = [self.scoped_body(rules, scope.question("planner")),
+                  self.scoped_body("Compare the two untrusted sources.", scope.question("answer"), refs)]
+        frames = []
+        for step, body in zip(self.steps, bodies):
+            write(step / "request.json", body)
+            receipt = relay.submit(step, b"OK")
+            write(step / "finished.txt", b"ok")
+            frames.append(dict(name=step.name, status="ok", responseSHA256=receipt,
+                               requestSHA256=sha256(body).hexdigest()))
+        report = dict(mode, route="subscription", frames=frames, status="completed", answer="OK", taskID="task",
+                      requestsSent=2, visibleRequestsSent=2, reopenedSameTask=True, comparisonRecord="solo",
+                      calls=[dict(taskID="task", dispatchedAt=n) for n in (1, 2)],
+                      subagents=dict(version=2, maximumChildren=2, additionalRequests=3))
+        write(self.root / "summary.json", json.dumps(report).encode())
+        with redirect_stdout(output):
+            result = relay.monitor(child, self.root, 1, True, scope=args, comparison=args)
+        relay.verify_home(result, args)
+        self.assertEqual(result["comparisonSteps"], {self.steps[0].name: "planner", self.steps[1].name: "answer"})
+        self.assertEqual([line[5:].encode() for line in output.getvalue().splitlines() if line.startswith("BODY ")], bodies)
+        with self.assertRaises(SystemExit):
+            relay.verify_home(dict(result, subagents=dict(result["subagents"], version=1)), args)
+
+    def test_scoped_cli_uses_no_legacy_question_and_rejects_incomplete_choices_before_dispatch(self):
+        for home in (True, False):
+            args, _, _, _ = self.scoped_case(home)
+            base = ["subagents.py", args.cmd, "--bundle", "/fixture", "--sha256", "f"*64,
+                    "--question", args.question, "--show-bodies", "--realtime"]
+            grant = ["--subagents"] if home else ["--team", "--grants", "none"]
+            invalid = [["--choices", "main"], grant + ["--choices", "main,"], grant + ["--choices", "unknown"]]
+            if not home:
+                invalid.extend([grant, grant + ["--solo", "--choices", "main"],
+                                ["--team", "--grants", "both", "--choices", "main"]])
+            def launch(command, **params):
+                env = params["env"]
+                self.assertEqual(env["AIDES_SUBAGENT_AUDIENCE"], "2")
+                root = Path(env["TMPDIR"])
+                self.assertFalse((root / "question.txt").exists())
+                self.assertEqual((root / "draft.txt").read_bytes(), args.question.encode())
+                self.assertEqual(json.loads((root / "choices.json").read_bytes()), ["main"])
+                mode = dict(scoped=True, realtime=True, noLookup=False)
+                if home:
+                    mode.update(home=True, team=True, withdrawS1=False, withdrawS2=False)
+                write(root / "mode.json", json.dumps(mode).encode())
+                write(root / "started.txt", b"started")
+                write(root / "diagnostic.json", b'{"kind":"incompleteAudience","frames":[],"dispatched":0}')
+                child = mock.Mock(returncode=0)
+                child.poll.return_value = 0
+                return child
+            with mock.patch.object(relay.os, "umask"), mock.patch.object(relay.sys, "stderr", StringIO()), \
+                 mock.patch.object(relay.home, "verified_binary", return_value="dummy"), \
+                 mock.patch.object(relay.shutil, "which", return_value="node"), mock.patch.object(relay.subprocess, "run"), \
+                 mock.patch.object(relay.subprocess, "Popen", side_effect=launch) as called:
+                for extra in invalid:
+                    with mock.patch.object(relay.sys, "argv", base + extra), self.assertRaises(SystemExit):
+                        relay.main()
+                called.assert_not_called()
+                output = StringIO()
+                with mock.patch.object(relay.sys, "argv", base + grant + ["--choices", "main"]), \
+                     redirect_stdout(output), self.assertRaises(relay.Diagnostic) as diagnostic:
+                    relay.main()
+                self.assertEqual(diagnostic.exception.fields, dict(kind="incompleteAudience", dispatched=0))
+                self.assertNotIn("STEP ", output.getvalue())
+                self.assertNotIn("私人笔记", output.getvalue())
+                called.assert_called_once()
+
     def test_refusal_is_a_typed_home_event_and_excludes_other_writers(self):
         step = self.steps[0]
         with self.assertRaises(SystemExit):

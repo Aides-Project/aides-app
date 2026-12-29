@@ -29,6 +29,42 @@ python3 -B "$F" run --bundle "$B" --sha256 "$H" \
 - `--show-bodies` 会在每个 `STEP` 后输出一行 `BODY`。默认只显示路径和最后的回执，回执含合成主答。本工具不会代发任何请求。不要传入密钥、请求头或真实用户资料。
 - `--timeout` 为每帧的实际等待秒数，默认 300，允许 1 至 600。问题上限为 4096 个 UTF-8 字节。
 
+## 按段选择两份原文的比较范围
+
+普通聊天用 `run --team --grants none --choices`，Home 用 `home --subagents --choices`。两者都只允许只读判断。保留每段文字、原始顺序、标题、数字和出处。仅使用合成数据，草稿仍会出现在本机命令参数中。
+
+| 选择 | 可见范围 |
+|---|---|
+| `firstAndMain` | 第一份原文的检查者和主答 |
+| `secondAndMain` | 第二份原文的检查者和主答 |
+| `checksAndMain` | 两位检查者和主答 |
+| `main` | 仅主答 |
+| `withheld` | 仅本机草稿，不得出现在任何模型请求 |
+
+`--choices` 接受逗号分隔的列表或 JSON 数组。按应用划出的条件顺序逐个指定，最多 48 段。换行或句末标点可以分段，引号中的内容和小数点保持完整。条件为空时也要明确提供 `--choices '[]'`。普通聊天把条件写在两份有明确标题的原文之前。两份原文本身按出现顺序固定分给 I1、I2，Home 的两份签名原文按 `--first`、`--second` 固定分给 S1、S2。不要把私有条件追加在第二份原文末尾，该位置仍属于原文。两组均只由主答读齐两份原文。
+
+~~~sh
+F=scripts/continuity-eval/subagents.py
+Q='Check the Orchid41 discount.
+Check the Sycamore82 surcharge.
+Use a shared budget of 950 credits.
+Give the comparison in one short sentence.
+Keep Sequoia94 as an unsent draft.'
+A='Quote A: Lark31 costs 870 credits.'
+C='Quote B: Finch62 costs 910 credits.'
+P='firstAndMain,secondAndMain,checksAndMain,main,withheld'
+python3 -B "$F" home --bundle "$B" --sha256 "$H" --show-bodies \
+  --subagents --choices "$P" --question "$Q" --first "$A" --second "$C"
+python3 -B "$F" run --bundle "$B" --sha256 "$H" --show-bodies \
+  --team --grants none --choices "$P" --question "$Q
+$A
+$C"
+~~~
+
+两条命令均支持 `--realtime`。普通聊天可加 `--api`，Home 保留 `--withdraw` 和 `refuse`。分段草稿上限 32768 个 UTF-8 字节，最终获准消息仍须符合主机的容量限制。新版走专门的草稿文件，旧测试包无法当作普通问题提交。原有 `home --subagents` 不带 `--choices` 时使用原先的共享问题授权，不可用来提交含私有条件的草稿。
+
+核对 `SUMMARY.scoped=true` 和 `comparisonSteps`。Home 另核对 `subagents.version=2`。规划只见比较类型和编号，普通聊天协调帧只增加每项编号、来源和状态。每位助手只见对应原文和获准的条件。主答可使用其余所有获准条件。核对每项真实 `BODY`，逐帧原样回填。脚本按草稿原始字节复核角色、条件与原文范围，再显示对应的 `STEP`，不按抵达先后决定材料编号。
+
 ## Home 两份原文的订阅对照
 
 `home` 单独使用已核验的 CPU 测试包和合成 ChatGPT 订阅，无需组件镜像、Node 或 API 密钥。`home-research.py` 的原有复验方式保留。用 `--first`、`--second` 传入两份不同的合成消息，分别对应 S1 和 S2。省略它们时沿用两份六月交货的默认报价。问题和每份原文各限 4096 个非空白 UTF-8 字节，首尾不留空白。
@@ -135,6 +171,7 @@ python3 -B scripts/continuity-eval/subagents.py fail "$STEP"
 |---|---|
 | `binaryInvalid`、`mirrorFailed`、`startupFailed` | 测试包、离线组件准备或启动失败 |
 | `modeUnsupported` | 所选计时或检索模式未经主机确认。使用同版本测试包再复验 |
+| `noOriginalPair`、`incompleteAudience`、`invalidAudience` | 本机无法识别两份内嵌原文、条件选择数量不符，或该组合未通过范围校验。尚未提交主机，不会重试或自动补选 |
 | `grantRejected` | 主机明确拒绝本轮只读协作授权，且没有新消息、任务或模型请求 |
 | `sourceUnavailable` | Home 比较尚未提交，`source` 标出 S1 或 S2。`stage=restricted` 表示原聊天正常完成但不允许后续引用，`stage=notFound` 表示签名来源查询没有返回这条原文 |
 | `delegationDeclined` | Home 勾选了 `--subagents`，问题明确要求不分工，主机在分工预检拒绝提案。没有创建比较任务，也没有派发比较请求 |
