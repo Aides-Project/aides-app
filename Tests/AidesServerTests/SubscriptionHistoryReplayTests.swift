@@ -453,6 +453,17 @@ struct SubscriptionHistoryReplayTests {
                         }
                     }
                 ]
+                #if DEBUG
+                if let positions = indices["interveningQuestion"] {
+                    let blocked = positions.allSatisfy { p in
+                        prior.indices.contains(p + 1) &&
+                            rejected { $0.context.forgotten[prior[p].id] = true } &&
+                            rejected { $0.context.traces[prior[p+1].id]?.restricted = true }
+                    }
+                    result["bridgeRechecked"] = blocked
+                    guard blocked else { throw Invalid.route }
+                }
+                #endif
                 result["rechecks"] = checks
                 guard checks.values.allSatisfy({ $0 }) else { throw Invalid.route }
             }
@@ -960,6 +971,9 @@ struct SubscriptionHistoryReplayTests {
             ([zh,zhEcho,["刚才那个先不算，还没定。", "我记的是白蜡木。"]], zhAsk, Array(0...5)),
             ([en,enSize,["How heavy is the display stand?", "It depends."],enEdit], enAsk, [0,1,6,7]),
             ([zh,zhSize,["展示支架有多重？","要看尺寸。"],zhEdit], zhAsk, [0,1,6,7]),
+            ([en,enSize,["Would you suggest a wood for the display stand?","I recommend birch."],
+              ["I reject that proposal.", "OK."]], enAsk, [0,1,4,5,6,7]),
+            ([zh,zhSize,["展示支架用什么好？","我推荐桦木。"],["就按这个办。","好的。"]], zhAsk, [0,1,4,5,6,7]),
             ([en,enSize,["Oak for the display stand instead.","Done."]], enAsk, [0,1,4,5]),
             ([zh,zhSize,["展示支架还是用橡木吧。","好。"]], zhAsk, [0,1,4,5])
         ]
@@ -968,6 +982,9 @@ struct SubscriptionHistoryReplayTests {
             let row = try await replay(story,window:32768,text:false,lookup:true)
             let data = try #require(JSONSerialization.jsonObject(with:row) as? [String:Any])
             #expect(data["multipleEarlierGap"] as? Bool == true)
+            #if DEBUG
+            if !item.2.contains(2) { #expect(data["bridgeRechecked"] as? Bool == true) }
+            #endif
             #expect(data["earlierGroup"] as? [Int] == item.2, "case \(i)")
             let sent = try #require(data["sent"] as? [Int])
             #expect(sent.filter { $0 < item.0.count * 2 } == item.2, "case \(i)")
@@ -991,6 +1008,8 @@ struct SubscriptionHistoryReplayTests {
             [["For example, make that oak.", "OK."]],
             [["What if we use oak for the display stand instead?", "You picked oak."]],
             [["The display stand has to fold.", "I think you've chosen oak."]],
+            [["Which layout for the display stand?", "I suggest oak or ash."],["Let's go with that.", "OK."]],
+            [["Which layout for the display stand?", "I recommend oak for Brook-590."],["Let's go with that.", "OK."]],
             [["Make an example list of display stand materials.", "A. Oak. B. Ash."],["Let's go with that.", "OK."]],
             [["Would a different item fit?", "I recommend oak."],["Let's go with that.", "OK."]],
             [["Can you quote the manager?", "He changed his mind."],edit],

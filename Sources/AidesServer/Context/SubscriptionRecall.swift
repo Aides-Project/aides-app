@@ -14,7 +14,7 @@ struct SubscriptionRecall {
         case ambiguousIDs, quotedHit, directHit, tooManyHits, noHit, singleNameHit
         case sharedName, tiedNames, uniqueExactHit, anchors, linked, adjacentID
         case groupBudget, tailOnly, unreplayable, selected, interveningRule
-        case decisionUpdate, interveningQuestion, staleRevision, uncertainRevision
+        case decisionUpdate, interveningQuestion, staleRevision, uncertainRevision, proposalDependency
     }
     #if DEBUG
     @TaskLocal static var observe: (@Sendable (Stage, Int?) -> Void)?
@@ -202,7 +202,7 @@ struct SubscriptionRecall {
     private struct DecisionThread {
         let phrases: Set<[String]>
         let repeated: Bool
-        let proposed: Bool
+        let identifiers: Set<String>
         let declarative: Bool
 
         init?(at i: Int, anchors: Set<Int>, turns: [[Message]], question: String) {
@@ -213,12 +213,17 @@ struct SubscriptionRecall {
             declarative = UserDecision.assertion(root) != nil
             repeated = anchors.contains(i - 1) && UserDecision.assertion(turns[i - 1][0].text) != nil
             guard declarative || repeated || root.last == "?" || root.last == "？" else { return nil }
-            let answer = turns[i][1].text
-            proposed = answer.utf8.count <= 384 && RecallPolicy.direct(answer) == answer &&
-                !answer.contains(/\n|[;；]|\b(?:or|either)\b|或者|还是/.ignoresCase()) &&
-                HistoryQuery(answer).identifiers.isSubset(of: HistoryQuery(root).identifiers) &&
-                answer.contains(/\b(?:i|we) (?:suggest|recommend|propose)\b|我(?:们)?(?:建议|推荐)/.ignoresCase())
+            identifiers = HistoryQuery(root).identifiers
             phrases = Self.phrases(question).intersection(Self.phrases(root))
+        }
+
+        // The proposal is only a referent. A sole suggestion may be
+        // accepted or rejected. A list cannot resolve a bare “that”.
+        private func singleSuggestion(_ answer: String) -> Bool {
+            answer.utf8.count <= 384 && RecallPolicy.direct(answer) == answer &&
+                !answer.contains(/\n|[;；]|\b(?:or|either)\b|或者|还是/.ignoresCase()) &&
+                HistoryQuery(answer).identifiers.isSubset(of: identifiers) &&
+                answer.contains(/\b(?:i|we) (?:suggest|recommend|propose)\b|我(?:们)?(?:建议|推荐)/.ignoresCase())
         }
 
         // Require the same whole words in the question AND in the keyed
@@ -243,15 +248,26 @@ struct SubscriptionRecall {
         private func continuesSubject(_ text: String) -> Bool {
             guard !phrases.isEmpty, !phrases.isDisjoint(with: Self.phrases(text)) else { return false }
             if text.first?.unicodeScalars.first?.properties.isIdeographic == true {
-                let start = HistoryQuery.orderedWords(text).prefix(3)
-                return phrases.contains(Array(start))
+                let parts = text.split { "，,".contains($0) }
+                let topic = parts.count > 1 && parts[0].wholeMatch(of: /(?:我)?(?:再)?想(?:了)?想/) != nil ? parts[1] : text[...]
+                return phrases.contains(Array(HistoryQuery.orderedWords(String(topic)).prefix(3)))
             }
             return !text.dropFirst().contains(/\b[A-Z][a-z]+\b/)
         }
 
-        /// The content of an intervening question is never needed just
-        /// to check continuity. Verify its grant like other dependencies.
-        func response(after i: Int, from start: Int, turns: [[Message]]) -> Int? {
+        struct Link {
+            let index: Int
+            let citesProposal: Bool
+
+            init(_ index: Int, citesProposal: Bool = false) {
+                self.index = index
+                self.citesProposal = citesProposal
+            }
+        }
+
+        /// A bridge may establish continuity without being transmitted.
+        /// A user reaction to its proposal, however, needs both originals.
+        func response(after i: Int, from start: Int, turns: [[Message]]) -> Link? {
             guard start < i + 4 else { return nil }
             for j in start..<min(i + 4, turns.count) {
                 let pair = turns[j], user = pair[0], text = user.text
@@ -270,17 +286,20 @@ struct SubscriptionRecall {
                 // is evidence. No free-form operand or addressed exclusion
                 // can pass this test. The current request's veto was checked
                 // before any candidate, independently of this content.
-                if repeated, Self.withdrawal(text.lowercased()) { return j }
+                if repeated, Self.withdrawal(text.lowercased()) { return Link(j) }
                 guard let line = UserDecision.assertion(text) else { return nil }
-                if proposed, j == i + 1, Self.answersProposal(line) { return j }
+                if (Self.answersProposal(line) || DecisionResponse(text) != nil),
+                   singleSuggestion(turns[j - 1][1].text) {
+                    return Link(j, citesProposal:true)
+                }
                 guard declarative && !phrases.isEmpty || repeated || start > i + 1 else { return nil }
                 // A short demonstrative binds only within the current
                 // chain. Do not infer a change from an assistant claim.
-                if Self.amendsPrior(line) || UserDecision.refersBack(text) { return j }
+                if Self.amendsPrior(line) || UserDecision.refersBack(text) { return Link(j) }
                 guard same else { return nil }
                 if UserDecision.commitment(text) || TaskContext.amendment(text) ||
                     line.contains(/\b(?:instead|replace|drop|switch|withdraw|retract)\b|改[成用为]|换[成用为]|还是|不算|作废|撤[销回]/) {
-                    return j
+                    return Link(j)
                 }
                 guard !line.contains(/[。.!！].+\S/) else { return nil }
             }
@@ -373,7 +392,7 @@ struct SubscriptionRecall {
             var j = i + 1
             while j < turns.count, !anchors.contains(j) {
                 let continuation = thread?.response(after: i, from: j, turns: turns)
-                var next = continuation ?? j
+                var next = continuation?.index ?? j
                 if continuation == nil, active, UserDecision.question(turns[j][0].text), j + 1 < turns.count,
                    !anchors.contains(j + 1), UserDecision.refersBack(turns[j + 1][0].text) {
                     next += 1
@@ -386,7 +405,12 @@ struct SubscriptionRecall {
                     guard (0...86400).contains(elapsed) else { emit(.staleRevision, order[user.id]); return nil }
                     for middle in j..<next {
                         checked.insert(middle)
-                        emit(.interveningQuestion, order[turns[middle][0].id])
+                        if continuation?.citesProposal == true, middle == next - 1 {
+                            matches.insert(middle)
+                            emit(.proposalDependency, order[turns[middle][0].id])
+                        } else {
+                            emit(.interveningQuestion, order[turns[middle][0].id])
+                        }
                     }
                     checked.formUnion([i, next])
                     emit(.decisionUpdate, order[user.id])
