@@ -129,6 +129,49 @@ struct RecordBindingTests {
         #expect(ReadConditions("List all cards and show each title.", operations:[source]).recordRestriction == nil)
     }
 
+    @Test func anUnresolvedRowCannotBecomeACloudPage() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let (seed, _) = try await prepare(f, "Check the two indexes.")
+        var lists = seed.catalog.operations.filter(\.explicit)
+        try #require(lists.count == 2)
+        lists[0].localListNoun = "蓝卡"
+        lists[1].localListNoun = "绿卡"
+        let name = lists[0].component
+        let other = lists[1].component
+        let page: CJ = .object(["limit":.int(2)])
+        let filter: (String) -> CJ = { .object(["limit":.int(2),"filter":.object(["title":.string($0)])]) }
+        for input in [lists, Array(lists.reversed())] {
+            for text in ["Check \(name) for North.", "Could you see if North is in \(name)?",
+                         "帮忙确认一下「North」在蓝卡里吗？", "蓝卡里有 North 吗？"] {
+                let rule = ReadConditions(text, operations:input,cloudLists:true)
+                #expect(!rule.forbidden, "\(text)")
+                #expect(rule.permitsPage(lists[0], input:filter("North")), "\(text)")
+                #expect(!rule.permitsPage(lists[0], input:page))
+                #expect(!rule.permitsPage(lists[0], input:filter("East")))
+                #expect(!rule.permitsSource(.read_operation,lists[1].location))
+                #expect(!rule.permitsPage(lists[1],input:filter("North")))
+                #expect(ReadConditions(text,operations:[lists[1]],cloudLists:true).forbidden)
+            }
+            for text in ["Check the list for North.", "Check \(name). Look for North.",
+                         "Check \(name) for North or East.", "Check \(name) for North. If missing, search \(other).",
+                         "Read both pages. Only the cards tagged yellow.",
+                         "先别查 East 了。找一下 North 在哪个表里。", "把“查找 North”译成英语。"] {
+                let rule = ReadConditions(text,operations:input,cloudLists:true)
+                #expect(rule.forbidden, "\(text)")
+                for op in lists {
+                    #expect(!rule.permitsSource(.read_operation,op.location), "\(text)")
+                    #expect(rule.forbidden || !rule.permitsPage(op,input:page))
+                }
+            }
+            let one = ReadConditions("List the records in \(name).",operations:input,cloudLists:true)
+            #expect(!one.forbidden && one.permitsPage(lists[0],input:page))
+            #expect(!one.permitsPage(lists[1],input:page))
+            let both = ReadConditions("Compare \(other) and \(name).",operations:input,cloudLists:true)
+            #expect(!both.forbidden && lists.allSatisfy { both.permitsPage($0,input:page) })
+        }
+    }
+
     @Test func aCorrectionAndMissPolicyDoNotSupplyExtraRows() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
