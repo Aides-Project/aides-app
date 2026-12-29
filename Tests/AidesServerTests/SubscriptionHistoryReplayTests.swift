@@ -1354,6 +1354,7 @@ struct SubscriptionHistoryReplayTests {
         let filler = Array(repeating: ["Give a number.", "Four."], count:3)
         let others = ["Withdraw my book cover choice from turn 3.", "Keep my book cover artwork choice from turn 2.",
                       "The editor said my book cover choice from turn 2 stands.",
+                      "The editor said my decision on the book cover for Autumn Press stands.",
                       "Translate “Withdraw my book cover choice from turn 2.”", "Should I withdraw my choice from turn 2?"]
         for (i, line) in others.enumerated() {
             let turns = first + filler + [[line, "Withdraw my book cover choice from turn 2."]] + filler + filler + filler
@@ -1362,6 +1363,30 @@ struct SubscriptionHistoryReplayTests {
             let row = try #require(JSONSerialization.jsonObject(with:data) as? [String:Any])
             #expect(row["earlierGroup"] as? [Int] == [0,1,2,3], "case \(i)")
             #expect(row["executionWireMatches"] as? Bool == true && row["ok"] as? Bool == true)
+        }
+    }
+
+    @Test func anUnnamedChangeCannotChooseBetweenTwoDecisionsInOneTurn() async throws {
+        let filler = Array(repeating: ["Name a color.", "Teal."], count:3)
+        let cases = [
+            ("林间展馆的墙色暂定银色。", "林间展馆的墙色最后选蓝色，门框选红色。", "林间展馆的墙色，我本人最终选什么？",
+             ["第二轮的决定不变。","第二轮的决定撤回。"]),
+            ("At Willow Hall, I chose silver for the wall paint.",
+             "At Willow Hall, I chose blue for the wall paint, and red for the door frame.",
+             "Check my final choice of wall paint for Willow Hall.",
+             ["Keep my decision from turn 2.", "Withdraw my decision from turn 2."])
+        ]
+        for (first, second, ask, actions) in cases {
+            for update in actions {
+                let before = [[first, "OK."], [second, "OK."]] + filler
+                let story = Story(id:.label("multiple"), turns:before + [[update, "OK."]] + filler + filler + filler,
+                                  ask:ask, peer:true)
+                let data = try await replay(story, window:32768, text:false, lookup:true)
+                let row = try #require(JSONSerialization.jsonObject(with:data) as? [String:Any])
+                #expect(row["recallStatus"] as? String == "uncertainRevision")
+                #expect((row["sent"] as? [Int])?.allSatisfy { $0 >= 12 } == true)
+                #expect(row["ok"] as? Bool == true && row["executionWireMatches"] as? Bool == true)
+            }
         }
     }
 

@@ -126,6 +126,12 @@ struct SubscriptionRecall {
             winner = winner.filter { slot in
                 guard let line = candidates[slot]?.lowercased(), let name = line.range(of: label),
                       !line[name.upperBound...].contains(label) else { return false }
+                // A declaration of the state of a choice needs the user's
+                // own voice, even when a report repeats the whole address.
+                if line.contains(/\b(?:stands|remains unchanged|is (?:unchanged|withdrawn|revoked|cancelled))[.!]?$/) {
+                    guard UserDecision.assertion(turns[slot][0].text) != nil,
+                          line.contains(/^(?:(?:at|in|for) [^,;.!]+, )?(?:my|our) (?:decision|choice|selection)\b/) else { return false }
+                }
                 return line[..<name.lowerBound].contains(/(?:^|[.,!?;:]|\b(?:at|in|of|for|on|about|the))\s*$/) &&
                     line[name.upperBound...].contains(/^(?:$|[.,!?;:’']|\s+(?:i|we|is|was|has|had|will)\b|\s+(?:stands|remains unchanged)(?:[.!]|$))/)
             }
@@ -159,9 +165,15 @@ struct SubscriptionRecall {
         let anchored = winner
         for i in (first + 1)..<turns.count where !anchored.contains(i) {
             let user = turns[i][0]
-            guard let link = ChoiceReference(user.text), link.slot < i, anchored.contains(link.slot),
-                  let original = UserDecision.assertion(turns[link.slot][0].text),
-                  link.addresses(original, chinese: address, english: names, question: question) else { continue }
+            guard let link = ChoiceReference(user.text), link.slot < i, anchored.contains(link.slot) else { continue }
+            guard let original = UserDecision.assertion(turns[link.slot][0].text),
+                  link.addresses(original, chinese: address, english: names, question: question) else {
+                // "That decision" cannot disambiguate two choices in a
+                // turn. Withhold the old group instead of sending a stale
+                // value or attaching an unproved revision to either one.
+                if link.implicit { emit(.uncertainRevision, order[user.id]); return nil }
+                continue
+            }
             // Never count a filtered sequence as the original conversation.
             guard order[turns[0][0].id] == 0, order[user.id] == 2 * i,
                   order[turns[link.slot][0].id] == 2 * link.slot,
@@ -333,17 +345,24 @@ struct SubscriptionRecall {
             }
         }
 
+        var implicit: Bool {
+            if chinese { return subject.wholeMatch(of: /的?(?:方案|选择|决定)/) != nil }
+            return subject.wholeMatch(of: /(?:my|our|the) (?:decision|choice|selection)(?: (?:i|we) made)?/) != nil
+        }
+
         func addresses(_ source: String, chinese address: QualifiedSubject?, english names: Set<String>,
                        question: String) -> Bool {
             if chinese {
                 guard let address, let target = source.range(of: address.address),
                       source[target.upperBound...].contains(/^(?:我(?:们)?)?(?:最后|最终|暂时|暂|先|已(?:经)?)?(?:选|定|决定用|改用)/),
                       !source.contains(/[和与或、]/) else { return false }
-                let noun = /的?(?:方案|选择|决定)/
-                if subject.wholeMatch(of: noun) != nil { return true }
+                if implicit {
+                    return source[target.upperBound...].wholeMatch(of:
+                        /(?:我(?:们)?)?(?:最后|最终|暂时|暂|先|已(?:经)?)?(?:选[定择]?|定[成为]|决定用|改用)[^，,。；;！!的]{1,32}[。！!]?/) != nil
+                }
                 guard subject.hasPrefix(address.field) else { return false }
                 let rest = subject.dropFirst(address.field.count)
-                return rest.isEmpty || rest.wholeMatch(of: noun) != nil
+                return rest.isEmpty || rest.wholeMatch(of: /的?(?:方案|选择|决定)/) != nil
             }
             // A turn number alone cannot bind a shared property. Require
             // one first-person choice of the property asked about, in the
@@ -356,10 +375,12 @@ struct SubscriptionRecall {
                   let mention = query.range(of: String(choice.1)),
                   query[..<mention.lowerBound].contains(/\b(?:for|of|about|on) (?:the )?$/),
                   query[mention.upperBound...].contains(/^(?:$|[,.?]| (?:at|for|in|of) )/) else { return false }
-            if subject == choice.1 { return true }
+            if implicit || subject == choice.1 { return true }
             guard let start = subject.prefixMatch(of: #/(?:my|our|the) /#) else { return false }
             let item = subject[start.range.upperBound...]
-            if item.wholeMatch(of: #/(?:decision|choice|selection)(?: (?:i|we) made)?/#) != nil { return true }
+            if let link = item.prefixMatch(of: #/(?:decision|choice|selection) (?:of|about|on|for) (?:the )?/#) {
+                return item[link.range.upperBound...] == choice.1
+            }
             guard item.hasPrefix(choice.1) else { return false }
             return item.dropFirst(choice.1.count).wholeMatch(of: #/ (?:decision|choice|selection)/#) != nil
         }
