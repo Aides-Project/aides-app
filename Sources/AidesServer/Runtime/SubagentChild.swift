@@ -53,7 +53,10 @@ extension SubagentSession {
         Copy 1-3 short verbatim fragments from the reference (or the user message when no reference).
         No invented citations, extra fields or Markdown. Keep report under 300 characters.
         """
-        if job.verification == .exactTitleFilter {
+        if let proof = job.titleProof {
+            guard job.locations == [proof.point.location] else { throw SubagentProtocol.Invalid() }
+            instructions += "\nHost verification: " + proof.statement
+        } else if job.verification == .exactTitleFilter {
             instructions += """
 
             Host verification: this list was filtered by the exact title in the user request.

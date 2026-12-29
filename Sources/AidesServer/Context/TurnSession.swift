@@ -1959,8 +1959,7 @@ struct TurnSession: Sendable {
     }
 
     var titleFieldProofs: [TitleFieldEvidence] {
-        guard let row = conditions?.recordRestriction, !row.existenceCheck,
-              row.canFinishFromTitle else { return [] }
+        guard let row = conditions?.recordRestriction, !row.existenceCheck else { return [] }
         return row.targets.compactMap { completedTitleResult(for:$0)?.field }
     }
 
@@ -2859,8 +2858,7 @@ struct TurnSession: Sendable {
         // and use the same projection for the plan and the final answer.
         var required = required
         if !local, kind == .reference, case let .operation(target, _) = use,
-           let predicate = conditions?.recordRestriction, predicate.canFinishFromTitle,
-           predicate.targets.contains(target) { required = true }
+           conditions?.recordRestriction?.canVerifyTitleResult(for: target) == true { required = true }
         if let i = items.firstIndex(where: { $0.source == source && $0.kind == kind }) {
             guard !items[i].required, required || text.count > items[i].text.count else { return }
             items.remove(at: i)
@@ -3032,7 +3030,7 @@ struct TurnSession: Sendable {
     private func completedTitleResult(for source: SourceLocation) -> (read: Read, field: TitleFieldEvidence?)? {
         guard !local, !checked.isEmpty, request.steering.sequence == 0, !request.steering.noLookup,
               readBarrier == .ready, let row = conditions?.recordRestriction,
-              row.canFinishFromTitle, row.targets.contains(source),
+              row.canVerifyTitleResult(for: source),
               let op = try? catalog.operation(source), catalog.unambiguous(op) else { return nil }
         var result: (read: Read, field: TitleFieldEvidence?)?
         for read in checked where read.operation == .read_operation && read.target == source {
@@ -4499,7 +4497,12 @@ extension TurnSession {
                 // Keep a typed predicate receipt, not its operands or private
                 // row. This is derived from the same verified page as the
                 // limited wire projection and cannot be set by the planner.
-                if verifiedTitleProjection(read) != nil { jobs[index].verification = .exactTitleFilter }
+                if let row = conditions?.recordRestriction, !row.singleID, verifiedTitleProjection(read) != nil {
+                    jobs[index].verification = .exactTitleFilter
+                    if let proof = completedTitleResult(for: target)?.field, read.points == [proof.point] {
+                        jobs[index].titleProof = proof
+                    }
+                }
                 jobs[index].mayReadNext = try nextRead(for: jobs[index]) != nil
             }
         }

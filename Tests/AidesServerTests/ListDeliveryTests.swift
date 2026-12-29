@@ -36,7 +36,49 @@ struct ListDeliveryTests {
         }
     }
 
-    @Test(arguments: [Example.field, .key])
+    // Older hosts could read the same unique match at three limits.
+    // Recreate those real receipts from independent sessions on one claim.
+    // On recovery they are three citations of one result, not three matches.
+    @Test func repeatedLegacyReceiptsKeepTheirOriginalCitations() async throws {
+        try await RealComponentFixture.isolated(syntheticSubscription:true) { f in
+            let (claim,_,_) = try await SubagentFixture.submit(Example.attributed.question,fixture:f,solo:true)
+            let store = f.service.store
+            let latest: @Sendable () async -> ServerState = { await store.snapshot() }
+            let state = await latest()
+            let model = try #require(state.replyProfile(for:claim.run))
+            let request = try #require(state.context.requests[claim.run.id])
+            let base = try ChatContextPreparation.prepare(work:claim.run,model:model,snapshot:state)
+            func open(_ recovering: Bool) async throws -> TurnSession {
+                try await TurnSession(request,latest:latest,work:claim.run,model:model,registry:f.registry,
+                    base:base,recovering:recovering,componentStore:store,componentHost:f.service.host)
+            }
+            var reads = [VerifiedEvidence.Read]()
+            var uses = Set<SourceUse>()
+            for limit in [1,10,50] {
+                var turn = try await open(false)
+                _ = try turn.prepareLookup(model:model)
+                let offer = try #require(turn.offers.first { $0.op == "read_operation" })
+                let args: [String:CJ] = ["filter":.object(["title":.string("Kite")]),"limit":.int(limit)]
+                _ = try await turn.evaluate(RealComponentFixture.proposal(offer.handle,args),latest:latest)
+                reads += try turn.evidence().checked(for:request).operations
+                uses.formUnion(turn.consulted)
+            }
+            let checkpoint = try VerifiedEvidence(request,consulted:uses,operations:reads)
+            var turn = try await open(true)
+            try await turn.restore(checkpoint, latest:latest)
+            #expect(!turn.needsLookup && turn.titleFieldProofs.map(\.count) == [1])
+            let input = try turn.plan(.reply,model:model).input
+            let references = input.blocks.filter { $0.kind == .reference }
+            #expect(Set(references.map(\.citation)).count == 3)
+            for ref in references {
+                #expect(ref.text == Example.attributed.projection)
+                #expect(input.applicationInstructions.contains("Host verification for \(ref.citation):"))
+            }
+            #expect(await latest().agentReceipts(claim.run.id).count == 3)
+        }
+    }
+
+    @Test(arguments: [Example.field, .key, .attributed])
     func resumeUsesTheSameVerifiedOutput(_ sample: Example) async throws {
         try await RealComponentFixture.isolated(syntheticSubscription:true) { f in
             let (claim,sources,_) = try await SubagentFixture.submit(sample.question,fixture:f,solo:true)
@@ -139,6 +181,11 @@ struct ListDeliveryTests {
             for owner in sample.owners {
                 let ref = try #require(refs.first { $0.label.hasPrefix(owner.label) })
                 #expect(ref.text == sample.projection)
+                let scalar = sample == .field || sample == .record || sample == .attributed
+                #expect(rules.contains("exactly one matching record") == scalar)
+                if sample == .key {
+                    #expect(!wire.contains("exactTitleFilter") && !rules.contains("Host verification:"))
+                }
             }
             if rules.contains("Read-only subagent") {
                 try #require(!direct && refs.count == 1)
