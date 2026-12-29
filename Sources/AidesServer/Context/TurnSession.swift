@@ -41,7 +41,9 @@ struct ReadConditions: Sendable {
         let source: SourceLocation
         let stride: Int
         let maximum: Int?
-        let entire: Bool
+        enum Extent { case entire, prefix, firstPage }
+        let extent: Extent
+        var entire: Bool { extent == .entire }
     }
     private(set) var projection: Projection?
     // A complete single-list command, resolved against the live offers.
@@ -147,10 +149,17 @@ struct ReadConditions: Sendable {
             let direct = text.lowercased()
             if let width = Self.explicitStride(direct) {
                 rowCeiling = min(rowCeiling ?? width, width)
-                if operations.count == 1, let op = operations.first, op.explicit,
-                   Self.pagedList(op), op.effects == "read", !op.mutatingAction,
-                   let goal = Self.projectedList(direct, width:width, op:op) {
-                    guard goal.stride > 0, goal.maximum != 0 else { forbidden = true; return }
+                if let request = Self.projectedList(direct, width: width) {
+                    // A syntactically present, unbound table or column is not
+                    // permission to fall back to a different approved table.
+                    let matches = operations.filter {
+                        $0.explicit && Self.pagedList($0) && $0.effects == "read" &&
+                            !$0.mutatingAction && request.matches($0)
+                    }
+                    guard matches.count == 1, let op = matches.first,
+                          width > 0, request.maximum != 0 else { forbidden = true; return }
+                    let goal = Projection(source: op.location, stride: width,
+                                          maximum: request.maximum, extent: request.extent)
                     rowCeiling = min(rowCeiling ?? width, goal.maximum ?? width)
                     projection = goal
                     continuation = .all
@@ -809,41 +818,57 @@ struct ReadConditions: Sendable {
 
     // Recognize the read unit independently of the output field. A stride
     // alone can only lower the size of a read, never authorize continuation.
-    private static func explicitStride(_ text: String) -> Int? {
+    private static func explicitStride(_ text: String, whole: Bool = false) -> Int? {
         let widths = text.matches(of: /\bread\s+([a-z0-9-]{1,20})(?:\s+(?:rows?|entries|records?))?\s+(?:at a time|per page)\b|每(?:次|页)\s*(?:读[取]?|查[看]?|取)\s*([零一二两三四五六七八九十百千万几0-9]{1,10})\s*[行条]/)
+        if whole, widths.first?.range != text.startIndex..<text.endIndex { return nil }
         return widths.compactMap { ($0.1 ?? $0.2).map(quantity) }.min()
     }
 
-    // A closed projection consists of a field on a single actual collection,
-    // an optional overall ceiling and an independently identified read unit.
-    // Do not auto-finish an open search, filter, comparison or another task.
-    private static func projectedList(_ text: String, width: Int, op: ComponentContextRead) -> Projection? {
-        let parts = text.split(whereSeparator: { ".,!?;，。！？；\n".contains($0) })
-            .map { $0.trimmingCharacters(in:.whitespaces) }.filter { !$0.isEmpty }
-        guard (2...3).contains(parts.count) else { return nil }
-        let page = parts.filter {
-            $0.wholeMatch(of: /read\s+[a-z0-9-]+(?:\s+(?:rows?|entries|records?))?\s+(?:at a time|per page)|每(?:次|页)\s*(?:读[取]?|查[看]?|取)\s*[零一二两三四五六七八九十百千万几0-9]+\s*[行条]/) != nil
+    private struct ProjectedList {
+        enum Field {
+            case named(collection: String, column: String)
+            case localized(String)
         }
-        guard page.count == 1 else { return nil }
-        let body = parts.filter { $0 != page[0] }
+        let field: Field
+        let maximum: Int?
+        let extent: Projection.Extent
+
+        func matches(_ op: ComponentContextRead) -> Bool {
+            switch field {
+            case .named(let name, let key):
+                guard let collection = op.descriptor["execution"]?["collection"]?.text.lowercased(),
+                      collection == name || collection == name + "s" else { return false }
+                return op.listFieldNames.contains(key) || op.listStringFields.contains(key)
+            case .localized(let label):
+                guard let noun = op.localListNoun, !noun.isEmpty, label.hasPrefix(noun) else { return false }
+                return op.localListFields.contains(String(label.dropFirst(noun.count)))
+            }
+        }
+    }
+
+    // Identify the requested field and extent before resolving any offered
+    // source. A comparison, filter or another step cannot close the search.
+    private static func projectedList(_ text: String, width: Int) -> ProjectedList? {
+        let parts = text.split(whereSeparator: { ".,!?;，。！？；\n".contains($0) })
+            .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        guard (2...3).contains(parts.count) else { return nil }
+        let body = parts.filter { explicitStride($0, whole: true) == nil }
+        guard body.count == parts.count - 1 else { return nil }
         if body.count == 1,
-           let line = body[0].wholeMatch(of: /(?:please )?(?:list|show|read)(?: only)? (?:the )?(all|first)(?: ([a-z0-9-]+))? ([a-z_-]+) ([a-z_-]+?)(?:s)?(?: in (?:their |the )?current order)?/),
-           let collection = op.descriptor["execution"]?["collection"]?.text.lowercased(),
-           collection == line.3 || collection == line.3 + "s",
-           op.listFieldNames.contains(String(line.4)) || op.listStringFields.contains(String(line.4)) {
+           let line = body[0].wholeMatch(of: /(?:please )?(?:list|show|read)(?: only)? (?:the )?(all|first)(?: ([a-z0-9-]+))? ([a-z_-]+) ([a-z_-]+?)(?:s)?(?: in (?:their |the )?current order)?/) {
             let all = line.1 == "all"
             guard all || line.2 != nil else { return nil }
-            return Projection(source:op.location, stride:width, maximum:line.2.map(quantity), entire:all)
+            return ProjectedList(field: .named(collection: String(line.3), column: String(line.4)),
+                                 maximum: line.2.map(quantity), extent: all ? .entire : .prefix)
         }
-        guard body.count == 2, let noun = op.localListNoun, !noun.isEmpty,
-              let line = body[0].wholeMatch(of: /(?:请)?(?:按(?:现在|当前|原来)?的?顺序)?(?:列出|显示|读取)(?:所有|全部)?([\p{L}]{2,48})/),
-              line.1.hasPrefix(noun), op.localListFields.contains(String(line.1.dropFirst(noun.count))) else { return nil }
-        let end = body[1]
-        if end.wholeMatch(of: /(?:一直)?(?:列|读|取)(?:到|至)(?:最后|末尾)/) != nil {
-            return Projection(source:op.location, stride:width, maximum:nil, entire:true)
+        guard body.count == 2,
+              let line = body[0].wholeMatch(of: /(?:请)?(?:按(?:现在|当前|原来)?的?顺序)?(?:列出|显示|读取)(?:所有|全部)?([\p{L}]{2,48})/) else { return nil }
+        let field = ProjectedList.Field.localized(String(line.1))
+        if body[1].wholeMatch(of: /(?:一直)?(?:列|读|取)(?:到|至)(?:最后|末尾)/) != nil {
+            return ProjectedList(field: field, maximum: nil, extent: .entire)
         }
-        if end.wholeMatch(of: /(?:列|读|取)完第一页(?:就)?停(?:止)?/) != nil {
-            return Projection(source:op.location, stride:width, maximum:width, entire:false)
+        if body[1].wholeMatch(of: /(?:列|读|取)完第一页(?:就)?停(?:止)?/) != nil {
+            return ProjectedList(field: field, maximum: width, extent: .firstPage)
         }
         return nil
     }
@@ -953,6 +978,7 @@ struct ReadConditions: Sendable {
         if let projection {
             guard action.location == projection.source, let args = input?.objectValue,
                   args.keys.allSatisfy({ $0 == "offset" || $0 == "limit" }) else { return false }
+            if projection.extent == .firstPage, args["limit"] != .int(projection.stride) { return false }
         }
         let cap = pageLimit(action.location)
         let branch = methodPages.selected
@@ -1597,7 +1623,7 @@ struct TurnSession: Sendable {
                 return true
             }
             incompletePageCount = (proof.ids.count, expected)
-            if let cap = conditions.rowCeiling, cap > 0,
+            if goal.extent != .firstPage, let cap = conditions.rowCeiling, cap > 0,
                op.descriptor["input"]?["properties"]?["offset"]?["type"] == .string("integer") {
                 // Only an entire list with this exact checked revision can
                 // use a full stride on its short last page. A prefix or hard
