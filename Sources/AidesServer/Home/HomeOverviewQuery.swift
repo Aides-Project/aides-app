@@ -943,10 +943,12 @@ extension ServerState {
             }
         }
         if let fixedOrigin {
-            guard baseSearch == nil, !awaitingDevice, let cursor = saved,
+            guard baseSearch == nil, !awaitingDevice, let cursor = saved, let scope = record?.overviewScope,
                   let source = originalHomeSearch(cursor, in: conversation, device: device),
                   source.focus == .progress, !source.exact, source.deviceRole == .origin,
                   !cursor.exceptions, !source.replyCheck else { return .init(.choose) }
+            parent = (source, scope)
+            replacingFilter = !source.statuses.isEmpty && !source.statuses.contains(fixedOrigin)
             query = source
             query.statuses = [fixedOrigin]
             query.countOnly = turn.query.countOnly
@@ -956,13 +958,16 @@ extension ServerState {
         }
         if baseSearch == nil, turn.update == .removeOrigin, let cursor = saved,
            !general, cursor.restrictions?.role == .origin {
-            guard !awaitingDevice, let source = originalHomeSearch(cursor, in: conversation, device: device),
+            guard !awaitingDevice, let scope = record?.overviewScope,
+                  let source = originalHomeSearch(cursor, in: conversation, device: device),
                   source.focus == .progress, source.deviceRole == .origin, !cursor.exceptions,
                   let amended = turn.removingOrigin(from: source) else {
                 var unavailable = HomeOverviewPage(.choose)
                 unavailable.issue = .uncertainFilter
                 return unavailable
             }
+            parent = (source, scope)
+            replacingFilter = true
             query = amended
             baseSearch = cursor.search
             addedFilter = conversation.turns.count
@@ -976,6 +981,8 @@ extension ServerState {
                   let amended = HomeMissingDevice(role: roleAnswer, base: source).choosing(name, in: self, caller: device),
                   (roleAnswer == .target ? amended.assignedTarget : amended.resolveDevice(in: self, caller: device)) == selected.id
             else { return .unverifiedDevice() }
+            parent = (source, pending.scope)
+            replacingFilter = roleAnswer == .target ? source.assignedTarget != nil : source.deviceRole == .origin
             query = amended
             baseSearch = cursor.search
             addedFilter = roleAnswer == .origin ? selected.turn : cursor.originFilter
