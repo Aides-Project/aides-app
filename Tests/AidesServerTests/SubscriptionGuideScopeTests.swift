@@ -164,6 +164,7 @@ struct SubscriptionGuideScopeTests {
                 #expect(references.count == 1)
                 #expect(!reply.input.blocks.contains { $0.text == recovered })
                 if checking {
+                    #expect(restored.missingCount == 0 && reply.unresolved == 0)
                     #expect(references.first?.text == (variation == .absent ? #"{"matched":false}"# : #"{"matched":true}"#))
                     // A stale value or unverified page must never become a
                     // positive/negative answer or a fallback raw preview.

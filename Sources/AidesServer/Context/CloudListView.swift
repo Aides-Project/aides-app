@@ -40,7 +40,12 @@ enum CloudListView {
     /// Do not interpret a truncated excerpt, an unverified empty page, or
     /// missing columns as proof of absence. Never fall back to a raw preview.
     func render(_ read: VerifiedEvidence.Read, text: String, op: ComponentContextRead, planning: Bool) throws -> String {
-        let unknown = #"{"evidence":"incomplete"}"#
+        guard let result = try projection(read, text:text, op:op, planning:planning)
+        else { return #"{"evidence":"incomplete"}"# }
+        return String(decoding: try JSONEncoder.sortedComponent(result),as:UTF8.self)
+    }
+
+    func projection(_ read: VerifiedEvidence.Read, text: String, op: ComponentContextRead, planning: Bool) throws -> CJ? {
         guard !read.automatic, read.operation == .read_operation, read.target == op.location,
               let revision = op.revision, read.points.count == 1, let point = read.points.first,
               point.location == SourceLocation(op.location.id,version:op.location.version,
@@ -50,7 +55,7 @@ enum CloudListView {
               page["revision"]?.intValue == revision, let total = page["total"]?.intValue,
               let rows = page["items"]?.arrayValue, total >= rows.count,
               rows.isEmpty ? (total == 0 && page["partial"] == .bool(false) && read.outcome == .noMatch) : read.outcome == .hit
-        else { return unknown }
+        else { return nil }
 
         let result: CJ
         switch self {
@@ -58,16 +63,16 @@ enum CloudListView {
             guard predicate.existenceCheck, predicate.targets.contains(op.location),
                   try predicate.proof(for:read.fingerprint) == read.titleRestriction,
                   rows.allSatisfy(predicate.verifiesTitle),
-                  page["partial"] == .bool(rows.count < total) else { return unknown }
+                  page["partial"] == .bool(rows.count < total) else { return nil }
             result = .object(["matched":.bool(!rows.isEmpty)])
         case .titles:
             let titles = rows.compactMap { $0["title"]?.stringValue }
-            guard titles.count == rows.count else { return unknown }
+            guard titles.count == rows.count else { return nil }
             // Only the final response needs titles. A later planning call
             // needs the page length, not even a prefix of the first row.
             result = planning ? .object(["returned":.int(rows.count)]) :
                 .object(["titles":.array(titles.map(CJ.string))])
         }
-        return String(decoding: try JSONEncoder.sortedComponent(result),as:UTF8.self)
+        return result
     }
 }

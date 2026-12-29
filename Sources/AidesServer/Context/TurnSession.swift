@@ -2560,6 +2560,12 @@ struct TurnSession: Sendable {
 
     private mutating func add(_ kind: ContextKind, _ source: SourceLocation, _ label: String, _ text: String,
                               use: SourceUse, required: Bool = false, score: Int = 1) {
+        // One tiny, source-bound boolean per list cannot become an optional
+        // excerpt after an absence was accepted. Restoration uses add too.
+        var required = required
+        if !local, kind == .reference, case let .operation(target, _) = use,
+           let predicate = conditions?.recordRestriction, predicate.existenceCheck,
+           predicate.targets.contains(target) { required = true }
         if let i = items.firstIndex(where: { $0.source == source && $0.kind == kind }) {
             guard !items[i].required, required || text.count > items[i].text.count else { return }
             items.remove(at: i)
@@ -2694,12 +2700,27 @@ struct TurnSession: Sendable {
         return .request(read.fingerprint)
     }
 
+    // An empty filtered list is an answer only for the corresponding
+    // existence question. Rebuild exactly the same proof used on the wire.
+    // A missing page, a different list, or a failing sibling stays a gap.
+    private func verifiedAbsence(_ read: Read) -> Bool {
+        guard !local, read.outcome == .noMatch, let restriction = conditions?.recordRestriction,
+              restriction.existenceCheck, let source = read.target,
+              let op = try? catalog.operation(source), approvedCloudList(op),
+              conditions?.permitsSource(.read_operation, source) == true,
+              let point = read.points.first, provenance[point.location] == op.dependency,
+              let item = items.first(where: { $0.kind == .reference && $0.source == point.location }),
+              let proof = try? CloudListView.presence(restriction).projection(read, text:item.text, op:op, planning:false)
+        else { return false }
+        return proof["matched"] == .bool(false)
+    }
+
     private var gaps: [Gap: Read] {
         var missing = [Gap: Read]()
         for read in checked where !read.automatic {
             let key = gap(for:read)
             switch read.outcome {
-            case .noMatch where completeCloudList && checked.count == 1: break
+            case .noMatch where (completeCloudList && checked.count == 1) || verifiedAbsence(read): break
             case .noMatch, .partial, .unavailable: missing[key] = read
             case .hit, .expanded: missing[key] = nil
             case .directoryOnly: break
