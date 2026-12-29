@@ -204,6 +204,44 @@ struct RecallDirectionsTests {
         #expect(!RecallDirections("保留项目记忆。请翻译「模型一条也不能读」。").excludeSaved)
     }
 
+    @Test(arguments: [
+        "旧对话，这次别给模型看。项目里保存的事实可以查。",
+        "这一轮允许模型查看项目中保存的事实。过去的聊天请留在模型能看到的范围之外。",
+        "我们之前聊过什么，这回别发给它。我想让模型读取项目中存下来的事实。",
+        "The model can read our saved facts. None of the earlier messages should reach it."
+    ])
+    func aRestrictedRecipientCanStillUseRequestedFacts(_ directive: String) {
+        let request = RecallDirections(directive)
+        #expect(request.excludeChat && request.consultFacts && !request.excludeSaved)
+        #expect(LookupScope(directive) != .messageOnly)
+        #expect(!request.consultHistory)
+    }
+
+    @Test(arguments: [
+        "允许模型查看过去的对话。项目里保存的事实要留在模型可见的范围外。",
+        "之前的对话可以查。项目中存下来的事实，这一轮不要传给模型。",
+        "The model can see our chat history. Do not access facts stored in the project."
+    ])
+    func aRestrictedRecipientCanStillUseRequestedHistory(_ directive: String) {
+        let request = RecallDirections(directive)
+        #expect(request.excludeSaved && request.consultHistory && !request.excludeChat)
+        #expect(LookupScope(directive) != .messageOnly)
+        #expect(!request.consultFacts)
+    }
+
+    @Test func recipientScopeDoesNotGrantAccess() {
+        let keep = RecallDirections("旧对话留着，别给模型看。项目里保存的事实也原样保留。")
+        #expect(keep.excludeChat && !keep.consultFacts)
+        let both = RecallDirections("请查看聊天记录和项目记忆，这次别给模型看。")
+        #expect(both.excludeChat && both.excludeSaved)
+        let quoted = RecallDirections("翻译「以前的聊天记录别给模型看」。")
+        #expect(!quoted.excludesRecall && !quoted.consultHistory)
+        let conditional = RecallDirections("If the model can see our chat history, what happens? Don't access facts saved in the project.")
+        #expect(conditional.excludeSaved && !conditional.consultHistory)
+        let denied = RecallDirections("The model may read our saved facts. Don't access our stored facts. Use only this message.")
+        #expect(denied.currentOnly && denied.excludeSaved)
+    }
+
     @Test func negatingAnObjectionDoesNotRequestOrVetoALookup() async throws {
         let phrase = "Keep the chat. I don't mind the model reading it."
         let question = "What colour is the banner?"
