@@ -346,9 +346,11 @@ struct SubscriptionHistoryReplayTests {
                 _ = try await service.message(in: id, input: Self.message(row.ask, route: route, selection: reviewed),
                                               deviceID: device)
             } catch let error as Abort where error.status.code == 400 &&
-                [TurnOmission.cloudRangeNotice, TurnOmission.localProcessingNotice, TurnOmission.audienceNotice].contains(error.reason) {
+                [TurnOmission.cloudRangeNotice, TurnOmission.boundedRangeNotice,
+                 TurnOmission.localProcessingNotice, TurnOmission.audienceNotice].contains(error.reason) {
                 let denied = await service.store.snapshot()
                 result["requiresRangeReview"] = true
+                if error.reason == TurnOmission.boundedRangeNotice { result["limitedHistoryUnverified"] = true }
                 result["reviewReason"] = error.reason == TurnOmission.audienceNotice ? "recipient" :
                     error.reason == TurnOmission.localProcessingNotice ? "device" : "history"
                 if error.reason == TurnOmission.localProcessingNotice { result["requiresLocalModel"] = true }
@@ -740,6 +742,25 @@ struct SubscriptionHistoryReplayTests {
         catch { result["errorStage"] = stage }
         result["elapsedMS"] = Self.ms(start)
         return try JSONSerialization.data(withJSONObject: result, options: [.sortedKeys])
+    }
+
+    @Test func aCountDoesNotVerifyAnInputRange() async throws {
+        let question = "Limit the model to the three exchanges immediately before this question. Leave out anything earlier and all project memories. Which colour did I choose?"
+        for count in [3, 7] {
+            let pairs = (1...count).map { ["Sample " + String($0), "Recorded."] }
+            let row = Story(id:.label("recent"), turns:pairs, ask:question, peer:true)
+            let data = try await replay(row, window:32768, text:false)
+            let result = try #require(try JSONSerialization.jsonObject(with:data) as? [String:Any])
+            #expect(result["requiresRangeReview"] as? Bool == true)
+            #expect(result["limitedHistoryUnverified"] as? Bool == true)
+            #expect(result["historyUnchanged"] as? Bool == true)
+            #expect(result["noPendingTask"] as? Bool == true)
+            let current = try await replay(row, window:32768, text:false, messageOnly:true)
+            let only = try #require(try JSONSerialization.jsonObject(with:current) as? [String:Any])
+            #expect(only["ok"] as? Bool == true)
+            #expect(only["sent"] as? [Int] == [])
+            #expect(only["executionWireMatches"] as? Bool == true)
+        }
     }
 
     @Test func transferAndOutputLimitsHaveDifferentRecipients() async throws {

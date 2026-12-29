@@ -33,6 +33,8 @@ struct TurnOmission {
 
     static let cloudRangeNotice = "Nothing was sent to the cloud. Specify which turns to exclude, or remove previous sources and use only this message."
 
+    static let boundedRangeNotice = "Nothing was sent to the cloud. Use only this message, or revise the request and select the exact turns to include."
+
     static let localProcessingNotice = "Select a local model to process this message."
 
     // In ordinary chat the full question goes to the parent, including
