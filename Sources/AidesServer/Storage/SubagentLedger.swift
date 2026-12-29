@@ -11,7 +11,7 @@ enum SubagentEvent: Sendable {
     case followUp(UUID)
     case nextPage(UUID)
 
-    fileprivate func advancing(_ old: [SubagentProgress], at now: Date) throws -> [SubagentProgress] {
+    func advancing(_ old: [SubagentProgress], at now: Date) throws -> [SubagentProgress] {
         var next = old
         switch self {
         case .spawn(let items):
@@ -122,8 +122,14 @@ extension StateStore where State == ServerState {
             let previous = try ledger.parent(claim, in: state)
             // Revocation stops deliveries immediately. The owner can still
             // close an outstanding row without consuming or sending content.
-            if case .finish(_, .cancelled, _) = event {
+            if case let .finish(id, .cancelled, round) = event {
+                if let rows = previous.display.subagents, rows.contains(where: {
+                    $0.id == id && $0.stage == .cancelled && $0.round == round
+                }) { return rows }
                 return try ledger.record(event, after: previous)
+            }
+            if let pin = state.context.requests[claim.run.id], pin.steering.sequence != 0 || pin.pendingQuestion != nil {
+                throw SteeringChanged()
             }
             guard !previous.hasPriorSubagents(claim, in: state),
                   let pin = state.context.requests[claim.run.id], pin.permitsSubagents, pin.steering.sequence == 0,
@@ -138,14 +144,23 @@ extension StateStore where State == ServerState {
 
     /// Register first, then check the live attempt. Coalesced wakeups are
     /// sufficient because a stopped round can never be restarted in place.
-    func waitForSubagentStop(_ claim: ClaimedReply, id: UUID, round: Int) async throws {
+    func waitForSubagentStop(_ claim: ClaimedReply, id: UUID?, round: Int) async throws {
         try await observingWrites { writes in
             var iterator = writes.makeAsyncIterator()
             repeat {
                 try Task.checkCancellation()
                 do {
                     try await self.inspect { state, tx in
-                        try TaskLedger(tx).requireRunningSubagent(claim, id: id, round: round, in: state)
+                        let ledger = TaskLedger(tx)
+                        if let pin = state.context.requests[claim.run.id],
+                           pin.steering.sequence != 0 || pin.pendingQuestion != nil {
+                            throw SteeringChanged()
+                        }
+                        if let id {
+                            try ledger.requireRunningSubagent(claim, id: id, round: round, in: state)
+                        } else {
+                            _ = try ledger.parent(claim, in: state)
+                        }
                     }
                 } catch is ObsoleteAttempt { return }
             } while await iterator.next() != nil

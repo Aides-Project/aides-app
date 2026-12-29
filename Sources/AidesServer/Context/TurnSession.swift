@@ -3264,7 +3264,8 @@ struct TurnSession: Sendable {
         }
     }
 
-    private mutating func runBatch(_ batch: [Lookup], latest: @Sendable () async -> ServerState) async throws -> BatchObservation {
+    private mutating func runBatch(_ batch: [Lookup], latest: @Sendable () async -> ServerState,
+                                   accepting: (@Sendable (String) async throws -> Bool)? = nil) async throws -> BatchObservation {
         guard request.basis?.blocksDiscovery != true, calls > 0, calls + (request.lookupCount ?? 0) <= LookupLimits.callsPerRun else {
             throw LookupFailure.invalidResponse
         }
@@ -3335,6 +3336,7 @@ struct TurnSession: Sendable {
                 throw SteeringChanged()
             }
             guard now() < deadline else { updated.checked.append(incomplete); continue }
+            if let accepting, try await !accepting(key) { continue }
             updated.reads += 1
             var candidate = updated
             let read: Read
@@ -3350,6 +3352,8 @@ struct TurnSession: Sendable {
                 updated.checked.append(incomplete)
                 continue
             }
+            // Drop a late answer without reducing the read budget already spent.
+            if let accepting, try await !accepting(key) { continue }
             if gaps[gap(for:read)] != nil { adjusted = true }
             let previous = Set(updated.checked.flatMap(\.points))
             if [.search_operations,.search_components,.describe_operation].contains(op.op) && read.outcome == .directoryOnly { gained = true }
@@ -4084,7 +4088,27 @@ extension TurnSession {
         }
         guard let componentStore else { throw ObsoleteAttempt() }
         try await componentStore.updateSubagent(claim, event: .spawn(jobs.map(\.progress)))
-        if !reads.isEmpty { _ = try await runBatch(reads, latest: latest) }
+        if !reads.isEmpty {
+            do {
+                _ = try await runBatch(reads, latest: latest) { [jobs] key in
+                    let live = try await componentStore.subagents(claim)
+                    // Identical first reads share a receipt. One cancellation
+                    // cannot revoke another child's independent assignment.
+                    return jobs.contains { job in
+                        guard case let .operation(_, _, expected) = job.material, expected == key else { return false }
+                        return live.contains { $0.id == job.progress.id && $0.round == 1 && $0.stage == .queued }
+                    }
+                }
+            } catch {
+                for job in jobs {
+                    try await componentStore.updateSubagent(claim, event: .finish(job.progress.id, .cancelled))
+                }
+                // Invalid delegated selectors must never trigger a wider
+                // ordinary fallback after a batch has been published.
+                if error is LookupFailure || error is LookupTimedOut { throw SubagentProtocol.Invalid() }
+                throw error
+            }
+        }
         reasoningOnly = checked.isEmpty && jobs.allSatisfy { $0.material == .message }
         for index in jobs.indices {
             if case let .operation(target, _, key) = jobs[index].material,
@@ -4141,7 +4165,11 @@ extension TurnSession {
                   $0.id == job.progress.id && $0.round == 1 && $0.stage == .running
               }) else { return nil }
         let key = try Read.key(read, target: target)
-        _ = try await runBatch([read], latest: latest)
+        _ = try await runBatch([read], latest: latest) { _ in
+            try await componentStore.subagents(claim).contains {
+                $0.id == job.progress.id && $0.round == 1 && $0.stage == .running
+            }
+        }
         guard let receipt = checked.first(where: { $0.target == target && $0.fingerprint == key }),
               receipt.outcome == .hit, !receipt.points.isEmpty else { return nil }
         return Set(receipt.points.map(\.location))

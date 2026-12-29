@@ -15,7 +15,16 @@ extension SubagentSession {
         """
         let plan = try policy(job: nil, round: round, instructions: instructions,
                               packet: SubagentProtocol.json(jobs.map(\.update)), references: [])
-        let output = try await receive(plan)
+        let output = try await withThrowingTaskGroup(of: String.self) { group in
+            group.addTask { try await receive(plan) }
+            group.addTask {
+                try await store.waitForSubagentStop(claim, id: nil, round: round)
+                throw ObsoleteAttempt()
+            }
+            defer { group.cancelAll() }
+            guard let output = try await group.next() else { throw CancellationError() }
+            return output
+        }
         return try SubagentProtocol.instruction(output, local: model.kind.isLocal)
     }
 
@@ -41,6 +50,7 @@ extension SubagentSession {
             var jobs = initial
             var current = self
             var checkpointStep = step
+            var continuations = [(SubagentJob.Material, Set<SourceLocation>)]()
             var reserved = initial.count
             var round = 0
             var waiting = false
@@ -56,22 +66,33 @@ extension SubagentSession {
                     let id = returned.progress.id
                     let live: @Sendable () async -> ServerState = { await store.snapshot() }
                     do {
-                        if reserved < SubagentDispatch.callsPerRun, runtime.clock.now() < deadline,
-                           let locations = try await turn.readNext(for: returned, claim: claim, latest: live) {
+                        var staged = turn
+                        var page: Set<SourceLocation>?
+                        if reserved < SubagentDispatch.callsPerRun, runtime.clock.now() < deadline {
+                            if let cached = continuations.first(where: { $0.0 == returned.material }) {
+                                page = cached.1
+                            } else {
+                                page = try await staged.readNext(for: returned, claim: claim, latest: live)
+                            }
+                        }
+                        if let locations = page {
                             let state = await store.snapshot()
                             var saved = TaskCheckpoint(claim: claim, step: checkpointStep + 1)
                             var decision = AgentLoop()
                             decision.finish()
                             saved.decision = decision
-                            saved.evidence = try turn.evidence()
+                            saved.evidence = try staged.evidence()
                             saved.accounted = state.consumedLookups(for: claim.run.id)
                             saved.device = turn.request.deviceID
-                            try await runtime.record(saved, turn: turn, phase: .searching, reason: nil)
+                            let refreshed = try staged.plan(.reply, model: model)
+                            let event = try await runtime.record(saved, turn: staged, phase: .searching, reason: nil,
+                                                                 continuingSubagent: id)
+                            guard let next = event.subagents?.first(where: { $0.id == id }) else { throw ObsoleteAttempt() }
+                            turn = staged
                             checkpointStep += 1
-                            let refreshed = try turn.plan(.reply, model: model)
+                            continuations.append((returned.material, locations))
                             current = SubagentSession(runtime: runtime, model: model, parent: refreshed, deadline: deadline)
-                            let next = try await store.updateSubagent(claim, event: .nextPage(id))
-                            returned.progress = next[index]
+                            returned.progress = next
                             returned.requestedPage = false
                             returned.mayReadNext = false
                             returned.locations.formUnion(locations)

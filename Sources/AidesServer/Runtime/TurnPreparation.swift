@@ -373,7 +373,9 @@ struct TurnPreparation: Sendable {
         return final
     }
 
-    func record(_ saved: TaskCheckpoint, turn: TurnSession, phase: TaskPhase, reason: ProgressReason?) async throws {
+    @discardableResult
+    func record(_ saved: TaskCheckpoint, turn: TurnSession, phase: TaskPhase, reason: ProgressReason?,
+                continuingSubagent: UUID? = nil) async throws -> TaskProgress {
         let stepID = UUID()
         // File validation happens outside SQLite. A concurrent edit triggers
         // dependency revalidation, never a blanket grant from a revision number.
@@ -387,12 +389,11 @@ struct TurnPreparation: Sendable {
             } catch is CancellationError { throw CancellationError() }
             catch { throw ApprovalExpired(error) }
             do {
-                _ = try await gateway.store.recordProgress(claim, stepID: stepID, expectedStep: saved.step - 1,
+                return try await gateway.store.recordProgress(claim, stepID: stepID, expectedStep: saved.step - 1,
                     phase: phase, verified: turn.verifiedCount, missing: turn.missingCount,
-                    reason: reason, checkpoint: saved) { state in
+                    reason: reason, checkpoint: saved, continuingSubagent: continuingSubagent) { state in
                         guard state.app.revision == snapshot.app.revision else { throw ChangedDuringVerification() }
                     }
-                return
             } catch is ChangedDuringVerification {
                 if clock.now() >= turn.deadline { throw StorageError("The workspace changed. Retry this task.") }
             }
