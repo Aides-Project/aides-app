@@ -63,6 +63,16 @@ struct SubagentMessage: Sendable {
         return selected.joined(separator: "\n")
     }
 
+    /// Original spans only. A common constraint can be quoted under
+    /// "message" but cannot establish a finding for a separate I source.
+    func quoteSources(_ source: String) throws -> [(String, String)] {
+        if source == "message" { return [(source, try project(source: source))] }
+        guard !menu.isEmpty, let chosen = evidence.enumerated().first(where: { source == "I\($0.offset + 1)" })
+        else { throw SubagentProtocol.Invalid() }
+        let common = parts.indices.filter { !evidence.contains($0) }.map { ("message", parts[$0]) }
+        return [(source, parts[chosen.element])] + common
+    }
+
     /// A short goal can name a check but must not copy a sibling's literals
     /// back into the request. Apply this to follow-ups as well. This is a
     /// disclosure guard, never the authorization decision for an operation.
@@ -86,17 +96,25 @@ struct SubagentMessage: Sendable {
         let grammar: Set<String> = ["and", "the", "for", "with", "from", "that", "this",
                                     "each", "theirs", "their", "are", "has", "was", "its", "into"]
         let words = Set(Self.fold(goal).matches(of: /[\p{L}\p{N}_]+/).map { String($0.output) })
+        let codes = Set(Self.fold(goal).matches(of: /[a-z]+/).map { String($0.output) })
+        let visibleWords = Set(Self.fold(visible).matches(of: /[\p{L}\p{N}_]+/).map { String($0.output) })
         var inspected = Set<String>()
         // Check independently of punctuation, case, width and invisible
         // separators. CJK words need windows instead of ASCII token boundaries.
         for row in withheld {
             if visible.contains(row) { continue }
+            for token in row.precomposedStringWithCompatibilityMapping.matches(of: /[A-Za-z]+/) where
+                token.output.wholeMatch(of: /[A-Z]{2}/) != nil {
+                let code = fold(String(token.output))
+                if !visibleWords.contains(code), codes.contains(code) || code == proposed { return false }
+            }
             for token in Self.fold(row).matches(of: /\p{N}+|\p{Han}+|\p{L}{3,}/) {
                 let word = String(token.output)
                 guard inspected.insert(word).inserted else { continue }
                 if grammar.contains(word) && words.contains(word) { continue }
                 if proposed.contains(word) {
-                    let shared = word.first?.isNumber == true ? digits.contains(word) : known.contains(word)
+                    let shared = word.first?.isNumber == true ? digits.contains(word) :
+                        (word.contains(/\p{Han}/) ? known.contains(word) : visibleWords.contains(word))
                     if !shared { return false }
                 }
                 if word.contains(/\p{Han}/) {
@@ -147,16 +165,28 @@ struct SubagentMessage: Sendable {
             "|" + index + "(?:方|组|队|公司|号|家|厂商|报价单?|方案)" + end +
             "|" + mark + #"(?=[ \t]*[:：=、\r\n]|[ \t]*$)"# +
             #"|[【\[(（]"# + index + #"[】\])）]|"# + numbered + ")"
-        var records = matches(boundary + "(" + list + label + ")")
+        // Recognize structural line headings before looking for inline keys.
+        // A bracketed first document and named later documents belong in
+        // the same menu. Do not leak the former as a shared preamble.
+        let line = #"(?:^|[\r\n])[ \t]*"#
+        let heading = #"(?:#{1,6}[ \t]+[^\r\n]{1,96}|【[^】\r\n]{1,64}】|\[[^\]\r\n]{1,64}\](?!\()|[A-Z][.)][ \t]+)"#
+        let strong = matches(line + "(" + heading + "|" + list + label + ")")
+        var records = strong.count >= 2 ? strong : matches(boundary + "(" + list + label + ")")
+        if records.count < 2 && strong.count == 1 { records = strong }
         if records.count < 2 {
             // Revisions are row headers only at the start of a line. Dates,
             // labels after commas and "replaces Rev …" remain part of the
             // row. A revision field inside a named source stays inside it.
             let revision = #"(?:(?i:(?:rev(?:ision)?\.?|version)(?=[ \t\d#:：])|v(?=\d))|修订(?:号|版)?|版本)[ \t]*[#：:]?[ \t]*[A-Za-z0-9一二三四五六七八九十][A-Za-z0-9._-]{0,18}(?=[ \t,，:：|（(、—\-]|$)"#
             let headers = matches(#"(?:^|[\r\n])[ \t]*("# + list + revision + ")")
-            if headers.count > 1 { records = headers }
+            if headers.count > 1 {
+                // A lone document heading containing multiple revision fields
+                // must not turn its body or heading into a shared instruction.
+                guard strong.isEmpty || headers.first?.location == strong.first?.location else { return empty }
+                records = headers
+            }
         }
-        if records.count < 2 {
+        if records.count < 2 && strong.isEmpty {
             // Parallel rows need a repeated shape, not just a separator.
             // Prefer explicit headings over fields inside their sections.
             let field = #"(?:(?i:rev(?:ision)?|version|tax|tax rate|price|unit price|budget|shared budget|total|amount|quantity|cost|freight|title|date|name|owner|status|notes?|fields?|scope|limit|deadline|instructions?|requirements?)|版本|修订号?|税率?|单价|价格|数量|运费|总价|金额|预算|共同预算|要求|说明|限制|日期|截止时间|标题|姓名)"#
@@ -167,15 +197,36 @@ struct SubagentMessage: Sendable {
             if labels.count > 1 { records = labels }
             else if ratio.count > 1 { records = ratio }
         }
-        guard records.count > 1, let first = records.first, let last = records.last else {
+        if records.isEmpty {
+            // A paragraph break, unlike a sentence or decimal point, is an
+            // explicit layout boundary. Require at least two separate blocks
+            // of data after a preamble. Ambiguous long blocks stay with the
+            // parent, never included wholesale in a document or table job.
+            let paragraphs = matches(#"(?:\r?\n[ \t]*){2,}([^\s])"#)
+            if paragraphs.count >= 2 {
+                for (n, marker) in paragraphs.enumerated() {
+                    let stop = n + 1 == paragraphs.count ? value.length : paragraphs[n + 1].location
+                    let raw = value.substring(with: NSRange(location: marker.location, length: stop - marker.location))
+                    if Self.isSharedConstraint(raw) { break }
+                    guard raw.contains(/\d/) || raw.split(whereSeparator: \.isNewline).count >= 2 else { return empty }
+                    records.append(marker)
+                }
+                guard records.count >= 2 else { return empty }
+            }
+        }
+        guard (records.count > 1 || !strong.isEmpty), let first = records.first, let last = records.last else {
             // Repeated unlabelled lines cannot be represented by this menu.
             // A valid shared question otherwise keeps its exact byte sequence.
             return text.split(whereSeparator: \.isNewline).count > 12 ? empty : original
         }
         guard records.count <= 12 else { return empty }
-        let shared = #"(?:(?i:(?:shared|common|overall|combined|total|our) (?:all-in )?(?:budget|cap|limit|constraints?|requirements?|deadline)|(?:we|(?:our|the) (?:team|client|customer|buyer)) (?:needs?|requires?|must have) (?:at least|at most|no more than|a minimum of|a maximum of|\d)|budget|compare|summari[sz]e|show|report|please|only |do not |never |which |how |answer |return |no other )|共同|总预算|预算|总上限|(?:我们|我方|团队|客户)(?:需要|要求|至少|最多)|最低要求|统一|比较|对比|请|不要|不得|最多|只能|只需|最后|分别|哪[个份项家]|要求[：:])"#
-        let suffix = matches(boundary + "(" + shared + ")").first { $0.location > last.location }
-        let endOfRecords = suffix?.location ?? value.length
+        var endOfRecords = value.length
+        let endings = matches(#"(?:[\r\n。；;!?！？]|[.][ \t]+)[ \t]*([^\s])"#)
+        for candidate in endings.reversed() where candidate.location > last.location {
+            let range = NSRange(location: candidate.location, length: endOfRecords - candidate.location)
+            guard Self.isSharedConstraint(value.substring(with: range)) else { break }
+            endOfRecords = candidate.location
+        }
         func part(from start: Int, to end: Int) -> String {
             value.substring(with: NSRange(location: start, length: end - start))
                 .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -188,7 +239,7 @@ struct SubagentMessage: Sendable {
             parts.append(part(from: marker.location, to: stop))
         }
         let evidence = start..<parts.count
-        if let suffix { parts.append(part(from: suffix.location, to: value.length)) }
+        if endOfRecords < value.length { parts.append(part(from: endOfRecords, to: value.length)) }
         return (parts, evidence)
     }
 }

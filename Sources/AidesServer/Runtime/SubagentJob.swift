@@ -53,6 +53,7 @@ struct SubagentJob: Sendable {
             [previous?.report, result?.report].compactMap { $0 }
         var other = otherReports
         for block in parent.input.blocks where !citations.contains(block.citation) && block.kind != .progress {
+            other.append(block.label)
             other.append(block.text)
         }
         other += parent.input.history.map(\.text)

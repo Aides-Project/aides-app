@@ -54,9 +54,16 @@ extension SubagentSession {
                               packet: SubagentProtocol.json(job.update), references: references)
         let output = try await receive(plan)
         if job.mayReadNext, try SubagentProtocol.object(output) == ["read": .string("next")] { return .next }
-        let sources = references.isEmpty ? [(job.messageSource ?? "message", plan.plan.input.currentMessage.text)]
-            : references.map { ($0.citation, $0.text) }
-        do { return .report(try SubagentProtocol.report(output, sources: sources, local: model.kind.isLocal)) }
+        do {
+            let sources = try references.isEmpty
+                ? SubagentMessage(parent.input.currentMessage.text).quoteSources(job.messageSource ?? "message")
+                : references.map { ($0.citation, $0.text) }
+            let report = try SubagentProtocol.report(output, sources: sources, local: model.kind.isLocal)
+            if let section = job.messageSource, !report.quotes.contains(where: { $0.citation == section }) {
+                throw Unverified()
+            }
+            return .report(report)
+        }
         catch { throw Unverified() }
     }
 
