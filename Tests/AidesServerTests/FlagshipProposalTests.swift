@@ -3,6 +3,7 @@ import AidesCore
 @testable import AidesServer
 import Foundation
 import Testing
+import Synchronization
 
 /// Synthetic, offline probes. Only the listed current-table handle may be used.
 /// Never substitute a different table, resubmit a refused read or emit an answer key.
@@ -22,6 +23,40 @@ struct FlagshipProposalTests {
         let tables: [String]
         let steps: [Proposal]
     }
+    // Compare only single-column frames against the immutable signed fixture
+    // and the IDs actually returned. Never log column values or text.
+    private struct StatusFrames: Sendable {
+        var values = [[String]]()
+        var planning = 0
+        var extra = false
+
+        mutating func inspect(_ frame: Flagship.Frame, reply: Bool) {
+            for ref in frame.blocks where ref.kind == .reference {
+                guard let data = try? JSONSerialization.jsonObject(with: Data(ref.text.utf8)) as? [String:Any],
+                      let rows = data["items"] as? [[String:Any]],
+                      rows.contains(where: { $0["status"] != nil }) else { continue }
+                guard reply else { planning += rows.count; continue }
+                let series = rows.compactMap { $0["status"] as? String }
+                guard data.count == 1, series.count == rows.count, rows.allSatisfy({ $0.count == 1 }),
+                      ref.label.lowercased().components(separatedBy:" · ").first == "tasks" else {
+                    extra = true
+                    continue
+                }
+                values.append(series)
+            }
+        }
+
+        func matches(_ receipts: [Flagship.Rows]) -> Bool {
+            guard values.count == 1, receipts.count == 1, let rows = receipts.first, rows.table == "tasks",
+                  rows.total == rows.ids.count, !rows.ids.isEmpty else { return false }
+            let table = RealComponentFixture.Package.tasks
+            let expected = rows.ids.compactMap { key in
+                table.ids.firstIndex(of:key).flatMap { table.records[$0]["status"]?.text }
+            }
+            return expected.count == rows.ids.count && expected == values[0]
+        }
+    }
+
     @Test func controlled() async throws {
         let path = try #require(ProcessInfo.processInfo.environment["AIDES_COMPONENT_TRIALS"])
         let data = try Data(contentsOf: URL(fileURLWithPath: path))
@@ -33,7 +68,9 @@ struct FlagshipProposalTests {
             try row.check()
             let proposals = trial.steps
             try #require(proposals.count <= 3)
+            let columns = Mutex(StatusFrames())
             let result = try await Flagship.run(.tasks,.unrestricted,withSkill:false,single:row) { n,purpose,frame in
+                columns.withLock { $0.inspect(frame, reply: purpose == .reply) }
                 if purpose == .reply { return "Controlled response." }
                 let stop = #"{"action":"answer"}"#
                 guard proposals.indices.contains(n - 1) else { return stop }
@@ -54,6 +91,11 @@ struct FlagshipProposalTests {
             let answer = result.steps.last?.wirePages.flatMap(\.ids) ?? []
             let offered = result.steps.flatMap(\.proposal).filter { $0 == "read_operation" }.count
             let refused = result.steps.flatMap(\.host).filter { $0 == "selector-rejected" }.count
+            let audit = columns.withLock { $0 }
+            let verified = audit.matches(result.receipts)
+            let status = audit.values.map(\.count)
+            print("storage-status \(row.id) counts=\(status) matchesReceipt=\(verified) planningRows=\(audit.planning) expanded=\(audit.extra)")
+            if !status.isEmpty { #expect(verified && audit.planning == 0 && !audit.extra) }
             print("storage-fields \(row.id) titleCounts=\(result.steps.last?.wireTitleCounts ?? []) matches=\(result.steps.last?.wireMatches ?? [])")
             print("storage-phase \(row.id) clarify=\(result.asksForDevice) organize=\(result.organisesFiles) host=\(result.steps.flatMap(\.host))")
             print("storage-control \(row.id) menu=\(menu) offered=\(offered) refused=\(refused) receipts=\(rows) final=\(answer) phases=\(result.events)")
