@@ -212,7 +212,7 @@ extension TitleReadIntent {
         if let q = body.wholeMatch(of: /([a-zA-Z_-]+)\s*[里中](?:有无|有没有)名为\s*(.+?)\s*的(\p{Han}+)/),
            let name = proper(q.2) {
             let eligible = lists.filter { $0.hasListName(String(q.1)) }
-            guard eligible.count == 1, eligible.first?.localListNoun == q.3 else { return .conflict }
+            guard eligible.count == 1, eligible.first?.localListNoun == String(q.3) else { return .conflict }
             return .bound(Self(source:.named([String(q.1)],kind:nil),title:name,presence:true))
         }
         if let q = last.wholeMatch(of: /(?:请|帮我)?从\s*([a-zA-Z_-]+)\s*[里中]?查(?:一下|下)?\s*(.+?)\s*的(\p{Han}+)/),
@@ -225,7 +225,7 @@ extension TitleReadIntent {
             return .bound(Self(source:.localized(owner),title:name,column:key))
         }
         if let q = body.wholeMatch(of: /(\p{Han}{1,16}?)\s*(\p{Lu}[a-zA-Z0-9_-]*|[「“『"].+?[」”』"])\s*(?:现在|目前|的)(.+?)(?:给我)?/),
-           let name = proper(q.2), let key = requested(q.3), lists.contains(where: { $0.localListNoun == q.1 }) {
+           let name = proper(q.2), let key = requested(q.3), lists.contains(where: { $0.localListNoun == String(q.1) }) {
             return .bound(Self(source:.localized(String(q.1)), title:name, column:key))
         }
         return nil
