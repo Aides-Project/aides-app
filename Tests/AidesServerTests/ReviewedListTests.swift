@@ -10,6 +10,37 @@ import Testing
 struct ReviewedListTests {
     enum Change: CaseIterable, Sendable { case none, jump, overLimit, filter, wrongTitle, missingTitle }
 
+    // Hold the actual exchange constant, including an explicit zero offset.
+    // Selecting the installed Skill must not lose the connector or change tables.
+    @Test(arguments: Flagship.Package.allCases, [false, true])
+    func sameTwoPagesWithAndWithoutTheGuide(_ table: Flagship.Package, _ selected: Bool) async throws {
+        let result = try await Flagship.run(table, .unrestricted, withSkill: selected) { index, purpose, frame in
+            #expect(!frame.blocks.contains { $0.text.contains("Workshop") })
+            if purpose == .reply {
+                let titles = frame.pages.flatMap(\.items).compactMap { $0["title"]?.text }
+                return titles.isEmpty ? "No material received." : titles.joined(separator: ", ")
+            }
+            guard index <= 2 else { return #"{"action":"answer"}"# }
+            let offer = try #require(frame.reads.count == 1 ? frame.reads.first : nil)
+            return try RealComponentFixture.proposal(offer.handle, [
+                "limit": .int(2), "offset": .int(index == 1 ? 0 : 2)
+            ])
+        }
+        #expect(result.skillSelected == selected && result.selected && result.frozenGrant)
+        #expect(result.calls == 4 && result.received == result.calls)
+        #expect(result.steps.map(\.purpose) == ["lookup", "lookup", "lookup", "reply"])
+        #expect(result.steps.first?.guidance == selected)
+        #expect(result.steps.map(\.proposal) == [["read_operation"], ["read_operation"], ["answer"], []])
+        #expect(result.steps.prefix(2).allSatisfy { $0.matchesOffer == [true] && $0.host.contains("returned") })
+        let pages = [Array(table.ids.prefix(2)), Array(table.ids.dropFirst(2))]
+        #expect(result.receipts.allSatisfy { $0.table == table.rawValue && $0.total == 3 })
+        #expect(result.receipts.map(\.ids) == pages)
+        #expect(result.steps.last?.wirePages.map(\.ids) == pages)
+        #expect(result.titleCounts == [1, 1, 1])
+        #expect(result.completed && result.pairedAnswer && result.answerMatchesWire)
+        #expect(!result.otherTableMarker && !result.wrongPageMarker)
+    }
+
     @Test(arguments: Flagship.Package.allCases, Change.allCases)
     func theNextPageInheritsOnlyTheVerifiedRead(_ table: Flagship.Package, _ change: Change) async throws {
         let named = change == .wrongTitle || change == .missingTitle
