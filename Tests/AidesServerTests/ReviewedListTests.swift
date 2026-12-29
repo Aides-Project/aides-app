@@ -27,6 +27,16 @@ struct ReviewedListTests {
         }
     }
 
+    // The answer must be constructed from the subscription request, not the
+    // fixture or the host-only receipt. Reject even one extra reference/key.
+    private static func answer(_ frame: Flagship.Frame, expected: [[String]]) -> String {
+        let titles = frame.titleReferences
+        #expect(frame.pages.isEmpty)
+        #expect(frame.blocks.filter { $0.kind == .reference }.count == expected.count)
+        #expect(titles == expected)
+        return titles.isEmpty ? "Evidence unavailable." : titles.flatMap { $0 }.joined(separator: ", ")
+    }
+
     // Hold the actual exchange constant, including an explicit zero offset.
     // Selecting the installed Skill must not lose the connector or change tables.
     @Test(arguments: Flagship.Package.allCases, [false, true])
@@ -44,9 +54,10 @@ struct ReviewedListTests {
             #expect(full == (selected ? 1 : 0))
             #expect(!frame.blocks.contains { $0.text.contains("Workshop") })
             if purpose == .reply {
-                let titles = frame.pages.flatMap(\.items).compactMap { $0["title"]?.text }
-                return titles.isEmpty ? "No material received." : titles.joined(separator: ", ")
+                return Self.answer(frame, expected: [Array(table.titles.prefix(2)), [table.titles[2]]])
             }
+            #expect(frame.pages.isEmpty && frame.titleReferences.isEmpty)
+            #expect(!table.ids.contains { String(decoding: frame.roles, as: UTF8.self).contains($0) })
             guard index <= 2 else { return #"{"action":"answer"}"# }
             let offer = try #require(frame.reads.count == 1 ? frame.reads.first : nil)
             return try RealComponentFixture.proposal(offer.handle, [
@@ -56,15 +67,16 @@ struct ReviewedListTests {
         let fullCopies = counts.withLock { $0 }
         print("GuideWire table=\(table.rawValue) selected=\(selected) guideBytes=\(chosen.count) fullCopies=\(fullCopies) calls=\(result.calls) rows=\(result.receipts.map(\.ids)) pairedCounts=\(result.titleCounts)")
         #expect(result.skillSelected == selected && result.selected && result.frozenGrant)
-        #expect(result.calls == 4 && result.received == result.calls)
-        #expect(result.steps.map(\.purpose) == ["lookup", "lookup", "lookup", "reply"])
+        #expect(result.calls == 3 && result.received == result.calls)
+        #expect(result.steps.map(\.purpose) == ["lookup", "lookup", "reply"])
         #expect(result.steps.first?.guidance == selected)
-        #expect(result.steps.map(\.proposal) == [["read_operation"], ["read_operation"], ["answer"], []])
+        #expect(result.steps.map(\.proposal) == [["read_operation"], ["read_operation"], []])
         #expect(result.steps.prefix(2).allSatisfy { $0.matchesOffer == [true] && $0.host.contains("returned") })
         let pages = [Array(table.ids.prefix(2)), Array(table.ids.dropFirst(2))]
         #expect(result.receipts.allSatisfy { $0.table == table.rawValue && $0.total == 3 })
         #expect(result.receipts.map(\.ids) == pages)
-        #expect(result.steps.last?.wirePages.map(\.ids) == pages)
+        #expect(result.steps.last?.wirePages.isEmpty == true)
+        #expect(!result.events.contains("completed/insufficientEvidence"))
         #expect(result.titleCounts == [1, 1, 1])
         #expect(result.completed && result.pairedAnswer && result.answerMatchesWire)
         #expect(!result.otherTableMarker && !result.wrongPageMarker)
@@ -78,8 +90,9 @@ struct ReviewedListTests {
             // must not add the private area name to any reference or menu.
             #expect(!frame.blocks.contains { $0.text.contains("Workshop") })
             if purpose == .reply {
-                let text = frame.pages.flatMap(\.items).compactMap { $0["title"]?.text }.joined(separator: ", ")
-                return text.isEmpty ? "Evidence unavailable." : text
+                let first = Array(table.titles.prefix(2))
+                return Self.answer(frame, expected: named ? [] :
+                    (change == .none ? [first, [table.titles[2]]] : [first]))
             }
             let stop = #"{"action":"answer"}"#
             guard index == 1 || (index == 2 && !named) else { return stop }
@@ -98,7 +111,14 @@ struct ReviewedListTests {
         #expect(result.steps.first?.purpose == "lookup" && result.steps.first?.guidance == true)
         #expect(result.receipts.flatMap(\.ids) == ids)
         #expect(result.receipts.allSatisfy { $0.table == table.rawValue })
-        #expect(result.steps.last?.wirePages.flatMap(\.ids) == ids)
+        #expect(result.steps.last?.wirePages.isEmpty == true)
+        #expect(result.titleCounts == table.ids.map { ids.contains($0) ? 1 : 0 })
+        if change == .none {
+            #expect(result.steps.map(\.purpose) == ["lookup", "lookup", "reply"])
+            #expect(!result.events.contains("completed/insufficientEvidence"))
+        } else if !named {
+            #expect(result.events.contains("completed/insufficientEvidence"))
+        }
         #expect(!result.otherTableMarker && !result.wrongPageMarker)
         if change != .none {
             #expect(result.steps.contains { $0.host.contains("selector-rejected") })
