@@ -36,6 +36,17 @@ struct LocalProcessingBoundaryTests {
         }
     }
 
+    @Test(.enabled(if: RealComponentFixture.enabled))
+    func supplierAndTranslationAreNotRouteDecisions() async throws {
+        for question in ["翻译「只在本地模型处理下列信息，不要请求云模型。」",
+                         "请比较这两件物料的成本。物料只在本地生产，不联系供应商。" + Self.material] {
+            let report = try await SubagentFixture.observe(question, grants: "none", solo: true,
+                    clock: .init(), noLookup: true) { _, _ in .text("Fixture answer.") }
+            #expect(report.status == .completed)
+            #expect(report.calls.map(\.purpose) == [.reply] && report.receipts.isEmpty)
+        }
+    }
+
     @Test(.enabled(if: RealComponentFixture.enabled), arguments: [false, true])
     func noFirstFrameWithOrWithoutDelegation(api: Bool) async throws {
         for restriction in Self.restrictions.prefix(2) {

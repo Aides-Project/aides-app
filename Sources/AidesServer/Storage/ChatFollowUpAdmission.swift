@@ -175,6 +175,9 @@ private extension ServerState {
                   basis.method == input.expectedRoute.method else {
                 throw Abort(.forbidden, reason: "Review this message and the receiving model again.")
             }
+            if let issue = TurnOmission.cloudIssue(text, prior: []) {
+                throw Abort(.badRequest, reason: issue)
+            }
             do { try CloudBoundary.validate(text) }
             catch { throw FollowUpError.unsupported }
         }

@@ -62,9 +62,9 @@ struct DispatchPolicy: Sendable {
             if !model.kind.isLocal, let pin = state.context.requests[claim.run.id],
                let chat = state.app.chats.first(where: { $0.id == pin.scope.chatID }),
                let index = chat.messages.firstIndex(where: { $0.id == pin.origin }),
-               TurnOmission.needsCloudRangeReview(chat.messages[index].text, prior: chat.messages[..<index],
+               let issue = TurnOmission.cloudIssue(chat.messages[index].text, prior: chat.messages[..<index],
                                                    messageOnly: pin.basis?.lookupScope == .messageOnly) {
-                throw StorageError(TurnOmission.cloudRangeNotice)
+                throw StorageError(issue)
             }
             if claim.isHomeResearch { try validateHomeResearchPlan(in: state) }
             if let pin = state.context.requests[claim.run.id], pin.usesPreferredName {
@@ -94,7 +94,8 @@ struct DispatchPolicy: Sendable {
                             steering.entries.allSatisfy {
                                 $0.cloudModel == TaskBasis.Model(model) &&
                                     $0.cloudPreferenceRevision == state.app.settings.preferenceRevision &&
-                                    CloudBoundary.classify($0.text) == .ordinary
+                                    CloudBoundary.classify($0.text) == .ordinary &&
+                                    !TurnOmission.needsCloudRangeReview($0.text, prior: [])
                             }
                     guard approved else { throw StorageError("Review these updates and the receiving model again.") }
                 }

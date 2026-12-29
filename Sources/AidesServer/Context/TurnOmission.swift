@@ -21,16 +21,46 @@ struct TurnOmission {
 
     static let cloudRangeNotice = "Nothing was sent to the cloud. Specify which turns to exclude, or remove previous sources and use only this message."
 
-    /// An outbound restriction must be enforceable before the first call.
+    static let localProcessingNotice = "Select a local model to process this message."
+
+    static func needsCloudRangeReview(_ text: String, prior: ArraySlice<Message>, messageOnly: Bool = false) -> Bool {
+        cloudIssue(text, prior: prior, messageOnly: messageOnly) != nil
+    }
+
+    /// Hiding history cannot satisfy a restriction on processing the draft
+    /// itself. Decide on the user's outer instructions before inspecting a
+    /// history address, even for an explicitly approved message-only send.
+    static func cloudIssue(_ text: String, prior: ArraySlice<Message>, messageOnly: Bool = false) -> String? {
+        let outer = RecallPolicy.vetoText(RecallPolicy.direct(text, quoteMarker: "\u{fffc}")).lowercased()
+        if requiresLocalProcessing(outer) { return localProcessingNotice }
+        return unresolvedTransfer(text, outer: outer, prior: prior, messageOnly: messageOnly) ? cloudRangeNotice : nil
+    }
+
+    private static func requiresLocalProcessing(_ outer: String) -> Bool {
+        // Bind exclusivity to a processing destination, or a prohibition
+        // directly to a cloud call. Local currency, delivery, production and
+        // "don't contact the supplier" say nothing about the model route.
+        let local = #"(?:本地|本机|这台(?:设备|电脑))"#
+        let exclusive = #"(?:只|仅)(?:能|可|限|允许)?\s*(?:在|由|用|使用|通过|交给)?\s*"#
+        let compute = #"(?:处理|分析|阅读|查看|使用|运行|核对|计算|比较|对比|完成)"#
+        let cloud = #"(?:云(?:端|上)(?:模型|服务)?|云(?:模型|服务)|云(?=[，。！？,;.!?；\s]|$))"#
+        let deny = #"(?:请勿|不要|禁止|不许|不准|不得|别|不能|不可|不再|避免)\s*(?:再)?\s*"#
+        let call = #"(?:请求|调用|联系|交给|发往|发送?[到给]?|传[到给]?|上传[到至]?|用|使用)"#
+        let onDevice = #"(?:locally|on (?:my|this) (?:mac|computer|device)|(?:with|using|in) (?:a |the )?local model)"#
+        let constraints = [
+            #"\#(exclusive)\#(local)\s*(?:(?:的)?模型|(?:来|进行)?\s*\#(compute))"#,
+            #"\#(deny)(?:外发(?=[，。！？,;.!?；\n]|$)|\#(call)\s*\#(cloud))"#,
+            #"\b(?:use|using)\s+(?:only\s+(?:a |the |my |this )?(?:local|on-device) model|(?:a |the |my |this )?(?:local|on-device) model only)\b"#,
+            #"\b(?:process|analy[sz]e|compare|review|run)\b[^.!?;\n]{0,96}?\bonly\s+\#(onDevice)\b"#,
+            #"\b(?:only (?:process|analy[sz]e|compare|review|run)\b[^.!?;\n]{0,96}?\s+\#(onDevice)|\#(onDevice) only)\b"#,
+            #"\b(?:do not|don['’]t|never|must not|cannot)\s+(?:(?:ask|request|use|contact|call|invoke|query)|(?:send|pass|upload|forward)(?: (?:it|this|these|anything))? to)\s+(?:any |the |a )?(?:cloud|remote model|external model)\b"#
+        ]
+        return constraints.contains { outer.range(of: $0, options: .regularExpression) != nil }
+    }
+
     /// Validate a numbered exclusion against the original conversation.
     /// Never ask a recipient to identify a passage it was forbidden to see.
-    static func needsCloudRangeReview(_ text: String, prior: ArraySlice<Message>, messageOnly: Bool = false) -> Bool {
-        let outer = RecallPolicy.vetoText(RecallPolicy.direct(text, quoteMarker: "\u{fffc}")).lowercased()
-        // A direct local-processing restriction applies even to an inline
-        // original on a message-only turn. Quoted labels do not grant access.
-        if outer.contains(/(?:仅限|仅可|只能)(?:在)?(?:本地|本机|这台设备)(?:处理|分析|阅读|查看|使用)|(?:禁止|不得|不可)外发(?:[，。！？,;.!?；\n]|$)/) {
-            return true
-        }
+    private static func unresolvedTransfer(_ text: String, outer: String, prior: ArraySlice<Message>, messageOnly: Bool) -> Bool {
         let receiver = #"(?:云端|云上|云服务|模型|订阅端|接收方|\b(?:cloud|model|chatgpt|openai|provider)\b)"#
         let passage = #"(?:[那这该某上前]一?(?:小?段|部分|轮|组问答|条消息)|片段|对话记录|聊天记录|\b(?:passage|paragraph|section|excerpt|part|segment|conversation|history|exchange|turn|(?:earlier|previous|that) messages?)\b)"#
         let negative = #"(?:请勿|不要|禁止|不许|不准|不得|别|不能|不可|不再|不想|不)"#

@@ -207,13 +207,12 @@ extension ServerState {
         let materials = try proposal.sources.map {
             try researchMaterials($0, for: chat.id, device: device, route: route)
         }
+        // A standalone question also sends its own text. Recheck the
+        // recipient before preview as well as at admission and dispatch.
+        if let issue = TurnOmission.cloudIssue(text, prior: chat.messages[...], messageOnly: materials == nil) {
+            throw Abort(.badRequest, reason: issue)
+        }
         if let materials {
-            // This pair carries prior messages. Surface the same receiver
-            // restriction as TaskBasis before preview. Admission and dispatch
-            // still re-evaluate it independently against the live chat.
-            if TurnOmission.needsCloudRangeReview(text, prior: chat.messages[...], messageOnly: false) {
-                throw Abort(.badRequest, reason: TurnOmission.cloudRangeNotice)
-            }
             if proposal.subagents != nil, SubagentMessage.declined(text) {
                 throw Abort(.unprocessableEntity, reason: HomeComparison.delegationConflict)
             }
