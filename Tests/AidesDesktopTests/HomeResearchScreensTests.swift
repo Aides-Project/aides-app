@@ -78,6 +78,14 @@ struct HomeResearchScreensTests {
         var chat = Chat(title: title, role: .task)
         chat.modelID = model.id
         state.chats = [chat]
+        if cancelAfterConfirmation {
+            let area = Area(name: english ? "Gallery" : "展馆", icon: .hammer, sortOrder: 0)
+            state.areas = [area]
+            state.chats.append(Chat(title: title, role: .task, areaID: area.id))
+            let names = ChatReferenceNames(state)
+            try #require(names.title(state.chats[0]) != names.title(state.chats[1]))
+            try #require(names.title(state.chats[1]).contains(area.name))
+        }
         workspace.state = state
         let question = english
             ? "The show opens June 8. Lamp A arrives June 6 and B on June 9. Which leaves a full day for setup?"
@@ -173,14 +181,22 @@ struct HomeResearchScreensTests {
         func save(_ step: String, _ control: String) async throws {
             try await capture(sheet, in: directory, name: prefix + step, control: "home-research-" + control)
         }
-        if cancelAfterConfirmation { try await Task.sleep(for: .milliseconds(250)) }
-        else { try await save("question", "preview") }
+        if cancelAfterConfirmation {
+            // Same title in two scopes. Changing the picker selection cannot
+            // prepare, approve or re-route an earlier preview.
+            draft.chatID = state.chats[1].id
+            try await save("other-chat", "chat")
+            try #require(draft.canPrepare(in: workspace) && reviewed == nil)
+            draft.chatID = chat.id
+            try await save("selected-chat", "chat")
+        } else {
+            try await save("question", "preview")
+        }
         try #require(reviewed == nil && confirmations == 0 && draft.canPrepare(in: workspace))
         try #require(control("home-research-preview", in: sheet, press: true))
         try await waitFor { draft.review != nil }
         let review = try #require(draft.review)
-        if cancelAfterConfirmation { try await Task.sleep(for: .milliseconds(250)) }
-        else { try await save("preview", "confirm") }
+        try await save(cancelAfterConfirmation ? "same-title-preview" : "preview", "confirm")
         try #require(reviewed == review && confirmations == 0 && draft.canConfirm(review, in: workspace))
         try #require(control("home-research-confirm", in: sheet, press: true))
         try await waitFor { draft.selected(in: workspace) != nil && !draft.busy }
@@ -199,6 +215,7 @@ struct HomeResearchScreensTests {
             try #require(draft.selected(in: workspace)?.status == .cancelled)
             try await save("cancelled", "open")
             #expect(!control("home-research-cancel", in: sheet))
+            #expect(workspace.state.chats[1].messages.isEmpty && task.chatID == chat.id)
             #expect(reading.draft == privateDraft && draft.report(in: workspace)?.answer == nil)
             return
         }
