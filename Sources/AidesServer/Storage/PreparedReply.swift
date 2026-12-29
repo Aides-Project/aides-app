@@ -97,7 +97,7 @@ extension ServerState {
                   (try? claim.index(in: self)) != nil else { throw ObsoleteAttempt() }
         }
         let offer = presentationEligible(claim, plan) ? plan.presentationOffer : nil
-        let proposal = PresentationProposal.parse(result.output.text, offer: offer)
+        let proposal = PresentationProposal.parse(result.output.text, offer: offer, question: plan.input.currentMessage.text)
         var issue: CanvasReplyIssue?
         if offer?.kinds.contains("canvas") == true, ChatProjection.available,
            (try? claim.index(in: self)) != nil {
@@ -111,7 +111,7 @@ extension ServerState {
     // Storage tests exercise staging and rollback separately from the runtime.
     func prepareReply(claim: ClaimedReply, result: CallResult, plan: ContextPlan, workspace: URL) -> PreparedReply {
         let offer = presentationEligible(claim, plan) ? plan.presentationOffer : nil
-        let proposal = PresentationProposal.parse(result.output.text, offer: offer)
+        let proposal = PresentationProposal.parse(result.output.text, offer: offer, question: plan.input.currentMessage.text)
         return prepareReply(claim: claim, result: result, plan: plan, workspace: workspace,
                             proposal: proposal, issue: nil)
     }

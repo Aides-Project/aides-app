@@ -169,7 +169,7 @@ struct PresentationProposal: Sendable {
         ) != nil
     }
 
-    static func parse(_ answer: String, offer: PresentationOffer?) -> Self {
+    static func parse(_ answer: String, offer: PresentationOffer?, question: String = "") -> Self {
         let invalid = Self(text: offer?.chinese == true
                            ? "无法显示这份回答。请重试或要求纯文字回答。"
                            : "This response could not be displayed. Try again or ask for plain text.")
@@ -182,7 +182,11 @@ struct PresentationProposal: Sendable {
             // repair a missing token by activating a bare object or code fence.
             guard let offer else { return Self(text: answer, isPlainAnswer: true) }
             guard !offer.containsNonce(answer), !resemblesUnframedProposal(answer) else { return invalid }
-            let cleaned = offer.removingSources(answer)
+            // Only ordinary prose with a source list. Artifact offers also
+            // rely on byte identity with the original output for eligibility.
+            let cleaned = offer.kinds.subtracting(PresentationOffer.inline) == ["citation"]
+                ? PlainReplyCitations.clean(answer, keys: offer.sources, question: question)
+                : offer.removingSources(answer)
             if offer.kinds.contains("canvas"), CanvasAuthoringGuidance.echoesExample(
                 summary: cleaned, scripts: [], revision: offer.canvasDraft
             ) { return invalid }

@@ -69,7 +69,9 @@ struct ChatCitationProjectionTests {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         var fixture = try await MixedReplySourceTests.Fixture(root, question: "Cite the notes.")
-        let message = try fixture.complete("An assertion [R1](https://example.test).")
+        let raw = "An assertion [R1](https://example.test/R1)."
+        let message = try fixture.complete(raw)
+        #expect(message.text == raw)
         let device = fixture.request.deviceID
         let trace = try OperationGateway(registry: fixture.source.registry)
             .trace(message.id, device: device, in: fixture.state)
