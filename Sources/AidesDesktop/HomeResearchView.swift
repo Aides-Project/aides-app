@@ -314,7 +314,7 @@ struct HomeResearchSheet: View {
                 .desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
                 .fixedSize(horizontal: false, vertical: true)
             Text(review.proposal.subagents == .v1
-                 ? L10n.text("Each of up to 2 subtasks sees only the question and one message. The final comparison uses the question, both messages and any subtask suggestions and verified quotes. No other history, memory, browsing or tools.")
+                 ? L10n.text("Every step uses the full question. Planning adds only source numbers. Each of up to 2 subtasks gets one message. The final comparison uses both messages and any subtask suggestions and verified quotes. No other history, memory, browsing or tools.")
                  : L10n.text("Only your question and both full messages are sent. No other history, memory, browsing or tools."))
                 .desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
                 .fixedSize(horizontal: false, vertical: true)

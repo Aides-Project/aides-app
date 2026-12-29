@@ -463,6 +463,28 @@ struct HomeResearchClientTests {
         #expect(peer.comparisonReceipts == [review] && peer.subagentInputs.isEmpty && peer.subagentReceipts.isEmpty)
     }
 
+    @Test func excludingPlanningRequiresANewDirectPreview() async throws {
+        let peer = try ResearchPeer()
+        let draft = peer.draft, workspace = peer.workspace
+        defer { workspace.home.disconnect() }
+        peer.enableComparison()
+        peer.state.researchSubagentVersion = 1
+        try await peer.start()
+        try await peer.choosePair()
+        let pair = draft.selection(in: workspace)
+        draft.question = peer.question + " Keep this note hidden from the planner."
+        draft.setSubagents(true, in: workspace)
+        await draft.prepare(in: workspace)
+        #expect(!draft.canPrepare(in: workspace) && draft.delegationConflict)
+        #expect(peer.comparisonInputs.isEmpty && peer.subagentInputs.isEmpty)
+        draft.setSubagents(false, in: workspace)
+        #expect(draft.canPrepare(in: workspace) && draft.failure == nil && draft.review == nil)
+        #expect(peer.comparisonInputs.isEmpty && peer.subagentInputs.isEmpty)
+        await draft.prepare(in: workspace)
+        #expect(draft.review?.materials == pair && draft.review?.proposal.subagents == nil)
+        #expect(peer.comparisonInputs.count == 1 && peer.comparisonReceipts.isEmpty)
+    }
+
     @Test(arguments: ["legacy", "direct", "team"], ["补充只给第一位助手看。标记是白桦。",
                                                    "This note is for the first reviewer only. Birch."])
     func restrictedQuestionsStayOnDeviceUntilEdited(_ mode: String, _ note: String) async throws {

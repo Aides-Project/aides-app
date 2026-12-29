@@ -403,7 +403,7 @@ struct HomeResearchScreensTests {
                 return
             }
             if subagents && !["two", "direct", "enabled", "preview", "expired", "report", "conflict", "local",
-                              "directBlocked", "extra", "privateTeam", "privateDirect"].contains(name) { return }
+                              "directBlocked", "extra", "privateTeam", "privateDirect", "planningScope"].contains(name) { return }
             let prefix = english ? "en-compact-compare-" : "zh-compact-compare-"
             try await capture(sheet, in: directory, name: prefix + name, control: "home-research-" + button)
         }
@@ -500,6 +500,15 @@ struct HomeResearchScreensTests {
                 try #require(draft.canPrepare(in: workspace) && !draft.audienceConflict)
                 try await press("compare")
                 try await waitFor { control("home-research-selection-count", in: sheet) }
+                draft.question = question + (english ? " Keep this note hidden from the planner." : " 分派时请勿附带本条备注。")
+                try await press("subagents")
+                try await press("preview")
+                try await waitFor { draft.delegationConflict && !draft.busy }
+                try await save("planningScope", "comparison-warning")
+                try await press("subagents")
+                try await waitFor { draft.subagents == nil && !draft.delegationConflict }
+                try #require(draft.canPrepare(in: workspace) && previews.count == count && accepted.isEmpty)
+                draft.question = question
                 previewProbe.additional = true
                 try await press("subagents")
                 try await press("preview")

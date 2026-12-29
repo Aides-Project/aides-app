@@ -20,7 +20,7 @@ struct HomeResearchSubagentChoice: View {
                         focused = true
                         AccessibilityNotification.Announcement(warning).post()
                     }
-                Text(L10n.text("Off uses 1 request. When on, the same subscription model uses the question and source numbers to decide whether to split the work. Including the final comparison, that takes 2 requests without subtasks or up to 4 with them."))
+                Text(L10n.text("Off uses 1 request. When on, the same subscription model sees the full question at every step. It first sees source numbers, then one message per subtask. The final comparison uses both. That’s 2 requests without subtasks or up to 4 with them."))
                     .desktopUIFont(.caption)
                     .foregroundStyle(DesktopSecondary())
                     .fixedSize(horizontal: false, vertical: true)

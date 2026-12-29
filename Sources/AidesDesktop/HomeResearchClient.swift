@@ -116,8 +116,8 @@ final class HomeResearchDraft {
         get {
             guard audienceConflict, otherFailure == nil else { return otherFailure }
             return subagents == .v1
-                ? L10n.text("No request was sent to the model. Go back and remove text meant for just one assistant. Even with subtasks off, the main model would see the full question and both messages. Each subtask would also see the full question.")
-                : L10n.text("No request was sent to the model. Go back and remove text meant for just one assistant. Even with subtasks off, the main model would see the full question and both messages.")
+                ? L10n.text("No request was sent to the model. You can’t choose who sees each part of your question. Go back and remove private details. Even with subtasks off, the main model would see the full question and both messages. Planning and any subtasks would also use the full question.")
+                : L10n.text("No request was sent to the model. You can’t choose who sees each part of your question. Go back and remove private details. Even with subtasks off, the main model would see the full question and both messages.")
         }
         set { otherFailure = newValue }
     }
@@ -402,7 +402,7 @@ final class HomeResearchDraft {
               value.route == workspace.state.researchRoute(modelID),
               value.preferenceRevision == workspace.state.settings.preferenceRevision else { return false }
         if !comparing { return proposal.sources == nil && value.materials == nil }
-        guard !audienceConflict, !HomeComparisonAudience.isRestricted(proposal.question) else { return false }
+        guard !audienceConflict, !HomeComparisonAudience.isRestricted(proposal.question, planning: proposal.subagents != nil) else { return false }
         let expected = selection(in: workspace)
         guard expected.count == 2, proposal.sources == expected.map(\.source),
               let materials = value.materials, materials.count == expected.count,
@@ -436,6 +436,11 @@ final class HomeResearchDraft {
             : L10n.text("Remove sensitive details or ask locally in Home.")
     }
 
+    private func requireDirectReview() {
+        delegationConflict = true
+        failure = L10n.text("No request was sent to the model. Planning needs your full question. Go back and remove private details or turn off subtasks. Direct comparison skips planning but still sends the full question and both messages.")
+    }
+
     func prepare(in workspace: Workspace) async {
         guard canPrepare(in: workspace), let chatID, let modelID, let lease,
               let api = workspace.home.researchAPI(for: lease), allowsPreview(question.trimmed) else { return }
@@ -443,10 +448,17 @@ final class HomeResearchDraft {
             requireLocalProcessing()
             return
         }
-        if comparing && HomeComparisonAudience.isRestricted(question.trimmed) {
-            failure = nil
-            restrictedQuestion = true
-            return
+        if comparing {
+            switch HomeComparisonAudience.limit(of: question.trimmed) {
+            case .sharedQuestion:
+                failure = nil
+                restrictedQuestion = true
+                return
+            case .planning where subagents != nil:
+                requireDirectReview()
+                return
+            default: break
+            }
         }
         let selected = selection(in: workspace)
         if comparing && !valid(selected, destination: chatID, in: workspace) {
@@ -481,8 +493,11 @@ final class HomeResearchDraft {
                     requireLocalProcessing()
                     return
                 }
-                if comparing, case ServerError.response(422,
-                    HomeComparisonAudience.notice) = error {
+                if input.subagents != nil, case ServerError.response(422, HomeComparisonAudience.planningNotice) = error {
+                    requireDirectReview()
+                    return
+                }
+                if comparing, case ServerError.response(422, HomeComparisonAudience.notice) = error {
                     restrictedQuestion = true
                     return
                 }
@@ -565,7 +580,8 @@ final class HomeResearchDraft {
         } catch ServerError.response(let status, let message) where (400...499).contains(status) && status != 408 {
             if self.lease == lease, pending == value.proposal.requestID {
                 submission = nil
-                if status == 422, message == HomeComparisonAudience.notice,
+                let blocksPlan = value.proposal.subagents != nil && message == HomeComparisonAudience.planningNotice
+                if status == 422, message == HomeComparisonAudience.notice || blocksPlan,
                    let reviewedScope, reviewedScope == searchScope(in: workspace),
                    question.trimmed.utf8.elementsEqual(value.proposal.question.utf8),
                    let materials = value.materials, materials.count == 2,
@@ -575,7 +591,7 @@ final class HomeResearchDraft {
                     scope = reviewedScope
                     chosen = materials
                     subagents = value.proposal.subagents
-                    restrictedQuestion = true
+                    if blocksPlan { requireDirectReview() } else { restrictedQuestion = true }
                     return
                 }
                 failure = L10n.text("The host declined this request. Review the chat and model again.")
