@@ -89,7 +89,8 @@ struct SubscriptionRecall {
     // require corroboration. Never fall back from a single precise hit to
     // a shorter shared suffix. Equally strong, inconsistent chains abstain.
     private static func namedSlots(_ candidates: [Int: String], question: String,
-                                   subject: HistoryQuery, turns: [[Message]], order: [UUID: Int],
+                                   subject: HistoryQuery, disposition: QualifiedSubject?,
+                                   turns: [[Message]], order: [UUID: Int],
                                    checked: inout Set<Int>) -> Set<Int>? {
         guard (2...8).contains(candidates.count) else { emit(.singleNameHit); return nil }
         let keys = Set(subject.searchTerms)
@@ -142,7 +143,7 @@ struct SubscriptionRecall {
         // A repeated predicate can lengthen a lexical hit past the end
         // of the property. Resolve the address from the question before
         // comparing statements, never from part of the selected value.
-        let addressed = QualifiedSubject(personalQuestion: question)
+        let addressed = disposition ?? QualifiedSubject(personalQuestion: question)
         let address = addressed ?? (strongest.count == 1 ? strongest.keys.first.flatMap { QualifiedSubject($0, question: question) } : nil)
         if let addressed {
             winner = Set(candidates.compactMap { $0.value.contains(addressed.address) ? $0.key : nil })
@@ -211,6 +212,21 @@ struct SubscriptionRecall {
         let name: String
         let field: String
         var address: String { name + "的" + field }
+
+        // When the owner and property are separated by the act of choosing,
+        // use the parsed parts only if the user explicitly revisits this
+        // exact relationship. The original choice still has to pass slots().
+        init?(dispositionOf scope: PersonalChoice, candidates: [Int: String], turns: [[Message]]) {
+            guard !scope.english, !scope.hasContiguousAddress,
+                  !candidates.values.contains(where: scope.reassignsOwner),
+                  let last = candidates.keys.max(),
+                  let statement = UserDecision.assertion(turns[last][0].text),
+                  let owner = statement.range(of: scope.owner) else { return nil }
+            name = scope.owner
+            field = scope.property
+            guard personalDisposition(before: String(statement[..<owner.lowerBound]),
+                                      after: statement[owner.upperBound...]) else { return nil }
+        }
 
         init?(personalQuestion question: String) {
             let clause = question.prefix { !"。！？?；;\n".contains($0) }
@@ -867,7 +883,10 @@ struct SubscriptionRecall {
             if pendingBoundary?.original == i { break }
         }
         guard !candidates.isEmpty else { emit(.noHit); return nil }
-        if pendingBoundary == nil, let personal,
+        let disposition = personal.flatMap {
+            QualifiedSubject(dispositionOf: $0, candidates: candidates, turns: turns)
+        }
+        if pendingBoundary == nil, disposition == nil, let personal,
            let group = personalGroup(personal, candidates: candidates, turns: turns, order: order) {
             guard !group.isEmpty, rollback.map({ group.contains($0) && group.contains($0 - 1) }) ?? true else {
                 emit(.uncertainRevision)
@@ -879,7 +898,8 @@ struct SubscriptionRecall {
         guard rollback == nil else { emit(.uncertainRevision); return nil }
         let anchors: Set<Int>
         if identifiers.isEmpty {
-            guard let named = Self.namedSlots(candidates, question: topic, subject: query, turns: turns, order: order, checked: &checked) else { return nil }
+            guard let named = Self.namedSlots(candidates, question: topic, subject: query, disposition: disposition,
+                                                turns: turns, order: order, checked: &checked) else { return nil }
             if let boundary = pendingBoundary {
                 guard named.contains(boundary.original), named.contains(boundary.change) else {
                     emit(.uncertainRevision)

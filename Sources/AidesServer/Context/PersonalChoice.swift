@@ -7,7 +7,7 @@ import Foundation
 struct PersonalChoice {
     let owner: String
     let property: String
-    private let english: Bool
+    let english: Bool
     let hasContiguousAddress: Bool
 
     init?(_ question: String) {

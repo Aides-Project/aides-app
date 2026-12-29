@@ -1411,12 +1411,16 @@ struct SubscriptionHistoryReplayTests {
             (final, "翻译“" + undo + "”", false),
             (final, "如果" + undo + "后果是什么？", false)
         ].enumerated() {
-            for early in [true,false] {
+            for (early, q) in [
+                (true, "我对星岭艺术馆的灯罩材质最后是怎么定的？"),
+                (false, "星岭艺术馆的灯罩材质最后选什么？"),
+                (true, "我给星岭艺术馆选的灯罩材质是什么？"),
+                (false, "我给星岭艺术馆选的灯罩材质是什么？")
+            ] {
                 var turns = Array(repeating:["写一个汉字。","舟。"],count:16)
                 if early { turns[0] = [provisional,"待确认。"] }
                 turns[1] = [item.0,i == 2 ? "建议亚麻。" : "收到。"]
                 turns[8] = [item.1,"好。"]
-                let q = early ? "我对星岭艺术馆的灯罩材质最后是怎么定的？" : "星岭艺术馆的灯罩材质最后选什么？"
                 let story = Story(id:.number(i),turns:turns,ask:q,peer:true)
                 let raw = try await replay(story,window:131072,text:false,lookup:true)
                 let row = try #require(JSONSerialization.jsonObject(with:raw) as? [String:Any])
