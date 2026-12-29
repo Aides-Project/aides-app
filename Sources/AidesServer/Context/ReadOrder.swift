@@ -13,23 +13,37 @@ enum ReadOrder {
             direct.contains(/(?:我(?:们)?|你)(?:有没有|是否|是不是)(?:问|询问|说|提到)过/)
     }
 
-    /// Compare the operands of a separate current read to the existing
-    /// signed binding. Do not synthesize a missing title or a column.
-    static func alsoRequestsCurrentValue(_ raw: String, row: RecordRestriction?,
-                                         operations: [ComponentContextRead]) -> Bool {
+    /// A past question is not a grant. A second independent read may
+    /// refer to the same named subject and field. Extract the unmodified
+    /// subject from the original to avoid treating a repetition count in
+    /// the action as a requested page size. Require both complete clauses.
+    static func currentField(in raw: String, operations: [ComponentContextRead]) -> RecordRestriction? {
         guard raw.utf8.count <= 768, !raw.contains("\u{fffc}"),
-              let row, let target = row.target, let key = row.singleTitleField else { return false }
-        let outer = RecallPolicy.direct(raw,quoteMarker:"\u{fffc}").trimmingCharacters(in:.whitespacesAndNewlines)
-        let pair = outer.split(omittingEmptySubsequences:false) { "？?".contains($0) }
-        guard pair.count == 2,
-              let history = pair[0].wholeMatch(of: /(.{1,40})\s*\u{fffc}\s*的\s*(\p{script=Han}{1,24}?)\s*我(?:之前|以前|上次)?问过(?:你)?(?:没有|吗|么)?/),
-              let current = pair[1].wholeMatch(of: /\s*(?:请|麻烦你)?(?:现在|这次|此刻)?(?:请|帮我)?再?(?:查[询看]?|核对|读取?|看)(?:一下|一次)?(?:当前|最新|现在)?的?(\p{script=Han}{1,24})[。！.!]?/),
-              history.2 == current.1 else { return false }
-        let noun = history.1.trimmingCharacters(in:.whitespaces)
-        return operations.contains {
-            $0.location == target && $0.explicit && ReadConditions.pagedList($0) &&
-                $0.localListNoun == noun && $0.projectionKey(String(history.2)) == key
+              let title = raw.range(of:RecallPolicy.quotePattern,options:.regularExpression) else { return nil }
+        let noun = raw[..<title.lowerBound].trimmingCharacters(in:.whitespaces)
+        let eligible = operations.filter {
+            $0.explicit && $0.localListNoun == noun && ReadConditions.pagedList($0)
         }
+        guard eligible.count == 1, let owner = eligible.first,
+              owner.effects == "read", !owner.mutatingAction, owner.revision != nil else { return nil }
+        let suffix = raw[title.upperBound...].trimmingCharacters(in:.whitespaces)
+        guard suffix.hasPrefix("的") else { return nil }
+        let fieldAndAction = suffix.dropFirst().trimmingCharacters(in:.whitespaces)
+        let labels = owner.localListFields.filter { !$0.isEmpty && fieldAndAction.hasPrefix($0) }
+        guard labels.count == 1, let label = labels.first, let column = owner.projectionKey(label),
+              let split = raw[title.upperBound...].range(of:label) else { return nil }
+        let rest = raw[split.upperBound...].trimmingCharacters(in:.whitespacesAndNewlines)
+        guard let clauses = rest.wholeMatch(of: /(?:我(?:之前|以前|上次)?问过(?:你)?(?:没有|吗|么)?[？?]|我(?:记不清|记不住|忘记)了[，,。])\s*(.+)/),
+              let read = clauses.1.wholeMatch(of: /(?:请|麻烦你)?(?:现在|这次|此刻)?(?:请|帮我)?再?(?:查[询看]?|核对|读取?|看)(?:一下|一次)?(?:当前|最新|现在)?的?(\p{script=Han}{0,24})[。！.!]?/),
+              read.1.isEmpty || read.1 == label else { return nil }
+        if asksAboutSpeech(rest) {
+            // “Check again” alone may mean checking the conversation.
+            guard read.1 == label, clauses.1.contains(/(?:现在|此刻|当前|最新)/) else { return nil }
+        }
+        let subject = String(raw[..<split.upperBound])
+        guard let row = RecordRestriction(subject, direct:RecallPolicy.direct(subject), operations:operations, cloudLists:true),
+              row.singleTitleField == column, row.target == owner.location else { return nil }
+        return row
     }
 
     private static let read = #"\b(?:look(?:ing)?(?:\s*up)?|check(?:ing)?|read(?:ing)?|open(?:ing)?|fetch(?:ing)?|access(?:ing)?|search(?:ing)?|retriev(?:e|ing)|inspect(?:ing)?|query(?:ing)?|us(?:e|ing) (?:a |the )?tools?)\b"#
