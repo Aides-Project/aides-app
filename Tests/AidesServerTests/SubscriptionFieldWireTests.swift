@@ -92,6 +92,10 @@ struct SubscriptionFieldWireTests {
     @Test func contextAndOutputExclusionsDoNotSelectAnOwner() async throws {
         let examples = [
             ("What priority does the task named Kite have?", "tasks", "priority"),
+            ("No edits. Show only the body of the note called Kite.", "notes", "body"),
+            ("What is the priority of the task named Kite? You may read now.", "tasks", "priority"),
+            ("只看别改。任务 Kite 的优先级是什么？", "tasks", "priority"),
+            ("帮我确认任务 Kite 的优先级。任何修改都需要我的同意。", "tasks", "priority"),
             ("What does the note named Kite say?", "notes", "body"),
             ("Kite is also in Tasks. What is the body of the note titled Kite?", "notes", "body"),
             ("Check Tasks, not Notes. What is the status of Kite?", "tasks", "status"),
@@ -133,6 +137,13 @@ struct SubscriptionFieldWireTests {
     @Test func aColumnCannotResolveAnUnprovenOwner() async throws {
         let controls = [
             "In Notes, is Kite still open?",
+            "No edits. If available show the body of the note called Kite.",
+            "You may read now. Translate the priority of the task named Kite.",
+            "I am drafting the priority of the task named Kite. No edits.",
+            "只看别改。请改写任务 Kite 的优先级。",
+            "可以查看。任务 Kite 的优先级和状态是什么？",
+            "只看别改。别的任务 Kite 的优先级是什么？",
+            "只读。任务 Kite 的优先级能发给谁？",
             "In Tasks, is Kite still pending?",
             "In Tasks, is it still open?",
             "任务清单中有标题为「Kite」的笔记吗？",
@@ -178,6 +189,7 @@ struct SubscriptionFieldWireTests {
     @Test func projectedColumnAndSingleCommandAttestation() async throws {
         for (question, closed) in [
             ("What is the status of the task named Pine?", false),
+            ("No edits. What is the status of the task named Pine?", false),
             ("Check the task titled Pine in Tasks, not Kite. What is its status?", true)
         ] {
             let row = Flagship.Single(id:"proofBoundary",question:question,skill:"none",tables:["notes","tasks"])
