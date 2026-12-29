@@ -83,6 +83,8 @@ public struct TurnSelection: Codable, Sendable {
     public var skill: UUID?
     public var reference: UUID?
     public var workspaceSources: [WorkspaceSource]?
+    /// Explicit, complete interval. Never infer it from normal individual picks.
+    package var reviewedInterval: ReviewedInterval?
     public var handoffChatID: UUID?
     public var record: UUID?
     public var approveRecord: Bool?
@@ -123,7 +125,7 @@ extension TurnSelection {
 
     private var noOtherSources: Bool {
         !lookup && approved.isEmpty && documents.isEmpty && selectedOnly != true &&
-            approvePreference != true && skill == nil && reference == nil && workspaceSources == nil &&
+            approvePreference != true && skill == nil && reference == nil && workspaceSources == nil && reviewedInterval == nil &&
             handoffChatID == nil && record == nil && approveRecord != true && canvasSummary == nil &&
             canvasRevision == nil && reportCanvas == nil && analysisConnector == nil && analysisDocuments == nil
     }
@@ -200,6 +202,7 @@ public struct TurnOption: Codable, Sendable, Identifiable, Equatable {
 }
 
 public struct OptionsRequest: Codable, Sendable {
+    package var reviewInterval: ReviewedInterval?
     public let id: UUID
     public let area: UUID?
     public let project: UUID?
@@ -268,6 +271,8 @@ public struct ContextOptions: Codable, Sendable {
     public let supportsSelectedOnly: Bool?
     public let supportsMessageOnly: Bool?
     package var supportsPreferredName: Bool?
+    package var supportsReviewedInterval: Bool?
+    package var intervalSources: [WorkspaceSource]?
     public let supportsReportCanvas: Bool?
     /// Distinct from agent tools, even if one connector supports both uses.
     public let analysisWidgets: [TurnOption]?

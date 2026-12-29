@@ -208,6 +208,12 @@ extension ContextRequest {
         let copies = Set(selection?.documents ?? [])
         let standalone = projectWork == nil && editIntent == nil && work.handoffID == nil && sensitiveReply == nil &&
             state.pendingChatAttachments?[taskID] == nil
+        if let interval = selection?.reviewedInterval {
+            guard standalone, work.approvedCloud, interval.chat == work.chatID,
+                  selection?.validIntervalPicks == true, interval.route == ChatModelRoute(model, in: state.app),
+                  try MemoryWorkspaceAdapter().reviewedSources(interval, device: deviceID, state: state) == selection?.workspaceSources
+            else { throw Abort(.conflict, reason: "Review this conversation range again.") }
+        }
         let localOnly = standalone && local && !work.approvedCloud && selection == nil
         var intent = LookupIntent(instruction, hasPickedCopies:!copies.isEmpty, allowLocalCondition:localOnly)
         // A local pick does not erase a narrower list of named titles.

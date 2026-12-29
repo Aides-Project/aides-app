@@ -8,9 +8,13 @@ enum WorkspaceLookup {
 
     static func accepts(_ selection: TurnSelection, in options: ContextOptions,
                         workspace: UUID?, local: Bool) -> Bool {
-        guard let sources = selection.workspaceSources else { return selection.handoffChatID == nil }
+        guard let sources = selection.workspaceSources else {
+            return selection.handoffChatID == nil && selection.reviewedInterval == nil
+        }
+        let validSize = selection.reviewedInterval == nil ? (1...maximumSources).contains(sources.count)
+            : (!local && options.supportsReviewedInterval == true && selection.validIntervalPicks)
         guard options.supportsWorkspaceSearch == true, let workspace,
-              (1...maximumSources).contains(sources.count), Set(sources).count == sources.count,
+              validSize, Set(sources).count == sources.count,
               selection.handoffChatID == nil || sources.count == 1,
               selection.analysisDocuments == nil, selection.canvasRevision == nil,
               selection.canvasSummary == nil, selection.record == nil, selection.approveRecord != true
@@ -53,6 +57,11 @@ enum WorkspaceLookup {
     }
 
     static func available(_ selection: TurnSelection, from area: UUID?, in state: AppState) -> Bool {
+        if let interval = selection.reviewedInterval {
+            guard selection.validIntervalPicks, interval.route.available(in: state),
+                  let current = state.chats.first(where: { $0.id == interval.chat }),
+                  interval.start(in: current) != nil else { return false }
+        }
         guard let sources = selection.workspaceSources else { return selection.handoffChatID == nil }
         guard !sources.isEmpty, sources.allSatisfy({ owns($0, in: state) }) else { return false }
         guard let id = selection.handoffChatID else { return true }
@@ -63,7 +72,7 @@ enum WorkspaceLookup {
     /// specified destination requires clearing that choice first.
     static func attaching(_ source: WorkspaceSource, to selection: TurnSelection, destination: UUID?,
                           from area: UUID?, in state: AppState) -> TurnSelection? {
-        guard wellFormed(source) else { return nil }
+        guard selection.reviewedInterval == nil, wellFormed(source) else { return nil }
         var copy = selection
         if let prior = selection.workspaceSources {
             guard selection.handoffChatID == destination, !prior.isEmpty else { return nil }
@@ -91,8 +100,24 @@ enum WorkspaceLookup {
 extension TurnSelection {
     mutating func removeWorkspaceSource(_ source: WorkspaceSource) {
         guard workspaceSources?.contains(source) == true else { return }
+        if reviewedInterval != nil {
+            reviewedInterval = nil
+            workspaceSources = nil
+            return
+        }
         workspaceSources?.removeAll { $0 == source }
         if workspaceSources?.isEmpty == true { workspaceSources = nil }
         handoffChatID = nil
+    }
+}
+
+extension ReviewedInterval {
+    func summary(in chat: Chat) -> String {
+        guard let index = start(in: chat) else {
+            return ccText("Review conversation range again", "请重新核对对话范围")
+        }
+        let lower = chat.messages.prefix(index).filter { $0.role == .user }.count + 1
+        let upper = lower + ids.count / 2 - 1
+        return ccText("This chat, turns \(lower)–\(upper)", "本聊天第 \(lower) 至 \(upper) 轮")
     }
 }

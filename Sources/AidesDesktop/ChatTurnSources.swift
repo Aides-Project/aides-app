@@ -80,6 +80,9 @@ struct ChatTurnTarget: Equatable {
     func accepts(_ selection: TurnSelection, in options: ContextOptions) -> Bool {
         // An older host can still advertise the retired capability.
         guard selection.preferredName == nil else { return false }
+        if let interval = selection.reviewedInterval {
+            guard interval.route == route, interval.chat == chatID else { return false }
+        }
         guard selection.messageOnly != true ||
                 (options.supportsMessageOnly == true && selection.compatibleWithMessageOnly) else { return false }
         let approved = Set(selection.approved)
@@ -132,6 +135,7 @@ extension TurnSelection {
         record = nil
         approveRecord = nil
         handoffChatID = nil
+        reviewedInterval = nil
         let files = (workspaceSources ?? []).filter { $0.kind == .document || $0.kind == .file }
         workspaceSources = files.isEmpty ? nil : files
         analysisConnector = nil
@@ -405,8 +409,21 @@ struct ChatTurnBar: View {
                         .accessibilityIdentifier("chat-selected-only-review")
                 }
                 let picks = selection.workspaceSources ?? []
-                let ordered = WorkspaceMessageOrder.resolve(picks, in: workspace.state)
-                ForEach(ordered ?? picks, id: \.self) { source in
+                if let interval = selection.reviewedInterval {
+                    Button {
+                        review(nil)
+                    } label: {
+                        Label(interval.summary(in: chat), systemImage: "quote.bubble")
+                    }.accessibilityIdentifier("chat-interval-review")
+                    Button {
+                        workspace.clearSources(in: chat.id)
+                    } label: {
+                        Image(systemName: "xmark").frame(width: 18, height: 18).contentShape(Rectangle())
+                    }.accessibilityLabel(ccText("Remove conversation range", "移除这段对话"))
+                }
+                let individual = selection.reviewedInterval == nil ? picks : []
+                let ordered = WorkspaceMessageOrder.resolve(individual, in: workspace.state)
+                ForEach(ordered ?? individual, id: \.self) { source in
                     let label = source.lookupLabel(in: workspace.state, chronological: ordered)
                     Button { review(nil) } label: {
                         Label(label, systemImage: "quote.bubble")

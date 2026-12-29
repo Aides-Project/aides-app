@@ -93,10 +93,17 @@ struct SubscriptionHistoryReplayTests {
         let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         defer { try? file.close() }
         for (index, story) in cases.enumerated() {
+            var interval: Range<Int>?
+            if let spec = env["AIDES_SUBSCRIPTION_INTERVAL"] {
+                let parts = spec.components(separatedBy: ":")
+                guard parts.count == 2, let start = Int(parts[0]), let end = Int(parts[1]),
+                      start >= 0, start < end, end <= story.turns.count else { throw Invalid.input }
+                interval = start..<end
+            }
             for window in windows {
                 try Task.checkCancellation()
                 let data = try await replay(story, window: window, text: env["AIDES_SUBSCRIPTION_HISTORY_TEXT"] == "1",
-                                            lookup: env["AIDES_SUBSCRIPTION_HISTORY_LOOKUP"] == "1")
+                                            lookup: env["AIDES_SUBSCRIPTION_HISTORY_LOOKUP"] == "1", interval: interval)
                 try file.write(contentsOf: data)
                 try file.write(contentsOf: Data([10]))
                 if (try JSONSerialization.jsonObject(with: data) as? [String: Any])?["ok"] as? Bool != true {
@@ -181,7 +188,7 @@ struct SubscriptionHistoryReplayTests {
         }
     }
 
-    private func replay(_ row: Story, window: Int, text: Bool, lookup: Bool = false) async throws -> Data {
+    private func replay(_ row: Story, window: Int, text: Bool, lookup: Bool = false, interval: Range<Int>? = nil) async throws -> Data {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let start = ContinuousClock.now
@@ -218,6 +225,21 @@ struct SubscriptionHistoryReplayTests {
             let device = row.peer == true ? peer : owner
             var reviewed = try await reviewedSelection(in: await service.store.snapshot(), chatID: id,
                                                        device: device, model: model, registry: registry)
+            if let interval {
+                let snapshot = await service.store.snapshot()
+                guard reviewed == nil, let chat = snapshot.app.chats.first(where: { $0.id == id }),
+                      interval.lowerBound >= 0, interval.upperBound <= row.turns.count,
+                      let range = ReviewedInterval(chat: chat, messages:
+                        chat.messages[(interval.lowerBound * 2)..<(interval.upperBound * 2)], route: route)
+                else { throw Invalid.input }
+                var selection = TurnSelection(revision: snapshot.contextRevision ?? 0)
+                selection.modelID = model.id
+                selection.connectionID = connection
+                selection.credentialRevision = route.credentialRevision
+                selection.reviewedInterval = range
+                selection.workspaceSources = try MemoryWorkspaceAdapter().reviewedSources(range, device: device, state: snapshot)
+                reviewed = selection
+            }
             if lookup {
                 guard reviewed == nil else { throw Invalid.input }
                 let snapshot = await service.store.snapshot()
@@ -291,6 +313,38 @@ struct SubscriptionHistoryReplayTests {
             stage = "plan"
             let plan = try session.plan(.reply, model: model)
             result["assemblyMS"] = Self.ms(assembly)
+            if let interval {
+                stage = "intervalRecheck"
+                let positions = Array((interval.lowerBound * 2)..<(interval.upperBound * 2))
+                guard requested == positions, plan.trace.restricted, plan.input.history.isEmpty,
+                      !session.needsLookup, let first = positions.first, let last = positions.last else { throw Invalid.route }
+                try plan.dependencies.validate(pin, state: state, registry: registry)
+                func rejected(_ change: (inout ServerState) -> Void) -> Bool {
+                    var changed = state
+                    change(&changed)
+                    do {
+                        try plan.dependencies.validate(pin, state: changed, registry: registry)
+                        return false
+                    } catch { return true }
+                }
+                let middle = first + (positions.count / 4) * 2
+                let checks = [
+                    "exclude": rejected { $0.contextVisibility = [prior[middle].id: 0] },
+                    "withdraw": rejected { $0.context.traces[prior[last].id]?.restricted = true },
+                    "discontinuous": rejected { snapshot in
+                        if let i = snapshot.app.chats.firstIndex(where: { $0.id == id }) {
+                            snapshot.app.chats[i].messages.insert(Message("Break", role: .user), at: middle)
+                        }
+                    },
+                    "credential": rejected { snapshot in
+                        if let i = snapshot.runs.firstIndex(where: { $0.id == prior[first + 1].id }) {
+                            snapshot.runs[i].cloudCredentialRevision = nil
+                        }
+                    }
+                ]
+                result["intervalChecks"] = checks
+                guard checks.values.allSatisfy({ $0 }) else { throw Invalid.route }
+            }
             if lookup, !session.history.recalledGroup.isEmpty {
                 let group = session.history.recalledGroup
                 result["earlierGroup"] = group.compactMap { offsets[$0] }.sorted()
@@ -489,9 +543,36 @@ struct SubscriptionHistoryReplayTests {
             guard intact, samePrice, reply.accommodates(plan.input) else { throw Invalid.payload }
             result["ok"] = true
         } catch is CancellationError { throw CancellationError() }
+        catch ModelExecutionError.inputLimit { result["errorStage"] = stage
+            result["inputLimit"] = true
+        }
         catch { result["errorStage"] = stage }
         result["elapsedMS"] = Self.ms(start)
         return try JSONSerialization.data(withJSONObject: result, options: [.sortedKeys])
+    }
+
+    @Test(arguments: [10, 18])
+    func explicitContinuousInterval(_ count: Int) async throws {
+        let turns = (0..<24).map { ["Request number \($0).", "Proposal number \($0)."] }
+        let row = Story(id: .label("range"), turns: turns, ask: "Which changes did I request?", peer: count == 18)
+        let data = try await replay(row, window: 32768, text: false, interval: 2..<(count + 2))
+        let result = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(result["ok"] as? Bool == true, "Failed at \(result["errorStage"] ?? "unknown")")
+        #expect(result["selectedReferenceOrder"] as? [Int] == Array(4..<(count * 2 + 4)))
+        #expect(result["wireHistoryCount"] as? Int == 0)
+        #expect(result["calls"] as? Int == 1)
+        #expect(result["lookups"] as? Int == 0)
+        #expect((result["intervalChecks"] as? [String:Bool])?.count == 4)
+    }
+
+    @Test func intervalCannotSilentlyLoseOneOrMoreTurns() async throws {
+        let turns = (0..<18).map { ["Question \($0) " + String(repeating:"alpha ", count:560),
+                                   "Answer \($0) " + String(repeating:"beta ", count:650)] }
+        let row = Story(id: .label("too-large"), turns: turns, ask: "Review the whole excerpt.", peer: false)
+        let data = try await replay(row, window: 32768, text: false, interval: 0..<18)
+        let result = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(result["inputLimit"] as? Bool == true, "Stopped at \(result["errorStage"] ?? "unknown")")
+        #expect(result["calls"] == nil)
     }
 
     @Test(arguments: [false, true])

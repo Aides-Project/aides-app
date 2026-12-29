@@ -1,4 +1,63 @@
 import Foundation
+import CryptoKit
+
+/// Client and host must see precisely the same uninterrupted slice.
+/// The digest checks the local preview. Authority comes from the existing
+/// signed per-message sources, route and device checks.
+package struct ReviewedInterval: Codable, Equatable, Sendable {
+    package static let turns = 5...18
+    package static let messageBytes = 4096
+    package let chat: UUID
+    package let route: ChatModelRoute
+    package let ids: [UUID]
+    private let digest: Data
+
+    package init?(chat: Chat, messages: ArraySlice<Message>, route: ChatModelRoute) {
+        guard chat.archivedAt == nil, route.kind == .chatGPT, route.connectionID != nil,
+              route.method == .chatGPTSubscription, route.credentialRevision != nil,
+              messages.count.isMultiple(of: 2), Self.turns.contains(messages.count / 2),
+              Set(messages.map(\.id)).count == messages.count else { return nil }
+        var hash = SHA256()
+        for (n, message) in messages.enumerated() {
+            guard message.role == (n.isMultiple(of: 2) ? .user : .assistant),
+                  message.attachments?.isEmpty != false, message.notificationKind == nil,
+                  message.privateReplyExpiry == nil, message.presentation == nil, message.handoff == nil, !message.text.isEmpty,
+                  message.text.utf8.count <= Self.messageBytes else { return nil }
+            hash.update(data: Data(SHA256.hash(data: Data(message.text.utf8))))
+        }
+        self.chat = chat.id
+        self.route = route
+        self.ids = messages.map(\.id)
+        digest = Data(hash.finalize())
+    }
+
+    package func start(in current: Chat) -> Int? {
+        guard current.id == chat, let first = ids.first, ids.count <= 2 * Self.turns.upperBound,
+              let index = current.messages.firstIndex(where: { $0.id == first }),
+              index + ids.count <= current.messages.count,
+              Self(chat: current, messages: current.messages[index..<(index + ids.count)], route: route) == self
+        else { return nil }
+        return index
+    }
+}
+
+extension TurnSelection {
+    package var validIntervalPicks: Bool {
+        guard let range = reviewedInterval, let sources = workspaceSources,
+              !limitedToMessage, range.route.kind == .chatGPT,
+              range.route.modelID == modelID, range.route.connectionID == connectionID,
+              range.route.credentialRevision == credentialRevision,
+              sources.count.isMultiple(of: 2), ReviewedInterval.turns.contains(sources.count / 2),
+              sources.map(\.id) == range.ids, Set(range.ids).count == sources.count else { return false }
+        var rest = self
+        rest.workspaceSources = nil
+        rest.reviewedInterval = nil
+        return rest.compatibleWithMessageOnly && sources.enumerated().allSatisfy { n, source in
+            source.chat == range.chat && !source.localOnly &&
+                source.messageAuthor == (n.isMultiple(of: 2) ? .user : .assistant)
+        }
+    }
+}
 
 /// The relative order of the picked messages, never their offsets in the chat.
 /// This projection grants no access. The host still authenticates and opens each source.

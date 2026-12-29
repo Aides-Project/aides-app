@@ -248,6 +248,45 @@ struct MemoryWorkspaceAdapter: WorkspaceSearchAdapter {
         return state.contextVisibility?[first.id] == nil && state.context.forgotten[first.id] == nil
     }
 
+    /// Review only the requested, locally visible interval. No other
+    /// conversation, surrounding titles or unselected messages are returned.
+    func reviewedSources(_ interval: ReviewedInterval, device: UUID,
+                         state: ServerState) throws -> [WorkspaceSource] {
+        try state.requirePairedDevice(device)
+        let route = interval.route
+        guard route.available(in: state.app),
+              let profile = state.app.models.first(where: { $0.id == route.modelID }),
+              let chat = state.app.chats.first(where: { $0.id == interval.chat }),
+              let start = interval.start(in: chat) else { throw unavailable }
+        let scope = try state.resolve(chat)
+        let auth = try WorkspaceSourceAuth(state)
+        let legacy = state.excludedLegacyCopies(in: chat)
+        let showTitle = permitsTitle(chat, in: state)
+        var sources = [WorkspaceSource]()
+        for i in stride(from: start, to: start + interval.ids.count, by: 2) {
+            guard let run = state.runs.first(where: { $0.id == chat.messages[i + 1].id }),
+                  let prior = state.context.requests[run.id], prior.basisVersion == 1,
+                  prior.steeredReplyID == nil, prior.queuedAfter == nil, !prior.usesPreferredName,
+                  prior.followUps?.contains(where: { $0.display.mode == .steer && !$0.hostProgressOnly }) != true,
+                  run.modelID == route.modelID, run.cloudCredentialRevision == route.credentialRevision,
+                  prior.connectionID == route.connectionID, prior.basis?.method == route.method,
+                  prior.basis?.target.sameHistoryRecipient(as: TaskBasis.Model(profile)) == true,
+                  let pair = pair(run, chat: chat, index: i, scope: scope, state: state, access: nil),
+                  !pair.localOnly, state.includesOriginal(pair.user.id, through: state.app.revision),
+                  state.permitsEcho(pair.reply.id, legacy: legacy)
+            else { throw unavailable }
+            for message in [pair.user, pair.reply] {
+                let visible = state.projectedMessage(message, chatID: chat.id, deviceID: device)
+                guard visible.text.utf8.elementsEqual(message.text.utf8),
+                      state.context.forgotten[message.id] == nil else { throw unavailable }
+                let entry = try messageEntry(message, pair: pair, chat: chat, showTitle: showTitle,
+                                             scope: scope, state: state)
+                sources.append(try auth.issue(entry.source))
+            }
+        }
+        return sources
+    }
+
     private func messageEntry(_ message: Message, pair: Pair, chat: Chat, showTitle: Bool,
                               scope: ResolvedScope, state: ServerState) throws -> Entry {
         var fields = [chat.title, pair.user.id.uuidString, pair.user.text, pair.reply.id.uuidString, pair.reply.text]

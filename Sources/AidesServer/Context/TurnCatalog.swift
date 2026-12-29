@@ -267,8 +267,13 @@ extension ServerState {
                   components.settings[binding.id]?["connection"]?.uuid.map(accountState) ?? .active == .active
             else { throw Abort(.conflict, reason: "Context changed. Review this selection again.") }
         }
+        if let interval = selection.reviewedInterval {
+            guard selection.validIntervalPicks, interval.chat == chat.id,
+                  interval.route == ChatModelRoute(model, in: app), interval.start(in: chat) != nil
+            else { throw Abort(.conflict, reason: "Review this conversation range again.") }
+        }
         if let sources = selection.workspaceSources {
-            guard (1...8).contains(sources.count), Set(sources).count == sources.count,
+            guard selection.reviewedInterval != nil || (1...8).contains(sources.count), Set(sources).count == sources.count,
                   selection.analysisDocuments == nil, selection.canvasSummary == nil,
                   selection.canvasRevision == nil, selection.record == nil,
                   sources.allSatisfy({ model.kind.isLocal || !$0.localOnly }) else {
@@ -403,7 +408,7 @@ func registerTurnRoutes(_ api: RoutesBuilder, service: AidesService) {
         let issues = state.unavailableAccountTools(in: catalog.scope)
         let locale = draft.locale == "zh-Hans" ? "zh-Hans" : "en"
         let widgets = state.analysisWidgetOptions(in: catalog.scope, locale: locale)
-        let options = ContextOptions(revision: catalog.scope.revision, items: catalog.options(),
+        var options = ContextOptions(revision: catalog.scope.revision, items: catalog.options(),
                                        unavailableAccounts: issues.isEmpty ? nil : issues,
                                        supportsDocumentAnalysis: true,
                                        supportsWorkspaceSearch: state.workspaceSourceKey?.count == 32,
@@ -411,6 +416,15 @@ func registerTurnRoutes(_ api: RoutesBuilder, service: AidesService) {
                                        analysisWidgets: widgets,
                                        analysisWorkerLimit: analysisWorkerLimit(project: catalog.scope.projectID),
                                        supportsSelectedOnly: true, supportsMessageOnly: true)
+        options.supportsReviewedInterval = options.supportsWorkspaceSearch
+        if let range = draft.reviewInterval {
+            guard options.supportsReviewedInterval == true, draft.id == range.chat,
+                  let chat = state.app.chats.first(where: { $0.id == draft.id }),
+                  draft.area == chat.areaID, draft.project == chat.projectID,
+                  let picks = try? MemoryWorkspaceAdapter().reviewedSources(range, device: device, state: state)
+            else { throw Abort(.conflict, reason: "Review this conversation range again.") }
+            options.intervalSources = picks
+        }
         return try json(options)
     }
     api.post("context", "preview", ":id", ":revision") { request in

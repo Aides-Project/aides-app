@@ -1305,14 +1305,17 @@ struct TurnSession: Sendable {
                 use:.record(record.token),required:true)
         }
         if let sources = selection?.workspaceSources {
-            guard request.sensitiveReply == nil, (1...8).contains(sources.count), Set(sources).count == sources.count,
+            let interval = selection?.reviewedInterval
+            guard request.sensitiveReply == nil, Set(sources).count == sources.count,
+                  interval == nil ? (1...8).contains(sources.count) :
+                    (!local && selection?.validIntervalPicks == true && interval?.chat == request.scope.chatID),
                   selection?.record == nil, selection?.analysisDocuments == nil,
                   selection?.canvasSummary == nil, selection?.canvasRevision == nil else {
                 throw StorageError("Review the selected workspace sources.")
             }
             // Like selected documents these are mandatory input, never an
             // implicit grant for the model to search for additional data.
-            orderedMessagePicks = WorkspaceMessageOrder.grouped(sources, in: state.app)
+            orderedMessagePicks = interval == nil ? WorkspaceMessageOrder.grouped(sources, in: state.app) : sources
             for source in orderedMessagePicks ?? sources {
                 _ = try await openWorkspace(source, required: true, latest: latest)
             }
@@ -3583,7 +3586,7 @@ private extension TurnSession {
     // The model cannot send a cursor or owner ID. A keyword search returns
     // just its first ranked page. Further searches consume ordinary read slots.
     static let workspacePage = 6
-    static let workspaceReadBytes = 4096
+    static let workspaceReadBytes = ReviewedInterval.messageBytes
 
     static func bounded(_ value: String, bytes: Int) -> String {
         guard value.utf8.count > bytes else { return value }
@@ -3644,6 +3647,7 @@ private extension TurnSession {
         try state.validateWorkspaceSource(source, for: request)
         try CloudBoundary.validate(text, local: local)
         let partial = text.utf8.count > Self.workspaceReadBytes
+        if partial && request.selection?.reviewedInterval != nil { throw ModelExecutionError.inputLimit }
         let excerpt = Self.bounded(text, bytes: Self.workspaceReadBytes) + (partial ? " [partial result]" : "")
         // The signed locator has just been checked against the original role and
         // bytes. Emit only host-owned descriptors, even for a named area or chat.

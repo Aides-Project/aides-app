@@ -71,7 +71,13 @@ extension TurnSession {
         var retained = Set<UUID>()
         var lowerPriority = Set<UUID>()
         var plainLocal = false
-        if !lookup, !history.recalledGroup.isEmpty {
+        let interval = request.selection?.reviewedInterval
+        if interval != nil {
+            guard !lookup, !local, !privateTurn else { throw StorageError("Review this conversation range again.") }
+            recent.removeAll()
+            candidates.removeAll { $0.kind == .history }
+        }
+        if interval == nil, !lookup, !history.recalledGroup.isEmpty {
             // Keep one decision chain intact through initial and provider
             // fitting. A reply using an older approval is not a new grant.
             retained = history.recalledGroup
@@ -79,7 +85,7 @@ extension TurnSession {
             dependencies.inherited.formUnion(retained)
         }
         let dated = local && !lookup && TaskContext.dated(base.currentMessage.text)
-        if !local, !lookup, !privateTurn, request.selection?.reference == nil,
+        if interval == nil, !local, !lookup, !privateTurn, request.selection?.reference == nil,
            request.sensitiveReply == nil, request.projectWork == nil, request.handoffDigest == nil,
            let count = history.recentSinceGap {
             // A historical question may still use its authorized older evidence.
@@ -413,6 +419,9 @@ extension TurnSession {
         }
         if selected.contains(where: { $0.kind == .reference && $0.source.workspaceSource?.kind == .message }) {
             instructions += "\nUse the message labels for authorship. Original order ranks only the selected messages from one chat. Other turns may be missing. An assistant reply alone cannot establish a user decision or a completed action."
+            if interval != nil {
+                instructions += "\nThese full messages form one continuous excerpt from this conversation in original order. Only turns outside it may be missing."
+            }
             let groups = (orderedMessagePicks ?? []).filter { $0.kind == .message }.compactMap(\.chat)
             if Set(groups).count > 1 {
                 instructions += "\nChat group numbers apply only to these references. Never infer chronology across groups."
@@ -454,6 +463,11 @@ extension TurnSession {
         }
         if fitted.history.count < input.history.count { trace.omissions.append("Older turns trimmed to fit.") }
         guard lookup || dependencies.keepsReference(in: fitted) else { throw ModelExecutionError.inputLimit }
+        if let interval {
+            let messages = selected.compactMap { $0.source.workspaceSource }
+            guard messages == orderedMessagePicks, messages.count == interval.ids.count,
+                  fitted.history.isEmpty, fitted.blocks.count == blocks.count else { throw ModelExecutionError.inputLimit }
+        }
         try dependencies.fit(fitted, trace: &trace)
         var plan = ContextPlan(purpose: purpose, input: fitted, trace: trace, dependencies: dependencies)
         // Check the complete authorized catalog and the pre-fit sources.

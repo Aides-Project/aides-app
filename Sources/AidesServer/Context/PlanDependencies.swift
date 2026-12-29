@@ -238,7 +238,12 @@ struct PlanDependencies: Sendable {
         }
         guard request.taskID == taskID, request.attemptID == attemptID, attemptID != nil,
               scopeRevision == request.scope.revision else { throw StorageError("This plan belongs to another attempt.") }
-        if let orderedMessagePicks,
+        if let interval = request.selection?.reviewedInterval {
+            guard !local, interval.chat == request.scope.chatID, request.selection?.validIntervalPicks == true,
+                  let orderedMessagePicks, orderedMessagePicks == request.selection?.workspaceSources,
+                  try MemoryWorkspaceAdapter().reviewedSources(interval, device: request.deviceID, state: state) == orderedMessagePicks
+            else { throw StorageError("Review this conversation range again.") }
+        } else if let orderedMessagePicks,
            WorkspaceMessageOrder.grouped(request.selection?.workspaceSources ?? [], in: state.app) != orderedMessagePicks {
             throw StorageError("Workspace source changed. Search again.")
         }
