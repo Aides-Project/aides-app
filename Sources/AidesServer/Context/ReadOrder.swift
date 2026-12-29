@@ -81,7 +81,10 @@ enum ReadOrder {
             // modifier into a pending choice. Preserve “wait for me”.
             let clause = String(part).replacingOccurrences(
                 of: #"(\#(inspect)\s*)我(?:们)?(?:已(?:经)?)?选中的"#, with: "$1所选的", options: .regularExpression)
-            if needsUserInput(clause) { return true }
+            // A full permission clause has a proven object. Use the same
+            // proof here and at extraction, rather than asking the generic
+            // verb heuristic to recognize every nominal form a second time.
+            if needsUserInput(clause), !readOnlyPolicy(clause) { return true }
             func found(_ pattern: String) -> Bool {
                 clause.range(of:pattern,options:.regularExpression) != nil
             }
@@ -131,7 +134,7 @@ enum ReadOrder {
 
     private static func readOnlyPolicy(_ raw: String) -> Bool {
         let line = raw.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ".!。！;；"))).lowercased()
-        guard !line.isEmpty, line == RecallPolicy.direct(line), !needsUserInput(line) else { return false }
+        guard !line.isEmpty, line == RecallPolicy.direct(line) else { return false }
         let change = #"(?:edit|change|modify|write|update|delete)"#
         let mutation = #"(?:edits?|changes?|modifications?|writes?|updates?|deletions?)"#
         let consent = #"(?:my|our) (?:permission|consent|approval|confirmation)"#

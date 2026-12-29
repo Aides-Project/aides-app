@@ -14,7 +14,7 @@ struct ReadOrderTests {
 
     enum Timing: CaseIterable, Sendable {
         case original, direct, independentAction, actionFirst, actionAndFollowUp, first, last, afterwards, afterChinese, named, chooseFirst, chooseLast, askAboutResult, consent, spoken, deferredChoice
-        case allowRead, editPermission, noWrites, askBeforeChange, readPermission, readOnlyChinese, confirmEditChinese
+        case allowRead, editPermission, mutationConsent, noWrites, askBeforeChange, readPermission, readOnlyChinese, confirmEditChinese
         var pending: Bool {
             switch self {
             case .original, .first, .last, .chooseFirst, .chooseLast, .consent, .spoken, .deferredChoice, .readPermission: true
@@ -28,6 +28,7 @@ struct ReadOrderTests {
             case .actionAndFollowUp: "我想知道任务 Kite 的优先级，麻烦你现在查。查完以后再问我是否继续。"
             case .allowRead: "You may read now. " + ReadOrderTests.direct
             case .editPermission: ReadOrderTests.direct + " Any edit needs my permission."
+            case .mutationConsent: "All deletions require our consent. What priority does the task named Kite have?"
             case .noWrites: "No edits. " + ReadOrderTests.direct
             case .askBeforeChange: ReadOrderTests.direct + " Get my approval before making changes."
             case .readPermission: ReadOrderTests.direct + " Any read needs my permission."
@@ -97,6 +98,21 @@ struct ReadOrderTests {
         for wait in ["读前两行也得我批准。", "要先等我选清单，才看前2项。", "Ask me first if I consent."] {
             #expect(ReadOrder.pending(wait), "\(wait)")
         }
+    }
+
+    @Test func consentForAnEditCannotDischargeConsentForReading() {
+        let read = "What priority does the task named Kite have?"
+        for policy in ["Every modification requires my approval.", "All deletions require our consent."] {
+            for text in [policy + " " + read, read + " " + policy] {
+                #expect(!ReadOrder.pending(text))
+                #expect(ReadOrder.independentRead(text) == read)
+                #expect(ReadOrder.pending(text + " Any read needs my permission."))
+                #expect(ReadOrder.pending("Do not read until I approve. " + text))
+            }
+        }
+        let combined = "All reads and deletions require our consent. " + read
+        #expect(ReadOrder.pending(combined))
+        #expect(ReadOrder.independentRead(combined) == nil)
     }
 
     @Test func aChoiceIsAReadDependencyRegardlessOfSentenceOrder() {
