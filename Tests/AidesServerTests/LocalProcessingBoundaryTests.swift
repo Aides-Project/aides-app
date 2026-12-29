@@ -188,8 +188,21 @@ struct LocalProcessingBoundaryTests {
                     #expect(result.snapshot.context.traces[result.taskID]?.restricted == true)
                     continue
                 }
+                // A pasted leading newline changes the signed input. Keep
+                // the raw mismatch control, then sign the exact draft that
+                // the desktop submits so the audience check itself runs.
+                let submitted = team ? text.trimmingCharacters(in: .whitespacesAndNewlines) : text
+                if text != submitted {
+                    await #expect(throws: SubagentFixture.AdmissionFailure.sharedInputRequired) {
+                        try await SubagentFixture.observe(text, grants:"none",solo:false,clock:.init(),
+                            billing:api ? .openai : .subscription) { _, _ in
+                            Issue.record("Mismatched shared input left the host")
+                            return .text("")
+                        }
+                    }
+                }
                 await #expect(throws: SubagentFixture.AdmissionFailure.notAdmitted) {
-                    try await SubagentFixture.observe(text, grants:"none",solo:!team,clock:.init(),
+                    try await SubagentFixture.observe(submitted, grants:"none",solo:!team,clock:.init(),
                         billing:api ? .openai : .subscription,noLookup:noLookup,
                         verifyRefusal:unresolved ? TurnOmission.cloudRangeNotice : TurnOmission.audienceNotice) { _, _ in
                         Issue.record("Forbidden private material reached a receiver")
