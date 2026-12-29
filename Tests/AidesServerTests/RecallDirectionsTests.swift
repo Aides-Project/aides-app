@@ -204,6 +204,24 @@ struct RecallDirectionsTests {
         #expect(!RecallDirections("保留项目记忆。请翻译「模型一条也不能读」。").excludeSaved)
     }
 
+    @Test func negatingAnObjectionDoesNotRequestOrVetoALookup() async throws {
+        let phrase = "Keep the chat. I don't mind the model reading it."
+        let question = "What colour is the banner?"
+        #expect(LookupScope(phrase) == .noToolsOrMethods)
+        #expect(LookupScope(phrase + " Don't search our chat.") == .messageOnly)
+        #expect(!RecallDirections.negatesObjection("i don't mind you reading it only after i agree"))
+        #expect(!RecallDirections.negatesObjection("i don't mind the model reading it but don't send it"))
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture:f)
+        try await chat.reply("The banner is silver. ST12",answer:"Noted.")
+        let claim = try await chat.submit(question + " " + phrase,peer:true)
+        let plan = try await chat.plan(claim)
+        let input = try plan.input.reviewableText()
+        #expect(input.contains("ST12"))
+        #expect(plan.input.currentMessage.text == question + " " + phrase)
+    }
+
     @Test func aPronounCarriesOnlyTheVeto() {
         let noFacts = RecallDirections("Keep our project memories on file, but don't show them to the model.")
         #expect(noFacts.excludeSaved && !noFacts.consultFacts)

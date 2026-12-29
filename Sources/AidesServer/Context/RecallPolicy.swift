@@ -910,6 +910,7 @@ enum LookupScope: String, Codable, Sendable {
         let past = quotedTask && !hasMaterial ? Self.priorTextClause(in:original) : nil
         var read = false, files = false, methods = false, toolsOff = false
         var vetoedSource = false, excludesOtherDocuments = false
+        var passiveAccess = false
         var clauses = RecallPolicy.lookupClauses(text)
         if limitedToNames, has(clauses,method) {
             // “This message only bans skills” limits the method, not the
@@ -953,6 +954,10 @@ enum LookupScope: String, Codable, Sendable {
             // A prohibition applies to its object, not to a quoted example
             // or an unrelated directive in the next clause.
             if let stop = clause.range(of:veto,options:.regularExpression) {
+                if direct == original, RecallDirections.negatesObjection(clause) {
+                    passiveAccess = true
+                    continue
+                }
                 let object = String(clause[stop.upperBound...].prefix(60))
                 if !has(RecallPolicy.vetoText(clause),veto) { continue }
                 // The prohibited action is making this message exclusive,
@@ -1045,6 +1050,9 @@ enum LookupScope: String, Codable, Sendable {
             if hasMaterial && has(text,RecallPolicy.picked) { self = .noDiscovery }
             else { self = past != nil ? .noToolsOrMethods : .messageOnly }
         }
+        // The statement allows using the already available conversation.
+        // It is not an independent request to discover new material.
+        else if !read && passiveAccess { self = .noToolsOrMethods }
         else if files { self = .noDocuments }
         else if methods { self = .noMethods }
         else if has(text,#"^\s*(?:如何|怎么|怎样|how (?:can|do|would) (?:i|we) )\s*"# + use + ".{0,14}(?:" + method + "|" + tools + ")") ||
