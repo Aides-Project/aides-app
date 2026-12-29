@@ -148,6 +148,16 @@ struct RecordBindingTests {
             }
             #expect(ReadConditions(question, operations:[lists[1]]).forbidden)
         }
+        // The complete title predicate, not the classifier in the question,
+        // controls the read. An independent ceiling still binds.
+        let exists = ReadConditions("卡片里有没有一条叫 North 的？", operations: lists)
+        let title: CJ = .object(["title": .string("North")])
+        #expect(exists.rowCeiling == nil)
+        #expect(exists.permitsPage(lists[0], input:.object(["limit":.int(2), "filter":title])))
+        #expect(!exists.permitsPage(lists[0], input:.object(["limit":.int(2), "filter":title, "offset":.int(1)])))
+        #expect(!exists.permitsPage(lists[1], input:.object(["limit":.int(2), "filter":title])))
+        let extra = ReadConditions("卡片里有没有一条叫 North 的？最多只读一条。", operations:lists)
+        #expect(extra.forbidden || extra.rowCeiling == 1)
         for question in ["What is the hue of the North card?", "Could you check the note of my North card?"] {
             let scope = ReadConditions(question, operations: [lists[0]])
             #expect(!scope.forbidden && scope.permitsPage(lists[0], input: exact))

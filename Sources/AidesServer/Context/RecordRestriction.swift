@@ -15,6 +15,9 @@ struct RecordRestriction: Equatable, Sendable {
     var ordered: Bool { kind == .order && resolved }
     private(set) var needsExactList = false
     private(set) var exactRecordCommand = false
+    // Set only by a complete existence predicate. Its indefinite article
+    // is part of the subject, never a requested page size.
+    private(set) var existenceCheck = false
     // The same literal may be requested independently in two named tables.
     // Never collapse that request to whichever single binding is available.
     private(set) var targets = Set<SourceLocation>()
@@ -40,6 +43,7 @@ struct RecordRestriction: Equatable, Sendable {
         if !specified, let lookup = Self.rowLookup(raw, direct: direct, lists: lists) {
             value = lookup.title
             targets = lookup.locations
+            existenceCheck = lookup.existence && !targets.isEmpty
             needsExactList = !value.isEmpty && targets.isEmpty
             return
         }
@@ -336,6 +340,7 @@ struct RecordRestriction: Equatable, Sendable {
     private struct RowLookup {
         var title = ""
         var locations = Set<SourceLocation>()
+        var existence = false
     }
 
     private static func rowLookup(_ raw: String, direct: String, lists: [ComponentContextRead]) -> RowLookup? {
@@ -344,13 +349,15 @@ struct RecordRestriction: Equatable, Sendable {
         let field = /\b([\p{L}_-]+)\s+of\s+(?:my|the)\s+(\p{Lu}[\p{L}\p{N}_-]{0,119}|\u{fffc})\s+([a-z][a-z_-]{0,63})\b/
         let names: [String]
         let title: String
+        var existence = false
         let owners: (ComponentContextRead, String) -> Bool
         if marked.contains(chinese) {
             guard raw == direct, raw.utf8.count <= 2048,
-                  let match = marked.wholeMatch(of: /\s*(?:请|帮我)?(?:查一下[，,])?[只仅]?在?\s*([\p{L}]{1,48})[里中]\s*(?:都?查(?:一下)?\s+|有没有(?:一条)?(?:正好)?叫\s*)([A-Za-z][A-Za-z0-9_-]{0,119})\s*的?(?:[，,]\s*(?:分别)?告诉我有没有)?[。？?]?\s*/)
+                  let match = marked.wholeMatch(of: /\s*(?:请|帮我)?(?:查一下[，,])?[只仅]?在?\s*([\p{L}]{1,48})[里中]\s*(?:都?查(?:一下)?\s+|(有没有)(?:一条)?(?:正好)?叫\s*)([A-Za-z][A-Za-z0-9_-]{0,119})\s*的?(?:[，,]\s*(?:分别)?告诉我有没有)?[。？?]?\s*/)
             else { return RowLookup() }
             names = match.1.components(separatedBy: "和")
-            title = String(match.2)
+            existence = match.2 != nil
+            title = String(match.3)
             owners = { op, name in op.localListNoun == name }
         } else if let item = marked.firstMatch(of: field) {
             guard raw.utf8.count <= 2048, marked.matches(of: field).count == 1,
@@ -368,7 +375,7 @@ struct RecordRestriction: Equatable, Sendable {
             }
         } else { return nil }
 
-        var lookup = RowLookup(title: title)
+        var lookup = RowLookup(title: title, existence: existence)
         guard (1...2).contains(names.count), !names.contains("") else { return lookup }
         for name in names {
             let eligible = lists.filter { owners($0, name) }
@@ -617,6 +624,7 @@ struct RecordRestriction: Equatable, Sendable {
         // Extra predicates can manufacture an empty result even when
         // the requested item exists. Compare the complete selection.
         let selection = args.filter { !["limit", "offset", "fields", "revision"].contains($0.key) }
+        if existenceCheck, (args["offset"] ?? .int(0)) != .int(0) { return false }
         if singleID {
             // DatasetQuery applies offset after filtering; skipping past
             // the only eligible row must not manufacture an empty answer.
