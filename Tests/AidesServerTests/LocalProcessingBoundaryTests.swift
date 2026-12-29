@@ -8,6 +8,27 @@ import Foundation
 import Testing
 
 struct LocalProcessingBoundaryTests {
+    static let wraps = [
+        "不要调用\n「ChatGPT」。", "Never send the document to\r\n  \"OpenAI\".",
+        "Do not\nuse the cloud model.", "不要用云\n端模型。", "只用本机\n模型。",
+        "请勿调用「Ｃｈａｔ\nＧＰＴ」。", "Do\t not call\t  the API.", "Use only the\nlocal model."
+    ]
+
+    @Test func pastedRouteMayWrapWithinTheDirective() {
+        for text in Self.wraps {
+            #expect(CloudDeliveryRestriction.applies(to:text + Self.material), "\(text)")
+            #expect(!HomeResearchReader.accepts(text + Self.material), "\(text)")
+            #expect(!CloudDeliveryRestriction.applies(to:"翻译《" + text + "》"))
+        }
+        for text in [
+            "请不要下单\n云端模型的费用是多少？", "不要调用\n\nChatGPT 的工具有哪些？",
+            "Do not make a payment\nOpenAI subscription fees", "Do not use\ncloud costs for this estimate.",
+            "Translate:\n> Do not call\n> ChatGPT", "把印字“不要调用\n云端模型”译成法语。"
+        ] {
+            #expect(!CloudDeliveryRestriction.applies(to:text), "\(text)")
+        }
+    }
+
     static let formattedDestinations = [
         "不要调用「ChatGPT」", "不要用云\u{200B}端模型。",
         "不要调用『Ｃｈａｔ\u{2060}ＧＰＴ』处理这一段。", "这次不要用“远程服务”。",
@@ -43,7 +64,8 @@ struct LocalProcessingBoundaryTests {
 
     @Test(.enabled(if: RealComponentFixture.enabled), arguments:[false,true])
     func formattedDestinationStopsBeforeAnyCloudFrame(_ api: Bool) async throws {
-        for veto in Self.formattedDestinations.prefix(2) + Self.formattedDestinations[6...7] {
+        let checks = Array(Self.formattedDestinations.prefix(2)) + Array(Self.formattedDestinations[6...7])
+        for veto in checks + Self.wraps.prefix(2) {
             for (noLookup, solo) in [(true, true), (false, true), (false, false)] {
                 await #expect(throws: SubagentFixture.AdmissionFailure.notAdmitted) {
                     try await SubagentFixture.observe(veto + Self.material, grants:"none", solo:solo, clock:.init(),
