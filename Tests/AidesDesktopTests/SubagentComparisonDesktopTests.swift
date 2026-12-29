@@ -9,6 +9,16 @@ import Testing
 /// in-process URLProtocol. The synthetic host only returns a receipt.
 @MainActor @Suite(.serialized)
 struct SubagentComparisonDesktopTests {
+    // A generated UUID can contain a short decimal price. Compare every
+    // field with the independently constructed, metadata-only envelope.
+    private func checkCreation(_ opening: String, chat: Chat) throws {
+        let expected = ChatRequest(id: chat.id, title: L10n.text("New Chat"),
+                                   projectID: chat.projectID, areaID: chat.areaID, automaticallyTitle: false)
+        let actual = try #require(JSONSerialization.jsonObject(with: Data(opening.utf8)) as? NSDictionary)
+        let metadata = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(expected)) as? NSDictionary)
+        #expect(actual == metadata)
+    }
+
     private let original = """
     Compare both offers.
     Keep the cap at 520.
@@ -89,7 +99,7 @@ struct SubagentComparisonDesktopTests {
                 let created = await peer.workspace.createChat(creation)
                 try #require(created == peer.chat.id)
                 let opening = try #require(peer.opening)
-                #expect(!opening.contains("520") && !opening.contains("448") && !opening.contains("Cedar719"))
+                try checkCreation(opening, chat: peer.chat)
                 #expect(!creation.automaticallyTitle)
             }
             let sent = await peer.send(grant, first: newChat)
@@ -244,7 +254,7 @@ struct SubagentComparisonDesktopTests {
                 let created = await workspace.createChat(request)
                 try #require(created == chat)
                 let opening = try #require(peer.opening)
-                #expect(!opening.contains("Cedar719") && !opening.contains("448"))
+                try checkCreation(opening, chat: peer.chat)
             }
             let prior = peer.messagePaths.count
             func send(_ text: String, _ approval: ChatSubmissionApproval) async -> Bool {
