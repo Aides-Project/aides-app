@@ -17,6 +17,7 @@ struct RecallDirectionsTests {
     @Test(arguments: [
         "前文不能交给模型。", "之前聊的内容不得离开这台机器。",
         "The previous messages must stay here.", "Do not consult my earlier conversation.",
+        "Leave the saved preferences out of this answer.",
         "Earlier turns are off limits.", "请把项目记忆排除在这一次查询外。",
         "Do not retrieve facts from memory.", "保存的偏好这轮不能看。", "项目记忆暂时不读。"
     ])

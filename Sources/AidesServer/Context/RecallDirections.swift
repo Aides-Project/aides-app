@@ -46,6 +46,7 @@ struct RecallDirections {
             // recipient or input instructions from this exception.
             if clause.contains(/(?:排除|去掉|移除|删去|略过|省略)|\b(?:leave|exclude|omit|remove)\b/),
                !clause.contains(/别|不要|不得|禁止|不能|不许|\b(?:not|never|without|don['’]t)\b/),
+               clause.contains(/最终(?:答复|回答|回复|答案)|\bfinal (?:answer|reply|response)\b/),
                TurnOmission.explicitOutputLimit(clause) {
                 hasOutputScope = true
                 if evaluated.count < 512 { evaluated[clause] = false }
