@@ -378,6 +378,7 @@ struct RecordRestriction: Equatable, Sendable {
             guard !address.contains(/\b(?:or|and|not|except|if|unless|without|instead)\b/.ignoresCase()) else { return RowLookup() }
             names = [address]
             title = String(query.3)
+            existence = true
             complete = true
             let noun = query.2.lowercased()
             owners = { op, name in
@@ -390,7 +391,8 @@ struct RecordRestriction: Equatable, Sendable {
                   let match = marked.wholeMatch(of: /\s*(?:请|帮我)?(?:查一下[，,])?[只仅]?在?\s*([\p{L}]{1,48})[里中]\s*(?:都?查(?:一下)?\s+|(有没有)(?:一条)?(?:正好)?叫\s*)([A-Za-z][A-Za-z0-9_-]{0,119})\s*的?(?:[，,]\s*(?:分别)?告诉我有没有)?[。？?]?\s*/)
             else { return RowLookup() }
             names = match.1.components(separatedBy: "和")
-            existence = match.2 != nil
+            // A shared yes/no output still needs an independent proof per list.
+            existence = match.2 != nil || marked.contains(/告诉我有没有[。？?]?\s*$/)
             title = String(match.3)
             owners = { op, name in op.localListNoun == name }
         } else if let item = marked.firstMatch(of: field) {
