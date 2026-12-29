@@ -33,6 +33,7 @@ struct SubagentPagingTests {
             // Only approved title projections may travel. A private receipt
             // cannot expand either the original or the second child request.
             #expect(frame.pages.isEmpty)
+            #expect(!wire.contains("exactTitleFilter") && !instructions.contains("Host verification:"))
             for marker in ["Lake", "Orchid", "Quartz", "2027-04-0", "T17", "T42", "T93"] {
                 #expect(!wire.contains(marker))
             }

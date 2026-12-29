@@ -305,6 +305,9 @@ struct SubagentIntegrationTests {
         default: [.completed, .failed]
         }
         #expect(children.map(\.stage) == expected)
+        if scenario == .failure { #expect(children.last?.failure == .request) }
+        if scenario == .invented { #expect(children.last?.failure == .unverified) }
+        if scenario == .peerStop || scenario == .cancel { #expect(children.first?.sentToCloud == true) }
         #expect(result.calls.compactMap { $0.subagent?.id }.count == expected.count)
         #expect(result.status == .completed && result.answer != nil)
     }
@@ -316,6 +319,7 @@ struct SubagentIntegrationTests {
         #expect(result.calls.allSatisfy { $0.purpose != .reply })
         #expect(result.events.last?.subagents?.allSatisfy(\.isFinished) == true)
         if scenario == .parentStop { #expect(result.events.last?.status == .cancelled) }
+        #expect(result.snapshot.agentReceipts(result.taskID).allSatisfy { $0.1["status"] != .string("excerpt") })
     }
 
     @Test(arguments: [Scenario.stale, .unauthorized])
