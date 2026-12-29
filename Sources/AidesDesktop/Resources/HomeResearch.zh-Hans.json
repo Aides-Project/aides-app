@@ -1,4 +1,6 @@
 {
+  "You allowed subtasks, but your question may rule them out. Uncheck the box or go back and clarify which parts can be delegated. No request was sent to the model or counted toward your plan’s limit.": "已允许子任务，但问题可能要求不分工。请取消勾选，或返回修改问题，说明哪些部分可以分工。未向模型发送请求，未占用订阅额度。",
+  "The host couldn’t verify what may be sent to the model. Clarify the sharing limits in your question. No model request was sent.": "主机无法确认哪些内容可以发送给模型。请在问题中写明允许共享的范围。未向模型发送请求。",
   "Host record": "主机记录",
   "Subtasks were off. The model compared both messages directly.": "未启用分工，直接比较了两条原文。",
   "Subtasks were allowed. The model started none.": "已允许分工，模型未启动子任务。",

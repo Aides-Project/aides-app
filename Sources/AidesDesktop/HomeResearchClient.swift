@@ -101,6 +101,7 @@ final class HomeResearchDraft {
     }
     private(set) var review: HomeResearchReview?
     private(set) var failure: String?
+    private(set) var delegationConflict = false
     private(set) var cancelling = false
     private struct Submission {
         let requestID: UUID
@@ -328,6 +329,7 @@ final class HomeResearchDraft {
     func edit(keepingSubagents: Bool = false) {
         previewID = nil
         review = nil
+        delegationConflict = false
         if !keepingSubagents { subagents = nil }
         failure = nil
     }
@@ -355,7 +357,7 @@ final class HomeResearchDraft {
 
     func canPrepare(in workspace: Workspace) -> Bool {
         presented && !busy && pending == nil && current(in: workspace) && page == .compose &&
-            review == nil && (1...20_000).contains(question.trimmed.count) &&
+            review == nil && !delegationConflict && (1...20_000).contains(question.trimmed.count) &&
             (!comparing || selection(in: workspace).count == 2) &&
             (subagents == nil || (comparing && subagentsAvailable(in: workspace))) &&
             workspace.state.researchChat(chatID) != nil && workspace.state.researchRoute(modelID) != nil
@@ -430,6 +432,19 @@ final class HomeResearchDraft {
             expires = expiry
         } catch {
             if self.lease == lease && presented && previewID == input.requestID {
+                if input.subagents != nil, case ServerError.response(422,
+                    "Check whether the question allows subtasks before comparing these messages.") = error {
+                    // The pair is still selected. A changed question or an
+                    // explicit uncheck starts a fresh preview at user request.
+                    delegationConflict = true
+                    failure = L10n.text("You allowed subtasks, but your question may rule them out. Uncheck the box or go back and clarify which parts can be delegated. No request was sent to the model or counted toward your plan’s limit.")
+                    return
+                }
+                if comparing, case ServerError.response(400,
+                    "Nothing was sent to the cloud. Specify which turns to exclude, or remove previous sources and use only this message.") = error {
+                    failure = L10n.text("The host couldn’t verify what may be sent to the model. Clarify the sharing limits in your question. No model request was sent.")
+                    return
+                }
                 if comparing { clearSources() }
                 failure = input.subagents == nil
                     ? L10n.text("Couldn’t prepare this question. Check the chat, model and what you’re allowed to share.")

@@ -31,6 +31,7 @@ private final class ResearchPeer {
     var subagentInputs = [HomeResearchProposal]()
     var subagentReceipts = [HomeResearchReview]()
     var alterConsent = false, stripReceipt = false
+    var delegationConflict = false
     var pausePreview = false, pauseDetail = false, pauseConfirm = false
     var tamperPreview = false, reject = false, lostResponse = false, lostBeforeReceipt = false
     var status = WorkStatus.running
@@ -140,6 +141,9 @@ private final class ResearchPeer {
         }
         research.subagentPreview = { input in
             self.subagentInputs.append(input)
+            if self.delegationConflict {
+                throw ServerError.response(status: 422, message: "Check whether the question allows subtasks before comparing these messages.")
+            }
             let route = try #require(self.workspace.state.researchRoute(input.modelID))
             let proposal = self.alterConsent ? HomeResearchProposal(workspaceID: input.workspaceID,
                 requestID: input.requestID, chatID: input.chatID, modelID: input.modelID,
@@ -451,6 +455,32 @@ struct HomeResearchClientTests {
         #expect(review.proposal.subagents == nil)
         await draft.confirm(review, in: workspace)
         #expect(peer.comparisonReceipts == [review] && peer.subagentInputs.isEmpty && peer.subagentReceipts.isEmpty)
+    }
+
+    @Test(arguments: [false, true])
+    func conflictPreservesBothChoicesUntilTheUserDecides(_ edit: Bool) async throws {
+        let peer = try ResearchPeer()
+        let draft = peer.draft, workspace = peer.workspace
+        defer { workspace.home.disconnect() }
+        peer.enableComparison()
+        peer.state.researchSubagentVersion = 1
+        peer.delegationConflict = true
+        try await peer.start()
+        try await peer.choosePair()
+        draft.setSubagents(true, in: workspace)
+        await draft.prepare(in: workspace)
+        #expect(draft.delegationConflict && draft.failure != nil && draft.review == nil)
+        #expect(draft.subagents == .v1 && draft.selection(in: workspace).count == 2)
+        #expect(!draft.canPrepare(in: workspace))
+        await draft.prepare(in: workspace)
+        #expect(peer.subagentInputs.count == 1 && peer.subagentReceipts.isEmpty)
+        if edit { draft.question += " Compare directly." }
+        else { draft.setSubagents(false, in: workspace) }
+        #expect(!draft.delegationConflict && draft.failure == nil && draft.subagents == nil)
+        #expect(draft.canPrepare(in: workspace) && draft.review == nil && peer.comparisonReceipts.isEmpty)
+        await draft.prepare(in: workspace)
+        #expect(draft.review?.proposal.subagents == nil && draft.review?.materials?.count == 2)
+        #expect(peer.comparisonReceipts.isEmpty && peer.subagentReceipts.isEmpty)
     }
 
     @Test(arguments: ["question", "source", "model", "chat", "capability", "close", "unchecked", "budget"])
