@@ -39,15 +39,16 @@ struct ReadConditions: Sendable {
     private mutating func bindCloudPages(_ raw: String, operations: [ComponentContextRead]) {
         guard !forbidden, recordRestriction == nil else { return }
         let pages = operations.filter { $0.explicit && Self.pagedList($0) }
-        // An approved sibling without a title column cannot satisfy a
-        // partially understood title request by substituting its first page.
-        guard pages.contains(where: { $0.listStringFields.contains("title") }) else { return }
         let allowed: Set<SourceLocation>
         if let projection {
             guard let field = projection.field else { forbidden = true; return }
             allowed = [projection.source]
             pageViews[projection.source] = field == "title" ? .titles : .pageField(field)
         } else {
+            // A general title request cannot use another list's first page.
+            // Explicit single-column projections above also work on lists
+            // without a title column.
+            guard pages.contains(where: { $0.listStringFields.contains("title") }) else { return }
             var population = CloudListPopulation(lists: pages)
             allowed = population.resolve(raw)
             let compare = ListTitleComparison.requested(raw, lists: pages)
@@ -2331,6 +2332,18 @@ struct TurnSession: Sendable {
                 return "Earlier user limit verified. Effective first-page limit at most \(cap)."
             }
             return "For the requested list use a first page with limit at most \(cap)."
+        case .denied where !local && checked.isEmpty && !request.steering.noLookup &&
+            catalog.operations.contains(where: approvedCloudList):
+            // Approval of a connector and proof of the requested scope are
+            // independent. Never expose the list inventory to explain a veto.
+            let fact = "At least one list was approved for this turn. No list was read. The host could not establish a permitted query. Do not infer a missing grant, an empty result or a failed read. Respect exclusions. For a non-read task, answer it directly."
+            if conditions?.unresolvedComparison == true {
+                return fact + " If a comparison was requested, clarify only the unresolved lists, columns or page size."
+            }
+            if conditions?.recordRestriction?.needsExactList == true {
+                return fact + " Ask which selected list is intended. Do not substitute another list."
+            }
+            return fact + " If a read was requested, clarify only the missing or conflicting list, record or field."
         case .denied where conditions?.unresolvedComparison == true:
             return "No list read is permitted for this comparison. Respect any exclusions. Clarify the two selected lists, title-only output and per-list page size if needed. Do not infer missing results."
         case .denied where conditions?.recordRestriction?.needsExactList == true:

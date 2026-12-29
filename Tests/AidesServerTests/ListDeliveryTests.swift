@@ -82,6 +82,21 @@ struct ListDeliveryTests {
         }
     }
 
+    @Test(arguments: [true,false], [true,false])
+    func unresolvedScopeIsNotAnAuthorizationFinding(_ approved: Bool, solo: Bool) async throws {
+        let report = try await SubagentFixture.observe("Can you find a task titled Kite in Notes?",
+            grants:approved ? "both" : "none", solo:solo, clock:.init(), noLookup:!approved) { bytes,_ in
+            let envelope = try #require(JSONSerialization.jsonObject(with:bytes) as? [String:Any])
+            let rules = try #require(envelope["instructions"] as? String)
+            #expect(rules.contains("At least one list was approved for this turn.") == approved)
+            #expect(rules.contains("No list was read.") == approved)
+            #expect(!rules.contains("Next step only.") && !rules.contains(#""spawn""#))
+            return .text("Please clarify the intended source.")
+        }
+        #expect(report.receipts.isEmpty && report.calls.map(\.purpose) == [.reply])
+        #expect(report.status == .completed)
+    }
+
     private actor Receiver {
         let sample: Example
         let direct: Bool
