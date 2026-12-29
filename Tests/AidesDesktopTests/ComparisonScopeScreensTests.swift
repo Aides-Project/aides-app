@@ -109,6 +109,11 @@ struct ComparisonScopeScreensTests {
 
         var changed = initial
         changed.shareAll()
+        try #require(changed.allPartsShared)
+        try await editor("shared", changed)
+        changed.choices[4] = .secondAndMain
+        try #require(!changed.allPartsShared && !changed.hasWithheld)
+        try await editor("no-local", changed)
         changed.choices[4] = .withheld
         try #require(changed.choices.dropLast().allSatisfy { $0 == .checksAndMain })
         try #require(changed.delivery != nil)

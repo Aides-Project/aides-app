@@ -893,6 +893,91 @@ extension SubagentComparisonDesktopTests {
 
                         try await settle { node("comparison-send-once")?.isAccessibilityEnabled?() == false }
                         try snapshot("before")
+                        if ProcessInfo.processInfo.environment["AIDES_COMPARISON_RESELECT"] == "1" {
+                            // All interactions target this test's offscreen panel.
+                            // No global events or actions in another process.
+                            @MainActor func press(_ id: String) async throws {
+                                try await settle { node(id)?.isAccessibilityEnabled?() == true }
+                                let item = try #require(node(id))
+                                try #require(item.accessibilityPerformPress?() == true)
+                            }
+                            @MainActor func pick(_ index: Int, _ row: Int) async throws {
+                                func triggers(_ view: NSView) -> [DesktopPickerTrigger] {
+                                    if let item = view as? DesktopPickerTrigger { return [item] }
+                                    return view.subviews.flatMap { triggers($0) }
+                                }
+                                try await settle { triggers(host).count == 4 }
+                                let entries = triggers(host).sorted {
+                                    let l = $0.convert($0.bounds, to: host).midY
+                                    let r = $1.convert($1.bounds, to: host).midY
+                                    return host.isFlipped ? l < r : l > r
+                                }
+                                let picker = entries[index]
+                                let old = picker.accessibilityValue() as? String
+                                let codes: [UInt16] = [115] + Array(repeating: 125, count: row) + [36]
+                                for code in codes {
+                                    let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber, context: nil,
+                                        characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: code))
+                                    picker.keyDown(with: event)
+                                    for child in panel.childWindows ?? [] {
+                                        child.alphaValue = 0
+                                        child.ignoresMouseEvents = true
+                                    }
+                                }
+                                try await settle { picker.accessibilityValue() as? String != old }
+                                #expect(peer.bodies.isEmpty && accepted == nil)
+                            }
+                            try await press("comparison-scope-share-all")
+                            try await settle { node("comparison-send-once")?.isAccessibilityEnabled?() == true }
+                            try snapshot("shared-parts")
+                            try await press("comparison-scope-reset")
+                            try await settle { node("comparison-send-once")?.isAccessibilityEnabled?() == false }
+                            try await pick(1, 1)
+                            try await pick(2, 0)
+                            try await pick(0, separate ? 0 : 1)
+                            #expect(node("comparison-send-once")?.isAccessibilityEnabled?() == false)
+                            try await pick(3, 4)
+                            try await pick(0, separate ? 1 : 0)
+                            try await settle { node("comparison-scope-destinations") != nil }
+                            try snapshot("reselected")
+                            try await press("comparison-send-once")
+                            try await settle { accepted != nil }
+                            let grant = try #require(accepted)
+                            #expect(grant.withheldIndices == [2] && grant.delivery.separateChecks == separate)
+                            #expect(grant.matchesOriginal(text) && peer.bodies.isEmpty)
+                            let parts = review.draft.slots
+                            let raw = review.draft.originals
+                            #expect(grant.delivery.conditions.map(\.audience) == [.secondAndMain, .firstAndMain])
+                            let first = grant.delivery.question(for: .first)
+                            let second = grant.delivery.question(for: .second)
+                            #expect(first.contains(parts[1]) && first.contains(raw[0]) && !first.contains(parts[0]) && !first.contains(raw[1]))
+                            #expect(second.contains(parts[0]) && second.contains(raw[1]) && !second.contains(parts[1]) && !second.contains(raw[0]))
+                            for part in [parts[0], parts[1]] + raw {
+                                #expect(grant.text.contains(part) && !grant.delivery.question(for: .planning).contains(part))
+                            }
+                            try #require(await peer.send(grant))
+                            #expect(peer.submissions.count == 1 && peer.bodies.allSatisfy { !$0.contains("Cedar719") })
+                            let submission = try #require(peer.submissions.first)
+                            #expect(submission.text == grant.text && submission.selection.delivery == grant.delivery)
+                            // The protocol requires the per-turn lookup switch even
+                            // for comparisons. Ensure there is no tool or source
+                            // grant beyond the original baseline and the reviewed pair.
+                            var baseline = submission.selection
+                            baseline.delivery = nil
+                            try #require(baseline.isolatedComparison)
+                            var expected = review.target.initialSelection(7)
+                            expected.lookup = true
+                            expected.subagents = true
+                            expected.delivery = grant.delivery
+                            let encoder = AppJSON.encoder()
+                            encoder.outputFormatting = .sortedKeys
+                            let actualBytes = try encoder.encode(submission.selection)
+                            let expectedBytes = try encoder.encode(expected)
+                            #expect(actualBytes == expectedBytes)
+                            #expect(review.draft.choices.allSatisfy { $0 == nil } && grant.matchesOriginal(text))
+                            return
+                        }
                         try await settle { node("comparison-scope-originals") != nil }
                         let choice = try #require(node("comparison-scope-originals"))
                         try #require(choice.accessibilityPerformPress?() == true)

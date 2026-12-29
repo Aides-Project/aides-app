@@ -3,7 +3,20 @@ import Foundation
 import SwiftUI
 
 extension ComparisonDraft {
+    var allPartsShared: Bool { !choices.isEmpty && choices.allSatisfy { $0 == .checksAndMain } }
+
     var reviewedSummary: String {
+        if allPartsShared {
+            let count = choices.count
+            let parts = count == 1 ? "the one extra part" : "all \(count) extra parts"
+            let who = separateChecks ? ccText(
+                "The main model and both assistants receive \(parts).",
+                "主答和两位助手都会收到全部 \(count) 段补充。") : ccText(
+                "The main model receives \(parts). If assigned, each assistant does too.",
+                "主答会收到全部 \(count) 段补充。如有分工，每位助手也会收到全部 \(count) 段。")
+            return who + ccText(" To limit who sees a part, change its recipients. Text alone can’t do this.",
+                                "要限制谁能看到，请逐段选择接收方，不能只写在正文里。")
+        }
         let kept = choices.filter { $0 == .withheld }.count
         let sent = choices.count - kept
         let local = kept == 1 ? "1 part stays on this Mac." : "\(kept) parts stay on this Mac."
@@ -62,7 +75,9 @@ struct ComparisonScopeEditor: View {
                 if let block = shown.block {
                     warning(block)
                 } else if let delivery = shown.delivery {
-                    if shown.hasWithheld && !delivery.conditions.isEmpty {
+                    if shown.allPartsShared && shown.mode == .home {
+                        explanation(shown.reviewedSummary)
+                    } else if !shown.allPartsShared && !delivery.conditions.isEmpty {
                         destinations(shown, prefix: prefix)
                     }
                     DisclosureGroup(isExpanded: $expanded) {
@@ -233,13 +248,21 @@ struct ComparisonScopeEditor: View {
         return VStack(alignment: .leading, spacing: 6) {
             Divider()
             heading(ccText("Who gets each part", "补充段落的去向"))
-            explanation(ccText(
-                "The model won’t see parts kept on this Mac or the instructions in them. Check that each step has what it needs.",
-                "仅留本机的段落不会发给模型，模型看不到其中的要求。请核对各项所需的条件是否齐全。"))
+            if shown.hasWithheld {
+                explanation(ccText(
+                    "The model won’t see parts kept on this Mac or the instructions in them. Check that each step has what it needs.",
+                    "仅留本机的段落不会发给模型，模型看不到其中的要求。请核对各项所需的条件是否齐全。"))
+            } else {
+                explanation(ccText(
+                    "The main model also receives each part sent to an assistant. Check the recipients for each part.",
+                    "发给助手的段落也会发给主答。请逐段核对接收方。"))
+            }
             destination(ccText("\(prefix)1 assistant", "\(prefix)1 助手") + optional, shown.partNumbers(for: .first))
             destination(ccText("\(prefix)2 assistant", "\(prefix)2 助手") + optional, shown.partNumbers(for: .second))
             destination(ccText("Main answer", "主答"), shown.partNumbers(for: .answer))
-            destination(ccText("On this Mac only", "仅留本机"), shown.partNumbers(for: nil))
+            if shown.hasWithheld {
+                destination(ccText("On this Mac only", "仅留本机"), shown.partNumbers(for: nil))
+            }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("comparison-scope-destinations")
