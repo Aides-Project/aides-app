@@ -8,13 +8,39 @@ enum ReadOrder {
     private static let decision = #"\b(?:ask|wait|choos(?:e|ing)|pick|select|decide|confirm|approve|permission|go-ahead|approval|confirmation|(?:check|clarify)\s+with\s+(?:me|us))\b"#
     private static let consult = #"(?:问我|问清|等我|让我|(?:跟|向|和)我确认|确认我|我(?:来)?(?:选|确认|批准|同意|点头))"#
 
+    // A prerequisite belongs to an action. A user may state it separately,
+    // before or after the query. A precondition on writing has a different
+    // object, and a question about the result comes after the evidence.
+    private static func needsUserInput(_ sentence: String) -> Bool {
+        let clause = sentence.trimmingCharacters(in: .whitespacesAndNewlines)
+        let reading = clause.range(of:read, options:.regularExpression) != nil ||
+            clause.range(of:inspect, options:.regularExpression) != nil ||
+            clause.contains(/\b(?:lookup|retrieval|inspection|search)\b/)
+        let laterAction = clause.contains(/\b(?:send|publish|edit|pay|delet|writ|chang|sav|updat|shar|post|order|purchas)(?:e|ing|es)?\b|发送|转发|写入|保存|付款|发布|下单|删|改动|修改/)
+        let permission = clause.contains(/\b(?:my|our|user)(?:['’]s)?\s+(?:consent|permission|approval|go[- ]ahead|okay|ok|authorization|confirmation)\b|(?:我(?:们)?的?|本人)(?:明确)?(?:同意|许可|批准|允许|授权|确认|点头|说可以|答应)/)
+        let selection = clause.contains(/\b(?:i|we)(?: have|['’]ve)?\s+(?:pick|choos|chos|select|confirm|approv|consent|decid)(?:e|en|ed)?\b|我(?:们)?(?:来|先)?(?:选|挑|决定|确定)/)
+        let userAction = selection || permission
+        guard userAction else { return false }
+        let required = clause.contains(/\b(?:needs?|needed|requires?|required|necessary|must|subject to|pending|without|until|unless|wait|before|first|prior|after|once|only)\b|等|待|先|须|得|需要|要求|才|前|后|经|允许|未经|没有/)
+        guard required else { return false }
+        if laterAction && !reading && !selection { return false }
+        // An explicit completed read may be followed by a request for
+        // permission for a separate step. Never use that permission to read.
+        if !selection, let after = clause.firstMatch(of: /^(?:after|once)\s+[^,]+,|^(?:先)?(?:查|看|核对|读)完(?:之后|以后|后)?[，,]/),
+           clause[after.range.upperBound...].contains(/^\s*(?:ask|then ask|再问|然后问)/),
+           !clause[after.range.upperBound...].contains(/\b(?:before|until|unless)\b|才(?:能|可)|之前/) {
+            return false
+        }
+        return true
+    }
+
     // The object of "before" matters. Waiting before changing a record
     // does not postpone an independent request to inspect it.
     static func pending(_ direct: String) -> Bool {
         let text = direct.lowercased()
-        guard text.contains(/\b(?:before|first|until|wait|then|hold|after)\b|先|前|再|才|等|待/) else { return false }
         for part in text.split(whereSeparator: { ".!?。！？".contains($0) }) {
             let clause = String(part)
+            if needsUserInput(clause) { return true }
             func found(_ pattern: String) -> Bool {
                 clause.range(of:pattern,options:.regularExpression) != nil
             }
@@ -48,16 +74,16 @@ enum ReadOrder {
         guard let split = end.lastIndex(where: { ".!?;。！？；\n".contains($0) }) ??
                 end.lastIndex(where: { ",，".contains($0) }) else { return nil }
         let suffix = end[end.index(after:split)...].trimmingCharacters(in:.whitespaces).lowercased()
-        guard !suffix.isEmpty, suffix == RecallPolicy.direct(suffix) else { return nil }
+        guard !suffix.isEmpty, suffix == RecallPolicy.direct(suffix), !needsUserInput(suffix) else { return nil }
         let prefix = end[..<split].trimmingCharacters(in:.whitespaces)
         guard !prefix.isEmpty else { return nil }
 
         // Require an explicit order marker and a subordinate question, in
         // either order. No additional sentence, conditional grant, source,
         // or command is consumed as part of that question.
-        let after = #"(?:after(?:wards?| that| (?:you )?(?:have )?(?:the check|checked|read|checking|reading|looking (?:this |it )?up)(?: it)?)|once done|(?:and )?then)"#
+        let after = #"(?:after(?:wards?| that| (?:you )?(?:have )?(?:the check|check|checked|read|checking|reading|looking (?:this |it )?up)(?: it)?)|once done|(?:and )?then)"#
         let question = #"ask(?: me| us)?(?: (?:if|whether) (?:to (?:continue|proceed)|(?:i|we) (?:want|need) [a-z ]{1,64}|(?:it|the [a-z_]+) (?:looks|makes|is|still) [a-z ]{1,48})| what to do next)?"#
-        let completed = #"(?:\#(inspect)|确认)(?:完|到)(?:之|以)?后?"#
+        let completed = #"(?:先)?(?:\#(inspect)|确认)(?:完|到)(?:之|以)?后?"#
         let follow = #"(?:再|然后)?问我(?:还)?(?:(?:是否|要不要|需不需要)[\p{Han}]{1,24}|接下来怎么做)?"#
         func whole(_ pattern: String) -> Bool {
             suffix.range(of:"\\A(?:\(pattern))\\z",options:.regularExpression) != nil

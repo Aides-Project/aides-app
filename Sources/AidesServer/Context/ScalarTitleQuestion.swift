@@ -336,6 +336,11 @@ extension TitleReadIntent {
             query = String(scope.2)
         }
         let action = query.replacing(/^(?:check|see|confirm) (?:whether|if)[ ]/.ignoresCase(), with:"")
+        // Inverted yes/no form. The same subject must still identify
+        // its collection, exact literal and optional address.
+        if let question = action.wholeMatch(of: /does (.+) exist/.ignoresCase()) {
+            return subject(String(question.1), address:address, choices:nil)
+        }
         guard let ask = action.wholeMatch(of: /(?:is there|there(?: is|['’]s)|do (?:I|we) have|see) (?:actually )?(.+)/.ignoresCase()) else { return nil }
         // "There is ..." on its own states a fact. A quoted example cannot
         // provide an action either.
