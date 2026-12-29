@@ -83,9 +83,10 @@ extension HomeOverviewQuery {
 }
 
 extension HomeTurnIntent {
-    /// A role the user explicitly keeps is a precondition, never an
-    /// additional device alias. Consume only a complete separate clause.
-    static func preservedClause(_ text: String) -> (role: HomeOverviewQuery.DeviceRole, rest: String)? {
+    /// A second, complete clause can keep a role or replace a status.
+    /// Neither is a part of the device name. An ordinary state predicate
+    /// without an explicit edit still intersects the previous query.
+    static func deviceModifier(_ text: String) -> (rest: String, role: HomeOverviewQuery.DeviceRole?, status: WorkStatus?)? {
         let clauses = text.split { ",，;；。".contains($0) }
         guard clauses.count == 2 else { return nil }
         let trim = CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters)
@@ -93,12 +94,18 @@ extension HomeTurnIntent {
             let clause = clauses[index].lowercased().trimmingCharacters(in: trim)
             let noun = clause.replacing(/^(?:(?:please )?keep (?:the )?|请?(?:保留|保持))/, with: "")
                 .replacing(/(?: unchanged|不变|照原样)$/, with: "")
-            guard noun != clause, let role = HomeListIntent.roleName(noun.replacing(/(?:的?条件| filter)$/, with: "")) else { continue }
             let rest = clauses[1 - index].trimmingCharacters(in: .whitespacesAndNewlines)
-            guard rest.contains(/(?i)\b(?:origin|target)\b|目标|发起/) else { return nil }
+            guard rest.contains(/(?i)\b(?:origin|target)\b|目标|发起/) else { continue }
             let subject = HomeWorkspaceLanguage.subject(text)
             guard !subject.ambiguous, subject.label == nil else { return nil }
-            return (role, rest)
+            if noun != clause, let role = HomeListIntent.roleName(noun.replacing(/(?:的?条件| filter)$/, with: "")) {
+                return (rest, role, nil)
+            }
+            if rest.lowercased().prefixMatch(of: HomeListIntent.deviceReplacement) != nil,
+               case .status(let states) = HomeListIntent(clause).filterDirective,
+               states.count == 1, let status = states.first {
+                return (rest, nil, status)
+            }
         }
         return nil
     }
