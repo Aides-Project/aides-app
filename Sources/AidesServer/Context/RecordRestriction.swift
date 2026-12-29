@@ -35,12 +35,17 @@ struct RecordRestriction: Equatable, Sendable {
                 token.1.contains(where: \.isNumber) && token.1.contains(where: \.isLetter) &&
                     direct[..<token.range.lowerBound].suffix(80).contains(/\b(?:title of|find|read|show|check|look up)\b|[里中]/.ignoresCase())
             }
-        if specified || bare {
+        let pair = !hasTitle && raw.utf8.count <= 2048 && direct.contains(where: \.isNumber)
+            ? Self.keyAndAddress(direct) : nil
+        if specified || bare || pair != nil {
             kind = .identifier
             let body = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             guard raw.utf8.count <= 2048, raw == direct else { value = ""; return }
             let name: String
-            if bare, !specified, let key = body.wholeMatch(of: /(?:what(?: is|['’]s) the title of |(?:please )?(?:read|show|give|find|check|look up)(?: me)? (?:(?:the )?title of )?)(?:\p{L}+ )?([A-Za-z0-9_-]{2,120}) (?:in|from) ([\p{L}\p{N} _'’-]{1,120}?)(?: and (?:tell|show) me its title)?[.!?]?/.ignoresCase()),
+            if let pair {
+                name = pair.name
+                value = pair.key
+            } else if bare, !specified, let key = body.wholeMatch(of: /(?:what(?: is|['’]s) the title of |(?:please )?(?:read|show|give|find|check|look up)(?: me)? (?:(?:the )?title of )?)(?:\p{L}+ )?([A-Za-z0-9_-]{2,120}) (?:in|from) ([\p{L}\p{N} _'’-]{1,120}?)(?: and (?:tell|show) me its title)?[.!?]?/.ignoresCase()),
                key.1.contains(where: \.isLetter), key.1.contains(where: \.isNumber),
                !body.contains(/\b(?:not|never|if|or|without)\b/.ignoresCase()) {
                 name = String(key.2)
@@ -135,9 +140,9 @@ struct RecordRestriction: Equatable, Sendable {
                 tail = String(title.1)
             }
             let address = marker.output.contains("叫") ? raw[...marker.range.lowerBound] : lead
-            if address.contains(/[查找读]|调出/),
-               let location = address.wholeMatch(of: /请?(?:从|在|查找|找(?:一下)?|查(?:一下)?)\s*([^。，、；\n]{1,120}?)\s*[里中]\s*(?:[只仅]?(?:查找|查[看阅询]?|读取?|调出)(?:一下)?)?\s*/) {
-                let label = String(location.1)
+            if let location = address.wholeMatch(of: /请?(?:[只仅]|单独)?(从|在|查找|找(?:一下)?|查(?:一下)?)\s*([^。，、；\n]{1,120}?)\s*[里中]\s*((?:[只仅]|单独)?(?:查找|查[看阅询]?|读取?|调出)(?:一下)?)?\s*/),
+               (location.1 == "从" || location.1 == "在") == (location.3 != nil) {
+                let label = String(location.2)
                 lists.removeAll { !Self.names($0, label) }
                 addressed = true
                 lead = lead.prefix(0)
@@ -219,6 +224,26 @@ struct RecordRestriction: Equatable, Sendable {
                 command.wholeMatch(of: /(?:please )?(?:find|read|check|show|look up)(?: only)?(?: the)?(?: (?:entry|record|item))?/.ignoresCase()) != nil)
     }
 
+    // A key and its source can occupy separate clauses. Neither clause
+    // alone authorizes anything; the pair still uses the same address,
+    // grant, schema and exact ids checks as a single-clause request.
+    private static func keyAndAddress(_ text: String) -> (name: String, key: String)? {
+        let clauses = text.split(omittingEmptySubsequences: false, whereSeparator: { ",，;；".contains($0) })
+        guard clauses.count == 2 else { return nil }
+        let left = clauses[0].trimmingCharacters(in: .whitespaces)
+        let right = clauses[1].trimmingCharacters(in: .whitespaces)
+        if let source = left.wholeMatch(of: /(?:in|from)\s+(.{1,120})/.ignoresCase()),
+           let key = right.wholeMatch(of: /(?:please )?(?:find|read|show|check|look up) ([a-z0-9_-]{2,120})(?: and (?:tell|show)(?: me)? its title)?[.?]?/.ignoresCase()),
+           key.1.contains(where: \.isLetter), key.1.contains(where: \.isNumber) {
+            return (String(source.1), String(key.1))
+        }
+        if let key = left.wholeMatch(of: /(?:我只?(?:知道|记得))?编号\s*[为是:：=]?\s*([a-zA-Z0-9_-]{1,120})/),
+           let source = right.wholeMatch(of: /(?:请|能|可以)?[从在]\s*(.{1,120}?)\s*(?:帮我)?查(?:一下|看|到)?(?:这\p{L}的)?标题吗?[。？?]?/) {
+            return (String(source.1), String(key.1))
+        }
+        return nil
+    }
+
     // A selector can be clear enough to rule out an arbitrary page even
     // when its source, operator or value could not be resolved. This path
     // can only decline a read. It never invents a filter from a phrase.
@@ -263,11 +288,10 @@ struct RecordRestriction: Equatable, Sendable {
            area.caseInsensitiveCompare(String(label[split.range.upperBound...])) == .orderedSame {
             return list(String(label[..<split.range.lowerBound]))
         }
-        if let split = label.firstMatch(of: /(?:['’]s\s+|\s*的\s*)/.ignoresCase()),
-           area.caseInsensitiveCompare(String(label[..<split.range.lowerBound])) == .orderedSame {
-            return list(String(label[split.range.upperBound...]))
-        }
-        return false
+        guard let owner = label.range(of: area, options: [.anchored, .caseInsensitive]),
+              let split = label[owner.upperBound...].prefixMatch(of: /(?:['’]s\s+|\s*[的里中]\s*)/.ignoresCase())
+        else { return false }
+        return list(String(label[split.range.upperBound...]))
     }
 
     // A change of key has no authority of its own. Retain the exact
