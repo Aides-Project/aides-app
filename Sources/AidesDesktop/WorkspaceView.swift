@@ -33,7 +33,7 @@ struct WorkspaceView: View {
     @ViewState private var documentRequest: ChatDocumentRequest?
     @ViewState private var drafts: [UUID: String] = [:]
     // Window-local only. Never restore withheld text as a queued follow-up.
-    @ViewState private var comparisonOriginals: [UUID: [String]] = [:]
+    @ViewState private var comparisonOriginals: [UUID: [ComparisonOriginal]] = [:]
     @ViewState private var comparisonGuards: [UUID: ComparisonDraftGuard] = [:]
     @ViewState private var draftDestinations: [UUID: ChatView.DraftDestination] = [:]
     @ViewState private var draftAttachments: [UUID: [ChatFileAttachment]] = [:]
@@ -930,7 +930,7 @@ struct WorkspaceView: View {
                                    draftID: pendingChat.id, approval: approval),
               workspace.workspaceResetRevision == revision else { return }
         if let original, approval.comparison?.hasWithheld == true {
-            comparisonOriginals[id, default: []].append(original)
+            comparisonOriginals[id, default: []].append(protection.copy(original))
         }
         let latest = drafts.removeValue(forKey: pendingChat.id) ?? original ?? message
         let remainingGuard = comparisonGuards.removeValue(forKey: pendingChat.id)

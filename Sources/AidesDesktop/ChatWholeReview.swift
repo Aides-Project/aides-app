@@ -1,13 +1,37 @@
 import AidesCore
 import SwiftUI
 
+/// The original is held only in this window. No permission survives restoration.
+struct ComparisonOriginal {
+    let text: String
+    let withheld: [Int]
+}
+
 /// This marker belongs to the editor and survives changes of recipient,
 /// selection and text. It carries no permission or original material.
 struct ComparisonDraftGuard: Equatable {
     private(set) var id: UUID?
     var active: Bool { id != nil }
     mutating func protect() { if id == nil { id = UUID() } }
-    mutating func release() { id = nil }
+    private var lastDigest: Data?
+    private var withheld = [Int]()
+
+    mutating func remember(_ grant: ChatComparisonGrant) {
+        lastDigest = grant.originalDigest
+        withheld = grant.withheldIndices
+    }
+
+    func copy(_ text: String) -> ComparisonOriginal {
+        .init(text: text, withheld: lastDigest == ChatComparisonReview.digest(text) ? withheld : [])
+    }
+
+    mutating func restore(_ original: ComparisonOriginal) {
+        id = UUID()
+        lastDigest = ChatComparisonReview.digest(original.text)
+        withheld = original.withheld
+    }
+
+    mutating func release() { self = Self() }
 
     func accepts(_ approval: ChatSubmissionApproval, original: String) -> Bool {
         if let whole = approval.whole {
@@ -28,11 +52,13 @@ struct ChatWholeReview: Identifiable {
     let approval: ChatSubmissionApproval
     let baseline: ChatReviewBaseline
     let recipient: String
+    let withheldRanges: [Range<String.Index>]
+    let displayed: String
 
     init?(guardID: UUID?, original: String, target: ChatTurnTarget, approval: ChatSubmissionApproval,
-          selection: TurnSelection?, recipient: String, localHost: Bool) {
+          selection: TurnSelection?, recipient: String, localHost: Bool, previouslyWithheld: [Int] = []) {
         guard let guardID, !original.trimmed.isEmpty, approval.comparison == nil, approval.whole == nil,
-              approval.draft == nil,
+              approval.draft == nil, !ModelInputAudience.isRestricted(original, planning: false),
               (target.route.kind.isLocal && localHost) || !CloudDeliveryRestriction.applies(to: original) else { return nil }
         if var remainder = selection {
             remainder.lookup = false
@@ -40,6 +66,21 @@ struct ChatWholeReview: Identifiable {
         }
         self.guardID = guardID
         self.original = original
+        let display = original.trimmed
+        self.displayed = display
+        var cursor = display.startIndex
+        var ranges = [Range<String.Index>]()
+        if !previouslyWithheld.isEmpty, let pair = ComparisonDraft.inline(display) {
+            for (i, fragment) in pair.slots.enumerated() {
+                guard let range = display.range(of: fragment, options: .literal, range: cursor..<display.endIndex) else {
+                    ranges.removeAll()
+                    break
+                }
+                if previouslyWithheld.contains(i) { ranges.append(range) }
+                cursor = range.upperBound
+            }
+        }
+        self.withheldRanges = ranges
         self.target = target
         self.approval = approval
         baseline = ChatReviewBaseline(selection)
@@ -106,6 +147,21 @@ struct ChatWholeReviewSheet: View {
     @ViewState private var grant: ChatWholeGrant?
     @ViewState private var checked = false
 
+    private var fullText: AttributedString {
+        var result = AttributedString()
+        var cursor = review.displayed.startIndex
+        for range in review.withheldRanges {
+            result.append(AttributedString(review.displayed[cursor..<range.lowerBound]))
+            var part = AttributedString(review.displayed[range])
+            part.inlinePresentationIntent = .stronglyEmphasized
+            part.underlineStyle = .single
+            result.append(part)
+            cursor = range.upperBound
+        }
+        result.append(AttributedString(review.displayed[cursor...]))
+        return result
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(ccText("Review the full draft", "核对整份原稿")).desktopUIFont(.headline)
@@ -114,8 +170,16 @@ struct ChatWholeReviewSheet: View {
                 "This model will receive all text below, including anything previously left out. Only this message will be used, without subtasks.",
                 "该模型将收到下方全部文字，包括先前未发送的内容。仅使用本条消息，不分配子任务。"))
                 .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+            if !review.withheldRanges.isEmpty {
+                let count = review.withheldRanges.count
+                Text(verbatim: ccText(
+                    count == 1 ? "The underlined part previously stayed on this Mac." : "\(count) underlined parts previously stayed on this Mac.",
+                    "全文包含先前仅留本机的 \(count) 段，已加下划线。"))
+                    .desktopUIFont(.callout, weight: .medium).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("comparison-whole-withheld")
+            }
             ScrollView {
-                Text(verbatim: review.original.trimmed).textSelection(.enabled)
+                Text(fullText).textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             if !current {
@@ -125,10 +189,10 @@ struct ChatWholeReviewSheet: View {
                     .foregroundStyle(DesktopWarning())
             }
             SettingsActions {
-                Button(ccText("Keep draft", "保留草稿")) { decide(nil) }
+                Button(ccText("Back to edit", "返回修改")) { decide(nil) }
                     .keyboardShortcut(.cancelAction)
                     .accessibilityIdentifier("comparison-whole-keep")
-                Button(ccText("Send full draft once", "本次发送整稿")) {
+                Button(ccText("Confirm and send full text", "确认并发送全文")) {
                     if current, let grant { decide(grant) }
                 }
                 .disabled(!current || grant == nil)

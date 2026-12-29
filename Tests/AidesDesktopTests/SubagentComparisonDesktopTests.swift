@@ -85,6 +85,37 @@ struct SubagentComparisonDesktopTests {
         }
     }
 
+    @Test func changingMethodRequiresTheHostCapabilityAndKeepsExcludedPartsLocal() async throws {
+        try await isolated { peer in
+            let originalReview = try peer.review(original)
+            var choice = originalReview.draft
+            choice.choices = [.main, .checksAndMain, .withheld]
+            let automatic = try #require(ChatComparisonGrant(originalReview, edited: choice))
+            choice.separateChecks = true
+            #expect(ChatComparisonGrant(originalReview, edited: choice) == nil)
+            let supported = try peer.review(original, supported: true)
+            let requested = try #require(ChatComparisonGrant(supported, edited: choice))
+            #expect(requested.text.utf8.elementsEqual(automatic.text.utf8))
+            #expect(requested.delivery != automatic.delivery)
+            var kept = ComparisonDraftGuard()
+            kept.protect()
+            kept.remember(requested)
+            let restored = kept.copy(original)
+            #expect(restored.withheld == [2])
+            #expect(kept.copy(original + "!").withheld.isEmpty)
+            kept.release()
+            kept.restore(restored)
+            #expect(await peer.send(requested))
+            let input = try #require(peer.submissions.first)
+            #expect(input.selection.delivery?.separateChecks == true)
+            #expect(peer.bodies.allSatisfy { !$0.contains("Cedar719") && !$0.contains("withheldIndices") })
+            let review = try #require(ChatWholeReview(guardID: kept.id, original: original, target: supported.target,
+                approval: supported.approval, selection: nil, recipient: supported.recipient, localHost: false,
+                previouslyWithheld: kept.copy(original).withheld))
+            #expect(review.withheldRanges.map { String(review.displayed[$0]) } == ["Memo Cedar719."])
+        }
+    }
+
     @Test func unapprovedReplacementsAndChangedRecipientsCannotSend() async throws {
         try await isolated { peer in
             let review = try peer.review(original)
@@ -168,6 +199,7 @@ struct SubagentComparisonDesktopTests {
             if newChat { workspace.turnSelections[chat] = nil }
             #expect(whole("仅本机。\n" + original) == nil)
             #expect(whole("Local processing only.\n" + original) == nil)
+            #expect(whole("不要让主模型看见附记。\n" + original) == nil)
             let pending = try #require(whole(original))
             let oldHost = ContextOptions(revision: 7, items: [])
             #expect(ChatWholeGrant(pending, options: oldHost) == nil)
@@ -309,8 +341,9 @@ struct SubagentComparisonDesktopTests {
         workspace.testingAppleRegistry = { AppleServiceRegistry([]) }
     }
 
-    func review(_ original: String) throws -> ChatComparisonReview {
-        let draft = try #require(ComparisonDraft.inline(original))
+    func review(_ original: String, supported: Bool = false, separate: Bool = false) throws -> ChatComparisonReview {
+        var draft = try #require(ComparisonDraft.inline(original))
+        draft.separateChecks = separate
         let target = try #require(ChatTurnTarget(workspace, chat: chat, model: model))
         var selection = target.initialSelection(7)
         selection.lookup = true
@@ -318,7 +351,8 @@ struct SubagentComparisonDesktopTests {
         workspace.turnSelections[chat.id] = selection
         workspace.chatRoutesSeen[chat.id] = target.route
         return ChatComparisonReview(draft: draft, target: target, approval: workspace.submissionApproval(for: chat),
-            recipient: state.billingLabel(for: model), selection: ChatReviewBaseline(selection),
+            recipient: model.name + "\n" + state.billingLabel(for: model), supportsSeparateChecks: supported,
+            selection: ChatReviewBaseline(selection),
             originalDigest: ChatComparisonReview.digest(original))
     }
 
@@ -433,79 +467,105 @@ extension SubagentComparisonDesktopTests {
                 localization.language = locale
                 let zh = locale == .simplifiedChinese
                 let scheme = zh ? ColorScheme.light : .dark
-                let prefix = zh ? "zh-light" : "en-dark"
                 let type = DesktopTypography(ui: 19)
-                try await isolated { peer in
-                    let text = zh ? "比较两份报价。\n上限为 520 元。\n备注 Cedar719。\n报价甲：32 席合计 448 元。\n报价乙：30 席合计 510 元。" : original
-                    let review = try peer.review(text)
-                    var accepted: ChatComparisonGrant?
-                    let size = CGSize(width: 368, height: 702)
-                    let root = ChatComparisonReviewSheet(review: review, current: true) { accepted = $0 }
-                        .frame(width: size.width, height: size.height)
-                        .background(DesktopSurface.content(in: scheme))
-                        .desktopColors().defaultAppStorage(preferences)
-                        .environment(\.desktopTypography, type)
-                        .environment(\.colorScheme, scheme)
-                        .environment(\.locale, L10n.locale)
-                        .font(type.uiFont(.body))
-                    let host = NSHostingView(rootView: root)
-                    let panel = NSPanel(contentRect: CGRect(origin: .zero, size: size),
-                                        styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
-                    panel.isReleasedWhenClosed = false
-                    panel.alphaValue = 0
-                    panel.ignoresMouseEvents = true
-                    panel.appearance = NSAppearance(named: zh ? .aqua : .darkAqua)
-                    panel.contentView = host
-                    panel.orderBack(nil)
-                    defer { panel.close() }
+                for separate in [false, true] {
+                    let prefix = (zh ? "zh-light" : "en-dark") + (separate ? "-separate" : "")
+                    try await isolated { peer in
+                        let text = zh ? "比较两份报价。\n上限为 520 元。\n备注 Cedar719。\n报价甲：32 席合计 448 元。\n报价乙：30 席合计 510 元。" : original
+                        let review = try peer.review(text, supported: true, separate: separate)
+                        var accepted: ChatComparisonGrant?
+                        let size = CGSize(width: 368, height: 702)
+                        let root = ChatComparisonReviewSheet(review: review, current: true) { accepted = $0 }
+                            .frame(width: size.width, height: size.height)
+                            .background(DesktopSurface.content(in: scheme))
+                            .desktopColors().defaultAppStorage(preferences)
+                            .environment(\.desktopTypography, type)
+                            .environment(\.colorScheme, scheme)
+                            .environment(\.locale, L10n.locale)
+                            .font(type.uiFont(.body))
+                        let host = NSHostingView(rootView: AnyView(root))
+                        let panel = NSPanel(contentRect: CGRect(origin: .zero, size: size),
+                                            styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+                        panel.isReleasedWhenClosed = false
+                        panel.alphaValue = 0
+                        panel.ignoresMouseEvents = true
+                        panel.appearance = NSAppearance(named: zh ? .aqua : .darkAqua)
+                        panel.contentView = host
+                        panel.orderBack(nil)
+                        defer { panel.close() }
 
-                    @MainActor func node(_ id: String) -> AnyObject? {
-                        let application = AXUIElementCreateApplication(getpid())
-                        var windows: CFTypeRef?
-                        _ = AXUIElementCopyAttributeValue(application, kAXWindowsAttribute as CFString, &windows)
-                        _ = host.accessibilityHitTest(panel.convertPoint(toScreen: .init(x: 20, y: 20)))
-                        var seen = Set<ObjectIdentifier>(), pending: [AnyObject] = [host]
-                        while let item = pending.popLast(), seen.count < 1200 {
-                            guard seen.insert(ObjectIdentifier(item)).inserted else { continue }
-                            if item.accessibilityIdentifier?() == id { return item }
-                            pending += (item.accessibilityChildren?() ?? []).map { $0 as AnyObject }
+                        @MainActor func node(_ id: String) -> AnyObject? {
+                            let application = AXUIElementCreateApplication(getpid())
+                            var windows: CFTypeRef?
+                            _ = AXUIElementCopyAttributeValue(application, kAXWindowsAttribute as CFString, &windows)
+                            _ = host.accessibilityHitTest(panel.convertPoint(toScreen: .init(x: 20, y: 20)))
+                            var seen = Set<ObjectIdentifier>(), pending: [AnyObject] = [host]
+                            while let item = pending.popLast(), seen.count < 1200 {
+                                guard seen.insert(ObjectIdentifier(item)).inserted else { continue }
+                                if item.accessibilityIdentifier?() == id { return item }
+                                pending += (item.accessibilityChildren?() ?? []).map { $0 as AnyObject }
+                            }
+                            return nil
                         }
-                        return nil
-                    }
 
-                    @MainActor func settle(_ ready: @MainActor () -> Bool) async throws {
-                        for _ in 0..<40 {
-                            try await Task.sleep(for: .milliseconds(60))
-                            host.layoutSubtreeIfNeeded()
-                            if ready() { return }
+                        @MainActor func settle(_ ready: @MainActor () -> Bool) async throws {
+                            for _ in 0..<40 {
+                                try await Task.sleep(for: .milliseconds(60))
+                                host.layoutSubtreeIfNeeded()
+                                if ready() { return }
+                            }
+                            try #require(ready())
                         }
-                        try #require(ready())
-                    }
 
-                    @MainActor func snapshot(_ suffix: String) throws {
-                        try #require(host.bounds.size == size)
-                        let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-                        host.cacheDisplay(in: host.bounds, to: bitmap)
-                        let data = try #require(bitmap.representation(using: .png, properties: [:]))
-                        try data.write(to: folder.appending(path: "\(prefix)-\(suffix).png"), options: .atomic)
-                    }
+                        @MainActor func snapshot(_ suffix: String) throws {
+                            try #require(host.bounds.size == size)
+                            let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+                            host.cacheDisplay(in: host.bounds, to: bitmap)
+                            let data = try #require(bitmap.representation(using: .png, properties: [:]))
+                            try data.write(to: folder.appending(path: "\(prefix)-\(suffix).png"), options: .atomic)
+                        }
 
-                    try await settle { node("comparison-send-once")?.isAccessibilityEnabled?() == false }
-                    try snapshot("before")
-                    try await settle { node("comparison-scope-originals") != nil }
-                    let choice = try #require(node("comparison-scope-originals"))
-                    try #require(choice.accessibilityPerformPress?() == true)
-                    try await settle { node("comparison-send-once")?.isAccessibilityEnabled?() == true }
-                    #expect(accepted == nil && peer.bodies.isEmpty)
-                    try snapshot("approved")
-                    let button = try #require(node("comparison-send-once"))
-                    try #require(button.accessibilityPerformPress?() == true)
-                    try await settle { accepted != nil }
-                    let grant = try #require(accepted)
-                    #expect(grant.hasWithheld && !grant.text.contains("Cedar719"))
-                    #expect(grant.delivery.conditions.isEmpty)
-                    #expect(await peer.send(grant))
-                    #expect(peer.submissions.count == 1 && peer.bodies.allSatisfy { !$0.contains("Cedar719") })
+                        try await settle { node("comparison-send-once")?.isAccessibilityEnabled?() == false }
+                        try snapshot("before")
+                        try await settle { node("comparison-scope-originals") != nil }
+                        let choice = try #require(node("comparison-scope-originals"))
+                        try #require(choice.accessibilityPerformPress?() == true)
+                        try await settle { node("comparison-send-once")?.isAccessibilityEnabled?() == true }
+                        #expect(accepted == nil && peer.bodies.isEmpty)
+                        try snapshot("approved")
+                        let button = try #require(node("comparison-send-once"))
+                        try #require(button.accessibilityPerformPress?() == true)
+                        try await settle { accepted != nil }
+                        let grant = try #require(accepted)
+                        #expect(grant.hasWithheld && !grant.text.contains("Cedar719"))
+                        #expect(grant.delivery.conditions.isEmpty)
+                        #expect(await peer.send(grant))
+                        #expect(peer.submissions.count == 1 && peer.bodies.allSatisfy { !$0.contains("Cedar719") })
+                        #expect(grant.delivery.separateChecks == separate)
+                        if separate {
+                            let whole = try #require(ChatWholeReview(guardID: UUID(), original: text, target: review.target,
+                                approval: review.approval, selection: nil, recipient: review.recipient,
+                                localHost: false, previouslyWithheld: grant.withheldIndices))
+                            var full: ChatWholeGrant?
+                            let screen = ChatWholeReviewSheet(review: whole, current: true, load: {
+                                ContextOptions(revision: 7, items: [], supportsMessageOnly: true)
+                            }, decide: { full = $0 })
+                                .frame(width: size.width, height: size.height)
+                                .background(DesktopSurface.content(in: scheme))
+                                .desktopColors().defaultAppStorage(preferences)
+                                .environment(\.desktopTypography, type)
+                                .environment(\.colorScheme, scheme)
+                                .environment(\.locale, L10n.locale)
+                                .font(type.uiFont(.body))
+                            host.rootView = AnyView(screen)
+                            try await settle { node("comparison-whole-confirm")?.isAccessibilityEnabled?() == true }
+                            try snapshot("whole")
+                            #expect(full == nil && peer.submissions.count == 1)
+                            let back = try #require(node("comparison-whole-keep"))
+                            try #require(back.accessibilityPerformPress?() == true)
+                            #expect(full == nil && peer.submissions.count == 1)
+                        }
+                    }
                 }
             }
         }

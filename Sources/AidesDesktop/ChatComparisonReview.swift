@@ -48,7 +48,8 @@ struct ChatComparisonGrant: Equatable {
     private let draftApproval: ApprovalMode?
     let originalDigest: Data
     let delivery: ComparisonDelivery
-    let hasWithheld: Bool
+    let withheldIndices: [Int]
+    var hasWithheld: Bool { !withheldIndices.isEmpty }
     var text: String { delivery.question(for: .answer) }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
@@ -71,7 +72,7 @@ struct ChatComparisonGrant: Equatable {
         baseline = review.selection
         originalDigest = review.originalDigest
         delivery = result
-        hasWithheld = edited.hasWithheld
+        withheldIndices = edited.choices.indices.filter { edited.choices[$0] == .withheld }
     }
 
     func matchesApproval(_ approval: ChatSubmissionApproval) -> Bool {

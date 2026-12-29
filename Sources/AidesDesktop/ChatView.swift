@@ -9,14 +9,14 @@ struct ChatView: View {
     @Binding var draftAttachments: [ChatFileAttachment]
     let composition: Composition?
     var draftDestination: Binding<DraftDestination?>? = nil
-    var comparisonOriginals: Binding<[String]>? = nil
+    var comparisonOriginals: Binding<[ComparisonOriginal]>? = nil
     var comparisonGuard: Binding<ComparisonDraftGuard>? = nil
     @ViewState private var localGuard = ComparisonDraftGuard()
     @ViewState private var wholeReview: ChatWholeReview?
     private var protection: Binding<ComparisonDraftGuard> { comparisonGuard ?? $localGuard }
-    @ViewState private var localOriginals = [String]()
+    @ViewState private var localOriginals = [ComparisonOriginal]()
     @ViewState private var comparisonReview: ChatComparisonReview?
-    private var originals: Binding<[String]> { comparisonOriginals ?? $localOriginals }
+    private var originals: Binding<[ComparisonOriginal]> { comparisonOriginals ?? $localOriginals }
     var homeDraft: HomeTaskDraft? = nil
     private var homeEdit: ChatFollowUpTarget? { homeDraft?.target }
     var finishHomeEdit: (Bool) -> Void = { _ in }
@@ -227,6 +227,7 @@ struct ChatView: View {
                 guard canApprove(review) else { workspace.error = ChatComparisonReview.changed; return }
                 var approval = review.approval
                 approval.comparison = grant
+                protection.wrappedValue.remember(grant)
                 submitDraft(approval)
             }
             .id(review.id)
@@ -567,7 +568,7 @@ struct ChatView: View {
                 Button(draft.isEmpty ? ccText("Finish reviewing empty draft", "结束空草稿复核") :
                         ccText("Keep draft on this Mac", "将草稿留在本机")) {
                     guard !workspace.isWorking, protection.wrappedValue.active else { return }
-                    if !draft.isEmpty { originals.wrappedValue.append(draft) }
+                    if !draft.isEmpty { originals.wrappedValue.append(protection.wrappedValue.copy(draft)) }
                     // Putting this comparison aside must not move its
                     // one-turn permission to a different message.
                     if workspace.turnSelections[chat.id]?.isolatedComparison == true {
@@ -582,8 +583,9 @@ struct ChatView: View {
             } else if idle, homeEdit == nil, draft.isEmpty, draftAttachments.isEmpty, !originals.wrappedValue.isEmpty {
                 Button(ccText("Restore original draft including unsent text", "取回本机原稿（含未发送内容）")) {
                     guard draft.isEmpty, pendingReply == nil, !originals.wrappedValue.isEmpty else { return }
-                    protection.wrappedValue.protect()
-                    composerText.wrappedValue = originals.wrappedValue.removeLast()
+                    let restored = originals.wrappedValue.removeLast()
+                    protection.wrappedValue.restore(restored)
+                    composerText.wrappedValue = restored.text
                 }
                 .desktopLink()
                 .disabled(workspace.isWorking)
@@ -746,7 +748,7 @@ struct ChatView: View {
                     guard draftAttachments.isEmpty,
                           workspace.retainedComparison(in: chat.id, request: request, matches: draft),
                           workspace.dismissSubmission(in: chat.id, request: request) else { return }
-                    originals.wrappedValue.append(draft)
+                    originals.wrappedValue.append(protection.wrappedValue.copy(draft))
                     draft = ""
                     protection.wrappedValue.release()
                 } else {
@@ -1148,7 +1150,8 @@ struct ChatView: View {
                   workspace.canUseMessageOnly(in: chat.id, attached: !draftAttachments.isEmpty),
                   let review = ChatWholeReview(guardID: protection.wrappedValue.id, original: draft,
                       target: target, approval: approval, selection: workspace.turnSelections[chat.id],
-                      recipient: recipient, localHost: workspace.isLocalMode) else {
+                      recipient: recipient, localHost: workspace.isLocalMode,
+                      previouslyWithheld: protection.wrappedValue.copy(draft).withheld) else {
                 workspace.error = ccText(
                     "Draft kept. To send it whole, clear other sources and subtasks and check whether it requires a local model.",
                     "草稿已保留。若要发送整稿，请取消其他来源和子任务，并检查是否要求在本机处理。")
@@ -1185,7 +1188,7 @@ struct ChatView: View {
             ) {
                 if approval.comparison?.hasWithheld == true {
                     guard session == ChatSession(workspace) else { return }
-                    originals.wrappedValue.append(original)
+                    originals.wrappedValue.append(marker.copy(original))
                 }
                 if marker == protection.wrappedValue, draft.utf8.elementsEqual(original.utf8) {
                     draft = ""
