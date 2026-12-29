@@ -139,7 +139,14 @@ struct SubscriptionRecall {
             emit(.tiedNames)
             return nil
         }
-        let address = strongest.count == 1 ? strongest.keys.first.flatMap { QualifiedSubject($0, question: question) } : nil
+        // A repeated predicate can lengthen a lexical hit past the end
+        // of the property. Resolve the address from the question before
+        // comparing statements, never from part of the selected value.
+        let addressed = QualifiedSubject(personalQuestion: question)
+        let address = addressed ?? (strongest.count == 1 ? strongest.keys.first.flatMap { QualifiedSubject($0, question: question) } : nil)
+        if let addressed {
+            winner = Set(candidates.compactMap { $0.value.contains(addressed.address) ? $0.key : nil })
+        }
         if let address {
             guard let verified = address.slots(exact: winner, hits: candidates.keys, in: turns, order: order) else {
                 emit(.uncertainRevision)
@@ -207,6 +214,14 @@ struct SubscriptionRecall {
         let name: String
         let field: String
         var address: String { name + "的" + field }
+
+        init?(personalQuestion question: String) {
+            guard let pair = question.prefixMatch(of:
+                /^我(?:们)?对(\p{Han}{2,16})的(\p{Han}{2,12}?)(?:最后|最终)(?:是)?(?:怎么|如何)?(?:定|选|决定)/),
+                  !pair.1.contains(/[的和与或]/), !pair.2.contains(/[的和与或]/) else { return nil }
+            name = String(pair.1)
+            field = String(pair.2)
+        }
 
         init?(_ span: [String], question: String) {
             guard question.contains(/我(?:们)?[^。！？?，,]{0,12}(?:选|定|决定)/),
