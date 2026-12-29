@@ -240,7 +240,7 @@ def verified_summary(root, requests):
     return summary
 
 
-def verified_diagnostic(root, requests, *, comparison=False):
+def verified_diagnostic(root, requests, *, comparison=False, team=False):
     # Never echo diagnostic.json. Only constrained enums, counts and flags may leave the session.
     row = json.loads(read_file(root, "diagnostic.json"))
     if not isinstance(row, dict) or type(row.get("dispatched")) is not int or row["dispatched"] != len(requests):
@@ -252,6 +252,10 @@ def verified_diagnostic(root, requests, *, comparison=False):
                 or row["source"] not in ("S1", "S2") or row["stage"] not in ("restricted", "notFound")):
             raise SystemExit("Invalid Home source receipt.")
         return Diagnostic(kind, dispatched=0, source=row["source"], stage=row["stage"])
+    if kind == "delegationDeclined":
+        if not (comparison and team) or requests or set(row) != {"kind", "frames", "dispatched"}:
+            raise SystemExit("Invalid Home delegation refusal.")
+        return Diagnostic(kind, dispatched=0)
     if kind in ("grantRejected", "sourceConflict", "notAdmitted", "notClaimed"):
         if requests or set(row) != {"kind", "frames", "dispatched"}:
             raise SystemExit("Invalid admission receipt.")
@@ -357,7 +361,7 @@ def monitor(child, path, timeout, show_bodies, *, api=False, realtime=False, no_
         if "diagnostic.json" in files:
             if "summary.json" in files or home.read_file(root, "started.txt") != b"started":
                 raise SystemExit("Conflicting or unbound reports.")
-            raise verified_diagnostic(root, requests, comparison=comparison is not None)
+            raise verified_diagnostic(root, requests, comparison=comparison is not None, team=mode.get("team", False))
         summary = verified_summary(root, requests)
         if summary.get("route", "subscription") != ("openai" if api else "subscription"):
             raise SystemExit("The reported route differs from this run.")
@@ -366,6 +370,29 @@ def monitor(child, path, timeout, show_bodies, *, api=False, realtime=False, no_
         if comparison:
             summary["comparisonSteps"] = steps
         return summary
+
+
+def verify_comparison_record(summary, steps, team):
+    # The reopened host alone certifies what reached synthesis. Check for
+    # contradictions with observed traffic, never infer a missing record.
+    record = summary.get("comparisonRecord")
+    if record is None:
+        return
+    if (summary["status"] != "completed" or not isinstance(summary.get("answer"), str)
+            or summary.get("withdrawn") is not None or steps[-1] != "answer"
+            or record not in ("direct", "solo", "firstOnly", "secondOnly", "both", "noneReturned")
+            or (record == "direct") != (not team) or (record == "solo" and steps != ["planner", "answer"])):
+        raise SystemExit("Invalid Home comparison record.")
+    required = {"answer"}
+    if team:
+        required.add("planner")
+    if record in ("firstOnly", "both"):
+        required.add("S1")
+    if record in ("secondOnly", "both"):
+        required.add("S2")
+    received = {role for role, frame in zip(steps, summary["frames"]) if frame["status"] == "ok"}
+    if not required.issubset(received):
+        raise SystemExit("Missing delivery for the Home comparison record.")
 
 
 def verify_home(summary, args):
@@ -384,6 +411,7 @@ def verify_home(summary, args):
     if (steps[0] != ("planner" if args.subagents else "answer") or len(steps) != len(set(steps))
             or ("answer" in steps and steps[-1] != "answer")):
         raise SystemExit("Unexpected Home comparison sequence.")
+    verify_comparison_record(summary, steps, args.subagents)
     withdrawn = summary.get("withdrawn")
     if withdrawn is not None:
         if (withdrawn != args.withdraw or summary.get("answer") is not None or sent != 3

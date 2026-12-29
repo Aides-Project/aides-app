@@ -289,6 +289,14 @@ final class OfflineSubagentSession: Sendable {
         try root.publish(AppJSON.encoder().encode(row), as: "diagnostic.json")
     }
 
+    func declinedHomeDelegation() throws {
+        guard comparison?.team == true,
+              state.withLock({ $0.frames.isEmpty && $0.waiting == 0 && !$0.invalid })
+        else { throw Failure.invalidSession }
+        let result = Diagnostic(kind: "delegationDeclined", status: nil, pairedReply: nil, dispatched: 0, frames: [])
+        try root.publish(AppJSON.encoder().encode(result), as: "diagnostic.json")
+    }
+
     func rejected(_ issue: SubagentFixture.AdmissionFailure) throws {
         guard state.withLock({ $0.frames.isEmpty }) else { throw Failure.invalidSession }
         let result = Diagnostic(kind: issue.rawValue, status: nil, pairedReply: nil, dispatched: 0, frames: [])

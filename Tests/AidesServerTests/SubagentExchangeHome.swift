@@ -5,6 +5,7 @@ import AidesCore
 import Foundation
 import Synchronization
 import Testing
+import struct Vapor.Abort
 
 struct HomeSourceFailure: Error {
     enum Stage: String { case restricted, notFound }
@@ -30,6 +31,7 @@ struct OfflineHomeReport: Encodable {
     let taskID: UUID
     let status: WorkStatus
     let answer: String?
+    let comparisonRecord: HomeComparisonRecord?
     let subagents: HomeSubagentConsent?
     let requestsSent: Int
     let visibleRequestsSent: Int?
@@ -164,7 +166,20 @@ struct HomeSubagentExchange {
         let proposal = HomeResearchProposal(workspaceID: workspace, requestID: UUID(), chatID: destination,
             modelID: model.id, question: session.question, sources: originals.map(\.source),
             subagents: input.team ? .v1 : nil)
-        let review = try await service.researchPreview(proposal, device: owner)
+        let review: HomeResearchReview
+        do {
+            review = try await service.researchPreview(proposal, device: owner)
+        } catch let refusal as Abort where proposal.subagents == .v1 && refusal.status == .badRequest &&
+                refusal.reason == "Check the question, approved originals and model capacity." {
+            // Only an explicit refusal in the question and a real preflight
+            // rejection qualify. A different bad request remains a test error.
+            guard SubagentMessage.declined(proposal.question) else { throw refusal }
+            let after = await service.store.snapshot()
+            try #require(after.runs.count == setup.runs.count && after.context.calls.count == setup.context.calls.count)
+            try #require(!after.runs.contains { $0.submissionID == proposal.requestID })
+            try session.declinedHomeDelegation()
+            return
+        }
         try #require(review.proposal == proposal && review.materials == originals)
         try #require(review.route.method == .chatGPTSubscription && review.route.modelID == model.id)
         let receipt = try await service.researchConfirm(review, device: owner)
@@ -198,6 +213,7 @@ struct HomeSubagentExchange {
         try #require(preserved.count == calls.count)
         let answer: String?
         let visible: Int?
+        let comparisonRecord: HomeComparisonRecord?
         if withdrawal.complete {
             // The private history vanishes with its original. Count only
             // dispatches already in the ledger. Never expose a hidden reply.
@@ -206,6 +222,7 @@ struct HomeSubagentExchange {
             try #require(state.context.requests[receipt.id]?.homeResearch?.answerDigest == nil)
             answer = nil
             visible = nil
+            comparisonRecord = nil
         } else {
             let detail = try await reopened.researchDetail(receipt.reference, device: owner)
             try #require(detail.summary.status == status && detail.summary.reference == receipt.reference)
@@ -216,11 +233,13 @@ struct HomeSubagentExchange {
             visible = detail.summary.requestsSent
             if input.team { try #require(visible == calls.count) }
             answer = detail.answer
+            comparisonRecord = detail.comparisonRecord
         }
         try session.finishHome(.init(realtime: session.realtime, team: input.team,
             withdrawS1: input.withdrawal == "S1", withdrawS2: input.withdrawal == "S2",
             withdrawn: withdrawal.complete ? input.withdrawal : nil, taskID: receipt.id, status: status, answer: answer,
-            subagents: receipt.subagents, requestsSent: calls.count, visibleRequestsSent: visible,
+            comparisonRecord: comparisonRecord, subagents: receipt.subagents, requestsSent: calls.count,
+            visibleRequestsSent: visible,
             setupCalls: setup.context.calls.count, calls: calls, events: progress.events, reopenedSameTask: true))
     }
 }

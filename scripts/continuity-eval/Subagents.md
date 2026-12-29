@@ -52,6 +52,7 @@ python3 -B "$F" home --bundle "$B" --sha256 "$H" --question "$Q" --first "$A" --
 
 - `SUMMARY.comparisonSteps` 按帧目录名标明 `planner`、`S1`、`S2` 或 `answer`，顺序以 `frames` 为准。脚本在显示每个 `STEP` 前校验对应问题和原文。两项检查可以同时挂起，允许后到先回。用时间戳核对实际重叠。
 - `requestsSent` 核对该比较任务的已派发调用和实际截获帧，排除准备消息。重新打开同一主机后，还会核对任务、派发计数和可见结果。勾选时 `subagents` 记录本次许可，`visibleRequestsSent` 来自仍可查看的 Home 回执。未勾选时旧版 Home 回执未提供后两个字段。
+- `SUMMARY.comparisonRecord` 原样保留重开后主机详情中的分工记录。`direct` 表示未授权分工，`solo` 表示已授权且规划选择独做。`firstOnly`、`secondOnly`、`both`、`noneReturned` 分别表示汇总时仅有 S1、仅有 S2、两份或零份经主机核实的报告。S1、S2 按原文顺序编号。核实范围包括回执与原文引文，结论仍需独立验算。旧包可能没有此字段，缺失时不根据帧数、模型自述或传输成功推断。撤权隐藏详情后也没有此字段。
 - 在勾选时另加 `--withdraw S1` 或 `--withdraw S2` 可测试撤权。仅在两项检查同时派发后，由另一台合成设备停用指定原文所属聊天的自动上下文权限。测试会在撤权完成前暂缓接收两份答复。撤权后不能看到答案或再次派发汇总，原来的派发保留在计数中。主模型选择独做或提前停止时，未触发撤权的回合不能算作撤权通过。
 - 用 `python3 -B "$F" refuse "$STEP"` 模拟订阅提供方的结构化拒绝，帧状态为 `refused`。这与模型返回一段文字、`fail` 模拟传输故障、主机主动取消分别记录。`home` 不支持 `--api` 或 `answer --raw`。
 
@@ -128,11 +129,12 @@ python3 -B scripts/continuity-eval/subagents.py fail "$STEP"
 | `modeUnsupported` | 所选计时或检索模式未经主机确认。使用同版本测试包再复验 |
 | `grantRejected` | 主机明确拒绝本轮只读协作授权，且没有新消息、任务或模型请求 |
 | `sourceUnavailable` | Home 比较尚未提交，`source` 标出 S1 或 S2。`stage=restricted` 表示原聊天正常完成但不允许后续引用，`stage=notFound` 表示签名来源查询没有返回这条原文 |
+| `delegationDeclined` | Home 勾选了 `--subagents`，问题明确要求不分工，主机在分工预检拒绝该提案并返回 400。没有创建比较任务，也没有派发比较请求 |
 | `sourceConflict`、`notAdmitted`、`notClaimed` | 来源冲突、其他未受理或未认领 |
 | `noFrameReply`、`noFrameClarification`、`noFrameStopped` | 主机没有发出模型请求便答复、澄清或停止 |
 | `operatorTimeout`、`handoffTimeout` | 未及时人工回填或交接超时 |
 | `hostFailed`、`hostTimeout` | 主机已启动，未能按时交付完整报表 |
 
-Home 的 `sourceUnavailable` 不会输出 `STEP`，`dispatched=0` 只统计比较请求，排除准备合成来源的原聊天。将其单列为来源不可用，不计入比较模型执行失败或选择独做。脚本不会删改原文、换来源或重试。
+Home 的 `sourceUnavailable` 和 `delegationDeclined` 不会输出 `STEP`，`dispatched=0` 只统计比较请求，排除准备合成来源的原聊天。两类分别记录，不计入比较模型执行失败或选择独做。脚本不会删改原文、换来源或重试。要复核授权与问题的冲突，保留两份可用原文，使用 `home --subagents --question '请自己回答，不要分工。哪家交付更早？'` 并照常提供测试包及其摘要。
 
 同一问题先独做再允许分工时，保持 `--grants` 一致。仅对明确授权的合成材料使用 `--show-bodies`。检查两路各自的输入、开销和答案，不能把主机拒绝一次授权记成模型选择独做。

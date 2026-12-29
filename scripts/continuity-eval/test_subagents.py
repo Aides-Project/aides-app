@@ -366,6 +366,37 @@ class SubagentRelay(TestCase):
                     with self.assertRaises(SystemExit):
                         relay.verify_home(dict(report, **delta), args)
 
+    def test_reopened_home_comparison_record_is_optional_and_cannot_contradict_delivery(self):
+        for roles, records in ((["answer"], ["direct"]), (["planner", "answer"], ["solo"]),
+                               (["planner", "S2", "S1", "answer"],
+                                ["firstOnly", "secondOnly", "both", "noneReturned"])):
+            team = len(roles) > 1
+            args = SimpleNamespace(subagents=team, withdraw=None)
+            report = dict(taskID="task", reopenedSameTask=True, requestsSent=len(roles),
+                          calls=[dict(taskID="task", dispatchedAt=10) for _ in roles],
+                          frames=[dict(name=r, status="ok") for r in roles],
+                          comparisonSteps={r: r for r in roles}, status="completed", answer="Synthetic reply.")
+            if team:
+                report.update(visibleRequestsSent=len(roles),
+                              subagents=dict(version=1, maximumChildren=2, additionalRequests=3))
+            relay.verify_home(report, args)
+            self.assertNotIn("comparisonRecord", report)
+            for record in records:
+                current = dict(report, comparisonRecord=record)
+                relay.verify_home(current, args)
+                self.assertEqual(current["comparisonRecord"], record)
+                for change in (dict(status="failed"), dict(answer=None), dict(withdrawn="S1"),
+                               dict(comparisonRecord="unknown"), dict(comparisonRecord="direct" if team else "both")):
+                    with self.assertRaises(SystemExit):
+                        relay.verify_home(dict(current, **change), args)
+        # S2 was dispatched before S1. A provider refusal for S2 cannot
+        # support a certified second report, even if the reply claims one.
+        report["frames"][1]["status"] = "refused"
+        relay.verify_home(dict(report, comparisonRecord="firstOnly"), args)
+        for record in ("solo", "both", "secondOnly"):
+            with self.assertRaises(SystemExit):
+                relay.verify_home(dict(report, comparisonRecord=record), args)
+
     def test_invalid_text_and_late_answers(self):
         first, second = self.steps
         for bad in (b"", b"\xc3", b"a\0b", b"x" * (relay.LIMIT + 1), " \u3000\n".encode()):
@@ -481,6 +512,35 @@ class SubagentRelay(TestCase):
                 write(self.root / "diagnostic.json", json.dumps(receipt).encode())
                 with self.assertRaises(SystemExit) as err:
                     relay.verified_diagnostic(root, {}, comparison=comparison)
+                self.assertNotIsInstance(err.exception, relay.Diagnostic)
+                self.assertNotIn("private", str(err.exception))
+
+    def test_declined_delegation_requires_checked_home_and_zero_frames(self):
+        self.no_requests()
+        write(self.root / "started.txt", b"started")
+        child = mock.Mock(returncode=0)
+        child.poll.return_value = 0
+        row = dict(kind="delegationDeclined", frames=[], dispatched=0)
+        write(self.root / "diagnostic.json", json.dumps(row).encode())
+        for checked in (False, True):
+            mode = dict(home=True, team=checked, withdrawS1=False, withdrawS2=False, realtime=False, noLookup=False)
+            write(self.root / "mode.json", json.dumps(mode).encode())
+            args = SimpleNamespace(subagents=checked, withdraw=None)
+            output = StringIO()
+            with redirect_stdout(output), self.assertRaises(SystemExit) as result:
+                relay.monitor(child, self.root, 1, True, comparison=args)
+            if checked:
+                self.assertIsInstance(result.exception, relay.Diagnostic)
+                self.assertEqual(result.exception.code, 2)
+                self.assertEqual(result.exception.fields, dict(kind="delegationDeclined", dispatched=0))
+            else:
+                self.assertNotIsInstance(result.exception, relay.Diagnostic)
+            self.assertEqual(output.getvalue(), "")
+        with relay.directory(self.root) as root:
+            for home, receipt in ((False, row), (True, dict(row, dispatched=1)), (True, dict(row, reason="private"))):
+                write(self.root / "diagnostic.json", json.dumps(receipt).encode())
+                with self.assertRaises(SystemExit) as err:
+                    relay.verified_diagnostic(root, {}, comparison=home, team=True)
                 self.assertNotIsInstance(err.exception, relay.Diagnostic)
                 self.assertNotIn("private", str(err.exception))
 
