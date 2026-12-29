@@ -7,6 +7,10 @@ The component mirror is the one used by Flagship.md. Accepts 1-100 test-only
 objects with question and proposal. proposal is {"action":"none"}, {"action":
 "ask"}, or {"action":"suggest","table":"tasks","title":"Kite","field":"status",
 "sourceQuote":"Tasks","fieldQuote":"status"}. Does not use a scoring key.
+--catalog-only accepts question + explicit grants only (no proposal) and emits
+the hypothetical fixture keys before any model choice. Replay with the same
+question/grants and an injected proposal via --first-preview. No transferable
+permission, working handle, row value or actual invocation is produced.
 """
 import argparse
 import importlib.util
@@ -23,8 +27,10 @@ def distinct(items):
         raise ValueError
     return result
 
-def valid(row,preview=False):
+def valid(row,preview=False,catalog=False):
     if not isinstance(row,dict):
+        return False
+    if catalog and ("grants" not in row or "proposal" in row):
         return False
     if preview:
         if row.get("grants","both") not in ("tasks","notes","both","none"):
@@ -32,6 +38,8 @@ def valid(row,preview=False):
         if type(row.get("noLookup",False)) is not bool or row.get("noLookup") and row.get("grants")!="none":
             return False
         row={k:v for k,v in row.items() if k not in ("grants","noLookup")}
+    if catalog:
+        return set(row)=={"question"} and isinstance(row["question"],str) and 1<=len(row["question"].encode())<=2048
     if set(row) != {"question","proposal"}:
         return False
     q, p = row["question"], row["proposal"]
@@ -48,15 +56,18 @@ def main():
     ap.add_argument("--sha256",required=True)
     ap.add_argument("--mirror",type=Path,required=True)
     ap.add_argument("--synthetic",type=Path,required=True)
-    ap.add_argument("--first-preview",action="store_true",help="Also estimate a synthetic proposal-only directory before the normal menu gate. Never execute.")
+    mode=ap.add_mutually_exclusive_group()
+    mode.add_argument("--catalog-only",action="store_true",help="Describe the non-executing fixture directory without a model output. Requires explicit grants.")
+    mode.add_argument("--first-preview",action="store_true",help="Also estimate a synthetic proposal-only directory before the normal menu gate. Never execute.")
     args = ap.parse_args()
+    args.first_preview |= args.catalog_only
     if not args.mirror.is_dir():
         raise SystemExit("Missing fixture mirror.")
     with args.synthetic.open('rb') as stream:
         content = stream.read(150001)
     try:
         rows = json.loads(content,object_pairs_hook=distinct)
-        if len(content)>150000 or not isinstance(rows,list) or not 1<=len(rows)<=100 or not all(valid(row,args.first_preview) for row in rows):
+        if len(content)>150000 or not isinstance(rows,list) or not 1<=len(rows)<=100 or not all(valid(row,args.first_preview,args.catalog_only) for row in rows):
             raise ValueError
     except (ValueError,RecursionError):
         raise SystemExit("Invalid synthetic input.") from None
@@ -71,6 +82,8 @@ def main():
                AIDES_FIELD_OBSERVATION="synthetic", AIDES_ENABLE_MLX="0", GIT_ALLOW_PROTOCOL="file")
     if args.first_preview:
         env["AIDES_FIRST_FIELD_PREVIEW"]="synthetic"
+    if args.catalog_only:
+        env["AIDES_FIRST_FIELD_CATALOG"]="synthetic"
     previews=set()
     seen = set()
     with tempfile.TemporaryDirectory(prefix="aides-column-observe-") as tmp:
@@ -80,13 +93,15 @@ def main():
         with subprocess.Popen(cmd,env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True) as run:
             for line in run.stdout:
                 if args.first_preview:
-                    preview=re.fullmatch(r"field-preview n=(-?\d+) route=[A-Za-z]+ (?:sources=\d+ )?(?:intake=[A-Za-z]+ evidence=[A-Za-z]+ )?outcome=[A-Za-z]+ frames=0 receipts=0\n",line)
+                    preview=re.fullmatch(r"field-preview n=(-?\d+) route=[A-Za-z]+ (?:sources=\d+ )?(?:options=[a-z_+]+ )?(?:intake=[A-Za-z]+ evidence=[A-Za-z]+ )?outcome=[A-Za-z]+ frames=0 receipts=0\n",line)
                     if preview:
+                        if args.catalog_only and " options=" not in line:
+                            raise SystemExit("Missing catalogue-only support.")
                         if int(preview[1]) in previews:
                             raise SystemExit("Duplicate preview.")
                         previews.add(int(preview[1]))
                         print(line,end='',flush=True)
-                match = re.fullmatch(r"field-observe n=(-?\d+) action=(?:ask|none|suggest) (?:[A-Za-z]+=[A-Za-z0-9]+ )+frames=0 receipts=0\n",line)
+                match = re.fullmatch(r"field-observe n=(-?\d+) action=(?:ask|none|suggest|absent) (?:[A-Za-z]+=[A-Za-z0-9]+ )+frames=0 receipts=0\n",line)
                 if match:
                     index = int(match[1])
                     if index in seen:

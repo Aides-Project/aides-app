@@ -13,7 +13,7 @@ import Testing
 struct FieldObservationTests {
     struct Replay: Decodable {
         let question: String
-        let proposal: [String:String]
+        let proposal: [String:String]?
         var grants: String? = nil
         var noLookup: Bool? = nil
     }
@@ -67,13 +67,16 @@ struct FieldObservationTests {
     static func inspect(_ sample: Replay, index: Int, grants: String = "both", noLookup: Bool = false) async throws -> Bool {
         let preview = ProcessInfo.processInfo.environment["AIDES_FIRST_FIELD_PREVIEW"] == "synthetic"
         let q = sample.question
-        let suggestion = sample.proposal
-        let action = try #require(suggestion["action"])
+        let catalogueOnly = preview && index >= 0 &&
+            ProcessInfo.processInfo.environment["AIDES_FIRST_FIELD_CATALOG"] == "synthetic"
+        try #require(catalogueOnly ? sample.proposal == nil && sample.grants != nil : sample.proposal != nil)
+        let suggestion = sample.proposal ?? [:]
+        let action = suggestion["action"] ?? "absent"
         try #require((1...2048).contains(q.utf8.count))
         let suggested = action == "suggest"
         let keys = Set(["action","table","title","field","sourceQuote","fieldQuote"])
-        try #require(suggested ? Set(suggestion.keys) == keys :
-            (["none","ask"].contains(action) && suggestion.count == 1))
+        try #require(catalogueOnly || (suggested ? Set(suggestion.keys) == keys :
+            (["none","ask"].contains(action) && suggestion.count == 1)))
         let spans = suggested && ["title","sourceQuote","fieldQuote"].allSatisfy { k in
             guard let t = suggestion[k], (1...160).contains(t.utf8.count) else { return false }
             return Data(q.utf8).range(of:Data(t.utf8)) != nil
@@ -92,7 +95,7 @@ struct FieldObservationTests {
                 let state = await store.snapshot()
                 try #require(state.runs.isEmpty && state.context.calls.isEmpty)
                 if preview {
-                    print("field-preview n=\(index) route=admission intake=off evidence=none outcome=blocked frames=0 receipts=0")
+                    print("field-preview n=\(index) route=admission options=empty intake=off evidence=none outcome=blocked frames=0 receipts=0")
                 }
                 print("field-observe n=\(index) action=\(action) preflight=\(error.rawValue) spans=\(spans) unique=\(unique) frames=0 receipts=0")
                 return false
@@ -199,6 +202,7 @@ struct FieldObservationTests {
                 let outcome: String
                 if intake == .hold { outcome = "wait" }
                 else if directory.isEmpty || !fits { outcome = "blocked" }
+                else if catalogueOnly { outcome = "unasked" }
                 else if !suggested { outcome = action == "ask" ? "ask" : "none" }
                 else if !spans || !declared || directory[suggestion["table"] ?? ""]?.contains(suggestion["field"] ?? "") != true {
                     outcome = "invalid"
@@ -222,7 +226,7 @@ struct FieldObservationTests {
                 // proposal. Literal spans say nothing about the action or
                 // the scope of a negation. Only "existing" has a live menu.
                 let evidence: String
-                if ["blocked","invalid","wait","ask","none"].contains(outcome) { evidence = "none" }
+                if ["blocked","invalid","wait","ask","none","unasked"].contains(outcome) { evidence = "none" }
                 else if same { evidence = "existing" }
                 else if !unique { evidence = "repeated" }
                 else if !ownerLiteral { evidence = "source" }
@@ -230,7 +234,13 @@ struct FieldObservationTests {
                 else { evidence = "intent" }
                 #expect(outcome != "existing" || (stage == "first" && same))
                 #expect(intake == .candidate || (directory.isEmpty && payload == nil))
-                print("field-preview n=\(index) route=\(route) sources=\(directory.count) intake=\(intake.rawValue) evidence=\(evidence) outcome=\(outcome) frames=0 receipts=0")
+                // The only exported schema is a closed list of public
+                // synthetic fixture labels. No raw model input or result.
+                try #require(directory.keys.allSatisfy { ["tasks","notes"].contains($0) })
+                let options = fits ? directory.keys.sorted().map {
+                    ([$0] + (directory[$0] ?? [])).joined(separator:"_")
+                }.joined(separator:"+") : "empty"
+                print("field-preview n=\(index) route=\(route) sources=\(directory.count) options=\(options) intake=\(intake.rawValue) evidence=\(evidence) outcome=\(outcome) frames=0 receipts=0")
             }
             let end = await latest()
             try #require(end.context.calls.isEmpty && end.agentReceipts(claim.run.id).isEmpty)
