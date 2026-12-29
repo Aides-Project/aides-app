@@ -18,6 +18,8 @@ struct LinkedFieldQuestionTests {
             ("笔记「Kite」的正文我之前问过吗？","notes",nil),
             ("Did I ask for the status of the task called Kite?","tasks",nil),
             ("任务「Kite」的状态我问过没有？现在再查一次最新状态。","tasks",#"{"items":[{"status":"open"}]}"#),
+            ("任务「Kite」的状态我记不清了，帮我看一下。","tasks",#"{"items":[{"status":"open"}]}"#),
+            ("任务「Kite」的状态我问过没有？帮我查一下。","tasks",nil),
             ("任务「Kite」的状态我问过没有？现在再查一次最新优先级。","tasks",nil),
             ("任务「Kite」的状态我问过没有？等我同意再查最新状态。","tasks",nil),
             ("任务「Kite」的状态我问过没有？翻译「现在再查一次最新状态」。","tasks",nil),
