@@ -140,6 +140,25 @@ struct HomeConfirmedChangeTests {
         try members(separate, ["q00", "q01", "q10", "q11"], host)
     }
 
+    @Test func aSharedDeviceMustGovernTwoDifferentRoles() async throws {
+        let host = try await fixture()
+        defer { host.cleanup() }
+        let state = await host.service.store.snapshot()
+        var ask = HomeAgentAction(workspaceID: try #require(state.workspaceID), action:.ask)
+        for query in ["List queued tasks with MacBook as both the originating device and the execution target.",
+                      "Show queued tasks with MacBook as both target and the originating device."] {
+            ask.conversationID = UUID()
+            ask.question = query
+            try members(HomeReplyPlan(ask, in:state, device:host.owner, now:.now), ["q11"], host)
+        }
+        for query in ["Show queued tasks with MacBook as both origin and the originating device.",
+                      "Show queued tasks with MacBook Air as both target and origin.",
+                      "Show failed tasks with MacBook as both source and target except today."] {
+            #expect(HomeTaskRoute(query.lowercased().trimmingCharacters(in:.punctuationCharacters),
+                                  devices: [(host.peer, "MacBook")]) == nil)
+        }
+    }
+
     @Test func aBareReplacementIsNotFreeTextAfterAnUnresolvedRoute() async throws {
         let host = try await fixture()
         defer { host.cleanup() }
