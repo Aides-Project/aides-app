@@ -265,8 +265,9 @@ struct HomeListIntent {
         let raw = subject.body.lowercased()
             .trimmingCharacters(in: .whitespacesAndNewlines.union(.init(charactersIn: ".。?!？！")))
         let value = raw
-            .replacing(/^(?:(?:what|how) about |and |(?:(?:can we |please )?(?:switch|change) to )|那?(?:换成?|改成|改为)\s*)/, with: "")
-            .replacing(/(?: instead|\s*(?:呢|看看))$/, with: "")
+            .replacing(/^(?:(?:what|how) about |and |(?:(?:can we |please )?(?:switch|change) to )|那?(?:换成?|改成|改为|改查)\s*)/, with: "")
+            .replacing(/(?: instead|\s*的?(?:呢|看看)|\s*的)$/, with: "")
+            .trimmingCharacters(in:.whitespaces)
         guard !value.isEmpty, value != raw || endsInQuestion else { return nil }
         let devices = HomeCorrectionDevices(in: state).devices
         // A longer literal alias takes precedence over treating part of
