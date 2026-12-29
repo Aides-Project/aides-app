@@ -691,6 +691,19 @@ extension ServerState {
                 awaitingRole: .init(turn: conversation.turns.count, id: id)))
             return waiting
         }
+        // With no verified list there is nothing to amend. In particular
+        // an unresolved prior route cannot become a general model answer
+        // just because the follow-up is a device fragment.
+        if let record, record.overviewCursor == nil, record.pendingLookup == nil,
+           record.pendingOrigin == nil, record.lastWasDraft != true,
+           record.generalIndices?.isEmpty != false, (record.generalTail ?? 0) == 0,
+           bound == nil, turn.writing == .none, let previous = conversation.turns.last,
+           intent.deviceOperand(in: self) != nil {
+            let prior = homeTurn(previous.question, initial: conversation.turns.count == 1)
+            if prior.request.invalidAssignment || prior.query.conflictingDeviceRoles ||
+                prior.request.originClause.blocked || prior.request.containsTargetRestriction ||
+                prior.query.deviceRole != nil { return .unverifiedDevice() }
+        }
         // Route a replacement with a missing endpoint to the existing
         // two-step question. Never take it as the answer to a different
         // pending prompt or bind it to the caller by default.
@@ -741,6 +754,31 @@ extension ServerState {
                   HomeOverviewQuery.key(name) == key else { return .unverifiedDevice() }
             return amend(.replace(role, selected.id), at: selected.turn, anchor: pending)
         }
+        func countSelection(_ cursor: HomeOverviewCursor, scope: HomeOverviewScope,
+                            pin: HomeSearchRestrictions) -> HomeOverviewPage {
+            guard let source = originalHomeSearch(cursor, in: conversation, device: device),
+                  source.focus == .progress, !source.replyCheck else { return .unverifiedDevice() }
+            var page = HomeOverviewPage(.progress)
+            page.countOnly = true
+            page.deviceRole = source.deviceRole
+            page.restrictions = pin
+            page.refreshedSearch = cursor.search
+            page.targetFilter = cursor.targetFilter
+            page.originFilter = cursor.originFilter
+            page.statusFilter = cursor.statusFilter
+            return projectTasks(source, parent: (source, scope), page: page, scan: .init(absolute: nil, start: 0))
+        }
+        if bound == nil, turn.writing == .none, !conversation.turns.isEmpty,
+           HomeRouteUpdate.recount(intent) {
+            guard let record, let cursor = record.overviewCursor, let pin = cursor.restrictions,
+                  let scope = record.overviewScope, !cursor.exceptions,
+                  record.pendingLookup == nil, record.pendingOrigin == nil, record.previousList == nil,
+                  record.lastWasDraft != true, record.generalIndices?.isEmpty != false,
+                  (record.generalTail ?? 0) == 0,
+                  intent.language.states.isEmpty || Set(pin.states) == intent.language.states
+            else { return .unverifiedDevice() }
+            return countSelection(cursor, scope: scope, pin: pin)
+        }
         if let record, bound == nil, let cursor = record.overviewCursor,
            let pin = cursor.restrictions, pin.role != nil, !pin.states.isEmpty,
            turn.writing == .none, turn.operation == .progress || turn.operation == .receipt,
@@ -753,17 +791,8 @@ extension ServerState {
                 return amend(field, at: conversation.turns.count, anchor: .init(scope: scope, cursor: cursor),
                              countOnly: update.count)
             }
-            guard update.count, let source = originalHomeSearch(cursor, in: conversation, device: device),
-                  source.focus == .progress, !source.replyCheck else { return .unverifiedDevice() }
-            var page = HomeOverviewPage(.progress)
-            page.countOnly = true
-            page.deviceRole = source.deviceRole
-            page.restrictions = pin
-            page.refreshedSearch = cursor.search
-            page.targetFilter = cursor.targetFilter
-            page.originFilter = cursor.originFilter
-            page.statusFilter = cursor.statusFilter
-            return projectTasks(source, parent: (source, scope), page: page, scan: .init(absolute: nil, start: 0))
+            guard update.count else { return .unverifiedDevice() }
+            return countSelection(cursor, scope: scope, pin: pin)
         }
         if let record, bound == nil, let cursor = record.overviewCursor,
            turn.operation == .progress, turn.writing == .none,

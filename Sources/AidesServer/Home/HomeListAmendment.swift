@@ -122,6 +122,17 @@ struct HomeRouteUpdate {
     let field: HomeListAmendment?
     let count: Bool
 
+    /// Matching is relative to a population. Repeating its state noun
+    /// is an assertion to check against the saved predicate, not permission
+    /// to build a fresh workspace-wide search for that state.
+    static func recount(_ intent: HomeListIntent) -> Bool {
+        let raw = intent.subject.body.lowercased()
+            .trimmingCharacters(in:.whitespacesAndNewlines.union(.init(charactersIn:"?？。.!！")))
+        guard !intent.quoted, !intent.subject.ambiguous, intent.subject.label == nil,
+              raw.utf8.count <= 256 else { return false }
+        return raw.wholeMatch(of: /(?:how many|count)(?: (?:of )?(?:those|the))?(?: (?:failed|queued|completed))? (?:tasks|jobs|items)(?: still)? match(?: now)?|(?:目前|现在)?还?有?(?:几|多少)[个项条]?(?:失败|排队中?|已完成)?的?任务(?:还)?(?:符合条件|匹配)/) != nil
+    }
+
     /// This is a refusal guard only. It cannot derive a role, device,
     /// or predicate when a request could not be bound in full.
     static func attemptedEdit(_ intent: HomeListIntent, in state: ServerState) -> Bool {
