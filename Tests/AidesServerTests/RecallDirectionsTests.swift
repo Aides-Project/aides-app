@@ -148,7 +148,8 @@ struct RecallDirectionsTests {
         let question = sample.0 + " What is the banner colour?"
         let claim = try await chat.submit(question,peer:true)
         let state = await chat.service.store.snapshot()
-        let restored = try AppJSON.decoder().decode(ServerState.self, from:state.workspaceSnapshot())
+        var restored = try AppJSON.decoder().decode(ServerState.self, from:state.workspaceSnapshot())
+        try restored.restoreRows(state.workspaceRows())
         let plan = try await chat.plan(claim)
         let sent = try plan.input.reviewableText()
         let pin = try #require(restored.context.requests[claim.run.id])
@@ -174,7 +175,8 @@ struct RecallDirectionsTests {
             let chat = ContinuityConversation(fixture:f)
             let result = try await chat.reply(row.question,peer:true,answer:"Understood.")
             let state = await chat.service.store.snapshot()
-            let restored = try AppJSON.decoder().decode(ServerState.self,from:state.workspaceSnapshot())
+            var restored = try AppJSON.decoder().decode(ServerState.self,from:state.workspaceSnapshot())
+            try restored.restoreRows(state.workspaceRows())
             let prior = state.context.notes[result.claim.run.id]?.status == .candidate
             let candidate = restored.context.notes[result.claim.run.id]?.status == .candidate
             #expect(prior == candidate)
