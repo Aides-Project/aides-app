@@ -48,12 +48,12 @@ extension TitleReadIntent {
             address = String(scope.1)
             query = String(scope.2)
         }
-        let action = query.replacing(/^(?:check|see|confirm) (?:whether|if) /.ignoresCase(), with:"")
+        let action = query.replacing(/^(?:check|see|confirm) (?:whether|if)[ ]/.ignoresCase(), with:"")
         guard let ask = action.wholeMatch(of: /(?:is there|there(?: is|['’]s)|do (?:I|we) have|see) (?:actually )?(.+)/.ignoresCase()) else { return nil }
         // "There is ..." on its own states a fact. A quoted example cannot
         // provide an action either.
         if query == action && action.contains(/^there\b/.ignoresCase()) { return nil }
-        if query == action && action.contains(/^see /.ignoresCase()) && body == phrase { return nil }
+        if query == action && action.contains(/^see[ ]/.ignoresCase()) && body == phrase { return nil }
         return subject(String(ask.1), address:address, choices:nil)
     }
 
