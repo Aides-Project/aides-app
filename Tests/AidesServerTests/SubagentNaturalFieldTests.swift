@@ -8,10 +8,11 @@ import Testing
 @Suite(.serialized, .enabled(if: RealComponentFixture.enabled))
 struct SubagentNaturalFieldTests {
     enum Request: CaseIterable, Sendable {
-        case questions, columns, reversed
+        case questions, columns, reversed, addressed
 
         var text: String {
             switch self {
+            case .addressed: "请核对标题「Kite」。请给我任务里的优先级和笔记里的正文。"
             case .questions: "同名不一定是同一件事。任务表的 Kite 办完了吗？笔记里那篇 Kite 记的是什么？请把依据分开。"
             case .columns: "请分别读 Tasks 和 Notes 里标题是 Kite 的记录。任务只告诉我截止日，笔记只告诉我标签。不要把两者当成一件事。"
             case .reversed: "读取 Notes 与 Tasks 中标题为「Kite」的条目。任务只需截止日期，笔记仅返回标签。"
@@ -20,6 +21,8 @@ struct SubagentNaturalFieldTests {
 
         func projection(_ table: Flagship.Package) -> String {
             switch (self, table) {
+            case (.addressed, .tasks): #"{"items":[{"priority":"high"}]}"#
+            case (.addressed, .notes): #"{"items":[{"body":"Quartz"}]}"#
             case (.questions, .tasks): #"{"items":[{"status":"open"}]}"#
             case (.questions, .notes): #"{"items":[{"body":"Quartz"}]}"#
             case (_, .tasks): #"{"items":[{"due":"2027-04-01"}]}"#
@@ -28,9 +31,27 @@ struct SubagentNaturalFieldTests {
         }
     }
 
-    @Test(arguments: Request.allCases, [false, true])
+    // A request may name the common literal before assigning a column to
+    // each approved owner. Neither output order nor team size selects a list.
+    @Test func explicitProjectionOwnersSurvivePlanAndDelivery() async throws {
+        let cases = [
+            ("Please have two assistants look up the exact title Kite, one in Tasks and one in Notes. For Tasks give me only the priority. For Notes give me only the body. Do not include identifiers or dates.", false),
+            ("Look up the exact title Kite, one in Notes and one in Tasks. For Tasks show the priority. For Notes return the body.", true),
+            ("请独自核查标题「Kite」。我要的是笔记里的正文和任务的优先级。只给这两个值，不显示其他字段，不需要助手。", true),
+            ("请核对标题「Kite」。请给我任务里的优先级和笔记里的正文。", false)
+        ]
+        for (question, solo) in cases {
+            try await deliver(.addressed, question: question, solo: solo)
+        }
+    }
+
+    @Test(arguments: [Request.questions, .columns, .reversed], [false, true])
     func eachQuestionReceivesOnlyItsRequestedField(_ request: Request, solo: Bool) async throws {
-        let result = try await SubagentFixture.run(request.text, solo: solo) { body in
+        try await deliver(request, question: request.text, solo: solo)
+    }
+
+    private func deliver(_ request: Request, question: String, solo: Bool) async throws {
+        let result = try await SubagentFixture.run(question, solo: solo) { body in
             var http = URLRequest(url: URL(fileURLWithPath: "/"))
             http.httpBody = body
             let frame = try Flagship.Frame(http)
@@ -40,8 +61,9 @@ struct SubagentNaturalFieldTests {
             let wire = String(decoding: body, as: UTF8.self).replacingOccurrences(of: "\\", with: "")
             let withheld = Flagship.Package.allCases.flatMap(\.ids) + [
                 "Cedar", "Pine", "Lake", "Orchid", "Drift", "Spruce", "2027-04-02", "2027-04-03",
-                #""priority":"high""#, #""source":{}"#
-            ] + (request == .questions ? ["2027-04-01", #""tags":"blue""#] : ["Quartz", #""status":"open""#])
+                #""source":{}"#
+            ] + (request == .addressed ? ["2027-04-01", #""tags":"blue""#, #""status":"open""#] :
+                [#""priority":"high""#] + (request == .questions ? ["2027-04-01", #""tags":"blue""#] : ["Quartz", #""status":"open""#]))
             #expect(!withheld.contains(where: wire.contains))
             #expect(frame.pages.isEmpty)
             if !frame.reads.isEmpty {

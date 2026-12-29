@@ -321,6 +321,7 @@ struct SubagentTwoListTests {
 
     @Test(arguments: [
         SubagentTwoListTests.english, SubagentTwoListTests.chinese, SubagentTwoListTests.exclusion,
+        "Ask one assistant per list. Read Notes and Tasks until the last page, two entries per page. Give me only titles found on exactly one list and label which one. No bodies or statuses.",
         "分别查任务和笔记的全部标题，每次两条，翻到末页。列出共同标题。",
         "List titles in Notes and Tasks. Two rows per page. Through the last page.",
         "Check all titles in Notes and Tasks. Use 2 rows per page. Group into shared and unique titles. No other fields.",
