@@ -47,19 +47,24 @@ enum ReadOrder {
     // condition has one explicit mutation as its object. A second hold,
     // a coordinated action or an unspecified object remains a veto.
     static func guideRequiresConfirmation(_ text: String, condition: String, singleRead: Bool) -> Bool {
-        let options: String.CompareOptions = [.regularExpression, .caseInsensitive]
-        guard text.range(of: condition, options: options) != nil else { return false }
+        guard let restriction = try? NSRegularExpression(pattern: condition, options: .caseInsensitive) else { return true }
+        let total = restriction.numberOfMatches(in: text, range: NSRange(text.startIndex..., in: text))
+        guard total > 0 else { return false }
         guard singleRead else { return true }
+        var accounted = 0
         for sentence in text.split(whereSeparator: { ".!?。！？;；".contains($0) }) {
             let clause = sentence.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            guard let hold = clause.range(of: condition, options: options) else { continue }
-            guard hold.lowerBound == clause.startIndex else { return true }
+            guard let match = restriction.firstMatch(in: clause, range: NSRange(clause.startIndex..., in: clause))
+            else { continue }
+            guard let hold = Range(match.range, in: clause), hold.lowerBound == clause.startIndex else { return true }
+            accounted += 1
             let action = clause[hold.upperBound...].trimmingCharacters(in: .whitespaces)
             if action.wholeMatch(of: /(?:before (?:editing|changing|deleting|updating|saving)|,?\s*(?:edit|change|delete|update|save)) (?:the )?(?:records?|entries|rows?)/) != nil ||
                action.wholeMatch(of: /[，,]?再?(?:编辑|修改|删除|更新|保存)(?:记录|条目|数据行)/) != nil { continue }
             return true
         }
-        return false
+        // A delimiter may itself be part of an unsatisfied prerequisite.
+        return accounted != total
     }
 
     // The object of "before" matters. Waiting before changing a record

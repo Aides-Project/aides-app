@@ -852,6 +852,8 @@ extension AgentScaleTests {
         ("Use the requested bound.", "等我确认后再查询。", false),
         ("After I approve, delete the records and read the list.", "Read the selected list.", false),
         ("Wait for my confirmation.", "Read the selected list.", false),
+        ("Use the requested bound.", "待确认。等我确认后再修改记录。", false),
+        ("Wait for my confirmation before deleting records and fetching the list.", "Review.", false),
         ("Wait for my confirmation before deleting records. Wait for my confirmation before reading.", "Review.", false)
     ])
     func guideApprovalMustBelongToTheRead(_ guide: String, _ appendix: String, _ shouldRead: Bool) async throws {
