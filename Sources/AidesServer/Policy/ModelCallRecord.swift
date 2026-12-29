@@ -23,6 +23,20 @@ struct ModelCallRecord: Codable, Sendable {
     // double as the review of a later answer. No generated text is saved.
     var inlineReviewFor: ContextPurpose?
     var inlineResultDigest: String?
+    // A private host decision on the actual handoff, never a planner
+    // response or an extra permission in the approved delivery.
+    var inlineCapacitySeal: String?
+
+    func capacitySeal(id: UUID, pin: ContextRequest) throws -> String {
+        guard let basis = pin.basis, pin.selection?.delivery?.separateChecks == false,
+              (inlineReviewFor ?? purpose) == .reply, subagent == nil else { throw ObsoleteAttempt() }
+        return try TaskBasis.fingerprint([
+            "inline-capacity/1", id.uuidString, taskID.uuidString, attemptID.uuidString,
+            modelID.uuidString, purpose.rawValue, basis.originDigest, basis.selectionDigest,
+            TaskBasis.fingerprint(basis.target), TaskBasis.fingerprint(basis.reviewer),
+            TaskBasis.fingerprint(pin.credentialRevision)
+        ])
+    }
 
     init(owner: AttemptToken, purpose: ContextPurpose, modelID: UUID) {
         format = 1
