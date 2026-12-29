@@ -46,6 +46,11 @@ struct HomeResearchComparisonTests {
             registry: .init(workspace: service.host.directory), useLoop: true).run()
     }
 
+    // A completed ordinary reply does not necessarily grant later reuse.
+    // Throw a typed refusal so the offline probe can identify that boundary
+    // without registering an unexpected Swift Testing failure.
+    enum SourceFailure: Error { case restricted }
+
     static func ordinarySource(_ text: String, service: AidesService, owner: UUID,
                                        modelID: UUID, messageOnly: Bool = false) async throws -> Run {
         let chat = UUID()
@@ -93,7 +98,7 @@ struct HomeResearchComparisonTests {
         let run = try #require(state.runs.first { $0.id == claim.run.id })
         let trace = try #require(state.context.traces[run.id])
         try #require(run.status == .completed && trace.completedAtRevision != nil)
-        if !messageOnly && !model.kind.isLocal { try #require(!trace.restricted) }
+        if !messageOnly && !model.kind.isLocal && trace.restricted { throw SourceFailure.restricted }
         return run
     }
 
@@ -223,6 +228,8 @@ struct HomeResearchComparisonTests {
             let reopened = try await f.reopen()
             let detail = try await reopened.researchDetail(id.reference, device: f.owner)
             #expect(detail.answer == Self.report && detail.question == Self.question)
+            #expect(detail.comparisonRecord == .direct)
+            #expect(ServerState.comparisonInstructions.contains("Zero subtasks were authorized"))
             #expect(detail.materials == f.review.materials && detail.summary.dispatched)
             await #expect(throws: (any Error).self) {
                 try await reopened.researchDetail(id.reference, device: f.peer)

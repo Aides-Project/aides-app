@@ -451,6 +451,39 @@ class SubagentRelay(TestCase):
         for step in self.steps:
             (step / "request.json").unlink()
 
+    def test_unavailable_home_source_is_identified_before_any_comparison_request(self):
+        self.no_requests()
+        write(self.root / "started.txt", b"started")
+        child = mock.Mock(returncode=0)
+        child.poll.return_value = 0
+        for checked in (False, True):
+            mode = dict(home=True, team=checked, withdrawS1=False, withdrawS2=False, realtime=False, noLookup=False)
+            write(self.root / "mode.json", json.dumps(mode).encode())
+            args = SimpleNamespace(subagents=checked, withdraw=None)
+            for source in ("S1", "S2"):
+                for stage in ("restricted", "notFound"):
+                    fields = dict(kind="sourceUnavailable", dispatched=0, source=source, stage=stage)
+                    write(self.root / "diagnostic.json", json.dumps(dict(fields, frames=[])).encode())
+                    output = StringIO()
+                    with redirect_stdout(output), self.assertRaises(relay.Diagnostic) as diagnostic:
+                        relay.monitor(child, self.root, 1, True, comparison=args)
+                    self.assertEqual(diagnostic.exception.code, 2)
+                    self.assertEqual(diagnostic.exception.fields, fields)
+                    self.assertEqual(output.getvalue(), "")
+
+    def test_unavailable_home_source_requires_a_bounded_home_only_receipt(self):
+        self.no_requests()
+        row = dict(kind="sourceUnavailable", dispatched=0, frames=[], source="S1", stage="restricted")
+        with relay.directory(self.root) as root:
+            for comparison, receipt in ((False, row), (True, dict(row, source="S3")),
+                                        (True, dict(row, stage="private")), (True, dict(row, answer="private")),
+                                        (True, dict(row, dispatched=1))):
+                write(self.root / "diagnostic.json", json.dumps(receipt).encode())
+                with self.assertRaises(SystemExit) as err:
+                    relay.verified_diagnostic(root, {}, comparison=comparison)
+                self.assertNotIsInstance(err.exception, relay.Diagnostic)
+                self.assertNotIn("private", str(err.exception))
+
     def test_admission_and_no_frame_results_are_nonzero_and_private(self):
         self.no_requests()
         write(self.root / "started.txt", b"started")

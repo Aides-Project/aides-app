@@ -127,9 +127,12 @@ python3 -B scripts/continuity-eval/subagents.py fail "$STEP"
 | `binaryInvalid`、`mirrorFailed`、`startupFailed` | 测试包、离线组件准备或启动失败 |
 | `modeUnsupported` | 所选计时或检索模式未经主机确认。使用同版本测试包再复验 |
 | `grantRejected` | 主机明确拒绝本轮只读协作授权，且没有新消息、任务或模型请求 |
+| `sourceUnavailable` | Home 比较尚未提交，`source` 标出 S1 或 S2。`stage=restricted` 表示原聊天正常完成但不允许后续引用，`stage=notFound` 表示签名来源查询没有返回这条原文 |
 | `sourceConflict`、`notAdmitted`、`notClaimed` | 来源冲突、其他未受理或未认领 |
 | `noFrameReply`、`noFrameClarification`、`noFrameStopped` | 主机没有发出模型请求便答复、澄清或停止 |
 | `operatorTimeout`、`handoffTimeout` | 未及时人工回填或交接超时 |
 | `hostFailed`、`hostTimeout` | 主机已启动，未能按时交付完整报表 |
+
+Home 的 `sourceUnavailable` 不会输出 `STEP`，`dispatched=0` 只统计比较请求，排除准备合成来源的原聊天。将其单列为来源不可用，不计入比较模型执行失败或选择独做。脚本不会删改原文、换来源或重试。
 
 同一问题先独做再允许分工时，保持 `--grants` 一致。仅对明确授权的合成材料使用 `--show-bodies`。检查两路各自的输入、开销和答案，不能把主机拒绝一次授权记成模型选择独做。

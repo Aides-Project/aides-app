@@ -6,6 +6,12 @@ import Foundation
 import Synchronization
 import Testing
 
+struct HomeSourceFailure: Error {
+    enum Stage: String { case restricted, notFound }
+    let source: String
+    let stage: Stage
+}
+
 struct OfflineHomeComparison: Sendable {
     let quotes: [String]
     let team: Bool
@@ -62,10 +68,14 @@ struct HomeSubagentExchange {
     private func materials(_ input: OfflineHomeComparison, _ service: AidesService, owner: UUID,
                            destination: UUID, modelID: UUID, workspace: UUID) async throws -> [HomeResearchMaterial] {
         var ids = [UUID]()
-        for text in input.quotes {
-            let source = try await HomeResearchComparisonTests.ordinarySource(text, service: service, owner: owner,
-                                                                            modelID: modelID)
-            ids.append(source.inputMessageID)
+        for (index, text) in input.quotes.enumerated() {
+            do {
+                let source = try await HomeResearchComparisonTests.ordinarySource(text, service: service, owner: owner,
+                                                                                modelID: modelID)
+                ids.append(source.inputMessageID)
+            } catch HomeResearchComparisonTests.SourceFailure.restricted {
+                throw HomeSourceFailure(source: "S\(index + 1)", stage: .restricted)
+            }
         }
         // Resolve both signed sources again after setup. Neither a fixture
         // excerpt nor a supplied title is authority to read an original.
@@ -74,7 +84,9 @@ struct HomeSubagentExchange {
             let query = String(quote.prefix(96))
             let hits = try await service.researchSources(.init(workspaceID: workspace, chatID: destination,
                                                               modelID: modelID, query: query), device: owner)
-            let item = try #require(hits.first { $0.source.id == ids[index] })
+            guard let item = hits.first(where: { $0.source.id == ids[index] }) else {
+                throw HomeSourceFailure(source: "S\(index + 1)", stage: .notFound)
+            }
             try #require(item.text.utf8.elementsEqual(quote.utf8))
             originals.append(item)
         }
@@ -139,8 +151,15 @@ struct HomeSubagentExchange {
         _ = try await service.createChat(.init(title: "Comparison", role: .task, projectID: nil,
                                               areaID: nil, id: destination), deviceID: owner)
         let workspace = try #require(await service.store.snapshot().workspaceID)
-        let originals = try await materials(input, service, owner: owner, destination: destination,
+        let originals: [HomeResearchMaterial]
+        do {
+            originals = try await materials(input, service, owner: owner, destination: destination,
                                             modelID: model.id, workspace: workspace)
+        } catch let refusal as HomeSourceFailure {
+            // No Home approval or comparison request exists at this point.
+            try session.unavailableOriginal(refusal)
+            return
+        }
         let setup = await service.store.snapshot()
         let proposal = HomeResearchProposal(workspaceID: workspace, requestID: UUID(), chatID: destination,
             modelID: model.id, question: session.question, sources: originals.map(\.source),

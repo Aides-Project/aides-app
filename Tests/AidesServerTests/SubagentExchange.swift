@@ -276,6 +276,19 @@ final class OfflineSubagentSession: Sendable {
         let frames: [Frame]
     }
 
+    func unavailableOriginal(_ issue: HomeSourceFailure) throws {
+        guard comparison != nil, state.withLock({ $0.frames.isEmpty }) else { throw Failure.invalidSession }
+        struct Refusal: Encodable {
+            let kind = "sourceUnavailable"
+            let source: String
+            let stage: String
+            let dispatched = 0
+            let frames = [Frame]()
+        }
+        let row = Refusal(source: issue.source, stage: issue.stage.rawValue)
+        try root.publish(AppJSON.encoder().encode(row), as: "diagnostic.json")
+    }
+
     func rejected(_ issue: SubagentFixture.AdmissionFailure) throws {
         guard state.withLock({ $0.frames.isEmpty }) else { throw Failure.invalidSession }
         let result = Diagnostic(kind: issue.rawValue, status: nil, pairedReply: nil, dispatched: 0, frames: [])

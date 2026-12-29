@@ -240,13 +240,18 @@ def verified_summary(root, requests):
     return summary
 
 
-def verified_diagnostic(root, requests):
+def verified_diagnostic(root, requests, *, comparison=False):
     # Never echo diagnostic.json. Only constrained enums, counts and flags may leave the session.
     row = json.loads(read_file(root, "diagnostic.json"))
     if not isinstance(row, dict) or type(row.get("dispatched")) is not int or row["dispatched"] != len(requests):
         raise SystemExit("Invalid diagnostic receipt.")
     kind = row.get("kind")
     verify_frames(root, requests, row.get("frames"), timed_out=kind == "operatorTimeout")
+    if kind == "sourceUnavailable":
+        if (not comparison or requests or set(row) != {"kind", "frames", "dispatched", "source", "stage"}
+                or row["source"] not in ("S1", "S2") or row["stage"] not in ("restricted", "notFound")):
+            raise SystemExit("Invalid Home source receipt.")
+        return Diagnostic(kind, dispatched=0, source=row["source"], stage=row["stage"])
     if kind in ("grantRejected", "sourceConflict", "notAdmitted", "notClaimed"):
         if requests or set(row) != {"kind", "frames", "dispatched"}:
             raise SystemExit("Invalid admission receipt.")
@@ -352,7 +357,7 @@ def monitor(child, path, timeout, show_bodies, *, api=False, realtime=False, no_
         if "diagnostic.json" in files:
             if "summary.json" in files or home.read_file(root, "started.txt") != b"started":
                 raise SystemExit("Conflicting or unbound reports.")
-            raise verified_diagnostic(root, requests)
+            raise verified_diagnostic(root, requests, comparison=comparison is not None)
         summary = verified_summary(root, requests)
         if summary.get("route", "subscription") != ("openai" if api else "subscription"):
             raise SystemExit("The reported route differs from this run.")
