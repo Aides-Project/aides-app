@@ -3,6 +3,35 @@ import Foundation
 /// Ordering is an independent restriction on reading. A binding, title, or
 /// model-proposed selector cannot resolve a decision reserved to the user.
 enum ReadOrder {
+    /// A question about who asked or said something requires conversation
+    /// evidence. A current row cannot prove a past speech act. Test the
+    /// outer request only, so a title is not interpreted as a command.
+    static func asksAboutSpeech(_ direct: String) -> Bool {
+        if direct.contains(/\b(?:did|have|had) (?:i|we|you) (?:(?:already|ever|previously|just) )?(?:ask(?:ed)?|mention(?:ed)?|request(?:ed)?|say|said|discuss(?:ed)?)\b/.ignoresCase()) { return true }
+        // A declarative background sentence is not itself a history query.
+        return direct.contains(/(?:我(?:们)?|你)(?:本人)?(?:以前|之前|刚才|曾经|曾|已经|上次|是不是|有没有|是否|有无|有)?(?:向你|跟你|对你)?(?:问|询问|提到|说|提起|要求|咨询|提及)过(?:你)?(?:没有|吗|么|没|[？?])/) ||
+            direct.contains(/(?:我(?:们)?|你)(?:有没有|是否|是不是)(?:问|询问|说|提到)过/)
+    }
+
+    /// Compare the operands of a separate current read to the existing
+    /// signed binding. Do not synthesize a missing title or a column.
+    static func alsoRequestsCurrentValue(_ raw: String, row: RecordRestriction?,
+                                         operations: [ComponentContextRead]) -> Bool {
+        guard raw.utf8.count <= 768, !raw.contains("\u{fffc}"),
+              let row, let target = row.target, let key = row.singleTitleField else { return false }
+        let outer = RecallPolicy.direct(raw,quoteMarker:"\u{fffc}").trimmingCharacters(in:.whitespacesAndNewlines)
+        let pair = outer.split(omittingEmptySubsequences:false) { "？?".contains($0) }
+        guard pair.count == 2,
+              let history = pair[0].wholeMatch(of: /(.{1,40})\s*\u{fffc}\s*的\s*(\p{script=Han}{1,24}?)\s*我(?:之前|以前|上次)?问过(?:你)?(?:没有|吗|么)?/),
+              let current = pair[1].wholeMatch(of: /\s*(?:请|麻烦你)?(?:现在|这次|此刻)?(?:请|帮我)?再?(?:查[询看]?|核对|读取?|看)(?:一下|一次)?(?:当前|最新|现在)?的?(\p{script=Han}{1,24})[。！.!]?/),
+              history.2 == current.1 else { return false }
+        let noun = history.1.trimmingCharacters(in:.whitespaces)
+        return operations.contains {
+            $0.location == target && $0.explicit && ReadConditions.pagedList($0) &&
+                $0.localListNoun == noun && $0.projectionKey(String(history.2)) == key
+        }
+    }
+
     private static let read = #"\b(?:look(?:ing)?(?:\s*up)?|check(?:ing)?|read(?:ing)?|open(?:ing)?|fetch(?:ing)?|access(?:ing)?|search(?:ing)?|retriev(?:e|ing)|inspect(?:ing)?|query(?:ing)?|us(?:e|ing) (?:a |the )?tools?)\b"#
     private static let inspect = #"(?:查[询看]?|检索|搜(?:索)?|读(?:取)?|打开|访问|核对|看)"#
     private static let decision = #"\b(?:ask|wait|choos(?:e|ing)|pick|select|decide|confirm|approve|permission|go-ahead|approval|confirmation|(?:check|clarify)\s+with\s+(?:me|us))\b"#
