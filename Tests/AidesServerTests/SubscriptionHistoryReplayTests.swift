@@ -1437,11 +1437,12 @@ struct SubscriptionHistoryReplayTests {
         let filler = Array(repeating: ["Name a color.", "Teal."], count:3)
         let cases = [
             ("林间展馆的墙色暂定银色。", "林间展馆的墙色最后选蓝色，门框选红色。", "林间展馆的墙色，我本人最终选什么？",
-             ["第二轮的决定不变。","第二轮的决定撤回。"]),
+             ["第二轮的决定不变。","第二轮的决定撤回。","第二轮定下的墙色方案撤回。"]),
             ("At Willow Hall, I chose silver for the wall paint.",
              "At Willow Hall, I chose blue for the wall paint, and red for the door frame.",
              "Check my final choice of wall paint for Willow Hall.",
-             ["Keep my decision from turn 2.", "Withdraw my decision from turn 2."])
+             ["Keep my decision from turn 2.", "Withdraw my decision from turn 2.",
+              "My choice of wall paint from turn 2 is withdrawn."])
         ]
         for (first, second, ask, actions) in cases {
             for update in actions {

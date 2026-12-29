@@ -175,11 +175,14 @@ struct SubscriptionRecall {
             guard let link = ChoiceReference(user.text), link.slot < i, anchored.contains(link.slot) else { continue }
             if needsWitness, link.implicit || candidates[i] == nil { emit(.uncertainRevision); return nil }
             guard let original = UserDecision.assertion(turns[link.slot][0].text),
-                  link.addresses(original, chinese: address, english: names, question: question, soleChoice: needsWitness) else {
+                  link.addresses(original, chinese: address, english: names, question: question) else {
                 // "That decision" cannot disambiguate two choices in a
                 // turn. Withhold the old group instead of sending a stale
                 // value or attaching an unproved revision to either one.
-                if link.implicit { emit(.uncertainRevision, order[user.id]); return nil }
+                if link.mayConcern(chinese: address, question: question) {
+                    emit(.uncertainRevision, order[user.id])
+                    return nil
+                }
                 continue
             }
             // Never count a filtered sequence as the original conversation.
@@ -359,40 +362,52 @@ struct SubscriptionRecall {
             return subject.wholeMatch(of: /(?:my|our|the) (?:decision|choice|selection)(?: (?:i|we) made)?/) != nil
         }
 
+        private var englishField: Substring {
+            guard let prefix = subject.prefixMatch(of: #/(?:my|our|the) /#) else { return subject }
+            let item = subject[prefix.range.upperBound...]
+            if let link = item.prefixMatch(of: #/(?:decision|choice|selection) (?:of|about|on|for) (?:the )?/#) {
+                return item[link.range.upperBound...]
+            }
+            if let suffix = item.firstMatch(of: #/ (?:decision|choice|selection)$/#) {
+                return item[..<suffix.range.lowerBound]
+            }
+            return subject
+        }
+
+        private func mentions(_ field: Substring, in question: String) -> Bool {
+            let query = question.lowercased()
+            guard !field.isEmpty, let mention = query.range(of: String(field)) else { return false }
+            return query[..<mention.lowerBound].contains(/\b(?:for|of|about|on) (?:the )?$/) &&
+                query[mention.upperBound...].contains(/^(?:$|[,.?]| (?:at|for|in|of) )/)
+        }
+
+        // A matching field can veto a stale answer even when the original
+        // turn contains multiple choices and cannot authorize a new link.
+        func mayConcern(chinese address: QualifiedSubject?, question: String) -> Bool {
+            if implicit { return true }
+            if !chinese { return mentions(englishField, in:question) }
+            guard let address, subject.hasPrefix(address.field) else { return false }
+            let rest = subject.dropFirst(address.field.count)
+            return rest.isEmpty || rest.wholeMatch(of: /的?(?:方案|选择|决定)/) != nil
+        }
+
         func addresses(_ source: String, chinese address: QualifiedSubject?, english names: Set<String>,
-                       question: String, soleChoice: Bool) -> Bool {
+                       question: String) -> Bool {
             if chinese {
                 guard let address, let target = source.range(of: address.address),
-                      source[target.upperBound...].contains(/^(?:我(?:们)?)?(?:最后|最终|暂时|暂|先|已(?:经)?)?(?:选|定|决定用|改用)/),
-                      !source.contains(/[和与或、]/) else { return false }
-                if implicit || soleChoice {
-                    guard source[target.upperBound...].wholeMatch(of:
-                        /(?:我(?:们)?)?(?:最后|最终|暂时|暂|先|已(?:经)?)?(?:选[定择]?|定[成为]|决定用|改用)[^，,。；;！!的]{1,32}[。！!]?/) != nil else { return false }
-                    if implicit { return true }
-                }
-                guard subject.hasPrefix(address.field) else { return false }
-                let rest = subject.dropFirst(address.field.count)
-                return rest.isEmpty || rest.wholeMatch(of: /的?(?:方案|选择|决定)/) != nil
+                      !source.contains(/[和与或、]/), mayConcern(chinese: address, question: question) else { return false }
+                return source[target.upperBound...].wholeMatch(of:
+                    /(?:我(?:们)?)?(?:最后|最终|暂时|暂|先|已(?:经)?)?(?:选[定择]?|定[成为]|决定用|改用)[^，,。；;！!的]{1,32}[。！!]?/) != nil
             }
             // A turn number alone cannot bind a shared property. Require
             // one first-person choice of the property asked about, in the
             // turn already matched to this exact owner.
-            let query = question.lowercased()
             guard names.count == 1, let name = names.first,
                   let choice = source.firstMatch(of: #/\b(?:i|we) (?:chose|picked|selected|choose|decided on) [a-z-]+(?: [a-z-]+){0,3} for (?:the )?([a-z-]+(?: [a-z-]+){0,5})[.!]?$/#),
                   ["at ", "for ", "in "].contains(where: { source[..<choice.range.lowerBound] == $0 + name + ", " }),
                   !source.contains(/\b(?:or|and|but)\b/),
-                  let mention = query.range(of: String(choice.1)),
-                  query[..<mention.lowerBound].contains(/\b(?:for|of|about|on) (?:the )?$/),
-                  query[mention.upperBound...].contains(/^(?:$|[,.?]| (?:at|for|in|of) )/) else { return false }
-            if implicit || subject == choice.1 { return true }
-            guard let start = subject.prefixMatch(of: #/(?:my|our|the) /#) else { return false }
-            let item = subject[start.range.upperBound...]
-            if let link = item.prefixMatch(of: #/(?:decision|choice|selection) (?:of|about|on|for) (?:the )?/#) {
-                return item[link.range.upperBound...] == choice.1
-            }
-            guard item.hasPrefix(choice.1) else { return false }
-            return item.dropFirst(choice.1.count).wholeMatch(of: #/ (?:decision|choice|selection)/#) != nil
+                  mentions(choice.1, in: question) else { return false }
+            return implicit || subject == choice.1 || englishField == choice.1
         }
     }
 
