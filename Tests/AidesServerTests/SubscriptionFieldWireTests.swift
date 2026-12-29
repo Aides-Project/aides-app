@@ -103,7 +103,9 @@ struct SubscriptionFieldWireTests {
             ("任务也有同名的。我要的是笔记「Kite」的内容。", "notes", "body"),
             ("任务清单中有标题为「Kite」的那一项吗？", "tasks", "matched"),
             ("笔记里有叫「Kite」的记录吗？", "notes", "matched"),
-            ("In Tasks, is Kite still open?", "tasks", "status")
+            ("In Tasks, is Kite still open?", "tasks", "status"),
+            ("麻烦看看 Kite 这条笔记写了什么。", "notes", "body"),
+            ("帮我看下 Kite 这条任务现在是什么状态。", "tasks", "status")
         ]
         for (index, example) in examples.enumerated() {
             let (question, owner, field) = example

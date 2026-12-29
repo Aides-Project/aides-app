@@ -51,7 +51,7 @@ extension TitleReadIntent {
         if parts.count == 2, parts[1].wholeMatch(of: /that(?: is|['’]s) all(?: I need)?/.ignoresCase()) != nil {
             parts.removeLast()
         }
-        if let question = focusedField(parts) { return question }
+        if let question = focusedField(parts, lists:lists) { return question }
         if let result = addressedQuestion(parts, lists: lists) { return result }
         if parts.count == 1, let read = englishScalar(parts[0]) { return read }
         return localizedScalar(parts, lists: lists)
@@ -61,7 +61,7 @@ extension TitleReadIntent {
     /// its own address, and a prior observation cannot turn into a second
     /// read. The existing row resolver still checks uniqueness, schema and
     /// the actual proposed selector against the frozen operation.
-    private static func focusedField(_ clauses: [String]) -> Resolution? {
+    private static func focusedField(_ clauses: [String], lists: [ComponentContextRead]) -> Resolution? {
         guard (1...4).contains(clauses.count) else { return nil }
         var parts = clauses[...]
         var selected: String?
@@ -88,7 +88,7 @@ extension TitleReadIntent {
             }
         }
         guard let predicate = parts.first,
-              var item = attribute(predicate, address:selected, localized:ownerIsLocal),
+              var item = attribute(predicate, address:selected, localized:ownerIsLocal, lists:lists),
               let column = item.column else { return nil }
         if let mentionedTitle, !mentionedTitle.utf8.elementsEqual(item.title.utf8) { return .conflict }
         if let excluded { item.excludedName = excluded }
@@ -104,7 +104,7 @@ extension TitleReadIntent {
         return .bound(item)
     }
 
-    private static func attribute(_ text: String, address: String?, localized: Bool) -> Self? {
+    private static func attribute(_ text: String, address: String?, localized: Bool, lists: [ComponentContextRead]) -> Self? {
         func named(_ subjectText: Substring, _ field: String) -> Self? {
             if let address {
                 guard let name = standalone(subjectText) else { return nil }
@@ -142,9 +142,17 @@ extension TitleReadIntent {
             return Self(source:.localized(String(query.1)),title:name,column:key)
         }
         if address == nil, let query = question.wholeMatch(of:
-            /(.+?)\s*这[个条篇项张](\p{Han}{1,32}?)(?:现在|目前)?(?:是什么|的|(?=写|记))(.+)/),
-           let name = standalone(query.1), let key = outputField(query.3) {
-            return Self(source:.localized(String(query.2)),title:name,column:key)
+            /(.+?)\s*这[个条篇项张](\p{Han}{2,64})/), let name = standalone(query.1) {
+            // Component nouns may end in a verb character. Locate the
+            // noun before interpreting the complete field question.
+            let candidates = lists.compactMap { op -> Self? in
+                guard let noun = op.localListNoun, !noun.isEmpty, query.2.hasPrefix(noun) else { return nil }
+                let tail = query.2.dropFirst(noun.count)
+                guard let phrase = tail.wholeMatch(of: /(?:现在|目前)?(?:是什么|的)?(.+)/),
+                      let key = outputField(phrase.1) else { return nil }
+                return Self(source:.localized(noun),title:name,column:key)
+            }
+            return candidates.count == 1 ? candidates[0] : nil
         }
         return nil
     }
