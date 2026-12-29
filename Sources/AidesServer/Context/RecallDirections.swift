@@ -103,13 +103,18 @@ struct RecallDirections {
                 excludePreferences = true
             }
             let conversation = direct.contains(/(?:从|自)(?:开聊|开始(?:聊天|对话)?|第一轮)(?:到现在|以来)|\bmessages? (?:we(?: have|['’]ve) )?(?:exchanged|sent)\b|\b(?:earlier|previous|prior) (?:questions?|replies|responses?)\b/)
-            let namedChat = conversation || direct.contains(/(?:前文|上文|聊天历史|聊天记录|对话记录|(?:前面?|上|最近)[一二两三四五六七八九十0-9]+轮(?:问答|对话|聊天)|(?:先前|前面|之前|以前|上次|过去|此前|早先)(?:的|聊过?的)?(?:内容|消息|聊天|对话|问答|记录|几轮)|\b(?:(?:earlier|prior|previous|past|preceding|old|last (?:one|two|three|four|five|six|\d+)) (?:chat|conversation|message|exchange|turn)s?|(?:conversation|chat) (?:history|log)|conversation so far)\b)/)
-            let namedFacts = direct.contains(/记忆|(?:已?保存(?:的|过的?)?|存储的|长期)(?:项目)?(?:偏好|事实|资料)|\b(?:memor(?:y|ies)|(?:saved|stored) (?:project )?(?:preferences?|facts?|notes?))\b/)
+            let namedChat = conversation || direct.contains(/(?:前文|上文|聊天历史|聊天记录|对话记录|旧(?:聊天|对话|消息)|(?:前面?|上|最近)[一二两三四五六七八九十0-9]+轮(?:问答|对话|聊天)|(?:先前|前面|之前|以前|上次|过去|此前|早先)(?:的|聊过?的)?(?:内容|消息|聊天|对话|问答|记录|几轮|聊过(?:什么|的))|\b(?:(?:earlier|prior|previous|past|preceding|old|last (?:one|two|three|four|five|six|\d+)) (?:chat|conversation|message|exchange|turn)s?|(?:conversation|chat) (?:history|log)|conversation so far|what (?:we|i|you) (?:discussed|said|wrote))\b)/)
+            let namedFacts = direct.contains(/记忆|(?:已?保存(?:的|过的?)?|存储的|存下来?的|长期)(?:项目)?(?:偏好|事实|资料)|\b(?:memor(?:y|ies)|(?:saved|stored) (?:project )?(?:preferences?|facts?|notes?)|(?:facts?|preferences?|notes?) (?:saved|stored) (?:in|for) (?:the |our |my )?project)\b/)
             let exposure = direct.contains(/模型|输入|请求里|接收方|\b(?:model|input|prompt|recipient)\b/)
             let access = direct.contains(/(?:参考|查|读|看|使用|依据|交给|转给|展示|对外|传给)|\b(?:consult|show|pass|access|read|use|see|send|available|rely)\b/)
             let refusal = boundary.objectsToAccess || direct.contains(/(?:不要|别|勿|不许|不能|不得|不用|不可)(?:再)?(?:让|给|转|传|交|发|展|读|查|看|用)|\b(?:may not|should not|cannot|must not|neither|do not|never|don['’]t|leave out)\b/)
-            let anaphoric = !namedChat && !namedFacts && refusal &&
-                (exposure || access) && direct.contains(/(?:它|这些|那些|上述|一(?:条|项|个)也不)|\b(?:it|them|these|those|either)\b/)
+            // A fronted source can be followed by a recipient-only clause
+            // with an omitted direct object. Never carry a positive grant
+            // across that boundary, or resolve through quoted content.
+            let deliveryVeto = boundary.outsideInput || boundary.withheldFromModel
+            let anaphoric = !namedChat && !namedFacts &&
+                (deliveryVeto || (refusal && (exposure || access) &&
+                    direct.contains(/(?:它|这些|那些|上述|一(?:条|项|个)也不)|\b(?:it|them|these|those|either)\b/)))
             let chat = namedChat || (anaphoric && previous?.chat == true)
             let saved = namedFacts || (anaphoric && previous?.facts == true)
             if !clause.contains("\u{fffc}"), namedChat || namedFacts || boundary.retainedChat {
@@ -149,7 +154,7 @@ struct RecallDirections {
             let staysHere = direct.contains(/(?:禁止|不能|不许|不可|不得)(?:离开|离机|外发|出境)|(?:只能|只许|必须)?留在(?:这|本)|\b(?:off[- ]limits|must (?:remain|stay)|(?:may|must|can) not leave|cannot leave|keep .+ on this|none of .+ (?:may|can|should) leave)\b/)
             let noRead = direct.contains(/(?:禁(?:止|用)|不能|不许|不准|不可以|不可|不要|不得|请勿|别|一律不)(?:再)?(?:参考|查|读|看|使用|用|取|调取|翻|检索|传|交|发|带|将|把)|(?:排除|忽略)(?:在|掉)?|(?:这次|本次|本轮|这轮|暂时|先|都|一律)?不(?:再)?(?:读|查|取用|参考|翻看|看|使用)|\b(?:exclude|skip|disregard|without|ignore|no (?:conversation|chat|earlier|prior|past|previous)|(?:keep|leave) .+ out of|(?:do not|don['’]t|never) (?:look|read|search|retrieve|check|consult|include|send|forward|pass|share|use|rely|access))\b/)
             let withheld = direct.contains(/(?:请)?(?:先)?放一边|不用(?:再)?(?:读|查|看|使用)|\b(?:leaving|keeping) .+ out of\b|^not (?:our |the |my )?/)
-            guard staysHere || noRead || withheld || boundary.omitSource || (refusal && (exposure || anaphoric || conversation)) else {
+            guard deliveryVeto || staysHere || noRead || withheld || boundary.omitSource || (refusal && (exposure || anaphoric || conversation)) else {
                 // Preserve a separately requested source only on a direct
                 // instruction to consult it. Neither a mention, a contrast
                 // inside a quotation nor a negative is an affirmative read.
@@ -178,10 +183,17 @@ struct RecallDirections {
     private struct InputBoundary {
         let newInput, emptyChat, retainedChat, objectsToAccess: Bool
         let limitedExchanges, projectBackground, omitSource: Bool
+        let outsideInput, withheldFromModel: Bool
 
         init(_ text: String) {
             let negate = text.contains(/\b(?:not|never|don['’]t|without)\b|(?:不要|并非|不是|无需|别)/)
             let model = text.contains(/\b(?:model|assistant)\b|模型|助手/)
+            let destination = model || text.contains(/(?:输入|上下文|给它|让它)|\b(?:prompt|input|context|reach it)\b/)
+            // A source outside a recipient's visibility, and a veto on
+            // delivering a source to it, both limit what may enter a frame.
+            // No reference to storage lifetime or answer format is needed.
+            outsideInput = destination && text.contains(/(?:模型|助手|输入|上下文|它)(?:所|可以|能|能够|可)?(?:看见|看到|查看|读取|读到|访问|使用|可见)?(?:的)?(?:范围|视野)(?:之|以)?外|\boutside (?:the |its )?(?:model['’]s |assistant['’]s )?(?:input|context|view|reach)\b/)
+            withheldFromModel = destination && text.contains(/(?:别|勿|不要|不能|不许|不得|不准|禁止)(?:再)?(?:传|发|转|交|提供|展示|送|递交|发送|传递)?给(?:它|模型|助手)|(?:别|不要|不许|不能)让(?:它|模型|助手)(?:读取?|看|接收)|\b(?:none of|neither|no)\b.{0,90}\b(?:reach|enter|go to|be available to|be sent to)\b|\b(?:must not|should not|may not|cannot|never) (?:reach|enter|go to|be sent to)\b/)
             let clean = text.contains(/\b(?:clean|empty|fresh|blank) (?:slate|(?:chat |conversation )?context)\b/)
             let start = text.contains(/\b(?:give|start|begin|use|work|answer|respond)\b/) && !text.contains(/\b(?:name|title|heading|example|translate|rewrite|quote)\b/)
             let chatContext = text.contains(/\b(?:conversation|chat) context\b/)
@@ -215,6 +227,10 @@ struct RecallDirections {
 
     private static func consult(_ text: String) -> Bool {
         guard !text.contains(/\u{fffc}|[不没无别禁勿]|(?:如果|假如|是否|除了)|\b(?:if|unless|not|no|without|except|never|don['’]t|refuse)\b/) else { return false }
+        // Consult only a positively named, independently eligible source.
+        // "Keep on file" alone does not authorize model input.
+        if !text.contains(/(?:能否|可否|等我|除非|之前先|之后再)|\b(?:whether|before|until|after|once|only if|suppose|deny|mind|neither|nor)\b/),
+           text.contains(/^(?:这(?:一)?[轮次回]|本(?:次|轮))?(?:我想|我|请)?(?:允许|准许|请|让)模型(?:参考|查阅|查看|读取?|使用)|(?:可以|允许|可)(?:照常|继续)?(?:查阅?|查看|读取?|参考|使用)$|^(?:i mean |i agree that )?(?:the model|you) (?:may|can|has permission to|is allowed to) (?:see|read|check|consult|use|access)\b/) { return true }
         return text.contains(/^(?:请|这次|本轮|本次|但)?(?:只|仅|可以|可|允许|只允许|准许)?(?:参考|读取?|翻|查看|看|用|使用|查阅|查一下|查(?=之前的聊天记录|聊天记录|项目记忆|前文|上文)|保留|以)|(?:准许使用|可用|为准|作依据)$|^(?:please )?(?:(?:you|we) (?:can|may) )?(?:use|read|consult|check|look up|base this on)\b|\b(?:is|are) allowed$/)
     }
 
