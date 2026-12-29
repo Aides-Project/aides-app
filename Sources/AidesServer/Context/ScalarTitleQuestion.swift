@@ -49,6 +49,7 @@ extension TitleReadIntent {
         if parts.count == 2, parts[1].wholeMatch(of: /that(?: is|['’]s) all(?: I need)?/.ignoresCase()) != nil {
             parts.removeLast()
         }
+        if let result = addressedQuestion(parts) { return result }
         if parts.count == 1, let read = englishScalar(parts[0]) { return read }
         return localizedScalar(parts, lists: lists)
     }
@@ -79,6 +80,55 @@ extension TitleReadIntent {
         }
         guard let title, title != excluded else { return .conflict }
         return .bound(Self(source:.localizedPair(String(owners.1), String(owners.2)), title:title, presence:true))
+    }
+
+    // Treat the collection, the literal and the question as independent
+    // operands. A leading address and a trailing address cannot override
+    // each other. Reuse subject() for agreement with the declared kind.
+    private static func addressedQuestion(_ parts: [String]) -> Resolution? {
+        guard (1...2).contains(parts.count), let first = parts.first, let last = parts.last else { return nil }
+        var address: String?
+        if parts.count == 2, let scope = first.wholeMatch(of: /in ([a-z0-9 _-]{1,96})/.ignoresCase()) {
+            address = String(scope.1)
+        }
+        if parts.count == 1 || address != nil {
+            if let field = last.wholeMatch(of: /what(?: is|['’]s) the ([a-z_]+) of (.+)/.ignoresCase()),
+               let result = subject(String(field.2), address:address, choices:nil) {
+                guard case .bound(var item) = result else { return .conflict }
+                guard case .named = item.source else { return nil }
+                item.column = field.1.lowercased()
+                item.presence = false
+                return .bound(item)
+            }
+            if let address, let test = last.wholeMatch(of: /is there (.+)/.ignoresCase()) {
+                return subject(String(test.1), address:address, choices:nil)
+            }
+            if address == nil,
+               let test = last.wholeMatch(of: /does ([a-z0-9 _-]{1,96}?) (?:have|contain) (.+)/.ignoresCase()) {
+                return subject(String(test.2), address:String(test.1), choices:nil)
+            }
+        }
+        // Bind the explicit list before looking up a localized column.
+        // A record noun is either generic or must agree with that list.
+        guard let scope = first.wholeMatch(of:
+            /(\p{Han}{1,32}?)[里中](有(?:没有)?)?(?:标题(?:为|是)|题为|名为)\s*(.+?)\s*的(\p{Han}{1,32}?)(?:的(\p{Han}{1,24})是什么)?/),
+              let title = literal(scope.3) else { return nil }
+        let owner = String(scope.1)
+        let kind = String(scope.4)
+        if let test = scope.2, parts.count == 1, scope.5 == nil {
+            guard test == "有没有" || kind.hasSuffix("吗") else { return nil }
+            let noun = kind.replacing(/吗$/,with:"")
+            guard noun == owner || ["记录","条目"].contains(noun) else { return .conflict }
+            return .bound(Self(source:.localized(owner), title:title, presence:true))
+        }
+        guard scope.2 == nil else { return nil }
+        let field: Substring
+        if parts.count == 1, let column = scope.5 { field = column }
+        else if parts.count == 2, scope.5 == nil,
+                let output = last.wholeMatch(of: /(\p{Han}{1,24})是什么/) { field = output.1 }
+        else { return nil }
+        guard kind == owner || ["记录","条目"].contains(kind) else { return .conflict }
+        return .bound(Self(source:.localized(owner), title:title, column:String(field)))
     }
 
     private static func englishScalar(_ phrase: String) -> Resolution? {
