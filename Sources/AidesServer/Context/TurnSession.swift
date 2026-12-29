@@ -1840,9 +1840,88 @@ struct TurnSession: Sendable {
         }
     }
 
+    /// The projection is built from an authenticated storage result.
+    /// A one-row request alone says nothing about the number of matches.
+    /// No title, field value, handle or query string enters host instructions.
+    struct TitleFieldEvidence {
+        let point: VerifiedEvidence.Point
+        let fingerprint: String
+        let count: Int
+
+        var statement: String {
+            switch count {
+            case 0: "The exact title in the user's request matched no records in this list."
+            case 1: "The host applied the user's exact title filter and verified exactly one matching record in this list. The requested field belongs to that record. The projection does not need to repeat the title."
+            default: "The host applied the user's exact title filter and verified multiple matching records in this list. The projected items cover all matches. Do not treat them as a single record."
+            }
+        }
+    }
+
+    var titleFieldEvidence: TitleFieldEvidence? {
+        guard !local, !checked.isEmpty, request.steering.sequence == 0, readBarrier == .ready,
+              let row = conditions?.recordRestriction, row.exactTitleRead, !row.hasUnverifiedList,
+              let target = row.target, let field = row.requestedColumn(for: target),
+              let op = try? catalog.operation(target), catalog.unambiguous(op) else { return nil }
+        var verified: TitleFieldEvidence?
+        for read in checked where read.target == target && read.operation == .read_operation {
+            guard let point = read.points.first, let result = verifiedTitleProjection(read) else { continue }
+            let count: Int
+            if result["matched"] == .bool(false) {
+                count = 0
+            } else {
+                // CloudListView checks every original title and requires
+                // returned == filtered total before exposing field values.
+                guard let rows = result["items"]?.arrayValue, !rows.isEmpty,
+                      rows.allSatisfy({ $0[field] != nil }) else { continue }
+                count = rows.count
+            }
+            if let verified, verified.point != point { return nil }
+            verified = TitleFieldEvidence(point: point, fingerprint: read.fingerprint, count: count)
+        }
+        return verified
+    }
+
+    /// End planning only for a closed field request. An unrelated grant,
+    /// a method prerequisite or a second requested source is not satisfied
+    /// by one row. Recompute this on replay from the checked receipts.
+    private var completedTitleField: Bool {
+        guard !checked.isEmpty, !local, request.projectWork == nil, request.handoffDigest == nil,
+              request.editIntent == nil, base.attachments.isEmpty, !usedWorkspace, !planningIncomplete,
+              selection?.documents.isEmpty != false, selection?.reference == nil, selection?.record == nil,
+              selection?.skill == nil, loaded.isEmpty, analysisGaps == 0,
+              let conditions, !conditions.prior, !conditions.method, !conditions.methodPages.requiresChoice,
+              let row = conditions.recordRestriction, row.exactRecordCommand, let target = row.target,
+              checked.allSatisfy({ !$0.automatic && $0.target == target && $0.operation == .read_operation &&
+                  ($0.outcome == .hit || $0.outcome == .noMatch) }) else { return false }
+        return titleFieldEvidence != nil
+    }
+
+    /// Default storage pagination and limit 1 can differ. Reuse a receipt
+    /// only after the complete filtered result is known to fit both requests.
+    /// Keep the real fingerprint for checkpoint, cancellation and charging.
+    private func alreadyReadTitlePage(_ lookup: Lookup, target: SourceLocation?) throws -> Bool {
+        guard lookup.op == .read_operation, let target, let evidence = titleFieldEvidence,
+              evidence.count <= 1, target == conditions?.recordRestriction?.target,
+              var args = lookup.input?.objectValue, (args["offset"] ?? .int(0)) == .int(0),
+              args["limit"] == nil || args["limit"] == .int(1),
+              let action = try? catalog.operation(target), let schema = action.descriptor["input"],
+              (try? ComponentSchema.check(.object(args), schema)) != nil else { return false }
+        var other = lookup
+        for limit in [nil, CJ.int(1)] {
+            args["limit"] = limit
+            for offset in [nil, CJ.int(0)] {
+                args["offset"] = offset
+                other.input = .object(args)
+                if try Read.key(other, target: target) == evidence.fingerprint { return true }
+            }
+        }
+        return false
+    }
+
     var needsLookup: Bool {
         guard request.basis?.blocksDiscovery != true, !request.steering.noLookup,
-              completedPageCount == nil, !completeCloudList, !requestedPagesComplete else { return false }
+              completedPageCount == nil, !completeCloudList, !requestedPagesComplete,
+              !completedTitleField else { return false }
         // The user scoped a dashboard to one selected summary. Even a
         // local model must not auto-discover additional data for it.
         if selection?.canvasSummary != nil || selection?.analysisDocuments != nil ||
@@ -2245,6 +2324,15 @@ struct TurnSession: Sendable {
     // Tell the planner its remaining allowance before it proposes the next
     // read. A rejected proposal does not earn another call or a wider cap.
     var planningConstraint: String? {
+        if let proof = titleFieldEvidence {
+            return "Host verification: " + proof.statement + " Do not repeat this title read. Stop if no other work remains."
+        }
+        if !local, request.steering.sequence == 0, readBarrier == .ready,
+           let row = conditions?.recordRestriction, row.exactTitleRead,
+           let target = row.target, row.requestedColumn(for: target) != nil,
+           checked.contains(where: { $0.target == target && $0.titleRestriction != nil && $0.outcome == .hit }) {
+            return "The exact-title field result is incomplete. A one-row limit cannot establish uniqueness. If permitted, use the same exact filter with a larger page. Never drop the filter."
+        }
         guard let nextPage, readBarrier == .ready else { return readConstraint }
         return "For the next page of the same unfiltered list use offset \(nextPage.offset) and limit at most \(nextPage.limit)."
     }
@@ -3449,6 +3537,7 @@ struct TurnSession: Sendable {
             let target = targets[index]
             let key = try Read.key(op, target: target)
             if updated.checked.contains(where: { $0.fingerprint == key }) { continue }
+            if accepting == nil, try updated.alreadyReadTitlePage(op, target: target) { continue }
             duplicateOnly = false
             // The model can ask for more than the remaining slots. Keep an unresolved
             // check rather than silently claiming coverage for an unexecuted read.

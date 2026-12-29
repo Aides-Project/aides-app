@@ -334,6 +334,8 @@ extension TurnSession {
             }
             for (i, item) in zip(slots, prior) { selected[i] = item }
         }
+        let titleProof = lookup ? nil : titleFieldEvidence
+        var titleReference: ContextBlock?
         var references = 0
         for item in selected {
             let isDevice = item.kind == .progress && item.source.id == request.taskID && item.source.position == "device"
@@ -364,7 +366,13 @@ extension TurnSession {
             if item.kind != .progress || item.source.id != request.taskID {
                 trace.sources.append(.init(id: key, kind: item.kind, location: item.source, label: item.label))
             }
-            if !item.required {
+            if item.kind == .reference, let titleProof, titleReference == nil,
+               titleProof.point == VerifiedEvidence.Point(item.source, item.text) {
+                // The host citation is meaningful only if its original
+                // reference survives fitting under the same authorization.
+                dependencies.mandatory.insert(try dependency(of: item))
+                titleReference = block
+            } else if !item.required {
                 optional.append((key, item.score))
                 if item.kind == .history && favored.contains(item.source) { priority.insert(key) }
             }
@@ -389,6 +397,9 @@ extension TurnSession {
             instructions += "\nIf the user asks for just a value, give only the value. Otherwise cite relevant pages, lines or times. Use locations as references unless asked for them. Use only included evidence. OCR and transcripts can be wrong. Never infer visual properties without matching images."
         }
         if let constraint = lookup ? planningConstraint : readConstraint { instructions += "\n" + constraint }
+        if let titleReference, let titleProof {
+            instructions += "\nHost verification for \(titleReference.citation): " + titleProof.statement
+        }
         let comparison = !lookup && catalog.resources.count > 1 && comparingDocuments
         if comparison {
             instructions += "\nA requested comparison requires evidence for each side. Distinguish missing documentation from failed tests. Never infer that an unverified requirement passed."
@@ -476,6 +487,7 @@ extension TurnSession {
         }
         if fitted.history.count < input.history.count { trace.omissions.append("Older turns trimmed to fit.") }
         guard lookup || dependencies.keepsReference(in: fitted) else { throw ModelExecutionError.inputLimit }
+        if let titleReference, !fitted.blocks.contains(titleReference) { throw ModelExecutionError.inputLimit }
         if let interval {
             let messages = selected.compactMap { $0.source.workspaceSource }
             guard messages == orderedMessagePicks, messages.count == interval.ids.count,
