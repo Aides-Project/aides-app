@@ -54,6 +54,17 @@ struct RecordRestriction: Equatable, Sendable {
     var singleTitleField: String? { target.flatMap { titleField(for: $0) } }
     var canFinishFromTitle: Bool { existenceCheck || exactColumnPair || singleTitleField != nil }
 
+    // A subject can bind a single output column without proving that the
+    // entire task is finished. Never turn this into an exactRecordCommand
+    // or let an independent policy supply a missing operand.
+    private var asksForField = false
+    var acceptsReadPolicy: Bool {
+        guard kind == .title, resolved, exactTitleRead, !hasUnverifiedList,
+              let owner = target else { return false }
+        if exactRecordCommand { return canFinishFromTitle }
+        return asksForField && requestedColumn(for: owner) != nil
+    }
+
     // The same literal may be requested independently in two named tables.
     // Never collapse that request to whichever single binding is available.
     private(set) var targets = Set<SourceLocation>()
@@ -128,6 +139,7 @@ struct RecordRestriction: Equatable, Sendable {
                 else { target = nil; return }
                 requestedColumn = key
                 exactTitleRead = true
+                asksForField = subject.asksForField
             }
             // The subject-only path has no grammar for extra clauses.
             // An unaccounted condition cannot be dropped just because a
@@ -617,9 +629,10 @@ struct RecordRestriction: Equatable, Sendable {
     }
 
     private static func fieldSubject(_ raw: String, direct: String, lists: [ComponentContextRead])
-        -> (address: SourceLocation?, title: String, column: String?)? {
-        let uncertain: (SourceLocation?, String, String?) = (nil, "", nil)
+        -> (address: SourceLocation?, title: String, column: String?, asksForField: Bool)? {
+        let uncertain: (SourceLocation?, String, String?, Bool) = (nil, "", nil, false)
         var column: String?
+        var asksForField = false
         let named = /\b([\p{L}_-]+)\s+(?:named|called|titled)\b/.ignoresCase()
         let marked = direct == raw ? direct : RecallPolicy.direct(raw, quoteMarker: "\u{fffc}")
         let literal: String
@@ -637,6 +650,11 @@ struct RecordRestriction: Equatable, Sendable {
             literal = title
             if let attribute = prefix.firstMatch(of: /\b([a-z_]+) (?:of|on) (?:the |my |a |an )?$/.ignoresCase()) {
                 column = attribute.1.lowercased()
+                // The noun, title and field have already been consumed by
+                // this parse. Check only what introduces the field.
+                let action = prefix[..<attribute.range.lowerBound].trimmingCharacters(in: .whitespaces)
+                asksForField = action.wholeMatch(of:
+                    /(?:what(?: is|['’]s)|(?:(?:please |(?:can|could|would) you )?(?:show|give|tell|read|check|look up)(?: me)?(?: only)?))(?: (?:the|my))?(?: current)?/.ignoresCase()) != nil
             }
             eligible = lists.filter { op in
                 guard let table = op.descriptor["execution"]?["collection"]?.text.lowercased() else { return false }
@@ -687,14 +705,22 @@ struct RecordRestriction: Equatable, Sendable {
                 let fields = owner.localListFields.filter { field.hasPrefix($0) }
                 guard fields.count == 1 else { return uncertain }
                 column = fields.first
+                if let noun = owner.localListNoun, let key = column {
+                    let action = prefix.dropLast(noun.count).trimmingCharacters(in: .whitespaces)
+                    let rest = field.dropFirst(key.count).trimmingCharacters(in: .whitespaces)
+                    let question = rest.wholeMatch(of: /(?:是什么|是多少|如何)[。！？.!?]?/) != nil
+                    let request = action.wholeMatch(of: /(?:请|麻烦|帮我)?(?:确认|核对|查|读|看|告诉我|我想知道)(?:一下)?/) != nil
+                    asksForField = (action.isEmpty && question) ||
+                        (request && (question || rest.wholeMatch(of: /[。！？.!?]?/) != nil))
+                }
             }
         }
         guard eligible.count == 1, let op = eligible.first, op.effects == "read", !op.mutatingAction,
               op.listStringFields.contains("title"), !op.listStringFields.contains("name"),
               let inputs = op.descriptor["input"]?["properties"],
               inputs["filter"]?["type"] == .string("object") || inputs["where"]?["type"] == .string("array")
-        else { return (nil, literal, nil) }
-        return (op.location, literal, column)
+        else { return (nil, literal, nil, false) }
+        return (op.location, literal, column, asksForField)
     }
 
     private static func literalName(_ value: String, raw: String, marked: String) -> String? {

@@ -172,7 +172,7 @@ struct ReadConditions: Sendable {
             }
             let base = Self(command, operations: operations, singleList: singleList, cloudLists: true)
             guard !base.forbidden, !base.prior, !base.method, let row = base.recordRestriction,
-                  row.exactRecordCommand, row.exactTitleRead, row.canFinishFromTitle, let owner = row.target,
+                  row.acceptsReadPolicy, let owner = row.target,
                   operations.contains(where: { $0.location == owner && $0.explicit && Self.pagedList($0) }) else {
                 forbidden = true
                 return
