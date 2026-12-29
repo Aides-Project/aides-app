@@ -35,6 +35,44 @@ struct HomeConfirmedChangeTests {
     }
 
     @Test(arguments: [false, true])
+    func aDeviceChangeWithoutARoleIsNotAnAnswerOrAQuery(_ chinese: Bool) async throws {
+        let host = try await fixture()
+        defer { host.cleanup() }
+        var service = host.service
+        let start = await service.store.snapshot()
+        var ask = HomeAgentAction(workspaceID: try #require(start.workspaceID), action: .ask)
+        ask.conversationID = UUID()
+        ask.question = "List failed tasks from Studio assigned to Studio"
+        _ = try await service.homeAction(ask, device: host.owner)
+        let current = await service.store.snapshot()
+        for question in ["What is a target device?", "什么是目标设备？"] {
+            ask.question = question
+            let ordinary = try HomeReplyPlan(ask, in: current, device: host.owner, now: .now)
+            #expect(ordinary.page.focus == .general && ordinary.page.devicePrompt == nil && ordinary.tasks.isEmpty)
+        }
+        ask.question = chinese ? "把设备改为 MacBook。" : "Change the device to MacBook."
+        let waiting = try HomeReplyPlan(ask, in: current, device: host.owner, now: .now)
+        #expect(!waiting.supportsGeneration && waiting.tasks.isEmpty && waiting.page.totalMatches == nil)
+        try #require(waiting.page.devicePrompt != nil)
+        _ = try await service.homeAction(ask, device: host.owner)
+        for (question, ids) in [
+            (chinese ? "发起端" : "target", [chinese ? "f10" : "f01"]),
+            (chinese ? "把状态改为排队。" : "Change the status to queued.", [chinese ? "q10" : "q01"]),
+            (chinese ? "把目标设备改为 MacBook。" : "Switch the origin device to MacBook.", ["q11"]),
+            (chinese ? "解除发起端限制。" : "Clear the origin filter.", ["q01", "q11"]),
+            ("How many in total?", ["q01", "q11"])
+        ] {
+            service = try await AidesService(host: service.host)
+            try await service.homeTick(now: .now)
+            ask.question = question
+            let state = await service.store.snapshot()
+            let plan = try HomeReplyPlan(ask, in: state, device: host.owner, now: .now)
+            try members(plan, ids, host)
+            _ = try await service.homeAction(ask, device: host.owner)
+        }
+    }
+
+    @Test(arguments: [false, true])
     func confirmedEditsKeepTheOtherFieldsAfterReopen(_ asPeer: Bool) async throws {
         let host = try await fixture()
         defer { host.cleanup() }
