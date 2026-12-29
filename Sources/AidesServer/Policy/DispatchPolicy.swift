@@ -66,6 +66,11 @@ struct DispatchPolicy: Sendable {
             // An older host may have admitted this turn before the current
             // transfer checks. Validate the user's original, not a model
             // prompt, summary or output instruction, on restart as well.
+            if let pin = state.context.requests[claim.run.id],
+               let chat = state.app.chats.first(where: { $0.id == pin.scope.chatID }),
+               let original = chat.messages.first(where: { $0.id == pin.origin }) {
+                try pin.validateRecall(of: original.text, state: state)
+            }
             if !model.kind.isLocal, let pin = state.context.requests[claim.run.id],
                let chat = state.app.chats.first(where: { $0.id == pin.scope.chatID }),
                let index = chat.messages.firstIndex(where: { $0.id == pin.origin }),

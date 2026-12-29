@@ -179,6 +179,9 @@ extension ServerState {
 
     func automaticAllowed(for request: ContextRequest) -> Bool {
         guard request.basis?.recall?.excludesHistory != true else { return false }
+        if let chat = app.chats.first(where: { $0.id == request.scope.chatID }),
+           let original = chat.messages.first(where: { $0.id == request.origin }),
+           RecallDirections(original.text).prohibitSave { return false }
         guard includesOriginal(request.origin, through: request.cutoff) else { return false }
         guard request.scope.path.allSatisfy({ disabledMemory?.contains($0) != true }) else { return false }
         guard let basis = request.basis else { return request.scope.revision == contextRevision }

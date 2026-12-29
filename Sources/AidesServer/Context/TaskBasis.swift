@@ -249,6 +249,7 @@ extension ContextRequest {
         let quotedChoice = fileLookup && intent.chooseLocalTitle(in:message.text, eligible:localOnly)
         // A library copy with a matching name cannot replace a required
         // selection or attachment that was never supplied.
+        let restrictions = RecallDirections(message.text)
         let requestedRecall: RecallPolicy = temporary == nil ? RecallPolicy(message.text) : .selectedOnly
         let literal = fileLookup && (requestedRecall != .selectedOnly || quotedChoice) &&
             (intent.conflictingNames || !intent.filenames.isEmpty)
@@ -305,7 +306,7 @@ extension ContextRequest {
         }
         if temporary != nil, lookup == .standard { lookup = .noDiscovery }
         if temporary != nil, lookup == .noDocuments { lookup = .messageOnly }
-        if selection?.limitedToMessage == true || intent.suspended { lookup = .messageOnly }
+        if restrictions.currentOnly || selection?.limitedToMessage == true || intent.suspended { lookup = .messageOnly }
         if intent.supplied, !intent.documents, !intent.methods, selection == nil, lookup == .standard,
            state.pendingChatAttachments?[taskID] == nil { lookup = .messageOnly }
         // Resolve a restrictive request against names only. Never use the
@@ -407,6 +408,7 @@ extension ContextRequest {
             }
             if lookup.canDiscover && !lookup.named { lookup = .noToolsOrMethods }
         }
+        if restrictions.currentOnly { lookup = .messageOnly }
         let comparison = homeResearch?.sourceEpoch != nil
         if comparison {
             guard lookup.canDiscover || lookup == .noDiscovery else { throw Abort(.badRequest) }
@@ -476,7 +478,8 @@ extension ContextRequest {
         let priorText = lookup == .noToolsOrMethods && LookupScope.priorTextClause(in: instruction) != nil
         for note in state.context.notes.values where !priorText && scope.path.contains(note.scope) &&
             (!omitTurns || note.source == nil) &&
-            (!recall.excludesHistory || (!exclusive && !messageOnly && note.type == .instruction)) &&
+            (!recall.excludesHistory || (!exclusive && !messageOnly && !restrictions.excludePreferences &&
+                note.type == .instruction && note.source == nil)) &&
             note.availableForRead(through: cutoff) &&
             (local || (note.eligible && approved.contains(note.id))) {
             notes[note.id.uuidString] = try TaskBasis.fingerprint(note)

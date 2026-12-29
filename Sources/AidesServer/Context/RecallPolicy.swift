@@ -721,7 +721,10 @@ enum RecallPolicy: String, Codable, Sendable {
             english + #"|"# + english + #"\s+(?:only|alone|in isolation|(?:as|is) (?:the )?(?:sole|only) (?:permitted )?source)\b)"#
         let compare = #"(?:结合|沿用|对照|根据|参照)(?:本?项目的?|我[们的]*)?(?:记忆|上次|之前|以往|已保存)|\b(?:using|use|apply|against|with|compare to)\s+(?:(?:my|our|the|project)\s+)*(?:saved|prior|previous|last|memor(?:y|ies))\b"#
         let direct = Self.direct(text)
+        let directions = RecallDirections(text)
         let explicit = Self.vetoText(direct)
+        let readActions = directions.prohibitSave
+            ? Self.vetoText(directions.readClauses.joined(separator: "。")) : explicit
         // Apply the exclusion to the whole chat only when the chat itself
         // is the object, not a topic within it or a quoted instruction.
         // The user may put the object before the prohibition in Chinese.
@@ -750,9 +753,12 @@ enum RecallPolicy: String, Codable, Sendable {
             with:" ",options:[.regularExpression,.caseInsensitive])
             .replacingOccurrences(of:LookupIntent.listHeader + "[:：]",with:"",options:[.regularExpression,.caseInsensitive])
         let help = #"^\s*(?:(?:请问)?(?:如何|怎样|怎么)\s*(?:只|仅)|how (?:can|do|would) (?:i|we) (?:use only|only use)\b)"#
-        if matches(only,in:affirmative) && !matches(help,in:affirmative) {
+        if directions.currentOnly {
+            self = .excluded
+        } else if matches(only,in:affirmative) && !matches(help,in:affirmative) {
             self = .selectedOnly
-        } else if matches(veto + #"[^，。！？,;.!?\n]{0,40}"# + memory,in:explicit) || matches(whole,in:explicit) {
+        } else if directions.excludesRecall ||
+                    matches(veto + #"[^，。！？,;.!?\n]{0,40}"# + memory,in:readActions) || matches(whole,in:explicit) {
             self = .excluded
         } else if direct.utf8.count <= 2048, matches(compare,in:direct) {
             self = .compare
@@ -864,6 +870,7 @@ enum LookupScope: String, Codable, Sendable {
     init(_ original: String, limitedToNames: Bool = false, selectedMethod: Bool = false, selectedOnly: Bool = false,
          timeLimitedMaterial: Bool = false, hasMaterial: Bool = false, attachmentsOnly: Bool = false,
          explicitListRead: Bool = false, inlineComparison: Bool = false, reviewedPair: Bool = false) {
+        if RecallDirections(original).currentOnly { self = .messageOnly; return }
         let direct = RecallPolicy.direct(original)
         let text = direct.lowercased()
         let veto = Self.veto
