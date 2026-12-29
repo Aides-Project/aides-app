@@ -81,7 +81,15 @@ private struct FlagshipExchange: Sendable {
         return value
     }
 
+    func checkActive() throws {
+        try Task.checkCancellation()
+        if !fm.fileExists(atPath:root.path) || fm.fileExists(atPath:root.appending(path:"cancel").path) {
+            throw Flagship.Failure.interrupted
+        }
+    }
+
     func turn(_ n: Int, _ purpose: ContextPurpose, _ frame: Flagship.Frame) async throws -> String {
+        try checkActive()
         let step = root.appending(path:"step-\(n)-\(purpose.rawValue)-" + UUID().uuidString)
         try fm.createDirectory(at:step,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
         defer { try? fm.removeItem(at:step) }
@@ -90,7 +98,7 @@ private struct FlagshipExchange: Sendable {
         defer { timer.resume() }
         let deadline = ContinuousClock.now + .seconds(300)
         while ContinuousClock.now < deadline {
-            try Task.checkCancellation()
+            try checkActive()
             if let response = try receive(step.appending(path:"response.txt")) { return response }
             try await Task.sleep(for:.milliseconds(100))
         }
@@ -108,6 +116,7 @@ struct FlagshipHandoff {
     }
     @Test func handoff() async throws {
         let exchange = try FlagshipExchange()
+        try exchange.checkActive()
         let env = ProcessInfo.processInfo.environment
         guard let target = Flagship.Package(rawValue:env["AIDES_FLAGSHIP_PACKAGE"] ?? ""),
               let question = Flagship.Question(rawValue:env["AIDES_FLAGSHIP_QUESTION"] ?? "") else {

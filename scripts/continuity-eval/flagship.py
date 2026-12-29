@@ -120,7 +120,10 @@ def run(args, scratch, env, lock):
                    AIDES_FLAGSHIP_SCOPE="connector" if args.connector_only else "skill",
                    AIDES_FLAGSHIP_QUESTION=args.question, AIDES_FLAGSHIP_PACKAGE=args.package)
         cmd.append("FlagshipHandoff/handoff")
-        child = subprocess.Popen(cmd, cwd=REPO, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        # Keep terminal interrupts in the relay. SwiftPM does not always forward
+        # termination to its test helper. Let the helper unwind before deleting the session.
+        child = subprocess.Popen(cmd, cwd=REPO, env=env, start_new_session=True,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         seen = set()
         try:
             while child.poll() is None:
@@ -135,8 +138,17 @@ def run(args, scratch, env, lock):
                 time.sleep(0.1)
         finally:
             if child.poll() is None:
-                child.terminate()
-                child.wait()
+                (root / "cancel").touch(exist_ok=False)
+                try:
+                    child.wait(timeout=30)
+                except subprocess.TimeoutExpired:
+                    # Only the isolated process group launched above, including the
+                    # project wrapper that must restore the dependency lock.
+                    try:
+                        os.killpg(child.pid, signal.SIGTERM)
+                    except ProcessLookupError:
+                        pass
+                    child.wait()
         result = root / "summary.json"
         if result.exists():
             report = json.loads(private(result, stat.S_IFREG | 0o600).read_bytes())
