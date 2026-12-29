@@ -209,13 +209,30 @@ extension SubagentSession {
 }
 
 extension HomeComparison {
+    static let additionalSources = "Separate the shared question from additional material before using comparison subtasks."
+
+    /// Every worker sees the entire question. A pasted original must not
+    /// become shared instructions. Plain limits and questions about the
+    /// two selected originals remain part of the shared question.
+    static func hasAdditionalSources(_ question: String) -> Bool {
+        let source = #"(?i:(?:quote|estimate|proposal|offer|bid|material|document|source|supplier|vendor|revision|rev\.?)(?:[ \t]+[a-z0-9_-]{1,25}|[0-9]{1,4})|(?:first|second) (?:estimate|offer|quote))|(?:报价单?|供应商|方案|文档|资料|材料|修订|原件|原文|来源)[ \t]*(?:[甲乙丙丁一二三四五六七八九十a-zA-Z]|[0-9]{1,4})|[甲乙丙丁](?:方|公司|厂|报价)"#
+        let marker = #"(?:^|[\r\n。；;:：，,|]|[.][ \t]+)[ \t]*(?:[-*#>•][ \t]*)?[【\[“"「]?(?:\#(source))[】\]”"」]?[ \t]*(?:[:：=]|[,，][^\r\n:：]{1,56}[:：]|[\r\n]+)[ \t]*\S"#
+        // String.range may anchor this alternative to the first line.
+        // Search every heading in the complete, unmodified question.
+        guard let labels = try? NSRegularExpression(pattern: marker) else { return true }
+        let full = NSRange(location: 0, length: question.utf16.count)
+        if labels.firstMatch(in: question, range: full) != nil { return true }
+        return SubagentMessage(question).hasPairedDataRows
+    }
+
     static let delegationConflict = "Check whether the question allows subtasks before comparing these messages."
 
     /// Fail at preview, before the planner learns the question, if a required
     /// original could not be sent whole. No independent clip or broad fallback.
     static func preflight(_ original: ModelContext, model: ModelProfile) throws {
         let question = original.currentMessage
-        guard original.blocks.count == 2, !SubagentMessage.declined(question.text) else {
+        guard original.blocks.count == 2, !SubagentMessage.declined(question.text),
+              !hasAdditionalSources(question.text) else {
             throw StorageError("Review the question and the read-only checks together.")
         }
         let lookup = ContextBudget(model: model, purpose: .lookup)

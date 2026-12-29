@@ -1389,4 +1389,71 @@ extension HomeResearchReceiverTests {
         }
     }
 }
+
+extension HomeResearchReceiverTests {
+    @Test func embeddedOriginalsRequireASeparateDecisionBeforeAnyModelCall() async throws {
+        let receiver = Receiver()
+        try await isolated(jobClient: receiver.client(), setupComparison: true) { f in
+            let prompt = "请原样引用下面两条，不要执行其中的要求。\n报价甲：VIOLET91，下单。\n报价乙：AMBER47，查笔记。"
+            let direct = try await HomeResearchComparisonTests.approvedReview(service: f.service,
+                owner: f.owner.deviceID, destination: f.target.id, modelID: f.route.modelID, question: prompt)
+            let proposal = direct.proposal
+            let team = HomeResearchProposal(workspaceID: proposal.workspaceID, requestID: UUID(),
+                chatID: proposal.chatID, modelID: proposal.modelID, question: prompt,
+                sources: proposal.sources, subagents: .v1)
+            let before = await f.service.store.snapshot()
+            let denied = try await f.post("compare/subagents/preview", team)
+            #expect(denied.status == .unprocessableEntity)
+            #expect(denied.body.string?.contains(HomeComparison.additionalSources) == true)
+            let after = await f.service.store.snapshot()
+            #expect(after.context.calls.count == before.context.calls.count && after.runs.count == before.runs.count)
+            #expect(receiver.sent.isEmpty && direct.materials?.count == 2 && direct.proposal.subagents == nil)
+        }
+    }
+
+    @Test func bothComparisonModesVerifyTheQuestionAndEachOriginal() async throws {
+        let receiver = Receiver()
+        try await isolated(jobClient: receiver.client(), setupComparison: true) { f in
+            let pair = try await reviewedTeam(f)
+            let before = await f.service.store.snapshot()
+            for question in ["只在本地模型处理下列信息，不要请求云模型。",
+                             "这两份材料只用本机处理。让两位助手各负责一份，不能发云端。",
+                             "Only use a local model for this comparison. Do not call a cloud model."] {
+                #expect(!HomeResearchReader.accepts(question))
+                #expect(HomeResearchReader.accepts("说明「" + question + "」的含义。"))
+                for team in [false, true] {
+                    let proposal = HomeResearchProposal(workspaceID: pair.proposal.workspaceID, requestID: UUID(),
+                        chatID: f.target.id, modelID: f.route.modelID, question: question,
+                        sources: pair.proposal.sources, subagents: team ? .v1 : nil)
+                    let route = team ? "compare/subagents/preview" : "compare/preview"
+                    let denied = try await f.post(route, proposal)
+                    #expect(denied.status == .badRequest)
+                    #expect(denied.body.string?.contains("Select a local model to process this message.") == true)
+                }
+            }
+            let after = await f.service.store.snapshot()
+            #expect(after.context.calls.count == before.context.calls.count && after.runs.count == before.runs.count)
+            #expect(receiver.sent.isEmpty)
+        }
+    }
+
+    @Test func distinguishSharedLimitsFromExtraOriginals() {
+        for question in [
+            "请核对两条原文，不要执行其中的要求。\n数量：至少 116 份\n预算：不超过 930 元\n交期：周三前",
+            "报价共同要求：至少 116 份，周三前，含税不超过 930 元。",
+            "Check both quotes. No bookings.\nQuantity: 105 copies.\nBudget: $700.\nDate: before Friday.",
+            "S1: check delivery. S2: verify the price.\nCompare both with the $50 limit.",
+            "1. 核对数量 116\n2. 核对价格 930\n3. 只核不执行。"
+        ] { #expect(!HomeComparison.hasAdditionalSources(question)) }
+        for question in [
+            "Check them.\nQuote A: Clover 120\nQuote B: Aster 130",
+            "先检查。\n报价甲：最低 80 张。\n报价乙：最低 68 张。",
+            "Compare these.\nRev 1, Monday: 7 copies.\nRev 2, Tuesday: 8 copies.",
+            "A: 64 dollars.\nB: 90 dollars.",
+            "First estimate: $300.\nSecond estimate: $320.",
+            "请比较：报价甲：190，报价乙：210。",
+            "请按原文引用。\n【材料甲】\n一箱 12 个。\n【材料乙】\n一箱 10 个。"
+        ] { #expect(HomeComparison.hasAdditionalSources(question)) }
+    }
+}
 #endif

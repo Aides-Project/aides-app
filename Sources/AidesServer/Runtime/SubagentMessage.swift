@@ -42,6 +42,18 @@ struct SubagentMessage: Sendable {
             direct.split(whereSeparator: \.isNewline).compactMap { label(String($0)) } == bound
     }
 
+    /// A compact data pair such as A: ... and B: ... is also an embedded
+    /// source pair in Home. A list of numeric requirements, numbered steps
+    /// or requests addressed to the selected S1 and S2 is not such a pair.
+    var hasPairedDataRows: Bool {
+        guard evidence.count >= 2 else { return false }
+        let keyed = evidence.filter { index in
+            let row = parts[index]
+            return row.contains(/^(?:[A-Z甲乙丙丁][ \t]*[:：=]|[A-Z][\p{L}-]+ \p{L}+ \d+ (?:of|out of) \d+)/)
+        }
+        return keyed.count > 1
+    }
+
     /// Include this JSON as untrusted context data for the parent only.
     /// Excerpts identify positions, never grants or the actual child payload.
     var menu: String {

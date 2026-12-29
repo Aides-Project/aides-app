@@ -204,17 +204,20 @@ extension ServerState {
         guard text.utf8.elementsEqual(proposal.question.utf8) else { throw Abort(.badRequest) }
         do { try CloudBoundary.validate(text) }
         catch { throw Abort(.badRequest, reason: error.localizedDescription) }
-        let materials = try proposal.sources.map {
-            try researchMaterials($0, for: chat.id, device: device, route: route)
-        }
         // A standalone question also sends its own text. Recheck the
         // recipient before preview as well as at admission and dispatch.
-        if let issue = TurnOmission.cloudIssue(text, prior: chat.messages[...], messageOnly: materials == nil) {
+        if let issue = TurnOmission.cloudIssue(text, prior: chat.messages[...], messageOnly: proposal.sources == nil) {
             throw Abort(.badRequest, reason: issue)
+        }
+        let materials = try proposal.sources.map {
+            try researchMaterials($0, for: chat.id, device: device, route: route)
         }
         if let materials {
             if proposal.subagents != nil, SubagentMessage.declined(text) {
                 throw Abort(.unprocessableEntity, reason: HomeComparison.delegationConflict)
+            }
+            if proposal.subagents != nil, HomeComparison.hasAdditionalSources(text) {
+                throw Abort(.unprocessableEntity, reason: HomeComparison.additionalSources)
             }
             let original = try Self.researchInput(question: text, id: proposal.requestID, materials: materials, model: model)
             if proposal.subagents != nil {
@@ -231,7 +234,12 @@ extension ServerState {
         try requirePairedDevice(pin.deviceID)
         guard let grant = pin.homeResearch, let index = homeRunOffset(pin.taskID),
               runs[index].submissionDigest == grant.digest, runs[index].submissionID != nil,
-              grant.subagents == nil || pin.permitsResearchSubagents,
+              let chat = app.chats.first(where: { $0.id == pin.scope.chatID }),
+              let question = chat.messages.firstIndex(where: runs[index].matches),
+              !TurnOmission.needsCloudRangeReview(chat.messages[question].text, prior: chat.messages[..<question],
+                                                   messageOnly: grant.sourceEpoch == nil),
+              grant.subagents == nil || (pin.permitsResearchSubagents &&
+                  !HomeComparison.hasAdditionalSources(chat.messages[question].text)),
               grant.route == ChatModelRoute(model, in: app), app.canUse(model, interactively: false),
               researchSourceAvailable(pin) else { throw Abort(.conflict) }
     }
