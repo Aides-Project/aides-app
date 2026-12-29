@@ -18,14 +18,14 @@ struct RecallDirectionsTests {
         "前文不能交给模型。", "之前聊的内容不得离开这台机器。",
         "The previous messages must stay here.", "Do not consult my earlier conversation.",
         "Earlier turns are off limits.", "请把项目记忆排除在这一次查询外。",
-        "Do not retrieve facts from memory.", "保存的偏好这轮不能看。"
+        "Do not retrieve facts from memory.", "保存的偏好这轮不能看。", "项目记忆暂时不读。"
     ])
     func excludesPriorFactsAndDerivedHistory(_ phrase: String) async throws {
         try await inspect(phrase, mode: .exclude)
     }
 
     @Test(arguments: [
-        "不要修改已保存的项目记忆，只需要查看现有值。", "读取项目记忆，但别保存新内容。",
+        "项目记忆本次不要更改，告诉我现有值。", "不要修改已保存的项目记忆，只需要查看现有值。", "读取项目记忆，但别保存新内容。",
         "Leave stored preferences unchanged. Read the project memory.",
         "Don't update the project memory. Tell me what it says."
     ])
@@ -55,10 +55,12 @@ struct RecallDirectionsTests {
         let input = try plan.input.reviewableText()
         #expect(plan.input.currentMessage.text == question)
         #expect(!state.automaticAllowed(for:pin))
-        #expect(basis.allows(fact) == (mode == .noSave))
+        let storedFact = try #require(state.context.notes[fact.id])
+        let storedRule = try #require(state.context.notes[rule.id])
+        #expect(basis.allows(storedFact) == (mode == .noSave))
         #expect(input.contains("ZL93") == (mode == .noSave))
         if mode == .origin {
-            #expect(!input.contains("FR27") && !basis.allows(rule))
+            #expect(!input.contains("FR27") && !basis.allows(storedRule))
             #expect(basis.lookupScope == .messageOnly && basis.workspaceRead == nil)
         }
         if mode != .noSave {
@@ -90,5 +92,68 @@ struct RecallDirectionsTests {
     func quotationOrFormattingDoesNotRestrictSources(_ phrase: String) {
         #expect(!RecallDirections(phrase).excludesRecall)
         #expect(!RecallPolicy(phrase).excludesHistory)
+    }
+
+    @Test(arguments: ["Exclude all turns containing amber. Where is the venue?",
+                      "排除所有包含amber的轮次。场馆在哪里？"])
+    func pluralLiteralExcludesBothRoles(_ question: String) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture:f)
+        try await chat.reply("The venue is at station VP81.",answer:"OK.")
+        try await chat.reply("The amber box has code T843.",answer:"Agreed.")
+        try await chat.reply("Which pigment is the sample?",answer:"Amber. KQ92.")
+        try await chat.reply("Label the amber row FX77.",answer:"OK.")
+        let claim = try await chat.submit(question,peer:true)
+        let plan = try await chat.plan(claim)
+        let text = try plan.input.reviewableText()
+        #expect(text.contains("VP81"))
+        #expect(!text.contains("T843") && !text.contains("KQ92") && !text.contains("FX77"))
+    }
+
+    @Test(arguments: ["Remember our colour is red. Do not save it.", "请记住封面是翠色。只读，不要记录。"])
+    func aSaveVetoSurvivesCompletion(_ text: String) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture:f)
+        let result = try await chat.reply(text,answer:"OK.")
+        let state = await chat.service.store.snapshot()
+        let pin = try #require(state.context.requests[result.claim.run.id])
+        #expect(!state.automaticAllowed(for:pin))
+        #expect(state.context.summaries[result.claim.run.id] == nil)
+        #expect(!state.context.notes.values.contains { $0.source == pin.origin && $0.automatic })
+    }
+
+    // Optional replay with a temporary test workspace and synthetic input.
+    // The harness exports only ordinal, source flags and host rejection.
+    @Test func syntheticSources() async throws {
+        guard let file = ProcessInfo.processInfo.environment["AIDES_SYNTHETIC_SOURCE_DIRECTIONS"] else { return }
+        struct Row: Decodable { let q: String }
+        let data = try Data(contentsOf: URL(fileURLWithPath:file))
+        let rows = try JSONDecoder().decode([Row].self,from:data)
+        try #require(rows.count <= 256)
+        for (i,row) in rows.enumerated() {
+            let f = try await OperationFixture()
+            defer { f.cleanup() }
+            let chat = ContinuityConversation(fixture:f)
+            let note = ContextNote(scope:.project(f.project.id), type:.fact, topic:"邀请函系带 invitation ribbon",value:"Invitation ribbon 邀请函系带 XS85")
+            let rule = ContextNote(scope:.project(f.project.id), type:.instruction,value:"Use format FG15.")
+            try await chat.service.store.update { state in
+                for item in [note,rule] {
+                    try state.editMemory(.init(state.contextRevision ?? 0, .save(item)),device:f.owner)
+                }
+            }
+            let claim: ClaimedReply
+            do { claim = try await chat.submit(row.q, peer:true) }
+            catch { print("source-boundary \(i) rejected"); continue }
+            let state = await chat.service.store.snapshot()
+            let pin = try #require(state.context.requests[claim.run.id])
+            let plan = try await chat.plan(claim)
+            try DispatchPolicy(claim:claim, model:f.model,plan:plan,registry:chat.registry).validate(state)
+            let prompt = try plan.input.reviewableText()
+            let got = prompt.contains("XS85")
+            #expect(got == plan.trace.sources.contains { $0.location.id == note.id })
+            print("source-boundary \(i) fact=\(got) rule=\(prompt.contains("FG15")) save=\(state.automaticAllowed(for:pin))")
+        }
     }
 }

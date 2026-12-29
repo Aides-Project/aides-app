@@ -70,6 +70,16 @@ struct DispatchPolicy: Sendable {
                let chat = state.app.chats.first(where: { $0.id == pin.scope.chatID }),
                let original = chat.messages.first(where: { $0.id == pin.origin }) {
                 try pin.validateRecall(of: original.text, state: state)
+                // Steering amends an existing task. Its frames always carry
+                // the original question, so an update that requires its own
+                // text alone cannot safely continue this attempt.
+                let updates = pin.steering.entries.map { RecallDirections($0.text) }
+                if updates.contains(where: { $0.currentOnly || $0.excludePreferences }) {
+                    throw StorageError("Send this follow-up as a separate message without earlier sources.")
+                }
+                if plan.input.preference != nil && RecallDirections(original.text).excludePreferences {
+                    throw StorageError("Review the reply preference before sending.")
+                }
             }
             if !model.kind.isLocal, let pin = state.context.requests[claim.run.id],
                let chat = state.app.chats.first(where: { $0.id == pin.scope.chatID }),

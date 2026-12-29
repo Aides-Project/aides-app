@@ -181,7 +181,7 @@ extension ServerState {
         guard request.basis?.recall?.excludesHistory != true else { return false }
         if let chat = app.chats.first(where: { $0.id == request.scope.chatID }),
            let original = chat.messages.first(where: { $0.id == request.origin }),
-           RecallDirections(original.text).prohibitSave { return false }
+           !request.permitsMemoryCapture(original.text) { return false }
         guard includesOriginal(request.origin, through: request.cutoff) else { return false }
         guard request.scope.path.allSatisfy({ disabledMemory?.contains($0) != true }) else { return false }
         guard let basis = request.basis else { return request.scope.revision == contextRevision }
@@ -269,7 +269,8 @@ extension ServerState {
                       let pin = context.requests[reply.id], pin.origin == user.id, pin.taskID == reply.id,
                       pin.scope.workspaceID == scope.workspaceID, pin.scope.path == scope.path,
                       app.devices.contains(where: { $0.id == pin.deviceID }),
-                      pin.basis?.recall?.excludesHistory != true, includesOriginal(user.id, through: pin.cutoff),
+                      pin.basis?.recall?.excludesHistory != true, pin.permitsMemoryCapture(user.text),
+                      includesOriginal(user.id, through: pin.cutoff),
                       context.mail[reply.id] == nil else { continue }
                 let trace = context.traces[reply.id]
                 guard trace?.localHistory == nil, trace?.localMemory == nil,

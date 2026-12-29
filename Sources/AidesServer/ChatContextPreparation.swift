@@ -36,6 +36,7 @@ enum ChatContextPreparation {
         }
 
         let includePreference = snapshot.context.requests[work.id]?.basis?.isolated != true &&
+            !RecallDirections(accepted.message.text).excludePreferences &&
             (model.kind.isLocal || work.cloudPreferenceRevision != nil)
         let preference = includePreference && !settings.preference.isEmpty
             ? ModelPreference(text: String(settings.preference.prefix(2_000)), revision: settings.preferenceRevision)

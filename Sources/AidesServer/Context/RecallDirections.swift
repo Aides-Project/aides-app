@@ -24,6 +24,12 @@ struct RecallDirections {
         for part in plain.split(whereSeparator: { "。！？；，,;!?.\n".contains($0) }) {
             let clause = String(part).trimmingCharacters(in: .whitespaces)
             guard !clause.isEmpty else { continue }
+            // A write veto can coexist with an independent read ban.
+            // Remove a clause from read analysis only if the entire
+            // prohibition was proven to apply to mutation alone.
+            if clause.contains(/(?:别|不要|禁止|不得|请勿|不能|不许)(?:再)?(?:记下|保存|记录|记住|存下|写入|存入|留存)|\b(?:do not|don['’]t|never|without|no) (?:record|store|save|retain|remember|log|recording|saving|storing|retaining)\b/) {
+                prohibitSave = true
+            }
             if Self.onlyRestrictsSaving(clause) {
                 prohibitSave = true
                 continue
@@ -39,11 +45,11 @@ struct RecallDirections {
             // forbids reading it locally. Do not conflate a prohibition on
             // release with a direction about the layout of a result.
             let staysHere = direct.contains(/(?:禁止|不能|不许|不可|不得)(?:离开|离机|外发|出境)|(?:只能|只许|必须)?留在(?:这|本)|\b(?:off[- ]limits|must (?:remain|stay)|(?:may|must|can) not leave|cannot leave|keep .+ on this|none of .+ (?:may|can|should) leave)\b/)
-            let noRead = direct.contains(/(?:禁(?:止|用)|不能|不许|不准|不可以|不可|不要|不得|请勿|别|一律不)(?:再)?(?:参考|查|读|看|使用|用|取|翻|检索|传|交|发|带|将|把)|(?:排除|忽略)(?:在|掉)?|\b(?:exclude|skip|disregard|without|ignore|no (?:conversation|chat|earlier|prior|past|previous)|(?:keep|leave) .+ out of|(?:do not|don['’]t|never) (?:look|read|search|retrieve|check|consult|include|send|forward|pass|share|use|rely|access))\b/)
+            let noRead = direct.contains(/(?:禁(?:止|用)|不能|不许|不准|不可以|不可|不要|不得|请勿|别|一律不)(?:再)?(?:参考|查|读|看|使用|用|取|翻|检索|传|交|发|带|将|把)|(?:排除|忽略)(?:在|掉)?|(?:这次|本次|本轮|这轮|暂时|先|都|一律)?不(?:再)?(?:读|查|取用|参考|翻看|看|使用)|\b(?:exclude|skip|disregard|without|ignore|no (?:conversation|chat|earlier|prior|past|previous)|(?:keep|leave) .+ out of|(?:do not|don['’]t|never) (?:look|read|search|retrieve|check|consult|include|send|forward|pass|share|use|rely|access))\b/)
             guard staysHere || noRead else { continue }
             // A scoped veto (a specific turn or topic) must continue
             // through TurnOmission, not silently discard unrelated turns.
-            if chat && !direct.contains(/(?:里|中)(?:有关|关于|提到|提及)|\b(?:about|regarding|containing)\b/) {
+            if chat && !direct.contains(/(?:里|中)(?:有关|关于|提到|提及)|(?:里|中)?(?:所述|提[到及])的(?!全部|任何|所有)|\b(?:about|regarding|containing)\b/) {
                 excludeChat = true
             }
             if saved {
@@ -55,6 +61,7 @@ struct RecallDirections {
 
     private static func exclusiveSource(_ clause: String) -> Bool {
         guard !clause.contains(/(?:不要|别|不必|无需|不应|不只是|并非|不是)(?:再)?(?:把|将|只|仅|限)|\b(?:do not|don['’]t|never|not) (?:limit|restrict|confine|treat|only|just|use only)\b/) else { return false }
+        if clause.wholeMatch(of: /(?:please )?(?:use |read |send )?(?:only (?:this|the current) (?:message|question|input|prompt)|(?:this|the current) (?:message|question|input|prompt) only)/) != nil { return true }
         let here = clause.contains(/(?:这|本|当前)(?:一?[条句轮]|次(?:输入|提问)|问题|消息)|我(?:刚|现在)写的|\b(?:this|(?:the|my) current) (?:message|question|request|note|turn|prompt|input)\b|\bwhat i (?:type|write|wrote) here\b/)
         guard here else { return false }
         if clause.contains(/(?:唯一(?:的)?(?:来源|材料|资料|依据)|(?:只有|仅有)(?:我)?(?:本|这|当前)|(?:仅|只)(?:能|可)?(?:按|用|从|凭|根据|看|参考|给模型看|传|提交)(?:我)?(?:本|这|当前|我(?:刚|现在)写的)|(?:单独|仅仅?)把(?:本条|这条|当前问题)|(?:以外|之外)的?(?:任何|其他)(?:资料|来源|信息))/) {
@@ -66,13 +73,20 @@ struct RecallDirections {
     // Discard a complete write-only clause from the legacy memory veto,
     // not the negation of a compound read/write request.
     private static func onlyRestrictsSaving(_ clause: String) -> Bool {
+        clause.wholeMatch(of: /(?:已?保存(?:过)?的?)?(?:项目|长期)?(?:记忆|偏好|事实)(?:本次|这次|这轮)?(?:不要|别|不许|请勿|禁止)(?:改动|更新|修改|删除|更改|覆盖)/) != nil ||
         clause.wholeMatch(of: /(?:请|先|本次|这次|这轮)?(?:别|不要|不能|请勿|不得|禁止)(?:更改|修改|更新|改写|删除|保存|新增|写入)(?:已?保存(?:过)?的?)?(?:项目|长期)?(?:记忆|偏好|事实|新内容)/) != nil ||
         clause.wholeMatch(of: /(?:please )?(?:(?:do not|don['’]t|never) (?:edit|change|update|modify|delete|overwrite|save|store)|skip (?:saving|updating)|leave) (?:the |our |my )?(?:(?:saved|stored|project|long-term) )*(?:memor(?:y|ies)|preferences?|facts?|anything new|a new one)(?: unchanged| this time)?/) != nil &&
-            (!clause.hasPrefix("leave ") || clause.hasSuffix(" unchanged"))
+            (!clause.contains(/^(?:please )?leave /) || clause.hasSuffix(" unchanged"))
     }
 }
 
 extension ContextRequest {
+    func permitsMemoryCapture(_ original: String) -> Bool {
+        let rules = RecallDirections(original)
+        guard !rules.prohibitSave, !rules.excludesRecall else { return false }
+        return !steering.excludesHistory && !steering.entries.contains { RecallDirections($0.text).prohibitSave }
+    }
+
     /// Recovery also sees turns admitted by a different host version. A
     /// matching digest proves identity, not that its old source ceiling
     /// respects this instruction. Never silently refit a wider frozen plan.

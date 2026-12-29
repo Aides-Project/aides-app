@@ -9,12 +9,26 @@ struct SteeringRecallTests {
     @Test(arguments: ["不要使用聊天记录。", "Do not use chat history.", "Quote “Do not use chat history” in the heading."],
           [false, true])
     func recheckEveryDispatchAfterAnExclusion(_ update: String, _ streaming: Bool) async throws {
+        try await exercise(update, streaming)
+    }
+
+    @Test(arguments: ["这次模型能看到的只有这一条。", "Only use this message."], [false, true])
+    func aLaterExclusiveMessageCannotReplayTheOriginal(_ update: String, _ streaming: Bool) async throws {
+        try await exercise(update, streaming, exclusive: true)
+    }
+
+    private func exercise(_ update: String, _ streaming: Bool, exclusive: Bool = false) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let service = f.service
         let store = service.store
         let library = try await ReviewTestLibrary(root: f.root, store: store)
         let model = try #require(await store.snapshot().app.models.first { $0.kind == .mlx && $0.canRun })
+        if exclusive {
+            let change = SettingsChange(defaultModelID:nil, reviewModelID:nil, clearReviewModel:false,
+                                        preference:"Original preference FS81")
+            _ = try await service.updateSettings(change, deviceID:f.peer)
+        }
         let hint = "Historical marker HT74."
         let answer = "Earlier answer AP72."
         let memory = "Saved marker RS63."
@@ -43,10 +57,18 @@ struct SteeringRecallTests {
         try await store.update { state in
             try state.editMemory(.init(state.contextRevision ?? 0, .save(note)), device: f.owner)
         }
+        if exclusive {
+            let rule = ContextNote(scope:.project(f.project.id), type:.instruction, value:"Use heading HG45.")
+            try await store.update { state in
+                try state.editMemory(.init(state.contextRevision ?? 0, .save(rule)), device:f.owner)
+            }
+        }
         let parent = try await submit(prompt)
         @Sendable func supplement() async throws {
             try await f.sendFollowUp(to: parent, mode: .steer, update)
-            try await f.sendFollowUp(to: parent, mode: .steer, "Keep it brief.", by: f.owner)
+            if !exclusive {
+                try await f.sendFollowUp(to: parent, mode: .steer, "Keep it brief.", by: f.owner)
+            }
         }
         if !streaming { try await supplement() }
         let calls = Mutex<[ModelContext]>([])
@@ -60,8 +82,20 @@ struct SteeringRecallTests {
                 }
                 return ModelOutput(text: "Welcome!", inputTokens: 22, outputTokens: 4)
             })
-        try #require(await run(parent, client: client) == .completed)
+        let status = await run(parent, client: client)
         let sent = calls.withLock { $0 }
+        if exclusive {
+            let state = await store.snapshot()
+            #expect(state.context.requests[parent.run.id]?.followUps?.count == 1)
+            #expect(status != .completed)
+            #expect(sent.count == (streaming ? 1 : 0))
+            if let earlier = sent.first {
+                #expect(earlier.preference?.text == "Original preference FS81")
+                #expect(try earlier.reviewableText().contains("HG45"))
+            }
+            return
+        }
+        try #require(status == .completed)
         try #require(sent.count == (streaming ? 2 : 1))
         if streaming {
             let old = try sent[0].reviewableText()

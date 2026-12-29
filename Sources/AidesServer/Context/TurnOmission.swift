@@ -9,6 +9,7 @@ struct TurnOmission {
     private var last = false
     private var ambiguous = false
     private var topic: String?
+    private var everyLiteralTurn = false
     var needsTopic: Bool { topic != nil && !ambiguous }
 
     private static let forwarding = #"(?:转发|转给|发给|发送|传给|传入|传至|传递|上传|外发|传(?!播))"#
@@ -234,6 +235,24 @@ struct TurnOmission {
             let targets: String
             if let denial = clause.range(of: Self.veto, options: .regularExpression) {
                 let object = String(clause[denial.upperBound...])
+                // Plural containment can exclude every exact occurrence.
+                // "About" on its own cannot prove a complete semantic set.
+                // In particular do not fall back to including the whole chat.
+                if let all = object.wholeMatch(of:
+                    /\s*(?:all (?:the )?(?:turns|exchanges|messages) containing (.+)|(?:所有|全部)(?:包含|含有|带有)(.+?)的(?:轮次|回合|消息|对话轮次))\s*/) {
+                    let term = String(all.1 ?? all.2 ?? "").trimmingCharacters(in: .whitespaces)
+                    if topic != nil || term.count < 2 || term.utf8.count > 160 || term.contains("\u{fffc}") {
+                        ambiguous = true
+                    } else {
+                        everyLiteralTurn = true
+                        topic = term
+                    }
+                    continue
+                }
+                if object.contains(/\b(?:all|every|any) (?:the )?(?:turns|exchanges|messages) (?:about|regarding|containing)\b|(?:关于|涉及|包含).{1,80}的(?:(?:所有|全部|那几|这几|各)(?:轮次|回合|消息)|几轮|多轮)/) {
+                    ambiguous = true
+                    continue
+                }
                 // Only a literal topic modifying the exchange is an address.
                 // A topic is never an instruction to search other sources.
                 if let match = object.wholeMatch(of: /\s*(?:(?:the |that |an? )?(?:turn|exchange|message) (?:about|containing|on) (?:the |an? )?(.+)|关于(.+?)的(?:那|这)?一?(?:轮|条消息|回合))\s*/) {
@@ -333,13 +352,22 @@ struct TurnOmission {
             let pattern = NSRegularExpression.escapedPattern(for: topic)
             let match = topic.contains(/\p{Han}/) ? pattern : #"\b"# + pattern + #"\b"#
             guard let expression = try? NSRegularExpression(pattern: match, options: .caseInsensitive) else { return nil }
-            // Require a unique, replayable user original. No matches or
-            // multiple matches need a narrower instruction, not a guess.
+            // A singular address still requires one replayable user
+            // original. Plural containment checks both halves of the pair.
             for item in messages where item.role == .user && history.order[item.id] != nil &&
                 !history.restrictedIDs.contains(item.id) && history.localPairs[item.id]?.updatedUserText == nil {
-                let range = NSRange(item.text.startIndex..., in: item.text)
-                guard expression.firstMatch(in:item.text, range:range) != nil else { continue }
-                guard omitted.isEmpty else { return nil }
+                func containsTopic(_ text: String) -> Bool {
+                    expression.firstMatch(in:text, range:NSRange(text.startIndex..., in:text)) != nil
+                }
+                var found = containsTopic(item.text)
+                if everyLiteralTurn {
+                    guard let i = history.order[item.id], messages.indices.contains(i+1),
+                          messages[i].id == item.id, messages[i+1].role == .assistant,
+                          history.order[messages[i+1].id] != nil else { return nil }
+                    found = found || containsTopic(messages[i+1].text)
+                }
+                guard found else { continue }
+                guard everyLiteralTurn || omitted.isEmpty else { return nil }
                 omitted.insert(item.id)
             }
             guard !omitted.isEmpty else { return nil }

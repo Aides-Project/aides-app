@@ -954,6 +954,9 @@ enum LookupScope: String, Codable, Sendable {
             if let stop = clause.range(of:veto,options:.regularExpression) {
                 let object = String(clause[stop.upperBound...].prefix(60))
                 if !has(RecallPolicy.vetoText(clause),veto) { continue }
+                // The prohibited action is making this message exclusive,
+                // not using the independent evidence explicitly requested.
+                if clause.wholeMatch(of: /\s*(?:请)?(?:别|不要|请勿)(?:把|将)(?:这|本)一?条(?:消息)?(?:当作|作为|视为)(?:你|你的)?(?:唯一的?)(?:资料|依据|来源)\s*/) != nil { continue }
                 // “Read A but never read B” has a separate literal object.
                 // Keep the veto intact for pronouns and general prohibitions.
                 // TaskBasis still requires distinct, uniquely resolved titles.
