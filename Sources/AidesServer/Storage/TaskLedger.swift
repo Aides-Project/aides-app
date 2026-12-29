@@ -301,7 +301,8 @@ extension ServerState: WorkspaceLedger {
         if task.status.isTerminal || task.status == .waiting, let children = previous?.subagents {
             progress.subagents = children.map { child in
                 var snapshot = child
-                snapshot.finish(.cancelled, at: task.updatedAt)
+                let sent = context.sentSubagent(task.id, attempt: previous?.attemptID, id: child.id, round: child.round)
+                snapshot.finish(.cancelled, at: task.updatedAt, sentToCloud: sent)
                 return snapshot
             }
         }

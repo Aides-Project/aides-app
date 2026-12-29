@@ -172,6 +172,84 @@ struct ChatSubagentProgressTests {
     }
 
     #if DEBUG
+    @Test func numberedSourcesRetainTheirOwnOrderAndShowOnlyTheRecordedOutcome() throws {
+        let item = SubagentProgress(id: UUID(), ordinal: 2, local: true, source: .message, sourceOrdinal: 1)
+        let first = SubagentProgress(id: UUID(), ordinal: 1, local: false, source: .document, sourceOrdinal: 2)
+        let second = SubagentProgress(id: UUID(), ordinal: 2, local: false, source: .document, sourceOrdinal: 1)
+        var page = SubagentProgress(id: UUID(), ordinal: 1, local: false, source: .tasks)
+        page.start(at: now)
+        page.continueReading()
+        page.start(at: .now)
+        var follow = second
+        follow.start(at: now)
+        follow.finish(.completed, at: now)
+        follow.followUp()
+        follow.start(at: .now)
+        var failed = first
+        failed.start(at: now)
+        failed.finish(.failed, at: now, failure: .unverified)
+        var missing = first
+        missing.start(at: now)
+        missing.finish(.failed, at: now, failure: .missingSource)
+        var interrupted = first
+        interrupted.start(at: now)
+        interrupted.finish(.failed, at: now, failure: .request)
+        var stopped = second
+        stopped.start(at: now)
+        stopped.finish(.cancelled, at: now, sentToCloud: true)
+        var cancelled = first
+        cancelled.finish(.cancelled, at: now)
+        var finished = page
+        finished.finish(.completed, at: .now)
+        for other in [item, page, follow, failed, missing, interrupted, cancelled, finished] {
+            #expect(ChatSubagentProgress.stopNotice(other) == nil)
+        }
+
+        let suite = "subtask-sources-" + UUID().uuidString
+        let preferences = try #require(UserDefaults(suiteName: suite))
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let localization = DesktopLocalization(preferences: preferences)
+        try DesktopLocalization.$shared.withValue(localization) {
+            localization.language = .simplifiedChinese
+            #expect(ChatSubagentProgress.title(item) == "第 2 项　本条消息中的材\u{2060}料\u{00A0}1（本机）")
+            #expect(ChatSubagentProgress.title(first) == "第 1 项　所选文\u{2060}档\u{00A0}2（云端）")
+            #expect(ChatSubagentProgress.title(second) == "第 2 项　所选文\u{2060}档\u{00A0}1（云端）")
+            #expect(ChatSubagentProgress.status(page) == "第 2 轮，正在核对下一页")
+            #expect(ChatSubagentProgress.status(follow) == "第 2 轮，正在向模型追问")
+            #expect(ChatSubagentProgress.status(finished) == "第 2 轮，已完成")
+            #expect(ChatSubagentProgress.status(failed) == "第 1 轮，引文未能核实")
+            #expect(ChatSubagentProgress.status(missing) == "第 1 轮，没有可用材料")
+            #expect(ChatSubagentProgress.status(interrupted) == "第 1 轮，请求未完成")
+            #expect(ChatSubagentProgress.status(cancelled) == "第 1 轮，已取消")
+            #expect(ChatSubagentProgress.status(stopped) == "第 1 轮，已停止等待")
+            #expect(ChatSubagentProgress.stopNotice(stopped) == "主机已停止等待此项结果。请求已发出，仍可能消耗用量。")
+            #expect(ChatSubagentProgress.summary([cancelled, stopped]) == "2 项子任务，1 项已取消，1 项已停止等待")
+
+            localization.language = .english
+            #expect(ChatSubagentProgress.title(first) == "Subtask 1, selected document\u{00A0}2 (Cloud)")
+            #expect(ChatSubagentProgress.title(second) == "Subtask 2, selected document\u{00A0}1 (Cloud)")
+            #expect(ChatSubagentProgress.status(page) == "Round 2, Checking the next page")
+            #expect(ChatSubagentProgress.status(follow) == "Round 2, Asking the model a follow-up")
+            #expect(ChatSubagentProgress.status(finished) == "Round 2, Completed")
+            #expect(ChatSubagentProgress.status(stopped) == "Round 1, Stopped waiting")
+            let notice = try #require(ChatSubagentProgress.stopNotice(stopped))
+            #expect(notice.contains("plan’s usage limit") && notice.contains("incur charges"))
+            for language in [AppLanguage.english, .simplifiedChinese] {
+                localization.language = language
+                let type = DesktopTypography(ui: DesktopTypography.uiRange.upperBound)
+                let view = VStack(alignment: .leading, spacing: 8) {
+                    ChatSubagentProgress(agents: [failed, stopped], cancel: nil)
+                    ChatSubagentProgress(agents: [page, follow]) { _ in }
+                }
+                .environment(\.desktopTypography, type)
+                let narrow = try #require(ImageRenderer(content: view.frame(width: 208)).cgImage)
+                let wide = try #require(ImageRenderer(content: view.frame(width: 550)).cgImage)
+                #expect(narrow.width == 208 && wide.width == 550)
+                #expect(narrow.height > wide.height && wide.height > 150)
+            }
+        }
+    }
+
     @Test func terminalStatesAndSourceLabelsFitNarrowLayoutsInBothLanguages() throws {
         var tasks = SubagentProgress(id: UUID(), ordinal: 1, local: false, source: .tasks)
         var notes = SubagentProgress(id: UUID(), ordinal: 2, local: false, source: .notes)

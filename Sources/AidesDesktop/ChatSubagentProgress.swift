@@ -61,7 +61,10 @@ struct ChatSubagentProgress: View {
             case .completed: parts.append(ccText("\(n) completed", "\(n) 项完成"))
             case .failed: parts.append(ccText("\(n) failed", "\(n) 项失败"))
             case .timedOut: parts.append(ccText("\(n) timed out", "\(n) 项超时"))
-            case .cancelled: parts.append(ccText("\(n) cancelled", "\(n) 项已取消"))
+            case .cancelled:
+                let sent = agents.filter { $0.stage == .cancelled && $0.sentToCloud == true }.count
+                if n > sent { parts.append(ccText("\(n - sent) cancelled", "\(n - sent) 项已取消")) }
+                if sent > 0 { parts.append(ccText("stopped waiting for \(sent)", "\(sent) 项已停止等待")) }
             }
         }
         let counts = parts.joined(separator: ccText(", ", "，"))
@@ -70,6 +73,20 @@ struct ChatSubagentProgress: View {
     }
 
     static func title(_ agent: SubagentProgress) -> String {
+        let route = agent.local ? ccText("Local", "本机") : ccText("Cloud", "云端")
+        // Assignment and source order are independent. Keep each source noun
+        // and its number together even in a narrow, large-type transcript.
+        if let index = agent.sourceOrdinal {
+            switch agent.source {
+            case .message:
+                return ccText("Subtask \(agent.ordinal), material\u{00A0}\(index) in this message (\(route))",
+                              "第 \(agent.ordinal) 项　本条消息中的材\u{2060}料\u{00A0}\(index)（\(route)）")
+            case .document:
+                return ccText("Subtask \(agent.ordinal), selected document\u{00A0}\(index) (\(route))",
+                              "第 \(agent.ordinal) 项　所选文\u{2060}档\u{00A0}\(index)（\(route)）")
+            default: break
+            }
+        }
         let source = switch agent.source {
         case .message: ccText("Message", "本条消息")
         case .document: ccText("Document", "文档")
@@ -77,20 +94,38 @@ struct ChatSubagentProgress: View {
         case .tasks: ccText("Tasks", "任务")
         case .notes: ccText("Notes", "笔记")
         }
-        let route = agent.local ? ccText("Local", "本机") : ccText("Cloud", "云端")
         return "\(agent.ordinal). \(source)" + ccText(" (\(route))", "（\(route)）")
     }
 
     static func status(_ agent: SubagentProgress) -> String {
         let label = switch agent.stage {
         case .queued: L10n.text("Queued")
-        case .running: L10n.text("In progress")
+        case .running:
+            switch agent.continuation {
+            case .page: ccText("Checking the next page", "正在核对下一页")
+            case .followUp: ccText("Asking the model a follow-up", "正在向模型追问")
+            case nil: L10n.text("In progress")
+            }
         case .completed: ccText("Completed", "已完成")
-        case .failed: L10n.text("Failed")
+        case .failed:
+            switch agent.failure {
+            case .unverified: ccText("Couldn’t verify the citation", "引文未能核实")
+            case .missingSource: ccText("No material available", "没有可用材料")
+            case .request: ccText("Request didn’t complete", "请求未完成")
+            case nil: L10n.text("Failed")
+            }
         case .timedOut: ccText("Timed out", "已超时")
-        case .cancelled: ccText("Cancelled", "已取消")
+        case .cancelled:
+            agent.sentToCloud == true ? ccText("Stopped waiting", "已停止等待") : ccText("Cancelled", "已取消")
         }
         return ccText("Round \(agent.round), ", "第 \(agent.round) 轮，") + label
+    }
+
+    static func stopNotice(_ agent: SubagentProgress) -> String? {
+        guard agent.stage == .cancelled, agent.sentToCloud == true else { return nil }
+        return ccText(
+            "The host stopped waiting for this result. The request was already sent and may still count toward your plan’s usage limit or incur charges.",
+            "主机已停止等待此项结果。请求已发出，仍可能消耗用量。")
     }
 
     static func stopLabel(_ agent: SubagentProgress, stopping: Bool) -> String {
@@ -143,6 +178,12 @@ struct ChatSubagentProgress: View {
                 }
             }
             .desktopUIFont(.caption)
+            if let notice = Self.stopNotice(agent) {
+                Text(verbatim: notice)
+                    .desktopUIFont(.caption)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 2)
+            }
         }
         .fixedSize(horizontal: false, vertical: true)
         .accessibilityElement(children: .combine)

@@ -101,7 +101,7 @@ extension SubagentSession {
                             group.addTask { [current, returned] in try await current.execute(returned) }
                             continue
                         }
-                        let finished = try await store.updateSubagent(claim, event: .finish(id, .failed))
+                        let finished = try await store.updateSubagent(claim, event: .failure(id, .missingSource, round: 1))
                         returned.progress = finished[index]
                     } catch is ObsoleteAttempt {
                         guard let row = try await store.subagents(claim).first(where: {

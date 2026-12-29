@@ -986,7 +986,7 @@ struct ReadConditions: Sendable {
 
     func permitsPage(_ action: ComponentContextRead, input: CJ?, next: (offset: Int, limit: Int)? = nil) -> Bool {
         guard Self.pagedList(action) else { return true }
-        if let recordRestriction, !recordRestriction.targets.contains(action.location) || !recordRestriction.matches(input) { return false }
+        if let recordRestriction, !recordRestriction.targets.contains(action.location) || !recordRestriction.matches(input, target: action.location) { return false }
         if let projection {
             guard action.location == projection.source, let args = input?.objectValue,
                   args.keys.allSatisfy({ $0 == "offset" || $0 == "limit" }) else { return false }
@@ -2431,7 +2431,7 @@ struct TurnSession: Sendable {
         let op = try catalog.operation(target)
         guard ReadConditions.pagedList(op) else { return item.text }
         let view: CloudListView
-        if let row = conditions?.recordRestriction, row.existenceCheck || row.requestedColumn != nil ||
+        if let row = conditions?.recordRestriction, row.existenceCheck || row.requestedColumn(for: target) != nil ||
             (row.exactTitleRead && checked.contains { $0.target == target && $0.outcome == .noMatch &&
                 $0.points.first?.location == item.source }) {
             view = .presence(row)
@@ -4083,7 +4083,9 @@ extension TurnSession {
             guard inputMessage.allows(goal: assignment.goal, source: inline),
                   !jobs.contains(where: { $0.material == material && $0.messageSource == inline && $0.goal == assignment.goal })
             else { throw SubagentProtocol.Invalid() }
-            jobs.append(.init(progress: .init(id: UUID(), ordinal: jobs.count + 1, local: local, source: source),
+            let number = assignment.source.flatMap { Int($0.dropFirst()) }
+            jobs.append(.init(progress: .init(id: UUID(), ordinal: jobs.count + 1, local: local,
+                                               source: source, sourceOrdinal: number),
                               material: material, goal: assignment.goal, messageSource: inline))
         }
         guard let componentStore else { throw ObsoleteAttempt() }

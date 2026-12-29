@@ -19,6 +19,7 @@ extension SubagentSession {
         return result.output.text
     }
 
+    private struct Unverified: Error {}
     private enum Outcome: Sendable {
         case report(SubagentProtocol.Report)
         case next
@@ -47,7 +48,8 @@ extension SubagentSession {
         if job.mayReadNext, try SubagentProtocol.object(output) == ["read": .string("next")] { return .next }
         let sources = references.isEmpty ? [(job.messageSource ?? "message", plan.plan.input.currentMessage.text)]
             : references.map { ($0.citation, $0.text) }
-        return .report(try SubagentProtocol.report(output, sources: sources, local: model.kind.isLocal))
+        do { return .report(try SubagentProtocol.report(output, sources: sources, local: model.kind.isLocal)) }
+        catch { throw Unverified() }
     }
 
     private func monitored(_ job: SubagentJob) async throws -> Outcome? {
@@ -71,6 +73,7 @@ extension SubagentSession {
             guard let progress = started.first(where: { $0.id == id }) else { throw ObsoleteAttempt() }
             job.progress = progress
             let stage: SubagentProgress.Stage
+            var issue: SubagentProgress.Failure?
             do {
                 switch try await monitored(job) {
                 case .next:
@@ -88,8 +91,12 @@ extension SubagentSession {
             } catch {
                 try Task.checkCancellation()
                 stage = .failed
+                if error is Unverified { issue = .unverified }
+                else if error is SubagentProtocol.Invalid { issue = .missingSource }
+                else { issue = .request }
             }
-            let finished = try await store.updateSubagent(claim, event: .finish(id, stage, round: round))
+            let event = issue.map { SubagentEvent.failure(id, $0, round: round) } ?? .finish(id, stage, round: round)
+            let finished = try await store.updateSubagent(claim, event: event)
             guard let progress = finished.first(where: { $0.id == id }) else { throw ObsoleteAttempt() }
             job.progress = progress
         } catch is ObsoleteAttempt {

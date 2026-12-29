@@ -8,10 +8,11 @@ enum SubagentEvent: Sendable {
     case spawn([SubagentProgress])
     case start(UUID, round: Int = 1)
     case finish(UUID, SubagentProgress.Stage, round: Int = 1)
+    case failure(UUID, SubagentProgress.Failure, round: Int)
     case followUp(UUID)
     case nextPage(UUID)
 
-    func advancing(_ old: [SubagentProgress], at now: Date) throws -> [SubagentProgress] {
+    func advancing(_ old: [SubagentProgress], at now: Date, sentToCloud: Bool = false) throws -> [SubagentProgress] {
         var next = old
         switch self {
         case .spawn(let items):
@@ -28,7 +29,12 @@ enum SubagentEvent: Sendable {
             guard let index = old.firstIndex(where: { $0.id == id && $0.round == round }) else {
                 throw ObsoleteAttempt()
             }
-            next[index].finish(stage, at: now)
+            next[index].finish(stage, at: now, sentToCloud: sentToCloud)
+        case let .failure(id, detail, round):
+            guard let index = old.firstIndex(where: { $0.id == id && $0.round == round }) else {
+                throw ObsoleteAttempt()
+            }
+            next[index].finish(.failed, at: now, failure: detail)
         case .nextPage(let id):
             guard let index = old.firstIndex(where: { $0.id == id && $0.stage == .running && $0.round == 1 })
             else { throw ObsoleteAttempt() }
@@ -70,10 +76,14 @@ extension TaskLedger {
     }
 
     @discardableResult
-    fileprivate func record(_ change: SubagentEvent, after previous: TaskSummary,
+    fileprivate func record(_ change: SubagentEvent, after previous: TaskSummary, in state: ServerState,
                             now: Date = .now) throws -> [SubagentProgress] {
         let last = previous.display
-        let children = try change.advancing(last.subagents ?? [], at: now)
+        let dispatched: Bool
+        if case let .finish(id, .cancelled, round) = change {
+            dispatched = state.context.sentSubagent(last.taskID, attempt: last.attemptID, id: id, round: round)
+        } else { dispatched = false }
+        let children = try change.advancing(last.subagents ?? [], at: now, sentToCloud: dispatched)
         let head = try head()
         guard last.workspaceID == head.workspaceID else { throw ObsoleteAttempt() }
         var entry = JournalEntry(position: head.position + 1, previousRevision: head.revision, revision: head.revision)
@@ -126,7 +136,7 @@ extension StateStore where State == ServerState {
                 if let rows = previous.display.subagents, rows.contains(where: {
                     $0.id == id && $0.stage == .cancelled && $0.round == round
                 }) { return rows }
-                return try ledger.record(event, after: previous)
+                return try ledger.record(event, after: previous, in: state)
             }
             if let pin = state.context.requests[claim.run.id], pin.steering.sequence != 0 || pin.pendingQuestion != nil {
                 throw SteeringChanged()
@@ -138,7 +148,7 @@ extension StateStore where State == ServerState {
             if case let .spawn(items) = event {
                 guard items.allSatisfy({ $0.local == model.kind.isLocal }) else { throw ObsoleteAttempt() }
             }
-            return try ledger.record(event, after: previous)
+            return try ledger.record(event, after: previous, in: state)
         }
     }
 
@@ -188,12 +198,21 @@ extension AidesService {
                 guard let item = previous.display.subagents?.first(where: { $0.id == child && $0.round == input.round })
                 else { throw ObsoleteAttempt() }
                 if item.stage != .cancelled {
-                    try ledger.record(.finish(child, .cancelled, round: input.round), after: previous)
+                    try ledger.record(.finish(child, .cancelled, round: input.round), after: previous, in: state)
                 }
             } catch is ObsoleteAttempt {
                 throw Abort(.conflict, reason: "This subtask changed. Refresh its progress.")
             }
             return state.chatState(for: deviceID)
+        }
+    }
+}
+
+extension ContextRows {
+    func sentSubagent(_ task: UUID, attempt: UUID?, id: UUID, round: Int) -> Bool {
+        calls.values.contains {
+            $0.taskID == task && $0.attemptID == attempt && $0.purpose == .lookup &&
+                $0.subagent?.id == id && $0.subagent?.round == round && $0.dispatchedAt != nil
         }
     }
 }
