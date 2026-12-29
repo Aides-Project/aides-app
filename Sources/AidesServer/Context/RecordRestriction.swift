@@ -341,37 +341,46 @@ struct RecordRestriction: Equatable, Sendable {
                 return table == noun || table == noun + "s"
             }
         } else {
-            // Only a title occupying a noun's name slot can bind. A
-            // sentence in quotes supplies neither the noun nor an action.
-            let zh = /(\u{fffc}|\s+[\p{L}\p{N}_-]{1,120})\s*的\s*(?=\p{script=Han})/
-            guard marked.contains(zh) else { return nil }
-            guard raw.utf8.count <= 2048 else { return uncertain }
+            // The table and title identify a row. A requested output field
+            // can narrow the valid owners, but omitting it must not unbind
+            // that row. A dangling table/name pair is never a general page.
+            let located = marked.contains(/表[里中]\s*的?\s*\u{fffc}/)
+            let zh = /(\u{fffc}|\s+[\p{L}\p{N}_-]{1,120})\s*(?:(的)\s*(?=\p{script=Han})|(?=[。！？.!?]?\s*$))/
+            guard marked.contains(zh) else { return located ? uncertain : nil }
+            guard raw.utf8.count <= 2048 else {
+                return located || marked.contains(/的\s*\p{script=Han}/) ? uncertain : nil
+            }
             let slots = marked.matches(of: zh).filter { slot in
-                if slot.1 == "\u{fffc}" { return true }
-                let prefix = marked[..<slot.range.lowerBound]
+                let prefix = marked[..<slot.range.lowerBound].trimmingCharacters(in: .whitespaces)
+                if slot.1 == "\u{fffc}" {
+                    return slot.2 != nil || located || lists.contains {
+                        $0.localListNoun.map { !$0.isEmpty && prefix.hasSuffix($0) } == true
+                    }
+                }
+                guard slot.2 != nil else { return false }
                 let field = marked[slot.range.upperBound...]
                 return lists.contains { op in
                     op.localListNoun.map { !$0.isEmpty && prefix.hasSuffix($0) } == true ||
                         op.localListFields.contains(where: { field.hasPrefix($0) })
                 }
             }
-            guard let slot = slots.first else { return nil }
+            guard let slot = slots.first else { return located ? uncertain : nil }
             var prefix = marked[..<slot.range.lowerBound].trimmingCharacters(in: .whitespaces)
-            if let locator = prefix.firstMatch(of: /表[里中]$/) { prefix.removeSubrange(locator.range) }
+            if let locator = prefix.firstMatch(of: /表[里中]的?$/) { prefix.removeSubrange(locator.range) }
             let field = marked[slot.range.upperBound...]
             let owners = lists.filter { op in
                 guard let noun = op.localListNoun, !noun.isEmpty else { return false }
                 return prefix.hasSuffix(noun)
             }
             let token = slot.1.trimmingCharacters(in: .whitespaces)
-            guard !owners.isEmpty || lists.contains(where: {
+            guard located || !owners.isEmpty || lists.contains(where: {
                 $0.localListFields.contains(where: { field.hasPrefix($0) })
             }) else { return nil }
             guard slots.count == 1, !direct.contains(/如果|假如|[若别勿不]|或者|除了|除外/),
                   let title = literalName(token, raw: raw, marked: marked) else { return uncertain }
             literal = title
             eligible = owners.filter { op in
-                op.localListFields.contains { field.hasPrefix($0) }
+                slot.2 == nil || op.localListFields.contains { field.hasPrefix($0) }
             }
         }
         guard eligible.count == 1, let op = eligible.first, op.effects == "read", !op.mutatingAction,

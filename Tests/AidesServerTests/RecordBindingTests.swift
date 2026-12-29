@@ -74,7 +74,8 @@ struct RecordBindingTests {
         var source = try #require(picked)
         source.localListNoun = "卡片"
         source.localListFields = ["颜色", "标题"]
-        for ask in [question, "What is the note on the card called “North”?", "查一下卡片《North》的颜色。", "卡片 North 的标题是什么？"] {
+        for ask in [question, "What is the note on the card called “North”?", "查一下卡片《North》的颜色。", "卡片 North 的标题是什么？",
+                    "请看卡片表里的「North」。", "请看卡片表中《North》。", "看看卡片《North》。"] {
             let bound = try #require(ReadConditions(ask, operations:[source]).recordRestriction)
             #expect(bound.target == source.location, "\(ask)")
             #expect(bound.matches(.object(["filter": .object(["title": .string("North")])])))
@@ -82,7 +83,9 @@ struct RecordBindingTests {
             #expect(!bound.matches(.object(["filter": .object(["title": .string("East")])])))
         }
         for ask in ["Read the note of the job named North.", "What is the hue of the card named East or North?",
-                    "不要看卡片「North」的颜色。", "Show the hue of the card named North with a red hue."] {
+                    "不要看卡片「North」的颜色。", "请看卡片表中《North》的体积。", "看看工单表里《North》。",
+                    "请看卡片表中《North》和《East》。", "请看卡片表中《North》。不要查。",
+                    "Show the hue of the card named North with a red hue."] {
             #expect(ReadConditions(ask, operations:[source]).forbidden)
         }
         #expect(ReadConditions(question, operations:[source, source]).forbidden)
