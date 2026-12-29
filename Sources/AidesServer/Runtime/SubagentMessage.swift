@@ -80,6 +80,12 @@ struct SubagentMessage: Sendable {
         let proposed = Self.compact(goal)
         let known = Self.compact(visible)
         let digits = Set(Self.fold(visible).matches(of: /[0-9]+/).map { String($0.output) })
+        // A connective in the worker's instructions is not a reference
+        // to a sibling whose source happens to contain the same connective.
+        // Exempt only whole grammar words, never identifiers or amounts.
+        let grammar: Set<String> = ["and", "the", "for", "with", "from", "that", "this",
+                                    "each", "theirs", "their", "are", "has", "was", "its", "into"]
+        let words = Set(Self.fold(goal).matches(of: /[\p{L}\p{N}_]+/).map { String($0.output) })
         var inspected = Set<String>()
         // Check independently of punctuation, case, width and invisible
         // separators. CJK words need windows instead of ASCII token boundaries.
@@ -88,6 +94,7 @@ struct SubagentMessage: Sendable {
             for token in Self.fold(row).matches(of: /\p{N}+|\p{Han}+|\p{L}{3,}/) {
                 let word = String(token.output)
                 guard inspected.insert(word).inserted else { continue }
+                if grammar.contains(word) && words.contains(word) { continue }
                 if proposed.contains(word) {
                     let shared = word.first?.isNumber == true ? digits.contains(word) : known.contains(word)
                     if !shared { return false }
@@ -142,6 +149,14 @@ struct SubagentMessage: Sendable {
             #"|[【\[(（]"# + index + #"[】\])）]|"# + numbered + ")"
         var records = matches(boundary + "(" + list + label + ")")
         if records.count < 2 {
+            // Revisions are row headers only at the start of a line. Dates,
+            // labels after commas and "replaces Rev …" remain part of the
+            // row. A revision field inside a named source stays inside it.
+            let revision = #"(?:(?i:(?:rev(?:ision)?\.?|version)(?=[ \t\d#:：])|v(?=\d))|修订(?:号|版)?|版本)[ \t]*[#：:]?[ \t]*[A-Za-z0-9一二三四五六七八九十][A-Za-z0-9._-]{0,18}(?=[ \t,，:：|（(、—\-]|$)"#
+            let headers = matches(#"(?:^|[\r\n])[ \t]*("# + list + revision + ")")
+            if headers.count > 1 { records = headers }
+        }
+        if records.count < 2 {
             // Parallel rows need a repeated shape, not just a separator.
             // Prefer explicit headings over fields inside their sections.
             let field = #"(?:(?i:rev(?:ision)?|version|tax|tax rate|price|unit price|budget|shared budget|total|amount|quantity|cost|freight|title|date|name|owner|status|notes?|fields?|scope|limit|deadline|instructions?|requirements?)|版本|修订号?|税率?|单价|价格|数量|运费|总价|金额|预算|共同预算|要求|说明|限制|日期|截止时间|标题|姓名)"#
@@ -158,7 +173,7 @@ struct SubagentMessage: Sendable {
             return text.split(whereSeparator: \.isNewline).count > 12 ? empty : original
         }
         guard records.count <= 12 else { return empty }
-        let shared = #"(?:(?i:(?:shared|common|overall|combined|total) (?:budget|cap|limit|constraints?|requirements?|deadline)|budget|compare|summari[sz]e|show|report|please|only |do not |never |which |how |answer |return |no other )|共同|总预算|预算|总上限|统一|比较|对比|请|不要|不得|最多|只能|只需|最后|分别|哪[个份项家]|要求[：:])"#
+        let shared = #"(?:(?i:(?:shared|common|overall|combined|total|our) (?:all-in )?(?:budget|cap|limit|constraints?|requirements?|deadline)|(?:we|(?:our|the) (?:team|client|customer|buyer)) (?:needs?|requires?|must have) (?:at least|at most|no more than|a minimum of|a maximum of|\d)|budget|compare|summari[sz]e|show|report|please|only |do not |never |which |how |answer |return |no other )|共同|总预算|预算|总上限|(?:我们|我方|团队|客户)(?:需要|要求|至少|最多)|最低要求|统一|比较|对比|请|不要|不得|最多|只能|只需|最后|分别|哪[个份项家]|要求[：:])"#
         let suffix = matches(boundary + "(" + shared + ")").first { $0.location > last.location }
         let endOfRecords = suffix?.location ?? value.length
         func part(from start: Int, to end: Int) -> String {
