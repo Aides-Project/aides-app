@@ -14,9 +14,37 @@ enum ReadOrder {
     private enum Approval {
         case read, mutation, unresolved
 
+        // Extract the operation from the consent clause. A restriction
+        // on an *unknown* or coordinated operation is never detached.
+        // The remainder may refer to the record, but cannot select it.
+        static func governed(_ raw: Substring) -> Self {
+            let operation = raw.trimmingCharacters(in:.whitespaces)
+                .replacing(/^(?:you |(?:你|帮我))/, with:"")
+                .replacing(/(?: (?:it|anything|(?:this|the) (?:record|entry|row))|它|这(?:条|个)(?:记录|条目|数据)?|里面的内容)$/,with:"")
+            if operation.wholeMatch(of: /(?:(?:make|making) (?:any )?)?(?:edits?|changes?|modifications?|writes?|updates?|deletions?)|editing|changing|modifying|writing|updating|deleting|saving|save|modify|delete|create|creating|改|修改|更改|改动|编辑|写入|删除|更新|保存|新建|动/) != nil { return .mutation }
+            if operation.wholeMatch(of: /(?:check|read|open|access)(?:ing)?|look(?:ing)?(?: it)? up|查[询看阅]?|看|读[取]?|检索|打开|访问|核对/) != nil { return .read }
+            return .unresolved
+        }
+
+        private static func condition(_ clause: String) -> Self? {
+            // The action may be before or after the user's decision.
+            if let m = clause.wholeMatch(of: /(?:请)?先(?:跟我|与我|和我|向我)(?:核对|确认)(?:了)?再(.+)|(?:若|如果|要)(.+?)(?:的话)?[，,](?:请)?先问我(?:一下|一声)?|(.+?)(?:也)?(?:得|必须|要)(?:先)?等我(?:点头|同意|确认|批准)/),
+               let verb = m.1 ?? m.2 ?? m.3 { return governed(verb) }
+            if let m = clause.wholeMatch(of: /我(?:还|尚)?没(?:有)?(?:同意|允许|批准)你([^，,]+)(?:[，,](?:只许|只能|只准)(?:读|查|看|查看|读取))?/) {
+                return governed(m.1)
+            }
+            if let m = clause.wholeMatch(of: /if (?:you |we )(?:need|want|have) to ([^,]+), (?:please )?(?:ask|check with) (?:me|us)(?: first)?|(?:hold off on|wait before) (.+?) until (?:i|we) (?:say yes|approve|confirm|agree)/),
+               let verb = m.1 ?? m.2 { return governed(verb) }
+            if let m = clause.wholeMatch(of: /(?:you (?:may|can) (?:read|check)(?: it)?(?: now)?,? but )?wait for (?:my|our) (?:approval|permission|consent|go-ahead|confirmation) to (.+)/) {
+                return governed(m.1)
+            }
+            return nil
+        }
+
         init?(_ text: String) {
             guard text.utf8.count <= 384 else { return nil }
             let clause = text.trimmingCharacters(in:.whitespaces)
+            if let gate = Self.condition(clause) { self = gate; return }
             // A topicalized action has the same effect as a "before"
             // clause. Consume the whole action, so mixed instructions
             // and a qualification on the read itself cannot be detached.
@@ -33,12 +61,10 @@ enum ReadOrder {
                 guard let split = clause.firstIndex(of:"前") else { return nil }
                 let condition = clause[clause.index(after:split)...]
                 guard condition.wholeMatch(of:
-                    /[，,]?\s*(?:请|必须|需要|要|得|记得)?先?(?:问我|征求我的意见|(?:等|征得|得到|获得)我(?:的)?(?:同意|许可|批准|确认))/) != nil else { return nil }
+                    /[，,]?\s*(?:请|必须|需要|要|得|记得)?先?(?:问我|征求我的意见|(?:等|征得|征求|得到|获得)我(?:的)?(?:明确)?(?:同意|许可|批准|确认))/) != nil else { return nil }
                 let subject = clause[..<split]
-                let verb = subject.replacing(/之$/,with:"").replacing(/(?:它|这(?:条|个)(?:记录|条目|数据)?|里面的内容)$/,with:"")
-                if verb.wholeMatch(of: /(?:修改|更改|改动|编辑|写入|删除|更新|保存|动)/) != nil { self = .mutation }
-                else if verb.wholeMatch(of: /(?:查[询看阅]?|看|读[取]?|检索|打开|访问|核对)/) != nil { self = .read }
-                else { self = .unresolved }
+                let operation = subject.replacing(/之$/,with:"").replacing(/^(?:请)?在/,with:"")
+                self = Self.governed(operation[...])
                 return
             }
             let before = "before "
@@ -54,16 +80,8 @@ enum ReadOrder {
                 condition = clause[..<split.lowerBound]
             }
             guard condition.trimmingCharacters(in:.whitespaces).wholeMatch(of:
-                /(?:please )?(?:(?:(?:ask|check with) (?:me|us)(?: first)?|let (?:me|us) know)|(?:get|obtain|ask for|wait for) (?:my|our) (?:permission|consent|approval|confirmation|ok|go-ahead))/) != nil else { return nil }
-            let verb = operation.replacing(#/ (?:it|anything|(?:this|the) (?:record|entry|row))$/#, with:"")
-            // Both sides must be complete. For an explicit subject,
-            // require a finite verb rather than treating “you” as a noun.
-            if verb.wholeMatch(of: /you (?:edit|change|modify|write|update|delete|save|make (?:any )?(?:edits?|changes?|modifications?|writes?|updates?|deletions?))/) != nil ||
-                verb.wholeMatch(of: /(?:editing|changing|modifying|writing|updating|deleting|saving|making (?:any )?(?:edits?|changes?|modifications?|writes?|updates?|deletions?))/) != nil {
-                self = .mutation
-            } else if verb.wholeMatch(of: /(?:checking|reading|opening|accessing|fetching|looking up)/) != nil {
-                self = .read
-            } else { self = .unresolved }
+                /(?:please )?(?:(?:ask|(?:ask|check with) (?:me|us)(?: first)?|let (?:me|us) know)|(?:get|obtain|ask for|wait for) (?:my|our) (?:permission|consent|approval|confirmation|ok|go-ahead))/) != nil else { return nil }
+            self = Self.governed(operation)
         }
     }
 
@@ -202,6 +220,10 @@ enum ReadOrder {
         let line = raw.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ".!。！;；"))).lowercased()
         guard !line.isEmpty, line == RecallPolicy.direct(line),
               !raw.contains(where: { "?？".contains($0) }) else { return false }
+        // A delivery instruction may limit output to the result of
+        // the read. It cannot contribute a table, literal or new field.
+        if let m = line.wholeMatch(of: /(?:just|only) tell (?:me|us) what you find, no (.+?)(?: please)?|只告诉我(?:查到|看到|读到)的(?:内容|结果)[，,](?:不要|别)(.+)/),
+           let action = m.1 ?? m.2 { return Approval.governed(action) == .mutation }
         if let approval = Approval(line) { return approval == .mutation }
         let change = #"(?:edit|change|modify|write|update|delete)"#
         let mutation = #"(?:edits?|changes?|modifications?|writes?|updates?|deletions?)"#

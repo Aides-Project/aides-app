@@ -117,6 +117,12 @@ struct ReadOrderTests {
 
     @Test func approvalBelongsToTheGovernedAction() {
         for (lookup, edit, read, mixed) in [
+            ("Show the priority of the task titled Mint.", "If you need to update it, ask me first.",
+             "If you need to check it, ask me first.", "If you need to check or update it, ask me first."),
+            ("查任务「月报」的状态。", "先跟我确认再编辑。", "先跟我确认再打开。", "先跟我确认再读写。"),
+            ("查任务「月报」的状态。", "我还没同意你删除，只能看。", "我还没同意你读取。", "我没允许你查看或删除。"),
+            ("Show the priority of the task titled Mint.", "Hold off on updating it until we approve.",
+             "Hold off on checking it until we approve.", "Hold off on reading and saving until we approve."),
             ("The note is named Kite.", "Wait for our OK before you change this entry.",
              "Wait for our OK before you read this entry.", "Wait for our OK before you open or update this entry."),
             ("看看笔记「Orchid」的正文。", "改动这条记录之前记得征求我的意见。",
