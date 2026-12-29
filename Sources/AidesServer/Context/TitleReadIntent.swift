@@ -7,6 +7,7 @@ struct TitleReadIntent {
     enum Source {
         case named([String], kind: String?)
         case localized(String)
+        case selected([String])
     }
     let source: Source
     let title: String
@@ -31,6 +32,20 @@ struct TitleReadIntent {
     static func parse(_ raw: String) -> Resolution {
         guard raw.utf8.count <= 1024 else { return .notApplicable }
         let parts = raw.split { "，,。.!！？?;；\n".contains($0) }
+        // A source restriction, a single shared title and one yes/no
+        // question are a complete predicate. Both names still have to bind.
+        let labels = parts.map { $0.trimmingCharacters(in: .whitespaces) }
+        if let first = labels.first, let pair = first.wholeMatch(of:
+            /(?:请)?[仅只](?:用|查|使用|查看)(?:已经|已)?(?:选中|选择|勾选)(?:的)?\s*([\p{L}_-]{1,32}?)\s*[和与及、]\s*([\p{L}_-]{1,32})/) {
+            guard labels.dropFirst().contains(where: { $0.contains("标题") }) else { return .notApplicable }
+            guard labels.count == 3,
+                  let read = labels[1].wholeMatch(of:
+                    /(?:请|让|请让)?(?:(?:两|二|2)(?:名|位|个)?(?:助手|子任务|子代理))?(?:分别|各自|独立|分头|并行)?(?:查|查找|查询|核对|检查|搜索)(?:一下)?标题(?:为|是|叫)?\s*(.+)/),
+                  let title = literal(read.1),
+                  labels[2].wholeMatch(of: /(?:请)?(?:分别|逐一|各自)?(?:告诉我|回答|说明|确认|报告|说一下|列出)?(?:有没有|有无|是否存在|是否有)(?:这个标题|该条目|这条记录)?/) != nil
+            else { return .conflict }
+            return .bound(Self(source: .selected([String(pair.1), String(pair.2)]), title: title, presence: true))
+        }
         let clauses = parts.map { clause($0.trimmingCharacters(in: .whitespaces)) }
         // A recognized action with conflicting or unaccounted operands
         // must not be retried as a generic list request.

@@ -371,6 +371,9 @@ struct RecordRestriction: Equatable, Sendable {
             title = read.title
             existence = read.presence
             switch read.source {
+            case .selected(let labels):
+                names = labels
+                owners = { op, name in op.explicit && (op.localListNoun == name || Self.names(op, name)) }
             case .localized(let noun):
                 names = [noun]
                 owners = { op, name in op.localListNoun == name }

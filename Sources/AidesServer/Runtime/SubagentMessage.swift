@@ -18,6 +18,13 @@ struct SubagentMessage: Sendable {
 
     init(_ text: String) {
         original = text
+        // A fully parsed exact-title question has a single shared literal.
+        // In particular, quotes around the shared selector are not records.
+        if case .bound = TitleReadIntent.parse(text) {
+            parts = [text]
+            evidence = 0..<0
+            return
+        }
         let rows = Self.clauses(text)
         parts = rows
         // Only short, explicit directives at the outside edges can be
