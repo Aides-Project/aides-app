@@ -104,7 +104,8 @@ struct SubscriptionHistoryReplayTests {
             for window in windows {
                 try Task.checkCancellation()
                 let data = try await replay(story, window: window, text: env["AIDES_SUBSCRIPTION_HISTORY_TEXT"] == "1",
-                                            lookup: env["AIDES_SUBSCRIPTION_HISTORY_LOOKUP"] == "1", interval: interval)
+                                            lookup: env["AIDES_SUBSCRIPTION_HISTORY_LOOKUP"] == "1", interval: interval,
+                                            auditEdits: env["AIDES_SUBSCRIPTION_HISTORY_MEMORY_AUDIT"] == "1")
                 try file.write(contentsOf: data)
                 try file.write(contentsOf: Data([10]))
                 if (try JSONSerialization.jsonObject(with: data) as? [String: Any])?["ok"] as? Bool != true {

@@ -149,6 +149,14 @@ struct ChatInlineReviewScreensTests {
             var seen = Set<ObjectIdentifier>(), pending: [AnyObject] = [host]
             while let item = pending.popLast(), seen.count < 1800 {
                 guard seen.insert(ObjectIdentifier(item)).inserted else { continue }
+                // SwiftUI can propagate a disclosure identifier to its
+                // descendants. Locate its action by the visible label too.
+                if history, identifier == "chat-interval-prepend" || identifier == "chat-interval-append" {
+                    let title = identifier == "chat-interval-prepend"
+                        ? ccText("Include previous exchange", "加入上一轮")
+                        : ccText("Include next exchange", "加入下一轮")
+                    if item.accessibilityLabel?() == title || item.accessibilityTitle?() == title { return item }
+                }
                 if item.accessibilityIdentifier?() == identifier { return item }
                 pending += (item.accessibilityChildren?() ?? []).map { $0 as AnyObject }
             }
@@ -232,6 +240,7 @@ struct ChatInlineReviewScreensTests {
             scroll(0.45, anchor: "chat-interval-previous", top: 400)
             let prior = try #require(node("chat-interval-previous"))
             try #require(prior.accessibilityPerformPress?() == true)
+            try await snapshot("expanded")
             try await settle { node("chat-interval-prepend") != nil }
             #expect((start.accessibilityValue() as? String)?.contains("3.") == true)
             #expect(node("chat-context-use-once")?.isAccessibilityEnabled?() != true)
