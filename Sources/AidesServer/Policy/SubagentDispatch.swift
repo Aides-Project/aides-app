@@ -12,7 +12,8 @@ struct SubagentDispatch: Codable, Equatable, Sendable {
     let digest: String
 
     private var valid: Bool {
-        (1...(id == nil ? 3 : 2)).contains(round) && OperationReviewRules.validDigest(digest)
+        (1...(id == nil ? 3 : SubagentProgress.maximumRounds)).contains(round) &&
+            OperationReviewRules.validDigest(digest)
     }
 
     func validate(_ policy: DispatchPolicy, in state: ServerState) throws {
@@ -21,7 +22,7 @@ struct SubagentDispatch: Codable, Equatable, Sendable {
         let task = policy.claim.run.id
         guard let pin = state.context.requests[task] else { throw ObsoleteAttempt() }
         guard pin.steering.sequence == 0, pin.pendingQuestion == nil else { throw SteeringChanged() }
-        guard valid, pin.permitsSubagents, pin.needsNewApproval != true,
+        guard valid, SubagentGrant.available, pin.permitsSubagents,
               state.context.mail[task] == nil, policy.lookupDeadline != nil, policy.refinement == nil,
               plan.purpose == .lookup, plan.sideQuestionID == nil, plan.canvasInput == nil,
               !plan.dependencies.mail, !plan.dependencies.deviceOperation, plan.dependencies.projectTool == nil,
@@ -53,7 +54,10 @@ struct SubagentDispatch: Codable, Equatable, Sendable {
         let target = purpose == .lookup && modelID == pin.modelID
         let review = purpose == .review && reviewer?.id == modelID && reviewer?.provider.isLocal == true &&
             pin.basis?.target.provider.isLocal == false
+        var children = Set(previous.compactMap { $0.subagent?.id })
+        if let id { children.insert(id) }
         guard valid, target || review, previous.lazy.filter({ $0.purpose == purpose }).count < Self.callsPerRun,
+              children.count <= SubagentProgress.maximumCount,
               !previous.contains(where: { call in
                   guard let job = call.subagent, job.id == id, job.round == round else { return false }
                   return call.purpose == purpose || job.digest != digest
@@ -80,7 +84,7 @@ extension ServerState {
     mutating func reserveSubagentCall(_ id: UUID, for claim: ClaimedReply, purpose: ContextPurpose,
                                       modelID: UUID, reviewing: ContextPurpose?, dispatch: SubagentDispatch) throws {
         let task = claim.run.id
-        guard let pin = context.requests[task], pin.permitsSubagents, pin.needsNewApproval != true,
+        guard let pin = context.requests[task], pin.permitsSubagents,
               pin.steering.sequence == 0, pin.pendingQuestion == nil, context.mail[task] == nil,
               pin.modelID == claim.run.modelID, pin.attemptID == claim.owner.attemptID,
               (purpose == .lookup && reviewing == nil) || (purpose == .review && reviewing == .lookup),
@@ -108,7 +112,7 @@ extension ServerState {
         var prior = [UUID: [ModelCallRecord]]()
         for (id, call) in context.calls where call.subagent != nil || call.subagentSeal != nil {
             guard let job = call.subagent, call.dispatchedAt != nil, call.format == 1, call.operationReview == nil,
-                  let pin = context.requests[call.taskID], pin.basis?.subagentVersion == 1,
+                  let pin = context.requests[call.taskID], pin.basis?.subagentVersion == SubagentGrant.version,
                   try job.seal(id: id, record: call, pin: pin) == call.subagentSeal else {
                 throw StorageError("Invalid delegated lookup receipt.")
             }

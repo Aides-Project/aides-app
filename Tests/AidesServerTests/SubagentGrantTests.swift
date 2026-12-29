@@ -76,6 +76,8 @@ struct SubagentGrantTests {
         limited.messageOnly = true
         let isolated = try f.admit(limited)
         #expect(!isolated.permitsSubagents)
+        let narrow = try f.admit(text: "Use only this message. Translate the previous paragraph about “Copper Path”.")
+        #expect(!narrow.permitsSubagents)
     }
 
     @Test func cloudLookupConsentIsSeparateAndExplicitPermissionExpiresWithTurn() throws {

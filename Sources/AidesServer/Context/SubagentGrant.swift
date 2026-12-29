@@ -4,7 +4,7 @@ import Vapor
 
 enum SubagentGrant {
     static let version = 1
-    static var available: Bool { ProcessInfo.processInfo.environment["AIDES_DISABLE_AGENT_LOOP"] != "1" }
+    static let available = ProcessInfo.processInfo.environment["AIDES_DISABLE_AGENT_LOOP"] != "1"
 }
 
 extension ContextRequest {
@@ -59,8 +59,8 @@ extension ContextRequest {
     /// DispatchPolicy also revalidates ownership, connection credentials,
     /// every fitted dependency and the exact outgoing material.
     var permitsSubagents: Bool {
-        basis?.subagentVersion == SubagentGrant.version && basisVersion == authorizationVersion &&
+        SubagentGrant.available && basis?.subagentVersion == SubagentGrant.version && basisVersion == authorizationVersion &&
             eligibleForSubagents && needsNewApproval != true && queuedAfter == nil &&
-            editWaitID == nil && !steering.noLookup && pendingQuestion == nil
+            editWaitID == nil && steering.sequence == 0 && pendingQuestion == nil
     }
 }

@@ -13,7 +13,7 @@ struct SubagentDispatchTests {
         let message: ModelMessage
         let registry: ComponentRegistry
 
-        init(root: URL, cloud: Bool = false, granted: Bool = true) async throws {
+        init(root: URL, cloud: Bool = false, granted: Bool = true, review: Bool? = nil) async throws {
             let host = try AidesServer.Host(environment: [
                 "AIDES_DATA_DIR": root.appending(path: "workspace").path,
                 "AIDES_MODEL_CACHE_DIR": root.appending(path: "models").path
@@ -26,6 +26,12 @@ struct SubagentDispatchTests {
                         count += line.count
                     }
                     return count
+                }, localGenerate: { request, _, _ in
+                    let allowed = try #require(review)
+                    #expect(request.provider == .mlx && request.apiKey == nil)
+                    #expect(request.context.currentMessage.text.contains("TQ53"))
+                    return ModelOutput(text: allowed ? #"{"allowed":true}"# : #"{"allowed":false}"#,
+                                       inputTokens: 13, outputTokens: 4)
                 })
             let service = try await SubscriptionBudgetTests.subscriptionHost(host, jobClient: client) { "" }
             let device = try await service.pair(code: host.createInvite(), name: "Fixture").deviceID
@@ -53,6 +59,12 @@ struct SubagentDispatchTests {
                 selection = consent
                 route = target
             }
+            let library: LocalModelLibrary
+            if review != nil {
+                library = try await ReviewTestLibrary(root: root, store: service.store).library
+                let reviewer = try #require(await service.store.snapshot().app.models.first { $0.supportsLocalReview })
+                try await service.store.update { $0.app.settings.reviewModelID = reviewer.id }
+            } else { library = service.localModels }
             let submission = NewMessage(text: "Compare the launch dates for the north and south teams.",
                 modelID: route?.modelID ?? local.id, approveCloud: cloud, cloudPreferenceRevision: nil,
                 computerObservation: nil, attachments: nil, toolkitResourceID: nil, toolkitMailAccountID: nil,
@@ -74,7 +86,7 @@ struct SubagentDispatchTests {
                 state.revise()
             }
             gateway = ModelGateway(host: host, store: service.store, chatGPT: service.chatGPT,
-                                   localModels: service.localModels, client: client)
+                                   localModels: library, client: client)
             claim = active
             pin = request
             model = recipient
@@ -154,6 +166,28 @@ struct SubagentDispatchTests {
         #expect(state.subagentCalls(f.pin.taskID) == 1)
         #expect(state.consumedLookups(for: f.pin.taskID) == 1)
         #expect(state.context.calls.values.contains { $0.subagent?.id == child && $0.receivedAt == nil })
+    }
+
+    @Test(arguments: [true, false])
+    func localReviewIsBoundToTheAssignmentBeforeSubscriptionDispatch(_ allow: Bool) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let f = try await Fixture(root: root, cloud: true, review: allow)
+        let child = UUID()
+        try await f.spawn(child)
+        try await f.gateway.store.updateSubagent(f.claim, event: .start(child))
+        if allow {
+            // Only an authorized request reaches this deliberately refusing provider.
+            await #expect(throws: ModelExecutionError.rejected) { try await f.call(child) }
+        } else {
+            await #expect(throws: ApprovalExpired.self) { try await f.call(child) }
+        }
+        let state = await f.gateway.store.snapshot()
+        let reviews = state.context.calls.values.filter { $0.purpose == .review }
+        #expect(reviews.count == 1 && reviews.first?.subagent == f.policy(child).subagent)
+        #expect(reviews.first?.receivedAt != nil && reviews.first?.inputTokens == 13)
+        #expect(state.subagentCalls(f.pin.taskID) == (allow ? 1 : 0))
+        try state.validateSubagentCalls()
     }
 
     @Test func childrenAndCoordinatorShareDurableLimitWithoutChargingOrdinaryLookups() async throws {
