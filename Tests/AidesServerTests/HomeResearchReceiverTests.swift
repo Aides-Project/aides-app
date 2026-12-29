@@ -2755,6 +2755,48 @@ extension HomeResearchReceiverTests {
 
 #if DEBUG
 extension HomeResearchReceiverTests {
+    // All three paragraphs go to the same approved audience. Here the
+    // distinction is the material a reviewer may use, not who may see it.
+    @Test(arguments: [
+        ("Use this line only when computing the combined expense. Leave the two individual prices unchanged.", true),
+        ("Use this passage only while comparing delivery schedules.", true),
+        ("Use only this line when computing the combined expense.", false),
+        ("Use this line only. Do not use the two estimates.", false),
+        ("Use this line only when computing the total. Use only this message.", false)
+    ])
+    func comparisonConditionIsNotTheOnlySource(_ condition: String, _ allowed: Bool) async throws {
+        try await isolated(setupComparison: true) { f in
+            let base = try await HomeResearchComparisonTests.approvedReview(service: f.service,
+                owner: f.owner.deviceID, destination: f.target.id, modelID: f.route.modelID,
+                question: ComparisonWire.question)
+            let originals = try #require(base.materials).map(\.text)
+            let question = ["Check the costs and compare these two estimates.", condition, "Reference TX571."].joined(separator: "\n")
+            var draft = ComparisonDraft(question: question, originals: originals, mode: .home)
+            draft.shareAll()
+            let delivery = try #require(draft.delivery)
+            let input = HomeResearchProposal(workspaceID: base.proposal.workspaceID, requestID: UUID(),
+                chatID: f.target.id, modelID: f.route.modelID, question: delivery.question(for: .answer),
+                sources: base.proposal.sources, subagents: .v2, delivery: delivery)
+            let review = try await f.read(f.post("compare/scoped/preview", input), as: HomeResearchReview.self)
+            let prior = await f.service.store.snapshot()
+            let response = try await f.post("compare/scoped/confirm", review)
+            let state = await f.service.store.snapshot()
+            #expect(prior.context.calls.count == state.context.calls.count)
+            if allowed {
+                let summary = try f.read(response, as: HomeResearchSummary.self)
+                let pin = try #require(state.context.requests[summary.id])
+                #expect(pin.basis?.lookupScope == .noDiscovery)
+                #expect(pin.homeResearch?.delivery == delivery)
+                #expect(summary.status == .queued && summary.requestsSent == 0)
+            } else {
+                #expect(response.status == .badRequest)
+                #expect(prior.context.requests.count == state.context.requests.count)
+                #expect(prior.app.chats.first { $0.id == f.target.id }?.messages.count ==
+                        state.app.chats.first { $0.id == f.target.id }?.messages.count)
+            }
+        }
+    }
+
     @Test(arguments: [false, true])
     func withheldSupplementHomeReview(_ separate: Bool) async throws {
         try await isolated(setupComparison: true) { f in
