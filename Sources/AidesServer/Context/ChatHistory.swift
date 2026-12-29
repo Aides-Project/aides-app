@@ -27,6 +27,7 @@ extension TurnSelection {
 struct ChatHistory {
     let order: [UUID: Int]
     let recent: [Message]
+    let recalledGroup: Set<UUID>
     let earlier: [Message]
     let restrictedIDs: Set<UUID>
     // A projection only. Keep the unabridged catalog for explicit reads,
@@ -545,7 +546,15 @@ struct ChatHistory {
             revisionOriginals = []
             linkedProposal = nil
         }
-        recent = turns.suffix(count).flatMap { $0 }
+        if !local, omission == nil, !previousUnavailable, let request,
+           let choice = SubscriptionRecall(request: request, state: state, chat: chat, index: index,
+                                           turns: turns, order: positions, count: count, runs: byUser) {
+            recent = choice.slots.sorted().flatMap { turns[$0] }
+            recalledGroup = choice.originals
+        } else {
+            recent = turns.suffix(count).flatMap { $0 }
+            recalledGroup = []
+        }
         // Explicit reads never use the final reply's task-only exception.
         earlier = local ? legacy.filter { state.context.forgotten[$0.id] == nil } + turns.dropLast(count).filter { pair in
             guard let answer = pair.last, !pair.contains(where: { state.context.forgotten[$0.id] != nil }) else { return false }

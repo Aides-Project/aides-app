@@ -225,6 +225,21 @@ struct MemoryWorkspaceAdapter: WorkspaceSearchAdapter {
         return Pair(user: user, reply: reply, revision: end, localOnly: level != .ordinary)
     }
 
+    // Only an existing, replayable same-chat pair. This cannot use a
+    // per-message selection to restore automatic access to the rest of a chat.
+    func permitsRecall(_ run: Run, in chat: Chat, at index: Int, state: ServerState,
+                       request: ContextRequest, frozen: [String: String]) -> Bool {
+        guard let previous = state.context.requests[run.id], previous.basisVersion == 1,
+              previous.basis?.approvedCloud == true, previous.queuedAfter == nil,
+              state.canReplay(run, for: request, local: false),
+              let pair = pair(run, chat: chat, index: index, scope: request.scope, state: state, access: nil),
+              !pair.localOnly, pair.revision <= request.historyEnd, pair.revision <= request.cutoff,
+              state.context.forgotten[pair.user.id] == nil, state.context.forgotten[pair.reply.id] == nil,
+              let entry = try? messageEntry(pair.user, pair: pair, chat: chat, showTitle: false,
+                                            scope: request.scope, state: state) else { return false }
+        return allows(entry.source, frozen: frozen, in: state)
+    }
+
     // The title can be derived from the opening. A missing naming receipt
     // does not prove a manual rename, and restoring the original message
     // does not regenerate its derivatives. Leave the visible chat alone.
