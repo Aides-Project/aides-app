@@ -98,12 +98,14 @@ struct ComparisonScopeEditor: View {
                     "The model decides whether to split the work using only the type of check and the source numbers. It cannot see your originals or criteria at that step.",
                     "模型只根据核对类型和来源编号决定是否分工。判断时看不到原文或补充条件。"))
             }
-            explanation(ccText(
+            explanation(draft.separateChecks ? ccText(
+                "The \(prefix)1 and \(prefix)2 assistants each get their own original and the parts you select for them. They can’t see each other’s work.",
+                "\(prefix)1 和 \(prefix)2 助手各看对应的原文和你分给它的条件，彼此不能互看。") : ccText(
                 "If assigned, the \(prefix)1 and \(prefix)2 assistants each get their own original and the parts you select for them. They can’t see each other’s work.",
                 "如有分工，\(prefix)1 和 \(prefix)2 助手各看对应的原文和你分给它的条件，彼此不能互看。"))
             explanation(ccText(
                 "The main model always gets both originals and every part you send, plus any reports with verified quotes.",
-                "无论是否分工，主答都会收到两条原文和你允许发送的所有段落。如有附核实引文的报告，也会交给主答。"))
+                "主答会收到两条原文和你允许发送的所有段落。如有附核实引文的报告，也会交给主答。"))
         }
     }
 
@@ -283,10 +285,7 @@ struct ComparisonScopePreview: View {
                     .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
                     .fixedSize(horizontal: false, vertical: true)
             } else {
-                if delivery.separateChecks {
-                    Text(verbatim: ccText("Planning is skipped.", "跳过规划。"))
-                        .desktopUIFont(.body, weight: .semibold)
-                } else {
+                if !delivery.separateChecks {
                     stage(ccText("Planning", "规划"), text: delivery.question(for: .planning), id: "planning")
                 }
                 if delivery.mode == .inline {
@@ -297,15 +296,19 @@ struct ComparisonScopePreview: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Divider()
-                stage(ccText("\(prefix)1 assistant, if assigned", "\(prefix)1 助手（如分工）"),
+                stage(delivery.separateChecks ? ccText("\(prefix)1 assistant", "\(prefix)1 助手") :
+                      ccText("\(prefix)1 assistant, if assigned", "\(prefix)1 助手（如分工）"),
                       text: delivery.question(for: .first), id: "first", sources: [0])
                 Divider()
-                stage(ccText("\(prefix)2 assistant, if assigned", "\(prefix)2 助手（如分工）"),
+                stage(delivery.separateChecks ? ccText("\(prefix)2 assistant", "\(prefix)2 助手") :
+                      ccText("\(prefix)2 assistant, if assigned", "\(prefix)2 助手（如分工）"),
                       text: delivery.question(for: .second), id: "second", sources: [1])
                 Divider()
                 stage(ccText("Main answer", "主答"),
                       text: delivery.question(for: .answer), id: "answer", sources: [0, 1])
-                Text(verbatim: ccText(
+                Text(verbatim: delivery.separateChecks ? ccText(
+                    "The main model also receives any reports with verified quotes.",
+                    "如有附核实引文的报告，主答还会收到这些报告。") : ccText(
                     "The main model also receives any reports with verified quotes. If it works alone, it still receives both originals and the same selected text.",
                     "如有附核实引文的报告，主答还会收到这些报告。即使没有分工，主答仍会收到两条原文和相同的已选文字。"))
                     .desktopUIFont(.callout)

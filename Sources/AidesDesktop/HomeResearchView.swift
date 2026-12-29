@@ -63,10 +63,15 @@ struct HomeResearchSheet: View {
     @ViewState private var moreBelow = false
     @ViewState private var choosing = false
     @FocusState private var backFocused: Bool
+    @FocusState private var checkChoiceFocused: Bool
 
     private var current: Bool { draft.current(in: workspace) }
     private var picking: Bool {
         draft.page == .compose && draft.pending == nil && draft.review == nil && draft.comparing && choosing
+    }
+    private var showCheckChoice: Bool {
+        draft.page == .compose && draft.pending == nil && draft.review == nil &&
+            draft.needsCheckChoice && !draft.localDeliveryConflict && !draft.audienceConflict
     }
     private var summaries: [HomeResearchSummary] { draft.summaries(in: workspace) }
     private var validReview: Bool {
@@ -80,6 +85,7 @@ struct HomeResearchSheet: View {
             if current {
                 ScrollView {
                     VStack(alignment: .leading, spacing: draft.review?.materials == nil ? 13 : 7) {
+                        if showCheckChoice { checkChoice }
                         switch draft.page {
                         case .compose:
                             if let review = draft.review {
@@ -98,7 +104,7 @@ struct HomeResearchSheet: View {
                                         .accessibilityIdentifier("home-research-selection-count")
                                     stopComparing
                                 }
-                                if let error = draft.failure {
+                                if !showCheckChoice, let error = draft.failure {
                                     Text(verbatim: error).desktopUIFont(.callout).foregroundStyle(palette.warning)
                                         .fixedSize(horizontal: false, vertical: true)
                                         .accessibilityIdentifier("home-research-comparison-warning")
@@ -115,7 +121,7 @@ struct HomeResearchSheet: View {
                                 Text(L10n.text("This item is no longer available."))
                             }
                         }
-                        if !picking, !draft.audienceConflict, let error = draft.failure {
+                        if !picking, !showCheckChoice, !draft.audienceConflict, let error = draft.failure {
                             Text(verbatim: error).desktopUIFont(.callout).foregroundStyle(palette.warning)
                         }
                     }
@@ -123,6 +129,7 @@ struct HomeResearchSheet: View {
                 }
                 .scrollBounceBehavior(.basedOnSize)
                 .id(draft.review?.token)
+                .id(showCheckChoice)
                 .id(picking)
                 .id(draft.delegationConflict)
                 .id(draft.localDeliveryConflict)
@@ -226,6 +233,41 @@ struct HomeResearchSheet: View {
         return draft.review == nil ? L10n.text("Background research") : L10n.text("Review this question")
     }
 
+    // A capability can disappear while either editor is scrolled to the end.
+    // Put the reason before the actions, and keep the original choices intact.
+    private var checkChoice: some View {
+        let canRetry = draft.separateChecksAvailable(in: workspace)
+        let warning = canRetry
+            ? L10n.text("Your selections are unchanged. Choose how to check the messages again.")
+            : draft.failure ?? L10n.text("This host can’t run separate checks. Your selections are unchanged. Choose how to continue.")
+        return VStack(alignment: .leading, spacing: 6) {
+            Text(verbatim: warning)
+                .desktopUIFont(.callout).foregroundStyle(palette.warning)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("home-research-check-choice-notice")
+            Button(L10n.text("Switch to automatic planning")) {
+                draft.chooseChecks(separately: false, in: workspace)
+            }
+            .desktopLink()
+            .focused($checkChoiceFocused)
+            .accessibilityIdentifier("home-research-use-automatic")
+            if canRetry {
+                Button(L10n.text("Review separate checks again")) {
+                    draft.chooseChecks(separately: true, in: workspace)
+                }
+                .desktopLink()
+                .accessibilityIdentifier("home-research-reselect-checks")
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .disabled(draft.busy)
+        .task(id: draft.busy) {
+            guard !draft.busy, !Task.isCancelled else { return }
+            checkChoiceFocused = true
+            AccessibilityNotification.Announcement(warning).post()
+        }
+    }
+
     private var editor: some View {
         let state = workspace.state
         let names = ChatReferenceNames(state)
@@ -305,7 +347,7 @@ struct HomeResearchSheet: View {
     }
 
     private var visibility: some View {
-        Text(L10n.text("Paired devices with chat access can see the question and report and cancel the task. Only this Mac tracks it in Home."))
+        Text(L10n.text("Paired devices with chat access can see the submitted question and report and cancel the task. Only this Mac tracks it in Home."))
             .desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
             .fixedSize(horizontal: false, vertical: true)
     }

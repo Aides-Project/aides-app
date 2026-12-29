@@ -452,6 +452,10 @@ struct HomeResearchScreensTests {
             draft.recover(in: workspace)
             try #require(!draft.canConfirm(stale, in: workspace) && draft.needsCheckChoice)
             try await snapshotMode("withdrawn", "use-automatic")
+            #expect(control("home-research-check-choice-notice", in: sheet))
+            #expect(!control("home-research-preview", in: sheet, enabled: true))
+            #expect(draft.comparisonDraft == consent && draft.selection(in: workspace) == materials)
+            #expect(accepted.isEmpty && previews.last == stale)
             previewProbe.canCheckSeparately = true
             await workspace.home.refresh()
             draft.recover(in: workspace)

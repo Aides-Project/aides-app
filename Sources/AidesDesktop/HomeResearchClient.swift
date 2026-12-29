@@ -217,7 +217,7 @@ final class HomeResearchDraft {
         sharingID = UUID()
         needsCheckChoice = true
         if !localDeliveryConflict && !audienceConflict {
-            failure = L10n.text("Separate checks are unavailable on this host. Choose how to continue before reviewing again.")
+            failure = L10n.text("This host can’t run separate checks. Your selections are unchanged. Choose how to continue.")
         }
     }
 

@@ -8,7 +8,7 @@ struct HomeResearchSubagentChoice: View {
 
     private var requestLimit: String {
         if draft.needsCheckChoice {
-            return L10n.text("Your selections are unchanged. Automatic planning uses 2 to 4 requests to the same model.")
+            return L10n.text("Automatic planning uses 2 to 4 requests to the same model.")
         }
         if draft.comparisonDraft?.separateChecks == true {
             return L10n.text("Skip planning. The same subscription model checks each message separately, then compares both. Normally 3 requests in total.")
@@ -29,8 +29,8 @@ struct HomeResearchSubagentChoice: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("home-research-subagents")
                     .focused($focused)
-                    .task(id: draft.delegationConflict || draft.needsCheckChoice) {
-                        guard draft.delegationConflict || draft.needsCheckChoice, let warning = draft.failure else { return }
+                    .task(id: draft.delegationConflict) {
+                        guard draft.delegationConflict, let warning = draft.failure else { return }
                         focused = true
                         AccessibilityNotification.Announcement(warning).post()
                     }
@@ -50,20 +50,7 @@ struct HomeResearchSubagentChoice: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("home-research-subagents-unavailable")
             }
-            if draft.needsCheckChoice && !draft.localDeliveryConflict && !draft.audienceConflict {
-                if supportsSeparateChecks {
-                    Button(L10n.text("Review separate checks again")) {
-                        draft.chooseChecks(separately: true, in: workspace)
-                    }
-                    .desktopLink()
-                    .accessibilityIdentifier("home-research-reselect-checks")
-                }
-                Button(L10n.text("Switch to automatic planning")) {
-                    draft.chooseChecks(separately: false, in: workspace)
-                }
-                .desktopLink()
-                .accessibilityIdentifier("home-research-use-automatic")
-            } else if draft.needsSharingChoice && !draft.localDeliveryConflict && !draft.audienceConflict {
+            if draft.needsSharingChoice && !draft.localDeliveryConflict && !draft.audienceConflict {
                 Text(L10n.text("Choose sharing again before continuing."))
                     .desktopUIFont(.callout)
                     .fixedSize(horizontal: false, vertical: true)
@@ -72,7 +59,7 @@ struct HomeResearchSubagentChoice: View {
                 }
                 .desktopLink()
                 .accessibilityIdentifier("home-research-use-direct")
-            } else if !draft.localDeliveryConflict, !draft.audienceConflict,
+            } else if !draft.needsCheckChoice, !draft.localDeliveryConflict, !draft.audienceConflict,
                       draft.subagentsAvailable(in: workspace), let scope = draft.comparisonDraft {
                 let id = draft.sharingID
                 ComparisonScopeEditor(draft: Binding(
