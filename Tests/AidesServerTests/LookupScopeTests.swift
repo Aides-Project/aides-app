@@ -6,6 +6,23 @@ import struct Vapor.Abort
 @testable import AidesServer
 
 struct LookupScopeTests {
+    @Test(arguments: [
+        ("Use this line only when computing the total.", true),
+        ("Apply this text solely while comparing dates.", true),
+        ("Use this line only for the whole answer.", false),
+        ("Use only this passage when comparing dates.", false),
+        ("Use this line only when considering this message only.", false),
+        ("Use this line only when computing prices. Use just this message.", false),
+        ("Use this line only while comparing dates, rely only on this passage.", false)
+    ])
+    func aPurposeIsNotAnExclusiveSelection(_ instruction: String, _ purpose: Bool) {
+        let scope = LookupScope(instruction, reviewedPair: true)
+        #expect((scope != .messageOnly) == purpose)
+        // A purpose is not permission for general lookup. Ordinary requests
+        // continue to follow their existing conservative source rules.
+        #expect(LookupScope(instruction) == .messageOnly)
+    }
+
     @Test(arguments:[
         "“阅读 Broken.md。” “读取 Standard.md。”请只读第二个文件。",
         "“查阅Standard.md”与“查阅Broken.md”。请只核对第一份文档。",

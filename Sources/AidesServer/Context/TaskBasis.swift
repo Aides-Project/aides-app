@@ -261,7 +261,8 @@ extension ContextRequest {
                                  selectedMethod:selection?.skill != nil, selectedOnly:selection?.selectedOnly == true,
                                  timeLimitedMaterial:temporary != nil, hasMaterial:supplied,
                                  attachmentsOnly:attached && copies.isEmpty && selection?.workspaceSources?.isEmpty != false,
-                                 inlineComparison:inlineComparison)
+                                 inlineComparison:inlineComparison,
+                                 reviewedPair:homeResearch?.sourceEpoch != nil && homeResearch?.delivery?.mode == .home)
         // An explicit bounded request for the one selected local list can
         // stand apart from a quotation. Recheck the whole source policy
         // and keep all unrelated discovery closed.

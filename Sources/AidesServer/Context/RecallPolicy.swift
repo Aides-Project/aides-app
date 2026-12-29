@@ -847,9 +847,23 @@ enum LookupScope: String, Codable, Sendable {
         return nil
     }
 
+    // A separately reviewed pair cannot discover more material. In a
+    // shared condition "use X only when doing Y", only qualifies the
+    // activity. Never suppress a second limit, a veto or a source choice.
+    private static func limitsUseOfCondition(_ clause: String, limited: String) -> Bool {
+        let text = clause.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let purpose = text.wholeMatch(of:
+            /(?:please )?(?:use|apply) this (?:line|passage|text) (?:only|solely) (?:when|while) ([a-z]{2,30}ing [\p{L}\p{N} -]{1,96})\.?/),
+            purpose.1.range(of: limited, options: .regularExpression) == nil,
+            purpose.1.range(of: supplied, options: .regularExpression) == nil,
+            !purpose.1.contains(/\b(?:alone|sole|exclusively|just|except|without|ignore|disregard|exclude|instead|but|unless|nor|not|no)\b/)
+        else { return false }
+        return true
+    }
+
     init(_ original: String, limitedToNames: Bool = false, selectedMethod: Bool = false, selectedOnly: Bool = false,
          timeLimitedMaterial: Bool = false, hasMaterial: Bool = false, attachmentsOnly: Bool = false,
-         explicitListRead: Bool = false, inlineComparison: Bool = false) {
+         explicitListRead: Bool = false, inlineComparison: Bool = false, reviewedPair: Bool = false) {
         let direct = RecallPolicy.direct(original)
         let text = direct.lowercased()
         let veto = Self.veto
@@ -921,7 +935,9 @@ enum LookupScope: String, Codable, Sendable {
             // In “use only the attachment to explain this sentence”, the
             // sentence is the object of the question, not its only source.
             if has(clause, exclusive) || (has(clause,limited) &&
-                (has(clause,namesOnly) || (clause != past && has(clause,Self.supplied) && RecallPolicy(clause) != .selectedOnly))),
+                (has(clause,namesOnly) || (clause != past && has(clause,Self.supplied) &&
+                 RecallPolicy(clause) != .selectedOnly &&
+                 !(reviewedPair && !quoted && Self.limitsUseOfCondition(clause, limited: limited))))),
                !has(clause,rejectsLimit) {
                 self = .messageOnly
                 return
