@@ -58,7 +58,9 @@ struct FieldObservationTests {
               let row = rules.recordRestriction, row.resolved, row.targets.count == 1, row.target == item.location,
               row.existenceCheck ? column == "matched" : row.requestedColumn(for:item.location) == column
         else { return false }
-        let args = CJ.object(["filter":.object(["title":.string(title)]),"limit":.int(1)])
+        // The proposal format has no pagination option. Validate just its
+        // equality predicate, without supplying a limit or offset for it.
+        let args = CJ.object(["filter":.object(["title":.string(title)])])
         guard let schema = item.descriptor["input"],
               (try? ComponentSchema.check(args,schema)) != nil else { return false }
         return row.matches(args,target:item.location) && rules.permitsPage(item,input:args)
@@ -191,9 +193,8 @@ struct FieldObservationTests {
                 }
             }
             if preview {
-                // Construct the shadow directory from *frozen* user approvals
-                // before consulting any output from the injected model. Never
-                // expose a schema, internal operation handle, selector or rows.
+                // Revalidate before releasing even the count of the frozen
+                // alternatives. Never export raw schema, working handles or rows.
                 // We deliberately use the public names of two synthetic packages
                 // and a fixed test vocabulary, not any private display metadata.
                 let snapshot = await latest()
