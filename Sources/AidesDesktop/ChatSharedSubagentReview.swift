@@ -5,7 +5,7 @@ import SwiftUI
 extension ChatTurnTarget {
     // A local provider on a paired host is still off this Mac.
     func permitsOriginal(_ original: String, localHost: Bool) -> Bool {
-        (route.kind.isLocal && localHost) || !CloudDeliveryRestriction.applies(to: original)
+        !CloudDeliveryRestriction.preventsSubmission(of: original, to: route.kind, localHost: localHost)
     }
 
     /// Revalidate after chat creation and after any readback. The catalog
