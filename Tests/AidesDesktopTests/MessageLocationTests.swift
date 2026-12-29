@@ -375,6 +375,8 @@ extension MessageLocationTests {
             ("This device only. Assess the estimate.", true, true),
             ("Never forward my notes to the paired Mac.", true, true),
             ("在线模型不得读取这条便签。", false, true),
+            ("Local processing only. Review both notes.", true, true),
+            ("Use local inference only, a paired host is fine.", false, true),
             ("Use local processing only on either of our computers.", false, true),
             ("Review it without sharing anything with an online AI provider.", false, true),
             ("讨论这台电脑的处理速度，请不要改设置。", false, false),

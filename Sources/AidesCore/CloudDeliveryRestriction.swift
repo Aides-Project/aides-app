@@ -133,6 +133,10 @@ public enum CloudDeliveryRestriction {
         let onDevice = #"(?:locally|(?:offline|\#(machine))(?!\s+(?:model|service|system|application)s?\b)|(?:with|using|in|by) (?:a |an |the )?\#(model))"#
         let compute = #"(?:process|analy[sz]e|compare|review|run|calculate|compute|work|check|handle|evaluate)"#
         return [
+            // An unqualified local-only processing directive gives no
+            // permission to move the draft to a different machine. A
+            // qualified compute class can explicitly include a paired host.
+            #"^(?:please )?(?:use )?local (?:processing|inference|execution) only$"#,
             // A processing instruction can specify the destination without
             // an exclusivity word. Keep descriptions of a model, delivery
             // terms and questions about how to use one out of this rule.
