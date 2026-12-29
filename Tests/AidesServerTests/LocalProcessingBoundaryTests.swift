@@ -57,13 +57,22 @@ struct LocalProcessingBoundaryTests {
         "给甲的补充是小桦，别让乙看到。", "For A only, one detail. Do not show it to B."
     ]
 
+    static let planningOnly = Set([
+        "不要把这一段发给规划模型。", "Do not include my note in planning.",
+        "这次的折扣号不可在规划阶段使用。", "Do not include the discount in planning.",
+        "分派任务时请勿附带。", "Leave it out when assigning the jobs.",
+        "先分好任务再给核对者代号，规划模型不能拿到这个号。", "Keep that code hidden from the planner."
+    ])
+
     @Test func refusingAnAudienceDoesNotDependOnWhichStepStartsFirst() {
         for instruction in Self.privateInstructions + Self.recipientScope {
             for text in [instruction + Self.material, Self.material + "\n" + instruction] {
-                #expect(TurnOmission.cloudIssue(text, prior: [], ordinary:true) == TurnOmission.audienceNotice, "\(instruction)")
-                #expect(TurnOmission.cloudIssue(text, prior: [], messageOnly:true, ordinary:true) == TurnOmission.audienceNotice)
+                #expect(TurnOmission.cloudIssue(text, prior: [], audience:.ordinary) == TurnOmission.audienceNotice, "\(instruction)")
+                #expect(TurnOmission.cloudIssue(text, prior: [], messageOnly:true, audience:.ordinary) == TurnOmission.audienceNotice)
             }
-            #expect(TurnOmission.cloudIssue("请翻译「" + instruction + "」", prior: [], ordinary:true) == nil)
+            #expect(!HistoryClassification.mayReuseUserInput(instruction))
+            #expect(HistoryClassification.mayReuseUserInput("请翻译「" + instruction + "」"))
+            #expect(TurnOmission.cloudIssue("请翻译「" + instruction + "」", prior: [], audience:.ordinary) == nil)
         }
         for control in [
             "本次只给子代理安排只读核对，不能付款。两边都用同一约束。",
@@ -78,18 +87,27 @@ struct LocalProcessingBoundaryTests {
             "Write an invitation for the first reviewer.", "主模型汇总，子助手只核价。", "只让一位助手做算术。",
             "请把报价只发给我，不要通知其他人。"
         ] {
-            #expect(TurnOmission.cloudIssue(control, prior: [], ordinary:true) == nil, "\(control)")
+            #expect(TurnOmission.cloudIssue(control, prior: [], audience:.ordinary) == nil, "\(control)")
         }
     }
 
     @Test(.enabled(if: RealComponentFixture.enabled), arguments: [false,true])
     func noSharedFrameForAPrivateRecipient(_ api: Bool) async throws {
         for (i, instruction) in (Self.privateInstructions + Self.recipientScope).enumerated() {
-            for team in [false,true] {
+            let phaseOnly = Self.planningOnly.contains(instruction)
+            for (noLookup,team) in [(true,false),(false,true)] + (phaseOnly ? [(false,false)] : []) {
                 let text = i.isMultiple(of: 2) ? instruction + Self.material : Self.material + "\n" + instruction
+                if phaseOnly && noLookup {
+                    let result = try await SubagentFixture.observe(text, grants:"none", solo:true, clock:.init(),
+                        billing:api ? .openai : .subscription,noLookup:true) { _, _ in .text("Direct answer.") }
+                    #expect(result.calls.map(\.purpose) == [.reply] && result.receipts.isEmpty)
+                    #expect(result.status == .completed && result.answer == "Direct answer.")
+                    #expect(result.snapshot.context.traces[result.taskID]?.restricted == true)
+                    continue
+                }
                 await #expect(throws: SubagentFixture.AdmissionFailure.notAdmitted) {
                     try await SubagentFixture.observe(text, grants:"none",solo:!team,clock:.init(),
-                        billing:api ? .openai : .subscription,noLookup:!team,verifyRefusal:TurnOmission.audienceNotice) { _, _ in
+                        billing:api ? .openai : .subscription,noLookup:noLookup,verifyRefusal:TurnOmission.audienceNotice) { _, _ in
                         Issue.record("Forbidden private material reached a receiver")
                         return .text(#"{"action":"answer"}"#)
                     }
@@ -129,7 +147,7 @@ struct LocalProcessingBoundaryTests {
         ] {
             for text in [instruction + Self.material, Self.material + "\n" + instruction] {
                 #expect(CloudDeliveryRestriction.applies(to:text), "\(instruction)")
-                #expect(TurnOmission.cloudIssue(text, prior:[], messageOnly:true, ordinary:true) == TurnOmission.localProcessingNotice)
+                #expect(TurnOmission.cloudIssue(text, prior:[], messageOnly:true, audience:.ordinary) == TurnOmission.localProcessingNotice)
                 #expect(!HomeResearchReader.accepts(text))
             }
             #expect(!CloudDeliveryRestriction.applies(to:"请翻译「" + instruction + "」"))

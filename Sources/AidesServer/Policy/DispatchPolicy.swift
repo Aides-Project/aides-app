@@ -42,6 +42,13 @@ struct DispatchPolicy: Sendable {
         plan.purpose == .title || plan.purpose == .extraction ? .completed : .running
     }
 
+    private func inputAudience(_ pin: ContextRequest) -> TurnOmission.Audience {
+        let scope = pin.inputAudience
+        guard scope == .directAnswer else { return scope }
+        return plan.purpose == .reply && subagent == nil && comparison == nil &&
+            plan.sideQuestionID == nil && plan.dependencies.projectTool == nil ? .directAnswer : .ordinary
+    }
+
     func validate(_ state: ServerState, verifyFiles: Bool = true) throws {
         try Task.checkCancellation()
         do {
@@ -64,7 +71,7 @@ struct DispatchPolicy: Sendable {
                let index = chat.messages.firstIndex(where: { $0.id == pin.origin }),
                let issue = TurnOmission.cloudIssue(chat.messages[index].text, prior: chat.messages[..<index],
                                                    messageOnly: pin.basis?.lookupScope == .messageOnly,
-                                                   ordinary: !claim.isHomeResearch) {
+                                                   audience: inputAudience(pin)) {
                 throw StorageError(issue)
             }
             if claim.isHomeResearch { try validateHomeResearchPlan(in: state) }
@@ -96,7 +103,7 @@ struct DispatchPolicy: Sendable {
                                 $0.cloudModel == TaskBasis.Model(model) &&
                                     $0.cloudPreferenceRevision == state.app.settings.preferenceRevision &&
                                     CloudBoundary.classify($0.text) == .ordinary &&
-                                    TurnOmission.cloudIssue($0.text, prior: [], ordinary: true) == nil
+                                    TurnOmission.cloudIssue($0.text, prior: [], audience: .ordinary) == nil
                             }
                     guard approved else { throw StorageError("Review these updates and the receiving model again.") }
                 }

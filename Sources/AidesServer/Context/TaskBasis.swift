@@ -194,6 +194,23 @@ struct TaskBasis: Codable, Sendable {
 }
 
 extension ContextRequest {
+    /// A solo preference still permits lookup planning. The only ordinary
+    /// exception is a plain, approved cloud answer with no lookup or tool
+    /// selection. Older and resumed tasks must also satisfy this predicate.
+    var inputAudience: TurnOmission.Audience {
+        if let research = homeResearch {
+            return research.sourceEpoch == nil ? .directAnswer : .separatelyReviewed
+        }
+        guard selection == nil || selection?.limitedToMessage == true,
+              selection?.lookup != true, selection?.subagents != true,
+              projectWork == nil, editIntent == nil,
+              deviceTurn?.action == nil, deviceTurn?.target == nil, handoffDigest == nil,
+              (lookupCount ?? 0) == 0, basis?.subagentVersion == nil,
+              followUps?.isEmpty != false, sensitiveReply == nil, reviewModelID == nil
+        else { return .ordinary }
+        return .directAnswer
+    }
+
     /// Called only inside message submission, after the server has resolved the
     /// chat, device and model. No read of component or document files occurs.
     mutating func freeze(work: Run, model: ModelProfile, in state: ServerState) throws {
@@ -372,7 +389,7 @@ extension ContextRequest {
         // request to withhold an unidentified passage.
         if !local, let index = chat.messages.firstIndex(where: { $0.id == origin }),
            let issue = TurnOmission.cloudIssue(message.text, prior: chat.messages[..<index],
-                                               messageOnly: lookup == .messageOnly, ordinary: homeResearch == nil) {
+                                               messageOnly: lookup == .messageOnly, audience: inputAudience) {
             throw Abort(.badRequest, reason: issue)
         }
         // A turn-specific veto is not permanent forgetting. An unscoped

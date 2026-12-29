@@ -159,7 +159,8 @@ struct PlanDependencies: Sendable {
             if !decisionGroup.isEmpty { trace.omissions.append(Self.olderChatNotice) }
         }
         let inheritedRestriction = !inherited.isDisjoint(with: messages)
-        let oneTurn = explicitReference != nil || !lookup.isEmpty || !input.attachments.isEmpty ||
+        let oneTurn = (!local && ModelInputAudience.isRestricted(input.currentMessage.text)) ||
+            explicitReference != nil || !lookup.isEmpty || !input.attachments.isEmpty ||
             mandatory.contains { if case .workspace = $0 { return true }; return false }
         // Coarse role facts are reconstructed for each message, never replayed as a source.
         let evidence = deviceOperation ? keys : keys.subtracting([DeviceTurn.citation])

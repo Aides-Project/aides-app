@@ -206,7 +206,8 @@ extension ServerState {
         catch { throw Abort(.badRequest, reason: error.localizedDescription) }
         // A standalone question also sends its own text. Recheck the
         // recipient before preview as well as at admission and dispatch.
-        if let issue = TurnOmission.cloudIssue(text, prior: chat.messages[...], messageOnly: proposal.sources == nil) {
+        if let issue = TurnOmission.cloudIssue(text, prior: chat.messages[...], messageOnly: proposal.sources == nil,
+                                                audience: proposal.sources == nil ? .directAnswer : .separatelyReviewed) {
             throw Abort(.badRequest, reason: issue)
         }
         let materials = try proposal.sources.map {
@@ -244,7 +245,7 @@ extension ServerState {
               let question = chat.messages.firstIndex(where: runs[index].matches),
               !TurnOmission.needsCloudRangeReview(chat.messages[question].text, prior: chat.messages[..<question],
                                                    messageOnly: grant.sourceEpoch == nil),
-              grant.sourceEpoch == nil || !HomeComparisonAudience.isRestricted(chat.messages[question].text, planning: grant.subagents != nil),
+              !HomeComparisonAudience.isRestricted(chat.messages[question].text, planning: grant.subagents != nil),
               grant.subagents == nil || pin.permitsResearchSubagents,
               grant.route == ChatModelRoute(model, in: app), app.canUse(model, interactively: false),
               researchSourceAvailable(pin, teamQuestion: grant.subagents == nil ? nil : chat.messages[question].text) else { throw Abort(.conflict) }

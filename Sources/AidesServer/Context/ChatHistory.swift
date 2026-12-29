@@ -445,7 +445,7 @@ struct ChatHistory {
             let userLevel = HistoryClassification.level(user.text)
             let answerLevel = next.map { $0.role == .assistant ? HistoryClassification.level($0.text) : .ordinary } ?? .ordinary
             let level = max(userLevel, answerLevel)
-            guard level != .credential, local || level == .ordinary else { continue }
+            guard level != .credential, local || (level == .ordinary && HistoryClassification.mayReuseUserInput(user.text)) else { continue }
             if let task = byUser[user.id] {
                 guard task.status == .completed, let next, next.role == .assistant, next.id == task.id else { continue }
                 guard user.attachments?.isEmpty != false, task.matches(user) else { continue }

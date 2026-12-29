@@ -32,15 +32,20 @@ struct TurnOmission {
         cloudIssue(text, prior: prior, messageOnly: messageOnly) != nil
     }
 
+    enum Audience {
+        // Home checks its independently signed comparison grant at review
+        // and again at dispatch. It permits a direct, planner-free variant.
+        case separatelyReviewed, ordinary, directAnswer
+    }
+
     /// Hiding history cannot satisfy a restriction on processing the draft
     /// itself. Decide on the user's outer instructions before inspecting a
     /// history address, even for an explicitly approved message-only send.
     static func cloudIssue(_ text: String, prior: ArraySlice<Message>, messageOnly: Bool = false,
-                           ordinary: Bool = false) -> String? {
+                           audience: Audience = .separatelyReviewed) -> String? {
         if CloudDeliveryRestriction.applies(to: text) { return localProcessingNotice }
-        // The ordinary route has no separately reviewed direct input.
-        // A solo preference does not certify that a lookup won't be planned.
-        if ordinary && ModelInputAudience.isRestricted(text) { return audienceNotice }
+        if audience != .separatelyReviewed,
+           ModelInputAudience.isRestricted(text, planning: audience != .directAnswer) { return audienceNotice }
         let outer = RecallPolicy.vetoText(RecallPolicy.direct(text, quoteMarker: "\u{fffc}")).lowercased()
         return unresolvedTransfer(text, outer: outer, prior: prior, messageOnly: messageOnly) ? cloudRangeNotice : nil
     }
