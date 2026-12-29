@@ -231,6 +231,63 @@ struct RecordBindingTests {
         #expect(ReadConditions(text,operations:[lists[0]]).recordRestriction?.requestedColumn == nil)
     }
 
+    @Test func aScalarQuestionHasOneLiveListOneTitleAndOneProjection() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let (seed, _) = try await prepare(f, "Check the two indexes.")
+        var ops = seed.catalog.operations.filter(\.explicit)
+        try #require(ops.count == 2)
+        ops[0].localListNoun = "蓝卡"
+        ops[1].localListNoun = "红卡"
+        ops[0].listFieldLabels = ["色彩":["hue"]]
+        let table = ops[0].component
+        let other = ops[1].component
+        let requested: CJ = .object(["filter": .object(["title":.string("North")]),"limit":.int(1)])
+        let replaced: CJ = .object(["filter": .object(["title":.string("East")]),"limit":.int(1)])
+        let asks: [(String,String?)] = [
+            ("Is there a card named North in \(table)?",nil),
+            ("Please check if there is a card called North in the \(table) list.",nil),
+            ("Do we have a card titled North in \(table)?",nil),
+            ("Could you find a card titled North in \(table)? Just tell me whether it exists.",nil),
+            ("What's the hue of North in \(table)? Only the hue.", "hue"),
+            ("请确认有没有名为「North」的蓝卡。",nil),
+            ("请查一下，蓝卡中有没有标题为「North」的？",nil),
+            ("在蓝卡中，有没有一张名为 North 的记录？",nil),
+            ("不要看红卡，查一下名为 North 的蓝卡的色彩。","hue")
+        ]
+        for opsInMenu in [ops,Array(ops.reversed())] {
+            for (q,field) in asks {
+                let rule = ReadConditions(q,operations:opsInMenu,cloudLists:true)
+                let correct = rule.recordRestriction?.target == ops[0].location &&
+                    rule.recordRestriction?.existenceCheck == (field == nil) &&
+                    rule.recordRestriction?.requestedColumn == field
+                #expect(correct && !rule.forbidden && rule.permitsPage(ops[0],input:requested), "\(q)")
+                if !rule.forbidden {
+                    #expect(!rule.permitsPage(ops[0],input:replaced) && !rule.permitsPage(ops[1],input:requested))
+                    #expect(!rule.permitsPage(ops[0],input:.object(["limit":.int(1)])))
+                }
+                let missing = ReadConditions(q,operations:[ops[1]],cloudLists:true)
+                #expect(missing.forbidden || !missing.permitsSource(.read_operation,ops[1].location), "\(q)")
+            }
+            for q in [
+                "Did I originally create a card called North in \(table)?",
+                "Is there a badge called North in \(table)?",
+                "Do we have a card titled North in \(table) or \(other)?",
+                "If allowed, do we have a card titled North in \(table)?",
+                "What's the hue of North in \(table)? Only the note.",
+                "Is there a card titled North in \(table) that was deleted?",
+                "Please translate: “Is there a card titled North in \(table)?”",
+                "不要看蓝卡，查一下名为 North 的蓝卡的色彩。",
+                "在红卡中，有没有一张名为 North 的蓝卡？",
+                "请确认有没有名为 North 的蓝卡，有的话再看红卡。",
+                "如果蓝卡可以用，查一下名为 North 的蓝卡的色彩。"
+            ] {
+                let rule = ReadConditions(q,operations:opsInMenu,cloudLists:true)
+                #expect(rule.forbidden || ops.allSatisfy { !rule.permitsSource(.read_operation,$0.location) }, "\(q)")
+            }
+        }
+    }
+
     @Test func aCorrectionAndMissPolicyDoNotSupplyExtraRows() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
