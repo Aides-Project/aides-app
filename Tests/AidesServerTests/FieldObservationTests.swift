@@ -16,6 +16,7 @@ struct FieldObservationTests {
         let proposal: [String:String]?
         var grants: String? = nil
         var noLookup: Bool? = nil
+        var route: String? = nil
     }
 
     // These reasons only suppress a mock input. No result of this type
@@ -87,10 +88,13 @@ struct FieldObservationTests {
             guard let start = text.range(of:token)?.lowerBound else { return false }
             return text.range(of:token,in:(start+1)..<text.endIndex) == nil
         }
-        return try await RealComponentFixture.isolated(syntheticSubscription:true) { f in
+        try #require(sample.route == nil || (preview && ["api","subscription"].contains(sample.route ?? "")))
+        let api = sample.route == "api"
+        return try await RealComponentFixture.isolated(syntheticSubscription:!api, syntheticResponses:api) { f in
             let store = f.service.store
             let admission: (ClaimedReply,[RealComponentFixture.Enabled],ServerState)
-            do { admission = try await SubagentFixture.submit(q,fixture:f,grants:grants,solo:true,noLookup:noLookup) }
+            do { admission = try await SubagentFixture.submit(q,fixture:f,grants:grants,solo:true,
+                billing:api ? .openai : .subscription,noLookup:noLookup) }
             catch let error as SubagentFixture.AdmissionFailure {
                 let state = await store.snapshot()
                 try #require(state.runs.isEmpty && state.context.calls.isEmpty)

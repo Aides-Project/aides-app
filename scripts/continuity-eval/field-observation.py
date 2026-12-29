@@ -11,6 +11,8 @@ objects with question and proposal. proposal is {"action":"none"}, {"action":
 the hypothetical fixture keys before any model choice. Replay with the same
 question/grants and an injected proposal via --first-preview. No transferable
 permission, working handle, row value or actual invocation is produced.
+"route":"api" selects the local synthetic Responses fixture. "subscription"
+(default) selects the synthetic subscription fixture. Both are offline.
 """
 import argparse
 import importlib.util
@@ -33,11 +35,13 @@ def valid(row,preview=False,catalog=False):
     if catalog and ("grants" not in row or "proposal" in row):
         return False
     if preview:
+        if row.get("route","subscription") not in ("subscription","api"):
+            return False
         if row.get("grants","both") not in ("tasks","notes","both","none"):
             return False
         if type(row.get("noLookup",False)) is not bool or row.get("noLookup") and row.get("grants")!="none":
             return False
-        row={k:v for k,v in row.items() if k not in ("grants","noLookup")}
+        row={k:v for k,v in row.items() if k not in ("grants","noLookup","route")}
     if catalog:
         return set(row)=={"question"} and isinstance(row["question"],str) and 1<=len(row["question"].encode())<=2048
     if set(row) != {"question","proposal"}:
