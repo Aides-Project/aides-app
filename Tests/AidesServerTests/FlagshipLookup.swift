@@ -128,6 +128,7 @@ enum Flagship {
         var steps = [Step]()
         var receipts = [Rows]()
         var events = [String]()
+        var eventMissing: [Int]?
         var calls = 0
         var received = 0
         var completed = false
@@ -371,6 +372,7 @@ enum Flagship {
             if report.followUp?.state == "noReceipt" && !report.receipts.isEmpty {
                 report.followUp?.state = "noSubsequentRequest"
             }
+            report.eventMissing = progress.events.map(\.missing)
             report.events = progress.events.map { $0.phase.rawValue + ($0.reason.map { "/" + $0.rawValue } ?? "") }
             report.calls = calls.count
             report.received = calls.filter { $0.receivedAt != nil }.count

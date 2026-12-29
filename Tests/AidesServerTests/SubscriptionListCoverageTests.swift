@@ -28,9 +28,33 @@ struct SubscriptionListCoverageTests {
             #expect(pages.flatMap(\.ids) == table.ids)
             #expect(pages.count == 2 && pages.allSatisfy { $0.partial && $0.total == 3 })
             #expect(result.titleCounts == [1,1,1])
-            #expect(!events.contains("completed/insufficientEvidence"))
+            #expect(events == ["queued", "started", "gap/insufficientEvidence", "verified", "completed"])
+            #expect(result.eventMissing == [0, 0, 1, 0, 0])
             #expect(result.completed && result.pairedAnswer && result.answerMatchesWire && !result.interrupted)
         }
+    }
+
+    @Test(arguments: [false, true])
+    func retainedPageIsOnlyAGapIfMoreWasRequested(_ all: Bool) async throws {
+        let request = Flagship.Single(id: "extent", question: "请显示任务标题，每页读取两条，" +
+            (all ? "读到末尾。" : "读完第一页就停。"), skill: "tasks", tables: ["tasks"])
+        let result = try await Flagship.run(.tasks, .unrestricted, withSkill: false, single: request) { n, purpose, frame in
+            if purpose == .reply {
+                return frame.pages.flatMap(\.items).compactMap { $0["title"]?.text }.joined(separator: ", ")
+            }
+            guard let op = frame.reads.first else { return #"{"action":"answer"}"# }
+            return try RealComponentFixture.proposal(op.handle, ["offset":.int(2 * (n-1)), "limit":.int(2)])
+        }
+        let expected = Array(Flagship.Package.tasks.ids.prefix(all ? 3 : 2))
+        #expect(result.receipts.flatMap(\.ids) == expected)
+        #expect(result.steps.last?.wirePages.flatMap(\.ids) == expected)
+        #expect(result.calls == (all ? 3 : 2))
+        #expect(result.titleCounts == (all ? [1,1,1] : [1,1,0]))
+        let intermediate = all ? ["gap/insufficientEvidence"] : []
+        let events = ["queued","started"] + intermediate + ["verified","completed"]
+        #expect(result.events == events)
+        #expect(result.eventMissing == (all ? [0,0,1,0,0] : [0,0,0,0]))
+        #expect(result.pairedAnswer && result.answerMatchesWire && !result.interrupted)
     }
 
     @Test(arguments: ["stop", "skip", "overlap"])
@@ -45,7 +69,9 @@ struct SubscriptionListCoverageTests {
         }
         #expect(result.completed && result.pairedAnswer)
         #expect(result.receipts.first?.ids == ["N17","N42"])
-        #expect(result.events.contains("completed/insufficientEvidence"))
+        #expect(result.events.dropFirst(2).first == "gap/insufficientEvidence")
+        #expect(result.events.last == "completed/insufficientEvidence")
+        #expect((result.eventMissing?.last ?? 0) > 0)
     }
 }
 #endif
