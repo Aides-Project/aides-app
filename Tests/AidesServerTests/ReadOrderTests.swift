@@ -115,6 +115,59 @@ struct ReadOrderTests {
         #expect(ReadOrder.independentRead(combined) == nil)
     }
 
+    @Test func approvalBelongsToTheGovernedAction() {
+        for (lookup, edit, read, mixed) in [
+            ("Show the body of the note named Kite.", "Wait for my approval before editing this record.",
+             "Wait for my approval before reading this record.", "Wait for my approval before reading or editing this record."),
+            ("What is the priority of the task named Kite?", "Before changing it, ask me first.",
+             "Before checking it, ask me first.", "Before changing the list or opening it, ask me first."),
+            ("任务 Kite 的优先级是什么？", "改动这条记录前必须先等我同意。",
+             "查看这条记录前必须先等我同意。", "查看或修改这条记录前必须先等我同意。")
+        ] {
+            for request in [lookup + " " + edit, edit + " " + lookup] {
+                #expect(!ReadOrder.pending(request))
+                #expect(ReadOrder.independentRead(request) == lookup)
+                #expect(ReadOrder.pending(request + " " + read))
+            }
+            for condition in [read, mixed] {
+                #expect(ReadOrder.pending(condition + " " + lookup))
+                #expect(ReadOrder.pending(lookup + " " + condition))
+                #expect(ReadOrder.independentRead(condition + " " + lookup) == nil)
+            }
+        }
+    }
+
+    @Test(arguments:[SubagentFixture.Route.openai, .subscription])
+    func anEditConditionKeepsTheExactProjectionAndDoesNotSelectATable(_ route: SubagentFixture.Route) async throws {
+        for (question, table, expected) in [
+            ("Wait for my approval before editing this record. Show only the body of the note called Kite.", "notes",
+             #"{"items":[{"body":"Quartz"}]}"#),
+            ("任务 Kite 的优先级是什么？改动这条记录前必须先等我同意。", "tasks",
+             #"{"items":[{"priority":"high"}]}"#)
+        ] {
+            let result = try await SubagentFixture.observe(question,grants:"both",solo:true,clock:.init(),billing:route) { data,_ in
+                var http = URLRequest(url:URL(fileURLWithPath:"/"))
+                http.httpBody = data
+                let frame = try Flagship.Frame(http,expectsStream:route == .subscription)
+                let json = try #require(JSONSerialization.jsonObject(with:data) as? [String:Any])
+                let instructions = try #require(json["instructions"] as? String)
+                let refs = frame.blocks.filter { $0.kind == .reference }
+                if instructions.contains("Next step only.") {
+                    if !refs.isEmpty { return .text(#"{"action":"answer"}"#) }
+                    #expect(frame.reads.count == 1)
+                    let op = try #require(frame.reads.first(where:{ $0.name.lowercased().contains(table) }))
+                    return .text(try RealComponentFixture.proposal(op.handle,[
+                        "filter":.object(["title":.string("Kite")]), "limit":.int(1)
+                    ]))
+                }
+                #expect(refs.map(\.text) == [expected])
+                return .text("Checked.")
+            }
+            #expect(result.receipts.map(\.package) == [table])
+            #expect(result.status == .completed)
+        }
+    }
+
     @Test func aChoiceIsAReadDependencyRegardlessOfSentenceOrder() {
         let request = "Tell me the status of the note named Cedar."
         for before in ["Make sure we choose the account before reading.",
