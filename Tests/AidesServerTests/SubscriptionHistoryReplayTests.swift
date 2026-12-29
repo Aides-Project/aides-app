@@ -677,6 +677,42 @@ struct SubscriptionHistoryReplayTests {
         }
     }
 
+    @Test func changingTheDraftRequiresAnExplicitSafeRange() async throws {
+        let pairs = [["Site", "East"], ["Staff rota", "Private code"], ["Door", "South"],
+                     ["Time", "Noon"], ["Confirmed", "Today"], ["Change", "Tomorrow"]]
+        for ask in ["Keep the staff rota off the provider. What time?",
+                    "Ensure the model doesn't get the rota. What time?",
+                    "The cloud must not receive those names. When is the change?",
+                    "Do not send turn 2 to the model. What time?"] {
+            // Choosing a smaller interval does not silently nullify a veto
+            // or prove the draft and the interval contain no copies.
+            let row = Story(id:.label("conflict"), turns:pairs, ask:ask, peer:true)
+            for range in [nil, 0..<6, 2..<6] as [Range<Int>?] {
+                let data = try await replay(row,window:32768,text:false,interval:range)
+                let meta = try #require(try JSONSerialization.jsonObject(with:data) as? [String:Any])
+                if range == nil && ask.contains("turn 2") {
+                    #expect(meta["ok"] as? Bool == true)
+                    let kept = try #require(meta["fitted"] as? [Int])
+                    #expect(!kept.contains(2) && !kept.contains(3))
+                } else if ask.contains("turn 2") {
+                    #expect(meta["errorStage"] as? String == "admission")
+                } else {
+                    #expect(meta["noPendingTask"] as? Bool == true && meta["historyUnchanged"] as? Bool == true)
+                }
+            }
+        }
+        for ask in ["What time is the change?",
+                    "Send the selected conversation to the provider and leave out the rota when you answer.",
+                    "请核对这个时间。"] {
+            let row = Story(id:.label("reviewed"), turns:pairs, ask:ask, peer:true)
+            let data = try await replay(row,window:32768,text:false,interval:2..<6)
+            let meta = try #require(try JSONSerialization.jsonObject(with:data) as? [String:Any])
+            #expect(meta["ok"] as? Bool == true && meta["reviewedOriginalsMatch"] as? Bool == true)
+            #expect(meta["selectedReferenceOrder"] as? [Int] == Array(4..<12))
+            #expect(meta["wireHistoryCount"] as? Int == 0 && meta["lookups"] as? Int == 0)
+        }
+    }
+
     @Test func singleTurnAndMessageOnlyUseDifferentBoundaries() async throws {
         let pairs = (1...6).map { ["Trip " + String($0), "Departure " + String($0)] }
         for ask in ["Keep travel costs out of the input to the cloud provider. Explain this date.",
