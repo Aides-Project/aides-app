@@ -2566,9 +2566,7 @@ struct TurnSession: Sendable {
         // excerpt after an absence was accepted. Restoration uses add too.
         var required = required
         if !local, kind == .reference, case let .operation(target, _) = use,
-           let predicate = conditions?.recordRestriction, predicate.existenceCheck ||
-                (predicate.exactTitleRead && checked.contains { $0.target == target && $0.outcome == .noMatch &&
-                    $0.points.first?.location == source }),
+           let predicate = conditions?.recordRestriction, predicate.existenceCheck,
            predicate.targets.contains(target) { required = true }
         if let i = items.firstIndex(where: { $0.source == source && $0.kind == kind }) {
             guard !items[i].required, required || text.count > items[i].text.count else { return }
@@ -3217,7 +3215,11 @@ struct TurnSession: Sendable {
             pageReceipt = (key, count, limit, offset > 0 || total > count, offset < total - count)
         }
         let text = partial ? excerpt + " [partial result]" : excerpt
-        add(.reference, location, operation.title, text, use:operation.dependency, score:50)
+        // The receipt is appended after this item. Keep an exact empty
+        // response available for the same projection on replay.
+        let requiredMiss = !local && empty && conditions?.recordRestriction?.exactTitleRead == true &&
+            conditions?.recordRestriction?.targets.contains(target) == true
+        add(.reference, location, operation.title, text, use:operation.dependency, required:requiredMiss, score:50)
         var receipt = Read(operation:.read_operation, target:target, fingerprint:key, outcome:empty ? .noMatch : partial ? .partial : .hit,
                     points:[Point(location,text)])
         receipt.titleRestriction = try conditions?.recordRestriction?.proof(for: key)
