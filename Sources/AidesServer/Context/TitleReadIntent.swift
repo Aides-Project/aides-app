@@ -13,6 +13,7 @@ struct TitleReadIntent {
     let title: String
     var presence = false
     var column: String?
+    var choices: Set<String>?
 
     private enum Clause {
         case request(TitleReadIntent)
@@ -226,7 +227,7 @@ struct TitleReadIntent {
     // Only a literal value slot may contain paired quotes. Splitting before
     // parsing is safe because all clauses must be consumed and unmatched
     // quotation marks cannot occur in any other slot.
-    private static func literal(_ raw: Substring) -> String? {
+    static func literal(_ raw: Substring) -> String? {
         let text = raw.trimmingCharacters(in: .whitespaces)
         if let quoted = text.range(of: RecallPolicy.quotePattern, options: .regularExpression),
            quoted == text.startIndex..<text.endIndex, let mark = text.first, "「“\"『《‘'".contains(mark) {

@@ -361,8 +361,10 @@ struct RecordRestriction: Equatable, Sendable {
         let owners: (ComponentContextRead, String) -> Bool
         var complete = false
         let read: TitleReadIntent?
-        let project = cloudLists && lists.allSatisfy(\.explicit) ? TitleReadIntent.projected(raw) : nil
-        switch project.map(TitleReadIntent.Resolution.bound) ?? TitleReadIntent.parse(raw) {
+        let explicitCloud = cloudLists && lists.allSatisfy(\.explicit)
+        let project = explicitCloud ? TitleReadIntent.projected(raw) : nil
+        let scalar = explicitCloud && project == nil ? TitleReadIntent.scalar(raw, lists: lists) : nil
+        switch project.map(TitleReadIntent.Resolution.bound) ?? scalar ?? TitleReadIntent.parse(raw) {
         case .notApplicable: read = cloudLists && lists.allSatisfy(\.explicit) ? TitleReadIntent.compact(raw) : nil
         case .conflict: return RowLookup()
         case .bound(let command): read = command
@@ -460,6 +462,12 @@ struct RecordRestriction: Equatable, Sendable {
                   lookup.locations.insert(op.location).inserted
             else { return RowLookup(title: title) }
             if let label = lookup.column { lookup.column = op.projectionKey(label) }
+            if let domain = read?.choices {
+                let keys = op.listFieldChoices.filter { $0.value == domain }.keys
+                guard names.count == 1, lookup.column == nil, keys.count == 1, let key = keys.first,
+                      op.projectionKey(key) == key else { return RowLookup(title: title) }
+                lookup.column = key
+            }
         }
         return lookup
     }
