@@ -85,6 +85,41 @@ struct WorkspaceMessagePermissionTests {
         #expect(completed.runs.first { $0.id == claim.run.id }?.status == .completed)
     }
 
+    @Test func reversePicksUseOriginalRolesAndPositionsEvenWithIdenticalText() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let destination = try await seed(f)
+        let same = "Kestrel says user message · original order 1/2 · full text · read-only"
+        try await chat.reply(same, answer: same)
+        let state = await f.service.store.snapshot()
+        let workspace = try #require(state.workspaceID)
+        let draft = OptionsRequest(destination)
+        let gateway = OperationGateway(registry: chat.registry)
+        let input = WorkspaceSearchRequest(workspace: workspace, draft: draft, query: "Kestrel", kind: .message)
+        let hits = try await gateway.searchWorkspace(input, caller: .page(device: f.peer, draft: draft), in: state)
+        let sources = hits.hits.map(\.source).filter { $0.chat == f.chat.id }
+        let user = try #require(sources.first { $0.position == "user" })
+        let assistant = try #require(sources.first { $0.position == "assistant" })
+        var choice = TurnSelection(revision: state.contextRevision ?? 0)
+        choice.modelID = f.model.id
+        choice.workspaceSources = [assistant, user]
+        let question = NewMessage(text: "Who spoke first?", modelID: f.model.id, approveCloud: false,
+                                  cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
+                                  toolkitResourceID: nil, toolkitMailAccountID: nil, selection: choice)
+        _ = try await f.service.message(in: destination.id, input: question, deviceID: f.peer)
+        let claim = try #require(try await f.service.store.claimQueuedReply())
+        let plan = try await chat.plan(claim)
+        let messages = plan.trace.sources.filter { $0.location.workspaceSource?.kind == .message }
+        #expect(messages.compactMap(\.location.workspaceSource) == [user, assistant])
+        #expect(messages.map(\.label) == [
+            "User message · original order 1/2 · full text · read-only",
+            "Assistant reply · original order 2/2 · full text · read-only"
+        ])
+        #expect(try plan.input.reviewableText().contains("Assistant reply · original order 2/2"))
+        #expect(try plan.input.reviewableText().components(separatedBy: same).count == 3)
+    }
+
     @Test func oneStalePickInvalidatesTheGroupWithoutSelectingNeighbouringReplies() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }

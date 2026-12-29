@@ -460,6 +460,7 @@ struct SubscriptionHistoryReplayTests {
                 point.location.workspaceSource.flatMap { offsets[$0.id] }
             }
             result["selectedReferences"] = selected.sorted()
+            if !requested.isEmpty { result["selectedReferenceOrder"] = selected }
             stage = "selectedReferences"
             guard selected.sorted() == requested.sorted() else { throw Invalid.payload }
             stage = "wireInstructions"
