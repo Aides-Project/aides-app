@@ -15,6 +15,23 @@ extension TitleReadIntent {
             return .conflict
         }
         var parts = raw.split { "，,。.!！？?;；\n".contains($0) }.map { $0.trimmingCharacters(in: .whitespaces) }
+        // In an indirect question about a displayed value, the noun before
+        // the passive verb is the field. The last word before "on" is not
+        // a schema key. Bind the subject with the usual exact collection rule.
+        if let body = parts.last, let passive = body.wholeMatch(of:
+            /(?:(?:could|can|would) you |please )?(?:check|verify|confirm) how (?:the )?([a-z_]+) is (?:[a-z]+ed|shown|written) on (.+)/.ignoresCase()) {
+            guard raw == outer, parts.count <= 2,
+                  case .bound(var read) = subject(String(passive.2), address:nil, choices:nil),
+                  case .collection = read.source else { return .conflict }
+            if parts.count == 2 {
+                guard let area = parts[0].wholeMatch(of:
+                    /(?:for|in) (?:the )?([\p{L}\p{N}_ -]{1,96}?) index/.ignoresCase()) else { return .conflict }
+                read.area = String(area.1)
+            }
+            read.presence = false
+            read.column = passive.1.lowercased()
+            return .bound(read)
+        }
         if let comparison = comparePresence(parts) { return comparison }
         guard (1...4).contains(parts.count) else { return nil }
         if parts.count > 1, parts.last?.lowercased() == "please" { parts.removeLast() }

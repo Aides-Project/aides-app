@@ -18,6 +18,8 @@ struct TitleReadIntent {
     // This never admits an additional source, predicate or output field.
     var allowAuthorizedSubset = false
     var column: String?
+    // An area can veto a resolved owner, never break an ownership tie.
+    var area: String?
     var choices: Set<String>?
     var excludedName: String?
     // Each named list may have a different permitted output column.

@@ -33,6 +33,7 @@ struct SubscriptionFieldWireTests {
                     if purpose == .reply {
                         if correct {
                             let item = try #require(refs.count == 1 ? refs.first : nil)
+                            #expect(item.label.contains("verified exact title filter"))
                             let projection = try JSONDecoder().decode(CJ.self,from:Data(item.text.utf8))
                             #expect(projection == .object(["items":.array([.object(["title":.string(title)])])]))
                         } else { #expect(refs.isEmpty) }

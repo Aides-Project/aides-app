@@ -522,6 +522,9 @@ struct RecordRestriction: Equatable, Sendable {
                   fields["filter"]?["type"] == .string("object") || fields["where"]?["type"] == .string("array"),
                   lookup.locations.insert(op.location).inserted
             else { return RowLookup(title: title) }
+            if let area = read?.area, op.localAreaName?.caseInsensitiveCompare(area) != .orderedSame {
+                return RowLookup(title: title)
+            }
             if let excluded = read?.excludedName, op.localListNoun == excluded || Self.names(op, excluded) {
                 return RowLookup(title: title)
             }
