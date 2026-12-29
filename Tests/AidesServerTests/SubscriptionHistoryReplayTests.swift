@@ -1693,6 +1693,30 @@ struct SubscriptionHistoryReplayTests {
         }
     }
 
+    @Test func explicitNumberedOmissionsKeepIndependentRecentPairs() async throws {
+        let turns = [["Desk colour is green.", "OK."], ["Train time is noon.", "Noted."],
+                     ["Change the desk colour to red.", "Agreed."], ["Train now at five.", "Noted."]]
+        for (text, expected) in [("Omit exchanges 1 and 3. When is the train?", [2,3,6,7]),
+                                 ("忽略第2轮和第4轮。桌面用什么颜色？", [0,1,4,5])] {
+            for lookup in [false,true] {
+                let result = try await replay(Story(id:.number(0), turns:turns, ask:text, peer:true),
+                                              window:32768, text:false, lookup:lookup)
+                let row = try #require(try JSONSerialization.jsonObject(with:result) as? [String:Any])
+                #expect(row["sent"] as? [Int] == expected)
+                #expect(row["executionWireMatches"] as? Bool == true)
+                #expect(row["calls"] as? Int == 1)
+            }
+        }
+    }
+
+    @Test func thematicOmissionRequiresAnAddressBeforeSending() {
+        for text in ["忽略之前有关车次的消息。", "Ignore prior exchanges concerning furniture."] {
+            #expect(TurnOmission.cloudIssue(text,prior:[]) == TurnOmission.cloudRangeNotice)
+            #expect(TurnOmission.cloudIssue(text,prior:[],messageOnly:true) == nil)
+            #expect(TurnOmission.cloudIssue("Label the section “" + text + "”", prior:[]) == nil)
+        }
+    }
+
     @Test func namedCorrectionsAndExclusionsReachTheReceiverSeparately() async throws {
         let background = (1...14).map { ["天气记录" + String($0), "阴天。"] }
         let setup = [["白桦码头的船周一出发。", "知道了。"],

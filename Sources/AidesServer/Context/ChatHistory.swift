@@ -433,7 +433,11 @@ struct ChatHistory {
                     // Leave a genuine gap in task continuity. An explicit
                     // per-turn omission need not erase independent earlier
                     // pairs, but it cannot undo a persistent restriction.
-                    if !local || (!omittedTurns.contains(user.id) && !copies.contains(user.id)) ||
+                    let explicitGap = omission?.numbered == true && inWindow &&
+                        omittedTurns.contains(user.id) && request?.queuedAfter == nil &&
+                        byUser[user.id]?.status == .completed && byUser[user.id]?.id == next.id &&
+                        state.permitsEcho(next.id, replayed:positions, legacy:persistentCopies)
+                    if (!local && !explicitGap) || (!omittedTurns.contains(user.id) && !copies.contains(user.id)) ||
                         !state.includesOriginal(user.id, through: request?.cutoff ?? 0) || trace.restricted ||
                         persistentCopies.contains(next.id) {
                         lastGap = turns.count

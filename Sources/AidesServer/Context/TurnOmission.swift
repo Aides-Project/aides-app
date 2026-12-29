@@ -46,6 +46,7 @@ struct TurnOmission {
                            audience: Audience = .separatelyReviewed, reviewedMessageOnly: Bool = false) -> String? {
         if CloudDeliveryRestriction.applies(to: text) { return localProcessingNotice }
         let outer = RecallPolicy.vetoText(RecallPolicy.direct(text, quoteMarker: "\u{fffc}")).lowercased()
+        if !messageOnly, Self.unresolvedTopic(outer) { return cloudRangeNotice }
         let unresolved = unresolvedTransfer(text, outer: outer, prior: prior, messageOnly: messageOnly)
         if audience != .separatelyReviewed,
            ModelInputAudience.isRestricted(text, planning: audience != .directAnswer) {
@@ -58,6 +59,26 @@ struct TurnOmission {
         }
         return unresolved ? cloudRangeNotice : nil
     }
+
+    // A subject is not a stable address. A second exchange may correct
+    // the first without naming it again, so matching a word in the first
+    // cannot authorize the remaining messages. Ask for turn numbers.
+    private static func unresolvedTopic(_ outer: String) -> Bool {
+        guard outer.contains(/\b(?:messages|exchanges|turns|history|log)\b|消息|对话|聊天|问答|记录|轮次|几轮/) else { return false }
+        for part in outer.split(whereSeparator: { ".!?。！？;；\n".contains($0) }) {
+            let sentence = String(part)
+            guard !explicitOutputLimit(sentence), !outputOnly(sentence),
+                  sentence.range(of:veto,options:.regularExpression) != nil else { continue }
+            if sentence.contains(/\b(?:messages|turns|exchanges|history|log) (?:about|regarding|concerning|related to|on the subject of)\b|(?:之前|此前|以前|前面|先前|过去|聊天|对话|上文|前文).{0,14}(?:有关|相关|关于|涉及|聊到|提及|提到).{1,96}(?:消息|问答|记录|轮次|几轮|对话)/) {
+                return true
+            }
+        }
+        return false
+    }
+
+    // Only a resolved explicit ordinal can remove a turn without
+    // severing the rest of the normal, already eligible recent window.
+    var numbered: Bool { !ambiguous && !ordinals.isEmpty && topic == nil && !last }
 
     private static func directExclusion(_ text: String, prior: ArraySlice<Message>, messageOnly: Bool) -> Bool {
         let excluded = TurnOmission(text)?.resolve(prior)
