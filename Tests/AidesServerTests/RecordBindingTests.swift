@@ -167,6 +167,13 @@ struct RecordBindingTests {
             let one = ReadConditions("List the records in \(name).",operations:input,cloudLists:true)
             #expect(!one.forbidden && one.permitsPage(lists[0],input:page))
             #expect(!one.permitsPage(lists[1],input:page))
+            let all = ReadConditions("Show me all titles.",operations:input,cloudLists:true)
+            #expect(!all.forbidden && lists.allSatisfy { all.permitsPage($0,input:page) })
+            #expect(ReadConditions("Show me all titles for North.",operations:input,cloudLists:true).forbidden)
+            var heterogeneous = input
+            heterogeneous[1].listStringFields.remove("title")
+            let unbound = ReadConditions("Show me the entry in the list for North.",operations:heterogeneous,cloudLists:true)
+            #expect(heterogeneous.allSatisfy { !unbound.permitsPage($0,input:page) })
             let both = ReadConditions("Compare \(other) and \(name).",operations:input,cloudLists:true)
             #expect(!both.forbidden && lists.allSatisfy { both.permitsPage($0,input:page) })
         }
