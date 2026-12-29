@@ -1,0 +1,193 @@
+import AidesCore
+import CryptoKit
+import SwiftUI
+
+extension TurnSelection {
+    /// The lookup switch is required for the one-turn subtask grant.
+    /// Comparison requests themselves have no operation or additional sources.
+    var isolatedComparison: Bool {
+        guard delivery == nil, lookup, subagents == true, permitsSubagents(local: false) else { return false }
+        var sources = self
+        sources.lookup = false
+        sources.subagents = nil
+        return sources.compatibleWithMessageOnly
+    }
+}
+
+/// Editor state only. Never put this draft in a selection or retry record.
+struct ChatComparisonReview: Identifiable {
+    let id = UUID()
+    let draft: ComparisonDraft
+    let target: ChatTurnTarget
+    let approval: ChatSubmissionApproval
+    let recipient: String
+    let selection: ChatReviewBaseline
+    let originalDigest: Data
+
+    static var changed: String {
+        ccText("Your draft was kept. Review the materials, recipient and permissions again.",
+               "已保留草稿，请重新核对材料、接收方和授权。")
+    }
+
+    static var unsupported: String {
+        ccText("This host cannot send the materials separately. Your draft was kept. Update the host or review your choices.",
+               "此主机不支持分开发送材料。已保留草稿，请更新主机或调整选择。")
+    }
+
+    static func digest(_ text: String) -> Data { Data(SHA256.hash(data: Data(text.utf8))) }
+}
+
+/// Only the approved projection and a local equality check cross the
+/// first-message creation boundary. This value is never encoded as a unit.
+struct ChatComparisonGrant: Equatable {
+    private let reviewID: UUID
+    private let target: ChatTurnTarget
+    private let baseline: ChatReviewBaseline
+    private let version: UUID?
+    private let draftApproval: ApprovalMode?
+    let originalDigest: Data
+    let delivery: ComparisonDelivery
+    let hasWithheld: Bool
+    var text: String { delivery.question(for: .answer) }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.reviewID == rhs.reviewID && lhs.delivery == rhs.delivery
+    }
+
+    init?(_ review: ChatComparisonReview, edited: ComparisonDraft) {
+        guard review.draft.mode == .inline, edited.mode == .inline,
+              review.approval.comparison == nil, review.approval.version == nil, review.approval.draft == nil,
+              edited.block == nil,
+              !CloudDeliveryRestriction.applies(to: review.draft.question),
+              edited.question.utf8.elementsEqual(review.draft.question.utf8),
+              edited.originals.elementsEqual(review.draft.originals, by: { $0.utf8.elementsEqual($1.utf8) }),
+              let result = edited.delivery, result.version == 2 else { return nil }
+        reviewID = review.id
+        version = review.approval.version
+        draftApproval = review.approval.draft
+        target = review.target
+        baseline = review.selection
+        originalDigest = review.originalDigest
+        delivery = result
+        hasWithheld = edited.hasWithheld
+    }
+
+    func matchesApproval(_ approval: ChatSubmissionApproval) -> Bool {
+        version == approval.version && draftApproval == approval.draft
+    }
+
+    func matchesOriginal(_ text: String) -> Bool {
+        !CloudDeliveryRestriction.applies(to: text) && originalDigest == ChatComparisonReview.digest(text)
+    }
+
+    @MainActor
+    func permits(_ message: String, in workspace: Workspace, source: UUID, chat: UUID,
+                 route: ChatModelRoute, attached: Bool) -> Bool {
+        guard !workspace.isPreview, source == target.chatID, target.session == ChatSession(workspace),
+              target.workspaceID == workspace.currentWorkspaceID, target.route == route, !route.kind.isLocal,
+              route.connectionID != nil, route.credentialRevision != nil, route.method?.kind == route.kind,
+              workspace.chatRoutesSeen[source] == route, route.available(in: workspace.state),
+              workspace.canUseMessageOnly(in: source, attached: attached),
+              workspace.canUseMessageOnly(in: chat, attached: attached),
+              let selection = workspace.turnSelections[source], selection.isolatedComparison,
+              baseline.matches(selection), selection.preferenceRevision == workspace.state.settings.preferenceRevision,
+              selection.modelID == route.modelID, selection.connectionID == route.connectionID,
+              selection.credentialRevision == route.credentialRevision,
+              let current = workspace.state.chats.first(where: { $0.id == chat }), current.archivedAt == nil,
+              current.projectID == target.project,
+              message.utf8.elementsEqual(text.utf8), !message.trimmed.isEmpty else { return false }
+        let area = current.projectID.flatMap { id in workspace.state.projects.first { $0.id == id }?.areaID } ?? current.areaID
+        return area == target.area
+    }
+}
+
+struct ChatComparisonReviewSheet: View {
+    let review: ChatComparisonReview
+    let current: Bool
+    let decide: (ChatComparisonGrant?) -> Void
+    @ViewState private var draft: ComparisonDraft
+    @ViewState private var reviewedContinuations = false
+
+    init(review: ChatComparisonReview, current: Bool, decide: @escaping (ChatComparisonGrant?) -> Void) {
+        self.review = review
+        self.current = current
+        self.decide = decide
+        _draft = ViewState(initialValue: review.draft)
+    }
+
+    var body: some View {
+        let multiline = draft.originals.contains { $0.contains(where: \.isNewline) }
+        let ready = (!multiline || reviewedContinuations) && ChatComparisonGrant(review, edited: draft) != nil
+        return VStack(alignment: .leading, spacing: 12) {
+            Text(ccText("Review what each subtask receives", "核对每项子任务收到的内容"))
+                .desktopUIFont(.headline)
+            Text(verbatim: ccText("Recipient ", "接收方 ") + review.recipient)
+                .fixedSize(horizontal: false, vertical: true)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(verbatim: ccText(
+                        "This cloud model receives 2 requests if it works alone, or up to 5 in total with two subtasks. Requests may count toward your plan or incur charges. No other sources will be queried.",
+                        "由主模型独立完成时共请求 2 次，分给两项子任务时合计最多 5 次。请求同一云端模型可能消耗用量或产生费用。本次不会额外检索其他来源。"))
+                        .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                    ForEach(draft.originals.indices, id: \.self) { index in
+                        let name = "I\(index + 1)"
+                        Text(verbatim: ccText("\(name) assistant and main", "\(name) 助手和主答"))
+                            .desktopUIFont(.body, weight: .medium)
+                        Text(verbatim: draft.originals[index])
+                            .desktopContentFont()
+                            .textSelection(.enabled)
+                            .lineLimit(nil)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("comparison-original-\(name)")
+                    }
+                    if multiline {
+                        Text(verbatim: ccText(
+                            "These originals include extra lines. To choose who gets a note, cancel and move it above both originals.",
+                            "原文包含续行。要为某段附注另选接收方，请取消，将附注移到两份原文之前。"))
+                            .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                            .fixedSize(horizontal: false, vertical: true)
+                        Toggle(ccText("Include every line shown in both originals", "两份原文都按以上范围发送，含全部续行"),
+                               isOn: $reviewedContinuations)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("comparison-check-lines")
+                    }
+                    ComparisonScopeEditor(draft: $draft)
+                    if draft.hasWithheld {
+                        Text(verbatim: ccText("The original draft will stay in this window on this Mac.",
+                                              "原稿将留在本机的此窗口中。"))
+                            .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if !current {
+                Text(verbatim: ChatComparisonReview.changed).foregroundStyle(DesktopWarning())
+            } else if draft.choices.contains(nil) {
+                let remaining = draft.choices.filter { $0 == nil }.count
+                Text(verbatim: ccText("Choose recipients for \(remaining) more.", "还有 \(remaining) 段待选择"))
+                    .desktopUIFont(.callout)
+            } else if !ready, draft.block == nil, (!multiline || reviewedContinuations) {
+                Text(verbatim: ccText("These materials cannot be sent as selected. Cancel to adjust the draft.",
+                                      "当前材料无法按此范围发送。请取消并调整原稿。"))
+                    .foregroundStyle(DesktopWarning())
+            }
+            HStack {
+                Spacer()
+                Button(L10n.text("Cancel")) { decide(nil) }
+                    .keyboardShortcut(.cancelAction)
+                    .accessibilityIdentifier("comparison-cancel")
+                Button(L10n.text("Send Once")) {
+                    guard current, ready, let grant = ChatComparisonGrant(review, edited: draft) else { return }
+                    decide(grant)
+                }
+                .buttonStyle(.desktopFlatProminent)
+                .disabled(!current || !ready)
+                .accessibilityIdentifier("comparison-send-once")
+            }
+        }
+        .desktopUIFont(.body)
+        .padding(16)
+        .managementSheetSize()
+        .privacySensitive()
+    }
+}

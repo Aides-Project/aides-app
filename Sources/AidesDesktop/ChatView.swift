@@ -9,6 +9,14 @@ struct ChatView: View {
     @Binding var draftAttachments: [ChatFileAttachment]
     let composition: Composition?
     var draftDestination: Binding<DraftDestination?>? = nil
+    var comparisonOriginals: Binding<[String]>? = nil
+    var comparisonGuard: Binding<ComparisonDraftGuard>? = nil
+    @ViewState private var localGuard = ComparisonDraftGuard()
+    @ViewState private var wholeReview: ChatWholeReview?
+    private var protection: Binding<ComparisonDraftGuard> { comparisonGuard ?? $localGuard }
+    @ViewState private var localOriginals = [String]()
+    @ViewState private var comparisonReview: ChatComparisonReview?
+    private var originals: Binding<[String]> { comparisonOriginals ?? $localOriginals }
     var homeDraft: HomeTaskDraft? = nil
     private var homeEdit: ChatFollowUpTarget? { homeDraft?.target }
     var finishHomeEdit: (Bool) -> Void = { _ in }
@@ -210,6 +218,36 @@ struct ChatView: View {
                                    review: review, retryID: review.retryID)
                 }
             }
+        }
+        .sheet(item: $comparisonReview, onDismiss: editor.restore) { review in
+            ChatComparisonReviewSheet(review: review, current: canApprove(review)) { grant in
+                guard comparisonReview?.id == review.id else { return }
+                comparisonReview = nil
+                guard let grant else { return }
+                guard canApprove(review) else { workspace.error = ChatComparisonReview.changed; return }
+                var approval = review.approval
+                approval.comparison = grant
+                submitDraft(approval)
+            }
+            .id(review.id)
+            .environment(\.desktopTypography, typography)
+        }
+        .sheet(item: $wholeReview, onDismiss: editor.restore) { review in
+            ChatWholeReviewSheet(review: review, current: canSendWhole(review), load: {
+                guard canSendWhole(review), !workspace.isPreview else { throw ChatModelProblem.changed }
+                // OptionsRequest contains the conversation IDs and locale only.
+                return try await workspace.authenticated().post(
+                    ["context", "options"], body: OptionsRequest(chat, locale: ccText("en", "zh-Hans")))
+            }) { grant in
+                guard wholeReview?.id == review.id else { return }
+                wholeReview = nil
+                guard let grant, canSendWhole(review), grant.matchesOriginal(draft) else { return }
+                var approval = review.approval
+                approval.whole = grant
+                submitDraft(approval)
+            }
+            .id(review.id)
+            .environment(\.desktopTypography, typography)
         }
         .sheet(item: $remember, onDismiss: editor.restore) { review in
             MemorySettingsView(workspace: workspace, initial: .chat(chat.id), message: review.message, excerpt: review.excerpt)
@@ -451,7 +489,7 @@ struct ChatView: View {
     }
 
     private var plainTextOnly: Bool {
-        draftAttachments.isEmpty && !isPickingFiles && composition == nil &&
+        !protection.wrappedValue.active && draftAttachments.isEmpty && !isPickingFiles && composition == nil &&
             documentRequest.wrappedValue?.chatID != chat.id && !workspace.nameDrafts.contains(chat.id) && workspace.turnSelections[chat.id] == nil &&
             workspace.projectSelections[chat.id] == nil && workspace.files.targets[chat.id] == nil
     }
@@ -525,6 +563,32 @@ struct ChatView: View {
                           systemImage:"folder.badge.gearshape")
                 }.desktopLink()
             }
+            if homeEdit == nil, protection.wrappedValue.active {
+                Button(draft.isEmpty ? ccText("Finish reviewing empty draft", "结束空草稿复核") :
+                        ccText("Keep draft on this Mac", "将草稿留在本机")) {
+                    guard !workspace.isWorking, protection.wrappedValue.active else { return }
+                    if !draft.isEmpty { originals.wrappedValue.append(draft) }
+                    // Putting this comparison aside must not move its
+                    // one-turn permission to a different message.
+                    if workspace.turnSelections[chat.id]?.isolatedComparison == true {
+                        workspace.clearSources(in: chat.id)
+                    }
+                    draft = ""
+                    protection.wrappedValue.release()
+                }
+                .desktopLink()
+                .disabled(workspace.isWorking || workspace.pendingSubmission(in: chat.id) != nil)
+                .accessibilityIdentifier("comparison-keep-draft")
+            } else if idle, homeEdit == nil, draft.isEmpty, draftAttachments.isEmpty, !originals.wrappedValue.isEmpty {
+                Button(ccText("Restore original draft including unsent text", "取回本机原稿（含未发送内容）")) {
+                    guard draft.isEmpty, pendingReply == nil, !originals.wrappedValue.isEmpty else { return }
+                    protection.wrappedValue.protect()
+                    composerText.wrappedValue = originals.wrappedValue.removeLast()
+                }
+                .desktopLink()
+                .disabled(workspace.isWorking)
+                .accessibilityIdentifier("comparison-restore-original")
+            }
             if !draftAttachments.isEmpty { draftAttachmentList }
             if let attachmentWarning {
                 Text(attachmentWarning)
@@ -537,8 +601,18 @@ struct ChatView: View {
                 recovery(for: delivery, target: target)
             } else if let initial = interruptedSubmission {
                 initialMessageNotice(request: initial.request, receipt: initial.receipt)
+            } else if !workspace.isWorking, workspace.pendingComparison(in: chat.id),
+                      let initial = workspace.pendingSubmission(in: chat.id) {
+                // The same scope may be retried after readback. A different
+                // message needs the previous delivery explicitly resolved.
+                initialMessageNotice(request: initial.request, receipt: initial.receipt)
             } else if homeEdit != nil && target == nil {
                 EmptyView()
+            } else if protection.wrappedValue.active && !idle {
+                Text(verbatim: ccText("Review this draft after the current reply finishes, or keep it on this Mac to send a different follow-up.",
+                                      "请等当前回复结束后再复核这份草稿，或先留在本机再补充其他内容。"))
+                    .desktopUIFont(.callout)
+                    .accessibilityIdentifier("comparison-await-reply")
             } else if draftNeedsReview && (idle || active != nil) {
                 changedDestination(DraftDestination(active))
             } else {
@@ -658,15 +732,30 @@ struct ChatView: View {
     }
 
     private func initialMessageNotice(request: UUID, receipt: Message?) -> some View {
+        let retain = workspace.retainedComparison(in: chat.id, request: request, matches: draft) && draftAttachments.isEmpty
         let sent = receipt?.text == draft.trimmed && (receipt?.attachments ?? []).isEmpty && draftAttachments.isEmpty
+        let label = retain ? ccText("Keep original on this Mac", "将原稿留在本机") :
+            (sent ? ccText("Clear sent draft", "清除已发送的草稿") : L10n.text("Dismiss check"))
         return HStack {
             Text(verbatim: receipt == nil
                 ? ccText("Check whether your previous message arrived before sending again.",
                          "上条消息送达情况不明，请先核对聊天记录。")
                 : ccText("Your previous message was received.", "主机已收到上条消息。"))
-            Button(sent ? ccText("Clear sent draft", "清除已发送的草稿") : L10n.text("Dismiss check")) {
-                guard workspace.dismissSubmission(in: chat.id, request: request) else { return }
-                if sent, receipt?.text == draft.trimmed, draftAttachments.isEmpty { draft = "" }
+            Button(label) {
+                if retain {
+                    guard draftAttachments.isEmpty,
+                          workspace.retainedComparison(in: chat.id, request: request, matches: draft),
+                          workspace.dismissSubmission(in: chat.id, request: request) else { return }
+                    originals.wrappedValue.append(draft)
+                    draft = ""
+                    protection.wrappedValue.release()
+                } else {
+                    guard workspace.dismissSubmission(in: chat.id, request: request) else { return }
+                    if sent, receipt?.text == draft.trimmed, draftAttachments.isEmpty {
+                        draft = ""
+                        protection.wrappedValue.release()
+                    }
+                }
             }
             .desktopLink()
             .help(L10n.text("This does not cancel a message the host already received."))
@@ -1001,17 +1090,89 @@ struct ChatView: View {
         }
     }
 
+    private func canApprove(_ review: ChatComparisonReview) -> Bool {
+        canSendDraft && chat.archivedAt == nil && review.target.sameReview(as: turnTarget) &&
+            review.approval == workspace.submissionApproval(for: chat) &&
+            sources.options?.comparisonVersion == 2 && review.selection.matches(workspace.turnSelections[chat.id]) &&
+            workspace.canUseMessageOnly(in: chat.id, attached: !draftAttachments.isEmpty) &&
+            review.originalDigest == ChatComparisonReview.digest(draft)
+    }
+
+    private func canSendWhole(_ review: ChatWholeReview) -> Bool {
+        canSendDraft && chat.archivedAt == nil && review.guardID == protection.wrappedValue.id &&
+            review.target == turnTarget && review.approval == workspace.submissionApproval(for: chat) &&
+            review.original.utf8.elementsEqual(draft.utf8) && review.baseline.matches(workspace.turnSelections[chat.id]) &&
+            workspace.canUseMessageOnly(in: chat.id, attached: !draftAttachments.isEmpty)
+    }
+
     private func sendDraft(_ approval: ChatSubmissionApproval) {
-        guard canSendDraft, let selectedModel, let session = ChatSession(workspace) else { return }
+        guard canSendDraft, comparisonReview == nil, wholeReview == nil, let selectedModel else { return }
+        if let selection = workspace.turnSelections[chat.id], selection.subagents == true,
+           let pair = ComparisonDraft.inline(draft.trimmed) {
+            guard editor.field?.hasMarkedText() != true else { return }
+            protection.wrappedValue.protect()
+            // A local-only instruction applies before the user hides any
+            // paragraphs. Never let omission convert it to cloud approval.
+            guard !CloudDeliveryRestriction.applies(to: draft) else {
+                workspace.error = ccText("This draft requires local processing. Choose a local model or revise the original.",
+                                         "这份原稿要求仅在本机处理。请选择本地模型或调整原稿。")
+                return
+            }
+            guard sources.options?.comparisonVersion == 2 else {
+                workspace.error = ChatComparisonReview.unsupported
+                return
+            }
+            guard approval.version == nil, approval.draft == nil,
+                  let target = turnTarget, selection.isolatedComparison,
+                  workspace.canUseMessageOnly(in: chat.id, attached: !draftAttachments.isEmpty) else {
+                workspace.error = ccText(
+                    "Compare these materials separately from other sources or actions. Your draft was kept.",
+                    "请将这两份材料与其他来源或操作分开核对。已保留草稿。")
+                return
+            }
+            editor.save()
+            comparisonReview = ChatComparisonReview(
+                draft: pair, target: target, approval: approval,
+                recipient: workspace.state.billingLabel(for: selectedModel),
+                selection: ChatReviewBaseline(selection), originalDigest: ChatComparisonReview.digest(draft))
+            return
+        }
+        if protection.wrappedValue.active {
+            let local = selectedModel.kind.isLocal
+            let recipient = local ?
+                ccText("Local model on ", "本地模型运行于") + ModelHost.label(workspace) + " " + selectedModel.name :
+                ccText("Cloud recipient ", "云端接收方 ") + workspace.state.billingLabel(for: selectedModel)
+            guard let target = turnTarget, editor.field?.hasMarkedText() != true,
+                  workspace.canUseMessageOnly(in: chat.id, attached: !draftAttachments.isEmpty),
+                  let review = ChatWholeReview(guardID: protection.wrappedValue.id, original: draft,
+                      target: target, approval: approval, selection: workspace.turnSelections[chat.id],
+                      recipient: recipient, localHost: workspace.isLocalMode) else {
+                workspace.error = ccText(
+                    "Draft kept. To send it whole, clear other sources and subtasks and check whether it requires a local model.",
+                    "草稿已保留。若要发送整稿，请取消其他来源和子任务，并检查是否要求在本机处理。")
+                return
+            }
+            editor.save()
+            wholeReview = review
+            return
+        }
+        submitDraft(approval)
+    }
+
+    private func submitDraft(_ approval: ChatSubmissionApproval) {
+        let marker = protection.wrappedValue
+        guard canSendDraft, marker.accepts(approval, original: draft),
+              let selectedModel, let session = ChatSession(workspace) else { return }
         sources.mention = nil
         let original = draft
-        let message = original.trimmed
+        let message = approval.comparison?.text ?? original.trimmed
         let attachments = draftAttachments
         let chatID = chat.id
         let reviewed = ChatReviewBaseline(workspace.turnSelections[chatID])
         Task {
-            guard ChatSession(workspace) == session, canSendDraft, original == draft,
-                  reviewed.matches(workspace.turnSelections[chatID]) else { return }
+            guard ChatSession(workspace) == session, canSendDraft, original.utf8.elementsEqual(draft.utf8),
+                  reviewed.matches(workspace.turnSelections[chatID]),
+                  marker == protection.wrappedValue, marker.accepts(approval, original: draft) else { return }
             if let composition {
                 await composition.send(message, selectedModel, attachments, approval)
                 return
@@ -1020,7 +1181,14 @@ struct ChatView: View {
                 message, in: chatID, modelID: selectedModel.id, approveCloud: !selectedModel.kind.isLocal,
                 attachments: attachments, approval: approval
             ) {
-                if draft == original { draft = "" }
+                if approval.comparison?.hasWithheld == true {
+                    guard session == ChatSession(workspace) else { return }
+                    originals.wrappedValue.append(original)
+                }
+                if marker == protection.wrappedValue, draft.utf8.elementsEqual(original.utf8) {
+                    draft = ""
+                    if marker.active { protection.wrappedValue.release() }
+                }
                 if draftAttachments.map(\.id) == attachments.map(\.id) { draftAttachments = [] }
             }
         }
