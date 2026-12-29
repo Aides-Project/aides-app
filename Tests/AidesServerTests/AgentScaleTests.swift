@@ -844,6 +844,50 @@ extension AgentScaleTests {
         try await checkPage("Only inspect the first three rows of Catalog 0.", readCount, 1, false, readCount == 3, accounts: 1, expectedCount: 3)
     }
 
+    @Test(arguments: [
+        ("Use the requested bound.", "Read the selected list.", true),
+        ("Wait for my confirmation before deleting records.", "Read the selected list.", true),
+        ("Use the requested bound.", "等我确认后再修改记录。", true),
+        ("Wait for my confirmation before reading.", "Read the selected list.", false),
+        ("Use the requested bound.", "等我确认后再查询。", false),
+        ("After I approve, delete the records and read the list.", "Read the selected list.", false),
+        ("Wait for my confirmation.", "Read the selected list.", false),
+        ("Wait for my confirmation before deleting records. Wait for my confirmation before reading.", "Review.", false)
+    ])
+    func guideApprovalMustBelongToTheRead(_ guide: String, _ appendix: String, _ shouldRead: Bool) async throws {
+        let question = "在档案室的 Catalog 0 里，只看前两条，列出名称。"
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        try await install(1, enabled: 1, perPackage: 1, on: f,
+                          guidance: guide, paged: true, offset: true, supplement: appendix)
+        let chat = ContinuityConversation(fixture: f)
+        let store = f.service.store
+        let initial = await store.snapshot()
+        var selection = TurnSelection(revision: initial.contextRevision ?? 0)
+        selection.modelID = f.model.id
+        selection.skill = try #require(initial.bindings?.first { $0.kind == .skill }?.id)
+        let claim = try await chat.submit(question, peer: true, selection: selection)
+        let state = await store.snapshot()
+        let live = fixedState(state)
+        let pin = try #require(state.context.requests[claim.run.id])
+        let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
+        var turn = try await TurnSession(pin, latest: live, work: claim.run, model: f.model,
+            registry: chat.registry, base: base, componentStore: store, componentHost: f.service.host)
+        _ = try turn.prepareLookup(model: f.model)
+        #expect(!turn.offers.contains { $0.op == "read_operation" })
+        if let resource = turn.offers.first(where: { $0.op == "read_resource" }) {
+            _ = try await turn.evaluate(#"{"requests":[{"op":"read_resource","handle":"\#(resource.handle)"}]}"#, latest: live)
+            _ = try turn.prepareLookup(model: f.model)
+        }
+        let read = turn.offers.first { $0.op == "read_operation" }
+        #expect((read != nil) == shouldRead)
+        if let read, shouldRead {
+            let request = #"{"requests":[{"op":"read_operation","handle":"\#(read.handle)","input":{"limit":2}}]}"#
+            _ = try await turn.evaluate(request, latest: live)
+        }
+        #expect((await store.snapshot()).agentReceipts(claim.run.id).count == (shouldRead ? 1 : 0))
+    }
+
     @Test(arguments: [("在档案室的 Catalog 0 里，只看前两条，列出名称。", true),
                       ("在档案室的 Catalog 0 中，仅查前三条记录。", true),
                       ("在档案室的 Catalog 0 里，查看前两条。", true),
