@@ -294,17 +294,17 @@ struct SubscriptionRecall {
                   text.localizedCaseInsensitiveContains("exchange"),
                   let line = UserDecision.assertion(text) else { return nil }
             let body = line.last.map({ "。.!！".contains($0) }) == true ? line.dropLast() : line[...]
-            if let ref = body.firstMatch(of: /第\s*([0-9零一二两三四五六七八九十]+)\s*轮/),
+            if let ref = body.firstMatch(of: #/第\s*([0-9零一二两三四五六七八九十]+)\s*轮/#),
                let n = TurnOmission.ordinal(ref.1), n > 0 {
                 let lead = body[..<ref.range.lowerBound]
                 var rest = body[ref.range.upperBound...]
                 if lead.isEmpty {
-                    guard let action = rest.firstMatch(of: /(?:我(?:们)?)?(?:已(?:经)?|先|现在)?(?:(?:保持|维持)?不变|保留|撤回|取消|撤销|作废|收回)$/) else { return nil }
+                    guard let action = rest.firstMatch(of: #/(?:我(?:们)?)?(?:已(?:经)?|先|现在)?(?:(?:保持|维持)?不变|保留|撤回|取消|撤销|作废|收回)$/#) else { return nil }
                     rest = rest[..<action.range.lowerBound]
                 } else {
-                    guard lead.wholeMatch(of: /(?:请|我(?:们)?)?(?:保持|维持|保留|撤回|取消|撤销|收回)(?:我(?:们)?在)?/) != nil else { return nil }
+                    guard lead.wholeMatch(of: #/(?:请|我(?:们)?)?(?:保持|维持|保留|撤回|取消|撤销|收回)(?:我(?:们)?在)?/#) != nil else { return nil }
                 }
-                if let qualifier = rest.prefixMatch(of: /(?:我(?:们)?)?(?:选定|决定|定下|选择)的|关于|的/) {
+                if let qualifier = rest.prefixMatch(of: #/(?:我(?:们)?)?(?:选定|决定|定下|选择)的|关于|的/#) {
                     rest = rest[qualifier.range.upperBound...]
                 }
                 guard !rest.isEmpty else { return nil }
@@ -313,19 +313,19 @@ struct SubscriptionRecall {
                 chinese = true
             } else {
                 let phrase: Substring
-                if let op = body.prefixMatch(of: /^(?:please |i |we )?(?:keep|retain|maintain|withdraw|retract|cancel|revoke) /) {
+                if let op = body.prefixMatch(of: #/^(?:please |i |we )?(?:keep|retain|maintain|withdraw|retract|cancel|revoke) /#) {
                     phrase = body[op.range.upperBound...]
-                } else if let op = body.firstMatch(of: / (?:stands|remains unchanged|is (?:unchanged|withdrawn|revoked|cancelled))$/) {
+                } else if let op = body.firstMatch(of: #/ (?:stands|remains unchanged|is (?:unchanged|withdrawn|revoked|cancelled))$/#) {
                     phrase = body[..<op.range.lowerBound]
                 } else { return nil }
-                guard let ref = phrase.firstMatch(of: / (?:from|in|on) (?:(?:turn|exchange) #?([0-9]+)|the ([a-z]+) (?:turn|exchange))\b/),
+                guard let ref = phrase.firstMatch(of: #/ (?:from|in|on) (?:(?:turn|exchange) #?([0-9]+)|the ([a-z]+) (?:turn|exchange))\b/#),
                       let n = ref.1.flatMap({ Int($0) }) ?? ref.2.flatMap(TurnOmission.namedOrdinal), n > 0 else { return nil }
                 let left = phrase[..<ref.range.lowerBound], right = phrase[ref.range.upperBound...]
                 if right.isEmpty {
                     subject = left
                 } else {
-                    guard left.wholeMatch(of: /(?:my|our|the) (?:decision|choice|selection)(?: (?:i|we) made)?/) != nil,
-                          let prep = right.prefixMatch(of: / (?:about|on|for|of) (?:the )?/) else { return nil }
+                    guard left.wholeMatch(of: #/(?:my|our|the) (?:decision|choice|selection)(?: (?:i|we) made)?/#) != nil,
+                          let prep = right.prefixMatch(of: #/ (?:about|on|for|of) (?:the )?/#) else { return nil }
                     subject = right[prep.range.upperBound...]
                 }
                 slot = n - 1
@@ -350,18 +350,18 @@ struct SubscriptionRecall {
             // turn already matched to this exact owner.
             let query = question.lowercased()
             guard names.count == 1, let name = names.first,
-                  let choice = source.firstMatch(of: /\b(?:i|we) (?:chose|picked|selected|choose|decided on) [a-z-]+(?: [a-z-]+){0,3} for (?:the )?([a-z-]+(?: [a-z-]+){0,5})[.!]?$/),
+                  let choice = source.firstMatch(of: #/\b(?:i|we) (?:chose|picked|selected|choose|decided on) [a-z-]+(?: [a-z-]+){0,3} for (?:the )?([a-z-]+(?: [a-z-]+){0,5})[.!]?$/#),
                   ["at ", "for ", "in "].contains(where: { source[..<choice.range.lowerBound] == $0 + name + ", " }),
                   !source.contains(/\b(?:or|and|but)\b/),
                   let mention = query.range(of: String(choice.1)),
                   query[..<mention.lowerBound].contains(/\b(?:for|of|about|on) (?:the )?$/),
                   query[mention.upperBound...].contains(/^(?:$|[,.?]| (?:at|for|in|of) )/) else { return false }
             if subject == choice.1 { return true }
-            guard let start = subject.prefixMatch(of: /(?:my|our|the) /) else { return false }
+            guard let start = subject.prefixMatch(of: #/(?:my|our|the) /#) else { return false }
             let item = subject[start.range.upperBound...]
-            if item.wholeMatch(of: /(?:decision|choice|selection)(?: (?:i|we) made)?/) != nil { return true }
+            if item.wholeMatch(of: #/(?:decision|choice|selection)(?: (?:i|we) made)?/#) != nil { return true }
             guard item.hasPrefix(choice.1) else { return false }
-            return item.dropFirst(choice.1.count).wholeMatch(of: / (?:decision|choice|selection)/) != nil
+            return item.dropFirst(choice.1.count).wholeMatch(of: #/ (?:decision|choice|selection)/#) != nil
         }
     }
 
