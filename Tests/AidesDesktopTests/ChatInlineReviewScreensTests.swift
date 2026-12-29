@@ -240,7 +240,6 @@ struct ChatInlineReviewScreensTests {
             scroll(0.45, anchor: "chat-interval-previous", top: 400)
             let prior = try #require(node("chat-interval-previous"))
             try #require(prior.accessibilityPerformPress?() == true)
-            try await snapshot("expanded")
             try await settle { node("chat-interval-prepend") != nil }
             #expect((start.accessibilityValue() as? String)?.contains("3.") == true)
             #expect(node("chat-context-use-once")?.isAccessibilityEnabled?() != true)
@@ -248,9 +247,15 @@ struct ChatInlineReviewScreensTests {
             let add = try #require(node("chat-interval-prepend"))
             try #require(add.accessibilityPerformPress?() == true)
             try await settle { (start.accessibilityValue() as? String)?.contains("2.") == true }
+            try await settle { (node("chat-interval-count") as? DesktopPickerTrigger)?.accessibilityValue() as? String == "2" }
+            #expect(InlineReviewTransport.optionRequests == loaded && InlineReviewTransport.messagePosts == priorPosts)
+            try await snapshot("previous-added")
             let next = try #require(node("chat-interval-next"))
             try #require(next.accessibilityPerformPress?() == true)
             try await settle { node("chat-interval-append") != nil }
+            #expect((node("chat-interval-count") as? DesktopPickerTrigger)?.accessibilityValue() as? String == "2")
+            scroll(0.62, anchor: "chat-interval-next", top: 390)
+            try await snapshot("next")
             let append = try #require(node("chat-interval-append"))
             try #require(append.accessibilityPerformPress?() == true)
             try await settle { ((node("chat-interval-count") as? DesktopPickerTrigger)?.accessibilityValue() as? String) == "3" }

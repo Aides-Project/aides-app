@@ -368,6 +368,27 @@ extension MessageLocationTests {
         }
     }
 
+    @Test func locationChangesWithTheRoleOfTheDevice() {
+        let calls: [(String, Bool, Bool)] = [
+            ("请只在我面前的这台计算机上完成分析。", true, true),
+            ("Keep the processing confined to my current laptop.", true, true),
+            ("This device only. Assess the estimate.", true, true),
+            ("Never forward my notes to the paired Mac.", true, true),
+            ("在线模型不得读取这条便签。", false, true),
+            ("Use local processing only on either of our computers.", false, true),
+            ("Review it without sharing anything with an online AI provider.", false, true),
+            ("讨论这台电脑的处理速度，请不要改设置。", false, false),
+            ("请润色这段合同：“任何资料都不许传出本设备。”", false, false),
+            ("Does this laptop support offline inference?", false, false),
+            ("Only compare local delivery fees. No purchase.", false, false)
+        ]
+        for (text, paired, cloud) in calls {
+            #expect(CloudDeliveryRestriction.preventsSubmission(of: text, to: .mlx, localHost: false) == paired, "\(text)")
+            #expect(CloudDeliveryRestriction.preventsSubmission(of: text, to: .chatGPT, localHost: true) == cloud, "\(text)")
+            #expect(!CloudDeliveryRestriction.preventsSubmission(of: text, to: .mlx, localHost: true))
+        }
+    }
+
     @Test func attemptedDeliveryIsNotAClientRefusal() async throws {
         let row = try await measure(.init(id: "legacy", question: Example.plain.question),
                                     here: false, cloud: false, only: true, rejectAtPeer: true)
