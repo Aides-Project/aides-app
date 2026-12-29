@@ -45,10 +45,20 @@ struct HomeConfirmedChangeTests {
         ask.question = "List failed tasks from Studio assigned to Studio"
         _ = try await service.homeAction(ask, device: host.owner)
         let current = await service.store.snapshot()
-        for question in ["What is a target device?", "什么是目标设备？"] {
+        for question in ["What is a target device?", "什么是目标设备？", "什么是发起端？"] {
             ask.question = question
             let ordinary = try HomeReplyPlan(ask, in: current, device: host.owner, now: .now)
-            #expect(ordinary.page.focus == .general && ordinary.page.devicePrompt == nil && ordinary.tasks.isEmpty)
+            #expect(ordinary.page.focus == .general && ordinary.page.devicePrompt == nil && ordinary.tasks.isEmpty, "\(question)")
+            #expect(ordinary.standaloneExplanation && ordinary.generalIndices.isEmpty, "\(question)")
+        }
+        for question in ["Which tasks were assigned to Studio?", "从 Studio 发起的任务有哪些？",
+                         "Change the device to MacBook or Studio.", "把设备改为 MacBook 或 Studio。"] {
+            ask.question = question
+            let work = try HomeReplyPlan(ask, in: current, device: host.owner, now: .now)
+            #expect(!work.supportsGeneration && !work.standaloneExplanation, "\(question)")
+            if question.contains(" or ") || question.contains("或") {
+                #expect(work.tasks.isEmpty && work.page.totalMatches == nil)
+            }
         }
         ask.question = chinese ? "把设备改为 MacBook。" : "Change the device to MacBook."
         let waiting = try HomeReplyPlan(ask, in: current, device: host.owner, now: .now)

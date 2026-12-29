@@ -372,6 +372,10 @@ extension HomeListIntent {
             return line.wholeMatch(of: /(?:what does|what is the meaning of)\s*(?:the (?:term|word|phrase))?\s*(?:mean)?/) != nil ||
                 line.contains(/^(?:请|帮我)?(?:解释|说明)?\s*(?:一下)?\s*(?:这个|这|一)?(?:词|术语|词语|概念)?(?:的)?(?:意思|含义|是什么意思|是什么含义|指什么|(?:是)?(?:什么|啥)意思|怎么(?:解释|理解))$/)
         }
+        // A role name can itself be the term being defined. Accept only
+        // the complete term, not a task's device, an alias or an edit.
+        if let term = line.wholeMatch(of: /什么是\s*(.+)/),
+           Self.roleName(String(term.1)) != nil { return true }
         if !language.workspace, line.wholeMatch(of: /what is an? [\p{L}-]+(?: [\p{L}-]+){0,2}/) != nil,
            language.words.isDisjoint(with: ["i", "your", "our", "you", "it", "this", "that"]) { return true }
         if language.words.isDisjoint(with: ["it", "this", "that"]), line.wholeMatch(of: /what does [\p{L}-]+ mean/) != nil { return true }
