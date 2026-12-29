@@ -9,6 +9,8 @@ struct RecallDirections {
     private(set) var excludeChat = false
     private(set) var excludeSaved = false
     private(set) var prohibitSave = false
+    private(set) var consultHistory = false
+    private(set) var consultFacts = false
     private(set) var excludePreferences = false
     private(set) var readClauses = [String]()
     private(set) var hasOutputScope = false
@@ -22,6 +24,7 @@ struct RecallDirections {
             .precomposedStringWithCompatibilityMapping.lowercased()
             .replacing(/[\u{200B}\u{2060}\u{FEFF}]/, with: "")
             .replacing(/[ \t\r\n]+/, with: " ")
+            .replacing(/\b(?:and|but) (?=(?:skip|ignore|exclude|do not|never|don['’]t|use|read|consult)\b)/,with:";")
         // Repeated pasted rows cannot change a clause-local veto. Keep
         // the read clauses in order, even when evaluating them only once.
         var evaluated = [String: Bool]()
@@ -35,6 +38,11 @@ struct RecallDirections {
             if clause.rangeOfCharacter(from: .letters) == nil {
                 readClauses.append(clause)
                 continue
+            }
+            // Capture is a separate decision, including a withdrawal
+            // following an earlier request to remember a value.
+            if clause.contains(/(?:别|勿|无需|不用|不要|不能|不可|禁止|不许|不得)(?:再)?(?:记[下到录住入]|存(?:储|入|到|下|这)|写入|留下(?:任何)?记忆|保存)|\b(?:cancel|withdraw|revoke) (?:the |my )?(?:request|permission) to (?:remember|store|record|save)|\b(?:do not|don['’]t|never) (?:put|add|enter|update|change|modify|keep) .{0,96}(?:memor(?:y|ies)|saved|stored|it\b)|\bno (?:new )?memor(?:y|ies)\b|\bnot a request to (?:remember|store|record|save)\b/) {
+                prohibitSave = true
             }
             // A write veto can coexist with an independent read ban.
             // Remove a clause from read analysis only if the entire
@@ -61,8 +69,8 @@ struct RecallDirections {
             readClauses.append(clause)
             if Self.exclusiveSource(clause) { currentOnly = true }
             let direct = RecallPolicy.vetoText(clause)
-            let chat = direct.contains(/(?:前文|上文|聊天记录|对话记录|(?:先前|前面|之前|以前|上次|过去|此前|早先)(?:的|聊过?的)?(?:内容|消息|聊天|对话|问答|记录|几轮)|\b(?:(?:earlier|prior|previous|past|preceding|old) (?:chat|conversation|message|exchange|turn)s?|(?:conversation|chat) (?:history|log)|conversation so far)\b)/)
-            let saved = direct.contains(/记忆|(?:已?保存(?:的|过的?)?|存储的|长期)(?:项目)?(?:偏好|事实|资料)|\b(?:memor(?:y|ies)|(?:saved|stored) (?:project )?(?:preferences?|facts?))\b/)
+            let chat = direct.contains(/(?:前文|上文|聊天历史|聊天记录|对话记录|(?:前|上|最近)[一二两三四五六七八九十0-9]+轮(?:问答|对话|聊天)|(?:先前|前面|之前|以前|上次|过去|此前|早先)(?:的|聊过?的)?(?:内容|消息|聊天|对话|问答|记录|几轮)|\b(?:(?:earlier|prior|previous|past|preceding|old|last (?:one|two|three|four|five|six|\d+)) (?:chat|conversation|message|exchange|turn)s?|(?:conversation|chat) (?:history|log)|conversation so far)\b)/)
+            let saved = direct.contains(/记忆|(?:已?保存(?:的|过的?)?|存储的|长期)(?:项目)?(?:偏好|事实|资料)|\b(?:memor(?:y|ies)|(?:saved|stored) (?:project )?(?:preferences?|facts?|notes?))\b/)
             guard chat || saved else { continue }
 
             // A restriction on sending a source applies even when nothing
@@ -70,7 +78,17 @@ struct RecallDirections {
             // release with a direction about the layout of a result.
             let staysHere = direct.contains(/(?:禁止|不能|不许|不可|不得)(?:离开|离机|外发|出境)|(?:只能|只许|必须)?留在(?:这|本)|\b(?:off[- ]limits|must (?:remain|stay)|(?:may|must|can) not leave|cannot leave|keep .+ on this|none of .+ (?:may|can|should) leave)\b/)
             let noRead = direct.contains(/(?:禁(?:止|用)|不能|不许|不准|不可以|不可|不要|不得|请勿|别|一律不)(?:再)?(?:参考|查|读|看|使用|用|取|翻|检索|传|交|发|带|将|把)|(?:排除|忽略)(?:在|掉)?|(?:这次|本次|本轮|这轮|暂时|先|都|一律)?不(?:再)?(?:读|查|取用|参考|翻看|看|使用)|\b(?:exclude|skip|disregard|without|ignore|no (?:conversation|chat|earlier|prior|past|previous)|(?:keep|leave) .+ out of|(?:do not|don['’]t|never) (?:look|read|search|retrieve|check|consult|include|send|forward|pass|share|use|rely|access))\b/)
-            guard staysHere || noRead else { continue }
+            let withheld = direct.contains(/(?:请)?(?:先)?放一边|不用(?:再)?(?:读|查|看|使用)|\b(?:leaving|keeping) .+ out of\b|^not (?:our |the |my )?/)
+            guard staysHere || noRead || withheld else {
+                // Preserve a separately requested source only on a direct
+                // instruction to consult it. Neither a mention, a contrast
+                // inside a quotation nor a negative is an affirmative read.
+                if chat != saved && Self.consult(direct) {
+                    if chat { consultHistory = true }
+                    if saved { consultFacts = true }
+                }
+                continue
+            }
             // A scoped veto (a specific turn or topic) must continue
             // through TurnOmission, not silently discard unrelated turns.
             if chat && !direct.contains(/(?:里|中)(?:有关|关于|提到|提及)|(?:里|中)?(?:所述|提[到及])的(?!全部|任何|所有)|\b(?:about|regarding|containing)\b/) {
@@ -81,6 +99,11 @@ struct RecallDirections {
                 if direct.contains(/偏好|\bpreferences?\b/) { excludePreferences = true }
             }
         }
+    }
+
+    private static func consult(_ text: String) -> Bool {
+        guard !text.contains(/\u{fffc}|[不没无别禁勿]|(?:如果|假如|是否|除了)|\b(?:if|unless|not|no|without|except|never|don['’]t|refuse)\b/) else { return false }
+        return text.contains(/^(?:请|这次|本轮|本次|但)?(?:只|仅|可以|可|允许|只允许|准许)?(?:参考|读取?|翻|查看|用|使用|查阅|查一下|保留|以)|(?:准许使用|可用|为准|作依据)$|^(?:please )?(?:(?:you|we) (?:can|may) )?(?:use|read|consult|check|look up|base this on)\b|\b(?:is|are) allowed$/)
     }
 
     private static func exclusiveSource(_ clause: String) -> Bool {
@@ -108,10 +131,45 @@ struct RecallDirections {
     }
 }
 
+/// A per-turn ceiling on independent sources, in addition to the
+/// existing signed permissions and item fingerprints. Nothing here can
+/// mint a search grant, approve a note or open a different conversation.
+struct RecallSources: Codable, Equatable, Sendable {
+    let chat: Bool
+    let facts: Bool
+    let instructions: Bool
+    let suggestions: Bool
+
+    init(_ rules: RecallDirections, recall: RecallPolicy, isolated: Bool) {
+        let usable = !isolated && !rules.currentOnly && recall != .selectedOnly
+        // The old scope is conservative for a bare exclusion. Preserve it
+        // unless the user separately requests the independent source.
+        chat = usable && !rules.excludeChat &&
+            (!recall.excludesHistory || (rules.excludeSaved && rules.consultHistory))
+        facts = usable && !rules.excludeSaved &&
+            (!recall.excludesHistory || (rules.excludeChat && rules.consultFacts))
+        instructions = usable && !rules.excludePreferences
+        suggestions = !recall.excludesHistory && !rules.prohibitSave && !rules.excludesRecall && usable
+    }
+
+    func permits(_ note: ContextNote) -> Bool {
+        // A saved excerpt from chat cannot substitute for a withheld turn.
+        guard chat || note.source == nil else { return false }
+        return note.type == .instruction ? instructions : facts
+    }
+}
+
+extension TaskBasis {
+    var blocksEarlierChat: Bool {
+        guard let sourceLimits else { return recall?.excludesHistory == true }
+        return !sourceLimits.chat || isolated
+    }
+}
+
 extension ContextRequest {
     func permitsMemoryCapture(_ original: String) -> Bool {
         let rules = RecallDirections(original)
-        guard !rules.prohibitSave, !rules.excludesRecall else { return false }
+        guard basis?.sourceLimits?.suggestions != false, !rules.prohibitSave, !rules.excludesRecall else { return false }
         return !steering.excludesHistory && !steering.entries.contains { RecallDirections($0.text).prohibitSave }
     }
 
@@ -120,6 +178,12 @@ extension ContextRequest {
     /// respects this instruction. Never silently refit a wider frozen plan.
     func validateRecall(of original: String, state: ServerState) throws {
         let limit = RecallDirections(original)
+        if let basis, let frozen = basis.sourceLimits, let recall = basis.recall {
+            let current = RecallSources(limit, recall: recall, isolated: basis.isolated)
+            guard frozen == current else {
+                throw StorageError("The approved sources changed. Review the message before sending.")
+            }
+        }
         guard limit.excludesRecall else { return }
         let changed = StorageError("Review the message and its sources again before sending.")
         guard let basis, basis.recall?.excludesHistory == true,
@@ -127,9 +191,10 @@ extension ContextRequest {
               basis.workspaceRead?.frozen(for: MemoryWorkspaceAdapter()) == nil,
               selection?.workspaceSources?.contains(where: { $0.kind == .message || $0.kind == .memory }) != true,
               basis.notes.keys.allSatisfy({ key in
-                  guard !limit.excludePreferences, let id = UUID(uuidString: key),
+                  guard let id = UUID(uuidString: key),
                         let note = state.context.notes[id] else { return false }
-                  return note.type == .instruction && note.source == nil
+                  if let limits = basis.sourceLimits { return limits.permits(note) }
+                  return !limit.excludePreferences && note.type == .instruction && note.source == nil
               }) else { throw changed }
         if limit.currentOnly {
             guard basis.lookupScope == .messageOnly, basis.notes.isEmpty, basis.workspaceRead == nil,

@@ -70,6 +70,18 @@ struct DispatchPolicy: Sendable {
                let chat = state.app.chats.first(where: { $0.id == pin.scope.chatID }),
                let original = chat.messages.first(where: { $0.id == pin.origin }) {
                 try pin.validateRecall(of: original.text, state: state)
+                // Recheck the actual frame, including after refit or resume.
+                // A plan may use fewer sources than admitted, never more.
+                if let limits = pin.basis?.sourceLimits {
+                    let kinds = Set(plan.trace.sources.map(\.kind))
+                    guard limits.chat || (plan.input.history.isEmpty && plan.input.excerpts.isEmpty &&
+                            !kinds.contains(.history)),
+                          limits.facts || !kinds.contains(.memory),
+                          limits.instructions || (plan.input.preference == nil &&
+                            !kinds.contains(.instruction)) else {
+                        throw StorageError("Review the requested sources before continuing.")
+                    }
+                }
                 // Steering amends an existing task. Its frames always carry
                 // the original question, so an update that requires its own
                 // text alone cannot safely continue this attempt.

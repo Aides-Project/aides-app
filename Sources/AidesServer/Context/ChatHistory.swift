@@ -327,14 +327,14 @@ struct ChatHistory {
         let prior = chat.messages.prefix(index)
         // Only a named exclusion needs an eligibility pass. Never consult
         // old messages to resolve a topic for a nonlocal recipient.
-        let allowed = local && omission?.needsTopic == true && request?.basis?.recall?.excludesHistory != true
+        let allowed = local && omission?.needsTopic == true && request?.basis?.blocksEarlierChat != true
             ? ChatHistory(state, chat: chat, before: index, work: work, local: true,
                           validatingRecent: nil, omission: nil) : nil
         let denied = omission?.resolve(prior, allowed: allowed)
         let omittedTurns = denied ?? []
         self.omittedTurns = omittedTurns
         unresolvedOmission = omission != nil && denied == nil
-        let messages = request?.basis?.recall?.excludesHistory == true || unresolvedOmission ? prior.prefix(0) : prior
+        let messages = request?.basis?.blocksEarlierChat == true || unresolvedOmission ? prior.prefix(0) : prior
         let replies = state.runs.filter { $0.chatID == chat.id }
         var byUser: [UUID: Run] = [:]
         for task in replies {

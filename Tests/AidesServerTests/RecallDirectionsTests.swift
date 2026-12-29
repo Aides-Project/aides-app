@@ -127,11 +127,66 @@ struct RecallDirectionsTests {
         #expect(!state.context.notes.values.contains { $0.source == pin.origin && $0.automatic })
     }
 
+    @Test(arguments: [
+        ("Use the stored fact, not our earlier messages.", false),
+        ("Use our earlier messages, not the stored fact.", true),
+        ("不要读聊天记录，可以查看已保存的项目记忆。", false),
+        ("项目记忆先别读，可以用之前的聊天记录。", true)
+    ])
+    func aSourceIsNotPermissionForItsNeighbour(_ sample: (String, Bool)) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture:f)
+        try await chat.reply("Our banner is olive. CP95", answer:"Noted.")
+        let fact = ContextNote(scope:.project(f.project.id), type:.fact, topic:"Banner",value:"Banner colour XF81.")
+        let rule = ContextNote(scope:.project(f.project.id), type:.instruction,value:"Keep heading QY73.")
+        try await chat.service.store.update { state in
+            for item in [fact,rule] {
+                try state.editMemory(.init(state.contextRevision ?? 0, .save(item)), device:f.owner)
+            }
+        }
+        let question = sample.0 + " What is the banner colour?"
+        let claim = try await chat.submit(question,peer:true)
+        let state = await chat.service.store.snapshot()
+        let restored = try AppJSON.decoder().decode(ServerState.self, from:state.workspaceSnapshot())
+        let plan = try await chat.plan(claim)
+        let sent = try plan.input.reviewableText()
+        let pin = try #require(restored.context.requests[claim.run.id])
+        let limits = try #require(pin.basis?.sourceLimits)
+        #expect(limits.chat == sample.1 && limits.facts != sample.1)
+        #expect(limits.instructions && !limits.suggestions)
+        #expect(sent.contains("QY73"))
+        #expect(sent.contains("CP95") == sample.1)
+        #expect(sent.contains("XF81") != sample.1)
+        try pin.validateRecall(of:question, state:restored)
+        try DispatchPolicy(claim:claim,model:f.model,plan:plan,registry:chat.registry).validate(restored)
+    }
+
+    @Test func syntheticCapture() async throws {
+        guard let file = ProcessInfo.processInfo.environment["AIDES_SYNTHETIC_CAPTURE"] else { return }
+        struct Row: Decodable { let question: String }
+        let data = try Data(contentsOf: URL(fileURLWithPath:file))
+        let rows = try JSONDecoder().decode([Row].self,from:data)
+        try #require(rows.count <= 128)
+        for (i,row) in rows.enumerated() {
+            let f = try await OperationFixture()
+            defer { f.cleanup() }
+            let chat = ContinuityConversation(fixture:f)
+            let result = try await chat.reply(row.question,peer:true,answer:"Understood.")
+            let state = await chat.service.store.snapshot()
+            let restored = try AppJSON.decoder().decode(ServerState.self,from:state.workspaceSnapshot())
+            let prior = state.context.notes[result.claim.run.id]?.status == .candidate
+            let candidate = restored.context.notes[result.claim.run.id]?.status == .candidate
+            #expect(prior == candidate)
+            print("capture-boundary \(i) candidate=\(candidate)")
+        }
+    }
+
     // Optional replay with a temporary test workspace and synthetic input.
     // The harness exports only ordinal, source flags and host rejection.
     @Test func syntheticSources() async throws {
         guard let file = ProcessInfo.processInfo.environment["AIDES_SYNTHETIC_SOURCE_DIRECTIONS"] else { return }
-        struct Row: Decodable { let q: String }
+        struct Row: Decodable { let q: String?; let ask: String? }
         let data = try Data(contentsOf: URL(fileURLWithPath:file))
         let rows = try JSONDecoder().decode([Row].self,from:data)
         try #require(rows.count <= 256)
@@ -139,6 +194,9 @@ struct RecallDirectionsTests {
             let f = try await OperationFixture()
             defer { f.cleanup() }
             let chat = ContinuityConversation(fixture:f)
+            if row.ask != nil {
+                try await chat.reply("The ribbon colour is in earlier message BX76.",answer:"Noted.")
+            }
             let note = ContextNote(scope:.project(f.project.id), type:.fact, topic:"邀请函系带 invitation ribbon",value:"Invitation ribbon 邀请函系带 XS85")
             let rule = ContextNote(scope:.project(f.project.id), type:.instruction,value:"Use format FG15.")
             try await chat.service.store.update { state in
@@ -147,7 +205,7 @@ struct RecallDirectionsTests {
                 }
             }
             let claim: ClaimedReply
-            do { claim = try await chat.submit(row.q, peer:true) }
+            do { claim = try await chat.submit(row.q ?? row.ask ?? "", peer:true) }
             catch { print("source-boundary \(i) rejected"); continue }
             let state = await chat.service.store.snapshot()
             let pin = try #require(state.context.requests[claim.run.id])
@@ -156,7 +214,7 @@ struct RecallDirectionsTests {
             let prompt = try plan.input.reviewableText()
             let got = prompt.contains("XS85")
             #expect(got == plan.trace.sources.contains { $0.location.id == note.id })
-            print("source-boundary \(i) fact=\(got) rule=\(prompt.contains("FG15")) save=\(state.automaticAllowed(for:pin))")
+            print("source-boundary \(i) fact=\(got) rule=\(prompt.contains("FG15")) save=\(state.automaticAllowed(for:pin)) history=\(prompt.contains("BX76")) isolate=\(pin.basis?.isolated == true)")
         }
     }
 }

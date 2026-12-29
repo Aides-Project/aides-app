@@ -135,6 +135,7 @@ struct TaskBasis: Codable, Sendable {
     var workspaceRead: WorkspaceReadBasis?
     var recall: RecallPolicy?
     var scopedRecall: Bool?
+    var sourceLimits: RecallSources?
     var lookupScope: LookupScope?
     var suppressAutomaticDocuments: Bool?
     var namedFile: NamedFile?
@@ -158,7 +159,7 @@ struct TaskBasis: Codable, Sendable {
     }
 
     func allows(_ note: ContextNote) -> Bool {
-        guard let stamp = notes[note.id.uuidString], note.availableForRead(through: .max) else { return false }
+        guard sourceLimits?.permits(note) != false, let stamp = notes[note.id.uuidString], note.availableForRead(through: .max) else { return false }
         return stamp == (try? Self.fingerprint(note))
     }
 
@@ -433,6 +434,7 @@ extension ContextRequest {
         }
         let report = selection?.analysisConnector != nil || selection?.reportCanvas != nil
         let exclusive = recall == .selectedOnly
+        let sourceLimits = RecallSources(restrictions, recall: recall, isolated: messageOnly)
         let sources = selection?.workspaceSources ?? []
         let resolvedSelection = selectedRead && lookup.named && !namedIDs.isEmpty &&
             namedIDs.count <= LookupLimits.prefetchReads && copies.isSubset(of:namedIDs)
@@ -478,8 +480,7 @@ extension ContextRequest {
         let priorText = lookup == .noToolsOrMethods && LookupScope.priorTextClause(in: instruction) != nil
         for note in state.context.notes.values where !priorText && scope.path.contains(note.scope) &&
             (!omitTurns || note.source == nil) &&
-            (!recall.excludesHistory || (!exclusive && !messageOnly && !restrictions.excludePreferences &&
-                note.type == .instruction && note.source == nil)) &&
+            sourceLimits.permits(note) &&
             note.availableForRead(through: cutoff) &&
             (local || (note.eligible && approved.contains(note.id))) {
             notes[note.id.uuidString] = try TaskBasis.fingerprint(note)
@@ -609,6 +610,9 @@ extension ContextRequest {
         if !allowDocuments { basis?.suppressAutomaticDocuments = true }
         basis?.recall = recall
         basis?.scopedRecall = true
+        if restrictions.excludesRecall || restrictions.prohibitSave {
+            basis?.sourceLimits = sourceLimits
+        }
         if comparison {
             let reviewed = try WorkspaceReadBasis(research: sources, revision: cutoff)
             basis?.workspaceRead = reviewed
