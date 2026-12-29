@@ -81,11 +81,15 @@ extension TurnSession {
         let dated = local && !lookup && TaskContext.dated(base.currentMessage.text)
         if !local, !lookup, !privateTurn, request.selection?.reference == nil,
            request.sensitiveReply == nil, request.projectWork == nil, request.handoffDigest == nil,
-           let count = history.recentSinceGap, !TaskContext.historical(base.currentMessage.text) {
-            // Restrict the already-approved cloud tail. Never substitute
-            // local recovery material or disclose why an exchange is absent.
-            recent = Array(recent.suffix(count))
-            gap = history.previousUnavailable
+           let count = history.recentSinceGap {
+            // A historical question may still use its authorized older evidence.
+            // A missing queue predecessor remains missing even for that question.
+            if !TaskContext.historical(base.currentMessage.text) {
+                recent = Array(recent.suffix(count))
+                gap = history.previousUnavailable
+            } else if request.queuedAfter != nil {
+                gap = history.previousUnavailable
+            }
         }
         if local, !lookup, !privateTurn, request.selection == nil, request.sensitiveReply == nil,
            request.projectWork == nil, request.handoffDigest == nil, request.editIntent == nil,
