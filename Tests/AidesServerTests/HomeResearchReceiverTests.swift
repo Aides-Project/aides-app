@@ -1499,3 +1499,203 @@ extension HomeResearchReceiverTests {
     }
 }
 #endif
+
+#if DEBUG
+extension HomeResearchReceiverTests {
+    private static let mainLimit = "请比较交期。送入负责汇总的模型之前，请先遮去附记。附记是 Birch82。"
+    private static let assistantLimit = "请比较交期。助手拿到的输入不能含这串标记。Birch82。"
+    private static let plannerLimit = "Compare delivery dates. Blank out my memo in the planning prompt. Memo: Birch82."
+
+    private func recipientProposal(_ base: HomeResearchReview, question: String, team: Bool) -> HomeResearchProposal {
+        let p = base.proposal
+        return .init(workspaceID: p.workspaceID, requestID: UUID(), chatID: p.chatID, modelID: p.modelID,
+                     question: question, sources: p.sources, subagents: team ? .v1 : nil)
+    }
+
+    private func recipientReview(_ base: HomeResearchReview, _ p: HomeResearchProposal) -> HomeResearchReview {
+        .init(proposal: p, token: base.token, chatTitle: base.chatTitle, route: base.route,
+              contextRevision: base.contextRevision, preferenceRevision: base.preferenceRevision,
+              materials: base.materials)
+    }
+
+    @Test func recipientVetoPrecedesPreviewAndConfirmationInBothModes() async throws {
+        let receiver = Receiver()
+        try await isolated(jobClient: receiver.client(.text), setupComparison: true) { f in
+            let base = try await reviewedTeam(f)
+            let before = await f.service.store.snapshot()
+            for team in [false, true] {
+                let path = team ? "compare/subagents/" : "compare/"
+                let clean = recipientProposal(base, question: ComparisonWire.question, team: team)
+                let reviewed = try await f.read(f.post(path + "preview", clean), as: HomeResearchReview.self)
+                for text in [Self.mainLimit, Self.assistantLimit, Self.plannerLimit + " " + Self.mainLimit,
+                             Self.plannerLimit] where team || text != Self.plannerLimit {
+                    // Confirm a modified question against a real, still-live review. A generic
+                    // ticket mismatch (409) would not prove a fresh audience check.
+                    let changed = HomeResearchProposal(workspaceID: clean.workspaceID, requestID: clean.requestID,
+                        chatID: clean.chatID, modelID: clean.modelID, question: text,
+                        sources: clean.sources, subagents: clean.subagents)
+                    let preview = try await f.post(path + "preview", changed)
+                    let confirm = try await f.post(path + "confirm", recipientReview(reviewed, changed))
+                    let reason = text == Self.plannerLimit ? HomeComparisonAudience.planningNotice : HomeComparisonAudience.notice
+                    for denial in [preview, confirm] {
+                        #expect(denial.status == .unprocessableEntity)
+                        #expect(denial.body.string?.contains(reason) == true)
+                        #expect(denial.body.string?.contains("Birch82") != true)
+                    }
+                }
+            }
+            let after = await f.service.store.snapshot()
+            #expect(before.runs.count == after.runs.count && before.context.calls.count == after.context.calls.count)
+            #expect(receiver.sent.isEmpty)
+            #expect(try await f.service.store.claimQueuedReply() == nil)
+
+            // Only a new, explicitly reviewed direct request may skip the planner.
+            let direct = recipientProposal(base, question: Self.plannerLimit, team: false)
+            let review = try await f.read(f.post("compare/preview", direct), as: HomeResearchReview.self)
+            let summary = try await f.read(f.post("compare/confirm", review), as: HomeResearchSummary.self)
+            try #require(review.materials == base.materials && summary.subagents == nil && !summary.dispatched)
+            let status = try await f.execute(receiver.client(.text, answer: ComparisonWire.answer))
+            try #require(status == .completed && receiver.sent.count == 1)
+            let bytes = try #require(receiver.sent.first)
+            let body = try #require(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+            #expect(body["instructions"] as? String == ServerState.comparisonInstructions)
+            let input = try #require(body["input"] as? [[String: Any]])
+            try #require(input.count == 1 && input[0]["role"] as? String == "user")
+            let parts = try #require(input[0]["content"] as? [[String: String]])
+            #expect(parts.count == 3 && parts.last == ["type": "input_text", "text": Self.plannerLimit])
+            var request = URLRequest(url: URL(fileURLWithPath: "/"))
+            request.httpBody = bytes
+            let frame = try Flagship.Frame(request)
+            #expect(frame.blocks.map(\.citation) == ["S1", "S2"])
+            let originals = try #require(review.materials)
+            #expect(frame.blocks.map(\.text) == originals.map(\.text))
+            let detail = try await f.detail(summary.reference)
+            #expect(detail.comparisonRecord == .direct && detail.answer == ComparisonWire.answer)
+            let state = await f.service.store.snapshot()
+            let calls = state.context.calls.values.filter { $0.taskID == summary.id }
+            #expect(calls.count == 1 && calls.first?.purpose == .reply && calls.first?.subagent == nil)
+            #expect(calls.first?.dispatchedAt != nil && calls.first?.receivedAt != nil)
+        }
+    }
+
+    @Test func recipientWithdrawalDuringPlanningStopsAllLaterRequests() async throws {
+        try await isolated(setupComparison: true) { f in
+            let review = try await reviewedTeam(f)
+            let chat = try #require(review.proposal.sources?.last?.chat)
+            let summary = try await f.read(f.post("compare/subagents/confirm", review), as: HomeResearchSummary.self)
+            let receiver = Receiver { bytes in
+                let body = try #require(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+                try #require(body["instructions"] as? String == HomeComparison.planner)
+                let input = try #require(body["input"] as? [[String: String]])
+                #expect(input == [["role": "user", "content": review.proposal.question]])
+                // This callback runs after dispatch but before even the first response byte.
+                for enabled in [false, true] {
+                    try await f.service.store.update { state in
+                        try state.editMemory(.init(state.contextRevision ?? 0, .automatic(.chat(chat), enabled)),
+                                             device: f.peer.deviceID)
+                    }
+                }
+                return #"{"spawn":[{"source":"S1","focus":"terms"},{"source":"S2","focus":"terms"}]}"#
+            }
+            let status = try await f.execute(receiver.client(.text))
+            #expect(status != .completed && receiver.sent.count == 1)
+            let reopened = try await f.reopen()
+            let state = await reopened.store.snapshot()
+            let calls = state.context.calls.values.filter { $0.taskID == summary.id }
+            #expect(calls.count == 1 && calls.first?.purpose == .lookup && calls.first?.dispatchedAt != nil)
+            #expect(calls.first?.subagent?.researchSource == 0)
+            #expect(state.context.requests[summary.id]?.homeResearch?.answerDigest == nil)
+            let chatState = try #require(state.app.chats.first { $0.id == f.target.id })
+            #expect(!chatState.messages.contains { $0.id == summary.id })
+            #expect(try await reopened.store.claimQueuedReply() == nil)
+        }
+    }
+
+    // Model a previously accepted version 4/6 task. Freeze the original question,
+    // source versions and digest together instead of corrupting a modern queue row.
+    private func enqueueEarlierReview(_ review: HomeResearchReview, in f: Fixture) async throws -> UUID {
+        let p = review.proposal
+        let device = f.owner.deviceID
+        let task = UUID()
+        let digest = try TaskBasis.fingerprint(review)
+        let sources = try #require(p.sources)
+        try await f.service.store.update { state in
+            let index = try #require(state.app.chats.firstIndex { $0.id == p.chatID })
+            let scope = try state.resolve(state.app.chats[index])
+            let model = try #require(state.app.models.first { $0.id == p.modelID })
+            let grant = HomeResearchGrant(route: review.route, digest: digest,
+                sourceEpoch: try state.researchEpoch(sources), subagents: p.subagents)
+            var selection = TurnSelection(revision: review.contextRevision)
+            selection.workspaceSources = sources
+            selection.modelID = review.route.modelID
+            selection.connectionID = review.route.connectionID
+            selection.credentialRevision = review.route.credentialRevision
+            selection.preferenceRevision = review.preferenceRevision
+            let request = NewMessage(text: p.question, modelID: p.modelID, approveCloud: true,
+                cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil, toolkitResourceID: nil,
+                toolkitMailAccountID: nil, selection: selection, expectedRoute: review.route, requestID: p.requestID)
+            let id = ChatSubmission.messageID(device: device, chat: p.chatID, request: p.requestID)
+            let message = Message(p.question, role: .user, id: id)
+            state.app.chats[index].messages.append(message)
+            try state.enqueueMessage(message, input: request, replyID: task, deviceID: device, scope: scope,
+                model: model, hostInfo: f.service.host.deviceDescription, submissionDigest: digest, homeResearch: grant)
+            state.revise()
+        }
+        return task
+    }
+
+    enum EarlierRecipient: CaseIterable, Sendable {
+        case mainExcluded, assistantExcluded, plannerExcluded, explicitDirect, shared
+    }
+
+    @Test(arguments: EarlierRecipient.allCases)
+    func recipientOfEarlierQueuedComparisonIsRecheckedAfterRestart(_ mode: EarlierRecipient) async throws {
+        try await isolated(setupComparison: true) { f in
+            let team = mode != .mainExcluded && mode != .explicitDirect
+            let question = switch mode {
+            case .mainExcluded: Self.mainLimit
+            case .assistantExcluded: Self.assistantLimit
+            case .plannerExcluded, .explicitDirect: Self.plannerLimit
+            case .shared: ComparisonWire.question
+            }
+            let base = try await reviewedTeam(f)
+            let review = recipientReview(base, recipientProposal(base, question: question, team: team))
+            let task = try await enqueueEarlierReview(review, in: f)
+            let service = try await f.reopen()
+            let snapshot = await service.store.snapshot()
+            let run = try #require(snapshot.runs.first { $0.id == task })
+            let model = try #require(snapshot.replyProfile(for: run))
+            let pin = try #require(snapshot.context.requests[task])
+            try #require(run.status == .queued && pin.homeResearch?.subagents == review.proposal.subagents)
+            try pin.validateFormat()
+            try snapshot.validateRequest(run, model: model)
+            try #require(snapshot.researchSourceAvailable(pin))
+            try #require(!team || pin.permitsResearchSubagents)
+            let expected = mode == .shared ? 2 : mode == .explicitDirect ? 1 : 0
+            if expected == 0 {
+                #expect(throws: (any Error).self) { try snapshot.validateHomeResearch(pin, model: model) }
+            } else {
+                try snapshot.validateHomeResearch(pin, model: model)
+            }
+            let wire = ComparisonWire(.solo)
+            let receiver = Receiver { bytes in
+                if mode == .shared { return try await wire.respond(bytes) }
+                return ComparisonWire.answer
+            }
+            let claim = try #require(try await service.store.claimQueuedReply())
+            try #require(claim.isHomeResearch && claim.run.id == task)
+            let gateway = ModelGateway(host: service.host, store: service.store, chatGPT: service.chatGPT,
+                localModels: service.localModels, client: receiver.client(.text))
+            let outcome = await AgentRuntime(claim, gateway: gateway, notifications: ReplyNotifications(),
+                registry: .init(workspace: service.host.directory), useLoop: true).run()
+            let state = await service.store.snapshot()
+            let calls = state.context.calls.values.filter { $0.taskID == task }
+            let answer = state.app.chats.first { $0.id == f.target.id }?.messages.first { $0.id == task }
+            #expect(receiver.sent.count == expected && calls.count == expected)
+            #expect((outcome == .completed) == (expected > 0))
+            #expect(answer?.text == (expected > 0 ? ComparisonWire.answer : nil))
+            #expect(try await service.store.claimQueuedReply() == nil)
+        }
+    }
+}
+#endif

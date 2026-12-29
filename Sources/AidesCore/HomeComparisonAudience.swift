@@ -20,23 +20,50 @@ package enum ModelInputAudience {
         }
     }
 
+    /// The transport carries the original question and accepted amendments
+    /// together. A quote opened on one device must not swallow a restriction
+    /// from another. Check complete messages and their combined scope.
+    package static func isRestricted(_ question: String, updates: [String]) -> Bool {
+        guard !isRestricted(question), !updates.contains(where: { isRestricted($0) }) else { return true }
+        guard !updates.isEmpty else { return false }
+        let parts = ([question] + updates).map(normalize)
+        return limit(in: parts.joined(separator: "\n")) != .none
+    }
+
     /// Scope is evaluated on the question only. Neither an approved original
     /// nor the content of a quoted example can issue new instructions.
     package static func limit(of question: String) -> Limit {
-        guard let access, let planning else { return .sharedQuestion }
+        limit(in: normalize(question))
+    }
+
+    private static func normalize(_ question: String) -> String {
         var text = question.precomposedStringWithCompatibilityMapping
         text.unicodeScalars.removeAll { $0.properties.isDefaultIgnorableCodePoint }
-        let outer = text.replacingOccurrences(of: CloudDeliveryRestriction.quotedMaterialPattern,
+        return text.replacingOccurrences(of: CloudDeliveryRestriction.quotedMaterialPattern,
                                                with: "\u{fffc}", options: .regularExpression).lowercased()
-        var result = Limit.none
+    }
+
+    private static func limit(in outer: String) -> Limit {
+        guard let access, let planning else { return .sharedQuestion }
+        var excluded = Set<Recipient>()
         for part in outer.split(whereSeparator: { "。！？；.!?;".contains($0) }) {
             let clause = part.split(whereSeparator: \.isWhitespace).joined(separator: " ")
             let range = NSRange(clause.startIndex..., in: clause)
-            // Never terminate the scan on the weaker planning-only restriction.
-            if access.contains(where: { $0.firstMatch(in: clause, range: range) != nil }) { return .sharedQuestion }
-            if planning.contains(where: { $0.firstMatch(in: clause, range: range) != nil }) { result = .planning }
+            guard let submission = Disclosure(clause) else { return .sharedQuestion }
+            excluded.formUnion(submission.excluded)
+            // Preserve named, exclusive or ambiguous audiences. An entitlement
+            // given to a buyer is not a note given to a reviewer.
+            let assignment = submission.removingBenefits
+            let target = NSRange(assignment.startIndex..., in: assignment)
+            if access.contains(where: { $0.firstMatch(in: assignment, range: target) != nil }) {
+                return .sharedQuestion
+            }
+            if planning.contains(where: { $0.firstMatch(in: clause, range: range) != nil }) {
+                excluded.insert(.planner)
+            }
         }
-        return result
+        if excluded.isEmpty { return .none }
+        return excluded == [.planner] ? .planning : .sharedQuestion
     }
 
     private static let deny = #"(?:请勿|勿|不得|不要|不许|不准|不能|不可|禁止|不让|别|不应|不可以)\s*"#
@@ -76,7 +103,9 @@ package enum ModelInputAudience {
             #"\b(?:only|exclusively|solely|just) (?:for |to |with |by |let )?\#(reader)(?: (?:can |may |should |must |is to )?\#(see)|[^,.]{0,24}?\#(data)\b|[:，,]|$)"#,
             #"\#(disclose) (?:only|just|exclusively) (?:to )?\#(reader)"#,
             #"\b(?:only|just|exclusively) \#(disclose)[^,]{0,48}?\b(?:with|to) \#(reader)"#,
-            #"\b\#(reader)(?:['’]s)? (?:eyes only|only|alone (?:may|can)|private (?:note|message)|confidential)\b"#,
+            #"\b\#(reader)(?:['’]s)? (?:eyes only|alone (?:may|can)|private (?:note|message)|confidential)\b"#,
+            #"(?:^|[:,]\s*)\#(reader) only\s*(?=[:，,]|$)"#,
+            #"\b\#(reviewer)s? only (?:(?:may|can|must) )?\#(see)"#,
             #"\#(negative)\#(disclose)[^,]{0,64}?\b\#(reader)"#,
             #"\#(negative)(?:let|allow) \#(reader)[^,]{0,36}?\#(see)"#,
             #"\b\#(reader) \#(negative)\#(see)"#,
