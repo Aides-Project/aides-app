@@ -9,11 +9,63 @@ import Testing
 /// references are deliberately checked independently.
 @Suite(.serialized, .enabled(if: RealComponentFixture.enabled))
 struct SubscriptionFieldWireTests {
-    @Test(arguments: [false, true], [false, true])
-    func answerFromSeparatePresenceReceipts(_ both: Bool, _ stopEarly: Bool) async throws {
+    @Test(arguments: ["value", "missing", "stale", "broad", "whether"])
+    func verifyProjectedColumnAfterAnExclusion(_ mode: String) async throws {
+        let title = mode == "missing" ? "Unused" : "Kite"
+        let text = mode == "whether" ? "Check whether there is a task titled Kite in Tasks." :
+            "Check the task titled \(title) in Tasks, not Pine. What is its status?"
+        let row = Flagship.Single(id:"column",question:text,skill:"none",tables:["tasks","notes"])
+        let refused = mode == "stale" || mode == "broad"
+        let result = try await Flagship.run(.tasks,.unrestricted,withSkill:false,single:row) { step,purpose,frame in
+            #expect(frame.pages.isEmpty)
+            let refs = frame.blocks.filter { $0.kind == .reference }
+            let wire = String(decoding:frame.roles,as:UTF8.self)
+            #expect(!["T17","T42","N17","N42","2027-04-01","Quartz"].contains(where:wire.contains))
+            if purpose == .reply {
+                if refused {
+                    #expect(refs.isEmpty)
+                } else {
+                    let ref = try #require(refs.count == 1 ? refs.first : nil)
+                    switch mode {
+                    case "whether": #expect(ref.text == #"{"matched":true}"#)
+                    case "missing": #expect(ref.text == #"{"matched":false}"#)
+                    default:
+                        let result = try JSONDecoder().decode([String:[[String:String]]].self,from:Data(ref.text.utf8))
+                        #expect(result.count == 1 && result["items"]?.count == 1)
+                        let item = try #require(result["items"]?.first)
+                        #expect(item.count == 1 && item["status"]?.isEmpty == false)
+                    }
+                }
+                return "Controlled response."
+            }
+            guard step == 1 else {
+                #expect(refs.allSatisfy { [#"{"matched":true}"#, #"{"matched":false}"#].contains($0.text) })
+                return #"{"action":"answer"}"#
+            }
+            let op = try #require(frame.reads.count == 1 ? frame.reads.first : nil)
+            #expect(op.name.lowercased().contains("tasks"))
+            var input: [String:CJ] = ["limit":.int(2)]
+            if mode != "broad" {
+                input["filter"] = .object(["title":.string(mode == "stale" ? "Pine" : title)])
+            }
+            return try RealComponentFixture.proposal(op.handle,input)
+        }
+        #expect(result.receipts.count == (refused ? 0 : 1))
+        if !refused {
+            #expect(result.receipts.flatMap(\.ids) == (mode == "missing" ? [] : ["T17"]))
+            #expect(result.events.last == "completed")
+        }
+        #expect(result.completed && result.pairedAnswer && result.answerMatchesWire)
+    }
+
+    @Test(arguments: ["single", "both", "separate"], [false, true])
+    func answerFromSeparatePresenceReceipts(_ mode: String, _ stopEarly: Bool) async throws {
+        let both = mode != "single"
         let names = both ? "任务和笔记" : "任务"
         let label = both ? "Lake" : "Kite"
-        let question = both ? "\(names)里都查一下 \(label)，分别告诉我有没有。" : "只在\(names)里查一下 \(label)，告诉我有没有。"
+        let question = mode == "separate" ?
+            "Check Notes and Tasks separately for an entry titled Lake. Tell me which lists have it." :
+            both ? "\(names)里都查一下 \(label)，分别告诉我有没有。" : "只在\(names)里查一下 \(label)，告诉我有没有。"
         let row = Flagship.Single(id:"results",question:question,skill:"none",tables:["tasks","notes"])
         let result = try await Flagship.run(.tasks,.unrestricted,withSkill:false,single:row) { step,purpose,frame in
             let wire = String(decoding:frame.roles,as:UTF8.self)
