@@ -84,7 +84,11 @@ def build(scratch, env, lock):
     if original != [file.read_bytes() for file in manifest]:
         raise SystemExit("Package bytes changed during preparation.")
     receipt = scratch / "flagship.receipt"
-    receipt.write_text(fingerprint(scratch))
+    if receipt.exists() or receipt.is_symlink():
+        private(receipt, stat.S_IFREG | 0o600)
+        receipt.unlink()
+    with receipt.open("x") as out:
+        out.write(fingerprint(scratch))
     print("CPU bundle ready.", flush=True)
 
 
@@ -95,16 +99,27 @@ def run(args, scratch, env, lock):
     with tempfile.TemporaryDirectory(dir=PRIVATE, prefix="aides-flagship-session-") as tmp:
         root = private(Path(tmp), stat.S_IFDIR | 0o700)
         mirror = root / "mirror"
-        env.update(TMPDIR=tmp + "/", AIDES_FLAGSHIP="synthetic", AIDES_FLAGSHIP_ROOT=tmp, AIDES_REAL_COMPONENTS=str(mirror),
-                   AIDES_FLAGSHIP_SCOPE="connector" if args.connector_only else "skill",
-                   AIDES_FLAGSHIP_QUESTION=args.question, AIDES_FLAGSHIP_PACKAGE=args.package)
+        env.update(TMPDIR=tmp + "/", AIDES_REAL_COMPONENTS=str(mirror))
         subprocess.run([*SANDBOX, "node", HERE / "component-mirror.mjs", args.repos, mirror], env=env,
                        cwd=REPO, check=True, stdout=subprocess.DEVNULL)
         # One OS network-denying sandbox encloses SwiftPM and its child. macOS
         # cannot install the nested SwiftPM manifest sandbox in that process.
         cmd = [lock, *SANDBOX, *CPU, "test", "--build-system", "native", "--disable-sandbox",
                "--skip-build", "--skip-update", "--scratch-path", scratch,
-               "--no-parallel", "--filter", "FlagshipHandoff/handoff"]
+               "--no-parallel", "--filter"]
+        if args.cmd == "controls":
+            fixed = subprocess.run([*cmd, "FlagshipControls"], cwd=REPO, env=env,
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            rows = [line for line in fixed.stdout.splitlines() if line.startswith(b"FlagshipCPU ")]
+            if fixed.returncode or len(rows) != 34:
+                raise SystemExit("CPU controls failed or incomplete.")
+            for row in rows:
+                sys.stdout.buffer.write(row + b"\n")
+            return
+        env.update(AIDES_FLAGSHIP="synthetic", AIDES_FLAGSHIP_ROOT=tmp,
+                   AIDES_FLAGSHIP_SCOPE="connector" if args.connector_only else "skill",
+                   AIDES_FLAGSHIP_QUESTION=args.question, AIDES_FLAGSHIP_PACKAGE=args.package)
+        cmd.append("FlagshipHandoff/handoff")
         child = subprocess.Popen(cmd, cwd=REPO, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         seen = set()
         try:
@@ -137,7 +152,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(dest="cmd", required=True)
     actions.add_parser("answer").add_argument("step", type=Path)
-    for action in ("prepare", "run"):
+    for action in ("prepare", "controls", "run"):
         p = actions.add_parser(action)
         p.add_argument("--repos", type=Path, required=True)
         p.add_argument("--scratch", type=Path, required=True)
