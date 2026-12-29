@@ -245,6 +245,7 @@ struct RecordBindingTests {
         let requested: CJ = .object(["filter": .object(["title":.string("North")]),"limit":.int(1)])
         let replaced: CJ = .object(["filter": .object(["title":.string("East")]),"limit":.int(1)])
         for q in ["Look up the entry called North in \(table).",
+                  "Can you find a card titled North in \(table)?",
                   "Could you please check an entry titled North in \(table)?"] {
             let rule = ReadConditions(q, operations:ops, cloudLists:true)
             #expect(!rule.forbidden && rule.permitsSource(.read_operation,ops[0].location))
@@ -282,6 +283,8 @@ struct RecordBindingTests {
                 "Suppose there is a record titled North in \(table).",
                 "Did I originally create a card called North in \(table)?",
                 "Is there a badge called North in \(table)?",
+                "Can you find a badge titled North in \(table)?",
+                "Look up the ticket called North in \(table).",
                 "Do we have a card titled North in \(table) or \(other)?",
                 "If allowed, do we have a card titled North in \(table)?",
                 "What's the hue of North in \(table)? Only the note.",
