@@ -27,6 +27,8 @@ struct SubagentMessage: Sendable {
         evidence = first..<last
     }
 
+    var canProject: Bool { !parts.isEmpty && (evidence.count <= 1 || !menu.isEmpty) }
+
     /// Include this JSON as untrusted context data for the parent only.
     /// Excerpts identify positions, never grants or the actual child payload.
     var menu: String {
@@ -73,23 +75,28 @@ struct SubagentMessage: Sendable {
               !goal.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
               let visible = try? project(source: source) else { return false }
         if visible.utf8.elementsEqual(original.utf8) { return true }
+        return Self.allows(goal, given: visible, withholding: evidence.map { parts[$0] })
+    }
+
+    /// Also apply the literal check to source data and sibling reports.
+    /// This does not grant authority or replace filtering the payload.
+    static func allows(_ goal: String, given visible: String, withholding withheld: [String]) -> Bool {
         let proposed = Self.compact(goal)
         let known = Self.compact(visible)
         let digits = Set(Self.fold(visible).matches(of: /[0-9]+/).map { String($0.output) })
         var inspected = Set<String>()
         // Check independently of punctuation, case, width and invisible
         // separators. CJK words need windows instead of ASCII token boundaries.
-        for index in evidence {
-            let row = parts[index]
+        for row in withheld {
             if visible.contains(row) { continue }
-            for token in Self.fold(row).matches(of: /[0-9]+|[\p{Latin}]{3,}|\p{Han}+/) {
+            for token in Self.fold(row).matches(of: /\p{N}+|\p{Han}+|\p{L}{3,}/) {
                 let word = String(token.output)
                 guard inspected.insert(word).inserted else { continue }
                 if proposed.contains(word) {
                     let shared = word.first?.isNumber == true ? digits.contains(word) : known.contains(word)
                     if !shared { return false }
                 }
-                if word.first?.isASCII == false {
+                if word.contains(/\p{Han}/) {
                     let chars = Array(word)
                     for (a, b) in zip(chars, chars.dropFirst()) {
                         let pair = String([a, b])

@@ -145,9 +145,13 @@ extension SubagentSession {
                 case .follow(let requests):
                     // Validate the entire set against the exact inbox the
                     // coordinator saw, not against newer ledger observations.
-                    guard requests.count <= available, requests.allSatisfy({ id, _ in
+                    guard requests.count <= available, requests.allSatisfy({ id, goal in
                         let slot = id - 1
+                        let others = jobs.filter { $0.progress.ordinal != id }.flatMap { job in
+                            [job.previous?.report, job.result?.report].compactMap { $0 }
+                        }
                         return jobs.indices.contains(slot) && jobs[slot].progress.stage == .completed &&
+                            jobs[slot].permitsGoal(goal, in: current.parent, otherReports: others) &&
                             jobs[slot].progress.round < SubagentProgress.maximumRounds && jobs[slot].result != nil
                     }) else {
                         closing = true

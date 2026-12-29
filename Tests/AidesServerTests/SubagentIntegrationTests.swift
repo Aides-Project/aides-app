@@ -12,7 +12,7 @@ import Testing
 struct SubagentIntegrationTests {
     static let question = "Check Tasks and Notes. Compare their records, find shared titles and flag differences with evidence."
     enum Scenario: Sendable {
-        case solo, overlap, follow, cancel, peerStop, parentStop, revoke, timeout, failure, invented, recursive
+        case solo, overlap, follow, leak, cancel, peerStop, parentStop, revoke, timeout, failure, invented, recursive
         case stale, unauthorized, projected, shutdown
     }
 
@@ -180,11 +180,14 @@ struct SubagentIntegrationTests {
             if instructions.contains("Subagent coordinator") {
                 #expect(frame.offers.isEmpty)
                 coordinated += 1
-                if coordinated == 1 && [.overlap, .follow, .cancel].contains(mode) {
+                if coordinated == 1 && [.overlap, .follow, .leak, .cancel].contains(mode) {
                     #expect(waiting == ["tasks"])
                     #expect(text.contains("NoteFinding") && !text.contains("TaskFinding"))
-                    if mode == .follow { return #"{"action":"review"}"# }
+                    if mode == .follow || mode == .leak { return #"{"action":"review"}"# }
                     return mode == .cancel ? #"{"cancel":[1]}"# : #"{"action":"wait"}"#
+                }
+                if coordinated == 2 && mode == .leak {
+                    return #"{"follow":[{"id":1,"goal":"Check Lake and NoteFinding"}]}"#
                 }
                 if coordinated == 2 && mode == .follow {
                     #expect(text.contains("NoteFinding") && text.contains("TaskFinding"))
@@ -263,6 +266,14 @@ struct SubagentIntegrationTests {
         #expect(team.calls.compactMap(\.subagent).filter { $0.id == nil }.count == 1)
         let jobs = team.calls.compactMap { $0.subagent?.id }
         #expect(Set(jobs) == Set(children.map(\.id)) && jobs.count == 2)
+    }
+
+    @Test func coordinatorCannotCopyASiblingFindingIntoAFollowUp() async throws {
+        let result = try await exercise(.leak)
+        let rows = try #require(result.events.last?.subagents)
+        #expect(rows.map(\.round) == [1, 1])
+        #expect(result.calls.compactMap { $0.subagent?.id }.count == 2)
+        #expect(result.status == .completed)
     }
 
     @Test func correctionRetainsIdentityAndDoesNotReadAgain() async throws {
