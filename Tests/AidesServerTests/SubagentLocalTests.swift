@@ -91,6 +91,7 @@ struct SubagentLocalTests {
             return try String(decoding: JSONEncoder().encode(["spawn": jobs]), as: UTF8.self)
         }
         let checks = input.blocks.first { $0.citation == "checks" }
+        #expect(rules.contains("the planner had the option to delegate") == (scenario == .solo))
         guard scenario.delegated else {
             #expect(checks == nil)
             return scenario.answer

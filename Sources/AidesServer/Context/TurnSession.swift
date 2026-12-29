@@ -1187,6 +1187,9 @@ struct TurnSession: Sendable {
     var items: [ContextItem] = []
     // Set only by a live parent. A recovered attempt never offers a second team.
     var allowsDelegation = false
+    // Only an accepted proposal on this attempt can establish this fact.
+    // Checkpoint completion, a grant or a missing report cannot do so.
+    var choseDirectAnswer = false
     private var reasoningOnly = false
     var omissions = [String]()
     private(set) var relatedOriginals = [UUID]()

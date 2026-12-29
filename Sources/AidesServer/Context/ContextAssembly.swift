@@ -467,10 +467,12 @@ extension TurnSession {
             """
         } else if !lookup, request.permitsSubagents {
             let message = SubagentMessage(base.currentMessage.text)
-            if !message.canProject {
+            if choseDirectAnswer {
+                instructions += "\nThe host confirms the planner had the option to delegate and chose to answer directly. No subtasks ran. If the user requested independent checks, say you chose to answer alone. Do not say delegation was unavailable. Do not imitate other assistants."
+            } else if !message.canProject {
                 instructions += "\nThe host could not safely separate the sources and shared conditions. No independent checks are available. Say you are answering alone. Compare the originals yourself if possible. For independent checks, suggest putting shared requirements before the separately labelled sources."
             } else if !message.menu.isEmpty {
-                instructions += "\nNo independent check reports are available. If independent checks were requested, say you are answering alone. Do not role-play separate assistants."
+                instructions += "\nNo independent check reports accompany this reply. If independent checks were requested, say you are answering alone. Do not invent a reason or role-play separate assistants."
             }
         }
         let input = ModelContext(applicationInstructions: instructions,

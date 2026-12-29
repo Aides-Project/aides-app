@@ -301,6 +301,12 @@ struct TurnPreparation: Sendable {
                     phase = .searching
                 } else {
                     let facts = try await turn.evaluate(result.output.text, latest: latestState)
+                    if facts.answer {
+                        let menu = staged.subagentMenu
+                        turn.choseDirectAnswer = !menu.isEmpty &&
+                            plan.input.applicationInstructions.hasSuffix(menu) &&
+                            (try? SubagentProtocol.object(result.output.text)) == ["action": .string("answer")]
+                    }
                     phase = decision.observe(facts)
                     if facts.missing > 0 { reason = .insufficientEvidence }
                 }
