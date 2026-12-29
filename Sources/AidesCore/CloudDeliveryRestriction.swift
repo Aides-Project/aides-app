@@ -175,7 +175,7 @@ public enum CloudDeliveryRestriction {
             #"\#(boundary)(?:连)?\#(other)(?:上)?(?:也)?\#(refusal)\#(transfer)"#,
             #"(?:\#(item)|原稿|正文|记录|备注)[^,，]{0,16}(?:请|须|必须|只能|应当)?(?:留|保留|存放)在\#(place)"#,
             #"(?:\#(item)|原稿|正文|记录|备注)[^,，]{0,16}\#(refusal)(?:离开|出)(?:这里|\#(place))"#,
-            #"(?:只|仅)(?:能|准|可|允许|同意|授权|限)?(?:用|在|让|由|使用|交给)?\s*\#(place)(?:自己|上|来|的模型|上的模型|上运行的模型){0,2}\s*(?:\#(computation)|读|做|生成|提取|[，,]|$)"#,
+            #"(?:只|仅)(?:能|准|可|允许|同意|授权|限)?(?:用|在|让|由|使用|交给)?\s*\#(place)\s*(?:自己|上|来|的模型|上的模型|上运行的模型){0,2}\s*(?:\#(computation)|读|做|生成|提取|[，,]|$)"#,
             #"\#(boundary)(?:请)?(?:全程|全部|所有)?(?:处理|计算|操作|工作|分析|推理)?(?:都|须|必须)?在\#(place)(?:上)?(?:做|完成|进行|计算|生成|处理|提取|读|总结|分析|核对)"#,
             #"\#(request)(?:use (?:only )?|\#(use)\b[^,]{0,72}?\b(?:on |with |using ))\#(origin)(?: (?:only|alone))?(?:\s*[,]|$)"#,
             #"\b(?:only \#(origin) (?:may|can|should|must) \#(use)|(?:only on|on) \#(origin) (?:only|alone))\b"#,
@@ -198,7 +198,7 @@ public enum CloudDeliveryRestriction {
         let access = includingCloud ? #"(?:internet|network|cloud)"# : #"(?:internet|network)"#
         let outbound = includingCloud ? #"(?:上传|上云)"# : #"上传(?!\s*(?:到|至)?\s*云)"#
         let no = #"(?:请勿|不要|禁止|不许|不准|不得|别|不能|不可以|不可|不再|避免|不允许|不同意|拒绝|严禁|切勿|勿|不(?=上传|上云))\s*(?:再)?\s*"#
-        let action = #"(?:请求|调用?|联系|交给|发往|发送?[到给]?|传[到给]?|上传[到至]?|用|使用|访问|提交|走|上|连接)"#
+        let action = #"(?:请求|调用?|联系|交给|发往|发送?[到给]?|传[到给]?|上传[到至给]?|用|使用|访问|提交|走|上|连接)"#
         // A named service or account is a destination only when governed
         // by a transfer or invocation, not a ban on mentioning the name.
         let recipient = #"(?:my |your |the |any |a |an )?(?:\#(provider)|\#(remote))"#

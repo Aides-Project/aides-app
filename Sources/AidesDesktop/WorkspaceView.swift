@@ -35,6 +35,7 @@ struct WorkspaceView: View {
     // Window-local only. Never restore withheld text as a queued follow-up.
     @ViewState private var comparisonOriginals: [UUID: [ComparisonOriginal]] = [:]
     @ViewState private var comparisonGuards: [UUID: ComparisonDraftGuard] = [:]
+    @ViewState private var deviceBoundDrafts = Set<UUID>()
     @ViewState private var draftDestinations: [UUID: ChatView.DraftDestination] = [:]
     @ViewState private var draftAttachments: [UUID: [ChatFileAttachment]] = [:]
     @ViewState private var unsentChats: [DraftChatLocation: Chat] = [.home: DraftChatLocation.home.makeChat()]
@@ -662,6 +663,7 @@ struct WorkspaceView: View {
             homeProject = nil
             homeReview.clear()
             draftDestinations.removeAll()
+            deviceBoundDrafts.removeAll()
             draftAttachments.removeAll()
             unsentChats = [.home: DraftChatLocation.home.makeChat()]
             createdChatIDs.removeAll()
@@ -908,12 +910,18 @@ struct WorkspaceView: View {
             guard let original, comparison.matchesOriginal(original), message.utf8.elementsEqual(comparison.text.utf8)
             else { workspace.error = ChatComparisonReview.changed; return }
         }
+        guard approval.thisMacOnly == deviceBoundDrafts.contains(pendingChat.id) else { return }
+        if approval.thisMacOnly && !workspace.runsOnThisMac(model.kind) {
+            workspace.error = workspace.locationConflict
+            return
+        }
         let request = ChatRequest.opening(message, in: pendingChat,
             id: createdChatIDs[pendingChat.id] ?? pendingChat.id,
             selection: approval.whole?.choice ?? selection, attached: !attachments.isEmpty)
         guard let id = await workspace.createChat(request),
               workspace.workspaceResetRevision == revision else { return }
         if id != pendingChat.id { createdChatIDs[pendingChat.id] = id }
+        guard approval.thisMacOnly == deviceBoundDrafts.contains(pendingChat.id) else { return }
         if reviewed {
             guard (comparisonGuards[pendingChat.id] ?? ComparisonDraftGuard()) == protection,
                   let current = drafts[pendingChat.id], protection.accepts(approval, original: current),
@@ -949,6 +957,10 @@ struct WorkspaceView: View {
             draftDestinations[id] = intended
         }
         if files.map(\.id) != attachments.map(\.id) { draftAttachments[id] = files }
+        if deviceBoundDrafts.remove(pendingChat.id) != nil,
+           drafts[id]?.isEmpty == false || draftAttachments[id]?.isEmpty == false {
+            deviceBoundDrafts.insert(id)
+        }
         createdChatIDs.removeValue(forKey: pendingChat.id)
         unsentChats[destination] = destination.makeChat()
         if navigation.location == destination.location, navigation.page == .compose(destination) {
@@ -1243,6 +1255,9 @@ struct WorkspaceView: View {
             ) : .constant([]),
             composition: composition,
             draftDestination: edit == nil ? Binding(get: { draftDestinations[chat.id] }, set: { draftDestinations[chat.id] = $0 }) : nil,
+            modelHere: edit == nil ? Binding(get: { deviceBoundDrafts.contains(chat.id) }, set: { enabled in
+                if enabled { deviceBoundDrafts.insert(chat.id) } else { deviceBoundDrafts.remove(chat.id) }
+            }) : .constant(false),
             comparisonOriginals: Binding(get: { comparisonOriginals[chat.id, default: []] },
                                          set: { comparisonOriginals[chat.id] = $0 }),
             comparisonGuard: edit == nil ? Binding(get: { comparisonGuards[chat.id] ?? ComparisonDraftGuard() },

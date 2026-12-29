@@ -7,6 +7,8 @@ import Observation
 struct ChatSubmissionApproval: Equatable {
     let version: UUID?
     let draft: ApprovalMode?
+    // Per-send client constraint. Never encoded as a server permission.
+    var thisMacOnly = false
     var comparison: ChatComparisonGrant? = nil
     var whole: ChatWholeGrant? = nil
     var shared: ChatSharedSubagentGrant? = nil
@@ -1353,7 +1355,7 @@ final class Workspace {
 
     private func submitMessage(in id: UUID, from source: UUID, _ input: MessageRequest,
                                comparison: ChatComparisonGrant?, whole: ChatWholeGrant?,
-                               shared: ChatSharedSubagentGrant?) async throws {
+                               shared: ChatSharedSubagentGrant?, thisMacOnly: Bool) async throws {
         let session = try authenticated()
         guard let device = session.credential?.deviceID, let chat = state.chats.first(where: { $0.id == id }) else {
             throw ServerError.invalidResponse
@@ -1435,7 +1437,7 @@ final class Workspace {
             throw ServerError.response(status: 409, message: ChatComparisonReview.changed)
         }
         let localSolo = try await localSoloAction(session, chat: chat, source: source, input: input)
-        try checkProcessing(input.text, route: input.expectedRoute)
+        try checkProcessing(input.text, route: input.expectedRoute, thisMacOnly: thisMacOnly)
         var body = input
         body.requestID = attempt.requestID
         pendingSends[id] = PendingSend(attempt: attempt, comparison: comparison != nil || whole != nil || shared != nil,
@@ -1558,22 +1560,35 @@ final class Workspace {
     // The selected provider runs on the workspace host, which may be
     // another Mac. Apply the same veto to the review and to the actual
     // outbound payload, including retries after a receipt readback.
-    func processingIssue(_ text: String, provider: ProviderKind) -> String? {
+    func runsOnThisMac(_ provider: ProviderKind) -> Bool {
+        isLocalMode && provider.isLocal
+    }
+
+    var locationConflict: String {
+        isLocalMode
+            ? ccText("Draft kept. Choose a model that runs on this Mac.",
+                     "草稿已保留。请选择能在这台 Mac 上运行的模型。")
+            : ccText("Draft kept. This paired workspace runs models on another Mac or in the cloud.",
+                     "草稿已保留。这个配对工作区的模型在另一台 Mac 或云端运行。")
+    }
+
+    func processingIssue(_ text: String, provider: ProviderKind, thisMacOnly: Bool = false) -> String? {
+        if thisMacOnly && !runsOnThisMac(provider) { return locationConflict }
         guard CloudDeliveryRestriction.preventsSubmission(of: text, to: provider, localHost: isLocalMode)
         else { return nil }
         return ccText("Draft kept. Check where this message can be processed or use a local model on this Mac.",
                       "草稿已保留。请核对允许处理这条消息的位置，或使用这台 Mac 上的本地模型。")
     }
 
-    private func checkProcessing(_ text: String, route: ChatModelRoute) throws {
-        if let issue = processingIssue(text, provider: route.kind) {
+    private func checkProcessing(_ text: String, route: ChatModelRoute, thisMacOnly: Bool) throws {
+        if let issue = processingIssue(text, provider: route.kind, thisMacOnly: thisMacOnly) {
             throw ServerError.response(status: 400, message: issue)
         }
     }
 
     func sendFollowUp(_ text: String, to target: ChatFollowUpTarget, mode: ChatFollowUpMode,
                       review: ChatFollowUpReview? = nil, retryID: UUID? = nil,
-                      homeDraft: HomeTaskDraft? = nil,
+                      homeDraft: HomeTaskDraft? = nil, thisMacOnly: Bool = false,
                       offer: ((FollowUpAlternative) -> Void)? = nil) async -> Bool {
         var sent = false
         await perform {
@@ -1586,7 +1601,7 @@ final class Workspace {
                   let chat = state.chats.first(where: { $0.id == id }),
                   !nameDrafts.contains(id), turnSelections[id] == nil, projectSelections[id] == nil, files.targets[id] == nil,
                   target.current(in: self) else { throw changed }
-            try checkProcessing(message, route: target.route)
+            try checkProcessing(message, route: target.route, thisMacOnly: thisMacOnly)
             guard ModelContent.classify(message) == .ordinary else {
                 throw ServerError.response(status:400, message:L10n.text("Follow-ups are unavailable for this task or message."))
             }
@@ -1619,7 +1634,7 @@ final class Workspace {
                 attempt.editor = homeDraft
                 homeDraft?.pending = attempt.id
             }
-            try checkProcessing(message, route: target.route)
+            try checkProcessing(message, route: target.route, thisMacOnly: thisMacOnly)
             let body = target.request(attempt.id, mode:mode, text:message, review:review)
             pendingFollowUps[id] = attempt
             do {
@@ -1671,7 +1686,8 @@ final class Workspace {
                   ChatSendCheck.attachments(attachments, model: model) == nil else {
                 throw ChatModelProblem.changed
             }
-            try checkProcessing(message, route: route)
+            let thisMacOnly = approval?.thisMacOnly == true
+            try checkProcessing(message, route: route, thisMacOnly: thisMacOnly)
             let staged = turnSelections[source]
             let comparison = approval?.comparison
             let whole = approval?.whole
@@ -1766,7 +1782,7 @@ final class Workspace {
                         ? turnSelections[source]?.preferenceRevision : nil,
                     attachments: attachments.isEmpty ? nil : attachments, operation: operation, expectedRoute: route, targetDevice:files.targets[source],
                     expectedApproval: version, sensitiveReply: consent
-                ), comparison: comparison, whole: whole, shared: shared
+                ), comparison: comparison, whole: whole, shared: shared, thisMacOnly: thisMacOnly
             )
             let kept = attachments.filter { $0.keepSnapshot == true }
             if !kept.isEmpty {

@@ -100,6 +100,8 @@ struct MessageLocationTests {
             let target = try #require(ChatFollowUpTarget(task: peer.task, chat: peer.chat, state: workspace.state,
                 workspaceID: workspace.currentWorkspaceID, route: route))
             try #require(target.allows(mode) && !workspace.isLocalMode && route.kind.isLocal)
+            let refused = await workspace.sendFollowUp(Example.plain.question, to: target, mode: mode, thisMacOnly: true)
+            #expect(!refused && peer.attempts.isEmpty && workspace.error == workspace.locationConflict)
             let sent = await workspace.sendFollowUp(Example.device.question, to: target, mode: mode)
             #expect(!sent && peer.attempts.isEmpty)
             #expect(workspace.pendingFollowUps[peer.chat.id] == nil)
@@ -135,6 +137,12 @@ struct MessageLocationTests {
             let opening = ChatRequest.opening(restricted, in: peer.chat, id: id, selection: nil, attached: true)
             #expect(opening.title != restricted && !opening.automaticallyTitle)
             #expect(!target.permitsOriginal(restricted, localHost: workspace.isLocalMode))
+            var approval = workspace.submissionApproval(for: peer.chat)
+            approval.thisMacOnly = true
+            let local = await workspace.send(Example.plain.question, in: id, modelID: peer.model.id,
+                                             approveCloud: false, attachments: files, approval: approval)
+            #expect(!local && peer.initialBodies.isEmpty && peer.contextRequests == 0)
+            #expect(workspace.error == workspace.locationConflict && workspace.pendingSubmission(in: id) == nil)
             let rejected = await workspace.send(restricted, in: id, modelID: peer.model.id, approveCloud: false,
                                                   attachments: files)
             #expect(!rejected && peer.initialBodies.isEmpty && peer.contextRequests == 0)
@@ -150,6 +158,9 @@ struct MessageLocationTests {
             try #require(!lost && peer.initialSubmissions == [pending])
             let previousReads = peer.readFailures
             let options = peer.contextRequests
+            let switched = await workspace.send(plain, in: id, modelID: peer.model.id, approveCloud: false,
+                                                approval: approval)
+            #expect(!switched && peer.initialSubmissions == [pending] && peer.readFailures == previousReads)
             let edited = await workspace.send(restricted, in: id, modelID: peer.model.id, approveCloud: false)
             let attached = await workspace.send(restricted, in: id, modelID: peer.model.id, approveCloud: false,
                                                  attachments: files)
@@ -220,7 +231,7 @@ extension MessageLocationTests {
     }
 
     private func measure(_ input: Input, here: Bool, cloud: Bool, only: Bool,
-                         rejectAtPeer: Bool = false) async throws -> Counts {
+                         rejectAtPeer: Bool = false, thisMacOnly: Bool = false) async throws -> Counts {
         let peer = try FollowWindowPeer(cloud: cloud)
         defer { peer.close() }
         if !cloud {
@@ -250,8 +261,11 @@ extension MessageLocationTests {
                 selected.messageOnly = true
                 workspace.turnSelections[id] = selected
             }
-            let veto = workspace.processingIssue(input.question, provider: target.route.kind)
-            let accepted = await workspace.send(input.question, in: id, modelID: peer.model.id, approveCloud: cloud)
+            var approval = workspace.submissionApproval(for: peer.chat)
+            approval.thisMacOnly = thisMacOnly
+            let veto = workspace.processingIssue(input.question, provider: target.route.kind, thisMacOnly: thisMacOnly)
+            let accepted = await workspace.send(input.question, in: id, modelID: peer.model.id, approveCloud: cloud,
+                                                approval: thisMacOnly ? approval : nil)
             let count = peer.initialBodies.count
             struct Body: Decodable { let text: String; let expectedRoute: ChatModelRoute }
             var same: Bool?
@@ -272,6 +286,38 @@ extension MessageLocationTests {
                           messageOnly: only, bodyPosts: count, accepted: accepted, decision: decision,
                           hostFinal: count == 0 ? "notSubmitted" : "unknown", sameBytes: same,
                           retainedSelection: workspace.turnSelections[id]?.messageOnly == true)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func explicitDeviceSelection(_ only: Bool) async throws {
+        for text in [Example.plain.question, Example.quoted.question] {
+            for (here, cloud) in [(true, false), (false, false), (true, true), (false, true)] {
+                let row = try await measure(.init(id: "explicit", question: text),
+                                            here: here, cloud: cloud, only: only, thisMacOnly: true)
+                if here && !cloud {
+                    #expect(row.bodyPosts == 1 && row.accepted && row.sameBytes == true)
+                } else {
+                    #expect(row.bodyPosts == 0 && !row.accepted && row.decision == "clientRestriction")
+                    #expect(row.retainedSelection == only)
+                }
+            }
+        }
+    }
+
+    @Test func deviceAndOfflineHostAreDifferentRestrictions() {
+        for text in ["请只让当前这台 Mac 自己分析。", "Keep these pages on this computer.",
+                     "Only this laptop may read my notes.", "请别转给配对主机。"] {
+            #expect(CloudDeliveryRestriction.preventsSubmission(of: text, to: .mlx, localHost: false))
+            #expect(CloudDeliveryRestriction.preventsSubmission(of: text, to: .openAI, localHost: true))
+        }
+        for text in ["请用离线模型，别上传给在线服务。", "Use a local model. Never send it to a cloud provider."] {
+            #expect(!CloudDeliveryRestriction.preventsSubmission(of: text, to: .mlx, localHost: false))
+            #expect(CloudDeliveryRestriction.preventsSubmission(of: text, to: .openAI, localHost: true))
+        }
+        for text in ["请翻译「仅在这台电脑处理」", "What does ‘use this computer only’ mean?",
+                     "Tell me about the software on this computer."] {
+            #expect(!CloudDeliveryRestriction.preventsSubmission(of: text, to: .openAI, localHost: false))
         }
     }
 

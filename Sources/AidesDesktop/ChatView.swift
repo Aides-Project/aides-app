@@ -9,6 +9,12 @@ struct ChatView: View {
     @Binding var draftAttachments: [ChatFileAttachment]
     let composition: Composition?
     var draftDestination: Binding<DraftDestination?>? = nil
+    var modelHere: Binding<Bool>? = nil
+    @ViewState private var localModelHere = false
+    private var deviceOnly: Binding<Bool> { modelHere ?? $localModelHere }
+    private var locationBlocked: Bool {
+        deviceOnly.wrappedValue && !(selectedModel.map { workspace.runsOnThisMac($0.kind) } ?? false)
+    }
     var comparisonOriginals: Binding<[ComparisonOriginal]>? = nil
     var comparisonGuard: Binding<ComparisonDraftGuard>? = nil
     @ViewState private var localGuard = ComparisonDraftGuard()
@@ -676,20 +682,10 @@ struct ChatView: View {
                 .onChange(of: draft) { textRequest = nil; rejectedFollowUp = nil }
                 .padding(.vertical, 4)
                 .padding(.horizontal, 3)
-            if modelPrompt == .ready, let selectedModel, homeEdit == nil || target != nil,
-               homeEdit != nil || !selectedModel.kind.isLocal || !workspace.isLocalMode {
-                let destination = selectedModel.kind.isLocal ? ModelHost.label(workspace) :
-                    workspace.state.billingLabel(for: selectedModel)
-                Label {
-                    Text(verbatim: selectedModel.kind.isLocal ?
-                        ccText("Local model on \(destination)", "本地模型运行于\(destination)") :
-                        ccText("Send to \(destination) in the cloud", "发送到云端 \(destination)"))
-                } icon: {
-                    Image(systemName: selectedModel.kind.isLocal ? "desktopcomputer" : "cloud")
-                }
-                .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("chat-model-destination")
+            if modelPrompt == .ready, let selectedModel, homeEdit == nil || target != nil {
+                modelDestination(selectedModel, canChoose: idle)
+            } else if deviceOnly.wrappedValue {
+                thisMacToggle
             }
             ChatComposerToolbar(minimumModelWidth: typography.uiSize * 7.5) {
                 HStack(spacing: 2) {
@@ -712,6 +708,54 @@ struct ChatView: View {
                 }
             }
         }
+    }
+
+    private var thisMacToggle: some View {
+        Toggle(isOn: deviceOnly) {
+            Text(verbatim: ccText("Run this message’s model on this Mac only", "本条模型仅在这台 Mac 运行"))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .toggleStyle(.checkbox)
+        .desktopUIFont(.caption)
+        .disabled(workspace.isWorking || sendingFollowUp)
+        .accessibilityIdentifier("chat-model-this-mac-only")
+    }
+
+    private func modelDestination(_ model: ModelProfile, canChoose: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 14) {
+                    destinationLabel(model)
+                    if homeEdit == nil { thisMacToggle }
+                }.fixedSize(horizontal: true, vertical: false)
+                VStack(alignment: .leading, spacing: 5) {
+                    destinationLabel(model)
+                    if homeEdit == nil { thisMacToggle }
+                }
+            }
+            if locationBlocked {
+                Text(verbatim: workspace.locationConflict)
+                    .desktopUIFont(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("chat-model-location-conflict")
+                if canChoose && workspace.isLocalMode && availableModels.contains(where: { $0.kind.isLocal }) {
+                    Button(ccText("Choose a local model", "选择本机模型")) { showModelPicker() }
+                        .buttonStyle(.link)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func destinationLabel(_ model: ModelProfile) -> some View {
+        Label {
+            Text(verbatim: workspace.modelDestination(model))
+        } icon: {
+            Image(systemName: model.kind.isLocal ? "desktopcomputer" : "cloud")
+        }
+        .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityIdentifier("chat-model-destination")
     }
 
     private func showModelPicker() {
@@ -1060,14 +1104,14 @@ struct ChatView: View {
     }
 
     private var canSendDraft: Bool {
-        homeEdit == nil && workspace.isConnected && !workspace.isConnectionBusy && workspace.connectionError == nil &&
+        !locationBlocked && homeEdit == nil && workspace.isConnected && !workspace.isConnectionBusy && workspace.connectionError == nil &&
             workspace.pendingFollowUps[chat.id] == nil && interruptedSubmission == nil && !draftNeedsReview &&
             !workspace.isWorking && pendingReply == nil && !sendingFollowUp && !isPickingFiles && !draft.trimmed.isEmpty &&
             modelPrompt == .ready && contextReady && attachmentWarning == nil && !staleProjectCheck
     }
 
     private func canSendFollowUp(retryID: UUID?) -> Bool {
-        workspace.pendingFollowUps[chat.id]?.id == retryID && interruptedSubmission == nil && !draftNeedsReview &&
+        !locationBlocked && workspace.pendingFollowUps[chat.id]?.id == retryID && interruptedSubmission == nil && !draftNeedsReview &&
             !sendingFollowUp && !workspace.isWorking && ChatSession(workspace) != nil &&
             plainTextOnly && !draft.trimmed.isEmpty
     }
@@ -1078,7 +1122,7 @@ struct ChatView: View {
               canSendFollowUp(retryID: retryID), followUpReview == nil, let session = ChatSession(workspace),
               editor.field?.hasMarkedText() != true else { return }
         if let event = NSApp.currentEvent, event.type == .keyDown && event.isARepeat { return }
-        if let issue = workspace.processingIssue(draft, provider: target.route.kind) {
+        if let issue = workspace.processingIssue(draft, provider: target.route.kind, thisMacOnly: deviceOnly.wrappedValue) {
             workspace.error = issue
             return
         }
@@ -1104,20 +1148,22 @@ struct ChatView: View {
     private func submitFollowUp(to target: ChatFollowUpTarget, mode: ChatFollowUpMode, session: ChatSession,
                                 review: ChatFollowUpReview? = nil, retryID: UUID? = nil) {
         let original = draft
+        let here = deviceOnly.wrappedValue
         sendingFollowUp = true
         rejectedFollowUp = nil
         Task {
             defer { sendingFollowUp = false }
-            guard session == ChatSession(workspace), plainTextOnly else { return }
+            guard session == ChatSession(workspace), here == deviceOnly.wrappedValue, plainTextOnly else { return }
             var offer: Workspace.FollowUpAlternative?
             let accepted = await workspace.sendFollowUp(original, to: target, mode: mode, review: review,
-                                                        retryID: retryID, homeDraft: homeDraft) {
+                                                        retryID: retryID, homeDraft: homeDraft, thisMacOnly: here) {
                 offer = $0
             }
             guard draft == original else { return }
             if accepted {
                 guard homeDraft == nil || homeDraft?.pending != nil else { return }
                 draft = ""
+                if here { deviceOnly.wrappedValue = false }
                 if homeEdit != nil { finishHomeEdit(true) }
             } else if workspace.pendingFollowUps[chat.id] == nil { rejectedFollowUp = (target, offer) }
         }
@@ -1154,7 +1200,7 @@ struct ChatView: View {
     }
 
     private var canPreviewChecks: Bool {
-        homeEdit == nil && pendingReply == nil && !draftNeedsReview && chat.archivedAt == nil &&
+        !locationBlocked && homeEdit == nil && pendingReply == nil && !draftNeedsReview && chat.archivedAt == nil &&
             !protection.wrappedValue.active && workspace.pendingFollowUps[chat.id] == nil &&
             workspace.canUseMessageOnly(in: chat.id, attached: !draftAttachments.isEmpty)
     }
@@ -1180,7 +1226,7 @@ struct ChatView: View {
               let selectedModel else { return }
         var choice = inlineChoice
         inlineChoice.clear()
-        if let issue = workspace.processingIssue(draft, provider: selectedModel.kind) {
+        if let issue = workspace.processingIssue(draft, provider: selectedModel.kind, thisMacOnly: deviceOnly.wrappedValue) {
             workspace.error = issue
             return
         }
@@ -1263,7 +1309,9 @@ struct ChatView: View {
         submitDraft(approval)
     }
 
-    private func submitDraft(_ approval: ChatSubmissionApproval) {
+    private func submitDraft(_ permission: ChatSubmissionApproval) {
+        var approval = permission
+        approval.thisMacOnly = deviceOnly.wrappedValue
         let marker = protection.wrappedValue
         guard canSendDraft, marker.accepts(approval, original: draft),
               let selectedModel, let session = ChatSession(workspace) else { return }
@@ -1274,7 +1322,8 @@ struct ChatView: View {
         let chatID = chat.id
         let reviewed = ChatReviewBaseline(workspace.turnSelections[chatID])
         Task {
-            guard ChatSession(workspace) == session, canSendDraft, original.utf8.elementsEqual(draft.utf8),
+            guard ChatSession(workspace) == session, canSendDraft, approval.thisMacOnly == deviceOnly.wrappedValue,
+                  original.utf8.elementsEqual(draft.utf8),
                   reviewed.matches(workspace.turnSelections[chatID]),
                   marker == protection.wrappedValue, marker.accepts(approval, original: draft) else { return }
             if let composition {
@@ -1291,6 +1340,9 @@ struct ChatView: View {
                 }
                 if marker == protection.wrappedValue, draft.utf8.elementsEqual(original.utf8) {
                     draft = ""
+                    if approval.thisMacOnly && draftAttachments.map(\.id) == attachments.map(\.id) {
+                        deviceOnly.wrappedValue = false
+                    }
                     if marker.active { protection.wrappedValue.release() }
                 }
                 if draftAttachments.map(\.id) == attachments.map(\.id) { draftAttachments = [] }
