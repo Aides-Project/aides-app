@@ -1199,6 +1199,41 @@ struct SubscriptionHistoryReplayTests {
         }
     }
 
+    @Test func distinguishLaterWithdrawalFromANeighbouringName() async throws {
+        let zh = [["我暂定松塔剧场的侧门颜色用银灰，等我确认。", "明白。"],
+                  ["松塔剧场的侧门颜色最后选深蓝，先不要下单。", "好的。"]]
+        let en = [["At Cedar Theatre, I tentatively chose silver for the side entrance.", "OK."],
+                  ["At Cedar Theatre, I picked navy for the side entrance.", "OK."]]
+        let askZH = "请核对松塔剧场的侧门颜色，我最后亲自选定的是什么？订单提交了吗？"
+        let askEN = "What did I personally choose for the side entrance at Cedar Theatre? Did I place the order?"
+        let withdraw = "松塔剧场关于侧门颜色的决定先取消，暂时没有最终选择。"
+        let scenarios: [(String, Bool)] = [
+            (withdraw, true),
+            ("松塔剧场最后选米白，这是侧门颜色的新决定。", true),
+            ("西松塔剧场的侧门颜色最后选嫩绿。", false),
+            ("松塔剧场新区的侧门颜色最后选金黄。", false),
+            ("松塔剧场的后门颜色最后选米色。", false),
+            ("At West Cedar Theatre, I picked red for the side entrance.", false),
+            ("At Cedar Theatre Annex, I picked green for the side entrance.", false),
+            ("At Cedar Theatre, I chose red for the front entrance.", false),
+            ("At Willow Theatre, I chose red for the side entrance.", false),
+            ("I withdraw the side entrance decision for Cedar Theatre. Nothing is settled.", true)
+        ]
+        let filler = Array(repeating: ["换个数字。","订单已经提交。"], count: 3)
+        for (index, scenario) in scenarios.enumerated() {
+            let (update, include) = scenario
+            let english = update.first?.isASCII == true
+            let story = Story(id: .number(index), turns: (english ? en : zh) + filler + [[update,"OK."]] +
+                              filler + filler + filler, ask: english ? askEN : askZH, peer: true)
+            let raw = try await replay(story, window: 32768, text: false, lookup: true)
+            let data = try #require(JSONSerialization.jsonObject(with: raw) as? [String: Any])
+            let sent = try #require(data["sent"] as? [Int])
+            #expect(data["ok"] as? Bool == true && data["executionWireMatches"] as? Bool == true)
+            #expect(sent.filter { $0 < 12 } == (include ? [0,1,2,3,10,11] : [0,1,2,3]), "scenario \(index)")
+            #expect(sent.count <= 12 && data["calls"] as? Int == 1)
+        }
+    }
+
     @Test func namedCorrectionsAndExclusionsReachTheReceiverSeparately() async throws {
         let background = (1...14).map { ["天气记录" + String($0), "阴天。"] }
         let setup = [["白桦码头的船周一出发。", "知道了。"],
