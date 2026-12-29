@@ -62,11 +62,13 @@ package struct HomeResearchSummary: Identifiable, Codable, Equatable, Sendable {
     package let contextRevision: Int
     package let status: WorkStatus
     package let dispatched: Bool
+    package let outcomeUnknown: Bool?
     package let updatedAt: Date
 
     package init(reference: HomeResearchReference, chatID: UUID, chatTitle: String,
                  inputMessageID: UUID, route: ChatModelRoute, contextRevision: Int,
-                 status: WorkStatus, dispatched: Bool, updatedAt: Date, questionTitle: String = "") {
+                 status: WorkStatus, dispatched: Bool, updatedAt: Date, questionTitle: String = "",
+                 outcomeUnknown: Bool? = nil) {
         self.questionTitle = questionTitle
         self.reference = reference
         self.chatID = chatID
@@ -76,6 +78,7 @@ package struct HomeResearchSummary: Identifiable, Codable, Equatable, Sendable {
         self.contextRevision = contextRevision
         self.status = status
         self.dispatched = dispatched
+        self.outcomeUnknown = outcomeUnknown
         self.updatedAt = updatedAt
     }
 }

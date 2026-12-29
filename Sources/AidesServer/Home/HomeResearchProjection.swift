@@ -43,6 +43,16 @@ extension ServerState {
         let grant: HomeResearchGrant
     }
 
+    /// A compact label only. Never treat it as the evidence or send it to a model.
+    static func researchTitle(_ question: String) -> String {
+        let prefix = question.prefix(108)
+        guard prefix.endIndex != question.endIndex else { return question }
+        if let space = prefix.suffix(32).lastIndex(where: \.isWhitespace) {
+            return String(prefix[..<space]) + "…"
+        }
+        return String(prefix) + "…"
+    }
+
     private func researchRecord(_ ref: HomeResearchReference, device: UUID) throws -> Record {
         try requirePairedDevice(device)
         guard workspaceID == ref.workspaceID, let offset = homeRunOffset(ref.taskID),
@@ -52,7 +62,8 @@ extension ServerState {
     }
 
     private func researchRecord(_ run: Run, pin: ContextRequest) throws -> Record {
-        guard let grant = pin.homeResearch, let request = run.submissionID, run.submissionDigest == grant.digest,
+        guard homeAgent?.settings.enabled != false, let grant = pin.homeResearch,
+              let request = run.submissionID, run.submissionDigest == grant.digest,
               researchSourceAvailable(pin), let chat = app.chats.first(where: { $0.id == run.chatID && $0.archivedAt == nil }),
               pin.accepts(try resolve(chat)), let accepted = try? run.acceptedInput(in: chat, request: pin),
               context.traces[run.id]?.restricted == true else { throw Abort(.notFound) }
@@ -69,7 +80,8 @@ extension ServerState {
         let summary = HomeResearchSummary(reference: reference, chatID: chat.id, chatTitle: chat.title,
             inputMessageID: run.inputMessageID, route: grant.route, contextRevision: pin.scope.revision,
             status: run.status, dispatched: call?.dispatchedAt != nil, updatedAt: run.updatedAt,
-            questionTitle: String(accepted.message.text.prefix(40)))
+            questionTitle: Self.researchTitle(accepted.message.text),
+            outcomeUnknown: researchFailureReason(for: run) == .deliveryUnknown)
         return Record(summary: summary, chat: chat, input: accepted.index, grant: grant)
     }
 }

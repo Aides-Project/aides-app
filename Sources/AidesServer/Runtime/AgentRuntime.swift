@@ -388,11 +388,20 @@ actor AgentRuntime {
         do {
             return try await gateway.store.update { state in
                 if self.claim.isHomeResearch {
-                    let sent = state.context.calls.values.contains {
-                        $0.taskID == self.claim.run.id && $0.purpose == .reply && $0.dispatchedAt != nil
+                    let reason: String
+                    if let id = state.context.requests[self.claim.run.id]?.homeResearch?.replyCallID,
+                       state.context.calls[id]?.dispatchedAt != nil {
+                        // Only a definite failure can disambiguate a dispatch
+                        // with no saved output. A broken stream cannot.
+                        switch error as? ModelExecutionError {
+                        case .rejected, .inputLimit, .outputLimit, .rateLimited, .unauthorized:
+                            reason = Run.researchResponseFailed
+                        default:
+                            reason = "Research dispatch began, but no report could be verified."
+                        }
+                    } else {
+                        reason = "The research question could not be sent."
                     }
-                    let reason = sent ? "Research dispatch began, but no report could be verified."
-                                      : "The research question could not be sent."
                     try state.stopReply(self.claim, status: .failed, reason: reason)
                     return WorkStatus.failed
                 }

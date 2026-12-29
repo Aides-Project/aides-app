@@ -120,8 +120,10 @@ extension ServerState {
               researchSourceAvailable(pin) else { throw Abort(.conflict) }
     }
 
+    // Home may stop following an accepted request. The ordinary run still
+    // depends on its own source, device and model authorization.
     func researchSourceAvailable(_ pin: ContextRequest) -> Bool {
-        homeAgent?.settings.enabled != false && pin.scope.workspaceID == workspaceID &&
+        pin.scope.workspaceID == workspaceID &&
             !homeMemoryPaused(pin.scope) && pin.scope.areaID.map({ components.pausedAreas?.contains($0) }) != true &&
             context.forgotten[pin.origin] == nil && includesOriginal(pin.origin, through: pin.cutoff)
     }

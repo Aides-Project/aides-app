@@ -4,6 +4,14 @@ import Testing
 @testable import AidesServer
 
 struct HomeResearchStorageTests {
+    @Test func shortLabelsStayIntactAndLongLabelsEndAtAWord() {
+        let short = "The lamps arrive on different dates. Is there a full day to set up?"
+        #expect(ServerState.researchTitle(short) == short)
+        let words = String(repeating: "abcdefg ", count: 20)
+        #expect(ServerState.researchTitle(words).hasSuffix("abcdefg…"))
+        #expect(ServerState.researchTitle(String(repeating: "灯", count: 110)).count == 109)
+    }
+
     @Test func reviewLeaseIsBoundedDeviceSpecificAndSingleUse() throws {
         let now = ContinuousClock.now
         let first = UUID(), second = UUID()
