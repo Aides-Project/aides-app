@@ -11,7 +11,7 @@ struct SubscriptionGuideScopeTests {
     typealias Package = RealComponentFixture.Package
     enum Variation: String, CaseIterable {
         case otherOnly, both, opposite, missingSkillApproval, revokedSkill, revokedConnector
-        case secondBinding, ambiguousBindings, writing
+        case secondBinding, ambiguousBindings, writing, presence, absent
     }
 
     private func writingGuide(_ f: RealComponentFixture) async throws -> UUID {
@@ -73,7 +73,11 @@ struct SubscriptionGuideScopeTests {
             if variation != .otherOnly { selection.approved.append(target) }
             if variation == .ambiguousBindings { selection.approved.append(selected.connector) }
             if [.otherOnly,.both,.opposite].contains(variation) { selection.approved.append(other.connector) }
-            let question = Flagship.Question.unrestricted.text(variation == .opposite ? other.package : table)
+            let checking = variation == .presence || variation == .absent
+            let literal = variation == .absent ? "Absent" : table.titles[0]
+            let noun = table == .tasks ? "任务" : "笔记"
+            let question = checking ? "\(noun)里有没有一条叫 \(literal) 的？" :
+                Flagship.Question.unrestricted.text(variation == .opposite ? other.package : table)
             let input = NewMessage(text:question,modelID:model.id,approveCloud:true,cloudPreferenceRevision:nil,
                 computerObservation:nil,attachments:nil,toolkitResourceID:nil,toolkitMailAccountID:nil,selection:selection)
             let prefix = "GuideScope \(table.rawValue) \(variation.rawValue)"
@@ -130,7 +134,9 @@ struct SubscriptionGuideScopeTests {
                 let source = variation == .revokedSkill ? selected.skill : selected.connector
                 try await f.manage("remove",["binding":.id(source)])
             }
-            let output = try RealComponentFixture.proposal(offer.handle,["offset":.int(0),"limit":.int(2)])
+            var args: [String:CJ] = ["offset":.int(0),"limit":.int(2)]
+            if checking { args["filter"] = .object(["title":.string(literal)]) }
+            let output = try RealComponentFixture.proposal(offer.handle,args)
             do {
                 _ = try await turn.evaluate(output,latest:latest)
                 if shouldRevoke { Issue.record("A stale proposal was not rejected") }
@@ -142,10 +148,12 @@ struct SubscriptionGuideScopeTests {
             #expect(rows.allSatisfy { $0.1["binding"]?.uuid == target })
             for (_,row) in rows {
                 let page = try AppJSON.decoder().decode(RealComponentFixture.Page.self,from:Data(row.field("preview").utf8))
-                #expect(page.ids == (hasTwin ? ["OTHER"] : Array(table.ids.prefix(2))))
+                if checking { #expect(page.ids == (variation == .absent ? [] : [table.ids[0]])) }
+                else { #expect(page.ids == (hasTwin ? ["OTHER"] : Array(table.ids.prefix(2)))) }
             }
             if !shouldRevoke {
-                let saved = try turn.evidence()
+                let bytes = try AppJSON.encoder().encode(turn.evidence())
+                let saved = try AppJSON.decoder().decode(VerifiedEvidence.self,from:bytes)
                 var restored = try await open(claim,recovering:true)
                 try await restored.restore(saved,latest:latest)
                 let reply = try restored.plan(.reply,model:model)
@@ -153,10 +161,27 @@ struct SubscriptionGuideScopeTests {
                 let page = try AppJSON.decoder().decode(RealComponentFixture.Page.self,from:Data(recovered.utf8))
                 let titles = page.items.compactMap { $0["title"]?.text }
                 let references = reply.input.blocks.filter { $0.kind == .reference }
-                #expect(!titles.isEmpty && references.count == 1)
+                #expect(references.count == 1)
                 #expect(!reply.input.blocks.contains { $0.text == recovered })
-                let visible = try JSONDecoder().decode([String:[String]].self,from:Data(try #require(references.first).text.utf8))
-                #expect(visible == ["titles":titles])
+                if checking {
+                    #expect(references.first?.text == (variation == .absent ? #"{"matched":false}"# : #"{"matched":true}"#))
+                    // A stale value or unverified page must never become a
+                    // positive/negative answer or a fallback raw preview.
+                    let list = try #require(turn.catalog.operations.first { $0.binding.id == target })
+                    let predicate = try #require(RecordRestriction(question,direct:question,operations:[list]))
+                    let record = try saved.checked(for:turn.request)
+                    var evidence = try #require(record.operations.first { $0.operation == .read_operation })
+                    let view = CloudListView.presence(predicate)
+                    let missing = #"{"evidence":"incomplete"}"#
+                    let truncated = try view.render(evidence,text:recovered + " ",op:list,planning:false)
+                    #expect(truncated == missing)
+                    evidence.titleRestriction = nil
+                    let unverified = try view.render(evidence,text:recovered,op:list,planning:true)
+                    #expect(unverified == missing)
+                } else {
+                    let visible = try JSONDecoder().decode([String:[String]].self,from:Data(try #require(references.first).text.utf8))
+                    #expect(!titles.isEmpty && visible == ["titles":titles])
+                }
                 #expect(await latest().agentReceipts(claim.run.id).count == 1)
                 print("\(prefix) restored=true")
             }
