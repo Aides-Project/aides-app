@@ -1,0 +1,125 @@
+import Foundation
+
+// A question about one existing record has independent operands. A table
+// named twice has to agree. The field cannot break a tie between owners.
+// Do not interpret a question about past events as current-list evidence.
+extension TitleReadIntent {
+    static func scalar(_ raw: String, lists: [ComponentContextRead]) -> Resolution? {
+        guard raw.utf8.count <= 768 else { return nil }
+        let outer = RecallPolicy.direct(raw)
+        // A named item in a hypothetical or a question about an earlier
+        // action is not a request to inspect the current row. Do not let the
+        // less specific title scanner discard that distinction.
+        if outer.contains(/\b(?:named|called|titled)\b/.ignoresCase()),
+           outer.contains(/^\s*(?:did|had|was|were|if|unless|suppose|assuming|imagine)\b/.ignoresCase()) {
+            return .conflict
+        }
+        var parts = raw.split { "，,。.!！？?;；\n".contains($0) }.map { $0.trimmingCharacters(in: .whitespaces) }
+        guard (1...4).contains(parts.count) else { return nil }
+        if parts.count > 1, parts.last?.lowercased() == "please" { parts.removeLast() }
+        // A repeated output restriction must agree with the requested column.
+        if parts.count == 2,
+           let display = parts[1].wholeMatch(of: /(?:just|only) (?:the )?([a-z_]+)/.ignoresCase()),
+           let base = projected(parts[0]) {
+            return base.column == display.1.lowercased() ? .bound(base) : .conflict
+        }
+        if parts.count == 2,
+           parts[1].wholeMatch(of: /(?:just |only )?(?:tell me|say) (?:if|whether) it exists/.ignoresCase()) != nil,
+           let find = parts[0].wholeMatch(of: /(?:(?:could|can|would) you |please )?(?:find|look for|check) (.+)/.ignoresCase()) {
+            return subject(String(find.1), address: nil, choices: nil)
+        }
+        if parts.count == 2, parts[1].wholeMatch(of: /that(?: is|['’]s) all(?: I need)?/.ignoresCase()) != nil {
+            parts.removeLast()
+        }
+        if parts.count == 1, let read = englishScalar(parts[0]) { return read }
+        return localizedScalar(parts, lists: lists)
+    }
+
+    private static func englishScalar(_ phrase: String) -> Resolution? {
+        let body = phrase.replacing(/^(?:(?:could|can|would) you |please )/.ignoresCase(), with:"")
+        if let alternatives = body.wholeMatch(of: /is (.+) ([a-z_-]+) or ([a-z_-]+)/.ignoresCase()) {
+            let domain = Set([alternatives.2.lowercased(), alternatives.3.lowercased()])
+            guard domain.count == 2 else { return .conflict }
+            return subject(String(alternatives.1), address:nil, choices:domain)
+        }
+        var address: String?
+        var query = body
+        if let scope = body.wholeMatch(of: /(?:check|open|look in) (.+?) and (.+)/.ignoresCase()) {
+            address = String(scope.1)
+            query = String(scope.2)
+        }
+        let action = query.replacing(/^(?:check|see|confirm) (?:whether|if) /.ignoresCase(), with:"")
+        guard let ask = action.wholeMatch(of: /(?:is there|there(?: is|['’]s)|do (?:I|we) have|see) (?:actually )?(.+)/.ignoresCase()) else { return nil }
+        // "There is ..." on its own states a fact. A quoted example cannot
+        // provide an action either.
+        if query == action && action.contains(/^there\b/.ignoresCase()) { return nil }
+        if query == action && action.contains(/^see /.ignoresCase()) && body == phrase { return nil }
+        return subject(String(ask.1), address:address, choices:nil)
+    }
+
+    private static func subject(_ text: String, address: String?, choices: Set<String>?) -> Resolution? {
+        guard let item = text.wholeMatch(of: /(?:a|an|the) ([a-z_-]+) (?:called|named|titled) (.+?)(?: (?:in|on) (.+))?/.ignoresCase()),
+              let title = literal(item.2) else { return nil }
+        let kind = item.1.lowercased()
+        var source: Source = .collection(kind)
+        if let label = item.3.map(String.init) ?? address {
+            guard item.3 == nil || address == nil else { return .conflict }
+            // Only a complete possessive + list construction is a wrapper.
+            // "X's list" and arbitrary provider prefixes remain part of the name.
+            let name: String
+            if let wrapped = label.wholeMatch(of: /(?:my|the) ([a-z0-9 _-]+) (?:list|table)/.ignoresCase()) {
+                name = String(wrapped.1)
+            } else { name = label }
+            source = .named([name],kind:["item","entry","record"].contains(kind) ? nil : kind)
+        }
+        return .bound(Self(source:source,title:title,presence:choices == nil,choices:choices))
+    }
+
+    private static func localizedScalar(_ parts: [String], lists: [ComponentContextRead]) -> Resolution? {
+        guard parts.count <= 2, var action = parts.last else { return nil }
+        let nouns = lists.compactMap(\.localListNoun)
+        var owner: String?
+        var excluded: String?
+        let intro = /(?:请|帮我|我想)?(?:确认|查|看)(?:一下|看|查)?/
+        if parts.count == 2, parts[0].wholeMatch(of:intro) == nil {
+            let prefix = parts[0]
+            if let location = prefix.wholeMatch(of: /在(.+?)[里中]|(?:打开|查看)(.+?)列表(?:看看)?/) {
+                owner = (location.1 ?? location.2).map(String.init)
+            } else if let veto = prefix.wholeMatch(of: /(?:不用|不要|别)(?:看|查)(.+)/) {
+                excluded = String(veto.1)
+                guard nouns.contains(String(veto.1)) else { return .conflict }
+            } else { return nil }
+        }
+        let commanded = action.prefixMatch(of:intro)
+        if let commanded { action = String(action[commanded.range.upperBound...]) }
+        if let prefix = action.prefixMatch(of: /(?:在)?(\p{Han}{1,32}?)[里中](?=有没有)/) {
+            guard owner == nil else { return .conflict }
+            owner = String(prefix.1)
+            action = String(action[prefix.range.upperBound...])
+        }
+        let existence = action.hasPrefix("有没有")
+        if existence { action.removeFirst(3) }
+        else if commanded == nil { return nil }
+
+        guard let subject = action.wholeMatch(of: /(?:一[份个张篇条项])?(?:标题(?:为|叫|是)|名为|名叫|叫)\s*(.+?)\s*的(.*)/),
+              let title = literal(subject.1) else { return nil }
+        let suffix = String(subject.2)
+        let field: String?
+        if existence {
+            let noun = suffix.replacing(/吗$/,with:"")
+            if !noun.isEmpty, !["记录","条目"].contains(noun) {
+                guard owner == nil || owner == noun else { return .conflict }
+                owner = noun
+            }
+            field = nil
+        } else {
+            let matches = Set(nouns.filter { suffix.hasPrefix($0) })
+            guard matches.count == 1, let noun = matches.first,
+                  let output = suffix.dropFirst(noun.count).wholeMatch(of: /(?:的|(?:目前|现在)?是什么)(\p{Han}{1,24})/) else { return .conflict }
+            owner = noun
+            field = String(output.1)
+        }
+        guard let noun = owner, noun != excluded, nouns.contains(noun) else { return .conflict }
+        return .bound(Self(source:.localized(noun),title:title,presence:existence,column:field))
+    }
+}

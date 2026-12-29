@@ -38,6 +38,8 @@ struct ComponentContextRead: Sendable {
     var localListFields = Set<String>()
     // Unlike the display set, retain duplicate labels to reject ambiguous projections.
     var listFieldLabels = [String: Set<String>]()
+    // Only definitions from this operation. Never infer a domain by inspecting rows.
+    var listFieldChoices = [String: Set<String>]()
     func projectionKey(_ label: String) -> String? {
         var matching = listFieldLabels[label] ?? []
         if listFieldNames.contains(label) { matching.insert(label) }
@@ -216,6 +218,7 @@ struct ComponentContextRead: Sendable {
             var strings = Set<String>()
             var displayFields = [String: Set<String>]()
             var fieldNames = Set<String>()
+            var choices = [String: Set<String>]()
             var noun: String?
             if execution["adapter"] == .string("storage") {
                 let dataset = try? state.grantedDataset(binding, execution: execution)
@@ -234,6 +237,13 @@ struct ComponentContextRead: Sendable {
                         }
                     }
                     fieldNames = Set(properties.keys).subtracting(["id", "version"])
+                    if !local && explicit && binding.eligible {
+                        for key in fieldNames where properties[key]?["type"] == .string("string") {
+                            guard let values = properties[key]?["enum"]?.arrayValue, values.count == 2 else { continue }
+                            let choicesForField = Set(values.compactMap { $0.stringValue?.lowercased() })
+                            if choicesForField.count == values.count { choices[key] = choicesForField }
+                        }
+                    }
                     strings = Set(properties.compactMap { $1["type"] == .string("string") ? $0 : nil })
                 }
             } else if execution["adapter"] == .string("javascript") {
@@ -251,7 +261,7 @@ struct ComponentContextRead: Sendable {
                 effects: (op["effects"]?.strings ?? []).joined(separator: ","), descriptor: op, explicit: explicit, privateDataset: privateDataset,
                 connectorName: hostNames ? connector?.name : nil, listStringFields: strings, listFieldNames: hostNames ? fieldNames : [],
                 localListNoun: hostNames ? noun : nil, localListFields: hostNames ? Set(displayFields.keys) : [],
-                listFieldLabels: hostNames && !local ? displayFields : [:],
+                listFieldLabels: hostNames && !local ? displayFields : [:], listFieldChoices: choices,
                 localTitleLabel: hostNames ? package.definitions?["locales/zh-Hans.json"]?["field.title"]?.text : nil,
                 localAreaName: hostNames ? state.app.areas.first(where: { $0.id == binding.area })?.name : nil))
         }
