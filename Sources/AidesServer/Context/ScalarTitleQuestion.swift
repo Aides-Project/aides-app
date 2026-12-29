@@ -32,6 +32,7 @@ extension TitleReadIntent {
             read.column = passive.1.lowercased()
             return .bound(read)
         }
+        if let allocation = allocatedFields(parts) { return allocation }
         if let comparison = comparePresence(parts) { return comparison }
         guard (1...4).contains(parts.count) else { return nil }
         if parts.count > 1, parts.last?.lowercased() == "please" { parts.removeLast() }

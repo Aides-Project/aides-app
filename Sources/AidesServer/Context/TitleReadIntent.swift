@@ -169,6 +169,80 @@ struct TitleReadIntent {
         return row
     }
 
+    // A negative output constraint is a consistency check only. It can
+    // never supply a source, add a field, or discharge a read prohibition.
+    static func excludesOtherOutputs(_ text: String, retaining fields: [String]) -> Bool {
+        guard !fields.isEmpty, let request = text.lowercased().wholeMatch(of:
+            /(?:do not (?:include|show|return)|no|omit|exclude) (.+)/) else { return false }
+        let limits = request.1.replacing(" or ",with:" and ").components(separatedBy:" and ")
+        guard (1...3).contains(limits.count) else { return false }
+        var excluded = Set<String>()
+        for term in limits {
+            switch term {
+            case "other fields", "other columns": continue
+            case "ids", "identifiers": excluded.formUnion(["id","version"])
+            case "dates": excluded.formUnion(["due","date"])
+            case "bodies", "body text": excluded.insert("body")
+            case "statuses": excluded.insert("status")
+            case "priorities": excluded.insert("priority")
+            default: return false
+            }
+        }
+        // Semantic classes of custom columns cannot be inferred from their names.
+        return excluded.isEmpty || (Set(fields).isSubset(of:["status","body","title","due","priority","tags"])
+            && excluded.isDisjoint(with:fields))
+    }
+
+    // Explicit selectors only. Collect the common title once, then keep
+    // each projection tied to the address it modifies. Repetition of the
+    // owner is verified by RecordRestriction against the signed operations.
+    static func allocatedFields(_ clauses: [String]) -> Resolution? {
+        guard let first = clauses.first else { return nil }
+        if let task = first.wholeMatch(of:
+            /(?:please )?(?:(?:have|ask|let) (?:two|2) assistants (?:to )?)?(?:look up|check|find) the exact title (.+)/.ignoresCase()),
+           let name = literal(task.1), clauses.count >= 2,
+           let pair = clauses[1].wholeMatch(of: /one in ([a-z0-9_-]+) and one in ([a-z0-9_-]+)/.ignoresCase()) {
+            guard (4...5).contains(clauses.count) else { return .conflict }
+            var read = Self(source:.named([String(pair.1),String(pair.2)],kind:nil),title:name)
+            for field in clauses[2...3] {
+                guard let output = field.wholeMatch(of:
+                    /for ([a-z0-9_-]+) (?:give me|return|show|report) (?:only )?(?:the )?([a-z_]+)/.ignoresCase())
+                else { return .conflict }
+                read.projectionOwners.append(String(output.1))
+                read.projections.append((output.2.lowercased(),nil))
+            }
+            if clauses.count == 5, !excludesOtherOutputs(clauses[4],retaining:read.projections.map(\.field)) {
+                return .conflict
+            }
+            return .bound(read)
+        }
+        guard let selection = first.wholeMatch(of:
+            /(?:请)?(?:独自|自己)?(?:核查|核对|查[看询]?)标题\s*([「“『"《‘'].+?[」”』"》’'])(.*)/),
+              let title = literal(selection.1) else { return nil }
+        var rest = clauses.dropFirst()
+        let fields: String
+        if selection.2.isEmpty, let next = rest.first,
+           let ask = next.wholeMatch(of: /(?:请给我|我要的是|请返回|只给我)(.+)/) {
+            fields = String(ask.1)
+            rest = rest.dropFirst()
+        } else { fields = String(selection.2) }
+        guard fields.contains(/[和与及]/) else { return nil }
+        guard rest.allSatisfy({ declinesHelpers($0) ||
+            $0.wholeMatch(of: /(?:只|仅)(?:给|要|显示)这两(?:个值|项)|不(?:显示|提供|返回)其他(?:字段|列)/) != nil
+        }) else { return .conflict }
+        let entries = fields.split(omittingEmptySubsequences:false) { "和与及".contains($0) }
+        guard entries.count == 2 else { return .conflict }
+        var names = [String]()
+        var outputs = [(String,String?)]()
+        for entry in entries {
+            guard let spec = entry.wholeMatch(of: /在?([\p{L}_-]{1,32}?)[里中]的(.+)/),
+                  let key = outputField(spec.2) else { return .conflict }
+            names.append(String(spec.1))
+            outputs.append((key,nil))
+        }
+        return .bound(Self(source:.selected(names),title:title,projections:outputs))
+    }
+
     static func parse(_ raw: String) -> Resolution {
         guard raw.utf8.count <= 1024 else {
             // The parser's size limit cannot turn a filter or an existence
@@ -218,7 +292,7 @@ struct TitleReadIntent {
             guard (index == 0 || prefix.wholeMatch(of:
                 /(?:please )?(?:use|ask) (?:two|2) (?:assistants|subagents|sub-agents)(?:, one per (?:table|list|source))?/.ignoresCase()) != nil),
                 labels.indices.contains(index + 1),
-                suffix.isEmpty || (suffix.count == 1 && suffix.first?.lowercased() == "no other fields"),
+                suffix.count <= 1,
                 let title = literal(labels[index].dropFirst("for the exact title ".count)),
                 let action = labels[index + 1].wholeMatch(of:
                     /(?:give me|show me|return|list|report) (.+?) and (.+)/.ignoresCase()) else { return .conflict }
@@ -230,6 +304,9 @@ struct TitleReadIntent {
                 else { return .conflict }
                 lists.append(String(item.3))
                 projections.append((item.1.lowercased(), item.2?.lowercased()))
+            }
+            if let omitted = suffix.first, !excludesOtherOutputs(omitted,retaining:projections.map(\.0)) {
+                return .conflict
             }
             return .bound(Self(source: .named(lists, kind: nil), title: title, projections: projections))
         }

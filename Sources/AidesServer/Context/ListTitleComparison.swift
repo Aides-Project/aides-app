@@ -120,6 +120,10 @@ enum ListTitleComparison {
 
                 // A role count is never a page size. Split assignments must
                 // still name two different live lists, in the given order.
+                if clause.wholeMatch(of: /(?:please )?(?:ask|use|have) (?:one|a|an) (?:assistant|helper|sub-?agent) per (?:list|table)/) != nil {
+                    team = true
+                    continue
+                }
                 if let role = clause.prefixMatch(of:
                     /(?:please )?(?:use|ask|have|let) (?:two|2) (?:helpers|assistants|(?:sub-?)?agents)\b(?: to\b)?|请?(?:让|使用|用|请|安排|派)?(?:两|二|2)(?:位|名|个)?(?:子?助手|子任务|子代理)/) {
                     team = true
@@ -216,6 +220,12 @@ enum ListTitleComparison {
 
         private static func output(_ clause: String, names: [String] = []) -> Bool {
             guard !["only", "just", "仅", "只"].contains(clause) else { return false }
+            if TitleReadIntent.excludesOtherOutputs(clause,retaining:["title"]) { return true }
+            // A set operation on already returned titles cannot select
+            // another column or change the read limit.
+            if clause.wholeMatch(of: /(?:give me|show|list|return|report) (?:only )?titles (?:found|present|appearing) (?:on|in) (?:exactly|only) one list(?: and (?:label|identify) which one)?/) != nil {
+                return true
+            }
             if clause.wholeMatch(of:
                 /(?:(?:do not|don't) (?:include|show|return)|no|exclude|omit) (?:any |all )?(?:other (?:columns|fields)|bodies|body text)|(?:不用|不必|不要|无需|不需要|别)(?:给我|显示|提供|返回|列出|包含)?(?:正文|其他字段|其他列)(?:[和或及、](?:其他字段|其他列))?/) != nil { return true }
             // Match a closed vocabulary rather than backtracking over all

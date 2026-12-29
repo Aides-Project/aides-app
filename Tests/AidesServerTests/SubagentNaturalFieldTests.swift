@@ -123,7 +123,7 @@ struct SubagentNaturalFieldTests {
                 return try #require(ops.first(where: ReadConditions.pagedList))
             }
             let predicate = CJ.object(["title": .string("Kite")])
-            for request in Request.allCases {
+            for request in [Request.questions, .columns, .reversed] {
                 let rule = ReadConditions(request.text, operations: lists)
                 try #require(!rule.forbidden && rule.recordRestriction?.targets.count == 2)
                 for op in lists {
@@ -135,6 +135,29 @@ struct SubagentNaturalFieldTests {
                 for subset in [[lists[0]], [lists[1]], lists + [lists[0]]] {
                     #expect(ReadConditions(request.text, operations: subset).forbidden)
                 }
+            }
+            // Output limits can veto a resolved column, never add one.
+            let restricted = "For the exact title Kite, give me its status in Tasks and the body of the note in Notes. No identifiers or dates."
+            let assigned = "Look up the exact title Kite, one in Notes and one in Tasks. For Tasks show the priority. For Notes return the body."
+            for question in [restricted, assigned, Request.addressed.text] {
+                let rule = ReadConditions(question, operations:lists, cloudLists:true)
+                #expect(!rule.forbidden && rule.recordRestriction?.targets.count == 2)
+                for row in lists {
+                    #expect(rule.permitsPage(row, input:.object(["filter": predicate])))
+                    #expect(!rule.permitsPage(row, input:.object([:])))
+                    #expect(!rule.permitsPage(row, input:.object(["filter": .object(["title":.string("Lake")])])))
+                }
+                for missing in [[lists[0]], [lists[1]], lists + [lists[0]]] {
+                    #expect(ReadConditions(question, operations:missing, cloudLists:true).forbidden)
+                }
+            }
+            for ask in [restricted.replacingOccurrences(of:"No identifiers or dates",with:"No statuses"),
+                        restricted.replacingOccurrences(of:"No identifiers or dates",with:"No other records unless expired"),
+                        assigned.replacingOccurrences(of:"For Tasks",with:"For Notes"),
+                        assigned.replacingOccurrences(of:"For Tasks",with:"For Archive"),
+                        assigned + " Also look for another title.",
+                        Request.addressed.text + "没有就改用其他资料。"] {
+                #expect(ReadConditions(ask, operations:lists, cloudLists:true).forbidden)
             }
             let columns = Request.columns.text
             for ask in [columns.replacingOccurrences(of: "笔记只", with: "任务只"),
