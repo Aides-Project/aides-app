@@ -166,6 +166,7 @@ struct ChatSubagentProgress: View {
         }
         .padding(.leading, 18)
         .desktopUIFont(.callout)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("reply-subagents")
     }
 
