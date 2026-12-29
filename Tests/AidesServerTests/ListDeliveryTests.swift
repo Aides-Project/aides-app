@@ -4,6 +4,7 @@ import AidesCore
 @testable import AidesServer
 import Foundation
 import Testing
+import Synchronization
 
 @Suite(.serialized, .enabled(if: RealComponentFixture.enabled))
 struct ListDeliveryTests {
@@ -154,13 +155,41 @@ struct ListDeliveryTests {
     func parentAndChildUseOneSelection(_ example: Example, solo: Bool) async throws {
         let direct = solo || example == .presence
         let receiver = Receiver(example,direct:direct)
-        let result = try await SubagentFixture.run(example.question,solo:solo) {
+        let peers = Mutex<[UUID]>([])
+        let result = try await SubagentFixture.run(example.question,solo:solo, setup:{ fixture,_ in
+            peers.withLock { $0 = [fixture.owner,fixture.peer] }
+        }) {
             try await receiver.respond($0)
         }
         #expect(await receiver.planned)
         #expect(result.status == .completed && result.answer == "Reviewed.")
         #expect(result.receipts.map(\.package).sorted() == example.owners.map(\.rawValue).sorted())
         #expect(result.calls.contains { $0.subagent != nil } == !direct)
+        let state = result.snapshot
+        let task = result.taskID
+        let request = try #require(state.context.requests[task])
+        let chat = try #require(state.app.chats.first { $0.id == request.scope.chatID })
+        let answer = try #require(chat.messages.first { $0.id == task })
+        #expect(state.context.pendingChatCards[task] == nil)
+        #expect(state.agentReceipts(task).isEmpty)
+        let cards = state.context.chatCards[task] ?? []
+        #expect(cards.isEmpty)
+        let trace = try #require(state.context.traces[task])
+        #expect(trace.sources.filter { $0.location.position.hasPrefix("operation/") }.count == example.owners.count)
+        for peer in peers.withLock({ $0 }) {
+            for enabled in [false,true] {
+                let message = ChatProjection.$enabled.withValue(enabled) {
+                    state.projectedMessage(answer,chatID:chat.id,deviceID:peer)
+                }
+                #expect(message.text == "Reviewed.")
+                #expect(message.presentation?.blocks.compactMap(\.componentChatID).isEmpty != false)
+            }
+            for card in cards {
+                let accessible = try? state.chatCard(task: task,id:card.card.id,device:peer)
+                print("column-card projected=1 peer=\(peer == request.deviceID) fields=\(accessible?.fields.count ?? 0)")
+                #expect(accessible == nil)
+            }
+        }
     }
 }
 #endif
