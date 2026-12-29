@@ -189,7 +189,7 @@ struct TurnOmission {
         return kept.count == parts.count ? sentence : kept.joined(separator: ",")
     }
 
-    private static func explicitOutputLimit(_ text: String) -> Bool {
+    static func explicitOutputLimit(_ text: String) -> Bool {
         var body = text.trimmingCharacters(in: .whitespacesAndNewlines)
         // A model may own the output presented to the user. Normalize
         // only a terminal recipient-qualified output, never an input,

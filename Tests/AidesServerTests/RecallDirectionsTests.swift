@@ -84,6 +84,8 @@ struct RecallDirectionsTests {
     }
 
     @Test(arguments: [
+        "Exclude previous messages from your final answer.", "从最终回复里排除之前的问答。",
+        "Read the message for this turn alone.", "I never ask you to rely on this message alone.",
         "本轮只用两行回答。请参考先前的聊天。", "This question is about a book. Only use two paragraphs.",
         "Use both this message and our previous conversation.", "My heading is “This note is all you may use.”",
         "标题是「之前聊的内容不能离开这里」。", "Do not exclude the earlier messages.",

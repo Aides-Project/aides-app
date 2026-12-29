@@ -723,7 +723,7 @@ enum RecallPolicy: String, Codable, Sendable {
         let direct = Self.direct(text)
         let directions = RecallDirections(text)
         let explicit = Self.vetoText(direct)
-        let readActions = directions.prohibitSave
+        let readActions = directions.prohibitSave || directions.hasOutputScope
             ? Self.vetoText(directions.readClauses.joined(separator: "。")) : explicit
         // Apply the exclusion to the whole chat only when the chat itself
         // is the object, not a topic within it or a quoted instruction.
@@ -758,7 +758,7 @@ enum RecallPolicy: String, Codable, Sendable {
         } else if matches(only,in:affirmative) && !matches(help,in:affirmative) {
             self = .selectedOnly
         } else if directions.excludesRecall ||
-                    matches(veto + #"[^，。！？,;.!?\n]{0,40}"# + memory,in:readActions) || matches(whole,in:explicit) {
+                    matches(veto + #"[^，。！？,;.!?\n]{0,40}"# + memory,in:readActions) || matches(whole,in:directions.hasOutputScope ? readActions : explicit) {
             self = .excluded
         } else if direct.utf8.count <= 2048, matches(compare,in:direct) {
             self = .compare

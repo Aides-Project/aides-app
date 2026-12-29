@@ -11,6 +11,7 @@ struct RecallDirections {
     private(set) var prohibitSave = false
     private(set) var excludePreferences = false
     private(set) var readClauses = [String]()
+    private(set) var hasOutputScope = false
 
     var excludesRecall: Bool { currentOnly || excludeChat || excludeSaved }
 
@@ -40,6 +41,15 @@ struct RecallDirections {
             // prohibition was proven to apply to mutation alone.
             if clause.contains(/(?:别|不要|禁止|不得|请勿|不能|不许)(?:再)?(?:记下|保存|记录|记住|存下|写入|存入|留存)|\b(?:do not|don['’]t|never|without|no) (?:record|store|save|retain|remember|log|recording|saving|storing|retaining)\b/) {
                 prohibitSave = true
+            }
+            // A final-answer edit does not veto evidence. Reject mixed
+            // recipient or input instructions from this exception.
+            if clause.contains(/(?:排除|去掉|移除|删去|略过|省略)|\b(?:leave|exclude|omit|remove)\b/),
+               !clause.contains(/别|不要|不得|禁止|不能|不许|\b(?:not|never|without|don['’]t)\b/),
+               TurnOmission.explicitOutputLimit(clause) {
+                hasOutputScope = true
+                if evaluated.count < 512 { evaluated[clause] = false }
+                continue
             }
             let writeOnly = Self.onlyRestrictsSaving(clause)
             if evaluated.count < 512 { evaluated[clause] = !writeOnly }
@@ -77,6 +87,9 @@ struct RecallDirections {
         if clause.wholeMatch(of: /(?:please )?(?:use |read |send )?(?:only (?:this|the current) (?:message|question|input|prompt)|(?:this|the current) (?:message|question|input|prompt) only)/) != nil { return true }
         let here = clause.contains(/(?:这|本|当前)(?:一?[条句轮]|次(?:输入|提问)|问题|消息)|我(?:刚|现在)写的|\b(?:this|(?:the|my) current) (?:message|question|request|note|turn|prompt|input)\b|\bwhat i (?:type|write|wrote) here\b/)
         guard here else { return false }
+        // "For this turn alone" is an expiry on attached material.
+        // A negated request to rely on a single source is not an order.
+        guard !clause.contains(/\bfor (?:this|the current) turn (?:only|alone)\b|\b(?:did not|didn['’]t|never) (?:ask|tell|instruct) you to (?:rely|focus|use|consider)\b/) else { return false }
         if clause.contains(/(?:唯一(?:的)?(?:来源|材料|资料|依据)|(?:只有|仅有)(?:我)?(?:本|这|当前)|(?:仅|只)(?:能|可)?(?:按|用|从|凭|根据|看|参考|给模型看|传|提交)(?:我)?(?:本|这|当前|我(?:刚|现在)写的)|(?:单独|仅仅?)把(?:本条|这条|当前问题)|(?:以外|之外)的?(?:任何|其他)(?:资料|来源|信息))/) {
             return !clause.contains(/(?:外|以外|之外)(?:也|还)|(?:和|以及|加上)(?:所选|附件|已有|项目|保存|历史)/)
         }
