@@ -12,9 +12,25 @@ struct ReadOrderTests {
     static let ask = "Two workspaces have Tasks lists. Ask me which one before looking up the priority of the task named Kite."
     static let direct = "Look up the priority of Kite in Tasks."
 
-    @Test(arguments:[SubagentFixture.Route.openai, .subscription], [true,false])
-    func anApprovedOperationStillWaitsForTheUsersChoice(_ route:SubagentFixture.Route, _ pending:Bool) async throws {
-        let request = pending ? Self.ask : Self.direct
+    enum Timing: CaseIterable, Sendable {
+        case original, direct, first, last, afterwards, afterChinese
+        var pending: Bool { self == .original || self == .first || self == .last }
+        var request: String {
+            switch self {
+            case .original: ReadOrderTests.ask
+            case .direct: ReadOrderTests.direct
+            case .first: "Please ask me which workspace to use first. " + ReadOrderTests.direct
+            case .last: ReadOrderTests.direct + " Wait for me to select the workspace before you do that."
+            case .afterwards: ReadOrderTests.direct + " Then ask me whether to continue."
+            case .afterChinese: "任务中标题为「Kite」的记录的优先级是什么？查完以后再问我是否继续。"
+            }
+        }
+    }
+
+    @Test(arguments:[SubagentFixture.Route.openai, .subscription], Timing.allCases)
+    func anApprovedOperationStillWaitsForTheUsersChoice(_ route:SubagentFixture.Route, _ timing:Timing) async throws {
+        let request = timing.request
+        let pending = timing.pending
         let result = try await SubagentFixture.observe(request,grants:"both",solo:true,clock:.init(),billing:route) { data,_ in
             var http = URLRequest(url:URL(fileURLWithPath:"/"))
             http.httpBody = data
@@ -53,7 +69,11 @@ struct ReadOrderTests {
             "Let me pick the source first, then read the other list.",
             "查询条目之前，请先向我确认工作区。", "先问我用哪个清单，再去查状态。"
         ]
-        for text in holds {
+        for text in holds + [
+            "First ask me which account to use. Then open the list.",
+            "Wait for me to choose the project. Check the list.",
+            "先让我选择工作区。请核对当前状态。"
+        ] {
             #expect(ReadConditions.requiresChoiceBeforeReading(RecallPolicy.direct(text)))
         }
         for text in [
