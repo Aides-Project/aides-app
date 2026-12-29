@@ -41,6 +41,8 @@ struct SubagentNaturalFieldTests {
             ("请核对标题「Kite」。请给我任务里的优先级和笔记里的正文。", false)
         ]
         for (question, solo) in cases {
+            if case .bound? = TitleReadIntent.scalar(question, lists:[]) {}
+            else { Issue.record("unresolved projection owners, solo=\(solo)") }
             try await deliver(.addressed, question: question, solo: solo)
         }
     }
