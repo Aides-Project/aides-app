@@ -179,6 +179,15 @@ struct TurnPreparation: Sendable {
         } catch let error as StorageError { throw ApprovalExpired(error) }
 
         var edits = try await projectEdits(pin, model: model, message: base.currentMessage, deadline: turn.deadline)
+        var jobs = [SubagentJob]()
+        if enabled && pin.permitsSubagents && !hasActions && state.context.mail[pin.taskID] == nil {
+            let prior = try await gateway.store.hasPriorSubagents(claim)
+            turn.allowsDelegation = !prior && model.kind != .mock
+            if prior {
+                decision.finish()
+                turn.noteInterruptedTeam()
+            }
+        }
         var step = 0
         var lookups = edits?.calls ?? 0
         var inputTokens = edits?.tokens ?? 0
@@ -285,9 +294,21 @@ struct TurnPreparation: Sendable {
                     if try await !turn.consume(result.output.text, latest: latestState) { decision.finish() }
                     continue
                 }
-                let facts = try await turn.evaluate(result.output.text, latest: latestState)
-                phase = decision.observe(facts)
-                if facts.missing > 0 { reason = .insufficientEvidence }
+                if let proposal = try turn.proposedJobs(result.output.text) {
+                    jobs = try await turn.delegate(proposal, latest: latestState, claim: claim)
+                    decision.finish()
+                    phase = .searching
+                } else {
+                    let facts = try await turn.evaluate(result.output.text, latest: latestState)
+                    phase = decision.observe(facts)
+                    if facts.missing > 0 { reason = .insufficientEvidence }
+                }
+            } catch is SubagentProtocol.Invalid {
+                // An invalid delegation must never induce a fallback read.
+                decision.finish()
+                turn.planningIncomplete = true
+                phase = .gap
+                reason = .invalidLookup
             } catch is SteeringChanged {
                 // A stale proposal is not a lookup failure and must never
                 // trigger the automatic fallback or a fresh grant.
@@ -323,6 +344,12 @@ struct TurnPreparation: Sendable {
                 try await record(saved, turn: turn, phase: phase, reason: reason)
                 step += 1
             }
+        }
+        if !jobs.isEmpty {
+            // The finished parent decision and source receipts have been
+            // checkpointed. Recovery never replays an uncertain child dispatch.
+            try await collaborate(jobs, turn: &turn, model: model)
+            (lookups, inputTokens) = lookupUsage(in: await latestState())
         }
         var review: DocumentReview?
         if pin.selection?.analysisDocuments != nil {
