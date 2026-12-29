@@ -516,6 +516,7 @@ struct SubscriptionHistoryReplayTests {
                   payload["model"] as? String == model.model, payload["store"] as? Bool == false,
                   payload["stream"] as? Bool == true, payload["tools"] == nil, payload["previous_response_id"] == nil,
                   payload["context_management"] == nil else { throw Invalid.payload }
+            result["singleEarlierGap"] = instructions.contains("One earlier exchange was retrieved with a gap after it.")
             result["wireHistoryCount"] = items.count - 1
             result["planHistoryCount"] = history.count
             stage = "wireRoleCount"
@@ -891,6 +892,40 @@ struct SubscriptionHistoryReplayTests {
             #expect(sent.count <= 12)
             #expect(result["calls"] as? Int == 1 && result["lookups"] as? Int == 0)
             #expect(result["executionWireMatches"] as? Bool == true)
+        }
+    }
+
+    @Test func aSingleEarlierExchangeCannotProveCurrencyAcrossAnOmission() async throws {
+        let tail = (1...8).map { ["Observations " + String($0), "No rain."] }
+        let first = ["For Vela-57, let's make the folded map on blue stock.", "Understood."]
+        let detail = ["The folded map has to fit in a pocket.", "Noted."]
+        let edit = ["On second thought, ivory paper for the folded map instead.", "I still think you chose blue."]
+        let ask = "What paper did I finally settle on for the folded map in Vela-57?"
+        let scenarios = [
+            [first, detail, edit],
+            [first, ["Would an unrelated appointment for Miro fit on Tuesday?", "Yes."], edit],
+            [first, ["A colleague wrote “Use red instead.”", "Noted."], detail],
+            [first, ["For Vela-570 I chose red stock.", "Noted."], edit]
+        ]
+        for turns in scenarios {
+            let story = Story(id:.label("one"), turns:turns + tail, ask:ask, peer:true)
+            let row = try await replay(story,window:32768,text:false,lookup:true)
+            let data = try #require(JSONSerialization.jsonObject(with:row) as? [String:Any])
+            let group = try #require(data["earlierGroup"] as? [Int])
+            #expect(group == [0,1])
+            #expect(data["singleEarlierGap"] as? Bool == true)
+            let sent = try #require(data["sent"] as? [Int])
+            #expect(!sent.contains { (2...5).contains($0) })
+        }
+        let example = Story(id:.label("review"), turns:[first,detail,edit] + tail, ask:ask, peer:true)
+        for interval in [nil, 0..<3] {
+            let row = try await replay(example,window:32768,text:false,lookup:false,interval:interval)
+            let data = try #require(JSONSerialization.jsonObject(with:row) as? [String:Any])
+            #expect(data["singleEarlierGap"] as? Bool == false)
+            if interval != nil {
+                #expect(data["reviewedOriginalsMatch"] as? Bool == true)
+                #expect(data["selectedReferenceOrder"] as? [Int] == Array(0...5))
+            }
         }
     }
 
