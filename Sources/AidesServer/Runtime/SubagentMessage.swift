@@ -194,7 +194,8 @@ struct SubagentMessage: Sendable {
         // the same menu. Do not leak the former as a shared preamble.
         let line = #"(?:^|[\r\n])[ \t]*"#
         let heading = #"(?:#{1,6}[ \t]+[^\r\n]{1,96}|【[^】\r\n]{1,64}】|\[[^\]\r\n]{1,64}\](?!\()|[A-Z][.)][ \t]+)"#
-        let strong = matches(line + "(" + heading + "|" + list + label + ")")
+        let estimate = #"(?i:(?:first|second)[ \t]+(?:estimate|quote|offer|proposal))"# + end
+        let strong = matches(line + "(" + heading + "|" + list + "(?:" + estimate + "|" + label + "))")
         var records = strong.count >= 2 ? strong : matches(boundary + "(" + list + label + ")")
         if records.count < 2 && strong.count == 1 { records = strong }
         if records.count < 2 {
@@ -231,25 +232,35 @@ struct SubagentMessage: Sendable {
                 for (n, marker) in paragraphs.enumerated() {
                     let stop = n + 1 == paragraphs.count ? value.length : paragraphs[n + 1].location
                     let raw = value.substring(with: NSRange(location: marker.location, length: stop - marker.location))
-                    if Self.isSharedConstraint(raw) { break }
                     guard raw.contains(/\d/) || raw.split(whereSeparator: \.isNewline).count >= 2 else { return empty }
                     records.append(marker)
                 }
                 guard records.count >= 2 else { return empty }
             }
         }
-        guard (records.count > 1 || !strong.isEmpty), let first = records.first, let last = records.last else {
+        // An unparsed quoted or fenced first source must never become a
+        // common preamble just because later headings were recognised.
+        let preamble = value.substring(to: records.first?.location ?? value.length)
+        let quoted = preamble.split(whereSeparator: \.isNewline).filter { row in
+            let line = row.trimmingCharacters(in: .whitespaces)
+            return line.hasPrefix(">") || line.hasPrefix("~~~") || line.hasPrefix(String(repeating: "\u{60}", count: 3))
+                || (line.contains(/^[“「『‘"']/) && line.contains(/[:：=\d]/))
+        }
+        guard quoted.isEmpty || (records.isEmpty && quoted.count == 1) else { return empty }
+        guard (records.count > 1 || !strong.isEmpty), let first = records.first else {
             // Repeated unlabelled lines cannot be represented by this menu.
             // A valid shared question otherwise keeps its exact byte sequence.
             return text.split(whereSeparator: \.isNewline).count > 12 ? empty : original
         }
         guard records.count <= 12 else { return empty }
-        var endOfRecords = value.length
-        let endings = matches(#"(?:[\r\n。；;!?！？]|[.][ \t]+)[ \t]*([^\s])"#)
-        for candidate in endings.reversed() where candidate.location > last.location {
-            let range = NSRange(location: candidate.location, length: endOfRecords - candidate.location)
-            guard Self.isSharedConstraint(value.substring(with: range)) else { break }
-            endOfRecords = candidate.location
+        // Source membership is fixed before any projection, citation or
+        // goal check. A line or sentence that happens to look like a user
+        // constraint is still part of the final document.
+        let endOfRecords: Int
+        switch Self.footer(in: text, records: records) {
+        case .ambiguous: return empty
+        case .common(let position): endOfRecords = position
+        case .absent: endOfRecords = value.length
         }
         func part(from start: Int, to end: Int) -> String {
             value.substring(with: NSRange(location: start, length: end - start))

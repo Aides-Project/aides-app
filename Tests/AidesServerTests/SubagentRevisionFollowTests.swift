@@ -39,8 +39,9 @@ struct SubagentRevisionFollowTests {
             let wire = String(decoding: body, as: UTF8.self)
             if rules.contains("\"spawn\"") { return .text(SubagentRevisionFollowTests.proposal) }
             if rules.contains("Read-only subagent") {
-                #expect(wire.contains("$600") && wire.contains("at least 85 posters"))
                 let first = wire.contains("Rev 2, Monday: 80 posters")
+                #expect(wire.contains("$600"))
+                #expect(wire.contains("at least 85 posters") != first)
                 #expect(first != wire.contains("Tuesday"))
                 #expect(first != wire.contains("90 posters"))
                 #expect(first != wire.contains("delivery $60."))
@@ -56,7 +57,7 @@ struct SubagentRevisionFollowTests {
                     #expect(!crossSource && returnedCorrection && !corrected)
                     #expect(wire.contains("MissingPredecessor"))
                     corrected = true
-                    return .text(#"{"report":"CorrectedFinding: taxable 485, tax 48.50, total 568.50, five posters short.","quotes":["80 posters at $5.50","setup $45","delivery $35"]}"#)
+                    return .text(#"{"report":"CorrectedFinding: taxable 485, tax 48.50, total 568.50, 80 posters, unknown minimum.","quotes":["80 posters at $5.50","setup $45","delivery $35"]}"#)
                 }
                 while !secondInFlight { try await wait(deadline) }
                 return .text(#"{"report":"MissingPredecessor: I cannot verify the earlier revision because no predecessor to Rev 2 was provided.","quotes":["Rev 2, Monday","Booth print quote"]}"#)
@@ -77,6 +78,7 @@ struct SubagentRevisionFollowTests {
                 let command = SubagentRevisionFollowTests.correction
                 return .text(crossSource ? command.replacingOccurrences(of: "Monday", with: "Tuesday, 90 posters") : command)
             }
+            #expect(wire.contains("at least 85 posters"))
             #expect(returnedCorrection && corrected == !crossSource)
             #expect(wire.contains("LaterFinding") && wire.contains("MissingPredecessor"))
             #expect(wire.contains("CorrectedFinding") == !crossSource)

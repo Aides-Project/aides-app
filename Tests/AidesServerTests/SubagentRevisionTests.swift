@@ -30,20 +30,24 @@ struct SubagentRevisionTests {
             let object = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
             let rules = try #require(object["instructions"] as? String)
             let wire = String(decoding: body, as: UTF8.self)
-            #expect(wire.contains("$600") && wire.contains("at least 85 posters"))
+            #expect(wire.contains("$600"))
             if rules.contains("\"spawn\"") { return Self.proposal }
             if rules.contains("Read-only subagent") {
                 let old = wire.contains("earlier quote")
+                // The trailing condition is inside Rev 3. The parent can
+                // compare both quantities without copying it into Rev 2.
+                #expect(wire.contains("at least 85 posters") != old)
                 #expect(wire.contains("Rev 2, Monday: 80 posters at $5.50 each, setup $45, delivery $35.") == old)
                 #expect(wire.contains("Rev 3, Tuesday, replaces Rev 2: 90 posters at $5 each, setup waived, delivery $60.") != old)
                 #expect(!wire.contains(old ? "Tuesday" : "Monday"))
                 #expect(wire.contains("Tax is 10% on posters and setup only.") == old)
                 #expect(wire.contains("Tax is 10% on posters only.") != old)
                 return old
-                    ? #"{"report":"Rev 2: 440 + 45 = 485 taxable, tax 48.50, plus delivery 35 = 568.50. Quantity short.","quotes":["Rev 2, Monday: 80 posters","setup $45","10% on posters and setup only"]}"#
+                    ? #"{"report":"Rev 2: 440 + 45 = 485 taxable, tax 48.50, plus delivery 35 = 568.50. 80 posters. No verified minimum here.","quotes":["Rev 2, Monday: 80 posters","setup $45","10% on posters and setup only"]}"#
                     : #"{"report":"Rev 3: 450 taxable, tax 45, plus 60 = 555. Both limits met.","quotes":["Rev 3, Tuesday","90 posters at $5","10% on posters only"]}"#
             }
             if rules.contains("Subagent coordinator") { return #"{"action":"wait"}"# }
+            #expect(wire.contains("at least 85 posters"))
             #expect(wire.contains("568.50") && wire.contains("555"))
             return "Rev 3 meets both constraints. No order was placed."
         }
