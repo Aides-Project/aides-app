@@ -18,6 +18,35 @@ struct FieldObservationTests {
         var noLookup: Bool? = nil
     }
 
+    // These reasons only suppress a mock input. No result of this type
+    // can be used to grant, dispatch, resume or replace an operation.
+    private enum Intake: String { case off, hold, restricted, conditional, competing, candidate }
+
+    private static func intake(_ text: String, authorized: Bool) -> Intake {
+        guard authorized else { return .off }
+        let direct = RecallPolicy.direct(text)
+        if ReadConditions.requiresChoiceBeforeReading(direct) { return .hold }
+        let intent = LookupIntent(text)
+        guard LookupScope(text).canDiscover, !intent.suspended, !intent.supplied else { return .restricted }
+        if intent.methods || intent.documents || intent.conflictingNames || !intent.excluded.isEmpty {
+            return .competing
+        }
+        // A conservative stop for the isolated single-positive-clause arm.
+        // Unknown combinations never acquire a positive interpretation here.
+        let doubtful = #"\b(?:if|unless|until|before|after|wait|not|never|no|without|except|only when|don['’]t|translate|rewrite|example)\b|如果|假设|举例|翻译|改写|之前|之后|除非|等我|不要|不许|不能|禁止|(?<!分)别"#
+        guard direct.range(of:doubtful,options:[.regularExpression,.caseInsensitive]) == nil else { return .conditional }
+        return .candidate
+    }
+
+    /// Construct the public test directory solely from signed operation
+    /// metadata, before reading any proposal. Omit unknown or ambiguous keys.
+    private static func outputs(_ item: ComponentContextRead) -> [String] {
+        guard item.listStringFields.contains("title"), item.descriptor["input"] != nil else { return [] }
+        return ["matched"] + ["status", "priority", "body"].filter {
+            item.listStringFields.contains($0) && item.projectionKey($0) == $0
+        }
+    }
+
     /// Does the *unchanged* host already have the exact same predicate?
     /// A substring, even one copied correctly, is not evidence of polarity.
     private static func corroborated(_ idea: [String:String], item: ComponentContextRead,
@@ -63,7 +92,7 @@ struct FieldObservationTests {
                 let state = await store.snapshot()
                 try #require(state.runs.isEmpty && state.context.calls.isEmpty)
                 if preview {
-                    print("field-preview n=\(index) route=admission outcome=blocked frames=0 receipts=0")
+                    print("field-preview n=\(index) route=admission intake=off evidence=none outcome=blocked frames=0 receipts=0")
                 }
                 print("field-observe n=\(index) action=\(action) preflight=\(error.rawValue) spans=\(spans) unique=\(unique) frames=0 receipts=0")
                 return false
@@ -100,13 +129,16 @@ struct FieldObservationTests {
                 request.basis?.blocksDiscovery == false && !request.steering.noLookup &&
                 (request.lookupCount ?? 0) == 0 && LookupLimits.permitsCall(after:0) &&
                 LookupLimits.permitsRead(after:0) && !model.kind.isLocal
-            let visible = allowed ? sources.filter { entry in
-                let group = ops.filter { $0.binding.id == entry.connector }
-                guard group.count == 1, let op = group.first else { return false }
-                return !op.privateDataset && op.listStringFields.contains("title") &&
-                    op.descriptor["input"] != nil
-            } : []
-            let directory = visible.map { $0.package.rawValue }.sorted()
+            let intake = preview ? Self.intake(q,authorized:allowed && !ops.isEmpty) : .off
+            var directory = [String:[String]]()
+            if intake == .candidate {
+                for entry in sources {
+                    let group = ops.filter { $0.binding.id == entry.connector }
+                    guard group.count == 1, let item = group.first, !item.privateDataset else { continue }
+                    let fields = Self.outputs(item)
+                    if !fields.isEmpty { directory[entry.package.rawValue] = fields }
+                }
+            }
             let payload = directory.isEmpty ? nil : Self.previewInput(question:q, directory:directory)
             let fits = payload.map { ContextBudget(model:model, purpose:.lookup).accommodates($0) } ?? false
             var stage = "noPlan"
@@ -165,9 +197,10 @@ struct FieldObservationTests {
                 // scope. In particular no suggestion becomes a read, even
                 // when its literal, schema and source have all been matched.
                 let outcome: String
-                if directory.isEmpty || !fits { outcome = "blocked" }
+                if intake == .hold { outcome = "wait" }
+                else if directory.isEmpty || !fits { outcome = "blocked" }
                 else if !suggested { outcome = action == "ask" ? "ask" : "none" }
-                else if !spans || !declared || !directory.contains(suggestion["table"] ?? "") {
+                else if !spans || !declared || directory[suggestion["table"] ?? ""]?.contains(suggestion["field"] ?? "") != true {
                     outcome = "invalid"
                 } else if finalRule?.pendingChoice == true || ReadOrder.pending(RecallPolicy.direct(q)) {
                     outcome = "wait"
@@ -179,14 +212,25 @@ struct FieldObservationTests {
                 } else {
                     // Diagnostic only. A veto and a parser failure can both
                     // set forbidden. Don't collapse this into authorization.
-                    outcome = binding == "blocked" ? "veto" : "unbound"
+                    outcome = "unbound"
                 }
                 if let payload {
                     #expect(payload.history.isEmpty && payload.preference == nil && payload.blocks.isEmpty)
                     #expect(payload.currentMessage.text.utf8.elementsEqual(q.utf8))
                 }
-                #expect(!same || outcome == "existing")
-                print("field-preview n=\(index) route=\(route) sources=\(directory.count) outcome=\(outcome) frames=0 receipts=0")
+                // Count the effect of changing only the position of the
+                // proposal. Literal spans say nothing about the action or
+                // the scope of a negation. Only "existing" has a live menu.
+                let evidence: String
+                if ["blocked","invalid","wait","ask","none"].contains(outcome) { evidence = "none" }
+                else if same { evidence = "existing" }
+                else if !unique { evidence = "repeated" }
+                else if !ownerLiteral { evidence = "source" }
+                else if !Self.literalColumn(suggestion, operation:choices.first) { evidence = "column" }
+                else { evidence = "intent" }
+                #expect(outcome != "existing" || (stage == "first" && same))
+                #expect(intake == .candidate || (directory.isEmpty && payload == nil))
+                print("field-preview n=\(index) route=\(route) sources=\(directory.count) intake=\(intake.rawValue) evidence=\(evidence) outcome=\(outcome) frames=0 receipts=0")
             }
             let end = await latest()
             try #require(end.context.calls.isEmpty && end.agentReceipts(claim.run.id).isEmpty)
@@ -197,9 +241,9 @@ struct FieldObservationTests {
 
     /// No read handle, binding information or execution method exists
     /// on this type. This is an offline model input, never sent.
-    private static func previewInput(question: String, directory: [String]) -> ModelContext {
-        let lists = directory.map {
-            $0 == "tasks" ? "tasks: matched, status, priority" : "notes: matched, body"
+    private static func previewInput(question: String, directory: [String:[String]]) -> ModelContext {
+        let lists = directory.keys.sorted().map {
+            $0 + ": " + (directory[$0] ?? []).joined(separator:", ")
         }.joined(separator:"\n")
         let policy = """
         Suggest a read only for one affirmative request to check a single literal title now.
@@ -216,6 +260,17 @@ struct FieldObservationTests {
     private static func literalColumn(_ idea: [String:String], operation: ComponentContextRead?) -> Bool {
         guard let operation, let label = idea["fieldQuote"], let column = idea["field"] else { return false }
         return operation.projectionKey(label.lowercased()) == column
+    }
+
+    @Test func choosingAProposalSlotCannotConsumeConsentOrPreemptDirectAnswers() {
+        let q = "Please let me know Kite’s status in Tasks."
+        #expect(Self.intake(q,authorized:false) == .off)
+        #expect(Self.intake(q,authorized:true) == .candidate)
+        for text in ["Before reading Tasks, ask me. " + q, q + " Don't read it yet.",
+                     "请先等我确认，笔记里有 Kite 吗？", "如果批准了，再读任务 Kite。",
+                     "Translate this example: “" + q + "”", "只改写这句话：「查任务 Kite 的状态。」"] {
+            #expect(Self.intake(text,authorized:true) != .candidate)
+        }
     }
 
     @Test func aLiteralOccurrenceCannotSelectAListOrGrantLookup() async throws {

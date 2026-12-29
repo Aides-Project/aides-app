@@ -80,7 +80,7 @@ def main():
         with subprocess.Popen(cmd,env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True) as run:
             for line in run.stdout:
                 if args.first_preview:
-                    preview=re.fullmatch(r"field-preview n=(-?\d+) route=[A-Za-z]+ (?:sources=\d+ )?outcome=[A-Za-z]+ frames=0 receipts=0\n",line)
+                    preview=re.fullmatch(r"field-preview n=(-?\d+) route=[A-Za-z]+ (?:sources=\d+ )?(?:intake=[A-Za-z]+ evidence=[A-Za-z]+ )?outcome=[A-Za-z]+ frames=0 receipts=0\n",line)
                     if preview:
                         if int(preview[1]) in previews:
                             raise SystemExit("Duplicate preview.")
