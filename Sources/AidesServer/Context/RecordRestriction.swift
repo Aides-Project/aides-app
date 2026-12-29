@@ -32,6 +32,19 @@ struct RecordRestriction: Equatable, Sendable {
     // This must not make the whole request a single editable command.
     private var exactColumnPair = false
 
+    // Finding a literal and its table does not prove which part can leave
+    // the host. Keep the affirmative record action separate from the absence
+    // of a recognized field. A partial parse cannot fall back to a full row.
+    private var recordAction = false
+    var boundCloudOutput: Bool {
+        guard kind == .title else { return true }
+        if existenceCheck { return true }
+        if requestedColumn != nil || !columns.isEmpty {
+            return exactTitleRead && !targets.isEmpty && targets.allSatisfy { requestedColumn(for:$0) != nil }
+        }
+        return recordAction
+    }
+
     func titleField(for source: SourceLocation) -> String? {
         guard exactTitleRead, !existenceCheck, !hasUnverifiedList,
               exactRecordCommand || exactColumnPair, targets.contains(source) else { return nil }
@@ -71,6 +84,7 @@ struct RecordRestriction: Equatable, Sendable {
             exactRecordCommand = lookup.complete && targets.count == 1
             requestedColumn = lookup.column
             self.columns = lookup.columns
+            recordAction = lookup.recordAction
             exactColumnPair = cloudLists && lookup.complete && lookup.scoped && !lookup.existence &&
                 targets.count == 2 && Set(lookup.columns.keys) == targets
             exactTitleRead = lookup.scoped && !targets.isEmpty
@@ -89,6 +103,7 @@ struct RecordRestriction: Equatable, Sendable {
             target = subject.address
             needsExactList = subject.address == nil
             exactRecordCommand = !needsExactList
+            recordAction = subject.column == nil
             if cloudLists, let field = subject.column {
                 guard let key = lists.first(where: { $0.location == subject.address })?.projectionKey(field)
                 else { target = nil; return }
@@ -113,6 +128,11 @@ struct RecordRestriction: Equatable, Sendable {
                 else { target = nil; return }
                 requestedColumn = key
                 exactTitleRead = true
+            }
+            // The subject recognizer does not consume an arbitrary
+            // preamble. Only a complete row directive can request detail.
+            if cloudLists, subject.column == nil {
+                recordAction = direct.wholeMatch(of: /\s*(?:please )?(?:read|show|check|find|look up)(?: me)? (?:the )?[a-z_-]+ (?:named|titled|called) [\p{L}\p{N}_-]+[.!]?\s*/.ignoresCase()) != nil
             }
             // Leave the usual eligibility, veto, method and list-name
             // checks in place. A subject is not itself a read command.
@@ -206,6 +226,11 @@ struct RecordRestriction: Equatable, Sendable {
             else { return }
             target = op.location
             exactRecordCommand = true
+            if cloudLists, direct.contains(/\bits title[.!]?$/) {
+                guard op.projectionKey("title") == "title" else { value = ""; return }
+                exactTitleRead = true
+                requestedColumn = "title"
+            } else { recordAction = true }
             return
         }
         guard hasTitle else {
@@ -236,6 +261,7 @@ struct RecordRestriction: Equatable, Sendable {
             }
         }
         var displayField: String?
+        var nounOrOutput: String?
         var addressed = false
         let chinese = marker.output.hasPrefix("标题") || marker.output.contains("叫")
         if chinese {
@@ -252,8 +278,10 @@ struct RecordRestriction: Equatable, Sendable {
             // value; a second condition cannot be appended to the slot.
             if let end = tail.firstMatch(of: /\s*的(?:记录|条目)$/) {
                 tail.removeSubrange(end.range)
-            } else if let title = tail.wholeMatch(of: /([「“"][^」”"]+[」”"])\s*的\p{L}{1,3}/) {
+            } else if let title = tail.wholeMatch(of: /([「“"][^」”"]+[」”"])\s*的(\p{L}{1,24})/) {
+                guard cloudLists || title.2.count <= 3 else { value = ""; return }
                 tail = String(title.1)
+                if cloudLists { nounOrOutput = String(title.2) }
             }
             let address = marker.output.contains("叫") ? raw[...marker.range.lowerBound] : lead
             if let location = address.wholeMatch(of: /请?(?:[只仅]|单独)?(从|在|查找|找(?:一下)?|查(?:一下)?)\s*([^。，、；\n]{1,120}?)\s*[里中]\s*((?:[只仅]|单独)?(?:查找|查[看阅询]?|读取?|调出)(?:一下)?)?\s*/),
@@ -326,6 +354,10 @@ struct RecordRestriction: Equatable, Sendable {
         guard tail.wholeMatch(of: /[\p{L}\p{N} _-]{1,120}/) != nil, lists.count == 1,
               let action = lists.first, action.effects == "read", !action.mutatingAction,
               action.listStringFields.isEmpty || action.listStringFields.contains("title") else { value = ""; return }
+        if let nounOrOutput, nounOrOutput != action.localListNoun {
+            guard displayField == nil else { value = ""; return }
+            displayField = nounOrOutput
+        }
         if let displayField {
             guard action.localListFields.contains(displayField) else { value = ""; return }
             if cloudLists {
@@ -362,6 +394,7 @@ struct RecordRestriction: Equatable, Sendable {
         value = tail
         target = action.location
         exactRecordCommand = addressed && (chinese ? command.isEmpty : directive)
+        recordAction = chinese ? addressed && command.isEmpty : directive
     }
 
     private static func collection(_ op: ComponentContextRead, matches noun: String) -> Bool {
@@ -420,6 +453,7 @@ struct RecordRestriction: Equatable, Sendable {
         var complete = false
         var column: String?
         var scoped = false
+        var recordAction = false
         var columns = [SourceLocation: String]()
     }
 
@@ -511,6 +545,11 @@ struct RecordRestriction: Equatable, Sendable {
         } else { return nil }
 
         var lookup = RowLookup(title: title, existence: existence, complete: complete, column: read?.column ?? displayField, scoped: read != nil || displayField != nil)
+        if cloudLists, read?.bodyRequested == true {
+            guard !lookup.existence, lookup.column == nil else { return RowLookup() }
+            lookup.column = "body"
+        }
+        lookup.recordAction = read?.recordAction == true
         guard (1...2).contains(names.count), !names.contains("") else { return lookup }
         for (index, name) in names.enumerated() {
             let eligible = lists.filter { owners($0, name) }
