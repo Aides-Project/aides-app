@@ -44,6 +44,7 @@ struct RecordRestriction: Equatable, Sendable {
             value = lookup.title
             targets = lookup.locations
             existenceCheck = lookup.existence && !targets.isEmpty
+            exactRecordCommand = lookup.complete && targets.count == 1
             needsExactList = !value.isEmpty && targets.isEmpty
             return
         }
@@ -341,6 +342,7 @@ struct RecordRestriction: Equatable, Sendable {
         var title = ""
         var locations = Set<SourceLocation>()
         var existence = false
+        var complete = false
     }
 
     private static func rowLookup(_ raw: String, direct: String, lists: [ComponentContextRead]) -> RowLookup? {
@@ -351,7 +353,35 @@ struct RecordRestriction: Equatable, Sendable {
         let title: String
         var existence = false
         let owners: (ComponentContextRead, String) -> Bool
-        if marked.contains(chinese) {
+        var complete = false
+        // A single replacement can inherit the *table*, never the old
+        // title. Both clauses must be self-contained, with a known output
+        // field and no condition, second action, quote or incoming record.
+        if raw == direct, raw.utf8.count <= 1024,
+           let edit = marked.wholeMatch(of: /\s*(?:原[来本先]?|之前|先前)(?:想|准备|打算)(?:看|读|查阅?)\s+([\p{L}\p{N}_-]{1,120})\s+那(?:篇|条|项|份)(\p{Han}{1,32})\s*[，,。]\s*(?:请)?改(?:成|为)?(?:查[看询]?|看|读[取]?)\s+([\p{L}\p{N}_-]{1,120})\s+的(\p{Han}{1,24}?)(?:吧)?[。！？]?\s*/) {
+            guard edit.1 != edit.3 else { return RowLookup() }
+            names = [String(edit.2)]
+            title = String(edit.3)
+            complete = true
+            owners = { op, name in
+                op.localListNoun == name && op.localListFields.contains(String(edit.4))
+            }
+        // An instruction about what to report on an empty result does
+        // not condition the read. Check the named table AND record kind.
+        } else if raw == direct, raw.utf8.count <= 1024,
+                  let query = marked.wholeMatch(of: /\s*(?:please )?(?:check|search|look in) ([\p{L}\p{N}_ -]{1,96}?) for (?:a|an|the) ([a-z_-]+) (?:titled|called|named) ([\p{L}\p{N}_-]{1,120})(?:[,.]\s*|\s+and\s+)(?:tell me|let me know|say so) if (?:there(?:['’]s| is) no match|nothing matches)[.!?]?\s*/.ignoresCase()) {
+            let address = String(query.1)
+            guard !address.contains(/\b(?:or|and|not|except|if|unless|without|instead)\b/.ignoresCase()) else { return RowLookup() }
+            names = [address]
+            title = String(query.3)
+            complete = true
+            let noun = query.2.lowercased()
+            owners = { op, name in
+                guard let collection = op.descriptor["execution"]?["collection"]?.text.lowercased(),
+                      collection == noun || collection == noun + "s" else { return false }
+                return Self.names(op,name)
+            }
+        } else if marked.contains(chinese) {
             guard raw == direct, raw.utf8.count <= 2048,
                   let match = marked.wholeMatch(of: /\s*(?:请|帮我)?(?:查一下[，,])?[只仅]?在?\s*([\p{L}]{1,48})[里中]\s*(?:都?查(?:一下)?\s+|(有没有)(?:一条)?(?:正好)?叫\s*)([A-Za-z][A-Za-z0-9_-]{0,119})\s*的?(?:[，,]\s*(?:分别)?告诉我有没有)?[。？?]?\s*/)
             else { return RowLookup() }
@@ -375,7 +405,7 @@ struct RecordRestriction: Equatable, Sendable {
             }
         } else { return nil }
 
-        var lookup = RowLookup(title: title, existence: existence)
+        var lookup = RowLookup(title: title, existence: existence, complete: complete)
         guard (1...2).contains(names.count), !names.contains("") else { return lookup }
         for name in names {
             let eligible = lists.filter { owners($0, name) }
