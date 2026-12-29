@@ -36,6 +36,15 @@ struct ComponentContextRead: Sendable {
     // Local parsing aids from the installed component, never prompt text.
     var localListNoun: String?
     var localListFields = Set<String>()
+    // Unlike the display set, retain duplicate labels to reject ambiguous projections.
+    var listFieldLabels = [String: Set<String>]()
+    func projectionKey(_ label: String) -> String? {
+        var matching = listFieldLabels[label] ?? []
+        if listFieldNames.contains(label) { matching.insert(label) }
+        guard matching.count == 1, let key = matching.first,
+              key != "id", key != "version", listFieldNames.contains(key) else { return nil }
+        return key
+    }
     var localTitleLabel: String?
     var localAreaName: String?
     func hasListName(_ label: String) -> Bool {
@@ -205,7 +214,7 @@ struct ComponentContextRead: Sendable {
             let searchable = ([title, entry, package.manifest.name, id, op["description"]?.text ?? ""] + extras).joined(separator: " ")
             let revision: Int?
             var strings = Set<String>()
-            var displayFields = Set<String>()
+            var displayFields = [String: Set<String>]()
             var fieldNames = Set<String>()
             var noun: String?
             if execution["adapter"] == .string("storage") {
@@ -220,7 +229,7 @@ struct ComponentContextRead: Sendable {
                         for key in properties.keys where key != "id" && key != "version" {
                             if let label = labels["field." + key]?.text,
                                label.wholeMatch(of: /\p{L}{1,24}/) != nil {
-                                displayFields.insert(label)
+                                displayFields[label, default: []].insert(key)
                             }
                         }
                     }
@@ -241,7 +250,8 @@ struct ComponentContextRead: Sendable {
                 choiceTitle: display, component: component, searchable: searchable,
                 effects: (op["effects"]?.strings ?? []).joined(separator: ","), descriptor: op, explicit: explicit, privateDataset: privateDataset,
                 connectorName: hostNames ? connector?.name : nil, listStringFields: strings, listFieldNames: hostNames ? fieldNames : [],
-                localListNoun: hostNames ? noun : nil, localListFields: hostNames ? displayFields : [],
+                localListNoun: hostNames ? noun : nil, localListFields: hostNames ? Set(displayFields.keys) : [],
+                listFieldLabels: hostNames && !local ? displayFields : [:],
                 localTitleLabel: hostNames ? package.definitions?["locales/zh-Hans.json"]?["field.title"]?.text : nil,
                 localAreaName: hostNames ? state.app.areas.first(where: { $0.id == binding.area })?.name : nil))
         }
