@@ -160,11 +160,11 @@ struct ReadConditions: Sendable {
             forbidden = true
             return
         }
-        // The later question is not part of the selector. Recheck the
-        // complete independent command, with all original lists and grants.
+        // A later question or write policy is not part of the selector.
+        // Recheck the independent command with all original lists and grants.
         // Do not fall back to an unconstrained operation on a failed bind.
         if cloudLists, !revising, !methodLists, !forbidden,
-           let command = ReadOrder.beforeFollowUp(raw) {
+           let command = ReadOrder.independentRead(raw) {
             guard !ReadOrder.pending(RecallPolicy.direct(command)) else {
                 pendingChoice = true
                 forbidden = true

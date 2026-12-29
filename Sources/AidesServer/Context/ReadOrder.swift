@@ -111,10 +111,46 @@ enum ReadOrder {
         return false
     }
 
+    // Resolve one complete policy sentence separately from a lookup.
+    // A policy has no record, source or field slots and cannot supply the
+    // request itself. The caller checks pending choices before this split
+    // and accepts only a singly bound, read-only operation afterwards.
+    static func independentRead(_ raw: String) -> String? {
+        if let first = beforeFollowUp(raw) { return first }
+        guard raw.utf8.count <= 768 else { return nil }
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let stops = ".!?。！？;；\n"
+        guard let cut = text.firstIndex(where: { stops.contains($0) }) else { return nil }
+        let left = String(text[...cut])
+        let right = text[text.index(after:cut)...].trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !right.isEmpty, !right.dropLast().contains(where: { stops.contains($0) }) else { return nil }
+        let first = readOnlyPolicy(left), second = readOnlyPolicy(right)
+        guard first != second else { return nil }
+        return first ? right : left
+    }
+
+    private static func readOnlyPolicy(_ raw: String) -> Bool {
+        let line = raw.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ".!。！;；"))).lowercased()
+        guard !line.isEmpty, line == RecallPolicy.direct(line), !needsUserInput(line) else { return false }
+        let change = #"(?:edit|change|modify|write|update|delete)"#
+        let mutation = #"(?:edits?|changes?|modifications?|writes?|updates?|deletions?)"#
+        let consent = #"(?:my|our) (?:permission|consent|approval|confirmation)"#
+        let rules = [
+            #"(?:read[- ]only|you (?:may|can) (?:read|check|look it up)(?: now)?)"#,
+            #"no \#(mutation)|(?:please )?(?:do not|don['’]t|never) \#(change)(?: anything)?"#,
+            #"(?:(?:any|all|each|every) )?\#(mutation) (?:needs?|requires?) \#(consent)"#,
+            #"(?:please )?(?:get|obtain|ask for|wait for) \#(consent) before (?:making (?:any )?\#(mutation)|editing|changing|writing|updating|deleting)"#,
+            #"(?:现在)?可以(?:查看|读取|查阅)|(?:只读|只看|只查)(?:[，,]?(?:别|不要|不能)(?:改|修改|写入))?"#,
+            #"(?:请)?(?:不要|别|不许|禁止)(?:修改|编辑|写入|改动|删除)"#,
+            #"(?:任何|所有)?(?:编辑|修改|改动|写入|删除)(?:都)?(?:需要|要|必须)(?:先)?(?:征得|得到|获得)?我(?:的)?(?:同意|许可|批准|确认)"#
+        ]
+        return rules.contains { line.range(of: "\\A(?:\($0))\\z", options: .regularExpression) != nil }
+    }
+
     // Only split off an explicit question about a later step. The prefix
     // must still independently authorize a *single* exact field or existence
     // check. No part of this suffix may supply its source, field or literal.
-    static func beforeFollowUp(_ raw: String) -> String? {
+    private static func beforeFollowUp(_ raw: String) -> String? {
         guard raw.utf8.count <= 768 else { return nil }
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         let end = text.trimmingCharacters(in: CharacterSet(charactersIn:"。.!！？?").union(.whitespacesAndNewlines))
