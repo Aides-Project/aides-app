@@ -124,12 +124,15 @@ struct SubscriptionHistoryReplayTests {
             let reply = ContextBudget(model: model, purpose: .reply)
             result["usable"] = usable
             result["lookupLimit"] = lookup
+            result["lookupCapped"] = lookup == 31_744
             result["replyLimit"] = reply.limit
             let created = try await service.createChat(
                 .init(title: "Replay", role: .task, projectID: nil, areaID: nil, id: nil), deviceID: owner)
             guard let id = created.chats.first?.id else { throw Invalid.route }
             stage = "seed"
-            try await Self.seed(row.turns, in: service, chat: id, owner: owner, route: route, model: model)
+            try await HistoryClassification.$current.withValue(HistoryClassification()) {
+                try await Self.seed(row.turns, in: service, chat: id, owner: owner, route: route, model: model)
+            }
             stage = "admission"
             _ = try await service.message(in: id, input: Self.message(row.ask, route: route),
                                           deviceID: row.peer == true ? peer : owner)
@@ -155,9 +158,17 @@ struct SubscriptionHistoryReplayTests {
             result["eligible"] = session.history.order.values.sorted()
             result["recent"] = session.history.recent.compactMap { offsets[$0.id] }
             result["prepared"] = base.history.compactMap { $0.sourceMessageID.flatMap { offsets[$0] } }
+            #if DEBUG
+            session.debugSelection = [:]
+            #endif
             stage = "plan"
             let plan = try session.plan(.reply, model: model)
             result["assemblyMS"] = Self.ms(assembly)
+            #if DEBUG
+            for (phase, ids) in session.debugSelection ?? [:] {
+                result[phase] = ids.compactMap { offsets[$0] }.sorted()
+            }
+            #endif
             let history = plan.input.history
             let fitted = history.compactMap { $0.sourceMessageID.flatMap { offsets[$0] } }
             result["fitted"] = fitted
@@ -195,8 +206,16 @@ struct SubscriptionHistoryReplayTests {
                   payload["stream"] as? Bool == true, payload["tools"] == nil, payload["previous_response_id"] == nil,
                   payload["context_management"] == nil, items.count == fitted.count + 1,
                   fitted.count == history.count else { throw Invalid.payload }
-            let blocks = (current["content"] as? [[String: Any]])?.compactMap { $0["text"] as? String }
-                ?? (current["content"] as? String).map { [$0] } ?? []
+            let blocks: [String]
+            if let value = current["content"] as? String {
+                blocks = [value]
+            } else if let parts = current["content"] as? [[String: Any]] {
+                blocks = try parts.map { part in
+                    guard part["type"] as? String == "input_text", let value = part["text"] as? String
+                    else { throw Invalid.payload }
+                    return value
+                }
+            } else { throw Invalid.payload }
             let wire = items.dropLast()
             let roles = wire.indices.allSatisfy { wire[$0]["role"] as? String == prior[fitted[$0]].role.rawValue }
                 && current["role"] as? String == "user"
@@ -205,8 +224,10 @@ struct SubscriptionHistoryReplayTests {
                 let original = prior[fitted[i]].text.utf8
                 return value.utf8.elementsEqual(original) && history[i].text.utf8.elementsEqual(original)
             }
-            let sameRequest = try blocks == plan.input.referenceBlocks() + [row.ask]
-                && instructions == plan.input.applicationInstructions
+            let expected = try plan.input.referenceBlocks() + [row.ask]
+            let sameRequest = expected.count == blocks.count && zip(expected, blocks).allSatisfy {
+                $0.utf8.elementsEqual($1.utf8)
+            } && instructions.utf8.elementsEqual(plan.input.applicationInstructions.utf8)
             result["rolesMatch"] = roles
             result["textMatches"] = words
             result["requestMatches"] = sameRequest
@@ -215,11 +236,23 @@ struct SubscriptionHistoryReplayTests {
             // Source IDs do not travel on the wire. Verify every role and complete text
             // in order before assigning fitted offsets (including repeated identical replies).
             result["sent"] = fitted
-            let sentCost = ContextPurpose.estimatedCost(try plan.input.reviewableText()) + 16 * wire.count
+            guard let question = blocks.last else { throw Invalid.payload }
+            let currentText = blocks.count == 1 ? question :
+                (Array(blocks.dropLast()) + ["Current user message:\n" + question]).joined(separator: "\n\n")
+            // Mirror reviewableText's role framing, but price the intercepted content itself.
+            let historyText = try wire.map { item in
+                guard let role = item["role"] as? String, let word = item["content"] as? String
+                else { throw Invalid.payload }
+                return role + ":\n" + word
+            }
+            let priced = (["Application instructions:\n" + instructions] + historyText +
+                          ["user:\n" + currentText]).joined(separator: "\n\n")
+            let sentCost = ContextPurpose.estimatedCost(priced) + 16 * wire.count
             result["sentCost"] = sentCost
             result["atOrAboveLookupLimit"] = sentCost >= lookup
             if text { result["instructions"] = instructions; result["input"] = items }
-            result["ok"] = intact && lookup == 31744 && reply.accommodates(plan.input)
+            let samePrice = (result["fittedCost"] as? Int) == sentCost
+            result["ok"] = intact && samePrice && reply.accommodates(plan.input)
         } catch is CancellationError { throw CancellationError() }
         catch { result["errorStage"] = stage }
         result["elapsedMS"] = Self.ms(start)
