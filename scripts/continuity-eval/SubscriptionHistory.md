@@ -46,3 +46,15 @@ AIDES_ENABLE_MLX=0 GIT_ALLOW_PROTOCOL=file /Users/yijiang/Desktop/aides/with-aid
 用同一份自拟合成输入分别运行两次，使用不同输出文件。第一遍不加开关，第二遍增加 `--allow-lookups`，模拟这一次明确允许额外查找。不能同时使用 `--review-position`。测试主机仅有当前对话，发送端仅为进程内模拟接收器。出现额外规划调用、未完成或最终请求对不上执行计划均会报错。
 
 在没有其他选择的受支持请求中，主机最多用四对仍有权重放的较早问答替换近期背景，合计最多六对。范围限当前对话、同一模型和接收方。遇到不明确的对象、局部排除或无法复核的许可时放弃补选。查看 `earlierGroup` 中的成组位置，再对照 `sent` 中真正发送的位置。模拟暂停自动记忆、重新启用后的新版本、排除原问答、撤回回复和旧授权失效后，`rechecks` 五项应全部为真，表示原计划已不可用。此处没有真实订阅调用，无法据此判断模型能否答对。
+
+## 排查早期依据没有进入第一版计划
+
+DEBUG 版的批处理在主机准备这一次新问题时记录 `recallStatus`、`recallStages` 和 `recallPositions`。三者仅包含固定类别和从零开始的消息位置。观察器不修改选择，不记录名称、问题、正文或授权信息。请勿把任何一个字段单独视为已经发送。
+
+| 检查位置 | 读法 |
+|---|---|
+| 能否补选 | `withinTail` 没有更多可选整轮，`consentOff` 未开启查找，`requestScope` 请求不适用，`selectionConflict` 与现有选择冲突，`noGrant` 无该聊天的可查依据。未进入时另记 `turnOmission`、`excludedHistory` 或 `outsidePreparation`。 |
+| 这次问题 | `questionSize`、`sensitive`、`negativeScope`、`notFollowUp`、`multipleIDs`、`weakSubject` 依次指长度、内容边界、排除、追问依据不足、多编号或主题不充分。 |
+| 检查过哪些原话 | 在 `recallPositions` 对照 `inspected`、`directHit`、`quotedHit`、`anchors` 和 `linked`。从近到远遇到 `discontinuity`、`topicBoundary`、`textBudget` 或 `pairBudget` 即停。缺口位置只表示预期的前一轮所在位置。 |
+| 能否认定同一主题 | `noHit` 无直接命中，`singleNameHit` 只有一轮，`sharedName` 没有连续主题，`tiedNames` 有多个同强度解释，`uniqueExactHit` 最长短语仅见一次。另列不同编号、近邻有其他编号、命中过多或成组超限。 |
+| 是否送达 | `tailOnly` 只在近期，`unreplayable` 原轮未通过复核，`selected` 仅表示主机已选。继续核 `earlierGroup`、`beforeFit`、`fitted`、`sent` 和 `executionWireMatches`，区分选中、装配、裁剪和模拟接收。 |
