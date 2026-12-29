@@ -28,6 +28,8 @@ struct TaskSummary: Codable {
     let checkpointStep: Int?
     var waits: Int?
     var checkpointDigest: String?
+    /// Survives retry even when old journal entries have been compacted.
+    var subagentAttempt: UUID?
 }
 
 struct TaskLedger {
@@ -85,8 +87,11 @@ struct TaskLedger {
         let old = try summary(event.taskID)
         var summary = TaskSummary(display: event, step: step, checkpointStep: checkpointStep)
         summary.waits = (old?.waits ?? 0) + (event.status == .waiting ? 1 : 0)
+        summary.subagentAttempt = old?.subagentAttempt ?? (event.subagents == nil ? nil : event.attemptID)
         if checkpointStep != nil {
-            if event.stepID != nil, checkpointStep == step {
+            // A concurrent child updates the public sequence only. Never
+            // sign an existing private checkpoint again on such an edge.
+            if event.stepID != nil, checkpointStep == step, old?.step != step {
                 guard let data = try tx.rows("SELECT payload FROM sync_v1_checkpoint WHERE task=?", [.id(event.taskID)]).first
                 else { throw CheckpointError() }
                 summary.checkpointDigest = LocalImport.digest(data)
@@ -159,7 +164,7 @@ struct TaskLedger {
             guard let event = state.transition(task, previous: old?.display, workspace: workspace) else { continue }
             let summary = TaskSummary(display: event, step: old?.step ?? 0, checkpointStep: old?.checkpointStep,
                                       waits: old?.waits ?? (event.status == .waiting ? 1 : 0),
-                                      checkpointDigest: old?.checkpointDigest)
+                                      checkpointDigest: old?.checkpointDigest, subagentAttempt: old?.subagentAttempt)
             try tx.write("INSERT OR REPLACE INTO sync_v1_summary VALUES (?,?)",
                          [.id(task.id), .blob(try encoder.encode(summary))])
         }
@@ -289,6 +294,13 @@ extension ServerState: WorkspaceLedger {
         if task.status.isTerminal || task.status == .waiting, let workers = previous?.workers {
             progress.workers = workers.map { worker in
                 var snapshot = worker
+                snapshot.finish(.cancelled, at: task.updatedAt)
+                return snapshot
+            }
+        }
+        if task.status.isTerminal || task.status == .waiting, let children = previous?.subagents {
+            progress.subagents = children.map { child in
+                var snapshot = child
                 snapshot.finish(.cancelled, at: task.updatedAt)
                 return snapshot
             }

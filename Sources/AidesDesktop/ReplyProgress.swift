@@ -120,7 +120,8 @@ struct ReplyHeadline {
     }
 
     static func showsSteps(_ task: RunSummary, event: TaskProgress?, now: Date) -> Bool {
-        if task.status == .waiting || task.status.isTerminal || task.hasOperations == true { return true }
+        if task.status == .waiting || task.status.isTerminal || task.hasOperations == true ||
+           event?.validatedSubagents(for: task) != nil { return true }
         return now.timeIntervalSince(task.updatedAt) >= 2 && event?.hasStep == true
     }
 }
@@ -178,14 +179,19 @@ extension ReplyHistory {
         var id: Int { event.sequence }
         let event: TaskProgress
         let title: LocalizedText
+        let interruptedSubagents: [SubagentProgress]?
     }
 
     /// Count starts only if the journal prefix is available. The workers have
     /// their own disclosure, so their snapshots do not duplicate the parent.
     var activity: [Activity] {
         var attempts: Set<UUID> = []
+        var previous: TaskProgress?
         return events.compactMap { event in
-            if event.workers != nil && event.status == .running { return nil }
+            defer { previous = event }
+            if event.status == .running && event.workers != nil { return nil }
+            if event.status == .running, event.phase == .searching,
+               let children = event.subagents, children != previous?.subagents { return nil }
             let title: LocalizedText
             if event.phase == .started, !truncated, let id = event.attemptID {
                 attempts.insert(id)
@@ -197,7 +203,15 @@ extension ReplyHistory {
             } else {
                 title = event.headline
             }
-            return Activity(event: event, title: title)
+            // Resuming clears live child state. Keep the prior, closed snapshot
+            // with the interruption without reviving any cancellation controls.
+            var interrupted: [SubagentProgress]?
+            if event.phase == .waiting, event.status == .waiting, let attempt = event.attemptID,
+               attempt != events.last?.attemptID, let children = event.subagents,
+               SubagentProgress.valid(children, status: .waiting) {
+                interrupted = children
+            }
+            return Activity(event: event, title: title, interruptedSubagents: interrupted)
         }
     }
 }

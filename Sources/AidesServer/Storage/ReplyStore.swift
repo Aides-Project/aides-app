@@ -143,7 +143,7 @@ extension ServerState {
 
     func consumedLookups(for task: UUID) -> Int {
         let dispatched = context.calls.values.lazy.filter {
-            $0.taskID == task && $0.purpose == .lookup && $0.dispatchedAt != nil
+            $0.taskID == task && $0.purpose == .lookup && $0.subagent == nil && $0.dispatchedAt != nil
         }.count
         return max(context.requests[task]?.lookupCount ?? 0, dispatched)
     }
@@ -151,7 +151,7 @@ extension ServerState {
     /// Only run inside the state store after the provider has encoded the HTTP
     /// request or MLX has fitted the template. An uncertain handoff costs one slot.
     mutating func reserveCall(_ id: UUID, for claim: ClaimedReply, purpose: ContextPurpose, modelID: UUID,
-                              reviewing: ContextPurpose? = nil) throws {
+                              reviewing: ContextPurpose? = nil, subagent: SubagentDispatch? = nil) throws {
         try Task.checkCancellation()
         guard context.calls[id] == nil else { throw ObsoleteAttempt() }
         guard (context.requests[claim.run.id]?.homeResearch != nil) == claim.isHomeResearch else {
@@ -172,6 +172,11 @@ extension ServerState {
         if claim.run.operationSeal != nil && purpose == .reply {
             let sent = context.calls.values.filter { $0.taskID == claim.run.id && $0.purpose == .reply }
             guard sent.count < OperationLimits.replies else { throw StorageError("Reply handoff limit reached.") }
+        }
+        if let subagent {
+            try reserveSubagentCall(id, for: claim, purpose: purpose, modelID: modelID,
+                                    reviewing: reviewing, dispatch: subagent)
+            return
         }
         if purpose == .lookup {
             let spent = consumedLookups(for: claim.run.id)

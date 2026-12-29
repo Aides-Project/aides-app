@@ -19,6 +19,7 @@ struct ModelGateway: Sendable {
                 onText: @escaping @Sendable (String) async -> Void = { _ in }) async throws -> CallResult {
         let snapshot = await store.snapshot()
         try policy.validate(snapshot)
+        if policy.subagent != nil { try policy.checkSubagentBudget() }
         try policy.validateMaterial(snapshot)
         let plan = policy.plan
         if plan.steering.sequence > 0 && !snapshot.hasReplySlot(policy.claim.run.id) {
@@ -53,7 +54,20 @@ struct ModelGateway: Sendable {
             // Runs after credential refresh, review, provider encoding, MLX loading and template fitting.
             try await policy.verifyLiveWorkspaceSources(host: host, store: store)
             try policy.validate(await store.snapshot())
-            try await store.update { state in
+            try await store.checkedUpdate(check: { state, tx in
+                guard let dispatch = policy.subagent else { return }
+                // Cancellation and progress are journaled independently of
+                // the snapshot. Fence both the local review and the handoff.
+                let ledger = TaskLedger(tx)
+                if let child = dispatch.id {
+                    try ledger.requireRunningSubagent(policy.claim, id: child, round: dispatch.round, in: state)
+                } else {
+                    guard try ledger.summary(policy.claim.run.id)?.subagentAttempt == policy.claim.owner.attemptID
+                    else { throw ObsoleteAttempt() }
+                }
+                try policy.checkDeadline()
+                try Task.checkCancellation()
+            }) { state in
                 try policy.validate(state, verifyFiles: false)
                 try policy.validateMaterial(state)
                 try policy.checkServiceDestination(model, purpose: purpose, in: state)
@@ -72,9 +86,10 @@ struct ModelGateway: Sendable {
                     try state.applySteering(policy.plan.steering, to: policy.claim.run.id)
                 }
                 try state.reserveCall(id, for: policy.claim, purpose: purpose, modelID: model.id,
-                                      reviewing: purpose == .review ? policy.plan.purpose : nil)
+                                      reviewing: purpose == .review ? policy.plan.purpose : nil,
+                                      subagent: policy.subagent)
                 state.context.calls[id]?.dispatchedAt = .now
-                if policy.plan.sideQuestionID == nil, purpose == .reply || purpose == .lookup {
+                if policy.subagent == nil, policy.plan.sideQuestionID == nil, purpose == .reply || purpose == .lookup {
                     try state.confirmMainContinuation(policy.claim.run.id, since: revision)
                 }
                 // Only an in-flight plain local reply may be replaced by
@@ -162,7 +177,8 @@ struct ModelGateway: Sendable {
         try Task.checkCancellation()
         var request = ModelRequest(provider: method.executionProvider, endpoint: url, model: model.model, apiKey: key,
             context: input, maxOutputTokens: policy.outputLimit(for: purpose), cloudMethod: method, requiresCompleteOutput: purpose != .reply)
-        request.rejectsProviderRefusal = policy.claim.isHomeResearch && purpose == .reply
+        request.rejectsProviderRefusal = (policy.claim.isHomeResearch && purpose == .reply) ||
+            (policy.subagent != nil && model.kind == .chatGPT)
         return request
     }
 

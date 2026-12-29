@@ -172,7 +172,8 @@ actor AgentRuntime {
         }
         // A preview is readable by paired devices without reopening its
         // sources. Hold revocable document replies for the final live check.
-        let privateTurn = snapshot.context.requests[claim.run.id]?.usesPreferredName == true ||
+        let privateTurn = initial.input.blocks.contains { $0.citation == "checks" } ||
+            snapshot.context.requests[claim.run.id]?.usesPreferredName == true ||
             snapshot.context.mail[claim.run.id] != nil || initial.dependencies.uses.contains { use in
             switch use {
             case .document(_, _, let access): access != .directory

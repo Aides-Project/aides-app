@@ -178,7 +178,14 @@ final class Workspace {
     // running replies. Only they need a watcher seeded by a local decision.
     private var serviceReviews: [UUID: ServiceApprovalReview] = [:]
     private var drafts = ReplyDrafts()
-    private(set) var taskProgress: [UUID: TaskProgress]?
+    private(set) var subagentStops = Set<PendingSubagentStop>()
+    private(set) var taskProgress: [UUID: TaskProgress]? {
+        didSet {
+            if !subagentStops.isEmpty {
+                subagentStops = subagentStops.filter { $0.isCurrent(in: taskProgress?[$0.taskID]) }
+            }
+        }
+    }
     private(set) var replyOrigins: [UUID: UUID]?
     // The transcript subscribes to changes in drafts and durable messages.
     // Only individual progress rows observe taskProgress on a pure step.
@@ -1693,6 +1700,25 @@ final class Workspace {
             saved = true
         }
         return saved
+    }
+
+    func cancelSubagent(_ agent: SubagentProgress, displayed: TaskProgress, session: ChatSession) async {
+        await perform {
+            guard !isPreview, session == ChatSession(self),
+                  let task = state.tasks.first(where: { $0.id == displayed.taskID }),
+                  state.chats.contains(where: { $0.id == task.chatID && $0.archivedAt == nil }),
+                  let body = taskProgress?[task.id]?.cancellation(of: agent, displayed: displayed,
+                      task: task, workspace: currentWorkspaceID) else { return }
+            let stop = PendingSubagentStop(workspaceID: displayed.workspaceID, taskID: task.id,
+                                           attemptID: body.attemptID, childID: agent.id, round: body.round)
+            guard subagentStops.insert(stop).inserted else { return }
+            do {
+                try await update(["tasks", task.id.uuidString, "subagents", agent.id.uuidString, "cancel"], body)
+            } catch {
+                subagentStops.remove(stop)
+                throw error
+            }
+        }
     }
 
     func cancel(_ taskID: UUID) async {

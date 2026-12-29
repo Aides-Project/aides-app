@@ -46,6 +46,13 @@ extension ServerState {
         reply.handoffID = handoff?.id
         reply.handoffDigest = try handoff?.digest()
         if let selection = input.selection {
+            if selection.subagents == true {
+                guard let route = input.expectedRoute, route == ChatModelRoute(model, in: app),
+                      input.modelID == model.id, attachments.isEmpty, input.targetDevice == nil,
+                      input.operation == nil, projectWork == nil, homeResearch == nil,
+                      handoff == nil, input.sensitiveReply == nil
+                else { throw Abort(.conflict, reason: "Review the model and sources for these read-only checks.") }
+            }
             // A legacy choice can only belong to its already accepted task.
             // No ingress (including handoffs) can create or consume one.
             if let use = selection.preferredName {

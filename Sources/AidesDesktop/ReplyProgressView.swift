@@ -63,7 +63,7 @@ struct ReplyProgressView: View {
                         let display = verified(headline.current)
                         let shown = display?.attemptID == current?.attemptID && display?.hasStep == true ? display : current
                         HStack {
-                            disclosure(shown)
+                            disclosure(current?.subagents == nil ? shown : current)
                             Spacer(minLength: 4)
                             timer(elapsed)
                             Button {
@@ -93,7 +93,7 @@ struct ReplyProgressView: View {
                 Text(task.projectEditReview == true
                      ? ccText("File changes awaiting review", "文件更改待确认") : fallbackTitle)
             }
-            if session != nil {
+            if let session {
                 if restore {
                     if unavailable || !hasHistory {
                         retrySteps
@@ -119,6 +119,13 @@ struct ReplyProgressView: View {
                         disclosure(resolved)
                     }
                     if expanded && hasHistory {
+                        if let resolved, let agents = resolved.validatedSubagents(for: task) {
+                            let stops = workspace.subagentStops.filter { $0.isCurrent(in: resolved) }
+                            ChatSubagentProgress(agents: agents, stopping: Set(stops.map(\.childID))) { agent in
+                                Task { await workspace.cancelSubagent(agent, displayed: resolved, session: session) }
+                            }
+                            .disabled(workspace.isWorking || archived)
+                        }
                         if project && turn == nil {
                             DisclosureGroup(L10n.text("Recorded steps")) { steps }
                         } else {
@@ -169,6 +176,9 @@ struct ReplyProgressView: View {
         let title: String
         if task.researchFailure == RunSummary.researchOutcomeUnknown {
             title = L10n.text("Result unknown")
+        } else if let agents = event?.validatedSubagents(for: task) {
+            let summary = ChatSubagentProgress.summary(agents, replyRunning: task.status == .running)
+            title = task.status == .running || task.status == .completed ? summary : fallbackTitle + ccText(". ", "。") + summary
         } else if task.projectEditReview == true {
             title = ccText("File changes awaiting review", "文件更改待确认")
         } else if turn != nil, task.hasOperations == true || event?.operation != nil || event?.workers?.isEmpty == false {
@@ -232,6 +242,9 @@ struct ReplyProgressView: View {
                             Text(L10n.text("Result unknown"))
                         } else {
                             Text(L10n.text(activity.title))
+                        }
+                        if let agents = activity.interruptedSubagents {
+                            ChatSubagentProgress(agents: agents, cancel: nil)
                         }
                         if step.operation != nil && step.phase == .verified {
                             Label(L10n.text("Verified"), systemImage: "checkmark")

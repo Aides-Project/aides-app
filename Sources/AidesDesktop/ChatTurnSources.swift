@@ -77,6 +77,11 @@ struct ChatTurnTarget: Equatable {
         return selection
     }
 
+    func supportsCloudSubagents(in options: ContextOptions) -> Bool {
+        options.subagentVersion == 1 && !route.kind.isLocal && route.connectionID != nil &&
+            route.credentialRevision != nil && route.method?.kind == route.kind
+    }
+
     func accepts(_ selection: TurnSelection, in options: ContextOptions) -> Bool {
         // An older host can still advertise the retired capability.
         guard selection.preferredName == nil else { return false }
@@ -89,6 +94,9 @@ struct ChatTurnTarget: Equatable {
         let allowed = options.items.filter { route.kind.isLocal || $0.eligible }
         let documents = Set(allowed.filter { $0.kind == .reference }.map(\.id))
         guard route.kind.isLocal || selection.lookup || !selection.requiresCloudLookup(in: options) else { return false }
+        if selection.subagents == true {
+            guard supportsCloudSubagents(in: options), selection.permitsSubagents(local: false) else { return false }
+        }
         guard selection.selectedOnly != true || (options.supportsSelectedOnly == true &&
               selection.compatibleWithSelectedOnly && !selection.lookup && selection.approvePreference != true &&
               approved.allSatisfy { selection.documents.contains($0) || selection.skill == $0 }),
@@ -130,6 +138,7 @@ extension TurnSelection {
         guard on else { return }
         messageOnly = nil
         lookup = false
+        subagents = nil
         approvePreference = nil
         reference = nil
         record = nil
@@ -148,6 +157,7 @@ extension TurnSelection {
     }
 
     mutating func remove(_ id: UUID) {
+        if approved.contains(id) { subagents = nil }
         if analysisDocuments?.contains(id) == true { analysisDocuments = nil }
         if skill == id { skill = nil }
         if reference == id { reference = nil }
@@ -329,7 +339,8 @@ struct ChatTurnBar: View {
                     }
                     SettingsActions {
                         if !workspace.nameDrafts.contains(chat.id) && selection?.messageOnly != true && selection?.canvasSummary == nil && selection?.analysisDocuments == nil && selection?.hasReportChoices != true &&
-                            selection?.workspaceSources == nil && (target.route.kind.isLocal || offer.flag("eligible")) {
+                            selection?.workspaceSources == nil && selection?.subagents != true &&
+                            (target.route.kind.isLocal || offer.flag("eligible")) {
                             Button(target.route.kind.isLocal ? L10n.text("Use in a Chat") : ccText("Allow once with the next message", "允许随下一条消息发送一次")) {
                                 guard ChatSession(workspace) == target.session, target.route.available(in:workspace.state),
                                       target.revision == workspace.state.revision, valid else { return }
@@ -408,6 +419,10 @@ struct ChatTurnBar: View {
                     Button(L10n.text("Use only selected material")) { review(nil) }
                         .accessibilityIdentifier("chat-selected-only-review")
                 }
+                if selection.subagents == true {
+                    Button(ccText("Cloud subtasks for this message", "仅本条允许云端子任务")) { review(nil) }
+                        .accessibilityIdentifier("chat-subagent-review")
+                }
                 let picks = selection.workspaceSources ?? []
                 if let interval = selection.reviewedInterval {
                     Button {
@@ -468,7 +483,7 @@ struct ChatTurnBar: View {
                 if let id = selection.reference {
                     chip(L10n.text("Reference one message"), icon: "quote.bubble", id: id)
                 }
-                if selection.lookup || selection.approvePreference == true {
+                if selection.subagents != true && (selection.lookup || selection.approvePreference == true) {
                     Button(L10n.text("Cloud approval")) { review(nil) }
                 }
                 Button(workspace.nameDrafts.contains(chat.id) ? ccText("Remove from this message", "从本条移除")

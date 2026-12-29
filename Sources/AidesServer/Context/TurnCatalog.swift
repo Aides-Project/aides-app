@@ -259,6 +259,11 @@ extension ServerState {
 
     func validateSelection(_ selection: TurnSelection, chat: Chat, model: ModelProfile) throws {
         let connection = app.cloudConnection(for: model)
+        if selection.subagents == true {
+            guard SubagentGrant.available, selection.lookup, selection.permitsSubagents(local: model.kind.isLocal),
+                  model.kind.supportsChat, selection.preferenceRevision == app.settings.preferenceRevision
+            else { throw Abort(.conflict, reason: "Review the model and sources for these read-only checks.") }
+        }
         if selection.preferredName != nil {
             guard selection.compatibleWithPreferredName, model.kind.supportsPreferredName,
                   selection.preferenceRevision == app.settings.preferenceRevision else { throw Abort(.forbidden) }
@@ -438,6 +443,7 @@ func registerTurnRoutes(_ api: RoutesBuilder, service: AidesService) {
                                        analysisWorkerLimit: analysisWorkerLimit(project: catalog.scope.projectID),
                                        supportsSelectedOnly: true, supportsMessageOnly: true)
         options.supportsReviewedInterval = options.supportsWorkspaceSearch
+        if SubagentGrant.available { options.subagentVersion = SubagentGrant.version }
         options.supportsShortInterval = options.supportsReviewedInterval
         if draft.reviewInterval != nil {
             options.intervalSources = try state.reviewInterval(draft, device: device)

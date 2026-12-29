@@ -3,6 +3,6 @@ extension TaskProgress {
     /// A direct answer can finish in three events, as can a short operation.
     package func needsProgressRow(hasOperations: Bool) -> Bool {
         status != .completed || sequence > 3 || hasOperations || operation != nil ||
-            workers?.isEmpty == false || missing > 0
+            workers?.isEmpty == false || subagents?.isEmpty == false || missing > 0
     }
 }

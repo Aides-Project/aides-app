@@ -1,0 +1,50 @@
+# 普通聊天子任务的离线逐帧复验
+
+只用虚构问题和合成回复。脚本创建一次性主机，在普通聊天里提交一条消息，经真实的授权、调度前的任务认领、AgentRuntime 和订阅请求编码，再由内存接收器逐帧停住。模型目录和凭证都是合成的，型号为 `gpt-example`。本机不登录、不监听、不向外发送内容。每次运行从本地仓库导出固定版本的 Tasks 与 Notes，用临时签名目录安装到一次性主机。两处均只提供 `list`，该次消息可用的来源由 `--grants` 决定。
+
+## 准备
+
+在本次独占工作树的包根运行。需 macOS、Xcode、可运行 `.mts` 的 Node、工作区本地 components、comp-tasks 和 comp-notes 仓库。先核验本版本 CPU DEBUG 测试包及可执行文件的 SHA-256。已有私有副本时直接使用其绝对路径和已核验的摘要。若从本次源码准备，下面的命令使用工作区的锁保护工具和 native 构建。只复制自己的测试文件。
+
+~~~sh
+AIDES_ENABLE_MLX=0 AIDES_ENABLE_SPARKLE=0 /Users/yijiang/Desktop/aides/with-aides-lock swift build --build-tests --build-system native --skip-update -j 3
+D=$(mktemp -d /private/tmp/aides-checks.XXXXXXXX)
+B="$D/AidesServerTests.xctest"
+mkdir -p "$B/Contents/MacOS"
+cp -c .build/debug/AidesPackageTests.xctest/Contents/MacOS/AidesPackageTests "$B/Contents/MacOS/AidesServerTests"
+H=$(shasum -a 256 "$B/Contents/MacOS/AidesServerTests" | cut -d ' ' -f 1)
+python3 -B scripts/continuity-eval/test_subagents.py
+~~~
+
+以下命令会自行使用同一把锁。不要再套一次。测试包和组件镜像均在禁止联网的进程里运行。
+
+~~~sh
+F=scripts/continuity-eval/subagents.py
+python3 -B "$F" run --bundle "$B" --sha256 "$H" \
+  --question '请核对 Workshop 里的 Tasks 和 Notes，分别查明各自有哪些标题。再列出两边同名的条目和各自独有的条目，并标出依据。'
+~~~
+
+- `--grants both` 为默认值，还可选择 `tasks`、`notes`、`none`。两处都安装，只有勾选的连接器有本轮授权。`none` 适合直接在问题中附上两份合成材料，或用简单问题观察是否直答。
+- `--solo` 保留同一问题和来源授权，省略本轮的云端子任务授权。可用作单模型对照。
+- `--show-bodies` 会在每个 `STEP` 后输出一行 `BODY`。默认只显示路径和最后的回执，回执含合成主答。不要将内容转发给线上服务。
+- `--timeout` 为每帧的实际等待秒数，默认 300，允许 1 至 600。问题上限为 4096 个 UTF-8 字节。
+
+## 按帧回答
+
+运行进程需保持开启。每行 `STEP` 给出一个私有目录，包含未经重编码的订阅 HTTP JSON 正文 `request.json` 和分开保存的配对端进度 `progress.json`。正文不含 HTTP 头。进行独立判断时只把本帧正文交给该帧的判断者，不要附带进度、其他请求或测试预期。请遵守该帧内的指令和真实句柄。若主模型直接作答，不要人为增加步骤。
+
+在同一工作树的另一终端，将 `STEP` 设为目标目录的原始绝对路径。以下两种操作任选其一。
+
+~~~sh
+python3 -B scripts/continuity-eval/subagents.py answer "$STEP" < synthetic-output.txt
+python3 -B scripts/continuity-eval/subagents.py fail "$STEP"
+~~~
+
+`answer` 从标准输入读到 EOF，接受 1 至 65536 个非空白 UTF-8 字节，拒绝 NUL。输入只包含当前帧应返回的可见文本，不附加外层传输封装或推理。脚本保留换行、空格及原始标点，不补全 JSON、不修正句柄。主机仍按每类输出自己的长度和格式限制处理。`fail` 模拟该帧的传输不可用。每帧仅接受一次提交。并行出现两个目录时，可先回答后出现的那个。主机可能在其他帧仍未返回时发出下一帧，也可能取消一帧。`finished.txt` 出现后该帧即关闭。
+
+## 核验和边界
+
+- `SUMMARY` 核对每个请求和已读答复的摘要、私有文件权限、派发次数以及原始数据没有被修改。`status` 和 `answer` 来自同一父任务和该聊天的配对端。正常退出仅表明传输和回执校验通过，仍需检查答案、引用、缺口和失败说明。
+- `frames` 的 `startNS` 和 `finishNS` 是同一主机上的单调时钟读数。两个对应子请求的较晚开始时间早于较早结束时间，才证明它们在模拟传输内重叠。`peakInFlight` 是全部帧的峰值，可能包含协调请求。目录序号是到达顺序，不能直接当作子任务编号或调度顺序。配对端 `events` 记录主任务及各子任务的真实状态，`calls` 是主机已派发的调用账本，`receipts` 是主机当前可见的组件回执。某项材料实际传给哪一帧，须按该帧正文核对。
+- 外部等待重叠时取时间并集，暂停注入的规划时钟。其他有效期照常检查。固定的模拟用量、等待时长和重叠不能证明真实提供商的延迟、并发额度、账单或模型表现。
+- 正常结束或 Ctrl-C 后删除本次临时会话。核对没有任务仍在使用测试副本后清理自己的副本。不要删除共享缓存、其他工作树、独立验收仍需使用的测试副本或证据。

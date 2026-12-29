@@ -183,6 +183,12 @@ func configureRoutes(_ app: Application, service: AidesService) {
         let device = try await service.authenticatedDevice(request)
         return try await json(service.cancelTask(id(request), deviceID: device))
     }
+    api.on(.POST, "tasks", ":id", "subagents", ":child", "cancel", body: .collect(maxSize: "4kb")) { request in
+        let device = try await service.authenticatedDevice(request)
+        guard let child = request.parameters.get("child", as: UUID.self) else { throw Abort(.badRequest) }
+        let input = try decode(SubagentCancellation.self, request)
+        return try await json(service.cancelSubagent(id(request), child: child, input: input, deviceID: device))
+    }
     api.post("tasks", ":id", "resume") { request in
         let device = try await service.authenticatedDevice(request)
         let raw = request.query[String.self, at: "after"]

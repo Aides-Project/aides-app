@@ -177,15 +177,22 @@ struct ChatContextPicker: View {
         let required = selection.lookup && selection.requiresCloudLookup(in: options)
         return Section {
             VStack(alignment: .leading, spacing: 6) {
-                Text(verbatim: ccText("Recipient · ", "接收方 · ") + workspace.state.billingLabel(for: model))
+                Text(verbatim: ccText("Recipient ", "接收方 ") + workspace.state.billingLabel(for: model))
                     .desktopUIFont(.body, weight: .semibold)
                     .fixedSize(horizontal: false, vertical: true)
-                Toggle(L10n.text("Allow up to 3 additional lookup requests"), isOn: $selection.lookup)
+                Toggle(L10n.text("Allow up to 3 additional lookup requests"), isOn: Binding(
+                    get: { selection.lookup },
+                    set: { enabled in
+                        selection.lookup = enabled
+                        if !enabled { selection.subagents = nil }
+                    }))
+                    .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("chat-context-lookup")
                     .disabled(required || selection.canvasSummary != nil || selection.selectedOnly == true)
                 Text(selection.lookup
                      ? L10n.text("Lookups may send this cloud model permitted results beyond your selection, including other areas and projects. Local-only content is excluded.")
-                     : L10n.text("Expand sources to review them before allowing this cloud model to use them. Additional lookups are off."))
+                     : ccText("If enabled, lookups can send this cloud model approved results beyond your selection, including other areas and projects. Local-only content is excluded.",
+                              "开启后，检索可向此云端模型发送所选范围以外的获准结果，包括其他领域和项目的资料。仅限本地的内容不会发往云端。"))
                     .desktopUIFont(.callout)
                     .foregroundStyle(selection.lookup ? AnyShapeStyle(DesktopWarning()) : AnyShapeStyle(DesktopSecondary()))
                     .fixedSize(horizontal: false, vertical: true)
@@ -210,11 +217,18 @@ struct ChatContextPicker: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
+            if target.supportsCloudSubagents(in: options) && selection.selectedOnly != true {
+                ChatSubagentConsent(selection: $selection,
+                    compatible: workspace.canUseMessageOnly(in: chat.id, attached: attached))
+            }
             if !preference.isEmpty && selection.selectedOnly != true {
                 VStack(alignment: .leading, spacing: 6) {
                     let safe = ModelContent.classify(preference) != .credential
                     Toggle(L10n.text("Global reply preference"), isOn: Binding(
-                        get: { selection.approvePreference == true }, set: { selection.approvePreference = $0 }))
+                        get: { selection.approvePreference == true }, set: {
+                            selection.subagents = nil
+                            selection.approvePreference = $0
+                        }))
                         .disabled(!safe && selection.approvePreference != true)
                     Text(verbatim: safe ? preference : ccText("Remove credentials in Reply preferences first.",
                                                                "请先在回复偏好中移除凭据。"))
@@ -554,6 +568,7 @@ struct ChatContextPicker: View {
                     isOn: Binding(get: {
                         selection.skill == item.id || selection.documents.contains(item.id)
                     }, set: { on in
+                        selection.subagents = nil
                         if item.kind == .skill { selection.skill = on ? item.id : nil }
                         else {
                             selection.documents.removeAll { $0 == item.id }
@@ -650,6 +665,7 @@ struct ChatContextPicker: View {
                 return
             }
             guard selection.messageOnly != true else { return }
+            selection.subagents = nil
             if selection.selectedOnly == true && item.kind != .reference && item.kind != .skill { return }
             if item.kind == .skill && model.kind.isLocal {
                 let old = selection.skill

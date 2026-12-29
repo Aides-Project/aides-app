@@ -241,7 +241,8 @@ extension ServerState: WorkspaceRowDelta {
             throw StorageError("The protected task history is missing. The workspace was preserved.")
         }
         var consumed: [UUID: Int] = [:]
-        for record in context.calls.values where record.purpose == .lookup {
+        try validateSubagentCalls()
+        for record in context.calls.values where record.purpose == .lookup && record.subagent == nil {
             consumed[record.taskID, default: 0] += 1
         }
         for (id, count) in consumed {
