@@ -82,9 +82,11 @@ struct PlainCitationDeliveryTests {
                     #expect(current.presentation?.blocks.compactMap(\.componentChatID).isEmpty != false)
                     let caller = WorkspaceCaller.page(device:device,draft:draft)
                     let hits = try await reader.searchWorkspace(search,caller:caller,in:state)
-                    let selected = try #require(hits.hits.first { $0.source.id == task })
-                    let excerpt = try await reader.readWorkspace(selected.source,caller:caller,in:state)
-                    #expect(excerpt == stored.text)
+                    // An operation-backed exchange is restricted even though
+                    // both endpoints may inspect the original source locator.
+                    #expect(state.context.traces[task]?.restricted == true)
+                    #expect(hits.issues.isEmpty)
+                    #expect(!hits.hits.contains { $0.source.id == task })
                     let trace = try reader.trace(task, device: device, in: state)
                     let index = state.citationTrace(trace, task: task, device: device)
                     let citations = current.presentation?.blocks.filter { $0.kind == "citation" } ?? []
@@ -102,6 +104,12 @@ struct PlainCitationDeliveryTests {
                     #expect(throws: StorageError.self) { try reader.citation(task, key: "R2", device: device, in: state) }
                 }
             }
+            let prior = try #require(state.context.requests[task])
+            let later = ContextRequest(scope:prior.scope, deviceID:prior.deviceID, taskID:UUID(), origin:UUID(),
+                modelID:prior.modelID, connectionID:prior.connectionID, credentialRevision:prior.credentialRevision,
+                preferenceRevision:prior.preferenceRevision, cutoff:state.app.revision, basis:prior.basis)
+            let run = try #require(state.runs.first { $0.id == task })
+            #expect(!state.canReplay(run,for:later,local:false))
             let legacy = try await reopened.bootstrap(deviceID: f.owner)
             let plain = try #require(legacy.state.chats.first { $0.id == claim.chatID }?.messages.last)
             #expect(plain.text == stored.text && plain.presentation == nil)
