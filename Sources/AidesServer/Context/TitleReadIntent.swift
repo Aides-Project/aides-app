@@ -5,9 +5,9 @@ import Foundation
 /// No title, table, field or permission is inferred from an example.
 struct TitleReadIntent {
     enum Source {
+        case collection(String)
         case named([String], kind: String?)
         case localized(String)
-        case collection(String)
     }
     let source: Source
     let title: String
