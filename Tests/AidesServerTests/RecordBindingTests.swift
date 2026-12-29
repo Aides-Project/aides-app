@@ -65,6 +65,38 @@ struct RecordBindingTests {
         #"{"requests":[{"op":"read_operation","handle":"\#(handle)","input":{"limit":\#(limit)\#(selection)}}]}"#
     }
 
+    @Test func aPageSizeCannotOverrideTheRequestedExtent() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let (seed, _) = try await prepare(f, "Open the Studio Index.", only:"Studio")
+        var op = try #require(seed.catalog.operations.first { $0.explicit })
+        op.localListNoun = "卡片"
+        op.localListFields = ["标题", "颜色"]
+        let page: CJ = .object(["limit": .int(2)])
+        let oversized: CJ = .object(["limit": .int(3)])
+        let filtered: CJ = .object(["limit": .int(2), "filter": .object(["title": .string("North")])])
+        for (ask, end, cap) in [
+            ("Read all four card titles. Read two per page.", true, 4 as Int?),
+            ("List the first three card titles. Read two at a time.", false, 3),
+            ("请显示卡片颜色，每页读取两条，读到末尾。", true, nil),
+            ("列出卡片标题，每次取两条，列完第一页就停。", false, 2)
+        ] {
+            let rule = ReadConditions(ask, operations:[op])
+            let goal = try #require(rule.projection, "\(ask)")
+            #expect(!rule.forbidden)
+            #expect(goal.entire == end && goal.maximum == cap)
+            #expect(rule.permitsPage(op, input:page))
+            #expect(!rule.permitsPage(op, input:oversized))
+            #expect(!rule.permitsPage(op, input:filtered))
+            #expect(ReadConditions(ask, operations:[op, op]).projection == nil)
+            #expect(ReadConditions(ask, operations:[op], revising:true).projection == nil)
+        }
+        for ask in ["List all ticket titles. Read two at a time.", "List all card balances. Read two at a time.",
+                    "List all card titles. Read two per page. Check another source.", "列出卡片标题，每次取两条，如果没有就查别处。"] {
+            #expect(ReadConditions(ask, operations:[op]).projection == nil)
+        }
+    }
+
     @Test func fieldProjectionUsesOnlyTheIdentifiedRecord() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }

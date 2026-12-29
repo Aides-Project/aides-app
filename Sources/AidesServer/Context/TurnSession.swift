@@ -35,6 +35,15 @@ struct ReadConditions: Sendable {
     var rowCeiling: Int?
     enum Continuation { case pair, total, all }
     private(set) var continuation: Continuation?
+    // A per-request bound and the extent of a projection are independent.
+    // Keep both on the same versioned operation through execution and fitting.
+    struct Projection {
+        let source: SourceLocation
+        let stride: Int
+        let maximum: Int?
+        let entire: Bool
+    }
+    private(set) var projection: Projection?
     // A complete single-list command, resolved against the live offers.
     // The page still needs a checked operation, matching version and rows.
     private(set) var addressedPage: SourceLocation?
@@ -131,6 +140,23 @@ struct ReadConditions: Sendable {
         if method && TaskContext.recalls(text) { prior = true }
 
         restrictPage(text, operations: operations)
+        if text == raw, raw.utf8.count <= 1024, !prior, !revising,
+           recordRestriction == nil, !method, !matches(noRead) {
+            let direct = text.lowercased()
+            if let width = Self.explicitStride(direct) {
+                rowCeiling = min(rowCeiling ?? width, width)
+                if operations.count == 1, let op = operations.first, op.explicit,
+                   Self.pagedList(op), op.effects == "read", !op.mutatingAction,
+                   let goal = Self.projectedList(direct, width:width, op:op) {
+                    guard goal.stride > 0, goal.maximum != 0 else { forbidden = true; return }
+                    rowCeiling = min(rowCeiling ?? width, goal.maximum ?? width)
+                    projection = goal
+                    continuation = .all
+                    scope = [op.location.id]
+                    return
+                }
+            }
+        }
         // An exact record command already resolved the only named list and
         // its predicate. The deferred scope intersection still applies.
         if recordRestriction?.exactRecordCommand == true { return }
@@ -774,6 +800,52 @@ struct ReadConditions: Sendable {
         return sizes
     }
 
+    private static func quantity(_ token: Substring) -> Int {
+        let n = Int(token) ?? smallCounts[String(token)] ?? 0
+        return (1...500).contains(n) ? n : 0
+    }
+
+    // Recognize the read unit independently of the output field. A stride
+    // alone can only lower the size of a read, never authorize continuation.
+    private static func explicitStride(_ text: String) -> Int? {
+        let widths = text.matches(of: /\bread\s+([a-z0-9-]{1,20})(?:\s+(?:rows?|entries|records?))?\s+(?:at a time|per page)\b|每(?:次|页)\s*(?:读[取]?|查[看]?|取)\s*([零一二两三四五六七八九十百千万几0-9]{1,10})\s*[行条]/)
+        return widths.compactMap { ($0.1 ?? $0.2).map(quantity) }.min()
+    }
+
+    // A closed projection consists of a field on a single actual collection,
+    // an optional overall ceiling and an independently identified read unit.
+    // Do not auto-finish an open search, filter, comparison or another task.
+    private static func projectedList(_ text: String, width: Int, op: ComponentContextRead) -> Projection? {
+        let parts = text.split(whereSeparator: { ".,!?;，。！？；\n".contains($0) })
+            .map { $0.trimmingCharacters(in:.whitespaces) }.filter { !$0.isEmpty }
+        guard (2...3).contains(parts.count) else { return nil }
+        let page = parts.filter {
+            $0.wholeMatch(of: /read\s+[a-z0-9-]+(?:\s+(?:rows?|entries|records?))?\s+(?:at a time|per page)|每(?:次|页)\s*(?:读[取]?|查[看]?|取)\s*[零一二两三四五六七八九十百千万几0-9]+\s*[行条]/) != nil
+        }
+        guard page.count == 1 else { return nil }
+        let body = parts.filter { $0 != page[0] }
+        if body.count == 1,
+           let line = body[0].wholeMatch(of: /(?:please )?(?:list|show|read)(?: only)? (?:the )?(all|first)(?: ([a-z0-9-]+))? ([a-z_-]+) ([a-z_-]+?)(?:s)?(?: in (?:their |the )?current order)?/),
+           let collection = op.descriptor["execution"]?["collection"]?.text.lowercased(),
+           collection == line.3 || collection == line.3 + "s",
+           op.listFieldNames.contains(String(line.4)) || op.listStringFields.contains(String(line.4)) {
+            let all = line.1 == "all"
+            guard all || line.2 != nil else { return nil }
+            return Projection(source:op.location, stride:width, maximum:line.2.map(quantity), entire:all)
+        }
+        guard body.count == 2, let noun = op.localListNoun, !noun.isEmpty,
+              let line = body[0].wholeMatch(of: /(?:请)?(?:按(?:现在|当前|原来)?的?顺序)?(?:列出|显示|读取)(?:所有|全部)?([\p{L}]{2,48})/),
+              line.1.hasPrefix(noun), op.localListFields.contains(String(line.1.dropFirst(noun.count))) else { return nil }
+        let end = body[1]
+        if end.wholeMatch(of: /(?:一直)?(?:列|读|取)(?:到|至)(?:最后|末尾)/) != nil {
+            return Projection(source:op.location, stride:width, maximum:nil, entire:true)
+        }
+        if end.wholeMatch(of: /(?:列|读|取)完第一页(?:就)?停(?:止)?/) != nil {
+            return Projection(source:op.location, stride:width, maximum:width, entire:false)
+        }
+        return nil
+    }
+
     static func requestsEntireList(_ text: String, list: ComponentContextRead?) -> Bool {
         // Verified storage coverage cannot discharge a separate evidence goal.
         guard !text.contains(/\b(?:compare|another|elsewhere|also|unless|except|excluding|if|where)\b|对比|比较|另外|如果|若|除外|还要/) else { return false }
@@ -858,7 +930,7 @@ struct ReadConditions: Sendable {
     }
 
     mutating func narrowPages(to additional: Self) {
-        if additional.rowCeiling != nil { continuation = nil }
+        if additional.rowCeiling != nil { continuation = nil; projection = nil }
         if let limit = additional.rowCeiling { rowCeiling = min(rowCeiling ?? limit, limit) }
         guard !additional.requestedPages.isEmpty else { return }
         if requestedPages.isEmpty {
@@ -876,6 +948,10 @@ struct ReadConditions: Sendable {
     func permitsPage(_ action: ComponentContextRead, input: CJ?, next: (offset: Int, limit: Int)? = nil) -> Bool {
         guard Self.pagedList(action) else { return true }
         if let recordRestriction, !recordRestriction.targets.contains(action.location) || !recordRestriction.matches(input) { return false }
+        if let projection {
+            guard action.location == projection.source, let args = input?.objectValue,
+                  args.keys.allSatisfy({ $0 == "offset" || $0 == "limit" }) else { return false }
+        }
         let cap = pageLimit(action.location)
         let branch = methodPages.selected
         guard cap != nil || branch != nil else { return !needsCount }
@@ -1483,7 +1559,8 @@ struct TurnSession: Sendable {
               readBarrier == .ready, !checked.isEmpty, analysisGaps == 0,
               checked.allSatisfy({ $0.operation == .read_operation && $0.target == op.location }),
               question.utf8.count <= 2048, question == RecallPolicy.direct(question),
-              ReadConditions.requestsEntireList(question.lowercased(), list: op) else { return false }
+              conditions.projection?.source == op.location || ReadConditions.requestsEntireList(question.lowercased(), list: op)
+        else { return false }
         if let guide = selection?.skill {
             guard approvedCloudGuide(guide), loaded == [guide], catalog.skills.count == 1,
                   requestedMethod?.supplementNames.isEmpty == true else { return false }
@@ -1504,6 +1581,30 @@ struct TurnSession: Sendable {
             retained.append(index)
         }
         guard let total = proof.total else { return false }
+        if let goal = conditions.projection {
+            let expected = min(goal.maximum ?? total, total)
+            guard proof.ids.count <= expected else {
+                incompletePageCount = (proof.ids.count, expected)
+                return true
+            }
+            if proof.ids.count == expected {
+                for index in retained { items[index].required = true }
+                if proof.complete { verifiedPages.insert(op.location) }
+                else if !goal.entire { completedPageCount = expected }
+                else { incompletePageCount = (expected, total) }
+                return true
+            }
+            incompletePageCount = (proof.ids.count, expected)
+            if let cap = conditions.rowCeiling, cap > 0,
+               op.descriptor["input"]?["properties"]?["offset"]?["type"] == .string("integer") {
+                // Only an entire list with this exact checked revision can
+                // use a full stride on its short last page. A prefix or hard
+                // total is always limited to the remaining requested rows.
+                let next = goal.entire && total == expected ? cap : min(cap, expected - proof.ids.count)
+                nextPage = (op.location, proof.ids.count, next)
+            }
+            return true
+        }
         if proof.complete {
             for index in retained { items[index].required = true }
             verifiedPages.insert(op.location)
@@ -2055,6 +2156,9 @@ struct TurnSession: Sendable {
             if !local { return "Full list coverage is unverified. Do not claim a complete or empty list." }
             return "Only \(count) of the requested first \(cap) rows were verified. Report the gap if it remains."
         }
+        if let count = completedPageCount, conditions?.projection != nil {
+            return "Only the requested first \(count) rows were verified. Do not claim full list coverage."
+        }
         if let count = completedPageCount, let cap = conditions?.rowCeiling ?? conditions?.methodPages.selected {
             // The planning menu does not accompany the final reply. Only
             // attest to an explicit choice when the obligatory page matches
@@ -2596,6 +2700,9 @@ struct TurnSession: Sendable {
 
     private func permitsPage(_ op: ComponentContextRead, input: CJ?) -> Bool {
         let next = nextPage.flatMap { $0.target == op.location ? ($0.offset, $0.limit) : nil }
+        if conditions?.projection != nil && checked.contains(where: { $0.operation == .read_operation && $0.target == op.location }) {
+            guard let next, input?["offset"] == .int(next.0) else { return false }
+        }
         return conditions?.permitsPage(op, input: input, next: next) != false
     }
 
