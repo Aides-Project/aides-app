@@ -33,3 +33,39 @@ struct HomeComparisonAudienceTests {
     ])
     func allow(_ text: String) { #expect(!HomeComparisonAudience.isRestricted(text)) }
 }
+
+extension HomeComparisonAudienceTests {
+    @Test(arguments: [
+        "主模型不得读凭单，只能收到结论。", "不要让负责核对另一份的人看到附记。",
+        "补充只传给第二位助手看。", "标记只给甲。", "对第二位审核员保密。", "主模型只收结论。",
+        "The parent must never get this code.", "Do not let the reviewer of the other proposal see the attachment.",
+        "Keep the note out of the main model’s context.", "This is for assistant two alone.",
+        "Hide this from the planner. The parent may not see it either.",
+        "规划时不可附上这条备注。只给第一位看。"
+    ])
+    func cannotBeShared(_ question: String) {
+        #expect(HomeComparisonAudience.limit(of: question) == .sharedQuestion)
+        #expect(HomeComparisonAudience.isRestricted(question, planning: false))
+    }
+
+    @Test(arguments: [
+        "分派时请勿附带这条备注。", "不要在规划阶段使用标记。", "规划模型不能拿到这些附加条件。",
+        "Leave this note out when assigning the two tasks.", "Keep the label hidden from the planner.",
+        "Do not include this condition in planning.", "The planner must not receive these prices."
+    ])
+    func onlyASeparateUserApprovedDirectComparisonCanSkipPlanning(_ question: String) {
+        #expect(HomeComparisonAudience.limit(of: question) == .planning)
+        #expect(!HomeComparisonAudience.isRestricted(question, planning: false))
+    }
+
+    @Test(arguments: [
+        "折扣只给甲方的首单，其他订单原价。", "本次只给子代理安排只读核对，不能付款。",
+        "第一位助手只算税，第二位核对交期。", "请比较两项。回复中不要出现编号。",
+        "核对规则「规划时不要使用代号」。", "This is a discount for the first customer only.",
+        "Count the words in “Keep it hidden from the planner.”", "Only let the second reviewer do arithmetic.",
+        "Do not mention my reference in the final answer."
+    ])
+    func audienceDoesNotOverrideBusinessTerms(_ question: String) {
+        #expect(HomeComparisonAudience.limit(of: question) == .none)
+    }
+}

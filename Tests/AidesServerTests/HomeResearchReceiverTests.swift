@@ -1437,6 +1437,26 @@ extension HomeResearchReceiverTests {
         }
     }
 
+    @Test func aPlanningVetoCannotSilentlyDowngradeOrBecomeAFirstFrame() async throws {
+        let receiver = Receiver()
+        try await isolated(jobClient: receiver.client(), setupComparison: true) { f in
+            let prompt = "Compare the two offers. Keep the discount hidden from the planner."
+            let direct = try await HomeResearchComparisonTests.approvedReview(service: f.service,
+                owner: f.owner.deviceID, destination: f.target.id, modelID: f.route.modelID, question: prompt)
+            let proposal = direct.proposal
+            let team = HomeResearchProposal(workspaceID: proposal.workspaceID, requestID: UUID(),
+                chatID: proposal.chatID, modelID: proposal.modelID, question: prompt,
+                sources: proposal.sources, subagents: .v1)
+            let before = await f.service.store.snapshot()
+            let denied = try await f.post("compare/subagents/preview", team)
+            #expect(denied.status == .unprocessableEntity)
+            #expect(denied.body.string?.contains(HomeComparisonAudience.planningNotice) == true)
+            let after = await f.service.store.snapshot()
+            #expect(after.context.calls.count == before.context.calls.count && after.runs.count == before.runs.count)
+            #expect(receiver.sent.isEmpty && direct.materials?.count == 2 && direct.proposal.subagents == nil)
+        }
+    }
+
     @Test func embeddedSelectedTextRemainsPrivateWithoutHeadings() {
         let originals = ["VIOLET91 蓝色桌布每张 96 元。免运费。", "AMBER47 短驳每箱收运费 73 元。"]
         for text in originals {
