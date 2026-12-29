@@ -35,6 +35,15 @@ struct SubscriptionQueueUpgradeTests {
                 let created = try await service.createChat(.init(title:"Fixture",role:.task,projectID:nil,areaID:nil,id:nil,
                                                                   automaticallyTitle:kind == "title"),deviceID:device)
                 let chat = try #require(created.chats.first?.id)
+                if kind == "lookup" {
+                    // A frozen search needs a real, eligible workspace target.
+                    try await service.store.update { state in
+                        var note = ContextNote(scope:.global, value:"Synthetic Friday meeting.")
+                        note.eligible = true
+                        state.context.notes[note.id] = note
+                        state.revise()
+                    }
+                }
                 let before = await service.store.snapshot()
                 var selection = TurnSelection(revision:before.contextRevision ?? 0)
                 selection.modelID = model.id
@@ -61,10 +70,11 @@ struct SubscriptionQueueUpgradeTests {
                         try #require(ChatTitleGeneration.source(for:claim,in:state) != nil)
                     }
                 }
-                continue
             }
-            let pending = try await service.store.claimQueuedReply()
+            // Use the same persisted task for both host builds. No mutation
+            // of a real workspace, no external callbacks or real output.
             var state = await service.store.snapshot()
+            let pending = try state.claimReply()
             let run = try #require(state.runs.first)
             let model = try #require(state.replyProfile(for:run))
             let claim: ClaimedReply
@@ -81,7 +91,9 @@ struct SubscriptionQueueUpgradeTests {
                     let call = UUID()
                     try state.reserveCall(call,for:claim,purpose:.lookup,modelID:model.id)
                     state.context.calls[call]?.dispatchedAt = .now
-                    try #require(state.consumedLookups(for:run.id) == 1)
+                    let previous = CallResult(id:call,output:.init(text:"Synthetic stop", inputTokens: nil, outputTokens:nil))
+                    let received = state.receive(previous, for: claim.owner)
+                    try #require(received && state.consumedLookups(for:run.id) == 1)
                 }
                 let registry = ComponentRegistry(workspace:host.directory)
                 let pin = try #require(state.context.requests[run.id])
@@ -92,6 +104,11 @@ struct SubscriptionQueueUpgradeTests {
             }
             let policy = DispatchPolicy(claim:claim,model:model,plan:plan,registry:ComponentRegistry(workspace:host.directory))
             try claim.validate(in:state,model:model,status:policy.status)
+            if writer {
+                try policy.validate(state)
+                print("prior-policy \(kind) permitted=true")
+                continue
+            }
             do {
                 try policy.validate(state)
                 Issue.record("Unexpectedly allowed \(kind)")
