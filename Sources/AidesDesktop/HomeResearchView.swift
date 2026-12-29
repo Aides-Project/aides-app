@@ -553,7 +553,8 @@ struct HomeResearchSheet: View {
 
     private var footer: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if picking, let scope = draft.comparisonDraft, scope.requiresCopyReview, !scope.copiesApproved,
+            if current, draft.page == .compose, draft.review == nil, draft.pending == nil, draft.comparing,
+               let scope = draft.comparisonDraft, scope.requiresCopyReview, !scope.copiesApproved,
                !showCheckChoice, !draft.localDeliveryConflict, !draft.audienceConflict, scope.previewDelivery != nil {
                 ComparisonCopyLocation(request: $locateCopies)
             }

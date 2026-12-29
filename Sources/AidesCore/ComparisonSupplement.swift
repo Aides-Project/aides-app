@@ -42,7 +42,7 @@ enum ComparisonSupplement {
         // instruction itself is withheld or no model role is named.
         for clause in text.split(whereSeparator: { "。；！？;.!?".contains($0) }) {
             let nobody = clause.contains(/(?:任何人|其他人|别人|谁|任何一方)|\b(?:anyone|anybody|everyone|everybody|nobody|no one)\b/)
-            let deny = clause.contains(/(?:不得|不能|不许|不可|禁止|不要|请勿|不让|别)|\b(?:cannot|can['’]t|must not|may not|don['’]t|do not|never|nobody|no one|not to be)\b/)
+            let deny = clause.contains(/(?:不得|不能|不许|不可|禁止|不要|请勿|不让|(?:^|[,，])(?:请)?别)|\b(?:cannot|can['’]t|must not|may not|don['’]t|do not|never|nobody|no one|not to be)\b/)
             let access = clause.contains(/(?:透露|知道|知晓|看到|获悉|发送|转发|披露|接收|阅读|告知|传给)|\b(?:disclos|shar|see|view|read|know|reveal|tell|receiv|learn|show|forward|communicat|pass|access|send)\w*\b/)
             if nobody && deny && access { return true }
         }
