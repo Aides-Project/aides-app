@@ -1,0 +1,105 @@
+#if DEBUG
+import AidesCore
+@testable import AidesExecution
+@testable import AidesServer
+import Foundation
+import Testing
+
+/// Run the writer with the previous host, then the reader with the candidate.
+/// Never accept an arbitrary workspace path. No network or production account.
+@Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["AIDES_TEST_UPGRADE_ID"] != nil))
+struct SubscriptionQueueUpgradeTests {
+    @Test func controlledUpgrade() async throws {
+        let env = ProcessInfo.processInfo.environment
+        let testID = try #require(UUID(uuidString: env["AIDES_TEST_UPGRADE_ID"] ?? ""))
+        let base = URL(fileURLWithPath: "/private/tmp/aides-range-" + testID.uuidString)
+        let writer = env["AIDES_TEST_UPGRADE_STAGE"] == "write"
+        try #require(writer || env["AIDES_TEST_UPGRADE_STAGE"] == "verify")
+        if writer {
+            try FileManager.default.createDirectory(at: base, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        }
+        let path = try base.resourceValues(forKeys: [.isDirectoryKey,.isSymbolicLinkKey])
+        try #require(path.isDirectory == true && path.isSymbolicLink != true)
+        for kind in ["reply","lookup","title"] {
+            let data = base.appending(path: kind)
+            if !writer { try #require(FileManager.default.fileExists(atPath:data.path)) }
+            let host = try Host(environment:["AIDES_DATA_DIR": data.path, "AIDES_MODEL_CACHE_DIR": base.appending(path:"cache").path])
+            let service = try await SubscriptionBudgetTests.subscriptionHost(host) { #","context_window":32768"# }
+            let ask = "Keep the earlier travel discussion out of the request to the model. Is the meeting Friday?"
+            if writer {
+                let device = try await service.pair(code: host.createInvite(), name:"Fixture").deviceID
+                let model = try await SubscriptionBudgetTests.authorize(service, device:device)
+                let connection = try #require(model.connectionID)
+                let app = try await service.enableCloudConnection(connection, deviceID:device)
+                let route = try #require(ChatModelRoute(model,in:app))
+                let created = try await service.createChat(.init(title:"Fixture",role:.task,projectID:nil,areaID:nil,id:nil,
+                                                                  automaticallyTitle:kind == "title"),deviceID:device)
+                let chat = try #require(created.chats.first?.id)
+                let before = await service.store.snapshot()
+                var selection = TurnSelection(revision:before.contextRevision ?? 0)
+                selection.modelID = model.id
+                selection.connectionID = connection
+                selection.credentialRevision = route.credentialRevision
+                selection.lookup = kind == "lookup"
+                let msg = NewMessage(text:ask,modelID:model.id,approveCloud:true,cloudPreferenceRevision:nil,
+                    computerObservation:nil,attachments:nil,toolkitResourceID:nil,toolkitMailAccountID:nil,
+                    selection:kind == "lookup" ? selection : nil,expectedRoute:route)
+                _ = try await service.message(in:chat,input:msg,deviceID:device)
+                let queue = await service.store.snapshot()
+                try #require(queue.runs.count == 1 && queue.runs.first?.status == .queued)
+                if kind == "title" {
+                    let work = try await service.store.claimQueuedReply()
+                    let claim = try #require(work)
+                    try await service.store.update { state in
+                        let result = CallResult(id:UUID(),output:.init(text:"Fixed synthetic answer",inputTokens:nil,outputTokens:nil))
+                        try state.reserveCall(result.id,for:claim,purpose:.reply,modelID:model.id)
+                        state.context.calls[result.id]?.dispatchedAt = .now
+                        var trace = ContextTrace()
+                        trace.approved = true
+                        trace.calls = 1
+                        try state.completeReply(claim,model:model,result:result,trace:trace,history:[])
+                        try #require(ChatTitleGeneration.source(for:claim,in:state) != nil)
+                    }
+                }
+                continue
+            }
+            let pending = try await service.store.claimQueuedReply()
+            var state = await service.store.snapshot()
+            let run = try #require(state.runs.first)
+            let model = try #require(state.replyProfile(for:run))
+            let claim: ClaimedReply
+            let plan: ContextPlan
+            if kind == "title" {
+                let attempt = try #require(state.attemptID(for:run.id))
+                claim = ClaimedReply(owner:.init(workspaceID:try #require(state.workspaceID),taskID:run.id,attemptID:attempt),run:run,reviewModelID:nil)
+                let first = try #require(ChatTitleGeneration.source(for:claim,in:state))
+                plan = ContextPlan(purpose:.title,input:ChatTitleGeneration.context(for:first),trace:.init())
+            } else {
+                claim = try #require(pending)
+                if kind == "lookup" {
+                    // One consumed call in this synthetic snapshot, never a business receipt.
+                    let call = UUID()
+                    try state.reserveCall(call,for:claim,purpose:.lookup,modelID:model.id)
+                    state.context.calls[call]?.dispatchedAt = .now
+                    try #require(state.consumedLookups(for:run.id) == 1)
+                }
+                let registry = ComponentRegistry(workspace:host.directory)
+                let pin = try #require(state.context.requests[run.id])
+                let preparation = try ChatContextPreparation.prepare(work:run,model:model,snapshot:state)
+                let frozen = state
+                var turn = try await TurnSession(pin,latest:{ frozen },work:run,model:model,registry:registry,base:preparation)
+                plan = try turn.plan(kind == "lookup" ? .lookup : .reply,model:model)
+            }
+            let policy = DispatchPolicy(claim:claim,model:model,plan:plan,registry:ComponentRegistry(workspace:host.directory))
+            try claim.validate(in:state,model:model,status:policy.status)
+            do {
+                try policy.validate(state)
+                Issue.record("Unexpectedly allowed \(kind)")
+            } catch let error as ApprovalExpired {
+                #expect(error.errorDescription == TurnOmission.cloudRangeNotice)
+            }
+            print("upgrade-boundary \(kind) validated=true")
+        }
+    }
+}
+#endif
