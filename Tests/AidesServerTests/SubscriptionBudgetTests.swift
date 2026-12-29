@@ -260,3 +260,108 @@ struct SubscriptionBudgetTests {
         }
     }
 }
+
+extension SubscriptionBudgetTests {
+    private actor Receiver {
+        struct Batch: Sendable {
+            let bytes: Int
+            let pairs: [Int]
+        }
+        private(set) var seen = [Batch]()
+        func accept(_ request: URLRequest) throws -> Data {
+            let data = try #require(request.httpBody)
+            let body = try #require(JSONSerialization.jsonObject(with:data) as? [String:Any])
+            let input = try #require(body["input"] as? [[String:Any]])
+            let roles = input.compactMap { $0["role"] as? String }
+            #expect(body["store"] as? Bool == false && body["stream"] as? Bool == true)
+            #expect(body["previous_response_id"] == nil && body["context_management"] == nil)
+            #expect(body["tools"] == nil && body["max_output_tokens"] == nil)
+            let raw = String(decoding:data, as:UTF8.self)
+            let n = seen.count
+            let pairs = (0..<n).filter { raw.contains("SourceRow\($0)End") }
+            let replies = (0..<n).filter { raw.contains("AnswerRow\($0)End") }
+            #expect(pairs == replies)
+            #expect(roles == pairs.flatMap { _ in ["user","assistant"] } + ["user"])
+            #expect(raw.contains("SourceRow\(n)End"))
+            seen.append(.init(bytes:data.count, pairs:pairs))
+            if n == 9 {
+                return Data(#"data: {"type":"response.incomplete","response":{"status":"incomplete","usage":{"input_tokens":117,"output_tokens":31}}}"#.utf8)
+            }
+            return Data(#"data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"AnswerRow\#(n)End"}]}],"usage":{"input_tokens":137,"output_tokens":11,"input_tokens_details":{"cached_tokens":27},"output_tokens_details":{"reasoning_tokens":3}}}}"#.utf8)
+        }
+    }
+
+    @Test(arguments: [0,32768,65536,131072])
+    func sameAccountCatalogHistoryAndUsage(_ advertised: Int) async throws {
+        let path = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:path) }
+        let (service,owner,plan) = try await signedIn(path) {
+            advertised == 0 ? "" : #","context_window":\#(advertised)"#
+        }
+        let host = service.host
+        let peer = try await service.pair(code:host.createInvite(),name:"Other").deviceID
+        let app = try await service.enableCloudConnection(try #require(plan.connectionID),deviceID:owner)
+        let route = try #require(ChatModelRoute(plan,in:app))
+        let chat = try #require(try await service.createChat(
+            .init(title:"Preview",role:.task,projectID:nil,areaID:nil,id:nil),deviceID:owner).chats.first)
+        let receiver = Receiver()
+        let client = ModelClient(exchange:{ _ in throw ModelExecutionError.unavailable },
+                                 exchangeLines:{ request,receive in
+            let event = try await receiver.accept(request)
+            try await receive(event)
+            return event.count
+        })
+        let gateway = ModelGateway(host:host, store:service.store, chatGPT:service.chatGPT,
+                                   localModels:service.localModels, client:client)
+        let registry = ComponentRegistry(workspace:host.directory)
+        let budget = ContextBudget(model:plan,purpose:.reply)
+        let usable = advertised == 0 ? 32768 : advertised - (advertised-32768)/10
+        #expect(budget.limit == usable-2560)
+        for i in 0..<10 {
+            let text = "SourceRow\(i)End " + (i < 7 ? String(repeating:"春雨轻落。",count:1080) : "Summarize the discussion.")
+            let before = await service.store.snapshot()
+            var selection = TurnSelection(revision:before.contextRevision ?? 0)
+            selection.modelID = route.modelID
+            selection.connectionID = route.connectionID
+            selection.credentialRevision = route.credentialRevision
+            selection.preferenceRevision = before.app.settings.preferenceRevision
+            selection.messageOnly = true
+            let input = NewMessage(text:text,modelID:route.modelID,approveCloud:true,cloudPreferenceRevision:nil,
+                computerObservation:nil, attachments:nil, toolkitResourceID:nil,toolkitMailAccountID:nil,
+                selection:i >= 8 ? selection : nil, expectedRoute:route)
+            _ = try await service.message(in:chat.id,input:input,deviceID:i.isMultiple(of:2) ? owner : peer)
+            let claim = try #require(try await service.store.claimQueuedReply())
+            let snapshot = await service.store.snapshot()
+            let pin = try #require(snapshot.context.requests[claim.run.id])
+            let base = try ChatContextPreparation.prepare(work:claim.run,model:plan,snapshot:snapshot)
+            var turn = try await TurnSession(pin,latest:fixedState(snapshot),work:claim.run,
+                                             model:plan,registry:registry,base:base)
+            let projected = try turn.plan(.reply,model:plan)
+            let status = await AgentRuntime(claim,gateway:gateway,notifications:ReplyNotifications(),
+                                            registry:registry,useLoop:true).run()
+            let final = await service.store.snapshot()
+            let attempts = final.context.calls.values.filter { $0.taskID == claim.run.id && $0.dispatchedAt != nil }
+            let sent = await receiver.seen
+            try #require(sent.count == i+1 && attempts.count == 1)
+            let last = try #require(sent.last)
+            let call = try #require(attempts.first)
+            #expect(last.pairs.count*2 == projected.input.history.count)
+            #expect(last.pairs == Array((0..<i).suffix(last.pairs.count)))
+            if i >= 8 { #expect(last.pairs.isEmpty) }
+            if i == 7 {
+                #expect(base.history.count == 12)
+                #expect(!last.pairs.contains(0))
+                #expect(advertised < 65536 ? last.pairs.count < 6 : last.pairs.count == 6)
+            }
+            if i == 9 {
+                #expect(status == .failed)
+            } else {
+                #expect(status == .completed)
+                #expect(call.receivedAt != nil && call.inputTokens == 137 && call.outputTokens == 11)
+            }
+            if i >= 7 {
+                print("cloudPath advertised=\(advertised) usable=\(usable) budget=\(budget.limit) turn=\(i+1) base=\(base.history.count/2) fitted=\(projected.input.history.count/2) sent=\(last.pairs.count) bytes=\(last.bytes) in=\(call.inputTokens ?? -1) out=\(call.outputTokens ?? -1) complete=\(status == .completed)")
+            }
+        }
+    }
+}
