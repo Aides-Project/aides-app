@@ -139,6 +139,7 @@ python3 -B scripts/continuity-eval/subagents.py fail "$STEP"
 | `sourceUnavailable` | Home 比较尚未提交，`source` 标出 S1 或 S2。`stage=restricted` 表示原聊天正常完成但不允许后续引用，`stage=notFound` 表示签名来源查询没有返回这条原文 |
 | `delegationDeclined` | Home 勾选了 `--subagents`，问题明确要求不分工，主机在分工预检拒绝提案。没有创建比较任务，也没有派发比较请求 |
 | `clarifyDelegation` | 允许分工的勾选与含糊的独做要求存在冲突。用户可在原界面取消勾选或改写问题，再主动核对。未向模型发出请求 |
+| `confirmationRejected` | Home 预览已通过，确认时主机拒绝了请求。测试还会核对没有比较任务、目标消息或新增模型调用。此状态不说明限制类型 |
 | `localProcessingOnly` | 问题直接要求本机处理或禁止请求云模型。Home 不能向已选订阅模型提交，关闭分工也不允许发送 |
 | `additionalSources` | 共同问题中混入了额外的分项材料。允许分工时停止预览，用户须改写问题或明确取消勾选再核对。再次选择直接比较会发送完整问题和两条原文 |
 | `cloudRangeReview` | 用户对云端接收方或可发送内容有未解决的限制。两份原文的比较需要重新核对共享范围，关闭分工也不会绕过限制 |

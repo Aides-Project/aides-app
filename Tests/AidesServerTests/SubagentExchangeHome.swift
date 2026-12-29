@@ -173,7 +173,7 @@ struct HomeSubagentExchange {
         do {
             review = try await service.researchPreview(proposal, device: owner)
         } catch let refusal as Abort {
-            let reason: OfflineSubagentSession.PreviewRefusal
+            let reason: OfflineSubagentSession.HomeRefusal
             if refusal.status == .badRequest, refusal.reason == TurnOmission.cloudRangeNotice {
                 reason = .cloudRangeReview
             } else if refusal.status == .badRequest, refusal.reason == TurnOmission.localProcessingNotice {
@@ -188,12 +188,25 @@ struct HomeSubagentExchange {
             let after = await service.store.snapshot()
             try #require(after.runs.count == setup.runs.count && after.context.calls.count == setup.context.calls.count)
             try #require(!after.runs.contains { $0.submissionID == proposal.requestID })
-            try session.refusedHomePreview(reason)
+            try session.refusedHomeRequest(reason)
             return
         }
         try #require(review.proposal == proposal && review.materials == originals)
         try #require(review.route.method == .chatGPTSubscription && review.route.modelID == model.id)
-        let receipt = try await service.researchConfirm(review, device: owner)
+        let receipt: HomeResearchSummary
+        do {
+            receipt = try await service.researchConfirm(review, device: owner)
+        } catch let refusal as Abort where refusal.status == .badRequest {
+            // A quoted-text transformation can conflict with the two
+            // prior originals at admission even after a successful preview.
+            // Never classify a partial commit or a retry as an outright refusal.
+            let after = await service.store.snapshot()
+            try #require(after.runs.count == setup.runs.count && after.context.calls.count == setup.context.calls.count)
+            try #require(!after.runs.contains { $0.submissionID == proposal.requestID })
+            try #require(after.app.chats.first { $0.id == destination }?.messages.isEmpty == true)
+            try session.refusedHomeRequest(.confirmationRejected)
+            return
+        }
         try #require(receipt.status == .queued && !receipt.dispatched && receipt.subagents == proposal.subagents)
         try #require(receipt.reference.requestID == proposal.requestID && receipt.chatID == destination)
         let claim = try #require(try await service.store.claimQueuedReply())

@@ -547,11 +547,11 @@ class SubagentRelay(TestCase):
     def test_preflight_review_is_not_a_failed_provider_call(self):
         self.no_requests()
         with relay.directory(self.root) as root:
-            for kind in ("clarifyDelegation", "cloudRangeReview", "localProcessingOnly", "additionalSources"):
+            for kind in ("clarifyDelegation", "cloudRangeReview", "localProcessingOnly", "additionalSources", "confirmationRejected"):
                 row = dict(kind=kind, frames=[], dispatched=0)
                 for team in (False, True):
                     write(self.root / "diagnostic.json", json.dumps(row).encode())
-                    if team or kind in ("cloudRangeReview", "localProcessingOnly"):
+                    if team or kind in ("cloudRangeReview", "localProcessingOnly", "confirmationRejected"):
                         verified = relay.verified_diagnostic(root, {}, comparison=True, team=team)
                         self.assertEqual(verified.fields, dict(kind=kind, dispatched=0))
                     else:
