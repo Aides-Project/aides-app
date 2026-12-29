@@ -26,7 +26,7 @@ struct SubagentRevisionTests {
         for job in assignments {
             #expect(input.allows(goal: job.goal, source: job.source))
         }
-        let result = try await SubagentFixture.run(Self.question, grants: "none") { body in
+        let result = try await SubagentFixture.historicalRun(Self.question, grants: "none") { body in
             let object = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
             let rules = try #require(object["instructions"] as? String)
             let wire = String(decoding: body, as: UTF8.self)

@@ -12,6 +12,7 @@ extension ContextRequest {
     /// No inferred consent on retry. Eligibility is frozen only at admission,
     /// after the ordinary source, scope, recipient and exclusion checks.
     mutating func freezeSubagents(message: Message) throws {
+        if selection?.subagents != true && !SharedSubagentGrant.allowReplay { return }
         guard SubagentGrant.available, eligibleForSubagents,
               CloudBoundary.classify(message.text) == .ordinary else {
             if selection?.subagents == true {
@@ -25,6 +26,10 @@ extension ContextRequest {
         if basis?.target.provider.isLocal == true,
            ModelInputAudience.isRestricted(message.text, planning: selection?.delivery == nil) {
             throw Abort(.badRequest, reason: TurnOmission.audienceNotice)
+        }
+        if selection?.delivery == nil, !SharedSubagentGrant.allowReplay {
+            guard let selection else { throw Abort(.conflict, reason: SharedSubagentGrant.notice) }
+            try SharedSubagentGrant.validate(selection, message: message.text, local: basis?.target.provider.isLocal == true)
         }
         basis?.subagentVersion = SubagentGrant.version
     }
@@ -57,9 +62,10 @@ extension ContextRequest {
     /// Restoration checks only the immutable grant. A run may since have
     /// been cancelled, steered or revoked and still have usage to account for.
     func validateSubagentGrant() throws {
-        guard (basisVersion == 8 || basisVersion == 9) == (selection?.delivery != nil),
+        guard (basisVersion == 11) == (selection?.sharedSubagentInput != nil),
+              (basisVersion == 8 || basisVersion == 9) == (selection?.delivery != nil),
               selection?.delivery == nil || basisVersion == authorizationVersion,
-              (basisVersion == 5 || basisVersion == 8 || basisVersion == 9) == (selection?.subagents == true),
+              (basisVersion == 5 || basisVersion == 8 || basisVersion == 9 || basisVersion == 11) == (selection?.subagents == true),
               selection?.subagents != true || basis?.subagentVersion != nil,
               basis?.subagentVersion == nil ||
                 (basis?.subagentVersion == SubagentGrant.version && eligibleForSubagents)
@@ -69,7 +75,8 @@ extension ContextRequest {
     /// DispatchPolicy also revalidates ownership, connection credentials,
     /// every fitted dependency and the exact outgoing material.
     var permitsSubagents: Bool {
-        SubagentGrant.available && basis?.subagentVersion == SubagentGrant.version && basisVersion == authorizationVersion &&
+        (hasReviewedTeamInput || SharedSubagentGrant.allowReplay) &&
+            SubagentGrant.available && basis?.subagentVersion == SubagentGrant.version && basisVersion == authorizationVersion &&
             eligibleForSubagents && needsNewApproval != true && queuedAfter == nil &&
             editWaitID == nil && steering.sequence == 0 && pendingQuestion == nil
     }

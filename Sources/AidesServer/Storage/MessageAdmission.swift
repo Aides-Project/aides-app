@@ -46,6 +46,12 @@ extension ServerState {
         reply.handoffID = handoff?.id
         reply.handoffDigest = try handoff?.digest()
         if let selection = input.selection {
+            if selection.sharedSubagentInput != nil {
+                guard input.requestID != nil, selection.delivery == nil,
+                      selection.sharedSubagentInput?.matches(message.text) == true,
+                      selection.subagents == true, selection.lookup
+                else { throw Abort(.conflict, reason: SharedSubagentGrant.notice) }
+            }
             if let delivery = selection.delivery {
                 guard selection.scopedComparisonOnly, input.requestID != nil,
                       input.cloudPreferenceRevision == nil, input.expectedApproval == nil,

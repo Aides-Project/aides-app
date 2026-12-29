@@ -93,6 +93,12 @@ struct DispatchPolicy: Sendable {
                     !ModelInputAudience.isRestricted(original.text, updates: plan.input.userUpdates)
                 else { throw StorageError(TurnOmission.audienceNotice) }
             }
+            if !claim.isHomeResearch, let pin = state.context.requests[claim.run.id],
+               pin.basis?.subagentVersion != nil, pin.selection?.delivery == nil {
+                guard let original = state.app.chats.first(where: { $0.id == claim.chatID })?
+                    .messages.first(where: claim.run.matches) else { throw ObsoleteAttempt() }
+                try pin.checkTeamInput(original.text, local: model.kind.isLocal)
+            }
             if claim.isHomeResearch { try validateHomeResearchPlan(in: state) }
             if let pin = state.context.requests[claim.run.id], pin.usesPreferredName {
                 try validatePreferredName(pin, in: state)

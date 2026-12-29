@@ -46,7 +46,7 @@ struct SubagentPrivateTermsTests {
 
     @Test(.enabled(if: RealComponentFixture.enabled))
     func reverseFocusAssignmentsSendOnlyTheirOriginalSection() async throws {
-        let result = try await SubagentFixture.run(Self.question, grants: "none") { data in
+        let result = try await SubagentFixture.historicalRun(Self.question, grants: "none") { data in
             let envelope = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
             let rules = try #require(envelope["instructions"] as? String)
             let wire = String(decoding: data, as: UTF8.self)
@@ -90,7 +90,7 @@ struct SubagentPrivateTermsTests {
         #expect(!HomeResearchReader.accepts(question))
         #expect(HomeResearchReader.accepts("报价附言「" + restriction + "」"))
         await #expect(throws: SubagentFixture.AdmissionFailure.notAdmitted) {
-            try await SubagentFixture.run(question, grants: "none") { _ in
+            try await SubagentFixture.historicalRun(question, grants: "none") { _ in
                 Issue.record("A restricted message reached the simulated provider")
                 return "Unexpected"
             }

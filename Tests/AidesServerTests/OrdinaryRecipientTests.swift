@@ -30,6 +30,34 @@ struct OrdinaryRecipientTests {
         }
     }
 
+    // No second original to trigger the pair review gate. A whole-message
+    // grant cannot override a restriction even on an entirely local route.
+    @Test func localSharingDoesNotOverrideARecipientRestriction() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let question = "请核对总价。附记 Amber928。"
+        for limit in [Self.final, Self.assistant, Self.planning] {
+            for text in [question + "\n" + limit, limit + "\n" + question] {
+                do {
+                    _ = try await f.submitSharedSubagentQuestion(text)
+                    Issue.record("A restricted question was admitted for a local team.")
+                } catch let denial as Abort {
+                    try #require(denial.status == .badRequest && denial.reason == TurnOmission.audienceNotice)
+                }
+            }
+        }
+        let rejected = await f.service.store.snapshot()
+        #expect(rejected.runs.isEmpty && rejected.context.requests.isEmpty && rejected.context.calls.isEmpty)
+        #expect(rejected.app.chats.first?.messages.isEmpty == true)
+
+        // A local message without sharing consent is still available for
+        // ordinary processing. Its length or wording must not add a grant.
+        let chat = ContinuityConversation(fixture: f)
+        let claim = try await chat.submit(question + "\n" + Self.assistant)
+        let pin = try #require(await f.service.store.snapshot().context.requests[claim.run.id])
+        #expect(!pin.permitsSubagents && pin.basis?.subagentVersion == nil)
+    }
+
     // submit verifies 400 + exact reason, no new turn, no run and no call record.
     // A conflict, bad fixture, unavailable route or transport error cannot pass.
     @Test(.enabled(if: RealComponentFixture.enabled), arguments: [SubagentFixture.Route.subscription, .openai])

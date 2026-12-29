@@ -445,6 +445,7 @@ func registerTurnRoutes(_ api: RoutesBuilder, service: AidesService) {
         options.supportsReviewedInterval = options.supportsWorkspaceSearch
         if SubagentGrant.available {
             options.subagentVersion = SubagentGrant.version
+            options.sharedSubagentVersion = 1
             options.comparisonVersion = 2
             options.supportsSeparateChecks = true
         }

@@ -174,7 +174,8 @@ struct ServerState: Codable, Sendable {
     /// even if its response was never saved. A claim alone does not.
     func retryRequiresNewMessage(_ task: UUID) -> Bool {
         guard let pin = context.requests[task] else { return false }
-        return pin.usesPreferredName || (pin.selection?.delivery != nil && context.calls.values.contains {
+        if pin.basis?.subagentVersion != nil, !pin.hasReviewedTeamInput, !SharedSubagentGrant.allowReplay { return true }
+        return pin.usesPreferredName || (pin.hasReviewedTeamInput && context.calls.values.contains {
             $0.taskID == task && $0.dispatchedAt != nil
         })
     }

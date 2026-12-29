@@ -114,12 +114,7 @@ struct SubagentRaceRegressionTests {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let store = f.service.store
-        let message = NewMessage(text: "Compare two delivery plans.", modelID: f.model.id,
-            approveCloud: false, cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
-            toolkitResourceID: nil, toolkitMailAccountID: nil, requestID: UUID())
-        _ = try await f.service.message(in: f.chat.id, input: message, deviceID: f.owner)
-        let claim = try #require(try await store.claimQueuedReply())
-        try #require(await store.snapshot().context.requests[claim.run.id]?.permitsSubagents == true)
+        let claim = try await f.submitSharedSubagentQuestion("Compare two delivery plans.")
         let job = SubagentProgress(id: UUID(), ordinal: 1, local: true, source: .message)
         try await store.updateSubagent(claim, event: .spawn([job]))
         try await store.updateSubagent(claim, event: .start(job.id))
@@ -127,6 +122,7 @@ struct SubagentRaceRegressionTests {
         let latest = await store.snapshot()
         _ = try claim.index(in: latest)
         try #require(latest.context.requests[claim.run.id]?.steering.sequence == 1)
+        #expect(latest.context.requests[claim.run.id]?.permitsSubagents == false)
         await #expect(throws: SteeringChanged.self) {
             try await store.updateSubagent(claim, event: .finish(job.id, .completed))
         }
@@ -188,11 +184,7 @@ struct SubagentRaceRegressionTests {
         Verify the claim about the north team planning an early delivery and the south team requesting additional time.
         Report strengths and limitations in separate paragraphs.
         """
-        let message = NewMessage(text: question, modelID: model.id, approveCloud: false, cloudPreferenceRevision: nil,
-            computerObservation: nil, attachments: nil, toolkitResourceID: nil, toolkitMailAccountID: nil, requestID: UUID())
-        _ = try await f.service.message(in: f.chat.id, input: message, deviceID: f.owner)
-        let claim = try #require(try await store.claimQueuedReply())
-        try #require(await store.snapshot().context.requests[claim.run.id]?.permitsSubagents == true)
+        let claim = try await f.submitSharedSubagentQuestion(question, using: model)
         let update = "Use one short sentence instead."
         let interrupted = Mutex(false)
         let client = ModelClient(exchange: { _ in throw ModelExecutionError.unavailable },
@@ -249,6 +241,7 @@ struct SubagentRaceRegressionTests {
         #expect(state.chatState(for: f.peer).chatFollowUps.map(\.status) == [.applied])
         #expect(state.app.chats.first?.messages.last?.text == "The delivery dates are uncertain.")
         #expect(state.subagentCalls(claim.run.id) == (duringCoordination ? 2 : 1))
+        #expect(state.context.calls.values.filter { $0.taskID == claim.run.id && $0.purpose == .reply }.count == 1)
         let saved = try #require(try StateStore<ServerState>.readExisting(directory: f.service.host.directory))
         #expect(saved.context.calls.count == state.context.calls.count)
         #expect(saved.chatState(for: f.peer).chatFollowUps.map(\.text) == [update])

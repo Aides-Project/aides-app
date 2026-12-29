@@ -1,7 +1,32 @@
 import AidesCore
 import Foundation
 import Testing
+import struct Vapor.Abort
 @testable import AidesServer
+
+extension OperationFixture {
+    /// Exercise ledger events against a real, current grant. Local inference
+    /// alone no longer permits sharing the question with a worker.
+    func submitSharedSubagentQuestion(_ text: String, using profile: ModelProfile? = nil) async throws -> ClaimedReply {
+        let state = await service.store.snapshot()
+        let route = try #require(ChatModelRoute(profile ?? model, in: state.app))
+        try #require(route.kind.isLocal && ComparisonDraft.inline(text) == nil)
+        var selection = TurnSelection(revision: try #require(state.contextRevision))
+        selection.modelID = route.modelID
+        selection.preferenceRevision = state.app.settings.preferenceRevision
+        selection.lookup = true
+        selection.subagents = true
+        selection.sharedSubagentInput = SharedSubagentInput(text)
+        let message = NewMessage(text: text, modelID: route.modelID, approveCloud: false,
+            cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil, toolkitResourceID: nil,
+            toolkitMailAccountID: nil, selection: selection, expectedRoute: route, requestID: UUID())
+        _ = try await service.message(in: chat.id, input: message, deviceID: owner)
+        let claim = try #require(try await service.store.claimQueuedReply())
+        let pin = try #require(await service.store.snapshot().context.requests[claim.run.id])
+        try #require(pin.basisVersion == 11 && pin.permitsSubagents)
+        return claim
+    }
+}
 
 struct SubagentLedgerTests {
     private let first = SubagentProgress(id: UUID(), ordinal: 1, local: true, source: .message)
@@ -11,7 +36,7 @@ struct SubagentLedgerTests {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let chat = ContinuityConversation(fixture: f)
-        let claim = try await chat.submit("Compare the advantages and disadvantages of two approaches. Plasma Orchard.")
+        let claim = try await f.submitSharedSubagentQuestion("Compare the advantages and disadvantages of two approaches. Plasma Orchard.")
         let store = f.service.store
         let start = try await f.service.bootstrap(deviceID: f.peer)
         let checkpoint = TaskCheckpoint(claim: claim, step: 1)
@@ -53,7 +78,7 @@ struct SubagentLedgerTests {
     @Test func cancellationBindsTheAttemptChildAndRoundAndWakesObserver() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
-        let claim = try await ContinuityConversation(fixture: f).submit("Compare two approaches to the same problem.")
+        let claim = try await f.submitSharedSubagentQuestion("Compare two approaches to the same problem.")
         let store = f.service.store
         let id = claim.run.id
         try await store.updateSubagent(claim, event: .spawn([first, second]))
@@ -113,39 +138,59 @@ struct SubagentLedgerTests {
     @Test func interruptionRetainsHistoryAndBlocksReplayOnTheNextClaim() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
-        let claim = try await ContinuityConversation(fixture: f).submit("Compare attention and memory.")
+        let claim = try await f.submitSharedSubagentQuestion("Compare attention and memory.")
         let id = claim.run.id
         let store = f.service.store
         try await store.updateSubagent(claim, event: .spawn([first]))
         try await store.updateSubagent(claim, event: .start(first.id))
         try await store.updateSubagent(claim, event: .spawn([second]))
-        let seen = try await store.hasPriorSubagents(claim)
-        #expect(!seen)
+        #expect(try await store.hasPriorSubagents(claim) == false)
+        let live = try await store.subagents(claim)
+        try #require(live.map(\.stage) == [.running, .queued])
+        // No model receipt can trigger this recovery. Opening a team in
+        // the progress journal alone spends this v11 grant on restart.
+        try #require(await store.snapshot().context.calls.isEmpty)
         let restarted = try await AidesService(host: f.service.host)
         let page = try await restarted.taskProgress(id, after: 0, deviceID: f.peer)
-        let wait = try #require(page.summary)
-        #expect(wait.status == .waiting && wait.attemptID == claim.owner.attemptID)
-        #expect(wait.subagents?.map(\.stage) == [.cancelled, .cancelled])
+        let stopped = try #require(page.summary)
+        try #require(stopped.status == .failed && stopped.attemptID == claim.owner.attemptID)
+        let children = try #require(stopped.subagents)
+        #expect(children.map(\.id) == [first.id, second.id])
+        #expect(children.map(\.stage) == [.cancelled, .cancelled])
+        #expect(children.allSatisfy { $0.local && $0.sentToCloud == nil })
+        #expect(page.events.contains { $0.subagents == live })
         #expect(try await restarted.store.claimQueuedReply() == nil)
-        _ = try await restarted.resumeTask(id, after: wait.sequence, deviceID: f.owner)
-        let retry = try #require(try await restarted.store.claimQueuedReply())
-        #expect(retry.owner != claim.owner)
-        #expect(try await restarted.store.hasPriorSubagents(retry))
+        for sequence in [stopped.sequence, nil] {
+            do {
+                _ = try await restarted.resumeTask(id, after: sequence, deviceID: f.owner)
+                Issue.record("A journaled team was reopened for a second attempt.")
+            } catch let refusal as Abort {
+                #expect(refusal.status == .conflict)
+            }
+        }
+        #expect(try await restarted.store.claimQueuedReply() == nil)
         await #expect(throws: ObsoleteAttempt.self) {
-            try await restarted.store.updateSubagent(retry, event: .spawn([first]))
+            try await restarted.store.updateSubagent(claim, event: .spawn([first]))
         }
         await #expect(throws: ObsoleteAttempt.self) {
             try await restarted.store.updateSubagent(claim, event: .finish(first.id, .completed))
         }
+        let recorded = try await restarted.store.inspect { _, tx in
+            try TaskLedger(tx).summary(id)?.subagentAttempt
+        }
+        #expect(recorded == claim.owner.attemptID)
         let history = try await restarted.taskProgress(id, after: 0, deviceID: f.peer)
-        #expect(history.events.contains(wait))
-        #expect(history.summary?.subagents == nil)
+        #expect(history.events == page.events && history.summary == stopped)
+        let restored = await restarted.store.snapshot()
+        #expect(restored.runs.map(\.id) == [id] && restored.context.calls.isEmpty)
+        #expect(restored.runs.first?.summary().error == RunSummary.reselectForNewMessage)
+        #expect(restored.context.requests[id]?.attemptID == claim.owner.attemptID)
     }
 
     @Test func childProgressCannotResealAlteredCheckpointBytes() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
-        let claim = try await ContinuityConversation(fixture: f).submit("Compare two designs.")
+        let claim = try await f.submitSharedSubagentQuestion("Compare two designs.")
         let store = f.service.store
         _ = try await store.recordProgress(claim, stepID: UUID(), expectedStep: 0, phase: .searching,
                                            checkpoint: .init(claim: claim, step: 1))

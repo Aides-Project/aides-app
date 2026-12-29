@@ -90,15 +90,15 @@ struct AidesService: Sendable {
             }
         }
         let recovered = await store.snapshot()
-        // The explicit pair has no planner. The journal can open both
-        // jobs before either worker reaches dispatch.
+        // A journal can already identify a child attempt even when a
+        // provider handoff was never recorded. Do not open a second team.
         let pendingPair = recovered.runs.contains {
-            !$0.status.isTerminal && recovered.context.requests[$0.id]?.selection?.delivery?.separateChecks == true
+            !$0.status.isTerminal && recovered.context.requests[$0.id]?.hasReviewedTeamInput == true
         }
         let startedPairs: Set<UUID> = pendingPair ? try await store.inspect { state, tx in
             let ledger = TaskLedger(tx)
             return try Set(state.runs.compactMap { run -> UUID? in
-                guard !run.status.isTerminal, state.context.requests[run.id]?.selection?.delivery?.separateChecks == true,
+                guard !run.status.isTerminal, state.context.requests[run.id]?.hasReviewedTeamInput == true,
                       try ledger.summary(run.id)?.subagentAttempt != nil else { return nil }
                 return run.id
             })

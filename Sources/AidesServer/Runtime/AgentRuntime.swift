@@ -397,7 +397,7 @@ actor AgentRuntime {
         let invalid = error is CheckpointError
         do {
             let openedPair: Bool
-            if await gateway.store.snapshot().context.requests[claim.run.id]?.selection?.delivery?.separateChecks == true {
+            if await gateway.store.snapshot().context.requests[claim.run.id]?.hasReviewedTeamInput == true {
                 openedPair = try await gateway.store.inspect { _, tx in
                     try TaskLedger(tx).summary(self.claim.run.id)?.subagentAttempt != nil
                 }

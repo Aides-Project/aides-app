@@ -237,8 +237,13 @@ private func registerChatRoutes(_ api: RoutesBuilder, service: AidesService) {
     // message after silently discarding its recipient restrictions.
     api.on(.POST, ":id", "comparison-v2", body: .collect(maxSize: "768kb")) { request in
         let device = try await service.authenticatedDevice(request)
-        let input = try chatSubmission(request, comparison: true)
+        let input = try chatSubmission(request, for: .comparison)
         // Keep the original value for digest-based lost-ack retries.
+        return try await json(service.message(in: id(request), input: input, deviceID: device))
+    }
+    api.on(.POST, ":id", "shared-checks", body: .collect(maxSize: "768kb")) { request in
+        let device = try await service.authenticatedDevice(request)
+        let input = try chatSubmission(request, for: .shared)
         return try await json(service.message(in: id(request), input: input, deviceID: device))
     }
     // Separate path so an older host that ignores new JSON fields
@@ -296,49 +301,56 @@ private func registerChatRoutes(_ api: RoutesBuilder, service: AidesService) {
     }
 }
 
+private enum ChatSubmissionRoute { case ordinary, comparison, shared }
+
 // A missing field and an explicit JSON null decode identically in
-// NewMessage. Only omission is a legacy submission. A misplaced top-level
-// delivery must not silently become a request with no recipient limits.
+// NewMessage. Only omission is a legacy submission. Reject misplaced,
+// null or competing grants before checking a lost acknowledgement.
 private struct ChatSubmissionBody: Decodable {
-    private enum Key: String, CodingKey { case selection, delivery }
+    private enum Key: String, CodingKey { case selection, delivery, sharedSubagentInput }
     let value: NewMessage
-    let hasDelivery: Bool
+    let route: ChatSubmissionRoute
 
     init(from decoder: Decoder) throws {
         let root = try decoder.container(keyedBy: Key.self)
-        guard !root.contains(.delivery) else { throw Abort(.badRequest) }
+        guard !root.contains(.delivery), !root.contains(.sharedSubagentInput) else { throw Abort(.badRequest) }
         value = try NewMessage(from: decoder)
-        if value.selection != nil {
-            let selection = try root.nestedContainer(keyedBy: Key.self, forKey: .selection)
-            hasDelivery = selection.contains(.delivery)
-        } else {
-            hasDelivery = false
-        }
+        guard let choice = value.selection else { route = .ordinary; return }
+        let selection = try root.nestedContainer(keyedBy: Key.self, forKey: .selection)
+        let comparison = selection.contains(.delivery)
+        let shared = selection.contains(.sharedSubagentInput)
+        guard comparison == (choice.delivery != nil), shared == (choice.sharedSubagentInput != nil),
+              !(comparison && shared) else { throw Abort(.badRequest) }
+        route = comparison ? .comparison : (shared ? .shared : .ordinary)
     }
 }
 
-private func chatSubmission(_ request: Request, comparison: Bool = false) throws -> NewMessage {
+private func chatSubmission(_ request: Request, for endpoint: ChatSubmissionRoute = .ordinary) throws -> NewMessage {
     let body = try decode(ChatSubmissionBody.self, request)
     let input = body.value
-    guard comparison == body.hasDelivery, comparison == (input.selection?.delivery != nil) else {
+    guard endpoint == body.route else {
         throw Abort(.badRequest, reason: "Use the dedicated route for this message.")
     }
-    guard comparison else { return input }
+    guard endpoint != .ordinary else { return input }
 
-    // Check exclusivity before the ordinary submission handler can stage
-    // attachments, inspect a project action or acknowledge an old request.
+    // Do not stage attachments, inspect project actions or acknowledge
+    // retries until the declared audience and the endpoint agree.
+    let invalid = Abort(.badRequest, reason: "Review the model and sources for these read-only checks.")
     guard let selection = input.selection, selection.lookup, selection.subagents == true,
-          selection.documents.isEmpty, selection.approved.isEmpty, selection.preferredName == nil,
-          selection.messageOnly != true, selection.selectedOnly != true, selection.approvePreference != true,
-          selection.skill == nil, selection.reference == nil, selection.workspaceSources == nil,
-          selection.reviewedInterval == nil, selection.handoffChatID == nil, selection.record == nil,
-          selection.approveRecord != true, selection.analysisDocuments == nil,
-          selection.analysisConnector == nil, selection.canvasSummary == nil,
-          selection.canvasRevision == nil, selection.reportCanvas == nil,
           input.requestID != nil, let route = input.expectedRoute, route.modelID == input.modelID,
-          input.attachments?.isEmpty != false, input.operation == nil, input.targetDevice == nil,
-          input.expectedApproval == nil, input.sensitiveReply == nil, input.cloudPreferenceRevision == nil
-    else { throw Abort(.badRequest, reason: "Review the model and sources for these read-only checks.") }
+          input.attachments?.isEmpty != false, input.operation == nil,
+          input.targetDevice == nil, input.sensitiveReply == nil else { throw invalid }
+    if endpoint == .shared {
+        // Preserve the exact selection for ordinary document, connector,
+        // preference and live route checks. No implicit source or upgrade.
+        guard selection.sharedSubagentInput?.matches(input.text) == true,
+              selection.modelID == route.modelID, selection.connectionID == route.connectionID,
+              selection.credentialRevision == route.credentialRevision,
+              selection.permitsSubagents(local: route.kind.isLocal) else { throw invalid }
+    } else {
+        guard selection.scopedComparisonOnly,
+              input.expectedApproval == nil, input.cloudPreferenceRevision == nil else { throw invalid }
+    }
     return input
 }
 

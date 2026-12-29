@@ -21,7 +21,7 @@ struct SubagentQuoteTests {
 
         Shared budget: 4300. Give a recommendation and flag the exception.
         """
-        let result = try await SubagentFixture.run(prompt, grants: "none") { body in
+        let result = try await SubagentFixture.historicalRun(prompt, grants: "none") { body in
             var request = URLRequest(url: URL(fileURLWithPath: "/"))
             request.httpBody = body
             let frame = try Flagship.Frame(request)

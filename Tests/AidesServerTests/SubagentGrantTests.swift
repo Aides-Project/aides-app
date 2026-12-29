@@ -40,12 +40,14 @@ private struct GrantFixture {
 
     mutating func admit(_ choice: TurnSelection? = nil, text: String = "Compare the milestones.",
                         route: Bool = true, target: UUID? = nil) throws -> ContextRequest {
+        var choice = choice
+        if choice?.subagents == true { choice?.sharedSubagentInput = SharedSubagentInput(text) }
         let message = Message(text, role: .user)
         let run = UUID()
         let input = NewMessage(text: text, modelID: model.id, approveCloud: !model.kind.isLocal,
             cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
             toolkitResourceID: nil, toolkitMailAccountID: nil, selection: choice, targetDevice: target,
-            expectedRoute: route ? ChatModelRoute(model, in: state.app) : nil)
+            expectedRoute: route ? ChatModelRoute(model, in: state.app) : nil, requestID: UUID())
         state.app.chats[0].messages.append(message)
         let scope = try state.resolve(state.app.chats[0])
         try state.enqueueMessage(message, input: input, replyID: run, deviceID: device.id,
@@ -61,7 +63,7 @@ struct SubagentGrantTests {
         var f = GrantFixture(cloud: false)
         let fresh = try f.admit()
         #expect(fresh.deviceTurn != nil)
-        #expect(fresh.permitsSubagents)
+        #expect(!fresh.permitsSubagents)
         #expect(fresh.basisVersion == 1)
         var prior = fresh
         prior.basis?.subagentVersion = nil
@@ -86,7 +88,7 @@ struct SubagentGrantTests {
         var f = GrantFixture(cloud: true)
         let choice = f.selection()
         let pinned = try f.admit(choice)
-        #expect(pinned.basisVersion == 5)
+        #expect(pinned.basisVersion == 11)
         #expect(pinned.basis?.subagentVersion == 1)
         #expect(pinned.permitsSubagents)
         let restored = try AppJSON.decoder().decode(ContextRequest.self, from: AppJSON.encoder().encode(pinned))
@@ -163,7 +165,7 @@ extension SubagentGrantTests {
     @Test func recipientLimitsApplyToEligibleTeamsOnBothRoutes() throws {
         for cloud in [false, true] {
             var fixture = GrantFixture(cloud: cloud)
-            let team = cloud ? fixture.selection() : nil
+            let team = fixture.selection()
             for text in [
                 "报价有两条。送入负责汇总的模型之前，请先遮去附记。",
                 "助手拿到的输入不能含这串标记。", "Blank out my memo in the planning prompt."
@@ -182,7 +184,7 @@ extension SubagentGrantTests {
         }
         // Local-only is a destination decision, not a refusal of local checks.
         var local = GrantFixture(cloud: false)
-        let allowed = try local.admit(text: "仅限本机处理。请分头核对价格与日期。")
+        let allowed = try local.admit(local.selection(), text: "仅限本机处理。请分头核对价格与日期。")
         #expect(allowed.permitsSubagents)
         var direct = local.selection()
         direct.lookup = false
@@ -216,6 +218,11 @@ extension SubagentGrantTests {
                 origin: message.id, modelID: model.id, connectionID: nil, credentialRevision: nil,
                 preferenceRevision: old.app.settings.preferenceRevision, cutoff: old.app.revision)
             pin.contextLength = model.contextLength
+            if updating {
+                var choice = fixture.selection()
+                choice.sharedSubagentInput = SharedSubagentInput(message.text)
+                pin.selection = choice
+            }
             if example == .disabled {
                 var choice = fixture.selection()
                 choice.lookup = false
@@ -241,7 +248,7 @@ extension SubagentGrantTests {
             try #require(state.runs.first?.status == .queued)
             let claim = try #require(try state.claimReply())
             try claim.validate(in: state, model: model)
-            let marked = example == .oldTeam || updating
+            let marked = updating
             try #require(state.context.requests[run.id]?.permitsSubagents == marked)
             if updating {
                 let text = example == .restrictedUpdate ? restricted : "Use one sentence."

@@ -83,7 +83,7 @@ struct SubagentPrivateTailTests {
         ] {
             let input = instruction + "\n" + items
             await #expect(throws: SubagentFixture.AdmissionFailure.grantRejected) {
-                try await SubagentFixture.run(input, grants:"none") { _ in
+                try await SubagentFixture.historicalRun(input, grants:"none") { _ in
                     Issue.record("Unexpected dispatch")
                     return "Unexpected"
                 }
@@ -96,7 +96,7 @@ struct SubagentPrivateTailTests {
         // Deliberately reverse the jobs. A task's position or arrival order
         // cannot stand in for its independently bound source ordinal.
         let proposal = #"{"spawn":[{"source":"I2","focus":"requirements"},{"source":"I1","focus":"requirements"}]}"#
-        let result = try await SubagentFixture.observe(sample.question, grants: "none", solo: false,
+        let result = try await SubagentFixture.historicalObserve(sample.question, grants: "none", solo: false,
             clock: .init(), billing: .openai) { body, _ in
                 let envelope = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
                 let rules = try #require(envelope["instructions"] as? String)

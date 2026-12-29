@@ -66,9 +66,14 @@ struct LocalProcessingBoundaryTests {
 
     @Test func refusingAnAudienceDoesNotDependOnWhichStepStartsFirst() {
         for instruction in Self.privateInstructions + Self.recipientScope {
-            for text in [instruction + Self.material, Self.material + "\n" + instruction] {
-                #expect(TurnOmission.cloudIssue(text, prior: [], audience:.ordinary) == TurnOmission.audienceNotice, "\(instruction)")
-                #expect(TurnOmission.cloudIssue(text, prior: [], messageOnly:true, audience:.ordinary) == TurnOmission.audienceNotice)
+            // Recipient limits apply to an ordinary whole-message request
+            // before any pair-specific review or choice of planner.
+            for material in ["\n附记 Amber928。", Self.material] {
+                for text in [instruction + material, material + "\n" + instruction] {
+                    #expect(ModelInputAudience.isRestricted(text), "\(instruction)")
+                    #expect(TurnOmission.cloudIssue(text, prior: [], audience: .ordinary) == TurnOmission.audienceNotice, "\(instruction)")
+                    #expect(TurnOmission.cloudIssue(text, prior: [], messageOnly: true, audience: .ordinary) == TurnOmission.audienceNotice)
+                }
             }
             #expect(!HistoryClassification.mayReuseUserInput(instruction))
             #expect(HistoryClassification.mayReuseUserInput("请翻译「" + instruction + "」"))

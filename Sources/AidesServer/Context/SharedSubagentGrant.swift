@@ -1,0 +1,45 @@
+import AidesCore
+import Foundation
+import Vapor
+
+/// Older turns retain their original format for history and metering.
+/// A boolean in an old selection cannot authorize any new handoff.
+enum SharedSubagentGrant {
+    static let notice = "Review who can see this message before using subtasks. Update the app if needed."
+
+    #if DEBUG
+    /// Task-scoped access for synthetic compatibility tests only.
+    @TaskLocal static var allowReplay = false
+    #else
+    static let allowReplay = false
+    #endif
+
+    static func validate(_ choice: TurnSelection, message: String, local: Bool) throws {
+        guard choice.subagents == true, choice.lookup, choice.delivery == nil,
+              choice.sharedSubagentInput?.matches(message) == true,
+              ComparisonDraft.inline(message) == nil else { throw Abort(.conflict, reason: notice) }
+        guard !ModelInputAudience.isRestricted(message) else {
+            throw Abort(.badRequest, reason: TurnOmission.audienceNotice)
+        }
+        guard local || !CloudDeliveryRestriction.applies(to: message) else {
+            throw Abort(.badRequest, reason: TurnOmission.localProcessingNotice)
+        }
+    }
+}
+
+extension ContextRequest {
+    var hasReviewedTeamInput: Bool {
+        guard let selection, selection.subagents == true else { return false }
+        if selection.delivery != nil { return basisVersion == 8 || basisVersion == 9 }
+        return basisVersion == 11 && selection.sharedSubagentInput != nil
+    }
+
+    func checkTeamInput(_ message: String, local: Bool) throws {
+        if let selection, selection.sharedSubagentInput != nil {
+            guard hasReviewedTeamInput, basisVersion == 11 else { throw StorageError(SharedSubagentGrant.notice) }
+            try SharedSubagentGrant.validate(selection, message: message, local: local)
+        } else if !SharedSubagentGrant.allowReplay, !hasReviewedTeamInput {
+            throw StorageError(SharedSubagentGrant.notice)
+        }
+    }
+}

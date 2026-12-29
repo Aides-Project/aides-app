@@ -76,6 +76,7 @@ struct ContextRequest: Codable, Sendable {
         if homeResearch?.subagents != nil { return 6 }
         if let homeResearch { return homeResearch.sourceEpoch == nil ? 3 : 4 }
         if let delivery = selection?.delivery { return delivery.separateChecks ? 9 : 8 }
+        if selection?.sharedSubagentInput != nil { return 11 }
         if selection?.subagents == true { return 5 }
         return projectWork == nil ? 1 : 2
     }
