@@ -104,6 +104,8 @@ private final class OfflineSubagentSession: Sendable {
     let grants: String
     let solo: Bool
     let route: SubagentFixture.Route
+    let realtime: Bool
+    let noLookup: Bool
 
     init() throws {
         let env = ProcessInfo.processInfo.environment
@@ -122,7 +124,12 @@ private final class OfflineSubagentSession: Sendable {
         self.grants = grants
         solo = mode == "1"
         route = billing
+        realtime = env["AIDES_SUBAGENT_REALTIME"] == "1"
+        noLookup = env["AIDES_SUBAGENT_NO_LOOKUP"] == "1"
+        guard !noLookup || grants == "none" else { throw Failure.invalidSession }
         timeout = seconds
+        let flags = ["noLookup": noLookup, "realtime": realtime]
+        try root.publish(AppJSON.encoder().encode(flags), as: "mode.json")
         try root.publish(Data("started".utf8), as: "started.txt")
     }
 
@@ -133,7 +140,8 @@ private final class OfflineSubagentSession: Sendable {
     }
 
     var clock: LookupClock {
-        LookupClock(now: { self.now() }, sleep: { deadline in
+        if realtime { return LookupClock() }
+        return LookupClock(now: { self.now() }, sleep: { deadline in
             while self.now() < deadline { try await Task.sleep(for: .milliseconds(35)) }
         })
     }
@@ -191,6 +199,9 @@ private final class OfflineSubagentSession: Sendable {
             try step.publish(AppJSON.encoder().encode(progress), as: "progress.json")
             try step.publish(body, as: "request.json")
             let response = try await wait(in: step)
+            // A response file may race the host timer. Never turn a late
+            // write into a completed exchange after the receiver was stopped.
+            try Task.checkCancellation()
             try state.withLock { try $0.frames[index].note(response) }
             status = "ok"
             return response
@@ -209,6 +220,8 @@ private final class OfflineSubagentSession: Sendable {
     }
 
     struct Summary: Encodable {
+        let realtime: Bool
+        let noLookup: Bool
         let route: SubagentFixture.Route
         let taskID: UUID
         let status: WorkStatus
@@ -263,7 +276,8 @@ private final class OfflineSubagentSession: Sendable {
             try root.publish(AppJSON.encoder().encode(result), as: "diagnostic.json")
             return
         }
-        let summary = Summary(route: route, taskID: report.taskID, status: report.status, grants: grants, solo: solo,
+        let summary = Summary(realtime: realtime, noLookup: noLookup, route: route, taskID: report.taskID,
+                              status: report.status, grants: grants, solo: solo,
                               answer: report.answer, calls: report.calls, receipts: report.receipts, events: report.events,
                               frames: frames, peakInFlight: peak)
         try root.publish(AppJSON.encoder().encode(summary), as: "summary.json")
@@ -277,7 +291,7 @@ struct SubagentExchange {
         let session = try OfflineSubagentSession()
         do {
             let report = try await SubagentFixture.observe(session.question, grants: session.grants,
-                solo: session.solo, clock: session.clock, billing: session.route) { body, progress in
+                solo: session.solo, clock: session.clock, billing: session.route, noLookup: session.noLookup) { body, progress in
                 try await session.handoff(body, progress: progress)
             }
             try session.finish(report)

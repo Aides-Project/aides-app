@@ -38,9 +38,10 @@ enum SubagentFixture {
     }
 
     static func submit(_ question: String, fixture f: RealComponentFixture, grants: String = "both", solo: Bool = false,
-                       billing: Route = .subscription)
+                       billing: Route = .subscription, noLookup: Bool = false)
         async throws -> (ClaimedReply, [RealComponentFixture.Enabled], ServerState) {
         try #require(["both", "tasks", "notes", "none"].contains(grants))
+        guard !noLookup || grants == "none" else { throw SubagentAPI.Failure.invalidFixture }
         let tasks = try await f.install(.tasks, eligibleForSubscription: true)
         let notes = try await f.install(.notes, eligibleForSubscription: true)
         let sources = [tasks, notes]
@@ -66,12 +67,12 @@ enum SubagentFixture {
         consent.connectionID = route.connectionID
         consent.credentialRevision = route.credentialRevision
         consent.preferenceRevision = initial.app.settings.preferenceRevision
-        consent.lookup = true
+        consent.lookup = !noLookup
         consent.approved = selected.map(\.connector)
-        if !solo { consent.subagents = true }
+        if !solo && !noLookup { consent.subagents = true }
         let input = NewMessage(text: question, modelID: route.modelID, approveCloud: true,
             cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil, toolkitResourceID: nil,
-            toolkitMailAccountID: nil, selection: consent, expectedRoute: route, requestID: UUID())
+            toolkitMailAccountID: nil, selection: noLookup ? nil : consent, expectedRoute: route, requestID: UUID())
         do {
             _ = try await service.message(in: f.chat.id, input: input, deviceID: f.peer)
         } catch {
@@ -98,11 +99,12 @@ enum SubagentFixture {
     }
 
     static func observe(_ question: String, grants: String, solo: Bool, clock: LookupClock, billing: Route = .subscription,
+                        noLookup: Bool = false,
                         setup: @escaping @Sendable (RealComponentFixture, ClaimedReply) async throws -> Void = { _, _ in },
                         provider: @escaping @Sendable (Data, TaskProgressPage) async throws -> SubagentAPI.Reply) async throws -> Report {
         return try await RealComponentFixture.isolated(syntheticSubscription: billing == .subscription,
                                                        syntheticResponses: billing == .openai) { f in
-            let (claim, sources, initial) = try await submit(question, fixture: f, grants: grants, solo: solo, billing: billing)
+            let (claim, sources, initial) = try await submit(question, fixture: f, grants: grants, solo: solo, billing: billing, noLookup: noLookup)
             let selected = sources.filter { grants == "both" || grants == $0.package.rawValue }
             let service = f.service
             try await setup(f, claim)

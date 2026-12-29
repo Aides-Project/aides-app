@@ -94,6 +94,101 @@ class SubagentRelay(TestCase):
                 relay.submit(step, bad, raw=True)
         self.assertFalse((step / "submitting").exists())
 
+    def test_invalid_usage_declined_before_publication(self):
+        step = self.steps[0]
+        self.api_step(step)
+        def body(usage):
+            return json.dumps(dict(status="completed", usage=usage)).encode()
+        for field in ("input_tokens", "output_tokens", "reasoning_tokens"):
+            for value in (True, -1, 0.5, 2**31, None):
+                usage = dict(input_tokens=1, output_tokens=2)
+                if field == "reasoning_tokens":
+                    usage["output_tokens_details"] = {field: value}
+                else:
+                    usage[field] = value
+                with self.assertRaises(SystemExit):
+                    relay.submit(step, body(usage), raw=True)
+        for bad in [{}, [], False, dict(input_tokens=1), dict(input_tokens=1, output_tokens=2, output_tokens_details=[])]:
+            with self.assertRaises(SystemExit):
+                relay.submit(step, body(bad), raw=True)
+        self.assertFalse((step / "submitting").exists())
+        good = body(dict(input_tokens=2**31-1, output_tokens=0))
+        self.assertEqual(relay.submit(step, good, raw=True), sha256(good).hexdigest())
+
+    def test_modes_verified_before_first_step_and_again_on_summary(self):
+        child = mock.Mock(returncode=0)
+        child.poll.return_value = 0
+        summary = self.report()
+        mode = dict(realtime=True, noLookup=True)
+        for invalid in (None, {}, dict(realtime=True), dict(realtime=1, noLookup=True),
+                        dict(realtime=False, noLookup=True), dict(mode, other=True)):
+            if invalid is not None:
+                write(self.root / "mode.json", json.dumps(invalid).encode())
+            output = StringIO()
+            with redirect_stdout(output), self.assertRaises(relay.Diagnostic) as err:
+                relay.monitor(child, self.root, 3, True, realtime=True, no_lookup=True)
+            self.assertEqual(err.exception.fields, dict(kind="modeUnsupported"))
+            self.assertEqual(output.getvalue(), "")
+        write(self.root / "mode.json", json.dumps(mode).encode())
+        with redirect_stdout(StringIO()), self.assertRaisesRegex(SystemExit, "clock"):
+            relay.monitor(child, self.root, 3, False, realtime=True, no_lookup=True)
+        for realtime, lookup in ((False, False), (True, False), (False, True), (True, True)):
+            mode = dict(realtime=realtime, noLookup=lookup)
+            summary.update(mode)
+            write(self.root / "mode.json", json.dumps(mode).encode())
+            write(self.root / "summary.json", json.dumps(summary).encode())
+            with redirect_stdout(StringIO()):
+                actual = relay.monitor(child, self.root, 3, True, realtime=realtime, no_lookup=lookup)
+            self.assertEqual(actual, summary)
+
+    def test_no_lookup_implies_none_and_preserves_solo(self):
+        argv = ["subagents.py", "run", "--bundle", "/fixture", "--sha256", "f"*64,
+                "--question", "Calculate 3+4.", "--repos", str(self.root), "--no-lookup"]
+        for grants in ("both", "tasks", "notes"):
+            with mock.patch.object(relay.sys, "argv", argv + ["--grants", grants]), \
+                 mock.patch.object(relay.os, "umask"), mock.patch.object(relay, "run") as run, \
+                 mock.patch.object(relay.sys, "stderr", StringIO()), self.assertRaises(SystemExit):
+                relay.main()
+            run.assert_not_called()
+        for extra in ([], ["--realtime", "--api", "--solo", "--grants", "none"]):
+            solo = "--solo" in extra
+            with mock.patch.object(relay.sys, "argv", argv + extra), mock.patch.object(relay.os, "umask"), \
+                 mock.patch.object(relay.home, "verified_binary", return_value="dummy"), \
+                 mock.patch.object(relay.shutil, "which", return_value="/fixture/node"), \
+                 mock.patch.object(relay.subprocess, "run"), \
+                 mock.patch.object(relay.subprocess, "Popen") as launch, \
+                 mock.patch.object(relay, "monitor", return_value=dict(grants="none", solo=solo)) as monitor, \
+                 redirect_stdout(StringIO()):
+                relay.main()
+            env = launch.call_args.kwargs["env"]
+            self.assertEqual(env["AIDES_SUBAGENT_NO_LOOKUP"], "1")
+            self.assertEqual(env["AIDES_SUBAGENT_GRANTS"], "none")
+            self.assertEqual(env["AIDES_SUBAGENT_SOLO"], str(int(solo)))
+            self.assertEqual(env.get("AIDES_SUBAGENT_REALTIME"), "1" if "--realtime" in extra else None)
+            self.assertEqual(monitor.call_args.kwargs, dict(no_lookup=True, api="--api" in extra,
+                                                          realtime="--realtime" in extra))
+
+    def test_cancelled_frame_cannot_claim_provider_tokens_or_a_late_submission(self):
+        first, second = self.steps
+        self.api_step(first)
+        original = os.rename
+        def race(*args, **kwargs):
+            write(first / "finished.txt", b"cancelled")
+            original(*args, **kwargs)
+        with mock.patch.object(os, "rename", side_effect=race), self.assertRaisesRegex(SystemExit, "closed"):
+            relay.submit(first, b'{"status":"completed"}', raw=True)
+        write(second / "finished.txt", b"timeout")
+        for step in (first, second):
+            with self.assertRaisesRegex(SystemExit, "closed"):
+                relay.submit(step, b"too late")
+        digest = sha256((first / "request.json").read_bytes()).hexdigest()
+        row = dict(name=first.name, status="cancelled", requestSHA256=digest)
+        with relay.directory(self.root) as root:
+            relay.verify_frames(root, {first.name: digest}, [row])
+            for bogus in (dict(providerStatus="completed"), dict(outputTokens=1), dict(responseFormat="json")):
+                with self.assertRaisesRegex(SystemExit, "cancelled"):
+                    relay.verify_frames(root, {first.name: digest}, [dict(row, **bogus)])
+
     def test_raw_status_and_usage_checked_independently_for_overlapping_requests(self):
         frames = []
         for n, step in enumerate(reversed(self.steps)):
@@ -364,8 +459,10 @@ class SubagentRelay(TestCase):
     def test_runner_isolated_offline_and_stalled_session_cancelled(self):
         args = SimpleNamespace(bundle=None, sha256="f" * 64, timeout=10, question="Check both.", solo=True,
                                grants="notes", repos=self.root, show_bodies=False)
-        def stalled(child, root, timeout, show, *, api):
+        def stalled(child, root, timeout, show, *, api, realtime, no_lookup):
             self.assertFalse(api)
+            self.assertFalse(realtime)
+            self.assertFalse(no_lookup)
             self.assertEqual((root / "question.txt").read_bytes(), b"Check both.")
             child.wait.side_effect = lambda timeout: self.assertTrue((root / "cancel").exists())
             raise SystemExit("timeout")
@@ -386,6 +483,8 @@ class SubagentRelay(TestCase):
         env = launch.call_args.kwargs["env"]
         self.assertEqual(env["AIDES_SUBAGENT_SOLO"], "1")
         self.assertEqual(env["AIDES_SUBAGENT_GRANTS"], "notes")
+        self.assertNotIn("AIDES_SUBAGENT_REALTIME", env)
+        self.assertNotIn("AIDES_SUBAGENT_NO_LOOKUP", env)
         self.assertEqual(env["AIDES_ENABLE_MLX"], "0")
         self.assertNotIn("AIDES_DATA_DIR", env)
         self.assertNotIn("API_KEY", env)
