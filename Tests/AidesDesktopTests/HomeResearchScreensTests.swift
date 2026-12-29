@@ -54,7 +54,13 @@ struct HomeResearchScreensTests {
                     }
                     if compact {
                         try await compare(english: english, defaults: defaults, in: directory, subagents: subagents)
-                        if subagents { try await checks(english: english, defaults: defaults, in: directory) }
+                        if subagents {
+                            try await checks(english: english, defaults: defaults, in: directory)
+                            for coverage: HomeComparisonRecord in [.firstOnly, .both] {
+                                try await compare(english: english, defaults: defaults, in: directory,
+                                                  subagents: true, coverage: coverage)
+                            }
+                        }
                     }
                 }
             }
@@ -261,7 +267,9 @@ struct HomeResearchScreensTests {
 
     /// The two messages have identical titles and opening lines. The dates
     /// at the very end decide which quote can meet the deadline.
-    private func compare(english: Bool, defaults: UserDefaults, in directory: URL, subagents: Bool) async throws {
+    private func compare(english: Bool, defaults: UserDefaults, in directory: URL, subagents: Bool,
+                         coverage: HomeComparisonRecord = .solo) async throws {
+        let requestCount = coverage == .solo ? 2 : 4
         let id = UUID(), device = PairedDevice(name: "Studio")
         let workspace = try isolatedWorkspace(id, device: device)
         let question = english ? "Which quote leaves a full day to set up before June 8?"
@@ -320,7 +328,7 @@ struct HomeResearchScreensTests {
             let summary = try #require(snapshot().research?.first)
             try #require(summary.reference == reference)
             var detail = HomeResearchDetail(summary: summary, question: question, answer: answer, materials: materials)
-            detail.comparisonRecord = subagents ? .solo : .direct
+            detail.comparisonRecord = subagents ? coverage : .direct
             return detail
         }, cancel: { _ in throw CancellationError() }, search: { input in
             try #require(input.query == query && input.modelID == model.id)
@@ -350,7 +358,7 @@ struct HomeResearchScreensTests {
             let summary = HomeResearchSummary(reference: reference, chatID: target.id, chatTitle: target.title,
                 inputMessageID: input, route: route, contextRevision: review.contextRevision,
                 status: .completed, dispatched: true, updatedAt: task.updatedAt, questionTitle: question,
-                subagents: review.proposal.subagents, requestsSent: subagents ? 2 : nil)
+                subagents: review.proposal.subagents, requestsSent: subagents ? requestCount : nil)
             accepted.append(summary)
             return summary
         })
@@ -379,6 +387,14 @@ struct HomeResearchScreensTests {
         let sheet = mount(content, size: .init(width: 390, height: 455), defaults: defaults)
         defer { sheet.close() }
         func save(_ name: String, _ button: String) async throws {
+            if coverage != .solo {
+                if name == "report" {
+                    let prefix = english ? "en-compact-report-" : "zh-compact-report-"
+                    try await capture(sheet, in: directory, name: prefix + coverage.rawValue,
+                                      control: "home-research-" + button)
+                }
+                return
+            }
             if subagents && !["two", "direct", "enabled", "preview", "expired", "report"].contains(name) { return }
             let prefix = english ? "en-compact-compare-" : "zh-compact-compare-"
             try await capture(sheet, in: directory, name: prefix + name, control: "home-research-" + button)
@@ -488,7 +504,7 @@ struct HomeResearchScreensTests {
         try #require(accepted.count == 1 && draft.report(in: workspace)?.materials == materials)
         try await save("report", "source-0")
         if subagents {
-            #expect(accepted.first?.requestsSent == 2)
+            #expect(accepted.first?.requestsSent == requestCount)
             #expect(control("home-research-requests", in: sheet))
             #expect(!control("stop-subagent-1", in: sheet))
         }

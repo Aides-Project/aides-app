@@ -126,8 +126,13 @@ struct ChatSubagentProgress: View {
         return ccText("Round \(agent.round), ", "第 \(agent.round) 轮，") + label
     }
 
-    static func stopNotice(_ agent: SubagentProgress) -> String? {
+    static func stopNotice(_ agent: SubagentProgress, subscriptionOnly: Bool = false) -> String? {
         guard agent.stage == .cancelled, agent.sentToCloud == true else { return nil }
+        if subscriptionOnly {
+            return ccText(
+                "The host stopped waiting for this result. The request was already sent and may still count toward your subscription limit.",
+                "主机已停止等待此项结果。已发出的请求仍可能占用订阅额度。")
+        }
         return ccText(
             "The host stopped waiting for this result. The request was already sent and may still count toward your plan’s usage limit or incur charges.",
             "主机已停止等待此项结果。请求已发出，仍可能占用额度或产生费用。")
@@ -190,7 +195,7 @@ struct ChatSubagentProgress: View {
                 }
             }
             .desktopUIFont(.caption)
-            if let notice = Self.stopNotice(agent) {
+            if let notice = Self.stopNotice(agent, subscriptionOnly: originalMessages) {
                 Text(verbatim: notice)
                     .desktopUIFont(.caption)
                     .fixedSize(horizontal: false, vertical: true)
