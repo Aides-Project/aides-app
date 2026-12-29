@@ -7,6 +7,33 @@ import Testing
 
 @Suite(.serialized, .enabled(if: RealComponentFixture.enabled))
 struct PresenceStopTests {
+    @Test(arguments: ["tasks","notes"], [false,true])
+    func collectionAndNounMustAgree(_ name: String, _ mismatch: Bool) async throws {
+        let table = name == "tasks" ? "Tasks" : "Notes"
+        let category = (name == "tasks") != mismatch ? "task" : "note"
+        let question = mismatch ? "Can you find a \(category) titled Kite in \(table)?"
+                                : "Is there a \(category) titled Kite in \(table)?"
+        let row = Flagship.Single(id:"scope",question:question,skill:"none",tables:["notes","tasks"])
+        let result = try await Flagship.run(.tasks,.unrestricted,withSkill:false,single:row) { step,purpose,frame in
+            #expect(frame.pages.isEmpty)
+            if purpose == .reply {
+                let refs = frame.blocks.filter { $0.kind == .reference }
+                #expect(refs.count == (mismatch ? 0 : 1))
+                #expect(refs.allSatisfy { $0.text == #"{"matched":true}"# })
+                return "Reviewed."
+            }
+            guard step == 1, let action = frame.reads.first(where:{ $0.name.contains(table) }) else {
+                return #"{"action":"answer"}"#
+            }
+            return try RealComponentFixture.proposal(action.handle,["filter":.object(["title":.string("Kite")])])
+        }
+        let menu = result.steps.first?.readTables ?? []
+        print("two-address \(name) conflict=\(mismatch) offered=\(menu.count) receipts=\(result.receipts.count)")
+        #expect(menu == (mismatch ? [] : [name]))
+        #expect(result.receipts.map(\.table) == (mismatch ? [] : [name]))
+        #expect(result.pairedAnswer && result.answerMatchesWire)
+    }
+
     enum Pattern: CaseIterable, Sendable {
         case both, together, separate, dropped, changed, revised, incomplete
     }
