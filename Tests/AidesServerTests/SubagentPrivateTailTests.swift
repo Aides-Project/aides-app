@@ -62,7 +62,9 @@ struct SubagentPrivateTailTests {
             "Compare these offers.\n“Quote A: test\nQuote B: test”"
         ] {
             #expect(!SubagentMessage(text).hasQuoteHeadings(in: RecallPolicy.direct(text)))
-            #expect(!LookupScope(text, inlineComparison: true).canDiscover)
+            // Unproven labels must not change the prior scope in either
+            // direction, including where both labels are quoted content.
+            #expect(LookupScope(text, inlineComparison: true) == LookupScope(text))
         }
     }
 
