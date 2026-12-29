@@ -50,10 +50,16 @@ package enum ModelInputAudience {
 
     private static func limit(in outer: String) -> Limit {
         guard let access, let planning else { return .sharedQuestion }
+        // A standalone instruction can follow a heading without terminal punctuation.
+        if outer.contains(where: \.isNewline),
+           outer.split(whereSeparator: \.isNewline).contains(where: { ComparisonSupplement.targetsCheckers(String($0)) }) {
+            return .sharedQuestion
+        }
         var excluded = Set<Recipient>()
         for part in outer.split(whereSeparator: { "。！？；.!?;".contains($0) }) {
             let clause = part.split(whereSeparator: \.isWhitespace).joined(separator: " ")
             let range = NSRange(clause.startIndex..., in: clause)
+            if ComparisonSupplement.targetsCheckers(clause) { return .sharedQuestion }
             guard let submission = Disclosure(clause) else { return .sharedQuestion }
             excluded.formUnion(submission.excluded)
             // Preserve named, exclusive or ambiguous audiences. An entitlement

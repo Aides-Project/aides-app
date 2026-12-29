@@ -88,7 +88,10 @@ final class HomeResearchDraft {
     var question = "" {
         didSet {
             if !question.utf8.elementsEqual(oldValue.utf8) {
-                if !question.trimmed.utf8.elementsEqual(oldValue.trimmed.utf8) { restrictedQuestion = false }
+                if !question.trimmed.utf8.elementsEqual(oldValue.trimmed.utf8) {
+                    restrictedQuestion = false
+                    hostRejectedRecipients = false
+                }
                 edit()
             }
         }
@@ -119,8 +122,10 @@ final class HomeResearchDraft {
     // Keep a host-only restriction on the unchanged question even if the user
     // reselects a source, edits the search or switches delegation off.
     private var restrictedQuestion = false
+    private var hostRejectedRecipients = false
     var audienceConflict: Bool {
         guard comparing && page == .compose else { return false }
+        if hostRejectedRecipients { return true }
         if let comparisonDraft { return comparisonDraft.block == .recipient }
         return restrictedQuestion
     }
@@ -579,6 +584,9 @@ final class HomeResearchDraft {
     }
 
     private func requireAudienceChange(scoped: Bool) {
+        // A refusal from a newer host can't be resolved by changing an
+        // unrelated picker, withholding another part or toggling planning.
+        hostRejectedRecipients = true
         restrictedQuestion = true
         if scoped {
             delegationConflict = true
@@ -610,9 +618,9 @@ final class HomeResearchDraft {
                 }
             }
         }
-        if delivery != nil, restrictedQuestion, comparisonDraft?.hasWithheld != true {
-            requireAudienceChange(scoped: true)
-            return
+        if let delivery, restrictedQuestion {
+            guard !hostRejectedRecipients, comparisonDraft?.requiresWithholding == true,
+                  delivery.conditions.isEmpty else { return }
         }
         if comparing, delivery == nil, HomeComparisonAudience.isRestricted(submitted, planning: false) {
             failure = nil

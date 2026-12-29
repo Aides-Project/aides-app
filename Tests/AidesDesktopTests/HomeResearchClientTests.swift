@@ -561,6 +561,7 @@ struct HomeResearchClientTests {
         try await peer.start()
         try await peer.choosePair()
         let pair = draft.selection(in: workspace)
+        draft.question += "\nAn unrelated second part."
         let restriction = ServerError.response(status: 422, message: "Remove restricted notes before comparing these messages.")
         if atConfirm { peer.confirmationIssue = restriction }
         else { peer.previewIssue = restriction }
@@ -574,6 +575,13 @@ struct HomeResearchClientTests {
         #expect((team ? draft.delegationConflict : draft.audienceConflict) && draft.failure != nil)
         #expect(draft.pending == nil && draft.review == nil)
         #expect(draft.selection(in: workspace) == pair && draft.subagents == (team ? .v2 : nil))
+        if !team { draft.setSubagents(true, in: workspace) }
+        var edit = try #require(draft.comparisonDraft)
+        try #require(edit.choices.count == 2)
+        edit.choices = [.checksAndMain, .withheld]
+        draft.updateComparisonDraft(edit, id: draft.sharingID, in: workspace)
+        #expect(draft.audienceConflict && !draft.canPrepare(in: workspace))
+        await draft.prepare(in: workspace)
         draft.setSubagents(!team, in: workspace)
         draft.question += " "
         await draft.prepare(in: workspace)
@@ -1291,6 +1299,182 @@ struct HomeResearchClientTests {
         #expect(draft.candidates(in: other.workspace).isEmpty && draft.selection(in: other.workspace).isEmpty)
         await draft.confirm(review, in: other.workspace)
         #expect(peer.comparisonReceipts.isEmpty && other.comparisonReceipts.isEmpty && other.searches.isEmpty)
+    }
+}
+#endif
+
+#if DEBUG
+private extension ResearchPeer {
+    var supplementalQuestion: String {
+        question + "\nDo not show the following supplement to either reviewer.\nCedarDraft719."
+    }
+
+    func beginWithheldSupplement() async throws -> ComparisonDraft {
+        enableComparison()
+        state.researchSubagentVersion = 2
+        state.researchSeparateChecks = true
+        try await start()
+        try await choosePair()
+        draft.question = supplementalQuestion
+        draft.setSubagents(true, in: workspace)
+        let scope = try #require(draft.comparisonDraft)
+        try #require(scope.requiresWithholding && scope.block == nil && scope.slots.count == 3)
+        try #require(scope.choices.allSatisfy { $0 == nil })
+        try #require(scope.delivery == nil && !draft.canPrepare(in: workspace))
+        return scope
+    }
+
+    // Inspect the submitted projection, both receipts and the readback.
+    // The editing copy itself must stay in the original Home window.
+    func verifyWithheldSupplement() throws {
+        func check<T: Encodable>(_ value: T) throws {
+            let bytes = try AppJSON.encoder().encode(value)
+            let text = String(decoding: bytes, as: UTF8.self)
+            for hidden in [question, "following supplement", "CedarDraft719"] {
+                let found = text.contains(hidden)
+                #expect(!found)
+            }
+        }
+        try check(searches)
+        try check(subagentInputs)
+        try check(subagentReceipts)
+        try check(state)
+        try check(workspace.state)
+        if let report = draft.report(in: workspace) { try check(report) }
+        #expect(draft.question.utf8.elementsEqual(supplementalQuestion.utf8))
+        #expect(reader.draft == "Private Home draft D7")
+        #expect(previews.isEmpty && confirmations.isEmpty && comparisonInputs.isEmpty && comparisonReceipts.isEmpty)
+    }
+}
+
+extension HomeResearchClientTests {
+    @Test(arguments: [false, true])
+    func withheldSupplementNeedsExplicitChoicesAndOnlyThePairReachesHistory(_ separate: Bool) async throws {
+        let peer = try ResearchPeer()
+        let draft = peer.draft, workspace = peer.workspace
+        defer { workspace.home.disconnect() }
+        var scope = try await peer.beginWithheldSupplement()
+        let pair = draft.selection(in: workspace)
+        let initialID = draft.sharingID
+        await draft.prepare(in: workspace)
+        scope.separateChecks = separate
+        // Simulate obsolete picker callbacks, including one which withholds
+        // the restriction but attempts to submit the following paragraph.
+        let blocked: [ComparisonDelivery.Audience?] = [nil, .main, .checksAndMain, .firstAndMain, .secondAndMain]
+        for index in scope.slots.indices {
+            for choice in blocked {
+                scope.withholdAll()
+                scope.choices[index] = choice
+                #expect(scope.delivery == nil)
+                draft.updateComparisonDraft(scope, id: initialID, in: workspace)
+                #expect(!draft.canPrepare(in: workspace))
+                await draft.prepare(in: workspace)
+            }
+        }
+        try #require(peer.subagentInputs.isEmpty && peer.subagentReceipts.isEmpty)
+        scope.withholdAll()
+        draft.updateComparisonDraft(scope, id: draft.sharingID, in: workspace)
+        try #require(draft.canPrepare(in: workspace) && draft.review == nil)
+        #expect(peer.subagentInputs.isEmpty)
+        await draft.prepare(in: workspace)
+        let review = try #require(draft.review)
+        let delivery = try #require(review.proposal.delivery)
+        #expect(review.proposal.sources == pair.map(\.source) && review.materials == pair)
+        #expect(delivery.originals.isEmpty && delivery.conditions.isEmpty && delivery.separateChecks == separate)
+        #expect(delivery.isValid(question: review.proposal.question, originals: pair.map(\.text), mode: .home))
+        #expect(peer.subagentInputs == [review.proposal] && peer.subagentReceipts.isEmpty)
+        #expect(!draft.canConfirm(review, in: workspace, now: .now.addingTimeInterval(301)))
+        try peer.verifyWithheldSupplement()
+
+        peer.status = .completed
+        peer.reportedRequests = separate ? 3 : 2
+        peer.lostResponse = separate
+        await draft.confirm(review, in: workspace)
+        await draft.confirm(review, in: workspace)
+        let summary = try #require(draft.selected(in: workspace))
+        #expect(summary.reference.requestID == review.proposal.requestID && draft.pending == nil)
+        #expect(workspace.state.chats.first?.messages.last?.text == review.proposal.question)
+        #expect(summary.original(in: workspace.state)?.message == summary.inputMessageID)
+        draft.close()
+        draft.show(in: workspace)
+        #expect(draft.review == nil && draft.comparisonDraft == nil && !draft.canPrepare(in: workspace))
+        await draft.confirm(review, in: workspace)
+        draft.select(summary.reference, in: workspace)
+        await draft.loadDetail(in: workspace)
+        let report = try #require(draft.report(in: workspace))
+        #expect(report.summary == summary && report.materials == pair && report.question == review.proposal.question)
+        #expect(peer.reads == [summary.reference] && peer.subagentReceipts == [review])
+        try peer.verifyWithheldSupplement()
+    }
+
+    @Test(arguments: ["toggle", "reorder", "reopen", "rewrite"])
+    func withheldSupplementDoesNotReviveAnOldChoiceOrReview(_ change: String) async throws {
+        let peer = try ResearchPeer()
+        let draft = peer.draft, workspace = peer.workspace
+        defer { workspace.home.disconnect() }
+        var original = try await peer.beginWithheldSupplement()
+        original.withholdAll()
+        let oldID = draft.sharingID
+        draft.updateComparisonDraft(original, id: oldID, in: workspace)
+        await draft.prepare(in: workspace)
+        let oldReview = try #require(draft.review)
+        let pair = draft.selection(in: workspace)
+        try #require(pair.count == 2)
+        draft.edit(keepingSubagents: true)
+        switch change {
+        case "toggle":
+            draft.setSubagents(false, in: workspace)
+            #expect(!draft.canPrepare(in: workspace))
+            await draft.prepare(in: workspace)
+            draft.setSubagents(false, in: workspace)
+            await draft.prepare(in: workspace)
+        case "reorder":
+            for index in [0, 1] {
+                draft.toggle(pair[index], in: workspace)
+                draft.toggle(pair[index], in: workspace)
+                #expect(!draft.canPrepare(in: workspace))
+                if index == 0 { #expect(draft.selection(in: workspace) == Array(pair.reversed())) }
+                await draft.prepare(in: workspace)
+            }
+        case "reopen":
+            draft.close()
+            draft.show(in: workspace)
+            draft.query = "tide"
+            await draft.search(in: workspace)
+            for material in pair { draft.toggle(material, in: workspace) }
+        default:
+            draft.question += " Edited."
+            draft.question = peer.supplementalQuestion
+        }
+        try #require(draft.selection(in: workspace) == pair)
+        draft.setSubagents(true, in: workspace)
+        draft.updateComparisonDraft(original, id: oldID, in: workspace)
+        let fresh = try #require(draft.comparisonDraft)
+        #expect(draft.sharingID != oldID && fresh.choices.allSatisfy { $0 == nil })
+        await draft.prepare(in: workspace)
+        await draft.confirm(oldReview, in: workspace)
+        #expect(draft.review == nil && peer.subagentInputs == [oldReview.proposal])
+        #expect(peer.subagentReceipts.isEmpty && peer.state.research?.isEmpty == true)
+        try peer.verifyWithheldSupplement()
+    }
+
+    @Test func withheldSupplementIgnoresPreviewAfterClosingAndReopening() async throws {
+        let peer = try ResearchPeer()
+        let draft = peer.draft, workspace = peer.workspace
+        defer { workspace.home.disconnect() }
+        var choice = try await peer.beginWithheldSupplement()
+        choice.withholdAll()
+        draft.updateComparisonDraft(choice, id: draft.sharingID, in: workspace)
+        peer.pausePreview = true
+        let preview = Task { await draft.prepare(in: workspace) }
+        try await peer.waitFor { peer.delayedPreview != nil }
+        draft.close()
+        draft.show(in: workspace)
+        peer.delayedPreview?.resume()
+        await preview.value
+        #expect(draft.review == nil && draft.comparisonDraft == nil && !draft.canPrepare(in: workspace))
+        #expect(peer.subagentInputs.count == 1 && peer.subagentReceipts.isEmpty)
+        try peer.verifyWithheldSupplement()
     }
 }
 #endif

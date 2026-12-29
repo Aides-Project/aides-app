@@ -168,6 +168,14 @@ struct ChatComparisonReviewSheet: View {
             }
             if !current {
                 Text(verbatim: ChatComparisonReview.changed).foregroundStyle(DesktopWarning())
+            } else if draft.block != nil {
+                Text(verbatim: ccText("Go back and review the question and both originals.",
+                                      "请返回核对问题和两份原文。"))
+                    .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if draft.requiresWithholding && draft.choices.contains(nil) {
+                Text(verbatim: ccText("Choose originals only or return to edit.", "请选择仅核对原文，或返回编辑。"))
+                    .desktopUIFont(.callout).fixedSize(horizontal: false, vertical: true)
             } else if draft.choices.contains(nil) {
                 let remaining = draft.choices.filter { $0 == nil }.count
                 Text(verbatim: ccText("Choose recipients for \(remaining) more.", "还有 \(remaining) 段待选择"))

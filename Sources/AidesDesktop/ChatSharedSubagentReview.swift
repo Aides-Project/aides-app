@@ -44,7 +44,8 @@ enum ChatCheckReview {
 
     init(_ original: String) {
         let pair = ComparisonDraft.inline(original.trimmed)
-        if ComparisonIntent.decision(pair?.question ?? original) == .decline { self = .direct }
+        if let pair, pair.requiresWithholding || pair.block == .recipient { self = .pair(pair) }
+        else if ComparisonIntent.decision(pair?.question ?? original) == .decline { self = .direct }
         else if let pair { self = .pair(pair) }
         else { self = .shared }
     }

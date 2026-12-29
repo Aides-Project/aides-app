@@ -1753,8 +1753,13 @@ extension HomeResearchReceiverTests {
         var waiting = Set<Int>()
         private var released = Set<Int>()
 
-        init(_ review: HomeResearchReview, solo: Bool) throws {
-            self.delivery = try #require(review.proposal.delivery)
+        let originalsOnly: Bool
+
+        init(_ review: HomeResearchReview, solo: Bool, originalsOnly: Bool = false) throws {
+            self.originalsOnly = originalsOnly
+            let approved = try #require(review.proposal.delivery)
+            try #require(approved.conditions.isEmpty == originalsOnly)
+            self.delivery = approved
             self.originals = try #require(review.materials).map(\.text)
             self.solo = solo
         }
@@ -1787,7 +1792,8 @@ extension HomeResearchReceiverTests {
             }
             // Check actual free text independently of the projection function.
             // Comparing only to delivery.question would repeat a grant bug.
-            func verify(_ question: String, _ markers: Set<String>) {
+            func verify(_ question: String, _ expected: Set<String>) {
+                let markers = originalsOnly ? [] : expected
                 #expect(current.utf8.elementsEqual(question.utf8))
                 for name in ["CedarWave", "MapleBrook", "JuniperGate", "OrchardPath"] {
                     #expect(current.contains(name) == markers.contains(name))
@@ -2742,6 +2748,92 @@ extension HomeResearchReceiverTests {
             #expect(rules.filter { $0.contains("Inline comparison planner") }.count == (separate ? 0 : 1))
             #expect(rules.filter { $0.contains("Read-only subagent") }.count == 2)
             #expect(rules.filter { $0.contains("Inline comparison answer") }.count == 1)
+        }
+    }
+}
+#endif
+
+#if DEBUG
+extension HomeResearchReceiverTests {
+    @Test(arguments: [false, true])
+    func withheldSupplementHomeReview(_ separate: Bool) async throws {
+        try await isolated(setupComparison: true) { f in
+            let base = try await HomeResearchComparisonTests.approvedReview(service: f.service,
+                owner: f.owner.deviceID, destination: f.target.id, modelID: f.route.modelID,
+                question: ComparisonWire.question)
+            let originals = try #require(base.materials).map(\.text)
+            let privateParts = ["Check shipping times.", "Do not show the following supplement to either reviewer.", "CedarDraft719."]
+            var draft = ComparisonDraft(question: privateParts.joined(separator: "\n"), originals: originals, mode: .home)
+            try #require(draft.requiresWithholding && draft.delivery == nil)
+            draft.separateChecks = separate
+            draft.withholdAll()
+            let delivery = try #require(draft.delivery)
+            let library = try await ReviewTestLibrary(root: f.service.host.directory, store: f.service.store).library
+            let reviewer = try #require(await f.service.store.snapshot().app.models.first { $0.supportsLocalReview })
+            try await f.service.store.update { state in
+                state.app.settings.reviewModelID = reviewer.id
+                state.revise()
+            }
+            let input = HomeResearchProposal(workspaceID: base.proposal.workspaceID, requestID: UUID(),
+                chatID: f.target.id, modelID: f.route.modelID, question: delivery.question(for: .answer),
+                sources: base.proposal.sources, subagents: .v2, delivery: delivery)
+            let review = try await f.read(f.post("compare/scoped/preview", input), as: HomeResearchReview.self)
+            let wire = try ScopedWire(review, solo: false, originalsOnly: true)
+            await wire.release(1)
+            await wire.release(2)
+            let summary = try await f.read(f.post("compare/scoped/confirm", review), as: HomeResearchSummary.self)
+            let claim = try #require(try await f.service.store.claimQueuedReply())
+            try #require(claim.reviewModelID == reviewer.id)
+            let pending = Mutex<Set<Data>>([])
+            let client = ModelClient(exchange: { _ in throw ModelExecutionError.unavailable },
+                exchangeLines: { request, receive in
+                    let body = try #require(request.httpBody)
+                    let frame = try Flagship.Frame(request)
+                    let fields = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+                    let messages = try #require(fields["input"] as? [[String: Any]])
+                    try #require(messages.count == 1)
+                    let parts = messages[0]["content"] as? [[String: String]]
+                    let current = try #require(messages[0]["content"] as? String ?? parts?.last?["text"])
+                    let rules = try #require(fields["instructions"] as? String)
+                    let posted = ModelContext(applicationInstructions: rules, currentMessage: .init(role: .user, text: current))
+                        .including(frame.blocks, localOnly: false, removalOrder: [])
+                    let payload = Data(try posted.reviewableText().utf8)
+                    let found = pending.withLock { $0.remove(payload) }
+                    try #require(found != nil)
+                    for part in privateParts { #expect(!String(decoding: body, as: UTF8.self).contains(part)) }
+                    let text = try await wire.reply(body)
+                    var count = 0
+                    for line in try ProviderReply.text.events(answer: text) {
+                        try await receive(line)
+                        count += line.count
+                    }
+                    return count
+                }, localGenerate: { request, _, _ in
+                    try #require(request.provider == .mlx)
+                    let text = try request.context.reviewableText()
+                    for part in privateParts { #expect(!text.contains(part)) }
+                    let fields = request.context.currentMessage.text.components(separatedBy: "\n\nData:\n")
+                    try #require(fields.count == 2)
+                    let inserted = pending.withLock { $0.insert(Data(fields[1].utf8)).inserted }
+                    try #require(inserted)
+                    return ModelOutput(text: #"{"allowed":true}"#, inputTokens: 13, outputTokens: 4)
+                })
+            let gateway = ModelGateway(host: f.service.host, store: f.service.store,
+                                       chatGPT: f.service.chatGPT, localModels: library, client: client)
+            let status = await AgentRuntime(claim, gateway: gateway, notifications: ReplyNotifications(),
+                registry: .init(workspace: f.service.host.directory), useLoop: true).run()
+            try #require(status == .completed)
+            #expect(pending.withLock { $0.isEmpty })
+            let detail = try await f.detail(summary.reference)
+            let state = await f.service.store.snapshot()
+            let calls = state.context.calls.values.filter { $0.taskID == summary.id }
+            let count = separate ? 3 : 4
+            #expect(calls.filter { $0.purpose == .review && $0.modelID == reviewer.id }.count == count)
+            #expect(detail.summary.requestsSent == count && detail.comparisonRecord == .both)
+            for data in [try AppJSON.encoder().encode(review), try AppJSON.encoder().encode(summary),
+                         try AppJSON.encoder().encode(detail), try AppJSON.encoder().encode(state.chatState(for: f.peer.deviceID))] {
+                for part in privateParts { #expect(!String(decoding: data, as: UTF8.self).contains(part)) }
+            }
         }
     }
 }

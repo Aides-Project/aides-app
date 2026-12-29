@@ -520,3 +520,213 @@ struct ScopedInlineTests {
     }
 }
 #endif
+
+#if DEBUG
+extension ScopedInlineTests {
+    private static let privateSupplements = [
+        "Compare delivery dates.", "Do not show the following supplement to either reviewer.", "CedarDraft719."
+    ]
+
+    private static func checkWithheld(_ text: String) throws {
+        for marker in ["Compare delivery dates", "following supplement", "CedarDraft719"] {
+            try #require(!text.contains(marker))
+        }
+    }
+
+    /// Intercept the actual MLX request after the dispatch fence. A receipt
+    /// alone cannot tell us what data was given to the reviewer. Pair by
+    /// full payload, not arrival order, since the children may overlap.
+    private actor WithheldReviewProbe {
+        let delivery: ComparisonDelivery
+        private var pending = Set<Data>()
+        private(set) var sent = [String]()
+
+        init(_ delivery: ComparisonDelivery) { self.delivery = delivery }
+
+        func review(_ context: ModelContext) throws -> ModelOutput {
+            try ScopedInlineTests.checkWithheld(try context.reviewableText())
+            try #require(context.history.isEmpty && context.preference == nil && context.userUpdates.isEmpty)
+            try #require(context.blocks.isEmpty && context.attachments.isEmpty && context.excerpts.isEmpty)
+            try #require(context.currentMessage.role == .user)
+            let parts = context.currentMessage.text.components(separatedBy: "\n\nData:\n")
+            try #require(parts.count == 2 && parts[0].hasPrefix("Action: Send approved material for "))
+            let inserted = pending.insert(Data(parts[1].utf8)).inserted
+            try #require(inserted)
+            return ModelOutput(text: #"{"allowed":true}"#, inputTokens: 13, outputTokens: 4)
+        }
+
+        func respond(_ frame: Frame) async throws -> String {
+            try ScopedInlineTests.checkWithheld(frame.wire)
+            // Decode the provider's posted instructions, user message and
+            // all context blocks. Every byte must match an unused review.
+            let payload = ModelContext(applicationInstructions: frame.rules,
+                currentMessage: .init(role: .user, text: frame.current))
+                .including(frame.blocks, localOnly: false, removalOrder: [])
+            let reviewed = pending.remove(Data(try payload.reviewableText().utf8))
+            try #require(reviewed != nil)
+            let name: String
+            let role: ComparisonDelivery.Role
+            if frame.rules.contains("Inline comparison planner") {
+                try #require(!delivery.separateChecks && frame.blocks.isEmpty)
+                name = "plan"
+                role = .planning
+            } else if frame.rules.contains("Read-only subagent") {
+                try #require(frame.blocks.isEmpty)
+                let first = frame.rules.contains("original I1")
+                try #require(first || frame.rules.contains("original I2"))
+                name = first ? "I1" : "I2"
+                role = first ? .first : .second
+            } else if frame.rules.contains("Subagent coordinator") {
+                let rows = try frame.rows("job")
+                try #require(rows.allSatisfy { Set($0.keys) == ["id", "source", "status"] })
+                name = "coordinate"
+                role = .planning
+            } else {
+                try #require(frame.rules.contains("Inline comparison answer"))
+                _ = try frame.rows("checks")
+                name = "answer"
+                role = .answer
+            }
+            try #require(!sent.contains(name))
+            sent.append(name)
+            try #require(frame.current.utf8.elementsEqual(delivery.question(for: role).utf8))
+            for (index, source) in ScopedInlineTests.originals.enumerated() {
+                let included = role == .answer || name == "I\(index + 1)"
+                try #require(frame.wire.contains(source) == included)
+                try #require(frame.wire.contains(ScopedInlineTests.findings[index]) == (role == .answer))
+            }
+            switch name {
+            case "plan": return ScopedInlineTests.proposal
+            case "I1": return #"{"report":"AmberResult","quotes":["870 credits"]}"#
+            case "I2":
+                // Keep the second result pending so coordination gets its own review.
+                let deadline = ContinuousClock.now + .seconds(6)
+                while !sent.contains("coordinate") {
+                    try Task.checkCancellation()
+                    try #require(ContinuousClock.now < deadline)
+                    try await Task.sleep(for: .milliseconds(5))
+                }
+                return #"{"report":"CopperResult","quotes":["910 credits"]}"#
+            case "coordinate": return #"{"action":"wait"}"#
+            default: return ScopedInlineTests.answer
+            }
+        }
+
+        func verify() throws {
+            try #require(pending.isEmpty)
+            let expected: Set<String> = delivery.separateChecks
+                ? ["I1", "I2", "coordinate", "answer"] : ["plan", "I1", "I2", "coordinate", "answer"]
+            try #require(Set(sent) == expected && sent.last == "answer")
+        }
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: [SubagentFixture.Route.subscription, .openai], [false, true])
+    func withheldInlineReview(_ route: SubagentFixture.Route, _ separate: Bool) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let host = try AidesServer.Host(environment: [
+            "AIDES_DATA_DIR": root.appending(path: "workspace").path,
+            "AIDES_MODEL_CACHE_DIR": root.appending(path: "models").path
+        ])
+        let service = try await Self.open(host, route: route)
+        let owner = try await service.pair(code: host.createInvite(), name: "Owner").deviceID
+        let peer = try await service.pair(code: host.createInvite(), name: "Sender").deviceID
+        let connection: UUID
+        if route == .subscription {
+            let profile = try await SubscriptionBudgetTests.authorize(service, device: owner)
+            connection = try #require(profile.connectionID)
+        } else {
+            let saved = try await service.saveCloudKey(.init(apiKey: "offline-inline-fixture", replace: false),
+                                                        method: .openAIKey, deviceID: owner)
+            connection = try #require(saved.cloudConnections?.first { $0.method == .openAIKey }?.id)
+        }
+        let enabled = try await service.enableCloudConnection(connection, deviceID: owner)
+        let model = try #require(enabled.chatModels.first { $0.connectionID == connection })
+        let target = try #require(ChatModelRoute(model, in: enabled))
+        let chat = Chat(title: "Reviewed inline comparison", role: .task)
+        let library = try await ReviewTestLibrary(root: root, store: service.store).library
+        let reviewer = try #require(await service.store.snapshot().app.models.first { $0.supportsLocalReview })
+        try await service.store.update { state in
+            state.app.settings.reviewModelID = reviewer.id
+            state.app.chats = [chat]
+            state.revise()
+        }
+        let state = await service.store.snapshot()
+        var draft = ComparisonDraft(question: Self.privateSupplements.joined(separator: "\n"),
+                                    originals: Self.originals, mode: .inline)
+        try #require(draft.delivery == nil)
+        draft.withholdAll()
+        draft.separateChecks = separate
+        let delivery = try #require(draft.delivery)
+        try #require(delivery.conditions.isEmpty && delivery.separateChecks == separate)
+        let text = delivery.question(for: .answer)
+        var consent = TurnSelection(revision: try #require(state.contextRevision))
+        consent.modelID = model.id
+        consent.preferenceRevision = state.app.settings.preferenceRevision
+        consent.connectionID = target.connectionID
+        consent.credentialRevision = target.credentialRevision
+        consent.lookup = true
+        consent.subagents = true
+        consent.delivery = delivery
+        let submission = NewMessage(text: text, modelID: model.id, approveCloud: true,
+            cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil, toolkitResourceID: nil,
+            toolkitMailAccountID: nil, selection: consent, expectedRoute: target, requestID: UUID())
+        let encoded = try AppJSON.encoder().encode(submission)
+        try Self.checkWithheld(String(decoding: encoded, as: UTF8.self))
+        let decoded = try AppJSON.decoder().decode(NewMessage.self, from: encoded)
+        _ = try await service.message(in: chat.id, input: decoded, deviceID: peer)
+        let claim = try #require(try await service.store.claimQueuedReply())
+        try #require(claim.reviewModelID == reviewer.id)
+
+        let probe = WithheldReviewProbe(delivery)
+        let client = ModelClient(exchange: { request in
+            try #require(route == .openai)
+            let output = try await probe.respond(Frame(request, route: route))
+            return try SubagentAPI.Reply.text(output).payload()
+        }, exchangeLines: { request, receive in
+            try #require(route == .subscription)
+            let output = try await probe.respond(Frame(request, route: route))
+            var bytes = 0
+            for line in try HomeResearchReceiverTests.ProviderReply.text.events(answer: output) {
+                try await receive(line)
+                bytes += line.count
+            }
+            return bytes
+        }, localGenerate: { request, _, _ in
+            try #require(request.provider == .mlx)
+            return try await probe.review(request.context)
+        })
+        let gateway = ModelGateway(host: host, store: service.store, chatGPT: service.chatGPT,
+                                   localModels: library, client: client)
+        let runtime = AgentRuntime(claim, gateway: gateway, notifications: ReplyNotifications(),
+            registry: ComponentRegistry(workspace: host.directory), useLoop: true)
+        let status = await runtime.run()
+        try #require(status == .completed)
+        try await probe.verify()
+        let sent = await probe.sent
+        let end = await service.store.snapshot()
+        try end.validateSubagentCalls()
+        let receipts = Array(end.context.calls.values)
+        let reviews = receipts.filter { $0.purpose == .review }
+        let provider = receipts.filter { $0.purpose != .review }
+        try #require(reviews.count == sent.count && provider.count == sent.count)
+        #expect(reviews.allSatisfy { $0.modelID == reviewer.id && $0.inputTokens == 13 && $0.outputTokens == 4 })
+        #expect(receipts.allSatisfy { $0.taskID == claim.run.id && $0.receivedAt != nil })
+        for call in provider {
+            #expect(call.modelID == model.id)
+            #expect(reviews.filter { $0.inlineReviewFor == call.purpose && $0.subagent == call.subagent }.count == 1)
+        }
+        let reopened = try await Self.open(host, route: route)
+        #expect(try await reopened.store.claimQueuedReply() == nil)
+        let restored = await reopened.store.snapshot()
+        #expect(Set(restored.context.calls.keys) == Set(end.context.calls.keys))
+        for device in [owner, peer] {
+            let view = try #require(restored.chatState(for: device).chats.first { $0.id == chat.id })
+            #expect(view.messages.map(\.text) == [text, Self.answer])
+            try Self.checkWithheld(String(decoding: try AppJSON.encoder().encode(view), as: UTF8.self))
+            let page = try await reopened.taskProgress(claim.run.id, after: 0, deviceID: device)
+            try Self.checkWithheld(String(decoding: try AppJSON.encoder().encode(page), as: UTF8.self))
+        }
+    }
+}
+#endif
