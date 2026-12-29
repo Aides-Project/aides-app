@@ -929,6 +929,76 @@ struct SubscriptionHistoryReplayTests {
         }
     }
 
+    @Test func checkedDecisionResponsesStayWithTheirPrerequisites() async throws {
+        let tail = (1...9).map { ["Unrelated weather entry " + String($0), "Clear."] }
+        let en = ["For Brook-59, let's use ash for the display stand.", "Noted."]
+        let zh = ["Brook-59 的展示支架先用白蜡木。", "明白。"]
+        let enAsk = "What material is now settled for the display stand in Brook-59?"
+        let zhAsk = "Brook-59 的展示支架最后用哪种材料？"
+        let enProposal = ["Which material would you recommend for the display stand in Brook-59?", "I suggest oak."]
+        let zhProposal = ["Brook-59 的展示支架你推荐哪种材料？", "我建议用橡木。"]
+        let enEcho = ["Which material did we pick for Brook-59?", "You picked ash."]
+        let zhEcho = ["Brook-59 最初选了什么材料？", "选了白蜡木。"]
+        let enEdit = ["Actually, make that oak.", "I still have ash in my notes."]
+        let zhEdit = ["那就改成橡木吧。", "我记得还是白蜡木。"]
+        let enSize = ["Will the display stand fold?", "Yes."]
+        let zhSize = ["展示支架能折叠吗？", "可以。"]
+        let positive: [([[String]], String, [Int])] = [
+            ([enProposal,["Let's go with that.", "OK."]], enAsk, [0,1,2,3]),
+            ([zhProposal,["就按这个办。", "好的。"]], zhAsk, [0,1,2,3]),
+            ([enProposal,["No, let's not go with that.", "Noted."]], enAsk, [0,1,2,3]),
+            ([zhProposal,["这个方案我不同意。", "明白。"]], zhAsk, [0,1,2,3]),
+            ([en,enEcho,enEdit], enAsk, Array(0...5)),
+            ([zh,zhEcho,zhEdit], zhAsk, Array(0...5)),
+            ([en,enEcho,["Scratch that. It's still open.", "I thought it was ash."]], enAsk, Array(0...5)),
+            ([zh,zhEcho,["刚才那个先不算，还没定。", "我记的是白蜡木。"]], zhAsk, Array(0...5)),
+            ([en,enSize,["How heavy is the display stand?", "It depends."],enEdit], enAsk, [0,1,6,7]),
+            ([zh,zhSize,["展示支架有多重？","要看尺寸。"],zhEdit], zhAsk, [0,1,6,7]),
+            ([en,enSize,["Oak for the display stand instead.","Done."]], enAsk, [0,1,4,5]),
+            ([zh,zhSize,["展示支架还是用橡木吧。","好。"]], zhAsk, [0,1,4,5])
+        ]
+        for (i, item) in positive.enumerated() {
+            let story = Story(id:.label("linked"), turns:item.0 + tail, ask:item.1, peer:true)
+            let row = try await replay(story,window:32768,text:false,lookup:true)
+            let data = try #require(JSONSerialization.jsonObject(with:row) as? [String:Any])
+            #expect(data["earlierGroup"] as? [Int] == item.2, "case \(i)")
+            let sent = try #require(data["sent"] as? [Int])
+            #expect(sent.filter { $0 < item.0.count * 2 } == item.2, "case \(i)")
+            #expect(sent.count <= 12)
+            #expect(data["executionWireMatches"] as? Bool == true)
+            #expect(data["calls"] as? Int == 1 && data["lookups"] as? Int == 0)
+        }
+    }
+
+    @Test func aDecisionCannotCrossAnUnverifiedSubjectOrSpeaker() async throws {
+        let first = ["For Brook-59, let's use ash for the display stand.", "Noted."]
+        let tail = (1...8).map { ["Daily entry " + String($0), "Noted."] }
+        let edit = ["Actually, make that oak.", "OK."]
+        let ask = "What material is now settled for the display stand in Brook-59?"
+        let cases: [[[String]]] = [
+            [["Would a display stand for Brook-590 fit?", "Yes."],edit],
+            [["Would the other display stand fit?", "Yes."],edit],
+            [["How much did Sam pay for the display stand?", "A private amount."],edit],
+            [["How much does the display stand cost for Sam?", "A private amount."],edit],
+            [["A vendor said “Actually, make that oak.”", "OK."]],
+            [["For example, make that oak.", "OK."]],
+            [["What if we use oak for the display stand instead?", "You picked oak."]],
+            [["The display stand has to fold.", "I think you've chosen oak."]],
+            [["Make an example list of display stand materials.", "A. Oak. B. Ash."],["Let's go with that.", "OK."]],
+            [["Would a different item fit?", "I recommend oak."],["Let's go with that.", "OK."]],
+            [["Can you quote the manager?", "He changed his mind."],edit],
+            [["Which material did we pick for Brook-59?","Ash."],["What about a sign?", "Painted."],edit]
+        ]
+        for (i, extra) in cases.enumerated() {
+            let story = Story(id:.label("boundary"), turns:[first] + extra + tail, ask:ask, peer:true)
+            let row = try await replay(story,window:32768,text:false,lookup:true)
+            let data = try #require(JSONSerialization.jsonObject(with:row) as? [String:Any])
+            let sent = try #require(data["sent"] as? [Int])
+            #expect(sent.filter { $0 < 2 + 2 * extra.count } == (i == cases.count - 1 ? [0,1,2,3] : [0,1]), "case \(i)")
+            #expect(data["executionWireMatches"] as? Bool == true)
+        }
+    }
+
     @Test func aRevisionCannotAuthorizeHistoricalLookup() async throws {
         let turns = [["I chose two lines for Cedar-51.", "OK."],
                      ["I withdraw my earlier choice. No final version yet.", "Understood."]] +
