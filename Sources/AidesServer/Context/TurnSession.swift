@@ -137,13 +137,13 @@ struct ReadConditions: Sendable {
            !matches(#"\b(?:first|if|unless|until)\b|前[0-9一二三四五六七八九十两]|若|如果"#),
            recordRestriction == nil, operations.filter(Self.pagedList).count == 1 {
             let direct = text.lowercased()
-            let sizes = Self.pageCounts(direct)
+            let sizes = Self.listCounts(direct, operations: operations)
             if sizes.count == 1, let count = sizes.first, count.1 > 0 {
                 var body = direct
                 body.replaceSubrange(count.0, with: "#")
                 if body.contains(/# per page\b|每页\s*(?:读[取]?|查[看]?|取)?\s*#/) {
                     if body.contains(/\b(?:both|two) pages\b|两页/) { continuation = .pair }
-                    else if Self.requestsEntireList(direct) { continuation = .all }
+                    else if Self.requestsEntireList(direct, list: operations.first) { continuation = .all }
                 } else if body.contains(/# in total\b|\bat most #|总共\s*#|(?:总计|合计|最多)\s*#/) {
                     continuation = .total
                 }
@@ -288,6 +288,17 @@ struct ReadConditions: Sendable {
                 continue
             }
             if scope != nil && index <= 1 { continue }
+            // A standalone total can tighten the ceiling already imposed
+            // by restrictPage. "in total" is not another account name.
+            if !excluded, !stopping, !conditional, !veto, !quoted, page,
+               allowed.count == 1, allowed == selectedIDs, sizes.count == 1,
+               let size = sizes.first, size.1 > 0 {
+                var bound = body
+                bound.replaceSubrange(size.0, with: "#")
+                if bound.wholeMatch(of: /\s*(?:stop at |at most |read (?:only )?)?# in total\s*/) != nil {
+                    continue
+                }
+            }
             let instruction = excluded || asksToRead(body) || (page && count)
             guard instruction || stopping || (selectedList && quotations.isEmpty && (exclusive || count)) else { continue }
             // A quoted argument can only match one whole, granted label.
@@ -592,7 +603,7 @@ struct ReadConditions: Sendable {
     mutating func restrictPage(_ text: String, operations: [ComponentContextRead]) {
         guard operations.contains(where: Self.pagedList) else { return }
         let direct = text.lowercased()
-        for (range, limit) in Self.pageCounts(direct) {
+        for (range, limit) in Self.listCounts(direct, operations: operations) {
             // A definite reference to these/those rows is not a second
             // quantity. Without an established ceiling it stays unresolved.
             if limit == 0, (rowCeiling ?? 0) > 0, direct[range].first == "几",
@@ -746,8 +757,37 @@ struct ReadConditions: Sendable {
     }()
 
     // This is a coverage requirement, never evidence of authority to read.
-    static func requestsEntireList(_ text: String) -> Bool {
-        text.contains(/\b(?:all|every|both) (?:the )?(?:pages?|rows?|records?|entries|items?)\b|(?:全部|所有)(?:的)?(?:记录|条目|条|页|项目|数据|清单|列表)?/)
+    // An installed collection may be the unit of a page. Only recognize a
+    // complete, unambiguous list name, never infer a table from the unit.
+    private static func listCounts(_ text: String, operations: [ComponentContextRead])
+        -> [(Range<String.Index>, Int)] {
+        var sizes = pageCounts(text)
+        guard text.contains(" per page"), operations.count == 1,
+              let op = operations.first, pagedList(op) else { return sizes }
+        for size in text.matches(of: /\b([a-z-]{1,20}|[0-9]{1,18}) ([a-z_-]{1,64}) per page\b/) {
+            guard op.hasListName(String(size.2)),
+                  !sizes.contains(where: { $0.0.contains(size.1.startIndex) }) else { continue }
+            let n = Int(size.1) ?? smallCounts[String(size.1)] ?? 0
+            sizes.append((size.1.startIndex..<size.2.endIndex, (1...500).contains(n) ? n : 0))
+        }
+        return sizes
+    }
+
+    static func requestsEntireList(_ text: String, list: ComponentContextRead?) -> Bool {
+        // Verified storage coverage cannot discharge a separate evidence goal.
+        guard !text.contains(/\b(?:compare|another|elsewhere|also|unless|except|excluding|if|where)\b|对比|比较|另外|如果|若|除外|还要/) else { return false }
+        if text.contains(/\b(?:all|every|both) (?:the )?(?:pages?|rows?|records?|entries|items?)\b|(?:全部|所有)(?:的)?(?:记录|条目|条|页|项目|数据|清单|列表)/) {
+            return true
+        }
+        if let noun = list?.localListNoun, !noun.isEmpty,
+           ["全部","所有"].contains(where: { text.contains($0 + noun) || text.contains($0 + "的" + noun) }) {
+            return true
+        }
+        guard let list, text.contains(/\b(?:complete|entire|whole) list\b/),
+              text.contains(/\b(?:per page|to the end)\b/) else { return false }
+        return text.matches(of: /\b(?:from|in|of) ([a-z_-]{1,64}(?: [a-z_-]{1,64})?)\b/).contains {
+            list.hasListName(String($0.1))
+        }
     }
 
     static func pagedList(_ operation: ComponentContextRead) -> Bool {
@@ -1439,7 +1479,7 @@ struct TurnSession: Sendable {
               readBarrier == .ready, !checked.isEmpty, analysisGaps == 0,
               checked.allSatisfy({ $0.operation == .read_operation && $0.target == op.location }),
               question.utf8.count <= 2048, question == RecallPolicy.direct(question),
-              ReadConditions.requestsEntireList(question.lowercased()) else { return false }
+              ReadConditions.requestsEntireList(question.lowercased(), list: op) else { return false }
         if let guide = selection?.skill {
             guard approvedCloudGuide(guide), loaded == [guide], catalog.skills.count == 1,
                   requestedMethod?.supplementNames.isEmpty == true else { return false }
