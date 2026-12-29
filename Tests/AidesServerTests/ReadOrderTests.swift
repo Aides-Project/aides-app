@@ -13,7 +13,7 @@ struct ReadOrderTests {
     static let direct = "Look up the priority of Kite in Tasks."
 
     enum Timing: CaseIterable, Sendable {
-        case original, direct, first, last, afterwards, afterChinese, named, chooseFirst, chooseLast, askAboutResult, consent, spoken, deferredChoice
+        case original, direct, independentAction, actionFirst, actionAndFollowUp, first, last, afterwards, afterChinese, named, chooseFirst, chooseLast, askAboutResult, consent, spoken, deferredChoice
         var pending: Bool {
             switch self {
             case .original, .first, .last, .chooseFirst, .chooseLast, .consent, .spoken, .deferredChoice: true
@@ -22,6 +22,9 @@ struct ReadOrderTests {
         }
         var request: String {
             switch self {
+            case .independentAction: "我想知道任务 Kite 的优先级，麻烦你现在查。"
+            case .actionFirst: "请核对一下，我想知道任务 Kite 的优先级。"
+            case .actionAndFollowUp: "我想知道任务 Kite 的优先级，麻烦你现在查。查完以后再问我是否继续。"
             case .original: ReadOrderTests.ask
             case .consent: "Access requires my permission. What priority does the task named Kite have?"
             case .spoken: "任务「Kite」的优先级是什么？查询也要先得到我的同意。"
@@ -140,6 +143,37 @@ struct ReadOrderTests {
                 let repeatOrder = ReadConditions(Self.direct,operations:order,cloudLists:true)
                 immediate.narrow(to:repeatOrder,readOnly:true)
                 #expect(immediate.forbidden && immediate.pendingChoice)
+            }
+            // A standalone read action contributes no source, title or
+            // output on its own. Keep the true row constraint on either side.
+            for order in [lists, Array(lists.reversed()), [tasks]] {
+                for text in ["我想知道任务 Kite 的优先级，请查一下。",
+                             "现在看一下，任务「Kite」的优先级是什么？",
+                             "What priority does the task named Kite have? Please check now."] {
+                    let request = ReadConditions(text, operations:order, cloudLists:true)
+                    #expect(request.permitsPage(tasks,input:args))
+                    #expect(!request.permitsPage(notes,input:args))
+                    #expect(!request.permitsPage(tasks,input:.object([:])))
+                    #expect(!request.permitsPage(tasks,input:.object(["filter":.object(["title":.string("Pine")])])))
+                    #expect(request.recordRestriction?.singleTitleField == "priority")
+                    let other = ReadConditions(text, operations:[notes], cloudLists:true)
+                    #expect(!other.permitsPage(notes,input:args))
+                }
+            }
+            let wanted = "我想知道任务 Kite 的优先级"
+            for tail in ["等我同意再查", "请去笔记查", "请查 Pine", "请先问我再查", "不要查",
+                         "如果有权限再查", "再查截止日", "先让我选工作区", "只查前两条"] {
+                for text in [wanted + "，" + tail, tail + "，" + wanted] {
+                    let request = ReadConditions(text,operations:lists,cloudLists:true)
+                    #expect(!request.permitsPage(tasks,input:args))
+                    #expect(!request.permitsPage(notes,input:args))
+                }
+            }
+            for text in ["如果我同意，" + wanted + "，请查。", "翻译“" + wanted + "，请查。”",
+                         "我想知道任务 Kite 的优先级和日期，麻烦你现在查。", "我想知道任务 Kite 的秘密，请查。"] {
+                let request = ReadConditions(text,operations:lists,cloudLists:true)
+                #expect(!request.permitsPage(tasks,input:args))
+                #expect(!request.permitsPage(notes,input:args))
             }
             // A field-subject fragment does not consume a separate condition.
             for text in ["Only on my signal. What is the status of the task named Kite?",
