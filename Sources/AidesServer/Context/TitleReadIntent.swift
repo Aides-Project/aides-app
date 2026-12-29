@@ -112,7 +112,7 @@ struct TitleReadIntent {
         guard (1...3).contains(parts.count), let first = parts.first, let last = parts.last else { return nil }
 
         if parts.count == 1 {
-            if let item = first.wholeMatch(of: /what(?: is|['’]s) the ([a-z_]+) of (.+)/.ignoresCase()),
+            if let item = first.wholeMatch(of: /(?:(?:please )?look up|what(?: is|['’]s)) the ([a-z_]+) of (.+)/.ignoresCase()),
                var row = projectedSubject(String(item.2)) {
                 row.column = item.1.lowercased()
                 return row

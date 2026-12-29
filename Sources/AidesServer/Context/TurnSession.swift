@@ -114,6 +114,42 @@ struct ReadConditions: Sendable {
 
     private static let previousLimit = #"\b(?:row )?(?:limit|count) (?:we|i) (?:set|gave) (?:earlier|previously)\b|(?:刚才|上次)的(?:条数|行数|笔数)?上限"#
 
+    // A grant to a table cannot answer a separate question the user
+    // wants to resolve before reading. Keep the ordering constraint apart
+    // from record selection, including when a later edit names the row.
+    private(set) var pendingChoice = false
+
+    static func requiresChoiceBeforeReading(_ direct: String) -> Bool {
+        let text = direct.lowercased()
+        guard text.contains("ask ") || text.contains("with me") || text.contains("with us") ||
+              text.contains("let me") || text.contains("let us") ||
+              text.contains("问") || text.contains("确认") || text.contains("选") else { return false }
+        let consult = #"\b(?:ask\s+(?:me|us)|(?:check|confirm|clarify)\s+with\s+(?:me|us)|let\s+(?:me|us)\s+(?:choose|pick|select|decide|confirm))\b"#
+        let read = #"\b(?:look(?:ing)?\s*up|check(?:ing)?|read(?:ing)?|open(?:ing)?|fetch(?:ing)?|access(?:ing)?|search(?:ing)?|retriev(?:e|ing)|inspect(?:ing)?|query(?:ing)?|us(?:e|ing) (?:a |the )?tools?)\b"#
+        let ask = #"(?:问我|让我(?:来)?(?:选|确认)|(?:跟|向|和)我确认)"#
+        let lookup = #"(?:查询?|检索|搜(?:索)?|读(?:取)?|打开|访问|核对)"#
+        // "Before reading ... ask" and "ask ... before reading" describe
+        // the same dependency. An instruction to ask after a miss does not.
+        for part in text.split(whereSeparator: { ".!?。！？".contains($0) }) {
+            let clause = String(part)
+            func found(_ pattern: String) -> Bool {
+                clause.range(of:pattern,options:.regularExpression) != nil
+            }
+            if let choice = clause.range(of:consult,options:.regularExpression) {
+                if found(#"\bbefore\s+(?:you\s+)?(?:start(?:ing)?\s+)?"# + read) { return true }
+                let rest = String(clause[choice.upperBound...])
+                if rest.range(of:#"\bthen\s+"# + read,options:.regularExpression) != nil { return true }
+                if found(#"^\s*(?:please\s+)?"# + consult + #"\s+first\b"#) { return true }
+            }
+            if let choice = clause.range(of:ask,options:.regularExpression) {
+                let rest = String(clause[choice.upperBound...])
+                if rest.range(of:#"再(?:去|来|进行)?"# + lookup,options:.regularExpression) != nil { return true }
+                if found(lookup + #"[^，,；;\n]{0,96}(?:之前|前[，,\s]|前先)"#) { return true }
+            }
+        }
+        return false
+    }
+
     fileprivate static let deferred = #"\b(?:(?:if|when|after|until|once) (?:(?:I|we) (?:approve|confirm)|approved|confirmed)|(?:wait for|after) my (?:approval|confirmation))\b|(?:等|经)?我(?:同意|批准|确认)(?:之?后|再)|(?:若|如果|待)(?:获|得到|我)?(?:批准|确认)[后再，,。]"#
 
     // A prohibition on repeating a read is not a withdrawal of its
@@ -148,6 +184,11 @@ struct ReadConditions: Sendable {
         // A ban on future lookups alone need not discard a delivered read.
         if revising, raw == text, Self.reuseOnly(text) { readOnly = true; return }
         if revising, LookupScope(text) == .messageOnly { forbidden = true; return }
+        if Self.requiresChoiceBeforeReading(text) {
+            pendingChoice = true
+            forbidden = true
+            return
+        }
         // A fully parsed aggregate instruction has no row predicate. In
         // particular “分别查” is a division of work, not a “别查” veto.
         // Actual vetoes and constraints cannot be dropped from the grammar.
@@ -1027,6 +1068,7 @@ struct ReadConditions: Sendable {
     }
 
     mutating func narrow(to additional: Self, readOnly: Bool, replacing: Bool = false) {
+        pendingChoice = pendingChoice || additional.pendingChoice
         forbidden = forbidden || additional.forbidden
         prior = prior || additional.prior
         method = method || additional.method
@@ -2354,6 +2396,9 @@ struct TurnSession: Sendable {
     }
 
     var readConstraint: String? {
+        if conditions?.pendingChoice == true {
+            return "Ask the user for the pending choice before any lookup. No result has been verified for this request."
+        }
         if readBarrier == .ready, conditions?.recordRestriction?.hasUnverifiedList == true {
             return "Only the explicitly offered list can be checked. Identify the other requested list as unverified, never absent. A message-only assistant cannot verify a missing list."
         }
