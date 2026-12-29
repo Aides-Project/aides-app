@@ -71,6 +71,12 @@ enum ReadOrder {
 
         private static func condition(_ clause: String) -> Self? {
             // The action may be before or after the user's decision.
+            if let m = clause.wholeMatch(of: /(?:请)?(?:先)?(?:问过我|征得我同意|等我点头)(?:以后|之后)?再(.+)/) {
+                return governed(m.1)
+            }
+            if let m = clause.wholeMatch(of: /(.+?) (?:needs?|requires?) (?:(?:my|our) (?:permission|approval|consent|go-ahead|nod)|(?:a |an )?(?:nod|go-ahead|approval|permission|consent) from (?:me|us))/) {
+                return governed(m.1)
+            }
             if let m = clause.wholeMatch(of: /(?:请)?先(?:跟我|与我|和我|向我)(?:核对|确认)(?:了)?再(.+)|(?:若|如果|要)(.+?)(?:的话)?[，,](?:请)?先问我(?:一下|一声)?|(.+?)(?:也)?(?:得|必须|要)(?:先)?等我(?:点头|同意|确认|批准)/),
                let verb = m.1 ?? m.2 ?? m.3 { return governed(verb) }
             if let m = clause.wholeMatch(of: /我(?:还|尚)?没(?:有)?(?:同意|允许|批准)你([^，,]+)(?:[，,](?:只许|只能|只准)(?:读|查|看|查看|读取))?/) {
