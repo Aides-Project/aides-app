@@ -8,6 +8,7 @@ struct PersonalChoice {
     let owner: String
     let property: String
     private let english: Bool
+    let hasContiguousAddress: Bool
 
     init?(_ question: String) {
         let clause = question.prefix { !"?？。.;；!\n".contains($0) }
@@ -24,6 +25,7 @@ struct PersonalChoice {
             property = String(m.2)
             english = false
         } else { return nil }
+        hasContiguousAddress = !english && clause.contains(owner + "的" + property)
         guard !owner.contains(property), !property.contains(owner),
               !owner.contains(/[和与或]|\b(?:and|or)\b/), !property.contains(/[和与或]|\b(?:and|or)\b/) else { return nil }
     }
@@ -78,11 +80,18 @@ struct PersonalChoice {
             normalized.wholeMatch(of: /one option is [a-z-]+(?: [a-z-]+){0,3}\. another is [a-z-]+(?: [a-z-]+){0,3}[.!]?/) != nil
     }
 
+    func reassignsOwner(_ text: String) -> Bool {
+        let direct = RecallPolicy.direct(text).lowercased()
+        return direct.contains(/我说的是|对象.{0,3}错|\bi (?:meant|named)\b/) ||
+            direct.contains(owner) && direct.contains(/[和与、]|\b(?:and|or|both|each)\b/) &&
+            direct.contains(/替代|备选|建议|选[择定]|方案|\b(?:suggest|select|alternative|option|choose)\b/)
+    }
+
     func unresolvedDisposition(_ text: String) -> Bool {
         let line = RecallPolicy.direct(text).lowercased()
         if line.contains(owner), line.contains(property) { return true }
-        if line.contains(/我说的是|对象.{0,3}错|\bi (?:meant|named)\b/) { return true }
-        return line.contains(/^(?:只|请|我|先|把这项)?(?:改[为成选]|撤[销回掉]|取消|决定|前者|后者)|^(?:i |please )?(?:cancel|revoke|withdraw|undo|change|switch|choose|use|reverse) (?:only |the )?(?:it|this|that|my|last|previous|first|second|former|latter)\b/) ||
+        if reassignsOwner(line) { return true }
+        return line.contains(/^(?:只|请|我|先|再|把这项)?(?:改[为成选]|撤[销回掉]|取消|决定|前者|后者)|^(?:i |please )?(?:cancel|revoke|withdraw|undo|change|switch|choose|use|reverse) (?:only |the )?(?:it|this|that|my|last|previous|first|second|former|latter)\b/) ||
             line.contains(/(?:上一句|上句话|刚才).{0,12}(?:对象|写错|撤回|改选)|\b(?:wrong|right) (?:group|event|subject)\b/)
     }
 
@@ -92,7 +101,7 @@ struct PersonalChoice {
     /// A bare ordinal cannot refer to an unobserved list or a second topic.
     static func response(_ text: String, hasOptions: Bool) -> Response? {
         if hasOptions {
-            if text.wholeMatch(of: /第[一二两][个种项](?:听起来|好像|看起来).{1,8}。[ ]*|the (?:first|second) (?:seems|sounds) [a-z-]+[.]?/) != nil { return .comment }
+            if text.wholeMatch(of: /第[一二两][个种项](?:听起来|好像|看起来)(?:有点|太|很)?[贵慢快好差]。?|the (?:first|second) (?:seems|sounds) [a-z-]+[.]?/) != nil { return .comment }
             let action = text.replacing(/^(?:(?:行|好|刚才没看清)[，,])?(?:那|不过|但)?(?:我)?(?:还是|仍然)?/, with: "")
                 .replacing(/^(?:then |right, |i misread that[.,] (?:but )?|all the same, i(?:'ve| have) made up my mind[.] )/, with: "")
             if action.wholeMatch(of: /(?:定|选|改选|选择|用|要)(?:你刚才(?:说|提)的)?(?:第[一二两][个种项]|头一个|[前后]者)(?:吧|[，,]其余不动)?[。！]?/) != nil ||

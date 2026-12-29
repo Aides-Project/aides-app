@@ -1429,13 +1429,15 @@ struct SubscriptionHistoryReplayTests {
         let samples = [
             ("我对青叶书店的门牌材质最后选的是什么？",
              ["青叶书店的门牌材质最后选玻璃。", "青叶旅店的门牌材质最后选松木。", "青叶书店的标识颜色最后选红色。"],
-             ["保留我在第2轮选定的门牌材质。", "撤回我在第2轮选定的门牌材质。", "撤回我在第4轮选定的门牌材质。",
-              "保留我在第6轮选定的标识颜色。", "改写“保留我在第2轮选定的门牌材质。”"]),
+             ["保留我在第2轮选定的门牌材质。", "撤回我在第2轮选定的门牌材质。", "关于第2轮的门牌材质。我现在撤销那个选择。", "回到第2轮的门牌材质。那个选择我没改。",
+              "撤回我在第4轮选定的门牌材质。", "保留我在第6轮选定的标识颜色。", "改写“保留我在第2轮选定的门牌材质。”"]),
             ("What is my final choice of sign material for Cedar Hall?",
              ["For Cedar Hall, I chose glass for the sign material.", "For Cedar Court, I chose wood for the sign material.",
               "For Cedar Hall, I chose red for the trim colour."],
              ["My choice of sign material in the second exchange is still current.",
               "My choice of sign material in the second exchange no longer applies.",
+              "Regarding the sign material in exchange 2. My decision stands.",
+              "Remember my sign material from turn 2? I cancel that choice.",
               "I keep my sign material choice from turn 4.", "I withdraw my trim colour choice from turn 6.",
               "Translate “I keep my sign material choice from turn 2.”"])
         ]
@@ -1449,7 +1451,7 @@ struct SubscriptionHistoryReplayTests {
                 let row = try #require(JSONSerialization.jsonObject(with:data) as? [String:Any])
                 #expect(row["ok"] as? Bool == true && row["executionWireMatches"] as? Bool == true)
                 let sent = try #require(row["sent"] as? [Int])
-                #expect(sent.filter { $0 < 20 } == (i < 2 ? [2,3,16,17] : []), "\(question) \(i)")
+                #expect(sent.filter { $0 < 20 } == (i < 4 ? [2,3,16,17] : []), "\(question) \(i)")
             }
         }
     }

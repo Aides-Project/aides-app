@@ -171,9 +171,6 @@ struct SubscriptionRecall {
         // candidate owners. The original still needs an independently matched
         // owner and a first-person decision on this field.
         let needsWitness = winner.count == 1
-        // Count evidence *for this owner and field*, not all lexical
-        // matches. Other properties and unrelated owners cannot supply a
-        // witness. A numbered reference must point back to this exact slot.
 
         // A reference need not repeat enough terms to rank as a topic hit.
         // Resolve it only against an independently verified user choice,
@@ -334,9 +331,36 @@ struct SubscriptionRecall {
         private let chinese: Bool
 
         init?(_ text: String) {
-            guard text.contains("轮") || text.localizedCaseInsensitiveContains("turn") ||
-                  text.localizedCaseInsensitiveContains("exchange"),
-                  let line = UserDecision.directStatement(text) else { return nil }
+            guard text.utf8.count <= 512,
+                  text.contains("轮") || text.localizedCaseInsensitiveContains("turn") ||
+                  text.localizedCaseInsensitiveContains("exchange") else { return nil }
+            // The address and the personal disposition can be separate
+            // clauses. A question alone, a quote or another participant's
+            // comment is not a disposition. Consume both clauses in full.
+            let clauses = text.split { ".?。？".contains($0) }
+            if clauses.count == 2, text.last != "?", text.last != "？",
+               let head = UserDecision.directStatement(String(clauses[0])),
+               let action = UserDecision.directStatement(String(clauses[1])) {
+                if let ref = head.wholeMatch(of:
+                    /(?:(?:我们|咱们)(?:之前|先前)?(?:提到|说到|讨论)过?|关于|回到)第([0-9零一二两三四五六七八九十]+)轮的(\p{Han}{2,12})/),
+                   let n = TurnOmission.ordinal(ref.1), n > 0,
+                   action.wholeMatch(of: /我(?:现在|仍然)?(?:取消|撤销|保留|撤回|维持)(?:这|那)个(?:选择|决定)|(?:这|那)个(?:选择|决定)我(?:没|没有)(?:改|变)/) != nil {
+                    slot = n - 1
+                    subject = ref.2
+                    chinese = true
+                    return
+                }
+                if let ref = head.wholeMatch(of:
+                    /(?:remember|regarding|about) (?:the |my )?([a-z-]+(?: [a-z-]+){0,5}) (?:from|in) (?:turn|exchange) ([0-9]{1,4})/),
+                   let n = Int(ref.2), n > 0,
+                   action.wholeMatch(of: /i (?:keep|withdraw|retract|cancel|revoke|am sticking with|take) (?:my|that|this) (?:decision|choice|selection)(?: back)?|my (?:decision|choice|selection) (?:stands|is unchanged)/) != nil {
+                    slot = n - 1
+                    subject = ref.1
+                    chinese = false
+                    return
+                }
+            }
+            guard let line = UserDecision.directStatement(text) else { return nil }
             let body = line.last.map({ "。.!！".contains($0) }) == true ? line.dropLast() : line[...]
             if let ref = body.firstMatch(of: #/第\s*([0-9零一二两三四五六七八九十]+)\s*轮/#),
                let n = TurnOmission.ordinal(ref.1), n > 0 {
@@ -691,6 +715,7 @@ struct SubscriptionRecall {
         for i in candidates.keys.sorted() {
             let first = turns[i][0]
             let role = scope.role(first.text, answer: turns[i][1].text)
+            if scope.reassignsOwner(first.text) { return [] }
             if role == .unrelated { continue }
             if role == .uncertain {
                 ambiguous = true
@@ -719,7 +744,10 @@ struct SubscriptionRecall {
                     guard pending, !comment else { return [] }
                     comment = true
                 } else {
-                    if reply == .revision { options = false }
+                    if reply == .revision {
+                        guard !pending else { return [] }
+                        options = false
+                    }
                     pending = false
                 }
                 group.insert(next)
@@ -727,11 +755,14 @@ struct SubscriptionRecall {
             }
             if pending { return [] }
         }
-        guard !group.isEmpty else { return nil }
-        // Repeated declarations with no proposal still use the original
-        // owner and field checks, including numbered dispositions.
-        if group.count == 1 && candidates.values.filter({ $0.contains(scope.property) && $0.contains(scope.owner) }).count > 1 { return nil }
-        if group.count == 1 && !ambiguous { return nil }
+        // A single verified declaration cannot be corroborated by
+        // falling back to a lexical prefix of a longer, different name.
+        // A contiguous Chinese address has its own complete address and
+        // disposition checks in namedSlots, including numbered changes.
+        if group.count < 2 {
+            guard scope.hasContiguousAddress, !candidates.values.contains(where: scope.reassignsOwner) else { return [] }
+            return nil
+        }
         return ambiguous ? [] : group
     }
 
