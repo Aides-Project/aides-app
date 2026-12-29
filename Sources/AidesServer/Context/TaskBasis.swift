@@ -411,7 +411,8 @@ extension ContextRequest {
         }
         if restrictions.currentOnly { lookup = .messageOnly }
         if restrictions.requiresRange && lookup != .messageOnly {
-            throw Abort(.badRequest, reason: "Review the exact turns to use, or use only this message.")
+            throw Abort(.badRequest, reason: local ? "Review the exact turns to use, or use only this message." :
+                        TurnOmission.boundedRangeNotice)
         }
         if restrictions.exclusiveRecall {
             guard !supplied, selection?.skill == nil, selection?.workspaceSources?.isEmpty != false,
