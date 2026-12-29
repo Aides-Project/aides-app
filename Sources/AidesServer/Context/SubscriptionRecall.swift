@@ -157,7 +157,14 @@ struct SubscriptionRecall {
             }
             winner = verified
         }
-        guard winner.count >= 2, let first = winner.min() else { emit(.uniqueExactHit); return nil }
+        guard let first = winner.min() else { emit(.uniqueExactHit); return nil }
+        // A second direct hit may name the field and point at the exact
+        // original user turn instead of restating the project. Do not use
+        // an ordinal alone as the second proof, or choose between conflicting
+        // candidate owners. The original still needs an independently matched
+        // owner and a first-person decision on this field.
+        let needsWitness = winner.count == 1
+        guard !needsWitness || candidates.count == 2 else { emit(.uniqueExactHit); return nil }
 
         // A reference need not repeat enough terms to rank as a topic hit.
         // Resolve it only against an independently verified user choice,
@@ -166,8 +173,9 @@ struct SubscriptionRecall {
         for i in (first + 1)..<turns.count where !anchored.contains(i) {
             let user = turns[i][0]
             guard let link = ChoiceReference(user.text), link.slot < i, anchored.contains(link.slot) else { continue }
+            if needsWitness, link.implicit || candidates[i] == nil { emit(.uncertainRevision); return nil }
             guard let original = UserDecision.assertion(turns[link.slot][0].text),
-                  link.addresses(original, chinese: address, english: names, question: question) else {
+                  link.addresses(original, chinese: address, english: names, question: question, soleChoice: needsWitness) else {
                 // "That decision" cannot disambiguate two choices in a
                 // turn. Withhold the old group instead of sending a stale
                 // value or attaching an unproved revision to either one.
@@ -183,6 +191,7 @@ struct SubscriptionRecall {
             winner.insert(i)
             emit(.qualifiedRevision, order[user.id])
         }
+        guard winner.count >= 2 else { emit(.uniqueExactHit); return nil }
         return winner
     }
 
@@ -351,14 +360,15 @@ struct SubscriptionRecall {
         }
 
         func addresses(_ source: String, chinese address: QualifiedSubject?, english names: Set<String>,
-                       question: String) -> Bool {
+                       question: String, soleChoice: Bool) -> Bool {
             if chinese {
                 guard let address, let target = source.range(of: address.address),
                       source[target.upperBound...].contains(/^(?:我(?:们)?)?(?:最后|最终|暂时|暂|先|已(?:经)?)?(?:选|定|决定用|改用)/),
                       !source.contains(/[和与或、]/) else { return false }
-                if implicit {
-                    return source[target.upperBound...].wholeMatch(of:
-                        /(?:我(?:们)?)?(?:最后|最终|暂时|暂|先|已(?:经)?)?(?:选[定择]?|定[成为]|决定用|改用)[^，,。；;！!的]{1,32}[。！!]?/) != nil
+                if implicit || soleChoice {
+                    guard source[target.upperBound...].wholeMatch(of:
+                        /(?:我(?:们)?)?(?:最后|最终|暂时|暂|先|已(?:经)?)?(?:选[定择]?|定[成为]|决定用|改用)[^，,。；;！!的]{1,32}[。！!]?/) != nil else { return false }
+                    if implicit { return true }
                 }
                 guard subject.hasPrefix(address.field) else { return false }
                 let rest = subject.dropFirst(address.field.count)

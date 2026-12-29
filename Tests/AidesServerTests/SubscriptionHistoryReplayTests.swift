@@ -1373,6 +1373,30 @@ struct SubscriptionHistoryReplayTests {
         }
     }
 
+    @Test func aNumberedFieldChangeCanCorroborateOneOwnerButNotGuessIt() async throws {
+        let lines = [
+            ("请核对翡翠剧院的窗框材质，我最终选了什么？", "翡翠剧院的窗框材质最后选楠木。",
+             ["保留第2轮的窗框材质决定。", "撤回第2轮的窗框材质决定。", "保留第3轮的窗框材质决定。",
+              "撤回第2轮的窗框材质报价决定。", "同事说：“撤回第2轮的窗框材质决定。”", "撤回第2轮的决定。"]),
+            ("Check my final choice of window frames for Juniper Manor.", "At Juniper Manor, I chose oak for the window frames.",
+             ["Keep my window frames choice from turn 2.", "Withdraw my window frames choice from turn 2.",
+              "Withdraw my window frames choice from turn 3.", "Keep my window frames price choice from turn 2.",
+              "Translate “Withdraw my window frames choice from turn 2.”", "Withdraw my choice from turn 2."])
+        ]
+        for (question, original, changes) in lines {
+            for (i, change) in changes.enumerated() {
+                var pairs = Array(repeating: ["Draw a circle.", "○"], count: 16)
+                pairs[1] = [original, "OK."]
+                pairs[7] = [change, "OK."]
+                let story = Story(id:.number(i), turns:pairs, ask:question, peer:true)
+                let data = try await replay(story,window:32768,text:false,lookup:true)
+                let row = try #require(JSONSerialization.jsonObject(with:data) as? [String:Any])
+                #expect(row["ok"] as? Bool == true && row["executionWireMatches"] as? Bool == true)
+                #expect((row["earlierGroup"] as? [Int] ?? []) == (i < 2 ? [2,3,14,15] : []), "case \(i): \(question)")
+            }
+        }
+    }
+
     @Test func anOrdinalNeedsTheOriginalChoiceOfTheSameField() async throws {
         let first = [["At Autumn Press, I chose silver for the book cover.", "OK."],
                      ["At Autumn Press, I chose blue for the book cover.", "OK."]]
