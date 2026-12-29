@@ -108,7 +108,8 @@ struct AreaRunFeed {
         for task in workspace.state.tasks.reversed() {
             guard let id = task.chatID, let chat = chats[id], task.isReply(in: id),
                   task.hasOperations == true || task.isPendingReply || task.status == .waiting || task.status == .failed else { continue }
-            let unknown = workspace.taskProgress?[task.id]?.reason == .deliveryUnknown
+            let unknown = workspace.taskProgress?[task.id]?.reason == .deliveryUnknown ||
+                task.researchFailure == RunSummary.researchOutcomeUnknown
             rows.append(Row(summary: task, chat: chat, unknown: unknown))
         }
         rows.sort { lhs, rhs in

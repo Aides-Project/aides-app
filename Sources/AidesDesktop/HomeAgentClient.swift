@@ -7,11 +7,13 @@ struct HomeAgentAPI {
     let fetch: @MainActor () async throws -> HomeAgentSnapshot
     let action: @MainActor (HomeAgentAction) async throws -> HomeAgentSnapshot
     let claim: @MainActor (HomeAgentAction) async throws -> HomeAgentClaim
+    var research: HomeResearchAPI? = nil
 
     static func server(_ client: ServerClient) -> Self {
         Self(fetch: { try await client.get(["home"]) },
              action: { try await client.homeAction($0) },
-             claim: { try await client.post(["home", "claim"], body: $0) })
+             claim: { try await client.post(["home", "claim"], body: $0) },
+             research: .server(client))
     }
 }
 
@@ -52,6 +54,7 @@ final class HomeAgentClient {
 
     @MainActor
     private final class Session {
+        let id = UUID()
         let workspaceID: UUID
         let deviceID: UUID
         let api: HomeAgentAPI
@@ -187,6 +190,27 @@ final class HomeAgentClient {
             return false
         }
         return true
+    }
+
+    /// A review cannot cross a reconnect or a lock, even on the same device.
+    struct ResearchLease: Equatable {
+        let workspaceID: UUID
+        let deviceID: UUID
+        fileprivate let sessionID: UUID
+        fileprivate let generation: Int
+    }
+
+    var researchLease: ResearchLease? {
+        guard !isRechecking, let snapshot, snapshot.settings.enabled, snapshot.research != nil,
+              let session, !session.suspended, session.api.research != nil,
+              session.workspaceID == snapshot.workspaceID, snapshot.revision >= session.minimumRevision else { return nil }
+        return .init(workspaceID: session.workspaceID, deviceID: session.deviceID,
+                     sessionID: session.id, generation: session.generation)
+    }
+
+    func researchAPI(for lease: ResearchLease) -> HomeResearchAPI? {
+        guard researchLease == lease, let session, available(session), !Task.isCancelled else { return nil }
+        return session.api.research
     }
 
     /// Coalesce changes behind one reader. A preview stream or a repeated
@@ -389,6 +413,16 @@ final class HomeAgentClient {
             throw CancellationError()
         }
         var next = value
+        if let tasks = next.research {
+            let device = session.deviceID
+            var requests = Set<UUID>(), ids = Set<UUID>()
+            if !tasks.allSatisfy({ task in
+                task.belongs(workspace: session.workspaceID, device: device) &&
+                    requests.insert(task.reference.requestID).inserted && ids.insert(task.id).inserted
+            }) {
+                next.research = []
+            }
+        }
         let now = self.now
         next.items.removeAll { $0.expiresAt.map { $0 <= now } == true }
         next.snoozed.removeAll { $0.expiresAt.map { $0 <= now } == true }

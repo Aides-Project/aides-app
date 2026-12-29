@@ -6,6 +6,17 @@ public struct RunSummary: Identifiable, Codable, Sendable {
     // value, or provider error accompanies it across devices.
     package static let reselectForNewMessage = "This one-time selection has ended. Select it again and resend your message."
 
+    // Fixed display copy in the existing error field. The run and its call
+    // receipt on the host remain the sole record of what happened.
+    package static let researchOutcomeUnknown = "The research request started, but the host has no confirmed result. Checking the task won’t resend the question."
+    package static let researchNoReport = "No research report could be verified. This task can’t be resumed."
+
+    package var researchFailure: String? {
+        guard status == .failed || status == .waiting,
+              error == Self.researchOutcomeUnknown || error == Self.researchNoReport else { return nil }
+        return error
+    }
+
     public let id: UUID
     public let title: String
     public let chatID: UUID?

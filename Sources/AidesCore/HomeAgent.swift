@@ -166,6 +166,8 @@ package struct HomeAgentSnapshot: Codable, Equatable, Sendable {
     package var modelAvailable = false
     package var scopeCorrections: [UUID: HomeScopeCorrection]?
     package var continuations: [HomeTaskContinuation]?
+    package var research: [HomeResearchSummary]?
+    package var researchComparison: Bool?
     package init(workspaceID: UUID, revision: Int) {
         self.workspaceID = workspaceID
         self.revision = revision

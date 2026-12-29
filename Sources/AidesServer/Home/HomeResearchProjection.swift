@@ -1,0 +1,89 @@
+import AidesCore
+import Foundation
+import Vapor
+
+/// A narrow receipt view for the submitting device. It never grants Home
+/// search, history, or model access to message-only context.
+extension ServerState {
+    func researchSummaries(for device: UUID) -> [HomeResearchSummary] {
+        context.homeResearchOffsets.reversed().compactMap { index in
+            guard runs.indices.contains(index) else { return nil }
+            let run = runs[index]
+            guard let pin = context.requests[run.id], pin.homeResearch != nil, pin.deviceID == device else { return nil }
+            return try? researchRecord(run, pin: pin).summary
+        }
+    }
+
+    func researchSummary(_ ref: HomeResearchReference, device: UUID) throws -> HomeResearchSummary {
+        try researchRecord(ref, device: device).summary
+    }
+
+    func researchDetail(_ ref: HomeResearchReference, device: UUID) throws -> HomeResearchDetail {
+        let entry = try researchRecord(ref, device: device)
+        let question = entry.chat.messages[entry.input].text
+        var answer: String?
+        if entry.summary.status == .completed {
+            let index = entry.input + 1
+            guard entry.chat.messages.indices.contains(index) else { throw Abort(.conflict) }
+            let output = entry.chat.messages[index]
+            guard output.id == ref.taskID, output.role == .assistant, output.presentation == nil,
+                  output.privateReplyExpiry == nil,
+                  LocalImport.digest(Data(output.text.utf8)) == entry.grant.answerDigest else {
+                throw Abort(.conflict)
+            }
+            answer = output.text
+        }
+        guard let pin = context.requests[ref.taskID] else { throw Abort(.notFound) }
+        return .init(summary: entry.summary, question: question, answer: answer,
+                     materials: try reviewedResearchMaterials(pin))
+    }
+
+    private struct Record {
+        let summary: HomeResearchSummary
+        let chat: Chat
+        let input: Int
+        let grant: HomeResearchGrant
+    }
+
+    /// A compact label only. Never treat it as the evidence or send it to a model.
+    static func researchTitle(_ question: String) -> String {
+        let prefix = question.prefix(108)
+        guard prefix.endIndex != question.endIndex else { return question }
+        if let space = prefix.suffix(32).lastIndex(where: \.isWhitespace) {
+            return String(prefix[..<space]) + "…"
+        }
+        return String(prefix) + "…"
+    }
+
+    private func researchRecord(_ ref: HomeResearchReference, device: UUID) throws -> Record {
+        try requirePairedDevice(device)
+        guard workspaceID == ref.workspaceID, let offset = homeRunOffset(ref.taskID),
+              runs[offset].submissionID == ref.requestID, let pin = context.requests[ref.taskID],
+              pin.deviceID == device else { throw Abort(.notFound) }
+        return try researchRecord(runs[offset], pin: pin)
+    }
+
+    private func researchRecord(_ run: Run, pin: ContextRequest) throws -> Record {
+        guard homeAgent?.settings.enabled != false, let grant = pin.homeResearch,
+              let request = run.submissionID, run.submissionDigest == grant.digest,
+              researchSourceAvailable(pin), let chat = app.chats.first(where: { $0.id == run.chatID && $0.archivedAt == nil }),
+              pin.accepts(try resolve(chat)), let accepted = try? run.acceptedInput(in: chat, request: pin),
+              context.traces[run.id]?.restricted == true else { throw Abort(.notFound) }
+        let call = grant.replyCallID.flatMap { context.calls[$0] }
+        if let call {
+            guard call.taskID == run.id, call.attemptID == pin.attemptID,
+                  call.modelID == pin.modelID, call.purpose == .reply else { throw Abort(.conflict) }
+        }
+        if run.status == .completed {
+            guard call?.dispatchedAt != nil, call?.receivedAt != nil, grant.answerDigest != nil,
+                  context.traces[run.id]?.completedAtRevision != nil else { throw Abort(.conflict) }
+        }
+        let reference = HomeResearchReference(workspaceID: pin.scope.workspaceID, taskID: run.id, requestID: request)
+        let summary = HomeResearchSummary(reference: reference, chatID: chat.id, chatTitle: chat.title,
+            inputMessageID: run.inputMessageID, route: grant.route, contextRevision: pin.scope.revision,
+            status: run.status, dispatched: call?.dispatchedAt != nil, updatedAt: run.updatedAt,
+            questionTitle: Self.researchTitle(accepted.message.text),
+            outcomeUnknown: researchFailureReason(for: run) == .deliveryUnknown)
+        return Record(summary: summary, chat: chat, input: accepted.index, grant: grant)
+    }
+}

@@ -32,6 +32,7 @@ struct HomeAgentPage: View {
         var pending = 0
         var hasConversations = false
         var archived = false
+        var offersResearch = false
     }
 
     private var metrics: ChatReadingMetrics { ChatReadingMetrics(type) }
@@ -64,6 +65,13 @@ struct HomeAgentPage: View {
         .background { paper }
         .onGeometryChange(for: Bool.self) { $0.size.height < 620 } action: { shortWindow = $0 }
         .privacySensitive()
+        .sheet(isPresented: Binding(get: { reading.research.presented }, set: { visible in
+            if !visible { reading.research.close() }
+        }), onDismiss: { reading.research.close() }) {
+            HomeResearchSheet(workspace: workspace, draft: reading.research)
+                .presentationSizing(.fitted)
+        }
+        .onChange(of: session) { reading.research.close() }
         .onAppear { mounted = true }
         .onChange(of: visible, initial: true) { workspace.home.setVisible(visible, window: reading.window) }
         .onDisappear {
@@ -80,6 +88,7 @@ struct HomeAgentPage: View {
         .onChange(of: scopeStillCurrent, initial: true) { _, current in
             if !current { reading.scopeEdit = nil }
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("home-agent-page")
     }
 
@@ -136,7 +145,7 @@ struct HomeAgentPage: View {
             quiet: (snapshot.items.isEmpty || admitted.isEmpty) && snapshot.snoozed.isEmpty && !selected &&
                 !reading.history && !reading.managing && snapshot.settings.pausedUntil == nil,
             hasItems: !snapshot.items.isEmpty, pending: pending, hasConversations: !snapshot.conversations.isEmpty,
-            archived: conversation?.archived == true)
+            archived: conversation?.archived == true, offersResearch: snapshot.research != nil)
         return VStack(spacing: 0) {
             header(shape).padding(.top, shortWindow ? 14 : 24)
             if shape.quiet {
@@ -231,6 +240,10 @@ struct HomeAgentPage: View {
                     .accessibilityAddTraits(.isHeader)
             }
             Spacer(minLength: 4)
+            if shape.offersResearch {
+                HomeResearchButton(workspace: workspace, draft: reading.research)
+                    .disabled(checking || covered)
+            }
             if !reading.history && !reading.savedDrafts.isEmpty {
                 Button(L10n.text("Drafts (\(reading.savedDrafts.count))")) {
                     reading.managing = false
@@ -755,7 +768,7 @@ private extension HomeAgentPage {
     }
 
     func submit(_ destination: HomeAgentReading.Target) {
-        guard mounted, !covered, !checking, !sending, reading.target == destination,
+        guard mounted, !covered, !checking, !sending, !reading.research.presented, reading.target == destination,
               focus.field?.hasMarkedText() != true,
               let snapshot = workspace.home.snapshot, let action = reading.question(in: snapshot) else { return }
         guard (action.question?.count ?? 0) <= 4096 else {

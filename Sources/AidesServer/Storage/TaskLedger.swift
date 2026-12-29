@@ -220,7 +220,7 @@ struct TaskLedger {
             let step = event.phase == .started ? 0 : prior?.step ?? 0
             try append(event, to: &entry, step: step, checkpointStep: task.status.isTerminal ? nil : prior?.checkpointStep)
             let message = event.phase == .queued ? event.originMessageID : task.status == .completed ? task.id : nil
-            entry.changes.append(.init(task: task.summary(), chatID: chat.id, origin: event.originMessageID,
+            entry.changes.append(.init(task: state.runSummary(task), chatID: chat.id, origin: event.originMessageID,
                                        messageID: message, title: nil, modelID: chat.modelID))
         }
         if let title = state.context.titleChange, title.revision == revision,
@@ -263,7 +263,8 @@ extension ServerState: WorkspaceLedger {
         case .running: phase = .started
         case .waiting:
             phase = .waiting
-            if task.handoffID != nil && task.error == "componentUnknown" { reason = .deliveryUnknown }
+            if let research = researchFailureReason(for: task) { reason = research }
+            else if task.handoffID != nil && task.error == "componentUnknown" { reason = .deliveryUnknown }
             else if context.checkpointFailure == task.id { reason = .invalidCheckpoint }
             else if context.requests[task.id]?.needsNewApproval == true { reason = .approvalChanged }
             else if context.calls.values.contains(where: {
@@ -272,7 +273,7 @@ extension ServerState: WorkspaceLedger {
             }) { reason = .deliveryUnknown }
             else { reason = .interrupted }
         case .completed: phase = .completed
-        case .failed: phase = .failed; reason = .unavailable
+        case .failed: phase = .failed; reason = researchFailureReason(for: task) ?? .unavailable
         case .cancelled: phase = .cancelled; reason = .stopped
         default: return nil
         }

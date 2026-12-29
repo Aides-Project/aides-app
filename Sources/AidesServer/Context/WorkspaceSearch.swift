@@ -82,8 +82,13 @@ private struct WorkspaceReader {
 
 extension OperationGateway {
     func searchWorkspace(_ search: WorkspaceSearchRequest, caller: WorkspaceCaller, in state: ServerState,
-                         host: Host? = nil, store: StateStore<ServerState>? = nil) async throws -> WorkspaceSearchPage {
+                         host: Host? = nil, store: StateStore<ServerState>? = nil,
+                         research: HomeResearchReader? = nil) async throws -> WorkspaceSearchPage {
         let reader = try WorkspaceReader(caller, policy: policy, in: state)
+        if let research {
+            guard reader.request == nil, reader.device == research.device, search.kind == .message,
+                  reader.scope.chatID == research.draft.id else { throw Denied() }
+        }
         let query = search.query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard reader.request?.basis?.blocksDiscovery != true, search.workspace == reader.subject.workspace,
               try WorkspaceReader.matches(search.draft, scope: reader.scope, in: state),
@@ -115,8 +120,9 @@ extension OperationGateway {
             let current = await store?.snapshot() ?? state
             try reader.recheck(caller, gateway: self, in: current)
             try current.requireWorkspaceOwner(area: search.area, project: nil, chat: nil)
-            let access = try reader.access(adapter, in: current, gateway: self, host: host, store: store,
+            var access = try reader.access(adapter, in: current, gateway: self, host: host, store: store,
                                            area: file?.area ?? search.area, kind: file == nil ? search.kind : .file)
+            access.research = research
             do {
                 // A local query may itself be private. It cannot be forwarded
                 // to a third party as a search string.

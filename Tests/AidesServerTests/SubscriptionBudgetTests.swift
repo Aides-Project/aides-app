@@ -15,7 +15,8 @@ struct SubscriptionBudgetTests {
 
     // No socket, credential service or remote catalog. The same model label
     // appears on the two independent billing routes.
-    static func subscriptionHost(_ host: AidesServer.Host, fields: @escaping @Sendable () -> String) async throws -> AidesService {
+    static func subscriptionHost(_ host: AidesServer.Host, jobClient: ModelClient = ModelClient(),
+                                 fields: @escaping @Sendable () -> String) async throws -> AidesService {
         let provider = ChatGPTConnection.Provider(
             exchange: { _, _, _, _ in
                 try JSONDecoder().decode(ChatGPTPlan.Tokens.self, from: Data(
@@ -28,7 +29,7 @@ struct SubscriptionBudgetTests {
             models: { _ in try Self.catalog(fields()) },
             refresh: { _, _ in throw ModelExecutionError.unavailable },
             revoke: { _, _ in })
-        return try await AidesService(host: host, chatGPTProvider: provider, cloudCatalog: { _, _ in
+        return try await AidesService(host: host, chatGPTProvider: provider, jobClient: jobClient, cloudCatalog: { _, _ in
             [.init(id: "gpt-example", name: "Shared model")]
         })
     }

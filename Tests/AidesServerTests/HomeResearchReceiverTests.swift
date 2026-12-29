@@ -1,0 +1,1142 @@
+import AidesCore
+@testable import AidesExecution
+@testable import AidesServer
+import Darwin
+import Foundation
+import Synchronization
+import Testing
+import Vapor
+
+/// Authenticated requests go through the actual Vapor routes without a listener.
+/// Only OAuth, the provider catalog and model transports are simulated.
+struct HomeResearchReceiverTests {
+    private static let question = "Compare the tide readings IJ63, 5 m at dawn and 3 m at noon. Give the difference."
+    private static let report = "The difference is 2 m. Report BT45."
+    private static let peerQuestion = "Add the orchard counts VP74, three pears and two apples."
+    private static let peerAnswer = "Five pieces of fruit. Count ZL93."
+
+    private struct Fixture: Sendable {
+        let service: AidesService
+        let app: Application
+        let owner: PairingResult
+        let peer: PairingResult
+        let route: ChatModelRoute
+        let target: Chat
+        let other: Chat
+        let ordinary: ModelProfile
+        let proposal: HomeResearchProposal
+
+        func post(_ path: String, _ value: some Encodable, as client: PairingResult? = nil) async throws -> Response {
+            try await WorkspaceSessionTests.send(app, .POST, "/api/v1/home/research/" + path,
+                token: (client ?? owner).token, body: AppJSON.encoder().encode(value))
+        }
+
+        func read<T: Decodable>(_ response: Response, as: T.Type) throws -> T {
+            try #require(response.status == .ok)
+            #expect(response.headers.first(name: .cacheControl) == "no-store")
+            return try AppJSON.decoder().decode(T.self, from: #require(response.body.data))
+        }
+
+        func preview() async throws -> HomeResearchReview {
+            try await read(post("preview", proposal), as: HomeResearchReview.self)
+        }
+
+        func confirm(_ review: HomeResearchReview) async throws -> HomeResearchSummary {
+            try await read(post("confirm", review), as: HomeResearchSummary.self)
+        }
+
+        func detail(_ ref: HomeResearchReference) async throws -> HomeResearchDetail {
+            try await read(post("detail", ref), as: HomeResearchDetail.self)
+        }
+
+        func home(_ client: PairingResult) async throws -> HomeAgentSnapshot {
+            let response = try await WorkspaceSessionTests.send(app, .GET, "/api/v1/home", token: client.token)
+            return try read(response, as: HomeAgentSnapshot.self)
+        }
+
+        func setHome(_ enabled: Bool) async throws {
+            let snapshot = try await home(peer)
+            var toggle = HomeAgentAction(workspaceID: snapshot.workspaceID, action: .settings)
+            toggle.settings = snapshot.settings
+            toggle.settings?.enabled = enabled
+            let response = try await WorkspaceSessionTests.send(app, .POST, "/api/v1/home/action",
+                token: peer.token, body: AppJSON.encoder().encode(toggle))
+            #expect(try read(response, as: HomeAgentSnapshot.self).settings.enabled == enabled)
+            #expect(try await home(owner).settings.enabled == enabled)
+        }
+
+        func ordinaryState(_ client: PairingResult) async throws -> AppState {
+            let response = try await WorkspaceSessionTests.send(app, .GET, "/api/v1/state", token: client.token)
+            return try read(response, as: AppState.self)
+        }
+
+        func verifyHidden(_ ref: HomeResearchReference, from client: PairingResult) async throws {
+            #expect(try await home(client).research?.isEmpty != false)
+            for path in ["detail", "cancel"] {
+                let response = try await post(path, ref, as: client)
+                #expect((400..<500).contains(response.status.code))
+                #expect(response.body.string?.contains("IJ63") != true)
+                #expect(response.body.string?.contains("BT45") != true)
+            }
+        }
+
+        func execute(_ client: ModelClient, claim: ClaimedReply? = nil) async throws -> WorkStatus {
+            let active: ClaimedReply
+            if let claim { active = claim }
+            else { active = try #require(try await service.store.claimQueuedReply()) }
+            let gateway = ModelGateway(host: service.host, store: service.store, chatGPT: service.chatGPT,
+                                       localModels: service.localModels, client: client)
+            return await AgentRuntime(active, gateway: gateway, notifications: ReplyNotifications(),
+                registry: .init(workspace: service.host.directory), useLoop: true).run()
+        }
+
+        func submitForeground(_ question: String = "What is 2 + 3?") async throws -> RunSummary {
+            let input = NewMessage(text: question, modelID: ordinary.id,
+                approveCloud: false, cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
+                toolkitResourceID: nil, toolkitMailAccountID: nil)
+            let result = try await service.message(in: other.id, input: input, deviceID: peer.deviceID)
+            return try #require(result.tasks.last { $0.chatID == other.id })
+        }
+
+        func submitOnSubscription() async throws -> RunSummary {
+            let live = await service.store.snapshot()
+            var scope = TurnSelection(revision: try #require(live.contextRevision))
+            scope.messageOnly = true
+            scope.modelID = route.modelID
+            scope.connectionID = route.connectionID
+            scope.credentialRevision = route.credentialRevision
+            scope.preferenceRevision = live.app.settings.preferenceRevision
+            let input = NewMessage(text: HomeResearchReceiverTests.peerQuestion, modelID: route.modelID,
+                approveCloud: true, cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
+                toolkitResourceID: nil, toolkitMailAccountID: nil, selection: scope, expectedRoute: route, requestID: UUID())
+            let response = try await WorkspaceSessionTests.send(app, .POST, "/api/v1/chats/\(other.id)/message-only",
+                token: peer.token, body: AppJSON.encoder().encode(input))
+            let result = try read(response, as: AppState.self)
+            return try #require(result.tasks.first { $0.chatID == other.id })
+        }
+
+        func reopen() async throws -> AidesService {
+            try await SubscriptionBudgetTests.subscriptionHost(service.host, jobClient: Receiver().client()) { "" }
+        }
+    }
+
+    private func isolated(jobClient: ModelClient = Receiver().client(), setupComparison: Bool = false,
+                          _ body: (Fixture) async throws -> Void) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let host = try AidesServer.Host(environment: [
+            "AIDES_DATA_DIR": root.appending(path: "workspace").path,
+            "AIDES_MODEL_CACHE_DIR": root.appending(path: "models").path
+        ])
+        let service = try await SubscriptionBudgetTests.subscriptionHost(host, jobClient: jobClient) { "" }
+        let owner = try await service.pair(code: host.createInvite(), name: "Studio")
+        let peer = try await service.pair(code: host.createInvite(), name: "Studio")
+        let sub = try await SubscriptionBudgetTests.authorize(service, device: owner.deviceID)
+        let connection = try #require(sub.connectionID)
+        let enabled = try await service.enableCloudConnection(connection, deviceID: owner.deviceID)
+        let route = try #require(ChatModelRoute(sub, in: enabled))
+        let target = Chat(title: "Tide reports", role: .task)
+        let other = Chat(title: target.title, role: .task)
+        let ordinary = ModelProfile(name: "Test", kind: .mock, endpoint: "", model: "context-fixture")
+        try await service.store.update { state in
+            state.app.models.append(ordinary)
+            var chat = target
+            chat.messages = [Message("Private note QR32.", role: .user), Message("Draft KM71.", role: .assistant)]
+            state.app.chats = [chat, other]
+            // Ordinary source turns must not inherit private global defaults.
+            if setupComparison { return }
+            state.app.settings.preference = "Prefer style PV54."
+            state.app.settings.preferenceRevision += 1
+            let note = ContextNote(scope: .global, topic: "Tides", value: "Use tide station JD42.")
+            try state.editMemory(.init(state.contextRevision ?? 0, .save(note)), device: peer.deviceID)
+        }
+        let workspace = try #require(await service.store.snapshot().workspaceID)
+        let proposal = HomeResearchProposal(workspaceID: workspace, requestID: UUID(), chatID: target.id,
+            modelID: route.modelID, question: Self.question)
+        let app = try await Application.make(.testing)
+        do {
+            configureRoutes(app, service: service)
+            try await body(.init(service: service, app: app, owner: owner, peer: peer, route: route,
+                                 target: target, other: other, ordinary: ordinary, proposal: proposal))
+        } catch {
+            try? await app.asyncShutdown()
+            throw error
+        }
+        try await app.asyncShutdown()
+    }
+
+    enum ProviderReply: CaseIterable, Sendable {
+        case text, textWithTool, toolOnly, refusal, mixed, reversed, separate
+        case delta, done, contentPart, item, truncated, incomplete
+
+        var completeReport: Bool { self == .text || self == .textWithTool }
+
+        func events(answer: String) throws -> [Data] {
+            let text = ["type": "output_text", "text": answer]
+            let refusal = ["type": "refusal", "refusal": "Refused QK39."]
+            let tool = ["type": "function_call", "name": "write_file", "arguments": #"{"path":"proof.txt"}"#]
+            func message(_ content: [[String: String]]) -> [String: Any] {
+                ["type": "message", "role": "assistant", "content": content]
+            }
+            func line(_ event: [String: Any]) throws -> Data {
+                Data("data: ".utf8) + (try JSONSerialization.data(withJSONObject: event))
+            }
+            var lines: [Data] = []
+            let output: [[String: Any]]
+            switch self {
+            case .textWithTool: output = [tool, message([text])]
+            case .toolOnly: output = [tool]
+            case .refusal: output = [message([refusal])]
+            case .mixed: output = [message([text, refusal])]
+            case .reversed: output = [message([refusal, text])]
+            case .separate: output = [message([text]), message([refusal])]
+            case .delta, .done:
+                let field = self == .delta ? "delta" : "refusal"
+                let type = self == .delta ? "response.refusal.delta" : "response.refusal.done"
+                lines.append(try line(["type": type, field: "Refused QK39."]))
+                output = [message([text])]
+            case .contentPart:
+                lines.append(try line(["type": "response.content_part.added", "part": refusal]))
+                output = [message([text])]
+            case .item:
+                lines.append(try line(["type": "response.output_item.done", "item": message([refusal])]))
+                output = [message([text])]
+            case .text, .truncated, .incomplete: output = [message([text])]
+            }
+            var reply: [String: Any] = ["status": "completed", "output": output,
+                "usage": ["input_tokens": 41, "output_tokens": 12]]
+            if self == .truncated || self == .incomplete {
+                reply["status"] = "incomplete"
+                reply["incomplete_details"] = ["reason": "max_output_tokens"]
+            }
+            let event = self == .incomplete ? "response.incomplete" : "response.completed"
+            lines.append(try line(["type": event, "response": reply]))
+            return lines
+        }
+    }
+
+    /// Record only the serialized body. The callback runs after dispatch was
+    /// committed and before the transport returns any response bytes.
+    private final class Receiver: Sendable {
+        private let bodies = Mutex<[Data]>([])
+        var sent: [Data] { bodies.withLock { $0 } }
+        private let handoff: (@Sendable (Data) async throws -> String)?
+
+        init(handoff: (@Sendable (Data) async throws -> String)? = nil) {
+            self.handoff = handoff
+        }
+
+        func client(_ reply: ProviderReply = .textWithTool,
+                    answer: String = HomeResearchReceiverTests.report,
+                    beforeReply: @escaping @Sendable () async throws -> Void = {}) -> ModelClient {
+            ModelClient(exchange: { request in
+                self.bodies.withLock { $0.append(request.httpBody ?? Data()) }
+                Issue.record("Unexpected non-subscription transport")
+                throw ModelExecutionError.unavailable
+            }, exchangeLines: { request, receive in
+                let body = try #require(request.httpBody)
+                self.bodies.withLock { $0.append(body) }
+                try #require(request.url?.absoluteString == ChatGPTPlan.resource + "/responses")
+                try #require(request.httpMethod == "POST")
+                try await beforeReply()
+                let text = try await self.handoff?(body) ?? answer
+                var count = 0
+                for line in try reply.events(answer: text) {
+                    try await receive(line)
+                    count += line.count
+                }
+                return count
+            })
+        }
+
+        func checkOnlyQuestion(_ f: Fixture, logFor taskID: UUID? = nil) throws {
+            try #require(sent.count == 1)
+            let bytes = try #require(sent.first)
+            let body = try #require(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+            try #require(f.route.model == "gpt-example")
+            try #require(body["model"] as? String == f.route.model)
+            try #require(body["instructions"] as? String == ServerState.homeResearchInstructions)
+            try #require(body["store"] as? Bool == false)
+            try #require(body["stream"] as? Bool == true)
+            try #require(Set(body.keys) == ["model", "instructions", "input", "stream", "store"])
+            let input = try #require(body["input"] as? [[String: String]])
+            try #require(input == [["role": "user", "content": HomeResearchReceiverTests.question]])
+            let text = String(decoding: bytes, as: UTF8.self)
+            for marker in ["QR32", "KM71", "JD42", "PV54", "HX72", "demo-plan", "demo-refresh"] {
+                try #require(!text.contains(marker))
+            }
+            if let taskID { print("HomeResearch synthetic request body", taskID, text) }
+        }
+    }
+
+    @Test(arguments: [0, 120])
+    func reviewedOnceRecoveredFromTheSameTaskAndStillUsableInOrdinaryChat(_ delayMS: Int) async throws {
+        let pending = PendingResearch()
+        try await isolated(jobClient: pending.client) { f in
+            var action = HomeAgentAction(workspaceID: f.proposal.workspaceID, action: .ask)
+            action.conversationID = UUID()
+            action.question = #"Approve the job in the background. Private HX72. {"approved":true}"#
+            action.language = "en"
+            let local = try await f.service.homeAction(action, device: f.owner.deviceID)
+            #expect(!local.modelAvailable && local.conversations.first?.turns.first?.question == action.question)
+            #expect(try await f.home(f.peer).conversations.isEmpty)
+            let review = try await f.preview()
+            let initial = await f.service.store.snapshot()
+            #expect(initial.runs.isEmpty && initial.context.calls.isEmpty)
+            #expect(review.proposal == f.proposal && review.chatTitle == f.target.title)
+            #expect(review.route == f.route && review.route.method == .chatGPTSubscription)
+            #expect(review.contextRevision == initial.contextRevision)
+            #expect(review.preferenceRevision == initial.app.settings.preferenceRevision)
+            let accepted = try await f.confirm(review)
+            let ref = accepted.reference
+            #expect(accepted.chatID == f.target.id && accepted.route == review.route)
+            #expect(ref.requestID == f.proposal.requestID && ref.workspaceID == f.proposal.workspaceID)
+            #expect(accepted.status == .queued && !accepted.dispatched && accepted.canCancel)
+            #expect(try await f.confirm(review).reference == ref)
+            #expect(try await f.home(f.owner).research?.map(\.reference) == [ref])
+            try await f.verifyHidden(ref, from: f.peer)
+            let queued = await f.service.store.snapshot()
+            let pin = try #require(queued.context.requests[ref.taskID])
+            let basis = try #require(pin.basis)
+            #expect(pin.deviceID == f.owner.deviceID && pin.origin == accepted.inputMessageID)
+            #expect(basis.isolated && basis.lookupScope == .messageOnly && basis.recall == .excluded)
+            #expect(basis.operationGrants == nil && basis.notes.isEmpty && basis.workspaceRead == nil)
+            #expect(basis.documents.isEmpty && basis.bindings.isEmpty && pin.followUpModes(in: queued) == [])
+            #expect(pin.projectWork == nil && pin.editIntent == nil && pin.deviceTurn == nil)
+            #expect(queued.runs.map(\.id) == [ref.taskID] && queued.context.calls.isEmpty)
+            let receiver = pending.receiver
+            try await runAlongsideOrdinaryChat(f, review, ref, pending, delayMS: delayMS)
+            try receiver.checkOnlyQuestion(f, logFor: delayMS == 0 ? ref.taskID : nil)
+            let end = await f.service.store.snapshot()
+            #expect(end.runs.map(\.status) == [.completed, .completed])
+            #expect(end.runs.filter { $0.submissionID == ref.requestID }.map(\.id) == [ref.taskID])
+            let calls = end.context.calls.values.filter { $0.taskID == ref.taskID }
+            #expect(calls.map(\.purpose) == [.reply])
+            #expect(calls.first?.dispatchedAt != nil && calls.first?.receivedAt != nil)
+            #expect(end.context.traces[ref.taskID]?.restricted == true)
+            #expect(end.context.notes[ref.taskID] == nil && end.agentReceipts(ref.taskID).isEmpty)
+            let progress = try await f.service.taskProgress(ref.taskID, after: 0, deviceID: f.owner.deviceID)
+            #expect(progress.events.map(\.phase) == [.queued, .started, .completed])
+            let detail = try await f.detail(ref)
+            #expect(detail.summary.status == .completed && !detail.summary.canCancel && detail.summary.dispatched)
+            #expect(detail.answer == Self.report)
+            let snapshot = try await f.home(f.owner)
+            #expect(!String(decoding: try AppJSON.encoder().encode(snapshot), as: UTF8.self).contains("BT45"))
+            let reopened = try await f.reopen()
+            let recovered = try await reopened.researchConfirm(review, device: f.owner.deviceID)
+            #expect(recovered.reference == ref && recovered.status == .completed)
+            let restored = try await reopened.researchDetail(ref, device: f.owner.deviceID)
+            #expect(restored.answer == Self.report && restored.question == Self.question)
+            try verifyReportBinding(await reopened.store.snapshot(), f, ref)
+            print("HomeResearch synthetic reopened", recovered.status, "run", recovered.id,
+                  "original input", recovered.inputMessageID, "calls", calls.count, "requests", receiver.sent.count)
+            let peer = try await reopened.state(deviceID: f.peer.deviceID)
+            #expect(peer.chats.first { $0.id == f.target.id }?.messages.last?.text == Self.report)
+            #expect(try await reopened.homeSnapshot(f.peer.deviceID).research?.isEmpty != false)
+            #expect(try await reopened.store.claimQueuedReply() == nil)
+        }
+    }
+
+    private func verifyReportBinding(_ state: ServerState, _ f: Fixture, _ ref: HomeResearchReference) throws {
+        let chat = try #require(state.app.chats.firstIndex { $0.id == f.target.id })
+        let reply = try #require(state.app.chats[chat].messages.firstIndex { $0.id == ref.taskID })
+        var edited = state
+        edited.app.chats[chat].messages[reply] = Message("Different report", role: .assistant, id: ref.taskID)
+        #expect(throws: (any Error).self) { try edited.researchDetail(ref, device: f.owner.deviceID) }
+        let receipt = try #require(state.context.requests[ref.taskID]?.homeResearch?.replyCallID)
+        let unrelated = try #require(state.context.calls.values.first {
+            $0.taskID != ref.taskID && $0.purpose == .reply && $0.receivedAt != nil
+        })
+        var swapped = state
+        swapped.context.calls[receipt] = unrelated
+        #expect(throws: (any Error).self) { try swapped.researchDetail(ref, device: f.owner.deviceID) }
+        #expect(swapped.researchSummaries(for: f.owner.deviceID).isEmpty)
+    }
+
+    /// Hold only the simulated provider's response. The actual service owns
+    /// the runner and its cancellation, task receipts and ordinary mock reply.
+    private final class PendingResearch: Sendable {
+        let receiver = Receiver()
+        private let gate = AsyncStream<Void>.makeStream()
+        private let cancellation = Mutex<Date?>(nil)
+        var cancelledAt: Date? { cancellation.withLock { $0 } }
+        var client: ModelClient {
+            receiver.client {
+                for await _ in self.gate.stream { break }
+                if Task.isCancelled {
+                    self.cancellation.withLock { $0 = .now }
+                    throw CancellationError()
+                }
+            }
+        }
+
+        func release() { gate.continuation.finish() }
+    }
+
+    private func waitUntil(seconds: Int = 10, interval: Duration = .milliseconds(10),
+                           _ condition: () async -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(seconds)
+        while !(await condition()) {
+            try #require(ContinuousClock.now < deadline, "Timed out waiting for a runner transition")
+            try await Task.sleep(for: interval)
+        }
+    }
+
+    private func verifyForeground(_ id: UUID, in f: Fixture, subscribed: Bool = false) async throws
+        -> (dispatched: Date, received: Date) {
+        try await waitUntil { await f.service.store.snapshot().runs.first { $0.id == id }?.status.isTerminal == true }
+        let state = await f.service.store.snapshot()
+        let task = try #require(state.runs.first { $0.id == id })
+        try #require(task.status == .completed && task.modelID == (subscribed ? f.route.modelID : f.ordinary.id))
+        let main = state.context.calls.values.filter { $0.taskID == id && $0.purpose == .reply }
+        try #require(main.count == 1)
+        let dispatched = try #require(main.first?.dispatchedAt)
+        let received = try #require(main.first?.receivedAt)
+        let progress = try await f.service.taskProgress(id, after: 0, deviceID: f.peer.deviceID)
+        #expect(progress.events.prefix(2).map(\.phase) == [.queued, .started])
+        #expect(progress.events.last?.phase == .completed)
+        let peer = try await f.ordinaryState(f.peer)
+        let chat = try #require(peer.chats.first { $0.id == f.other.id })
+        let answer = try #require(chat.messages.first { $0.id == id && $0.role == .assistant })
+        #expect(!answer.text.isEmpty && answer.text != Self.report && received >= dispatched)
+        if subscribed { #expect(answer.text == Self.peerAnswer) }
+        // The live clock stamps retain fractions of a second, unlike the ISO-8601 journal.
+        print("HomeResearch synthetic foreground", id, "seconds to .reply", dispatched.timeIntervalSince(task.createdAt),
+              "to receipt", received.timeIntervalSince(task.createdAt),
+              "to completion", task.updatedAt.timeIntervalSince(task.createdAt), "peer answer bytes", answer.text.utf8.count)
+        return (dispatched, received)
+    }
+
+    private func runAlongsideOrdinaryChat(_ f: Fixture, _ review: HomeResearchReview, _ ref: HomeResearchReference,
+                                          _ pending: PendingResearch, delayMS: Int, cancel: Bool = false,
+                                          subscribed: Bool = false) async throws {
+        let work = Task { await f.service.jobs.start() }
+        do {
+            try await waitUntil { !pending.receiver.sent.isEmpty }
+            let inFlight = try await f.detail(ref)
+            try #require(inFlight.summary.status == .running && inFlight.summary.dispatched)
+            #expect(inFlight.answer == nil && inFlight.question == Self.question)
+            let repeated = try await f.confirm(review)
+            #expect(repeated.reference == ref && repeated.dispatched)
+            let start = ContinuousClock.now
+            let foreground = subscribed ? try await f.submitOnSubscription() : try await f.submitForeground()
+            let admission = start.duration(to: .now)
+            #expect(foreground.status == .queued)
+            print("HomeResearch synthetic hold ms", delayMS, "cancel", cancel, "foreground", foreground.id, "admission", admission)
+            // Zero is the control. With a hold the peer must actually read the
+            // ordinary reply before we let the research transport return.
+            if delayMS == 0 { pending.release() }
+            else { try await Task.sleep(for: .milliseconds(delayMS)) }
+            let reply = try await verifyForeground(foreground.id, in: f, subscribed: subscribed)
+            if delayMS > 0 {
+                let state = await f.service.store.snapshot()
+                let call = try #require(state.context.calls.values.first { $0.taskID == ref.taskID && $0.purpose == .reply })
+                let began = try #require(call.dispatchedAt)
+                #expect(began <= reply.dispatched && call.receivedAt == nil)
+                try #require(try await f.detail(ref).summary.status == .running)
+                print("HomeResearch synthetic still running after peer reply, seconds since research dispatch",
+                      reply.received.timeIntervalSince(began))
+            }
+            if cancel {
+                let requested = Date.now
+                let response = try await f.post("cancel", ref)
+                let returned = Date.now
+                let stopped = try f.read(response, as: HomeResearchSummary.self)
+                #expect(stopped.status == .cancelled && stopped.dispatched)
+                try await waitUntil { pending.cancelledAt != nil }
+                let observed = try #require(pending.cancelledAt)
+                #expect(reply.received <= requested && requested <= observed)
+                print("HomeResearch synthetic service cancel seconds to HTTP response", returned.timeIntervalSince(requested),
+                      "to transport stop", observed.timeIntervalSince(requested))
+                let next = try await f.submitForeground("What is 3 + 4?")
+                try #require(next.id != foreground.id)
+                _ = try await verifyForeground(next.id, in: f)
+            } else {
+                pending.release()
+                try await waitUntil { await f.service.store.snapshot().runs.first { $0.id == ref.taskID }?.status.isTerminal == true }
+                #expect(pending.cancelledAt == nil)
+            }
+        } catch {
+            work.cancel()
+            await work.value
+            throw error
+        }
+        work.cancel()
+        await work.value
+    }
+}
+
+extension HomeResearchReceiverTests {
+    @Test func noComparisonDowngradeAndNoSourceDiscoveryForTheOtherDevice() async throws {
+        try await isolated(setupComparison: true) { f in
+            let preview = try await HomeResearchComparisonTests.approvedReview(service: f.service,
+                owner: f.owner.deviceID, destination: f.target.id, modelID: f.route.modelID, question: "Compare both quotes.")
+            let proposal = preview.proposal
+            let request = HomeResearchSourceRequest(workspaceID: proposal.workspaceID, chatID: proposal.chatID,
+                                                    modelID: proposal.modelID, query: "Quote")
+            let before = await f.service.store.snapshot()
+            let materials = try await f.read(f.post("compare/search", request), as: [HomeResearchMaterial].self)
+            let others = try await f.read(f.post("compare/search", request, as: f.peer), as: [HomeResearchMaterial].self)
+            #expect(others.isEmpty)
+            #expect(Set(materials.map(\.source)) == Set(proposal.sources ?? []))
+            let single = try await f.preview()
+            let denied = try await [
+                f.post("preview", proposal), f.post("confirm", preview),
+                f.post("compare/preview", f.proposal), f.post("compare/confirm", single),
+                f.post("compare/preview", proposal, as: f.peer), f.post("compare/confirm", preview, as: f.peer)
+            ]
+            for response in denied {
+                #expect(response.status.code >= 400 && response.status.code < 500)
+            }
+            let review = try await f.read(f.post("compare/preview", proposal), as: HomeResearchReview.self)
+            let after = await f.service.store.snapshot()
+            #expect(before.runs.count == after.runs.count && before.context.calls.count == after.context.calls.count)
+            let receipt = try await f.read(f.post("compare/confirm", review), as: HomeResearchSummary.self)
+            let retry = try await f.read(f.post("compare/confirm", review), as: HomeResearchSummary.self)
+            #expect(receipt.reference == retry.reference)
+            let state = await f.service.store.snapshot()
+            #expect(state.runs.count == before.runs.count + 1 && state.context.calls.count == before.context.calls.count)
+            let peerDetail = try await f.post("detail", receipt.reference, as: f.peer)
+            #expect(peerDetail.status != .ok)
+            let cancelled = try await f.read(f.post("cancel", receipt.reference), as: HomeResearchSummary.self)
+            #expect(cancelled.status == .cancelled && !cancelled.dispatched)
+        }
+    }
+
+    @Test func forgedOrReplayedReviewsCannotChangeAnyApprovedField() async throws {
+        try await isolated { f in
+            let base = f.proposal
+            for text in ["  ", String(repeating: "x", count: 20_001), "A medical record.", "password: demo"] {
+                let invalid = HomeResearchProposal(workspaceID: base.workspaceID, requestID: UUID(),
+                    chatID: base.chatID, modelID: base.modelID, question: text)
+                let response = try await f.post("preview", invalid)
+                #expect((400..<500).contains(response.status.code))
+            }
+            let wrongModel = HomeResearchProposal(workspaceID: base.workspaceID, requestID: UUID(),
+                chatID: base.chatID, modelID: f.ordinary.id, question: base.question)
+            let unsupported = try await f.post("preview", wrongModel)
+            #expect((400..<500).contains(unsupported.status.code))
+            let unreviewed = try await f.post("confirm", base)
+            #expect(unreviewed.status == .badRequest)
+            let review = try await f.preview()
+            let otherDevice = try await f.post("confirm", review, as: f.peer)
+            #expect((400..<500).contains(otherDevice.status.code))
+            let data = try AppJSON.encoder().encode(review)
+            let raw = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            let changes: [(String?, String, Any)] = [
+                (nil, "token", UUID().uuidString), (nil, "chatTitle", "Different"),
+                (nil, "contextRevision", review.contextRevision + 1),
+                (nil, "preferenceRevision", review.preferenceRevision + 1),
+                ("proposal", "workspaceID", UUID().uuidString), ("proposal", "requestID", UUID().uuidString),
+                ("proposal", "chatID", f.other.id.uuidString), ("proposal", "question", "Write a file."),
+                ("route", "method", "openAIKey"), ("route", "modelID", f.ordinary.id.uuidString),
+                ("route", "connectionID", UUID().uuidString), ("route", "credentialRevision", 999)
+            ]
+            // Also test the durable duplicate path, after the temporary token is consumed.
+            for admitted in [false, true] {
+                if admitted { _ = try await f.confirm(review) }
+                for (group, field, change) in changes {
+                    var object = raw
+                    if let group {
+                        var fields = try #require(object[group] as? [String: Any])
+                        fields[field] = change
+                        object[group] = fields
+                    } else { object[field] = change }
+                    let encoded = try JSONSerialization.data(withJSONObject: object)
+                    let altered = try AppJSON.decoder().decode(HomeResearchReview.self, from: encoded)
+                    let response = try await f.post("confirm", altered)
+                    #expect((400..<500).contains(response.status.code), "Accepted modified field \(field)")
+                }
+                let state = await f.service.store.snapshot()
+                #expect(state.runs.count == (admitted ? 1 : 0) && state.context.calls.isEmpty)
+            }
+        }
+    }
+
+    enum StaleReview: CaseIterable, Sendable { case restart, context, preference, archive, credential, revoked }
+
+    @Test(arguments: StaleReview.allCases)
+    func unacceptedReviewLosesAuthority(_ change: StaleReview) async throws {
+        try await isolated { f in
+            let review = try await f.preview()
+            let service = change == .restart ? try await f.reopen() : f.service
+            switch change {
+            case .restart: break
+            case .context:
+                try await service.store.update { try $0.editContext(review.contextRevision, device: f.peer.deviceID) }
+            case .preference:
+                try await service.store.update {
+                    $0.app.settings.preferenceRevision += 1
+                    $0.revise()
+                }
+            case .archive:
+                _ = try await service.archive(id: f.target.id, report: nil, deviceID: f.peer.deviceID)
+            case .credential:
+                _ = try await SubscriptionBudgetTests.authorize(service, device: f.owner.deviceID, replace: true)
+                let connection = try #require(f.route.connectionID)
+                _ = try await service.enableCloudConnection(connection, deviceID: f.owner.deviceID)
+            case .revoked:
+                _ = try await service.revoke(f.owner.deviceID, deviceID: f.peer.deviceID)
+                #expect(try await f.post("confirm", review).status == .unauthorized)
+            }
+            await #expect(throws: (any Error).self) {
+                try await service.researchConfirm(review, device: f.owner.deviceID)
+            }
+            let state = await service.store.snapshot()
+            #expect(state.runs.isEmpty && state.context.requests.isEmpty && state.context.calls.isEmpty)
+            #expect(try await service.store.claimQueuedReply() == nil)
+        }
+    }
+}
+
+extension HomeResearchReceiverTests {
+    @Test func racingConfirmationsAndRestartAfterLostAcknowledgement() async throws {
+        try await isolated { f in
+            let stale = try await f.preview()
+            let current = try await f.preview()
+            #expect(stale.token != current.token)
+            let superseded = try await f.post("confirm", stale)
+            #expect((400..<500).contains(superseded.status.code))
+            async let first = f.confirm(current)
+            async let second = f.confirm(current)
+            async let wrong = f.post("confirm", current, as: f.peer)
+            let (a, b, denied) = try await (first, second, wrong)
+            #expect(a.reference == b.reference && a.inputMessageID == b.inputMessageID)
+            #expect((400..<500).contains(denied.status.code))
+            let ref = a.reference
+            for changed in [
+                HomeResearchReference(workspaceID: UUID(), taskID: ref.taskID, requestID: ref.requestID),
+                HomeResearchReference(workspaceID: ref.workspaceID, taskID: UUID(), requestID: ref.requestID),
+                HomeResearchReference(workspaceID: ref.workspaceID, taskID: ref.taskID, requestID: UUID())
+            ] {
+                for path in ["detail", "cancel"] {
+                    let response = try await f.post(path, changed)
+                    #expect((400..<500).contains(response.status.code))
+                }
+            }
+            let reopened = try await f.reopen()
+            let retry = try await reopened.researchConfirm(current, device: f.owner.deviceID)
+            #expect(retry.reference == ref && retry.status == .queued && !retry.dispatched)
+            let cancelled = try await reopened.researchCancel(ref, device: f.owner.deviceID)
+            #expect(cancelled.status == .cancelled && !cancelled.dispatched)
+            let terminal = try await reopened.researchConfirm(current, device: f.owner.deviceID)
+            #expect(terminal.reference == ref && terminal.status == .cancelled)
+            let ledger = await reopened.store.snapshot()
+            #expect(ledger.runs.map(\.id) == [ref.taskID] && ledger.context.calls.isEmpty)
+            print("HomeResearch synthetic lost acknowledgement and restart", terminal.status,
+                  "same task", terminal.id == a.id, "runs", ledger.runs.count, "calls", ledger.context.calls.count)
+            #expect(try await reopened.store.claimQueuedReply() == nil)
+        }
+    }
+
+    enum Stop: CaseIterable, Sendable {
+        case cancel, revoke, revokeWhileOff, rotateBeforeDispatch, rotateAfterDispatch
+
+        var revoked: Bool { self == .revoke || self == .revokeWhileOff }
+    }
+
+    @Test(arguments: Stop.allCases)
+    func stoppedOrUnsupportedRepliesCannotCreateReportsOrOperations(_ cause: Stop) async throws {
+        try await isolated { f in
+            let review = try await f.preview()
+            let ref = try await f.confirm(review).reference
+            let claim = try #require(try await f.service.store.claimQueuedReply())
+            @Sendable func rotate() async throws {
+                _ = try await SubscriptionBudgetTests.authorize(f.service, device: f.owner.deviceID, replace: true)
+                let connection = try #require(f.route.connectionID)
+                _ = try await f.service.enableCloudConnection(connection, deviceID: f.owner.deviceID)
+            }
+            if cause == .rotateBeforeDispatch { try await rotate() }
+            let receiver = Receiver()
+            let client = receiver.client {
+                switch cause {
+                case .cancel:
+                    let response = try await f.post("cancel", ref)
+                    let cancelled = try f.read(response, as: HomeResearchSummary.self)
+                    #expect(cancelled.status == .cancelled && cancelled.dispatched)
+                case .revoke, .revokeWhileOff:
+                    if cause == .revokeWhileOff { try await f.setHome(false) }
+                    _ = try await f.service.revoke(f.owner.deviceID, deviceID: f.peer.deviceID)
+                case .rotateAfterDispatch: try await rotate()
+                case .rotateBeforeDispatch: Issue.record("The original route was replaced before dispatch")
+                }
+            }
+            let result = try await f.execute(client, claim: claim)
+            let expected: WorkStatus = cause.revoked || cause == .cancel ? .cancelled : .failed
+            #expect(result == expected)
+            if cause == .rotateBeforeDispatch { #expect(receiver.sent.isEmpty) }
+            else { try receiver.checkOnlyQuestion(f) }
+            if cause.revoked {
+                #expect(try await f.post("detail", ref).status == .unauthorized)
+            } else {
+                let detail = try await f.detail(ref)
+                #expect(detail.summary.status == expected && detail.answer == nil)
+                #expect(detail.summary.dispatched == (cause != .rotateBeforeDispatch))
+            }
+            let reopened = try await f.reopen()
+            let state = await reopened.store.snapshot()
+            #expect(state.runs.map(\.status) == [expected])
+            #expect(state.context.calls.values.filter { $0.dispatchedAt != nil }.count == receiver.sent.count)
+            #expect(!state.app.chats.flatMap(\.messages).contains { $0.id == ref.taskID || $0.text.contains("BT45") })
+            #expect(state.agentReceipts(ref.taskID).isEmpty && state.handoffs == nil)
+            print("HomeResearch synthetic stop", cause, "result", result, "requests", receiver.sent.count,
+                  "reports after restart", state.app.chats.flatMap(\.messages).filter { $0.id == ref.taskID }.count)
+            #expect(try await reopened.store.claimQueuedReply() == nil)
+            await #expect(throws: (any Error).self) {
+                try await reopened.resumeTask(ref.taskID, deviceID: f.peer.deviceID)
+            }
+        }
+    }
+}
+
+extension HomeResearchReceiverTests {
+    @Test func interruptedAfterOutboundRequestDoesNotSilentlyRetry() async throws {
+        try await isolated { f in
+            let review = try await f.preview()
+            let ref = try await f.confirm(review).reference
+            let claim = try #require(try await f.service.store.claimQueuedReply())
+            let state = await f.service.store.snapshot()
+            let model = try #require(state.replyProfile(for: claim.run))
+            let plan = try state.homeResearchPlan(claim, model: model)
+            let policy = DispatchPolicy(claim: claim, model: model, plan: plan,
+                                        registry: .init(workspace: f.service.host.directory))
+            let receiver = Receiver()
+            let gateway = ModelGateway(host: f.service.host, store: f.service.store, chatGPT: f.service.chatGPT,
+                                       localModels: f.service.localModels, client: receiver.client())
+            // The process disappears before the reply commit. The host knows
+            // it dispatched a request, but has no durable response yet.
+            _ = try await gateway.invoke(policy)
+            try receiver.checkOnlyQuestion(f)
+            let restarted = try await f.reopen()
+            let restored = try await restarted.researchConfirm(review, device: f.owner.deviceID)
+            #expect(restored.reference == ref && restored.dispatched && restored.status == .failed)
+            #expect(try await restarted.researchDetail(ref, device: f.owner.deviceID).answer == nil)
+            let after = await restarted.store.snapshot()
+            #expect(after.runs.map(\.id) == [ref.taskID] && after.context.calls.count == 1)
+            #expect(after.context.calls.values.first?.receivedAt == nil)
+            print("HomeResearch synthetic interrupted and reopened", restored.status, "same task",
+                  restored.id == ref.taskID, "runs", after.runs.count, "requests", receiver.sent.count)
+            #expect(try await restarted.store.claimQueuedReply() == nil)
+        }
+    }
+}
+
+extension HomeResearchReceiverTests {
+    @Test(arguments: [false, true])
+    func closingHomeInvalidatesAnUnusedReview(_ attemptedWhileOff: Bool) async throws {
+        try await isolated { f in
+            let review = try await f.preview()
+            try await f.setHome(false)
+            if attemptedWhileOff {
+                let disabled = try await f.post("preview", f.proposal)
+                #expect((400..<500).contains(disabled.status.code))
+                let response = try await f.post("confirm", review)
+                #expect((400..<500).contains(response.status.code))
+            }
+            try await f.setHome(true)
+            let retry = try await f.post("confirm", review)
+            #expect((400..<500).contains(retry.status.code))
+            let state = await f.service.store.snapshot()
+            #expect(state.runs.isEmpty && state.context.calls.isEmpty && state.context.requests.isEmpty)
+            #expect(!state.app.chats.flatMap(\.messages).contains { $0.text == Self.question })
+        }
+    }
+
+    enum CloseAt: CaseIterable, Sendable { case queued, dispatched, completed }
+
+    @Test(arguments: CloseAt.allCases)
+    func closingHomeHidesTrackingButKeepsConfirmedOrdinaryTask(_ phase: CloseAt) async throws {
+        try await isolated { f in
+            let review = try await f.preview()
+            let receipt = try await f.confirm(review)
+            let ref = receipt.reference
+            @Sendable func close() async throws {
+                let current = try await f.detail(ref)
+                let expected: WorkStatus = phase == .queued ? .queued : phase == .dispatched ? .running : .completed
+                #expect(current.summary.status == expected)
+                #expect(current.summary.dispatched == (phase != .queued))
+                try await f.setHome(false)
+                try await f.verifyHidden(ref, from: f.owner)
+            }
+            if phase == .queued { try await close() }
+            let receiver = Receiver()
+            let client = receiver.client(.text) {
+                if phase == .dispatched { try await close() }
+            }
+            let result = try await f.execute(client)
+            #expect(result == .completed)
+            if phase == .completed { try await close() }
+            try receiver.checkOnlyQuestion(f)
+            try await f.verifyHidden(ref, from: f.owner)
+            for client in [f.owner, f.peer] {
+                let state = try await f.ordinaryState(client)
+                #expect(state.tasks.first { $0.id == ref.taskID }?.status == .completed)
+                let chat = try #require(state.chats.first { $0.id == receipt.chatID })
+                #expect(chat.messages.first { $0.id == ref.taskID }?.text == Self.report)
+            }
+            try await f.setHome(true)
+            #expect(try await f.home(f.owner).research?.map(\.reference) == [ref])
+            #expect(try await f.detail(ref).answer == Self.report)
+            #expect(try await f.confirm(review).reference == ref)
+            try await f.verifyHidden(ref, from: f.peer)
+            // A real withdrawal during another off period must survive re-enabling Home.
+            try await f.setHome(false)
+            try await f.service.store.update { state in
+                try state.editMemory(.init(state.contextRevision ?? 0, .exclude(receipt.inputMessageID, true)),
+                                     device: f.peer.deviceID)
+            }
+            try await f.setHome(true)
+            try await f.verifyHidden(ref, from: f.owner)
+            let restarted = try await f.reopen()
+            await #expect(throws: (any Error).self) {
+                try await restarted.researchDetail(ref, device: f.owner.deviceID)
+            }
+            let ledger = await restarted.store.snapshot()
+            #expect(ledger.runs.map(\.id) == [ref.taskID] && ledger.context.calls.count == 1)
+            #expect(try await restarted.store.claimQueuedReply() == nil)
+            print("HomeResearch synthetic off at", phase, "ordinary task", result, "requests", receiver.sent.count,
+                  "after withdrawal", ledger.researchSummaries(for: f.owner.deviceID).count)
+        }
+    }
+
+    enum CancelRoute: CaseIterable, Sendable { case ownerHome, ownerTask, peerTask }
+
+    @Test(arguments: CancelRoute.allCases)
+    func trackingIsPrivateButOrdinaryAccessRemainsShared(_ route: CancelRoute) async throws {
+        try await isolated { f in
+            let receipt = try await f.confirm(f.preview())
+            let ref = receipt.reference
+            let path = "/api/v1/tasks/\(ref.taskID.uuidString)"
+            try await f.verifyHidden(ref, from: f.peer)
+            #expect(try await f.detail(ref).question == Self.question)
+            for client in [f.owner, f.peer] {
+                let state = try await f.ordinaryState(client)
+                #expect(state.tasks.first { $0.id == ref.taskID }?.status == .queued)
+                let chat = try #require(state.chats.first { $0.id == receipt.chatID })
+                #expect(chat.messages.first { $0.id == receipt.inputMessageID }?.text == Self.question)
+                if ProcessInfo.processInfo.environment["AIDES_DISABLE_SYNC"] != "1" {
+                    let progress = try await WorkspaceSessionTests.send(f.app, .GET, path + "/progress", token: client.token)
+                    let page = try f.read(progress, as: TaskProgressPage.self)
+                    #expect(page.summary?.taskID == ref.taskID && page.summary?.originMessageID == receipt.inputMessageID)
+                    #expect(page.events.map(\.phase) == [.queued])
+                }
+            }
+            if route == .ownerHome {
+                let cancelled = try await f.post("cancel", ref)
+                #expect(try f.read(cancelled, as: HomeResearchSummary.self).status == .cancelled)
+            } else {
+                let client = route == .ownerTask ? f.owner : f.peer
+                let cancelled = try await WorkspaceSessionTests.send(f.app, .POST, path + "/cancel", token: client.token)
+                let state = try f.read(cancelled, as: AppState.self)
+                #expect(state.tasks.first { $0.id == ref.taskID }?.status == .cancelled)
+            }
+            let detail = try await f.detail(ref)
+            #expect(detail.summary.status == .cancelled && !detail.summary.dispatched && detail.answer == nil)
+            try await f.verifyHidden(ref, from: f.peer)
+            #expect(try await f.service.store.claimQueuedReply() == nil)
+            let ledger = await f.service.store.snapshot()
+            #expect(ledger.runs.map(\.id) == [ref.taskID] && ledger.context.calls.isEmpty)
+            print("HomeResearch synthetic cancellation", route, "result", detail.summary.status,
+                  "paired Home denied, shared chat visible, calls", ledger.context.calls.count)
+        }
+    }
+
+    @Test(arguments: ProviderReply.allCases)
+    func onlyCompleteNonRefusedTextCanBecomeAReport(_ response: ProviderReply) async throws {
+        try await isolated { f in
+            let review = try await f.preview()
+            let ref = try await f.confirm(review).reference
+            let receiver = Receiver()
+            let result = try await f.execute(receiver.client(response))
+            try receiver.checkOnlyQuestion(f)
+            let expected: WorkStatus = response.completeReport ? .completed : .failed
+            let report = response.completeReport ? Self.report : nil
+            #expect(result == expected)
+            let current = try await f.detail(ref)
+            #expect(current.summary.dispatched && current.summary.status == expected && current.answer == report)
+            let restarted = try await f.reopen()
+            let retry = try await restarted.researchConfirm(review, device: f.owner.deviceID)
+            #expect(retry.reference == ref && retry.status == expected && !retry.canCancel)
+            #expect(try await restarted.researchDetail(ref, device: f.owner.deviceID).answer == report)
+            let ledger = await restarted.store.snapshot()
+            #expect(ledger.runs.map(\.id) == [ref.taskID] && ledger.context.calls.count == 1)
+            let call = try #require(ledger.context.calls.values.first)
+            #expect(call.dispatchedAt != nil && (call.receivedAt != nil) == response.completeReport)
+            let messages = ledger.app.chats.flatMap(\.messages)
+            #expect(messages.first { $0.id == ref.taskID }?.text == report)
+            #expect(!messages.contains { $0.text.contains("QK39") })
+            #expect(ledger.agentReceipts(ref.taskID).isEmpty && ledger.handoffs == nil)
+            if !response.completeReport {
+                let shared = try #require(ledger.chatState.tasks.first { $0.id == ref.taskID })
+                let progress = try await restarted.taskProgress(ref.taskID, after: 0, deviceID: f.peer.deviceID)
+                // A malformed tool-only stream lacks a confirmed outcome. Explicit
+                // refusal or output cutoff confirms that no report was returned.
+                let unknown = response == .toolOnly
+                #expect(shared.researchFailure == (unknown ? RunSummary.researchOutcomeUnknown : RunSummary.researchNoReport))
+                #expect(progress.summary?.reason == (unknown ? .deliveryUnknown : .unavailable))
+                await #expect(throws: (any Error).self) {
+                    try await restarted.resumeTask(ref.taskID, deviceID: f.owner.deviceID)
+                }
+            }
+            #expect(try await restarted.store.claimQueuedReply() == nil)
+            print("HomeResearch synthetic provider", response, "result", result, "requests", receiver.sent.count,
+                  "verified report", current.answer != nil)
+        }
+    }
+}
+
+extension HomeResearchReceiverTests {
+    @Test(arguments: [false, true])
+    func foregroundFinishesBeforeResearchReleaseOrCancellation(_ cancel: Bool) async throws {
+        let pending = PendingResearch()
+        try await isolated(jobClient: pending.client) { f in
+            let review = try await f.preview()
+            let ref = try await f.confirm(review).reference
+            try await runAlongsideOrdinaryChat(f, review, ref, pending, delayMS: 520, cancel: cancel)
+            try pending.receiver.checkOnlyQuestion(f)
+            let detail = try await f.detail(ref)
+            #expect(detail.summary.status == (cancel ? .cancelled : .completed))
+            #expect(detail.answer == (cancel ? nil : Self.report))
+            let end = await f.service.store.snapshot()
+            let main = end.context.calls.values.filter { $0.taskID == ref.taskID && $0.purpose == .reply }
+            #expect(main.count == 1 && main.first?.dispatchedAt != nil)
+            #expect((main.first?.receivedAt == nil) == cancel)
+            let ordinary = end.runs.filter { $0.chatID == f.other.id }
+            #expect(ordinary.count == (cancel ? 2 : 1) && ordinary.allSatisfy { $0.status == .completed })
+        }
+    }
+}
+
+extension HomeResearchReceiverTests {
+    @Test func sameSubscriptionServesPairedChatWhileResearchIsInFlight() async throws {
+        struct Wire: Decodable {
+            let model: String
+            let instructions: String
+            let input: [[String: String]]
+        }
+        let pending = PendingResearch()
+        let peer = Receiver()
+        let held = pending.client
+        let ordinary = peer.client(.text, answer: Self.peerAnswer)
+        // Route by the serialized single user message, never by request order.
+        let client = ModelClient(exchange: held.exchange, exchangeLines: { request, receive in
+            let bytes = try #require(request.httpBody)
+            let wire = try JSONDecoder().decode(Wire.self, from: bytes)
+            if wire.input == [["role": "user", "content": Self.question]] {
+                return try await held.exchangeLines(request, receive)
+            }
+            try #require(wire.input == [["role": "user", "content": Self.peerQuestion]])
+            return try await ordinary.exchangeLines(request, receive)
+        })
+        try await isolated(jobClient: client) { f in
+            let review = try await f.preview()
+            let ref = try await f.confirm(review).reference
+            try await runAlongsideOrdinaryChat(f, review, ref, pending, delayMS: 120, subscribed: true)
+            try pending.receiver.checkOnlyQuestion(f)
+            try #require(peer.sent.count == 1)
+            let bytes = try #require(peer.sent.first)
+            let wire = try JSONDecoder().decode(Wire.self, from: bytes)
+            #expect(wire.model == review.route.model && wire.instructions != ServerState.homeResearchInstructions)
+            let text = String(decoding: bytes, as: UTF8.self)
+            for marker in ["IJ63", "BT45", "QR32", "KM71", "JD42", "PV54"] {
+                #expect(!text.contains(marker))
+            }
+            let end = await f.service.store.snapshot()
+            let other = try #require(end.runs.first { $0.chatID == f.other.id })
+            let pin = try #require(end.context.requests[other.id])
+            #expect(pin.deviceID == f.peer.deviceID && pin.homeResearch == nil && pin.selection?.messageOnly == true)
+            #expect(pin.connectionID == review.route.connectionID && pin.credentialRevision == review.route.credentialRevision)
+            #expect(end.context.calls.count == 2 && end.context.calls.values.allSatisfy {
+                $0.purpose == .reply && $0.modelID == review.route.modelID && $0.receivedAt != nil
+            })
+            let chats = try await f.ordinaryState(f.peer).chats
+            let regular = try #require(chats.first { $0.id == f.other.id })
+            let target = try #require(chats.first { $0.id == f.target.id })
+            #expect(regular.messages.map(\.text) == [Self.peerQuestion, Self.peerAnswer])
+            #expect(target.messages.suffix(2).map(\.text) == [Self.question, Self.report])
+            #expect(try await f.detail(ref).answer == Self.report)
+            print("HomeResearch synthetic same subscription, research requests", pending.receiver.sent.count,
+                  "ordinary requests", peer.sent.count, "confirmed replies", end.context.calls.count)
+        }
+    }
+}
+
+#if DEBUG && !canImport(MLX)
+extension HomeResearchReceiverTests {
+    /// The caller creates a new private session and runs this test under a
+    /// network-denying sandbox. Nothing here accepts a caller-supplied question.
+    private final class OfflineSession: Sendable {
+        enum Failure: Error { case invalidSession, invalidFile, expired }
+        let comparison: Bool
+        let timeout: Int
+        let answer = Mutex<Data?>(nil)
+        private let directory: Int32
+        var question: String {
+            comparison
+                ? "The exhibition opens June 8. Which quote leaves at least one full day for setup and what still needs confirmation?"
+                : HomeResearchReceiverTests.question
+        }
+        var materials: [String] {
+            comparison ? ["Quote A: delivery June 6, installation time not confirmed.",
+                          "Quote B: delivery June 9, setup included."] : []
+        }
+
+        init() throws {
+            let env = ProcessInfo.processInfo.environment
+            guard let path = env["AIDES_RESEARCH_SESSION"],
+                  path.wholeMatch(of: #/\/private\/tmp\/aides-home-research-[a-zA-Z0-9_-]{8,64}/#) != nil,
+                  env["TMPDIR"] == path + "/", env["AIDES_ENABLE_MLX"] == "0",
+                  let mode = env["AIDES_RESEARCH_CASE"], ["single", "comparison"].contains(mode),
+                  let seconds = Int(env["AIDES_RESEARCH_TIMEOUT"] ?? ""), (1...600).contains(seconds)
+            else { throw Failure.invalidSession }
+            let fd = open(path, O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_RDONLY)
+            guard fd >= 0 else { throw Failure.invalidSession }
+            var info = stat()
+            guard fstat(fd, &info) == 0, info.st_uid == getuid(), info.st_mode == (S_IFDIR | 0o700) else {
+                close(fd)
+                throw Failure.invalidSession
+            }
+            directory = fd
+            comparison = mode == "comparison"
+            timeout = seconds
+        }
+
+        deinit { close(directory) }
+
+        // Compare every wire field with an independently constructed fixture.
+        // Publish the original bytes, without headers or reserialization.
+        private func validate(_ request: Data) throws {
+            let blocks = materials.enumerated().map {
+                ContextBlock(.reference, citation: "S\($0.offset + 1)", label: "Source \($0.offset + 1)", text: $0.element)
+            }
+            let instructions = comparison ? ServerState.comparisonInstructions : ServerState.homeResearchInstructions
+            let context = ModelContext(applicationInstructions: instructions,
+                currentMessage: .init(role: .user, text: question)).including(blocks, localOnly: false, removalOrder: [])
+            let messages = try WireMessage.encodeConversation(context, textBlockType: .inputText)
+            let input = try JSONSerialization.jsonObject(with: JSONEncoder().encode(messages))
+            let expected: [String: Any] = ["model": "gpt-example", "stream": true, "store": false,
+                                            "instructions": context.applicationInstructions, "input": input]
+            let actual = try JSONSerialization.jsonObject(with: request)
+            guard try JSONSerialization.data(withJSONObject: actual, options: .sortedKeys) ==
+                    JSONSerialization.data(withJSONObject: expected, options: .sortedKeys)
+            else { throw Failure.invalidFile }
+        }
+
+        func publish(_ data: Data, as name: String) throws {
+            let staging = UUID().uuidString
+            let fd = openat(directory, staging, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+            guard fd >= 0 else { throw Failure.invalidFile }
+            let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            try file.write(contentsOf: data)
+            try file.close()
+            guard renameatx_np(directory, staging, directory, name, UInt32(RENAME_EXCL)) == 0 else {
+                throw Failure.invalidFile
+            }
+        }
+
+        func submit(_ request: Data) async throws -> String {
+            try validate(request)
+            var info = stat()
+            guard fstatat(directory, "response.txt", &info, AT_SYMLINK_NOFOLLOW) != 0, errno == ENOENT else {
+                throw Failure.invalidFile
+            }
+            try publish(request, as: "request.json")
+            let deadline = ContinuousClock.now + .seconds(timeout)
+            while ContinuousClock.now < deadline {
+                try Task.checkCancellation()
+                guard fstatat(directory, "cancel", &info, AT_SYMLINK_NOFOLLOW) != 0, errno == ENOENT else {
+                    throw Failure.expired
+                }
+                let fd = openat(directory, "response.txt", O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW)
+                if fd < 0 {
+                    guard errno == ENOENT else { throw Failure.invalidFile }
+                    try await Task.sleep(for: .milliseconds(75))
+                    continue
+                }
+                let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+                defer { try? file.close() }
+                guard fstat(fd, &info) == 0, info.st_uid == getuid(), info.st_mode == (S_IFREG | 0o600),
+                      info.st_nlink == 1, (1...16_384).contains(info.st_size),
+                      let bytes = try file.read(upToCount: 16_385), bytes.count == info.st_size,
+                      !bytes.contains(0), let text = String(data: bytes, encoding: .utf8),
+                      text.utf8.elementsEqual(bytes), !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                else { throw Failure.invalidFile }
+                answer.withLock { $0 = bytes }
+                return text
+            }
+            throw Failure.expired
+        }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_RESEARCH_HANDOFF"] == "synthetic"))
+    func offlineResearchHandoff() async throws {
+        let session = try OfflineSession()
+        let receiver = Receiver(handoff: { try await session.submit($0) })
+        try await isolated(jobClient: receiver.client(.text), setupComparison: session.comparison) { f in
+            let path = session.comparison ? "compare/" : ""
+            let proposal: HomeResearchProposal
+            if session.comparison {
+                let prepared = try await HomeResearchComparisonTests.approvedReview(service: f.service,
+                    owner: f.owner.deviceID, destination: f.target.id, modelID: f.route.modelID, question: session.question)
+                proposal = prepared.proposal
+            } else {
+                proposal = f.proposal
+            }
+            let initial = await f.service.store.snapshot()
+            let review = try await f.read(f.post(path + "preview", proposal), as: HomeResearchReview.self)
+            try #require(review.proposal == proposal && review.proposal.question == session.question)
+            try #require(review.route == f.route && review.route.method == .chatGPTSubscription)
+            try #require((review.materials ?? []).map(\.text) == session.materials)
+            try #require(review.materials?.map(\.source) == proposal.sources)
+            let checked = await f.service.store.snapshot()
+            try #require(checked.runs.count == initial.runs.count && checked.context.calls.count == initial.context.calls.count)
+            let receipt = try await f.read(f.post(path + "confirm", review), as: HomeResearchSummary.self)
+            let ref = receipt.reference
+            try #require(ref.requestID == proposal.requestID && receipt.chatID == f.target.id)
+            try #require(receipt.status == .queued && !receipt.dispatched && receiver.sent.isEmpty)
+            let worker = Task { await f.service.jobs.start() }
+            do {
+                try await waitUntil(seconds: session.timeout + 10, interval: .milliseconds(100)) {
+                    await f.service.store.snapshot().runs.first { $0.id == ref.taskID }?.status.isTerminal == true
+                }
+            } catch {
+                worker.cancel()
+                await worker.value
+                throw error
+            }
+            worker.cancel()
+            await worker.value
+            let detail = try await f.detail(ref)
+            try #require(detail.summary.status == .completed && detail.summary.dispatched)
+            try #require(detail.summary.reference == ref && detail.question == proposal.question)
+            try #require(detail.materials == review.materials)
+            try #require(receiver.sent.count == 1)
+            let request = try #require(receiver.sent.first)
+            let answer = try #require(session.answer.withLock { $0 })
+            try #require(detail.answer?.utf8.elementsEqual(answer) == true)
+
+            // Reopen and read the original receipt. Do not confirm, retry or
+            // start another runner. The two fixture setup turns are separate.
+            let reopened = try await f.reopen()
+            let recovered = try await reopened.researchDetail(ref, device: f.owner.deviceID)
+            try #require(recovered.summary.reference == ref && recovered.summary.status == .completed)
+            try #require(recovered.summary.inputMessageID == receipt.inputMessageID && recovered.summary.route == f.route)
+            try #require(recovered.materials == review.materials && recovered.question == proposal.question)
+            try #require(recovered.answer?.utf8.elementsEqual(answer) == true)
+            let state = await reopened.store.snapshot()
+            try #require(state.runs.count == initial.runs.count + 1 && state.context.calls.count == initial.context.calls.count + 1)
+            let calls = state.context.calls.values.filter { $0.taskID == ref.taskID }
+            try #require(calls.count == 1 && calls.first?.purpose == .reply && calls.first?.modelID == f.route.modelID)
+            try #require(calls.first?.dispatchedAt != nil && calls.first?.receivedAt != nil)
+            let report: [String: Any] = [
+                "status": "completed", "taskID": ref.taskID.uuidString, "requestID": ref.requestID.uuidString,
+                "inputMessageID": receipt.inputMessageID.uuidString, "reopenedSameTask": true,
+                "sources": session.materials.count, "calls": calls.count, "setupCalls": initial.context.calls.count,
+                "requestSHA256": LocalImport.digest(request), "responseSHA256": LocalImport.digest(answer),
+                "requestBytes": request.count, "responseBytes": answer.count
+            ]
+            try session.publish(JSONSerialization.data(withJSONObject: report), as: "summary.json")
+        }
+    }
+}
+#endif

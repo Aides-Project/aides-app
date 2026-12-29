@@ -49,7 +49,10 @@ actor AgentRuntime {
             }
             let preparation = TurnPreparation(claim: claim, gateway: gateway, registry: registry,
                                               clock: clock, useLoop: useLoop)
-            if request?.usesPreferredName == true {
+            if claim.isHomeResearch {
+                try await research(model, in: state)
+                outcome = .completed
+            } else if request?.usesPreferredName == true {
                 try await reply(model, plan: state.preferredNamePlan(claim, model: model))
                 outcome = .completed
             } else if claim.run.handoffID != nil || state.handoff(forTargetTask: claim.run.id) != nil {
@@ -102,6 +105,24 @@ actor AgentRuntime {
         streamID = nil
         await notifications.end(claim.owner, status: outcome)
         return outcome
+    }
+
+    // A research report is one final text response. Do not enter the tool,
+    // preview, steering, side-question or corrective generation loops.
+    private func research(_ model: ModelProfile, in state: ServerState) async throws {
+        let plan = try state.homeResearchPlan(claim, model: model)
+        let policy = DispatchPolicy(claim: claim, model: model, plan: plan, registry: registry)
+        let result = try await gateway.invoke(policy)
+        do {
+            try await gateway.store.update { live in
+                try policy.validate(live)
+                try live.completeReply(policy.claim, model: model, result: result, trace: plan.trace)
+            }
+        } catch {
+            // A late result still counts toward usage. Its text is discarded.
+            try? await gateway.account(result, owner: claim.owner)
+            throw error
+        }
     }
 
     private func canRetireAfterPlanning(_ initial: ContextPlan, _ pin: ContextRequest?) -> Bool {
@@ -366,6 +387,24 @@ actor AgentRuntime {
         let invalid = error is CheckpointError
         do {
             return try await gateway.store.update { state in
+                if self.claim.isHomeResearch {
+                    let reason: String
+                    if let id = state.context.requests[self.claim.run.id]?.homeResearch?.replyCallID,
+                       state.context.calls[id]?.dispatchedAt != nil {
+                        // Only a definite failure can disambiguate a dispatch
+                        // with no saved output. A broken stream cannot.
+                        switch error as? ModelExecutionError {
+                        case .rejected, .inputLimit, .outputLimit, .rateLimited, .unauthorized:
+                            reason = Run.researchResponseFailed
+                        default:
+                            reason = "Research dispatch began, but no report could be verified."
+                        }
+                    } else {
+                        reason = "The research question could not be sent."
+                    }
+                    try state.stopReply(self.claim, status: .failed, reason: reason)
+                    return WorkStatus.failed
+                }
                 if state.context.requests[self.claim.run.id]?.usesPreferredName == true {
                     try state.stopReply(self.claim, status: .failed, reason: RunSummary.reselectForNewMessage)
                     return WorkStatus.failed

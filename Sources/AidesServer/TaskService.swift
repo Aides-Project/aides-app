@@ -20,7 +20,8 @@ extension AidesService {
     func resumeTask(_ id: UUID, after sequence: Int? = nil, deviceID: UUID? = nil) async throws -> AppState {
         try await store.checkedUpdate(check: { state, tx in
             if let deviceID { try state.requirePairedDevice(deviceID) }
-            guard state.context.requests[id]?.usesPreferredName != true else { throw Abort(.conflict) }
+            guard state.context.requests[id]?.usesPreferredName != true,
+                  state.context.requests[id]?.homeResearch == nil else { throw Abort(.conflict) }
             let ledger = TaskLedger(tx)
             let summary = try ledger.summary(id)
             guard !state.runs.contains(where: { $0.id == id && ["componentApproval","componentUnknown"].contains($0.error) }) else {

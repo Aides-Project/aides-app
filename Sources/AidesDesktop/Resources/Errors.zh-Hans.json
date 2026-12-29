@@ -8,6 +8,8 @@
   "Invalid canvas request.": "画布请求无效。",
   "Mismatched artifact row.": "文件或作品的记录不匹配。",
   "Project edit history is unavailable.": "无法查看项目的编辑记录。",
+  "The research request started, but the host has no confirmed result. Checking the task won’t resend the question.": "研究请求已开始，主机尚未确认结果。查询原任务不会重复发送问题。",
+  "No research report could be verified. This task can’t be resumed.": "未能取得可核实的研究报告。此任务无法继续。",
   "Refresh this project review and check file access.": "请刷新项目复核页面并检查文件访问权限。",
   "Review the selected canvas and model before editing.": "请在编辑前核对所选画布和模型。",
   "Review the selected canvas and try again.": "请核对所选画布后重试。",

@@ -9,6 +9,14 @@ struct ClaimedReply: Sendable {
     var chatID: UUID { run.chatID }
     var origin: UUID { run.inputMessageID }
     let reviewModelID: UUID?
+    let isHomeResearch: Bool
+
+    init(owner: AttemptToken, run: Run, reviewModelID: UUID?, isHomeResearch: Bool = false) {
+        self.owner = owner
+        self.run = run
+        self.reviewModelID = reviewModelID
+        self.isHomeResearch = isHomeResearch
+    }
 
     func index(in state: ServerState, status: WorkStatus = .running) throws -> Int {
         guard state.workspaceID == owner.workspaceID,
@@ -37,6 +45,18 @@ struct ClaimedReply: Sendable {
             throw StorageError("The original message, model or approval changed. Send a new message.")
         }
         try state.validateRequest(run, model: model)
+        let pin = state.context.requests[run.id]
+        guard (pin?.homeResearch != nil) == isHomeResearch else { throw ObsoleteAttempt() }
+        if isHomeResearch {
+            // validateRequest checks the frozen grant and exact recipient.
+            // Pausing then restoring a source cannot revive an in-flight call.
+            guard let pin, pin.needsNewApproval != true, state.context.mail[run.id] == nil,
+                  pin.basis?.automaticEpochs == pin.scope.path.map({ state.automaticEpochs?[$0] }),
+                  task.submissionID == run.submissionID, task.submissionDigest == run.submissionDigest else {
+                throw StorageError("The reviewed research request changed.")
+            }
+            try state.validateHomeResearch(pin, model: model)
+        }
     }
 }
 
@@ -53,16 +73,35 @@ extension ServerState {
         return legacyAttempts?[task] ?? runs.first(where: { $0.id == task })?.weeklySave?.attempt
     }
 
-    /// A queued follow-up cannot bypass a waiting predecessor in its chat.
-    /// An unrelated chat remains eligible, using the same serial worker.
-    var claimableReply: Int? {
-        guard workspaceID != nil, runs.contains(where: { $0.status == .queued }),
-              !runs.contains(where: { $0.status == .running }) else { return nil }
+    var claimableReply: Int? { nextReply(alongside: nil) }
+
+    /// The scheduler can share only its own outstanding, one-shot subscription
+    /// call. Never overlap preparation, local review, or two ordinary replies.
+    fileprivate func nextReply(alongside research: AttemptToken?) -> Int? {
+        guard let workspaceID, runs.contains(where: { $0.status == .queued }),
+              !runs.contains(where: { $0.status == .running && $0.id != research?.taskID }) else { return nil }
+        var reservedChat: UUID?
+        if let research {
+            guard research.workspaceID == workspaceID,
+                  let pin = context.requests[research.taskID], pin.attemptID == research.attemptID,
+                  let id = pin.homeResearch?.replyCallID, let call = context.calls[id],
+                  call.taskID == research.taskID, call.attemptID == research.attemptID,
+                  call.modelID == pin.modelID, call.purpose == .reply,
+                  call.dispatchedAt != nil, call.receivedAt == nil,
+                  let index = homeRunOffset(research.taskID), runs[index].status == .running,
+                  runs[index].chatID == pin.scope.chatID else { return nil }
+            reservedChat = pin.scope.chatID
+        }
         var active = Set<UUID>()
         var blocked = Set<UUID>()
         for index in runs.indices where !runs[index].status.isTerminal {
             let run = runs[index]
             let first = active.insert(run.chatID).inserted
+            if let reservedChat {
+                // Never skip a predecessor or start more background work.
+                guard first, run.chatID != reservedChat, run.handoffID == nil,
+                      let request = context.requests[run.id], request.homeResearch == nil else { continue }
+            }
             // Keep legacy independent sends compatible, but never let a
             // later ordinary send overtake a waiting or blocked queue item.
             if context.requests[run.id]?.queuedAfter != nil { blocked.insert(run.chatID) }
@@ -71,8 +110,8 @@ extension ServerState {
         return nil
     }
 
-    mutating func claimReply() throws -> ClaimedReply? {
-        guard let workspaceID, let index = claimableReply else { return nil }
+    mutating func claimReply(alongside research: AttemptToken? = nil) throws -> ClaimedReply? {
+        guard let workspaceID, let index = nextReply(alongside: research) else { return nil }
         try runs[index].checkAuthority(context.requests[runs[index].id])
         let pending = context.requests[runs[index].id]?.pendingFollowUpAttemptID
         let owner = AttemptToken(workspaceID: workspaceID, taskID: runs[index].id, attemptID: pending ?? UUID())
@@ -98,8 +137,8 @@ extension ServerState {
         runs[index].error = nil
         context.replyRevision = app.revision + 1
         revise()
-        return .init(owner: owner, run: runs[index],
-                     reviewModelID: app.settings.reviewModelID)
+        return .init(owner: owner, run: runs[index], reviewModelID: app.settings.reviewModelID,
+                     isHomeResearch: context.requests[owner.taskID]?.homeResearch != nil)
     }
 
     func consumedLookups(for task: UUID) -> Int {
@@ -115,6 +154,12 @@ extension ServerState {
                               reviewing: ContextPurpose? = nil) throws {
         try Task.checkCancellation()
         guard context.calls[id] == nil else { throw ObsoleteAttempt() }
+        guard (context.requests[claim.run.id]?.homeResearch != nil) == claim.isHomeResearch else {
+            throw ObsoleteAttempt()
+        }
+        if claim.isHomeResearch {
+            try checkHomeResearchCall(claim, purpose: purpose, modelID: modelID, reviewing: reviewing)
+        }
         if context.requests[claim.run.id]?.usesPreferredName == true {
             guard purpose == .reply, reviewing == nil, modelID == claim.run.modelID,
                   !context.calls.values.contains(where: { $0.taskID == claim.run.id }) else {
@@ -137,6 +182,15 @@ extension ServerState {
             context.requests[claim.run.id] = pin
         }
         context.calls[id] = .init(owner: claim.owner, purpose: purpose, modelID: modelID)
+        if claim.isHomeResearch && purpose == .reply {
+            context.requests[claim.run.id]?.homeResearch?.replyCallID = id
+            // The dispatch stamp is set later in this same transaction. Make
+            // the step visible without a client-side timer or a second write.
+            let index = try claim.index(in: self)
+            runs[index].updatedAt = .now
+            context.replyRevision = app.revision + 1
+            revise()
+        }
     }
 
     /// The call may finish after cancellation. Account once, without adopting its text.
@@ -264,7 +318,9 @@ extension ServerState {
             guard context.mail[id]?.active(id,in:self) == true else { throw ObsoleteAttempt() }
         }
         var saved = trace
-        if context.requests[id]?.usesPreferredName == true || context.requests[id]?.sensitiveReply != nil || CloudBoundary.classify(app.chats[chat].messages[message].text) != .ordinary {
+        if claim.isHomeResearch || context.requests[id]?.usesPreferredName == true ||
+            context.requests[id]?.sensitiveReply != nil ||
+            CloudBoundary.classify(app.chats[chat].messages[message].text) != .ordinary {
             saved.restricted = true
             saved.localReplayRevision = nil
             saved.localHistory = nil
@@ -277,12 +333,25 @@ extension ServerState {
             guard prepared?.matches(claim, result) != false,
                   context.calls[result.id]?.purpose == .reply, context.calls[result.id]?.modelID == model.id,
                   receive(result, for: claim.owner) else { throw ObsoleteAttempt() }
-            text = prepared?.validatedText(claim: claim, trace: trace, state: self) ??
-                PresentationProposal.parse(result.output.text, offer: nil).text
-            let cards = prepareChatCards(task: id, trace: trace)
-            presentation = adoptPresentation(prepared, claim: claim, trace: trace, text: text, cards: cards)
+            if claim.isHomeResearch {
+                let report = PresentationProposal.parse(result.output.text, offer: nil)
+                guard prepared == nil, history.isEmpty, report.isPlainAnswer,
+                      !report.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    throw ModelExecutionError.unexpectedResponse
+                }
+                text = report.text
+                guard context.requests[id]?.homeResearch?.replyCallID == result.id else { throw ObsoleteAttempt() }
+                context.requests[id]?.homeResearch?.answerDigest = LocalImport.digest(Data(text.utf8))
+                presentation = nil
+            } else {
+                text = prepared?.validatedText(claim: claim, trace: trace, state: self) ??
+                    PresentationProposal.parse(result.output.text, offer: nil).text
+                let cards = prepareChatCards(task: id, trace: trace)
+                presentation = adoptPresentation(prepared, claim: claim, trace: trace, text: text, cards: cards)
+            }
             saved.inputTokens += result.output.inputTokens ?? 0
         case .clarification(let question):
+            guard !claim.isHomeResearch else { throw ObsoleteAttempt() }
             text = question
             presentation = nil
         }
@@ -325,7 +394,7 @@ extension ServerState {
             saved.localMemory = nil
         }
         context.traces[id] = saved
-        if context.requests[id]?.usesPreferredName != true {
+        if !claim.isHomeResearch, context.requests[id]?.usesPreferredName != true {
             indexCompletedTurn(claim.run)
             maintainMemory(claim.run)
         }
@@ -362,9 +431,9 @@ extension ServerState {
 }
 
 extension StateStore where State == ServerState {
-    func claimQueuedReply() throws -> ClaimedReply? {
+    func claimQueuedReply(alongside research: AttemptToken? = nil) throws -> ClaimedReply? {
         let current = snapshot()
-        guard current.claimableReply != nil else { return nil }
-        return try update { try $0.claimReply() }
+        guard current.nextReply(alongside: research) != nil else { return nil }
+        return try update { try $0.claimReply(alongside: research) }
     }
 }

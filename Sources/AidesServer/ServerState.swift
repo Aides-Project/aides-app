@@ -140,7 +140,7 @@ struct ServerState: Codable, Sendable {
         chat.chatFollowUps = []
         let supported = chat.supportsChatFollowUps
         chat.tasks = runs.map { run in
-            var summary = run.summary()
+            var summary = runSummary(run)
             if supported, let pin = context.requests[run.id] {
                 if !run.status.isTerminal {
                     summary.followUpAttemptID = pin.followUpTarget
@@ -187,6 +187,14 @@ struct ServerState: Codable, Sendable {
             runs[index].updatedAt = .now
         }
         for index in runs.indices where runs[index].status == .running {
+            // A research dispatch may already have reached the provider. Never
+            // replay the authorization, even if the reply was not committed.
+            if context.requests[runs[index].id]?.homeResearch != nil {
+                transitionRun(at: index, to: .failed)
+                runs[index].error = "The host restarted before a research report was saved."
+                runs[index].updatedAt = .now
+                continue
+            }
             // A save is never a model retry. Leave recovery to the original
             // journal and do not infer whether a dispatched write took effect.
             if runs[index].weeklySave != nil {
