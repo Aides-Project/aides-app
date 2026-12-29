@@ -196,7 +196,7 @@ struct SubscriptionHistoryReplayTests {
     }
 
     private func replay(_ row: Story, window: Int, text: Bool, lookup: Bool = false, interval: Range<Int>? = nil, testSkippedPreview: Bool = false, messageOnly: Bool = false, pick: Reviewed? = nil,
-                        refusedDraft: String? = nil) async throws -> Data {
+                        refusedDraft: String? = nil, auditEdits: Bool = false) async throws -> Data {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let start = ContinuousClock.now
@@ -441,8 +441,54 @@ struct SubscriptionHistoryReplayTests {
                 }
                 let old = prior[position + 1].id
                 let groupUsers = prior.filter { $0.role == .user && group.contains($0.id) }
+                let accepted = group.filter { key in !rejected { $0.context.forgotten[key] = true } }
+                result["forgottenStillValid"] = accepted.compactMap { offsets[$0] }.sorted()
+                if auditEdits {
+                    // Drive the same action as the memory and exclusions UI.
+                    // A saved assistant fact also retires the source user turn.
+                    func positions(_ snapshot: ServerState) throws -> [Int] {
+                        let next = try ChatContextPreparation.prepare(work: claim.run, model: model, snapshot: snapshot)
+                        return next.history.compactMap { $0.sourceMessageID.flatMap { offsets[$0] } }
+                    }
+                    func denies(_ modified: ServerState) -> Bool {
+                        rejected { $0 = modified }
+                    }
+                    var acceptedForget = [Int](), acceptedExclude = [Int](), refusedSave = [Int]()
+                    var lostOnRestore = [Int](), seenAfterForget = [String:[Int]](), seenAfterExclude = [String:[Int]]()
+                    // One outside-group recent turn tests the independent tail policy.
+                    let independent = prior.last { $0.role == .user && !group.contains($0.id) }
+                    for item in prior where group.contains(item.id) || item.id == independent?.id {
+                        let i = try #require(offsets[item.id])
+                        var candidate = state
+                        let fact = ContextNote(scope: .chat(id), value: "A separate saved note.", source: item.id)
+                        try candidate.editMemory(.init(candidate.contextRevision ?? 0, .save(fact)), device: owner)
+                        if denies(candidate) { refusedSave.append(i) }
+                        try candidate.editMemory(.init(candidate.contextRevision ?? 0, .forget(fact.id)), device: owner)
+                        try #require(candidate.context.notes[fact.id] == nil && candidate.context.forgotten[item.id] == true)
+                        if !denies(candidate) { acceptedForget.append(i) }
+                        seenAfterForget[String(i)] = try positions(candidate)
+                        let saved = try candidate.workspaceRows()
+                        var restored = try AppJSON.decoder().decode(ServerState.self, from: candidate.workspaceSnapshot())
+                        try restored.restoreRows(saved)
+                        if denies(restored) != denies(candidate) || restored.context.forgotten[item.id] != true {
+                            lostOnRestore.append(i)
+                        }
+                        if item.role == .user {
+                            var excluded = state
+                            try excluded.editMemory(.init(excluded.contextRevision ?? 0, .exclude(item.id, true)), device: owner)
+                            if !denies(excluded) { acceptedExclude.append(i) }
+                            seenAfterExclude[String(i)] = try positions(excluded)
+                        }
+                    }
+                    result["validAfterForget"] = acceptedForget
+                    result["validAfterExclude"] = acceptedExclude
+                    result["invalidAfterSave"] = refusedSave
+                    result["changedOnRestore"] = lostOnRestore
+                    result["preparedAfterForget"] = seenAfterForget
+                    result["preparedAfterExclude"] = seenAfterExclude
+                }
                 let checks = [
-                    "forget": group.allSatisfy { key in rejected { $0.context.forgotten[key] = true } },
+                    "forget": accepted.isEmpty,
                     "removeCaller": rejected { $0.app.devices.removeAll { $0.id == device } },
                     "pause": rejected { $0.disabledMemory = [.chat(id)] },
                     "newEpoch": rejected { $0.automaticEpochs = [.chat(id): UUID()] },
@@ -861,6 +907,32 @@ struct SubscriptionHistoryReplayTests {
         #expect(result["executionWireMatches"] as? Bool == true)
         let sent = try #require(result["sent"] as? [Int])
         #expect(sent == (lookup ? [0,1,2,3,6,7] + Array(34...39) : Array(28...39)))
+    }
+
+    @Test func aRecentMatchIsNotAnIndependentTailTurn() async throws {
+        let filler = (1...10).map { ["Weather log \($0)", "Calm."] }
+        let story = Story(id: .label("overlap"), turns: [
+            ["For Alder-432 I decided on the circular layout.", "Understood."]
+        ] + Array(filler.prefix(6)) + [
+            ["For Alder-432 I changed my decision to the grid layout.", "Understood."]
+        ] + Array(filler.suffix(4)), ask: "Which layout did I choose for Alder-432?", peer: true)
+        let data = try await replay(story, window: 32768, text: false, lookup: true, auditEdits: true)
+        let row = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(row["earlierGroup"] as? [Int] == [0, 1, 14, 15])
+        #expect(row["forgottenStillValid"] as? [Int] == [])
+        #expect(row["invalidAfterSave"] as? [Int] == [])
+        #expect(row["changedOnRestore"] as? [Int] == [])
+        let allowed = row["validAfterForget"] as? [Int]
+        #expect(allowed == [22])
+        #expect(row["validAfterExclude"] as? [Int] == [])
+        let forgotten = try #require(row["preparedAfterForget"] as? [String:[Int]])
+        let excluded = try #require(row["preparedAfterExclude"] as? [String:[Int]])
+        // Removing a note does not exclude the original chat. A newly
+        // prepared ordinary tail is distinct from approving an old plan.
+        #expect(forgotten["14"]?.contains(14) == true && forgotten["14"]?.contains(0) == false)
+        #expect(forgotten["22"]?.contains(0) == true)
+        #expect(excluded["14"]?.contains(14) == false && excluded["14"]?.contains(15) == false)
+        #expect(row["ok"] as? Bool == true)
     }
 
     @Test func aRecallIncludesTheUsersRevocationButNotAnInterveningQuestion() async throws {
