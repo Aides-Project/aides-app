@@ -92,7 +92,8 @@ struct RecordBindingTests {
             switch self {
             case .englishID, .chineseID, .frontedID, .englishFrontedID: #","ids":["Q74"]"#
             case .titleAndHue: #","filter":{"title":"North","hue":"green"}"#
-            case .addressFirst, .areaThenSource, .title, .named, .chineseTitle,\n                 .quotedTitle, .nestedAddress, .titleBeforeList, .nounAfterTitle: #","filter":{"title":"North"}"#
+            case .addressFirst, .areaThenSource, .title, .named, .chineseTitle,
+                 .quotedTitle, .nestedAddress, .titleBeforeList, .nounAfterTitle: #","filter":{"title":"North"}"#
             case .projection, .general: ""
             }
         }
