@@ -5,6 +5,8 @@ import Foundation
 struct ModelCallRecord: Codable, Sendable {
     private(set) var format: Int
     private(set) var operationReview: OperationReviewCall?
+    private(set) var subagent: SubagentDispatch?
+    private(set) var subagentSeal: String?
     let taskID: UUID
     let attemptID: UUID
     let purpose: ContextPurpose
@@ -29,5 +31,10 @@ struct ModelCallRecord: Codable, Sendable {
     mutating func bindReview(_ review: OperationReviewCall) {
         format = 2
         operationReview = review
+    }
+
+    mutating func bindSubagent(_ dispatch: SubagentDispatch, id: UUID, pin: ContextRequest) throws {
+        subagent = dispatch
+        subagentSeal = try dispatch.seal(id: id, record: self, pin: pin)
     }
 }

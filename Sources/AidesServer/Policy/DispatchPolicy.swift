@@ -20,6 +20,7 @@ struct DispatchPolicy: Sendable {
     var refinement: LocalRefinement?
     var lookupDeadline: ContinuousClock.Instant?
     var clock = LookupClock()
+    var subagent: SubagentDispatch?
 
     func checkDeadline() throws {
         if let lookupDeadline, clock.now() >= lookupDeadline { throw LookupTimedOut() }
@@ -47,6 +48,7 @@ struct DispatchPolicy: Sendable {
                 throw StorageError("Private access expired. Select the source again.")
             }
             try claim.validate(in: state, model: model, status: status)
+            if let subagent { try subagent.validate(self, in: state) }
             // An older host may have admitted this turn before the current
             // transfer checks. Validate the user's original, not a model
             // prompt, summary or output instruction, on restart as well.
