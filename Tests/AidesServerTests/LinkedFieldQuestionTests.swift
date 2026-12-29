@@ -16,6 +16,17 @@ struct LinkedFieldQuestionTests {
         #expect(ReadOrder.pending("Reading it needs my consent."))
         #expect(ReadOrder.pending("Viewing it needs a nod from me."))
         #expect(ReadOrder.pending("Reading and editing require approval from us."))
+        for modifier in ["Each edit", "Any edit", "Every change"] {
+            let condition = modifier + " requires approval from me."
+            #expect(!ReadOrder.pending(condition))
+            #expect(ReadOrder.pending(condition + " Each read needs my approval."))
+            #expect(ReadOrder.pending(modifier + " or lookup requires approval from me."))
+        }
+        // Separately authorizing delivery can never establish read scope.
+        let delivery = "Sharing the result requires our consent."
+        #expect(!ReadOrder.pending(delivery))
+        #expect(ReadOrder.independentRead("Look up the title. " + delivery) == nil)
+        #expect(ReadOrder.pending("Sharing the result and reading require our consent."))
     }
 
     @Test func strictFieldsAcrossSentences() async throws {
