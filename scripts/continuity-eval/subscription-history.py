@@ -25,6 +25,8 @@ def main():
     parser.add_argument("--window", type=int, choices=WINDOWS, action="append", help="Repeat to select tiers")
     parser.add_argument("--capture-input", action="store_true",
                         help="Include the synthetic role text sent to the local receiver")
+    parser.add_argument("--review-position", nargs=2, action="append", metavar=("OFFSET", "QUERY"),
+                        help="Simulate choosing an exact eligible earlier message from page search in each case")
     args = parser.parse_args()
     repo, revision = isolated_repo(args)
     if repo != Path(__file__).resolve().parents[2]:
@@ -51,6 +53,15 @@ def main():
                    AIDES_SUBSCRIPTION_HISTORY_CASES=str(cases),
                    AIDES_SUBSCRIPTION_HISTORY_OUTPUT=str(output),
                    AIDES_SUBSCRIPTION_HISTORY_WINDOWS=",".join(map(str, windows)))
+        if args.review_position:
+            picks = [{"position": int(i), "query": q} for i, q in args.review_position]
+            if (len(picks) > 8 or len({p["position"] for p in picks}) != len(picks)
+                    or any(not p["query"].strip() or p["position"] < 0 or
+                           any(p["position"] >= len(r["turns"]) * 2 for r in rows) for p in picks)):
+                parser.error("Select up to eight distinct positions present in every story, with search terms")
+            review = Path(tmp) / "selected.json"
+            review.write_text(json.dumps(picks), encoding="utf-8")
+            env["AIDES_SUBSCRIPTION_REVIEW"] = str(review)
         if args.capture_input:
             env["AIDES_SUBSCRIPTION_HISTORY_TEXT"] = "1"
         command = [str(args.lock), "swift", "test", "--disable-automatic-resolution", "-j", "2",

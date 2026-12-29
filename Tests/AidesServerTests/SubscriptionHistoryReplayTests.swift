@@ -60,10 +60,44 @@ struct SubscriptionHistoryReplayTests {
         }
     }
 
-    private static func message(_ text: String, route: ChatModelRoute) -> NewMessage {
+    private struct Reviewed: Decodable {
+        let position: Int
+        let query: String
+    }
+
+    /// Synthetic manual selection. A position alone cannot mint a source.
+    /// Use an actual page search and require an exact, cloud-eligible hit.
+    private func reviewedSelection(in state: ServerState, chatID: UUID, device: UUID,
+                                   model: ModelProfile, registry: ComponentRegistry) async throws -> TurnSelection? {
+        guard let path = ProcessInfo.processInfo.environment["AIDES_SUBSCRIPTION_REVIEW"] else { return nil }
+        let selected = try JSONDecoder().decode([Reviewed].self, from: Data(contentsOf: URL(fileURLWithPath: path)))
+        guard (1...8).contains(selected.count), Set(selected.map(\.position)).count == selected.count,
+              let workspace = state.workspaceID,
+              let chat = state.app.chats.first(where: { $0.id == chatID }) else { throw Invalid.input }
+        let draft = OptionsRequest(chat)
+        let gateway = OperationGateway(registry: registry)
+        var sources: [WorkspaceSource] = []
+        for pick in selected {
+            guard chat.messages.indices.contains(pick.position) else { throw Invalid.input }
+            let query = WorkspaceSearchRequest(workspace: workspace, draft: draft, query: pick.query, kind: .message)
+            let result = try await gateway.searchWorkspace(query, caller: .page(device: device, draft: draft), in: state)
+            let id = chat.messages[pick.position].id
+            guard let hit = result.hits.first(where: { $0.source.chat == chatID && $0.source.id == id }),
+                  hit.source.kind == .message, !hit.source.localOnly else { throw Invalid.route }
+            sources.append(hit.source)
+        }
+        var selection = TurnSelection(revision: state.contextRevision ?? 0)
+        selection.modelID = model.id
+        selection.connectionID = model.connectionID
+        selection.credentialRevision = state.app.cloudConnection(for: model)?.credentialRevision
+        selection.workspaceSources = sources
+        return selection
+    }
+
+    private static func message(_ text: String, route: ChatModelRoute, selection: TurnSelection? = nil) -> NewMessage {
         NewMessage(text: text, modelID: route.modelID, approveCloud: true, cloudPreferenceRevision: nil,
                    computerObservation: nil, attachments: nil, toolkitResourceID: nil, toolkitMailAccountID: nil,
-                   expectedRoute: route)
+                   selection: selection, expectedRoute: route)
     }
 
     // Fixed past answers, no historical provider traffic. Preserve paired-device admission,
@@ -133,9 +167,14 @@ struct SubscriptionHistoryReplayTests {
             try await HistoryClassification.$current.withValue(HistoryClassification()) {
                 try await Self.seed(row.turns, in: service, chat: id, owner: owner, route: route, model: model)
             }
+            stage = "reviewSelection"
+            let registry = ComponentRegistry(workspace: host.directory)
+            let device = row.peer == true ? peer : owner
+            let reviewed = try await reviewedSelection(in: await service.store.snapshot(), chatID: id,
+                                                       device: device, model: model, registry: registry)
             stage = "admission"
-            _ = try await service.message(in: id, input: Self.message(row.ask, route: route),
-                                          deviceID: row.peer == true ? peer : owner)
+            _ = try await service.message(in: id, input: Self.message(row.ask, route: route, selection: reviewed),
+                                          deviceID: device)
             guard let claim = try await service.store.claimQueuedReply(), claim.run.approvedCloud else { throw Invalid.route }
             let state = await service.store.snapshot()
             guard let pin = state.context.requests[claim.run.id], let chat = state.app.chats.first(where: { $0.id == id }),
@@ -149,12 +188,22 @@ struct SubscriptionHistoryReplayTests {
             }
             result["raw"] = Array(prior.indices)
             result["sourceMatches"] = intact
-            let registry = ComponentRegistry(workspace: host.directory)
+            let requested = (reviewed?.workspaceSources ?? []).compactMap { offsets[$0.id] }
+            result["selectedPositions"] = requested
             stage = "prepare"
             let assembly = ContinuousClock.now
             let base = try ChatContextPreparation.prepare(work: claim.run, model: model, snapshot: state)
             var session = try await TurnSession(pin, latest: fixedState(state), work: claim.run,
                                                 model: model, registry: registry, base: base)
+            result["lookupAuthorized"] = pin.selection?.lookup == true
+            result["lookupNeeded"] = session.needsLookup
+            result["excludedHistory"] = pin.basis?.recall?.excludesHistory == true
+            result["messageOnly"] = pin.basis?.lookupScope == .messageOnly
+            result["unresolvedOmission"] = session.history.unresolvedOmission
+            result["omittedUserPositions"] = session.history.omittedTurns.compactMap { offsets[$0] }.sorted()
+            result["gap"] = session.history.previousUnavailable
+            result["sinceGap"] = session.history.recentSinceGap
+            result["earlier"] = session.history.earlier.compactMap { offsets[$0.id] }
             result["eligible"] = session.history.order.values.sorted()
             result["recent"] = session.history.recent.compactMap { offsets[$0.id] }
             result["prepared"] = base.history.compactMap { $0.sourceMessageID.flatMap { offsets[$0] } }
@@ -198,14 +247,20 @@ struct SubscriptionHistoryReplayTests {
             guard status == .completed, bodies.count == 1, let data = bodies.first,
                   attempts.count == 1, attempts.first?.purpose == .reply, attempts.first?.receivedAt != nil
             else { throw Invalid.payload }
-            stage = "wire"
+            stage = "wireEnvelope"
+            result["wireBytes"] = data.count
             guard let payload = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let items = payload["input"] as? [[String: Any]], let current = items.last,
                   let instructions = payload["instructions"] as? String,
                   payload["model"] as? String == model.model, payload["store"] as? Bool == false,
                   payload["stream"] as? Bool == true, payload["tools"] == nil, payload["previous_response_id"] == nil,
-                  payload["context_management"] == nil, items.count == fitted.count + 1,
+                  payload["context_management"] == nil else { throw Invalid.payload }
+            result["wireHistoryCount"] = items.count - 1
+            result["planHistoryCount"] = history.count
+            stage = "wireRoleCount"
+            guard items.count == fitted.count + 1,
                   fitted.count == history.count else { throw Invalid.payload }
+            stage = "wireUserShape"
             let blocks: [String]
             if let value = current["content"] as? String {
                 blocks = [value]
@@ -224,21 +279,46 @@ struct SubscriptionHistoryReplayTests {
                 let original = prior[fitted[i]].text.utf8
                 return value.utf8.elementsEqual(original) && history[i].text.utf8.elementsEqual(original)
             }
-            let expected = try plan.input.referenceBlocks() + [row.ask]
-            let sameRequest = expected.count == blocks.count && zip(expected, blocks).allSatisfy {
+            let expected = try plan.input.referenceBlocks()
+            let question = try plan.input.currentUserText()
+            let accepted = question.utf8.elementsEqual(row.ask.utf8)
+            let references = expected.count + 1 == blocks.count && zip(expected, blocks.dropLast()).allSatisfy {
                 $0.utf8.elementsEqual($1.utf8)
-            } && instructions.utf8.elementsEqual(plan.input.applicationInstructions.utf8)
+            }
+            let currentMatches = blocks.last?.utf8.elementsEqual(question.utf8) == true
+            let guidance = instructions.utf8.elementsEqual(plan.input.applicationInstructions.utf8)
+            let sameRequest = accepted && currentMatches && references && guidance
+            result["currentMatches"] = currentMatches
+            result["acceptedMatches"] = accepted
+            result["referenceCount"] = blocks.count - 1
+            result["referencesMatch"] = references
+            result["instructionMatches"] = guidance
+            result["instructionDeltaBytes"] = instructions.utf8.count - plan.input.applicationInstructions.utf8.count
+            result["instructionAppended"] = !guidance && instructions.hasPrefix(plan.input.applicationInstructions + "\n")
+            result["historyMatches"] = roles && words
             result["rolesMatch"] = roles
             result["textMatches"] = words
             result["requestMatches"] = sameRequest
-            result["wireBytes"] = data.count
-            guard roles, words, sameRequest else { throw Invalid.payload }
+            stage = "wireRoles"
+            guard roles, words else { throw Invalid.payload }
             // Source IDs do not travel on the wire. Verify every role and complete text
             // in order before assigning fitted offsets (including repeated identical replies).
             result["sent"] = fitted
-            guard let question = blocks.last else { throw Invalid.payload }
-            let currentText = blocks.count == 1 ? question :
-                (Array(blocks.dropLast()) + ["Current user message:\n" + question]).joined(separator: "\n\n")
+            stage = "wireQuestion"
+            guard let sentQuestion = blocks.last, currentMatches, accepted else { throw Invalid.payload }
+            stage = "wireReferences"
+            guard references else { throw Invalid.payload }
+            let selected = plan.trace.sources.compactMap { point in
+                point.location.workspaceSource.flatMap { offsets[$0.id] }
+            }
+            result["selectedReferences"] = selected.sorted()
+            stage = "selectedReferences"
+            guard selected.sorted() == requested.sorted() else { throw Invalid.payload }
+            stage = "wireInstructions"
+            guard guidance else { throw Invalid.payload }
+            stage = "pricing"
+            let currentText = blocks.count == 1 ? sentQuestion :
+                (Array(blocks.dropLast()) + ["Current user message:\n" + sentQuestion]).joined(separator: "\n\n")
             // Mirror reviewableText's role framing, but price the intercepted content itself.
             let historyText = try wire.map { item in
                 guard let role = item["role"] as? String, let word = item["content"] as? String
@@ -252,7 +332,9 @@ struct SubscriptionHistoryReplayTests {
             result["atOrAboveLookupLimit"] = sentCost >= lookup
             if text { result["instructions"] = instructions; result["input"] = items }
             let samePrice = (result["fittedCost"] as? Int) == sentCost
-            result["ok"] = intact && samePrice && reply.accommodates(plan.input)
+            result["priceMatches"] = samePrice
+            guard intact, samePrice, reply.accommodates(plan.input) else { throw Invalid.payload }
+            result["ok"] = true
         } catch is CancellationError { throw CancellationError() }
         catch { result["errorStage"] = stage }
         result["elapsedMS"] = Self.ms(start)
