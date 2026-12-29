@@ -237,6 +237,26 @@ private func analysisWorkerLimit(project: UUID?) -> Int {
 }
 
 extension ServerState {
+    func reviewInterval(_ draft: OptionsRequest, device: UUID) throws -> [WorkspaceSource] {
+        guard let range = draft.reviewInterval, draft.id == range.chat,
+              let chat = app.chats.first(where: { $0.id == draft.id }),
+              draft.area == chat.areaID, draft.project == chat.projectID,
+              let model = app.models.first(where: { $0.id == range.route.modelID }),
+              let start = range.start(in: chat),
+              let picks = try? MemoryWorkspaceAdapter().reviewedSources(range, device: device, state: self)
+        else { throw Abort(.conflict, reason: "Review this conversation range again.") }
+        // Reject even before confirmation if the raw text alone can't fit.
+        // The actual question and rendered reference wrappers are measured
+        // later by the normal reply planner and provider checks.
+        let minimum = chat.messages[start..<(start + range.ids.count)].reduce(0) {
+            $0 + $1.text.utf8.count / 2
+        }
+        guard minimum <= ContextBudget(model: model, purpose: .reply).limit else {
+            throw Abort(.payloadTooLarge, reason: "Select a shorter conversation range.")
+        }
+        return picks
+    }
+
     func validateSelection(_ selection: TurnSelection, chat: Chat, model: ModelProfile) throws {
         let connection = app.cloudConnection(for: model)
         if selection.preferredName != nil {
@@ -417,13 +437,8 @@ func registerTurnRoutes(_ api: RoutesBuilder, service: AidesService) {
                                        analysisWorkerLimit: analysisWorkerLimit(project: catalog.scope.projectID),
                                        supportsSelectedOnly: true, supportsMessageOnly: true)
         options.supportsReviewedInterval = options.supportsWorkspaceSearch
-        if let range = draft.reviewInterval {
-            guard options.supportsReviewedInterval == true, draft.id == range.chat,
-                  let chat = state.app.chats.first(where: { $0.id == draft.id }),
-                  draft.area == chat.areaID, draft.project == chat.projectID,
-                  let picks = try? MemoryWorkspaceAdapter().reviewedSources(range, device: device, state: state)
-            else { throw Abort(.conflict, reason: "Review this conversation range again.") }
-            options.intervalSources = picks
+        if draft.reviewInterval != nil {
+            options.intervalSources = try state.reviewInterval(draft, device: device)
         }
         return try json(options)
     }

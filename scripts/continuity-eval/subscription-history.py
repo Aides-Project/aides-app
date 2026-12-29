@@ -27,10 +27,14 @@ def main():
                         help="Include the synthetic role text sent to the local receiver")
     parser.add_argument("--review-position", nargs=2, action="append", metavar=("OFFSET", "QUERY"),
                         help="Simulate choosing an exact eligible earlier message from page search in each case")
+    parser.add_argument("--review-interval", nargs=2, type=int, metavar=("START", "END"),
+                        help="Explicit synthetic contiguous turns, zero-based, END exclusive (5 to 18 turns)")
+    parser.add_argument("--review-whole-chat", action="store_true",
+                        help="Explicitly select all 5 to 18 complete turns in each synthetic case")
     parser.add_argument("--allow-lookups", action="store_true",
                         help="Explicitly approve this turn's lookups on the synthetic subscription only")
     args = parser.parse_args()
-    if args.allow_lookups and args.review_position:
+    if sum(map(bool, [args.allow_lookups, args.review_position, args.review_whole_chat, args.review_interval])) > 1:
         parser.error("Use separate controls for search approval and hand-selected references")
     repo, revision = isolated_repo(args)
     if repo != Path(__file__).resolve().parents[2]:
@@ -57,6 +61,12 @@ def main():
                    AIDES_SUBSCRIPTION_HISTORY_CASES=str(cases),
                    AIDES_SUBSCRIPTION_HISTORY_OUTPUT=str(output),
                    AIDES_SUBSCRIPTION_HISTORY_WINDOWS=",".join(map(str, windows)))
+        if args.review_interval or args.review_whole_chat:
+            for row in rows:
+                first, end = args.review_interval or (0, len(row["turns"]))
+                if not (0 <= first < end <= len(row["turns"]) and 5 <= end - first <= 18):
+                    parser.error("All intervals must be consecutive slices of 5 to 18 turns")
+            env["AIDES_SUBSCRIPTION_INTERVAL"] = "all" if args.review_whole_chat else f"{first}:{end}"
         if args.review_position:
             picks = [{"position": int(i), "query": q} for i, q in args.review_position]
             if (len(picks) > 8 or len({p["position"] for p in picks}) != len(picks)

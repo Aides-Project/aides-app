@@ -49,6 +49,7 @@ struct ChatContextPicker: View {
     @ViewState private var baseline: ChatReviewBaseline?
     @ViewState private var initial: ChatReviewBaseline?
     @ViewState private var exit = ChatSheetExit()
+    @ViewState private var choosingInterval = false
     @ViewState private var previewErrors = [UUID: String]()
     @ViewState private var previewTasks = [UUID: Task<Void, Never>]()
     @ViewState private var search = ""
@@ -68,7 +69,9 @@ struct ChatContextPicker: View {
     }
 
     private var canUse: Bool {
-        guard live, !workspace.isWorking, let options, checkedRevision == workspace.state.revision else { return false }
+        guard live, !choosingInterval, !workspace.isWorking, let options,
+              selection.reviewedInterval == nil || !attached,
+              checkedRevision == workspace.state.revision else { return false }
         return !workspace.hasRetiredName(in: chat.id) && selection.preferredName == nil &&
             (!selection.limitedToMessage || workspace.canUseMessageOnly(in: chat.id, attached: attached)) &&
             workspace.selectedMaterialIssue(selection, in: chat.id, attached: attached) == nil &&
@@ -258,7 +261,7 @@ struct ChatContextPicker: View {
         VStack(alignment: .leading, spacing: 10) {
             DesktopSectionHeader(L10n.text("Context for next message"))
             if let options, live, checkedRevision == workspace.state.revision {
-                if !options.items.isEmpty && !selection.limitedToMessage { searchBar }
+                if !options.items.isEmpty && !selection.limitedToMessage && !choosingInterval && selection.reviewedInterval == nil { searchBar }
                 Form {
                     Section {
                         if let origin { Text(verbatim: origin).desktopUIFont(.body, weight: .semibold) }
@@ -280,10 +283,20 @@ struct ChatContextPicker: View {
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
-                    if origin == nil && selection.preferredName == nil && !workspace.nameDrafts.contains(chat.id) {
+                    if selection.reviewedInterval != nil || choosingInterval ||
+                       (model.kind == .chatGPT && options.supportsReviewedInterval == true &&
+                        !attached && origin == nil && !selection.hasChoices && !workspace.nameDrafts.contains(chat.id) &&
+                        chat.messages.count >= 2 * ReviewedInterval.turns.lowerBound) {
+                        ConversationRangePicker(workspace: workspace, chat: chat, target: target,
+                            revision: options.revision, recipient: workspace.state.billingLabel(for: model),
+                            selection: $selection, choosing: $choosingInterval)
+                    }
+                    if !choosingInterval && selection.reviewedInterval == nil &&
+                        origin == nil && selection.preferredName == nil && !workspace.nameDrafts.contains(chat.id) {
                         messageOnlySection(options)
                     }
-                    if !selection.limitedToMessage && !workspace.nameDrafts.contains(chat.id) {
+                    if !choosingInterval && selection.reviewedInterval == nil &&
+                        !selection.limitedToMessage && !workspace.nameDrafts.contains(chat.id) {
                         if selection.selectedOnly == true || selection.hasSelectedMaterial(attachments:attached) {
                             selectedMaterialSection(options)
                         }
@@ -380,6 +393,7 @@ struct ChatContextPicker: View {
                     initial = nil
                     fromChat = nil
                     search = ""
+                    choosingInterval = false
                     reload += 1
                 }.buttonStyle(.desktopFlat).accessibilityIdentifier("chat-sources-reselect")
                 Spacer()

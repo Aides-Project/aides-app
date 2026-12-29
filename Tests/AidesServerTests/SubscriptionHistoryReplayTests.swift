@@ -5,6 +5,7 @@ import Darwin
 import Foundation
 import Synchronization
 import Testing
+import Vapor
 
 /// Opt-in synthetic replay. No provider, device key, or model outside the temporary host.
 struct SubscriptionHistoryReplayTests {
@@ -95,7 +96,7 @@ struct SubscriptionHistoryReplayTests {
         for (index, story) in cases.enumerated() {
             var interval: Range<Int>?
             if let spec = env["AIDES_SUBSCRIPTION_INTERVAL"] {
-                let parts = spec.components(separatedBy: ":")
+                let parts = spec == "all" ? ["0", String(story.turns.count)] : spec.components(separatedBy: ":")
                 guard parts.count == 2, let start = Int(parts[0]), let end = Int(parts[1]),
                       start >= 0, start < end, end <= story.turns.count else { throw Invalid.input }
                 interval = start..<end
@@ -188,7 +189,7 @@ struct SubscriptionHistoryReplayTests {
         }
     }
 
-    private func replay(_ row: Story, window: Int, text: Bool, lookup: Bool = false, interval: Range<Int>? = nil) async throws -> Data {
+    private func replay(_ row: Story, window: Int, text: Bool, lookup: Bool = false, interval: Range<Int>? = nil, testSkippedPreview: Bool = false) async throws -> Data {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let start = ContinuousClock.now
@@ -237,7 +238,18 @@ struct SubscriptionHistoryReplayTests {
                 selection.connectionID = connection
                 selection.credentialRevision = route.credentialRevision
                 selection.reviewedInterval = range
-                selection.workspaceSources = try MemoryWorkspaceAdapter().reviewedSources(range, device: device, state: snapshot)
+                var draft = OptionsRequest(chat)
+                draft.reviewInterval = range
+                let checked = try AppJSON.decoder().decode(OptionsRequest.self, from: AppJSON.encoder().encode(draft))
+                do {
+                    selection.workspaceSources = try snapshot.reviewInterval(checked, device: device)
+                } catch let error as Abort where error.status == .payloadTooLarge {
+                    result["previewLimit"] = true
+                    // Negative control only. Prove that bypassing the preview
+                    // cannot force the actual host to send a shorter interval.
+                    guard testSkippedPreview else { throw Invalid.input }
+                    selection.workspaceSources = try MemoryWorkspaceAdapter().reviewedSources(range, device: device, state: snapshot)
+                }
                 reviewed = selection
             }
             if lookup {
@@ -318,6 +330,15 @@ struct SubscriptionHistoryReplayTests {
                 let positions = Array((interval.lowerBound * 2)..<(interval.upperBound * 2))
                 guard requested == positions, plan.trace.restricted, plan.input.history.isEmpty,
                       !session.needsLookup, let first = positions.first, let last = positions.last else { throw Invalid.route }
+                let originals = plan.input.blocks.filter { $0.kind == .reference }
+                let rawMatches = originals.count == positions.count && zip(originals, positions).allSatisfy { block, i in
+                    let role = prior[i].role == .user ? "User message" : "Assistant reply"
+                    return block.text.utf8.elementsEqual(prior[i].text.utf8) && block.label.hasPrefix(role) &&
+                        block.label.contains("original order \(i - first + 1)/\(positions.count)") &&
+                        block.label.contains("full text")
+                }
+                result["reviewedOriginalsMatch"] = rawMatches
+                guard rawMatches else { throw Invalid.payload }
                 try plan.dependencies.validate(pin, state: state, registry: registry)
                 func rejected(_ change: (inout ServerState) -> Void) -> Bool {
                     var changed = state
@@ -569,10 +590,11 @@ struct SubscriptionHistoryReplayTests {
         let turns = (0..<18).map { ["Question \($0) " + String(repeating:"alpha ", count:560),
                                    "Answer \($0) " + String(repeating:"beta ", count:650)] }
         let row = Story(id: .label("too-large"), turns: turns, ask: "Review the whole excerpt.", peer: false)
-        let data = try await replay(row, window: 32768, text: false, interval: 0..<18)
+        let data = try await replay(row, window: 32768, text: false, interval: 0..<18, testSkippedPreview: true)
         let result = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
         #expect(result["inputLimit"] as? Bool == true, "Stopped at \(result["errorStage"] ?? "unknown")")
         #expect(result["calls"] == nil)
+        #expect(result["previewLimit"] as? Bool == true)
     }
 
     @Test(arguments: [false, true])

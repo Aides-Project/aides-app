@@ -19,6 +19,62 @@ struct DesktopWorkspaceLookupTests {
         return result
     }
 
+    @Test func continuousPicksNeedAnUnchangedChatAndCapableHost() throws {
+        var state = AppState()
+        let account = CloudPreviewData.save(.chatGPTSubscription, to: &state)
+        let enabled = state.enableCloudConnection(account)
+        try #require(enabled)
+        let model = try #require(state.models.first { $0.connectionID == account })
+        let route = try #require(ChatModelRoute(model, in: state))
+        var chat = Chat(title: "Sample", role: .task, areaID: work.id)
+        chat.messages = (0..<20).flatMap { n in
+            [Message("Prompt \(n)", role: .user), Message("Reply \(n)", role: .assistant)]
+        }
+        state.areas = [work]
+        state.chats = [chat]
+        let portion = chat.messages[2..<38]
+        let interval = try #require(ReviewedInterval(chat: chat, messages: portion, route: route))
+        #expect(interval.start(in: chat) == 2)
+        #expect(ReviewedInterval(chat: chat, messages: chat.messages[0..<38], route: route) == nil)
+        #expect(ReviewedInterval(chat: chat, messages: chat.messages[1..<21], route: route) == nil)
+        #expect(ReviewedInterval(chat: chat, messages: chat.messages[0..<19], route: route) == nil)
+        #expect(ReviewedInterval(chat: chat, messages: chat.messages[0..<8], route: route) == nil)
+        var long = chat
+        long.messages[5] = Message(String(repeating: "字", count: 1366), role: .assistant)
+        #expect(ReviewedInterval(chat: long, messages: long.messages[0..<20], route: route) == nil)
+        var next = TurnSelection(revision: 5)
+        next.modelID = model.id
+        next.connectionID = route.connectionID
+        next.credentialRevision = route.credentialRevision
+        next.reviewedInterval = interval
+        let picks = portion.map { message in
+            var source = WorkspaceSource(workspace: workspace, area: work.id, chat: chat.id, kind: .message,
+                id: message.id, version: 4, position: message.role.rawValue, fingerprint: "sample", localOnly: false)
+            source.signature = Data(repeating: 0x19, count: 32).base64EncodedString()
+            return source
+        }
+        next.workspaceSources = picks
+        var newHost = options
+        newHost.supportsReviewedInterval = true
+        #expect(!WorkspaceLookup.accepts(next, in: options, workspace: workspace, local: false))
+        #expect(WorkspaceLookup.accepts(next, in: newHost, workspace: workspace, local: false))
+        #expect(!WorkspaceLookup.accepts(next, in: newHost, workspace: workspace, local: true))
+        #expect(WorkspaceLookup.available(next, from: work.id, in: state))
+        var changed = next
+        changed.workspaceSources?.swapAt(0, 2)
+        #expect(!changed.validIntervalPicks)
+        changed = next
+        changed.lookup = true
+        #expect(!changed.validIntervalPicks)
+        changed = next
+        changed.reviewedInterval = nil
+        #expect(!WorkspaceLookup.accepts(changed, in: newHost, workspace: workspace, local: false))
+        state.chats[0].messages.insert(Message("Inserted", role: .user), at: 6)
+        #expect(!WorkspaceLookup.available(next, from: work.id, in: state))
+        next.removeWorkspaceSource(picks[4])
+        #expect(next.reviewedInterval == nil && next.workspaceSources == nil)
+    }
+
     @Test func absentCapabilityLeavesChatSearchAndExistingSelectionsIntact() throws {
         var selection = TurnSelection(revision: 5)
         selection.skill = UUID()
