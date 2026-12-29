@@ -134,6 +134,10 @@ extension ServerState {
         var prior = [UUID: [ModelCallRecord]]()
         var inline = [UUID: [ModelCallRecord]]()
         for (id, call) in context.calls {
+            if let seal = call.inlineCapacitySeal {
+                guard let pin = context.requests[call.taskID], try call.capacitySeal(id: id, pin: pin) == seal
+                else { throw StorageError("Invalid direct comparison receipt.") }
+            }
             if context.requests[call.taskID]?.selection?.delivery != nil {
                 guard call.dispatchedAt != nil else { throw StorageError("Missing inline dispatch stamp.") }
                 inline[call.taskID, default: []].append(call)
@@ -212,6 +216,14 @@ extension ServerState {
                 guard let review = reviews[slot], review.receivedAt != nil, review.subagent == call.subagent
                 else { throw invalid }
             }
+        }
+        // History uses the recorded capacity decision, never a recalculation
+        // with today's catalog or prompt. A missing planner alone proves nothing.
+        if rows.contains(where: { $0.inlineCapacitySeal != nil }) {
+            guard !delivery.separateChecks, rows.allSatisfy({
+                $0.inlineCapacitySeal != nil && $0.subagent == nil && ($0.inlineReviewFor ?? $0.purpose) == .reply
+            }) else { throw invalid }
+            return
         }
         // The reviewed delivery and the two ledger rows authorize the pair.
         // Absent child calls can reflect cancellation before dispatch.
