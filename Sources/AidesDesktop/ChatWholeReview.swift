@@ -34,6 +34,9 @@ struct ComparisonDraftGuard: Equatable {
     mutating func release() { self = Self() }
 
     func accepts(_ approval: ChatSubmissionApproval, original: String) -> Bool {
+        if let shared = approval.shared {
+            return !active && shared.matchesApproval(approval) && shared.matchesOriginal(original)
+        }
         if let whole = approval.whole {
             return approval.comparison == nil && id == whole.guardID && whole.matchesOriginal(original)
         }
@@ -57,10 +60,15 @@ struct ChatWholeReview: Identifiable {
 
     init?(guardID: UUID?, original: String, target: ChatTurnTarget, approval: ChatSubmissionApproval,
           selection: TurnSelection?, recipient: String, localHost: Bool, previouslyWithheld: [Int] = []) {
-        guard let guardID, !original.trimmed.isEmpty, approval.comparison == nil, approval.whole == nil,
+        guard let guardID, !original.trimmed.isEmpty, approval.comparison == nil, approval.whole == nil, approval.shared == nil,
               approval.draft == nil, !ModelInputAudience.isRestricted(original, planning: false),
               (target.route.kind.isLocal && localHost) || !CloudDeliveryRestriction.applies(to: original) else { return nil }
         if var remainder = selection {
+            if remainder.subagents == true, case .direct = ChatCheckReview(original) {
+                // A refusal may open an explicit direct review. It never
+                // approves sending or silently drops any selected material.
+                remainder.subagents = nil
+            }
             remainder.lookup = false
             guard remainder.compatibleWithMessageOnly else { return nil }
         }
@@ -118,7 +126,7 @@ struct ChatWholeGrant: Equatable {
     func matchesOriginal(_ text: String) -> Bool { originalDigest == ChatComparisonReview.digest(text) }
 
     func matchesApproval(_ approval: ChatSubmissionApproval) -> Bool {
-        approval.comparison == nil && approval.version == version && approval.draft == approvalDraft
+        approval.comparison == nil && approval.shared == nil && approval.version == version && approval.draft == approvalDraft
     }
 
     @MainActor func permits(_ text: String, workspace: Workspace, source: UUID, chat: UUID,

@@ -897,7 +897,8 @@ struct WorkspaceView: View {
         let selection = workspace.turnSelections[pendingChat.id]
         let baseline = ChatReviewBaseline(selection)
         let protection = comparisonGuards[pendingChat.id] ?? ComparisonDraftGuard()
-        let original = protection.active ? drafts[pendingChat.id] : nil
+        let reviewed = protection.active || approval.shared != nil
+        let original = reviewed ? drafts[pendingChat.id] : nil
         guard protection.accepts(approval, original: original ?? "") else {
             workspace.error = ChatComparisonReview.changed
             return
@@ -913,8 +914,8 @@ struct WorkspaceView: View {
         guard let id = await workspace.createChat(request),
               workspace.workspaceResetRevision == revision else { return }
         if id != pendingChat.id { createdChatIDs[pendingChat.id] = id }
-        if protection.active {
-            guard comparisonGuards[pendingChat.id] == protection,
+        if reviewed {
+            guard (comparisonGuards[pendingChat.id] ?? ComparisonDraftGuard()) == protection,
                   let current = drafts[pendingChat.id], protection.accepts(approval, original: current),
                   (draftAttachments[pendingChat.id] ?? []).isEmpty else {
                 workspace.error = ChatComparisonReview.changed

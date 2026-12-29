@@ -173,6 +173,12 @@ struct ChatContextPicker: View {
         }
     }
 
+    private func subagentConsent(_ options: ContextOptions) -> some View {
+        ChatSubagentConsent(selection: $selection,
+                            compatible: workspace.canUseMessageOnly(in: chat.id, attached: attached),
+                            local: model.kind.isLocal, supported: target.supportsSubagents(in: options))
+    }
+
     private func cloudReview(_ options: ContextOptions) -> some View {
         let required = selection.lookup && selection.requiresCloudLookup(in: options)
         return Section {
@@ -184,7 +190,7 @@ struct ChatContextPicker: View {
                     get: { selection.lookup },
                     set: { enabled in
                         selection.lookup = enabled
-                        if !enabled { selection.subagents = nil }
+                        if !enabled { selection.clearSubagentConsent(local: false) }
                     }))
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("chat-context-lookup")
@@ -217,16 +223,13 @@ struct ChatContextPicker: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            if target.supportsCloudSubagents(in: options) && selection.selectedOnly != true {
-                ChatSubagentConsent(selection: $selection,
-                    compatible: workspace.canUseMessageOnly(in: chat.id, attached: attached))
-            }
+            if selection.selectedOnly != true { subagentConsent(options) }
             if !preference.isEmpty && selection.selectedOnly != true {
                 VStack(alignment: .leading, spacing: 6) {
                     let safe = ModelContent.classify(preference) != .credential
                     Toggle(L10n.text("Global reply preference"), isOn: Binding(
                         get: { selection.approvePreference == true }, set: {
-                            selection.subagents = nil
+                            selection.clearSubagentConsent(local: model.kind.isLocal)
                             selection.approvePreference = $0
                         }))
                         .disabled(!safe && selection.approvePreference != true)
@@ -338,7 +341,11 @@ struct ChatContextPicker: View {
                                 DesktopSectionHeader(L10n.text("Workspace references"))
                             }
                         }
-                        if !model.kind.isLocal { cloudReview(options) }
+                        if !model.kind.isLocal {
+                            cloudReview(options)
+                        } else if model.kind == .mlx && selection.selectedOnly != true {
+                            Section { subagentConsent(options) }
+                        }
                         catalog(options)
                         if selection.selectedOnly != true && model.kind.isLocal && !options.replyWidgets.isEmpty {
                             Section {
@@ -396,6 +403,9 @@ struct ChatContextPicker: View {
                     }
                 }.formStyle(.desktopSettings)
                 .toggleStyle(.switch)
+                .onChange(of: selection.reference) { _, reference in
+                    if reference != nil { selection.clearSubagentConsent(local: model.kind.isLocal) }
+                }
                 .onChange(of: selection.acceptsAnalysis(local: model.kind.isLocal)) { _, valid in
                     if !valid { selection.analysisDocuments = nil }
                 }
@@ -498,6 +508,10 @@ struct ChatContextPicker: View {
                 }
                 selection = target.initialSelection(payload.revision)
                 if let old = previous {
+                    if old.subagents == true, !target.supportsSubagents(in: payload) {
+                        error = ChatSubagentConsent.unavailable
+                        return
+                    }
                     if old.messageOnly == true, payload.supportsMessageOnly != true {
                         error = L10n.text("This host cannot guarantee a reply limited to this message.")
                         return
@@ -528,6 +542,7 @@ struct ChatContextPicker: View {
                         error = L10n.text("Review sources after a model or permission change.")
                         return
                     }
+                    selection.clearSubagentConsent(local: true)
                     selection.reference = reference.id
                 }
                 fromChat = workspace.state.chats.first { source in source.messages.contains { $0.id == selection.reference } }?.id
@@ -568,7 +583,7 @@ struct ChatContextPicker: View {
                     isOn: Binding(get: {
                         selection.skill == item.id || selection.documents.contains(item.id)
                     }, set: { on in
-                        selection.subagents = nil
+                        selection.clearSubagentConsent(local: model.kind.isLocal)
                         if item.kind == .skill { selection.skill = on ? item.id : nil }
                         else {
                             selection.documents.removeAll { $0 == item.id }
@@ -665,7 +680,7 @@ struct ChatContextPicker: View {
                 return
             }
             guard selection.messageOnly != true else { return }
-            selection.subagents = nil
+            selection.clearSubagentConsent(local: model.kind.isLocal)
             if selection.selectedOnly == true && item.kind != .reference && item.kind != .skill { return }
             if item.kind == .skill && model.kind.isLocal {
                 let old = selection.skill

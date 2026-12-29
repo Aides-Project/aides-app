@@ -6,7 +6,7 @@ extension TurnSelection {
     /// The lookup switch is required for the one-turn subtask grant.
     /// Comparison requests themselves have no operation or additional sources.
     var isolatedComparison: Bool {
-        guard delivery == nil, lookup, subagents == true, permitsSubagents(local: false) else { return false }
+        guard delivery == nil, sharedSubagentInput == nil, lookup, subagents == true, permitsSubagents(local: false) else { return false }
         var sources = self
         sources.lookup = false
         sources.subagents = nil
@@ -24,6 +24,7 @@ struct ChatComparisonReview: Identifiable {
     var supportsSeparateChecks = false
     let selection: ChatReviewBaseline
     let originalDigest: Data
+    var localHost = false
 
     static var changed: String {
         ccText("Your draft was kept. Review the materials, recipient and permissions again.",
@@ -42,6 +43,7 @@ struct ChatComparisonReview: Identifiable {
 /// first-message creation boundary. This value is never encoded as a unit.
 struct ChatComparisonGrant: Equatable {
     private let reviewID: UUID
+    private let localHost: Bool
     private let target: ChatTurnTarget
     private let baseline: ChatReviewBaseline
     private let version: UUID?
@@ -58,14 +60,16 @@ struct ChatComparisonGrant: Equatable {
 
     init?(_ review: ChatComparisonReview, edited: ComparisonDraft) {
         guard review.draft.mode == .inline, edited.mode == .inline,
-              review.approval.comparison == nil, review.approval.version == nil, review.approval.draft == nil,
+              review.approval.comparison == nil, review.approval.whole == nil, review.approval.shared == nil,
+              review.approval.version == nil, review.approval.draft == nil,
               edited.block == nil,
-              !CloudDeliveryRestriction.applies(to: review.draft.question),
+              review.target.permitsOriginal(review.draft.question, localHost: review.localHost),
               edited.question.utf8.elementsEqual(review.draft.question.utf8),
               edited.originals.elementsEqual(review.draft.originals, by: { $0.utf8.elementsEqual($1.utf8) }),
               let result = edited.delivery, result.version == 2 ||
                 (review.supportsSeparateChecks && result.version == 3) else { return nil }
         reviewID = review.id
+        localHost = review.localHost
         version = review.approval.version
         draftApproval = review.approval.draft
         target = review.target
@@ -76,31 +80,20 @@ struct ChatComparisonGrant: Equatable {
     }
 
     func matchesApproval(_ approval: ChatSubmissionApproval) -> Bool {
-        version == approval.version && draftApproval == approval.draft
+        approval.shared == nil && approval.whole == nil && version == approval.version && draftApproval == approval.draft
     }
 
     func matchesOriginal(_ text: String) -> Bool {
-        !CloudDeliveryRestriction.applies(to: text) && originalDigest == ChatComparisonReview.digest(text)
+        target.permitsOriginal(text, localHost: localHost) && originalDigest == ChatComparisonReview.digest(text)
     }
 
     @MainActor
     func permits(_ message: String, in workspace: Workspace, source: UUID, chat: UUID,
                  route: ChatModelRoute, attached: Bool) -> Bool {
-        guard !workspace.isPreview, source == target.chatID, target.session == ChatSession(workspace),
-              target.workspaceID == workspace.currentWorkspaceID, target.route == route, !route.kind.isLocal,
-              route.connectionID != nil, route.credentialRevision != nil, route.method?.kind == route.kind,
-              workspace.chatRoutesSeen[source] == route, route.available(in: workspace.state),
-              workspace.canUseMessageOnly(in: source, attached: attached),
-              workspace.canUseMessageOnly(in: chat, attached: attached),
-              let selection = workspace.turnSelections[source], selection.isolatedComparison,
-              baseline.matches(selection), selection.preferenceRevision == workspace.state.settings.preferenceRevision,
-              selection.modelID == route.modelID, selection.connectionID == route.connectionID,
-              selection.credentialRevision == route.credentialRevision,
-              let current = workspace.state.chats.first(where: { $0.id == chat }), current.archivedAt == nil,
-              current.projectID == target.project,
-              message.utf8.elementsEqual(text.utf8), !message.trimmed.isEmpty else { return false }
-        let area = current.projectID.flatMap { id in workspace.state.projects.first { $0.id == id }?.areaID } ?? current.areaID
-        return area == target.area
+        target.permitsReadOnlyChecks(in: workspace, source: source, chat: chat, route: route,
+                                     attached: attached, baseline: baseline, localHost: localHost) &&
+            workspace.turnSelections[source]?.isolatedComparison == true &&
+            message.utf8.elementsEqual(text.utf8) && !message.trimmed.isEmpty
     }
 }
 
@@ -118,6 +111,18 @@ struct ChatComparisonReviewSheet: View {
         _draft = ViewState(initialValue: review.draft)
     }
 
+    private var requestSummary: String {
+        let count = draft.separateChecks ? ccText(
+            "3 requests, or 4 if coordination is needed while one check is pending.",
+            "正常完成共 3 次请求。如需协调等待中的另一项，共 4 次。") : ccText(
+            "2 requests if the main model works alone, or up to 5 in total with two subtasks.",
+            "由主模型独立完成时共请求 2 次，分给两项子任务时合计最多 5 次。")
+        let cost = review.target.route.kind.isLocal ? "" : ccText(
+            " Requests to this cloud model may count toward your plan or incur charges.",
+            "请求同一云端模型可能占用额度或产生费用。")
+        return count + cost + ccText(" No other sources will be queried.", "本次不检索其他来源。")
+    }
+
     var body: some View {
         let multiline = draft.originals.contains { $0.contains(where: \.isNewline) }
         let ready = (!multiline || reviewedContinuations) && ChatComparisonGrant(review, edited: draft) != nil
@@ -128,11 +133,7 @@ struct ChatComparisonReviewSheet: View {
                 .fixedSize(horizontal: false, vertical: true)
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text(verbatim: draft.separateChecks ? ccText(
-                        "3 requests, or 4 if coordination is needed while one check is pending. This cloud model may use plan allowances or incur charges. No other sources will be queried.",
-                        "正常完成共 3 次请求。如需协调等待中的另一项，共 4 次。请求同一云端模型可能占用额度或产生费用。本次不检索其他来源。") : ccText(
-                        "This cloud model receives 2 requests if it works alone, or up to 5 in total with two subtasks. Requests may count toward your plan or incur charges. No other sources will be queried.",
-                        "由主模型独立完成时共请求 2 次，分给两项子任务时合计最多 5 次。请求同一云端模型可能消耗用量或产生费用。本次不会额外检索其他来源。"))
+                    Text(verbatim: requestSummary)
                         .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                     ForEach(draft.originals.indices, id: \.self) { index in
                         let name = "I\(index + 1)"

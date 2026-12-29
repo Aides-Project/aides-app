@@ -37,6 +37,7 @@ enum ChatRoutes: String {
         case selected = "selected-messages"
         case messageOnly = "message-only"
         case comparison = "comparison-v2"
+        case shared = "shared-checks"
         case followUp = "follow-ups"
         case withdrawFollowUp = "withdraw-follow-up"
     }

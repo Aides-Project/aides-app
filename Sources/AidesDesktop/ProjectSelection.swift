@@ -65,8 +65,8 @@ extension Workspace {
     /// Check both against the live draft, including changes from another window.
     func selectedMaterialIssue(_ selection: TurnSelection?, in draft: UUID, attached: Bool) -> String? {
         if selection?.subagents == true, !canUseMessageOnly(in: draft, attached: attached) {
-            return ccText("Remove attachments, device targets and project checks or turn off cloud subtasks.",
-                          "请移除附件、设备目标和项目检查，或关闭云端子任务。")
+            return ccText("Remove attachments, device targets and project checks or turn off subtasks.",
+                          "请移除附件、设备目标和项目检查，或关闭子任务。")
         }
         guard let selection, selection.selectedOnly == true else { return nil }
         if projectSelections[draft] != nil {

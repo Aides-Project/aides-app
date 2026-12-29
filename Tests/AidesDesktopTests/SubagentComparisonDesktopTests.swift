@@ -17,9 +17,9 @@ struct SubagentComparisonDesktopTests {
     Quote B: 30 seats, total 510.
     """
 
-    private func isolated(newChat: Bool = false,
+    private func isolated(newChat: Bool = false, local: Bool = false,
                           _ body: @MainActor (ComparisonDesktopPeer) async throws -> Void) async throws {
-        let peer = try ComparisonDesktopPeer(newChat: newChat)
+        let peer = try ComparisonDesktopPeer(newChat: newChat, local: local)
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [ComparisonDesktopTransport.self]
         config.urlCache = nil
@@ -32,7 +32,7 @@ struct SubagentComparisonDesktopTests {
         }
         try await ServerClient.$testSession.withValue(session) {
             let cursor = SyncCursor(workspaceID: UUID(), generation: UUID(), position: 0)
-            try peer.workspace.activateTestPeer(.init(state: peer.state, cursor: cursor, progress: []), device: peer.device)
+            try peer.workspace.activateTestPeer(.init(state: peer.state, cursor: cursor, progress: []), device: peer.device, local: local)
             peer.workspace.files.stop()
             try await body(peer)
         }
@@ -321,17 +321,25 @@ struct SubagentComparisonDesktopTests {
     var state: AppState
     var outcome = Outcome.ok
     var acceptWhole = false
+    var acceptShared = false
+    var acceptPlain = false
     var submissions = [Submission]()
     var opening: String?
     var messagePaths = [String]()
     var bodies = [String]()
 
-    init(newChat: Bool) throws {
+    init(newChat: Bool, local: Bool) throws {
         var initial = AppState()
-        let connection = CloudPreviewData.save(.chatGPTSubscription, to: &initial)
-        let enabled = initial.enableCloudConnection(connection)
-        try #require(enabled)
-        let profile = try #require(initial.chatModels.first { $0.connectionID == connection })
+        let profile: ModelProfile
+        if local {
+            profile = ModelProfile(name: "Synthetic local", kind: .mlx, endpoint: "", model: "fixture", downloadAvailable: true)
+            initial.models.append(profile)
+        } else {
+            let connection = CloudPreviewData.save(.chatGPTSubscription, to: &initial)
+            let enabled = initial.enableCloudConnection(connection)
+            try #require(enabled)
+            profile = try #require(initial.chatModels.first { $0.connectionID == connection })
+        }
         var room = Chat(title: "Comparison", role: .task)
         room.modelID = profile.id
         initial.chats = newChat ? [] : [room]
@@ -353,14 +361,43 @@ struct SubagentComparisonDesktopTests {
         return ChatComparisonReview(draft: draft, target: target, approval: workspace.submissionApproval(for: chat),
             recipient: model.name + "\n" + state.billingLabel(for: model), supportsSeparateChecks: supported,
             selection: ChatReviewBaseline(selection),
-            originalDigest: ChatComparisonReview.digest(original))
+            originalDigest: ChatComparisonReview.digest(original), localHost: workspace.isLocalMode)
     }
 
     func send(_ grant: ChatComparisonGrant, text: String? = nil, first: Bool = false) async -> Bool {
         var approval = workspace.submissionApproval(for: chat)
         approval.comparison = grant
         return await workspace.send(text ?? grant.text, in: chat.id, modelID: model.id,
-                                    approveCloud: true, draftID: first ? chat.id : nil, approval: approval)
+                                    approveCloud: !model.kind.isLocal, draftID: first ? chat.id : nil, approval: approval)
+    }
+
+    func prepareShared(_ text: String, version: Int? = 1, documents: [UUID] = [],
+                       guardState: ComparisonDraftGuard = .init(),
+                       hostLocal: Bool? = nil) throws -> ChatSharedSubagentReview? {
+        let target = try #require(ChatTurnTarget(workspace, chat: chat, model: model))
+        let items = documents.map { TurnOption($0, .reference, "Brief", "Synthetic", eligible: true) }
+        var options = ContextOptions(revision: 7, items: items)
+        options.subagentVersion = 1
+        options.sharedSubagentVersion = version
+        var selection = target.initialSelection(7)
+        selection.lookup = true
+        selection.subagents = true
+        selection.documents = documents
+        selection.approved = documents
+        workspace.turnSelections[chat.id] = selection
+        workspace.chatRoutesSeen[chat.id] = target.route
+        return ChatSharedSubagentReview(original: text, target: target, approval: workspace.submissionApproval(for: chat),
+            selection: selection, options: options,
+            recipient: model.name + "\n" + state.billingLabel(for: model),
+            localHost: hostLocal ?? workspace.isLocalMode, protection: guardState)
+    }
+
+    func sendShared(_ review: ChatSharedSubagentReview, text: String? = nil, first: Bool = false) async -> Bool {
+        var approval = review.approval
+        approval.shared = ChatSharedSubagentGrant(review)
+        acceptShared = true
+        return await workspace.send(text ?? review.original.trimmed, in: chat.id, modelID: model.id,
+                                    approveCloud: !model.kind.isLocal, draftID: first ? chat.id : nil, approval: approval)
     }
 
     func receive(_ path: String, _ body: Data) throws -> Int {
@@ -371,7 +408,7 @@ struct SubagentComparisonDesktopTests {
             state.chats.append(chat)
         } else {
             messagePaths.append(path)
-            let action = acceptWhole ? "message-only" : "comparison-v2"
+            let action = acceptWhole ? "message-only" : acceptShared ? "shared-checks" : acceptPlain ? "messages" : "comparison-v2"
             guard path == "/api/v1/chats/\(chat.id.uuidString)/\(action)" else { return 404 }
             let input = try AppJSON.decoder().decode(Submission.self, from: body)
             submissions.append(input)
@@ -444,6 +481,239 @@ private final class ComparisonDesktopTransport: URLProtocol, @unchecked Sendable
 }
 
 extension SubagentComparisonDesktopTests {
+    @Test(arguments: [false, true], [false, true])
+    func sharedChecksUseAReviewBoundToTheExactQuestionAndSelectedDocuments(_ local: Bool, _ first: Bool) async throws {
+        try await isolated(newChat: first, local: local) { peer in
+            let text = "  Find the launch date in the approved material for Cedar85. \n"
+            let docs = [UUID(), UUID()]
+            let review = try #require(try peer.prepareShared(text, documents: docs))
+            let workspace = peer.workspace
+            let id = peer.chat.id
+            let menu = try #require(workspace.turnSelections[id])
+            #expect(menu.sharedSubagentInput == nil && peer.bodies.isEmpty)
+            if first {
+                let creation = ChatRequest.opening(text, in: peer.chat, id: id, selection: menu, attached: false)
+                #expect(!creation.automaticallyTitle)
+                let created = await workspace.createChat(creation)
+                try #require(created == id)
+                let wire = try #require(peer.opening)
+                #expect(!wire.contains("Cedar85") && !wire.contains("sharedSubagentInput"))
+            }
+            #expect(await !workspace.send(text.trimmed, in: id, modelID: peer.model.id, approveCloud: !local))
+            #expect(await !peer.sendShared(review, text: text.trimmed + " Edited.", first: first))
+            workspace.chatRoutesSeen[id] = nil
+            #expect(await !peer.sendShared(review, first: first))
+            workspace.chatRoutesSeen[id] = review.target.route
+            let other = Chat(title: "Another", role: .task)
+            workspace.state.chats.append(other)
+            var switched = review.approval
+            switched.shared = ChatSharedSubagentGrant(review)
+            #expect(await !workspace.send(text.trimmed, in: other.id, modelID: peer.model.id,
+                                          approveCloud: !local, draftID: id, approval: switched))
+            workspace.state.chats.removeLast()
+            workspace.turnSelections[id]?.approved = [docs[0]]
+            #expect(await !peer.sendShared(review, first: first))
+            workspace.turnSelections[id] = menu
+            workspace.turnSelections[id]?.sharedSubagentInput = SharedSubagentInput(text.trimmed)
+            #expect(await !peer.sendShared(review, first: first))
+            workspace.turnSelections[id] = menu
+            #expect(peer.messagePaths.isEmpty)
+            try #require(await peer.sendShared(review, first: first))
+            let input = try #require(peer.submissions.first)
+            #expect(input.text.utf8.elementsEqual(text.trimmed.utf8))
+            #expect(input.selection.sharedSubagentInput?.matches(input.text) == true)
+            #expect(input.selection.sharedSubagentInput?.matches(input.text + " more") == false)
+            #expect(input.selection.subagents == true && input.selection.lookup && input.selection.delivery == nil)
+            #expect(input.selection.approved == docs && input.selection.documents == docs)
+            #expect(input.expectedRoute == review.target.route && input.approveCloud == !local)
+            #expect(peer.messagePaths == ["/api/v1/chats/\(id.uuidString)/shared-checks"])
+            #expect(ChatRoutes.threads.path(.shared, in: id) == ["threads", id.uuidString, "shared-checks"])
+            #expect(workspace.turnSelections[id] == nil)
+            #expect(await !peer.sendShared(review))
+            #expect(peer.messagePaths.count == 1)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func originalLimitsProtectedDraftsAndHostCapabilitiesVetoWholeSharing(_ local: Bool) async throws {
+        try await isolated(local: local) { peer in
+            let question = "Check the order total."
+            for version in [nil, 0, 2] as [Int?] {
+                let unsupported = try peer.prepareShared(question, version: version)
+                #expect(unsupported == nil)
+            }
+            for restricted in [original, "The planner must not receive these prices.",
+                               "Only the second reviewer may read this.", "Do not delegate."] {
+                let blocked = try peer.prepareShared(restricted)
+                #expect(blocked == nil)
+            }
+            let localOnly = "Local processing only. Check the order total."
+            try #require(CloudDeliveryRestriction.applies(to: localOnly))
+            let otherMac = try peer.prepareShared(localOnly, hostLocal: false)
+            #expect(otherMac == nil)
+            let current = try peer.prepareShared(localOnly)
+            #expect((current != nil) == local)
+            var guardState = ComparisonDraftGuard()
+            let regular = try #require(try peer.prepareShared(question))
+            var approval = regular.approval
+            approval.shared = ChatSharedSubagentGrant(regular)
+            #expect(guardState.accepts(approval, original: question))
+            #expect(!guardState.accepts(approval, original: question + " "))
+            guardState.restore(.init(text: original, withheld: [2]))
+            #expect(!guardState.accepts(approval, original: question))
+            let protected = try peer.prepareShared(question, guardState: guardState)
+            #expect(protected == nil && peer.bodies.isEmpty)
+            if let current { #expect(await peer.sendShared(current)) }
+        }
+    }
+
+    @Test func localOnlyTwoOriginalsStillUseSeparateProjection() async throws {
+        try await isolated(local: true) { peer in
+            let localOnly = "仅本机。\n" + original
+            let review = try peer.review(localOnly)
+            var draft = review.draft
+            draft.withholdAll()
+            let grant = try #require(ChatComparisonGrant(review, edited: draft))
+            try #require(grant.matchesOriginal(localOnly))
+            try #require(await peer.send(grant))
+            let input = try #require(peer.submissions.first)
+            #expect(!input.approveCloud && input.selection.sharedSubagentInput == nil)
+            #expect(input.selection.delivery == grant.delivery && !input.text.contains("Cedar719"))
+            #expect(peer.messagePaths == ["/api/v1/chats/\(peer.chat.id.uuidString)/comparison-v2"])
+        }
+    }
+
+    @Test func unrelatedSyncKeepsReviewWhileChangedSourcesRequireReviewAgain() async throws {
+        try await isolated { peer in
+            let text = "Check the order total."
+            let doc = UUID()
+            let review = try #require(try peer.prepareShared(text, documents: [doc]))
+            let menu = try #require(peer.workspace.turnSelections[peer.chat.id])
+            peer.workspace.state.revision += 1
+            let target = try #require(ChatTurnTarget(peer.workspace, chat: peer.chat, model: peer.model))
+            try #require(target != review.target)
+            func options(_ preview: String) -> ContextOptions {
+                let item = TurnOption(doc, .reference, "Brief", preview, eligible: true)
+                var result = ContextOptions(revision: 7, items: [item])
+                result.subagentVersion = 1
+                result.sharedSubagentVersion = 1
+                return result
+            }
+            let same = options("Synthetic")
+            #expect(review.matches(target: target, original: text, selection: menu, options: same))
+            #expect(!review.matches(target: target, original: text + " ", selection: menu, options: same))
+            #expect(!review.matches(target: target, original: text, selection: menu, options: options("Updated")))
+            var cleared = menu
+            cleared.approved = []
+            #expect(!review.matches(target: target, original: text, selection: cleared, options: same))
+            #expect(peer.bodies.isEmpty)
+        }
+    }
+
+    @Test(arguments: ["Do not delegate. Check the order total.", "Do not delegate.\nQuote A: 1\nQuote B: 2"])
+    func explicitRefusalNeedsDirectConfirmationAndNeverApprovesSubtasks(_ text: String) async throws {
+        try await isolated { peer in
+            if text.contains("Quote") {
+                try #require(ComparisonDraft.inline(text) != nil)
+                guard case .pair = ChatCheckReview("Check the total.\nQuote A: 1\nQuote B: 2") else {
+                    Issue.record("The ordinary pair lost its separate review.")
+                    return
+                }
+            }
+            guard case .direct = ChatCheckReview(text) else {
+                Issue.record("A refusal must not open an unusable sharing editor.")
+                return
+            }
+            let shared = try peer.prepareShared(text)
+            #expect(shared == nil)
+            let id = peer.chat.id
+            let target = try #require(ChatTurnTarget(peer.workspace, chat: peer.chat, model: peer.model))
+            var seen = peer.workspace.submissionApproval(for: peer.chat)
+            var protected = ComparisonDraftGuard()
+            protected.restore(.init(text: text, withheld: [0]))
+            let review = try #require(ChatWholeReview(guardID: protected.id, original: text, target: target, approval: seen,
+                selection: peer.workspace.turnSelections[id], recipient: peer.model.name, localHost: false,
+                previouslyWithheld: protected.copy(text).withheld))
+            if text.contains("Quote") { #expect(review.withheldRanges.count == 1) }
+            #expect(!protected.accepts(seen, original: text))
+            // Closing the delegation control or cancelling the sheet does
+            // not release an original restored from this window.
+            peer.workspace.turnSelections[id]?.subagents = nil
+            #expect(!protected.accepts(seen, original: text))
+            let afterClosing = try #require(ChatWholeReview(guardID: protected.id, original: text, target: target,
+                approval: seen, selection: peer.workspace.turnSelections[id], recipient: peer.model.name, localHost: false,
+                previouslyWithheld: protected.copy(text).withheld))
+            #expect(peer.bodies.isEmpty)
+            let options = ContextOptions(revision: 7, items: [], supportsMessageOnly: true)
+            if text.contains("Quote") {
+                seen.whole = try #require(ChatWholeGrant(afterClosing, options: options))
+            } else {
+                peer.workspace.turnSelections[id]?.subagents = true
+                seen.whole = try #require(ChatWholeGrant(review, options: options))
+            }
+            #expect(protected.accepts(seen, original: text))
+            peer.acceptWhole = true
+            try #require(await peer.workspace.send(text, in: id, modelID: peer.model.id, approveCloud: true, approval: seen))
+            let sent = try #require(peer.submissions.first)
+            #expect(sent.selection.messageOnly == true && sent.selection.subagents != true)
+            #expect(sent.selection.sharedSubagentInput == nil && sent.selection.delivery == nil)
+        }
+    }
+
+    @Test func sharedRetryKeepsItsIdentityAndRejectsAnUnsupportedHost() async throws {
+        try await isolated { peer in
+            let text = "Check the order total."
+            let review = try #require(try peer.prepareShared(text))
+            let id = peer.chat.id
+            peer.outcome = .timeout
+            #expect(await !peer.sendShared(review))
+            #expect(peer.workspace.pendingComparison(in: id))
+            #expect(peer.workspace.turnSelections[id]?.sharedSubagentInput == nil)
+            let changed = try #require(try peer.prepareShared(text + " Revised."))
+            #expect(await !peer.sendShared(changed))
+            #expect(peer.submissions.count == 1)
+            let renewed = try #require(try peer.prepareShared(text))
+            peer.outcome = .ok
+            try #require(await peer.sendShared(renewed))
+            #expect(peer.submissions.count == 2 && Set(peer.submissions.map(\.requestID)).count == 1)
+            #expect(Set(peer.messagePaths).count == 1)
+        }
+        try await isolated { peer in
+            let review = try #require(try peer.prepareShared("Check the order total."))
+            peer.outcome = .unsupported
+            #expect(await !peer.sendShared(review))
+            #expect(peer.workspace.error == ChatSharedSubagentReview.unsupported)
+            #expect(peer.messagePaths == ["/api/v1/chats/\(peer.chat.id.uuidString)/shared-checks"])
+            #expect(peer.workspace.turnSelections[peer.chat.id]?.sharedSubagentInput == nil)
+        }
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func ordinaryLookupAddsOnlyTheKnownLegacyLocalVeto(_ local: Bool, _ legacy: Bool) async throws {
+        try await isolated(local: local) { peer in
+            let target = try #require(ChatTurnTarget(peer.workspace, chat: peer.chat, model: peer.model))
+            var selection = target.initialSelection(7)
+            selection.lookup = true
+            let id = peer.chat.id
+            peer.workspace.turnSelections[id] = selection
+            peer.workspace.chatRoutesSeen[id] = target.route
+            var options = ContextOptions(revision: 7, items: [])
+            options.subagentVersion = 1
+            if !legacy { options.sharedSubagentVersion = 1 }
+            var approval = peer.workspace.submissionApproval(for: peer.chat)
+            approval.declineLegacyLocalChecks(target: target, options: options, selection: selection)
+            peer.acceptPlain = true
+            try #require(await peer.workspace.send("Check the order total.", in: id, modelID: peer.model.id,
+                                                   approveCloud: !local, approval: approval))
+            let input = try #require(peer.submissions.first)
+            if local && legacy { selection.subagents = false }
+            #expect(ChatReviewBaseline(selection).matches(input.selection))
+            #expect(peer.messagePaths == ["/api/v1/chats/\(id.uuidString)/messages"])
+        }
+    }
+}
+
+extension SubagentComparisonDesktopTests {
     /// A native, nonactivating window captures just this test's content.
     /// The only actions are on the real scope choice and confirmation in
     /// that window. There is no global keyboard, mouse or screen access.
@@ -461,9 +731,16 @@ extension SubagentComparisonDesktopTests {
         let name = "synthetic.comparison." + UUID().uuidString
         let preferences = try #require(UserDefaults(suiteName: name))
         defer { preferences.removePersistentDomain(forName: name) }
+        // SwiftUI may resolve labels outside the localization task.
+        let defaults = UserDefaults.standard
+        let prior = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+        defer { defaults.setVolatileDomain(prior, forName: UserDefaults.argumentDomain) }
         let localization = DesktopLocalization(preferences: preferences)
         try await DesktopLocalization.$shared.withValue(localization) {
             for locale in [AppLanguage.simplifiedChinese, .english] {
+                var domain = prior
+                domain["aides.language"] = locale.rawValue
+                defaults.setVolatileDomain(domain, forName: UserDefaults.argumentDomain)
                 localization.language = locale
                 let zh = locale == .simplifiedChinese
                 let scheme = zh ? ColorScheme.light : .dark
@@ -559,11 +836,58 @@ extension SubagentComparisonDesktopTests {
                                 .font(type.uiFont(.body))
                             host.rootView = AnyView(screen)
                             try await settle { node("comparison-whole-confirm")?.isAccessibilityEnabled?() == true }
+                            let wholeConfirm = try #require(node("comparison-whole-confirm"))
+                            let label = zh ? "确认并发送全文" : "Confirm and send full text"
+                            #expect(wholeConfirm.accessibilityLabel?() == label || wholeConfirm.accessibilityTitle?() == label)
                             try snapshot("whole")
                             #expect(full == nil && peer.submissions.count == 1)
                             let back = try #require(node("comparison-whole-keep"))
                             try #require(back.accessibilityPerformPress?() == true)
                             #expect(full == nil && peer.submissions.count == 1)
+
+                            let question = zh ? "请核对两份清单里的交货日期。" : "Check the delivery date in both lists."
+                            let shared = try #require(try peer.prepareShared(question))
+                            var confirmed: ChatSharedSubagentGrant?
+                            var cancelled = false
+                            @MainActor func showShared(_ current: Bool) {
+                                let content = ChatSharedSubagentReviewSheet(review: shared, current: current) { value in
+                                    confirmed = value
+                                    cancelled = value == nil
+                                }
+                                .frame(width: size.width, height: size.height)
+                                .background(DesktopSurface.content(in: scheme))
+                                .desktopColors().defaultAppStorage(preferences)
+                                .environment(\.desktopTypography, type)
+                                .environment(\.colorScheme, scheme)
+                                .environment(\.locale, L10n.locale)
+                                .font(type.uiFont(.body))
+                                host.rootView = AnyView(content)
+                            }
+                            showShared(false)
+                            try await settle { node("shared-checks-confirm")?.isAccessibilityEnabled?() == false }
+                            #expect(confirmed == nil && !cancelled && peer.submissions.count == 1)
+                            showShared(true)
+                            try await settle { node("shared-checks-confirm")?.isAccessibilityEnabled?() == true }
+                            let shareLabel = zh ? "仅本次允许按整条分工" : "Share the full message this time"
+                            let action = try #require(node("shared-checks-confirm"))
+                            #expect(action.accessibilityLabel?() == shareLabel || action.accessibilityTitle?() == shareLabel)
+                            try snapshot("shared")
+                            let cancel = try #require(node("shared-checks-cancel"))
+                            try #require(cancel.accessibilityPerformPress?() == true)
+                            try await settle { cancelled }
+                            #expect(confirmed == nil && peer.submissions.count == 1)
+                            showShared(true)
+                            try await settle { node("shared-checks-confirm")?.isAccessibilityEnabled?() == true }
+                            let allow = try #require(node("shared-checks-confirm"))
+                            try #require(allow.accessibilityPerformPress?() == true)
+                            try await settle { confirmed != nil }
+                            var approval = shared.approval
+                            approval.shared = confirmed
+                            peer.acceptShared = true
+                            try #require(await peer.workspace.send(question, in: peer.chat.id, modelID: peer.model.id,
+                                                                   approveCloud: true, approval: approval))
+                            #expect(peer.submissions.count == 2)
+                            #expect(peer.submissions.last?.selection.sharedSubagentInput?.matches(question) == true)
                         }
                     }
                 }
