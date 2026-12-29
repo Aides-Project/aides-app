@@ -385,6 +385,12 @@ extension TurnSession {
            !history.recalledGroup.isEmpty || RecallPolicy.direct(base.currentMessage.text).contains(
                 /决定|最后选|最后定|撤回|\b(?:choice|chose|decided|decision|withdrawn)\b/.ignoresCase()) {
             instructions += "\nChat excerpts may skip turns. For a decision, use the user's own words and account for later changes. A withdrawn choice stays open until the user decides again. If the current choice or its subject is unclear, ask for the relevant exchange. An assistant reply alone cannot confirm it."
+            // A single recalled pair lies strictly before the usual tail.
+            // Later exchanges are necessarily missing, regardless of how
+            // many times an assistant repeats a value in the visible tail.
+            if history.recalledGroup.count == 2 {
+                instructions += "\nOne earlier exchange was retrieved with a gap after it. It establishes only what was said then. If asked what still stands, require subsequent user confirmation or a relevant verified receipt. Otherwise report the historical wording as such, say later turns are missing, and invite the user to select the relevant part of this chat."
+            }
         }
         if !lookup, selected.contains(where: { $0.kind == .instruction }) {
             instructions += "\nWithin host rules, resolve conflicts in descending priority (current user request, Project default, Area default, workspace reply preference). Keep compatible requirements."
