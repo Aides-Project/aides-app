@@ -18,6 +18,8 @@ struct RecordRestriction: Equatable, Sendable {
     // Set only by a complete existence predicate. Its indefinite article
     // is part of the subject, never a requested page size.
     private(set) var existenceCheck = false
+    private(set) var requestedColumn: String?
+    private(set) var exactTitleRead = false
     // The same literal may be requested independently in two named tables.
     // Never collapse that request to whichever single binding is available.
     private(set) var targets = Set<SourceLocation>()
@@ -45,6 +47,8 @@ struct RecordRestriction: Equatable, Sendable {
             targets = lookup.locations
             existenceCheck = lookup.existence && !targets.isEmpty
             exactRecordCommand = lookup.complete && targets.count == 1
+            requestedColumn = lookup.column
+            exactTitleRead = lookup.scoped && !targets.isEmpty
             needsExactList = !value.isEmpty && targets.isEmpty
             return
         }
@@ -343,6 +347,8 @@ struct RecordRestriction: Equatable, Sendable {
         var locations = Set<SourceLocation>()
         var existence = false
         var complete = false
+        var column: String?
+        var scoped = false
     }
 
     private static func rowLookup(_ raw: String, direct: String, lists: [ComponentContextRead]) -> RowLookup? {
@@ -354,10 +360,33 @@ struct RecordRestriction: Equatable, Sendable {
         var existence = false
         let owners: (ComponentContextRead, String) -> Bool
         var complete = false
+        let read: TitleReadIntent?
+        switch TitleReadIntent.parse(raw) {
+        case .notApplicable: read = nil
+        case .conflict: return RowLookup()
+        case .bound(let command): read = command
+        }
+        if let read {
+            complete = true
+            title = read.title
+            existence = read.presence
+            switch read.source {
+            case .localized(let noun):
+                names = [noun]
+                owners = { op, name in op.localListNoun == name }
+            case .named(let labels, let kind):
+                names = labels
+                owners = { op, name in
+                    guard Self.names(op, name) else { return false }
+                    guard let kind else { return true }
+                    guard let table = op.descriptor["execution"]?["collection"]?.text.lowercased() else { return false }
+                    return table == kind || table == kind + "s"
+                }
+            }
         // A single replacement can inherit the *table*, never the old
         // title. Both clauses must be self-contained, with a known output
         // field and no condition, second action, quote or incoming record.
-        if raw == direct, raw.utf8.count <= 1024,
+        } else if raw == direct, raw.utf8.count <= 1024,
            let edit = marked.wholeMatch(of: /\s*(?:原[来本先]?|之前|先前)(?:想|准备|打算)(?:看|读|查阅?)\s+([\p{L}\p{N}_-]{1,120})\s+那(?:篇|条|项|份|张)(\p{Han}{1,32})\s*[，,。]\s*(?:请)?改(?:成|为)?(?:查[看询]?|看|读[取]?)\s+([\p{L}\p{N}_-]{1,120})\s+的(\p{Han}{1,24}?)(?:吧)?[。！？]?\s*/) {
             guard edit.1 != edit.3 else { return RowLookup() }
             let noun = String(edit.2)
@@ -411,12 +440,13 @@ struct RecordRestriction: Equatable, Sendable {
             }
         } else { return nil }
 
-        var lookup = RowLookup(title: title, existence: existence, complete: complete)
+        var lookup = RowLookup(title: title, existence: existence, complete: complete, column: read?.column, scoped: read != nil)
         guard (1...2).contains(names.count), !names.contains("") else { return lookup }
         for name in names {
             let eligible = lists.filter { owners($0, name) }
             guard eligible.count == 1, let op = eligible.first,
                   op.effects == "read", !op.mutatingAction, op.listStringFields.contains("title"),
+                  lookup.column.map({ op.listFieldNames.contains($0) }) != false,
                   !op.listStringFields.contains("name"),
                   let fields = op.descriptor["input"]?["properties"],
                   fields["filter"]?["type"] == .string("object") || fields["where"]?["type"] == .string("array"),
@@ -660,9 +690,13 @@ struct RecordRestriction: Equatable, Sendable {
         // Extra predicates can manufacture an empty result even when
         // the requested item exists. Compare the complete selection.
         let selection = args.filter { !["limit", "offset", "fields", "revision"].contains($0.key) }
-        if existenceCheck {
+        if existenceCheck || exactTitleRead {
             guard (args["offset"] ?? .int(0)) == .int(0) else { return false }
-            if let fields = args["fields"], fields != .array([.string("title")]) { return false }
+            if let fields = args["fields"] {
+                guard existenceCheck || requestedColumn != nil else { return false }
+                let names = ["title"] + [requestedColumn].compactMap { $0 }.filter { $0 != "title" }
+                guard fields == .array(names.map(CJ.string)) else { return false }
+            }
         }
         if singleID {
             // DatasetQuery applies offset after filtering; skipping past
