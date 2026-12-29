@@ -7,6 +7,12 @@ import Foundation
 /// versions, without storing instructions, evidence or generated reports.
 struct SubagentDispatch: Codable, Equatable, Sendable {
     static let callsPerRun = 6
+
+    static func fits(_ input: ModelContext, model: ModelProfile) throws -> Bool {
+        let limit = min(16_000, ContextBudget(model: model, purpose: .lookup).limit)
+        return try ContextPurpose.estimatedCost(input.reviewableText()) <= limit
+    }
+
     let id: UUID?
     let round: Int
     let digest: String
@@ -82,8 +88,7 @@ struct SubagentDispatch: Codable, Equatable, Sendable {
 
 extension DispatchPolicy {
     func checkSubagentBudget() throws {
-        let limit = min(16_000, ContextBudget(model: model, purpose: .lookup).limit)
-        guard try ContextPurpose.estimatedCost(plan.input.reviewableText()) <= limit else {
+        guard try SubagentDispatch.fits(plan.input, model: model) else {
             throw ModelExecutionError.inputLimit
         }
     }

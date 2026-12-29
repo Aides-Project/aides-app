@@ -80,6 +80,57 @@ struct AdaptiveContextBudgetTests {
         }
     }
 
+    // Both one-passage hits fit with the baseline host instructions. Mixed
+    // widths exercise the local estimator without splitting either passage.
+    @Test(arguments: [false, true])
+    func comparisonGuidancePreservesBothLocalDocuments(_ compare: Bool) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let question = compare ? "Compare both documents. Which bridge clearance changed?" :
+            "Look up the bridge clearance codes in the project documents."
+        let prefix = "Bridge clearance" + String(repeating: " abc", count: 295) + String(repeating: "甲", count: 160)
+        let left = prefix + " CP37"
+        let right = prefix + " RX65"
+        let f = try LookupFixture(root, question: question, file: "Bridge East.md", contents: left)
+        let data = Data(right.utf8)
+        let update = LibraryDocument(binding: f.first.binding, name: "Bridge West.md", digest: LocalImport.digest(data), version: 1)
+        try data.write(to: f.registry.file(update.id))
+
+        var state = f.state
+        state.documents = [f.first, update]
+        var model = f.model
+        model.contextLength = 4096
+        state.app.models = [model]
+        var pin = ContextRequest(scope: f.pin.scope, deviceID: f.pin.deviceID, taskID: f.work.id,
+            origin: f.pin.origin, modelID: model.id, connectionID: nil, credentialRevision: nil,
+            preferenceRevision: 0, cutoff: state.app.revision, contextLength: 4096, attemptID: UUID())
+        try pin.freeze(work: f.work, model: model, in: state)
+        state.context.requests[f.work.id] = pin
+        let base = try ChatContextPreparation.prepare(work: f.work, model: model, snapshot: state)
+        var turn = try await TurnSession(pin, latest: fixedState(state), work: f.work, model: model,
+                                         registry: f.registry, base: base)
+        let docs: Set<UUID> = [f.first.id, update.id]
+        try #require(turn.verifiedIDs == docs)
+        try #require(turn.items.filter { $0.kind == .reference && !$0.required }.count == 2)
+        let reads = f.audit.physicalReads
+        let plan = try turn.plan(.reply, model: model)
+        let refs = plan.input.blocks.filter { $0.kind == .reference }
+        let complete = refs.count == 2 && Set(refs.map(\.text)) == Set([left, right])
+        #expect(complete)
+        #expect(Set(plan.trace.sources.filter { $0.kind == .reference }.map(\.location.id)) == docs)
+        #expect(plan.coverage.verified == 2 && plan.coverage.missing == 0)
+        #expect(plan.input.currentMessage.text == question)
+        #expect(ContextBudget(model: model, purpose: .reply).accommodates(plan.input))
+        #expect(f.audit.physicalReads == reads)
+        if compare {
+            #expect(plan.input.applicationInstructions.contains(ComparisonGuidance.briefAnswer))
+            #expect(plan.input.applicationInstructions.contains("evidence for each side"))
+        } else {
+            #expect(plan.input.applicationInstructions == base.applicationInstructions)
+        }
+        try plan.dependencies.validate(pin, state: state, registry: f.registry)
+    }
+
     /// Same authorized candidates in alternating order. Only the comparison
     /// signal differs. Time fitting and simulated trims separately from I/O.
     private func measure(_ turn: TurnSession, in budget: ContextBudget, final: ContextPlan,
