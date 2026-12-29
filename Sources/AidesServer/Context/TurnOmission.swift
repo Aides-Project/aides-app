@@ -283,6 +283,10 @@ struct TurnOmission {
 
     private static let names = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth"]
 
+    static func namedOrdinal(_ raw: Substring) -> Int? {
+        names.firstIndex(of: String(raw)).map { $0 + 1 }
+    }
+
     /// An explicit transformation has a source even if the result has no
     /// words in common with it. Only a complete, single-operand request
     /// qualifies. An example, extra user content or a new subject does not.
@@ -296,7 +300,7 @@ struct TurnOmission {
         if let match = body.wholeMatch(of: /(?:please )?(?:summari[sz]e|paraphrase|rephrase|rewrite|translate|repeat) (?:the )?(?:(?:answer|reply|text|message) (?:from|in|to) )?(?:(?:turn|exchange|message) (?:number )?#?([0-9]+)|([a-z]+|[0-9]+(?:st|nd|rd|th)) (?:turn|exchange|message))[.!]?/) {
             if let digits = match.1 { return Int(digits) }
             guard let name = match.2 else { return nil }
-            if let i = names.firstIndex(of: String(name)) { return i + 1 }
+            if let n = namedOrdinal(name) { return n }
             return Int(name.dropLast(2))
         }
         if let match = body.wholeMatch(of: /请?(?:总结|概括|复述|改写|翻译)(?:一下)?第\s*([0-9一二两三四五六七八九十]+)\s*(?:轮|回合|条消息)(?:的?(?:答复|回答|回复|内容|对话))?[。！]?/) {

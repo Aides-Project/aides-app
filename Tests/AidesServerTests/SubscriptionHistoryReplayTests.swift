@@ -1312,6 +1312,59 @@ struct SubscriptionHistoryReplayTests {
         }
     }
 
+    @Test func aChoiceAndItsLaterDispositionReachTheSameRecipient() async throws {
+        let filler = Array(repeating: ["Give a prime.", "Seven."], count:3)
+        let chinese = [["竹溪书店的墙色暂定蓝色。", "收到。"], ["竹溪书店的墙色最后选绿色。", "收到。"]]
+        let english = [["At Maple Books, I chose blue for the wall paint.", "OK."],
+                       ["At Maple Books, I chose green for the wall paint.", "OK."]]
+        let cases = [
+            ("竹溪书店的墙色决定不变。", "竹溪书店的墙色决定撤回。"),
+            ("竹溪书店关于墙色的决定不变。", "竹溪书店关于墙色的决定撤回。"),
+            ("第2轮定下的墙色方案不变。", "第2轮定下的墙色方案撤回。"),
+            ("保留第二轮关于墙色的决定。", "撤销第二轮关于墙色的决定。"),
+            ("Keep my wall paint choice from turn 2.", "Withdraw my wall paint choice from turn 2."),
+            ("My wall paint decision from the second turn stands.",
+             "My wall paint decision from the second turn is withdrawn.")
+        ]
+        for (i, pair) in cases.enumerated() {
+            var inputs = Set<String>()
+            for update in [pair.0, pair.1] {
+                let zh = update.contains("墙色")
+                let turns = (zh ? chinese : english) + filler + [[update, "OK."]] + filler + filler + filler
+                let ask = zh ? "请核对竹溪书店的墙色，最后我本人定的是哪一个？" :
+                    "Check my final choice of wall paint for Maple Books."
+                let story = Story(id:.number(i), turns:turns, ask:ask, peer:true)
+                let data = try await replay(story, window:32768, text:true, lookup:true)
+                let row = try #require(JSONSerialization.jsonObject(with:data) as? [String:Any])
+                #expect(row["earlierGroup"] as? [Int] == [0,1,2,3,10,11], "case \(i)")
+                #expect(row["executionWireMatches"] as? Bool == true && row["ok"] as? Bool == true)
+                #expect(row["calls"] as? Int == 1)
+                let input = try #require(row["input"] as? [[String:Any]])
+                let letters = input.filter { $0["role"] as? String == "user" }.compactMap { $0["content"] as? String }
+                #expect(Array(letters.prefix(3)) == [turns[0][0], turns[1][0], update])
+                inputs.insert(letters.joined(separator:"\n"))
+            }
+            #expect(inputs.count == 2, "case \(i)")
+        }
+    }
+
+    @Test func anOrdinalNeedsTheOriginalChoiceOfTheSameField() async throws {
+        let first = [["At Autumn Press, I chose silver for the book cover.", "OK."],
+                     ["At Autumn Press, I chose blue for the book cover.", "OK."]]
+        let filler = Array(repeating: ["Give a number.", "Four."], count:3)
+        let others = ["Withdraw my book cover choice from turn 3.", "Keep my book cover artwork choice from turn 2.",
+                      "The editor said my book cover choice from turn 2 stands.",
+                      "Translate “Withdraw my book cover choice from turn 2.”", "Should I withdraw my choice from turn 2?"]
+        for (i, line) in others.enumerated() {
+            let turns = first + filler + [[line, "Withdraw my book cover choice from turn 2."]] + filler + filler + filler
+            let story = Story(id:.number(i), turns:turns, ask:"Check my final choice of book cover for Autumn Press.", peer:true)
+            let data = try await replay(story, window:32768, text:false, lookup:true)
+            let row = try #require(JSONSerialization.jsonObject(with:data) as? [String:Any])
+            #expect(row["earlierGroup"] as? [Int] == [0,1,2,3], "case \(i)")
+            #expect(row["executionWireMatches"] as? Bool == true && row["ok"] as? Bool == true)
+        }
+    }
+
     @Test func aSharedLongFieldDoesNotProveTheOwner() async throws {
         let pair = [["At Cedar Theatre, I chose silver for the main stage curtain.", "OK."],
                     ["At Cedar Theatre, I chose blue for the main stage curtain.", "OK."]]
