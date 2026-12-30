@@ -60,15 +60,33 @@ struct WorkspaceNavigator: Sendable {
 
     init(snapshot: Snapshot) { self.snapshot = snapshot }
 
+    private struct CatalogFilter: Sendable {
+        enum Field: String, CaseIterable { case area, project, title }
+
+        let field: Field
+        let text: String
+
+        func matches(_ entry: Entry) -> Bool {
+            let value: String? = switch field {
+            case .area: entry.area
+            case .project: entry.project
+            case .title: entry.title
+            }
+            return value?.range(of: text, options: [.literal, .caseInsensitive]) != nil
+        }
+    }
+
     /// The signed offset and page shape stay on the host. A caller can
     /// resume an issued step once, but cannot construct a cursor.
     private struct Page: Sendable {
         let owner: String
         let first, byte, limit, bytes: Int
+        var filter: CatalogFilter?
 
         func token(binding: String, step: Int, state: ServerState) throws -> String {
-            let digest = try TaskBasis.fingerprint([binding, owner, String(first), String(byte),
-                                                    String(limit), String(bytes), String(step)])
+            var parts = [binding, owner, String(first), String(byte), String(limit), String(bytes), String(step)]
+            if let filter { parts += [filter.field.rawValue, filter.text] }
+            let digest = try TaskBasis.fingerprint(parts)
             return try WorkspaceSourceAuth(state).cursor(offset: first, digest: digest)
         }
     }
@@ -112,6 +130,14 @@ struct WorkspaceNavigator: Sendable {
             return Page(owner: handle, first: n - 1, byte: 0, limit: limit, bytes: bytes)
         }
         let limit = try count("limit", 1...40, 20)
+        if action == "filter_catalog", native {
+            guard fields.count == 2, let name = fields["field"]?.stringValue,
+                  let field = CatalogFilter.Field(rawValue: name), let text = fields["text"]?.stringValue,
+                  (1...256).contains(text.utf8.count), text.contains(where: { !$0.isWhitespace }),
+                  !text.contains(where: \.isNewline) else { throw Failure.proposal }
+            return Page(owner: action, first: 0, byte: 0, limit: limit, bytes: 0,
+                        filter: CatalogFilter(field: field, text: text))
+        }
         if action == "chats" {
             guard fields.count == 1, let group = fields["area"]?.stringValue,
                   areas.contains(group) else { throw Failure.proposal }
@@ -129,7 +155,12 @@ struct WorkspaceNavigator: Sendable {
                 seen.insert(entry.group).inserted ? Item(group: entry.group, area: entry.area) : nil
             }
         } else {
-            rows = snapshot.entries.filter { page.owner == "catalog" || $0.group == page.owner }.map {
+            // Filter within the approved snapshot before pagination. The
+            // original handle, ordering and message positions stay stable.
+            rows = snapshot.entries.filter { entry in
+                if let filter = page.filter { return filter.matches(entry) }
+                return page.owner == "catalog" || entry.group == page.owner
+            }.map {
                 Item(group: $0.group, area: $0.area, chat: $0.handle, project: $0.project,
                      title: $0.title, messages: $0.sources.count)
             }
@@ -142,7 +173,7 @@ struct WorkspaceNavigator: Sendable {
         }
         let offset = page.first + result.items.count
         if offset < rows.count { return (offset, 0) }
-        finishedIndex.insert(page.owner)
+        if page.filter == nil { finishedIndex.insert(page.owner) }
         return nil
     }
 
@@ -222,7 +253,8 @@ struct WorkspaceNavigator: Sendable {
             next = try directory(page, result: &result)
         }
         if let (first, byte) = next {
-            let cursor = Page(owner: page.owner, first: first, byte: byte, limit: page.limit, bytes: page.bytes)
+            let cursor = Page(owner: page.owner, first: first, byte: byte, limit: page.limit, bytes: page.bytes,
+                              filter: page.filter)
             continued[step] = (cursor, try cursor.token(binding: snapshot.binding, step: step, state: state))
             result.next = true
         }
@@ -277,6 +309,9 @@ extension WorkspaceNavigator {
         if remaining > 0, available > 0, LookupLimits.permitsCall(after: groups.count) {
             add("catalog", "List approved chats across areas. Limit 1-40.", ["limit": count])
             add("areas", "List approved areas. A missing name means unassigned. Limit 1-40.", ["limit": count])
+            add("filter_catalog", "Find approved chats by literal substring, ignoring case. Choose area, project or title. Text 1-256 UTF-8 bytes, limit 1-40. Filtered results never establish full catalog coverage.",
+                ["field": options(Set(CatalogFilter.Field.allCases.map(\.rawValue))),
+                 "text": .object(["type": .string("string")]), "limit": count])
             if !areas.isEmpty {
                 add("chats", "List approved chats in a displayed area. Limit 1-40.",
                     ["area": options(areas), "limit": count])
