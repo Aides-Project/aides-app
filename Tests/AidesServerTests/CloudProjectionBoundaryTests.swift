@@ -78,7 +78,7 @@ struct CloudProjectionBoundaryTests {
                 } else { text = "Checked [R1]" }
             } else if lookup && n == 1 {
                 let handle = try #require(wire.firstMatch(of: /o1-[0-9a-fA-F]{8}/)?.output)
-                text = #"{"requests":[{"op":"read_operation","handle":"\#(handle)","input":{"limit":1}}]}"#
+                text = #"{"requests":[{"op":"read_operation","handle":"\#(handle)","input":{"limit":1},"column":"title"}]}"#
             } else if lookup && n == 2 {
                 text = #"{"action":"answer"}"#
             } else { text = "Public response GW76." }
@@ -134,7 +134,7 @@ struct CloudProjectionBoundaryTests {
     func aSkillAndItsStorageAreSeparateOutboundChoices(_ mode: String) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
-        try await AgentScaleTests().install(1, enabled: 1, perPackage: 1, on: f, guidance: "METHOD-JUNIPER.", paged: true)
+        try await AgentScaleTests().install(1, enabled: 1, perPackage: 1, on: f, guidance: "METHOD-JUNIPER.", paged: true, titled: true)
         let (skill, connector) = try await f.service.store.update { state -> (UUID, UUID) in
             let skill = try #require(state.bindings?.firstIndex { $0.kind == .skill })
             let data = try #require(state.bindings?.firstIndex { $0.kind == .connector })

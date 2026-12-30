@@ -11,7 +11,7 @@ struct HomeOverviewScopeTests {
             let id = UUID()
             _ = try await f.service.createChat(.init(title: titles.indices.contains(index) ? titles[index] : "Parcel \(index)", role: .task, projectID: nil,
                                                       areaID: nil, id: id), deviceID: f.owner)
-            let input = NewMessage(text: "Private body F507", modelID: f.model.id, approveCloud: false,
+            let input = NewMessage(text: "Private body CHECK_PRIVATE_HOME_TASK_507", modelID: f.model.id, approveCloud: false,
                                    cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
                                    toolkitResourceID: nil, toolkitMailAccountID: nil)
             _ = try await f.service.message(in: id, input: input, deviceID: f.owner)
@@ -128,7 +128,7 @@ extension HomeOverviewScopeTests {
         #expect(first.nextScopeTurns?[id] == 0)
         #expect(first.conversations.first?.turns.first?.scopeQuery == action.scopeQuery)
         #expect(first.conversations.first?.turns.first?.question.contains("排队") == true)
-        #expect(!String(describing: first.conversations).contains("F507"))
+        #expect(!String(describing: first.conversations).contains("CHECK_PRIVATE_HOME_TASK_507"))
         let reopened = try await AidesService(host: f.service.host)
         let other = try await reopened.homeSnapshot(f.peer)
         #expect(other.conversations.isEmpty && other.nextScopeTurns == nil)

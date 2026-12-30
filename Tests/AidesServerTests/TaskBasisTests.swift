@@ -20,7 +20,7 @@ private struct TurnFixture {
     }
 
     @discardableResult
-    mutating func add(_ text: String, legacy: Bool = false) throws -> Run {
+    mutating func add(_ text: String, legacy: Bool = false, lookup: Bool = false) throws -> Run {
         let message = Message(text, role: .user)
         state.app.chats[0].messages.append(message)
         let chat = state.app.chats[0]
@@ -34,6 +34,12 @@ private struct TurnFixture {
             origin: message.id, modelID: model.id, connectionID: nil, credentialRevision: nil,
             preferenceRevision: 0, cutoff: cutoff)
         request.attemptID = UUID()
+        if lookup {
+            var grant = TurnSelection(revision: state.contextRevision ?? 0)
+            grant.lookup = true
+            grant.modelID = model.id
+            request.selection = grant
+        }
         if !legacy { try request.freeze(work: task, model: model, in: state) }
         state.context.requests[task.id] = request
         state.revise()
@@ -168,7 +174,9 @@ extension ComponentTests {
         var generic = f
         let plain = try generic.add("Check")
         #expect(generic.state.context.requests[plain.id]?.basis?.allows(doc) == false)
-        let task = try f.add("Check the library")
+        let nameAlone = try generic.add("Open Private.md")
+        #expect(generic.state.context.requests[nameAlone.id]?.basis?.documents.isEmpty == true)
+        let task = try f.add("Check the library", lookup: true)
         let basis = try #require(f.state.context.requests[task.id]?.basis)
         #expect(basis.allows(original, package: installed))
         #expect(basis.allows(doc))
@@ -178,7 +186,7 @@ extension ComponentTests {
         ambiguous.state.documents?.append(LibraryDocument(binding:doc.binding,name:"PRIVATE.md",digest:"new", version:1))
         let requested = try ambiguous.add("Open Private.md")
         #expect(ambiguous.state.context.requests[requested.id]?.basis?.documents.isEmpty == true)
-        let unique = try f.add("Open Private.md")
+        let unique = try f.add("Open Private.md", lookup: true)
         #expect(f.state.context.requests[unique.id]?.basis?.allows(doc) == true)
         var off = original
         off.enabled = false
