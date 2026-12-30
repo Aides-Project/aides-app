@@ -96,10 +96,21 @@ struct ChatContextPicker: View {
         return target.verifiedAgentTools(in: workspace, options: options)
     }
 
+    private func browseOffer(_ options: ContextOptions) -> AgentToolOffer? {
+        guard showAgentTools, origin == nil, reference == nil, requested == nil,
+              !choosingInterval, chat.role == .task, !workspace.hasRetiredName(in: chat.id),
+              selection.chatBrowse != nil || !selection.hasChoices else { return nil }
+        return target.verifiedChatBrowse(in: workspace, options: options)
+    }
+
     private var canUse: Bool {
         guard live, !choosingInterval, !workspace.isWorking, let options,
               selection.reviewedInterval == nil || !attached,
               checkedRevision == workspace.state.revision else { return false }
+        if let grant = selection.chatBrowse {
+            guard browseOffer(options) == grant.offer, target.reviewedChats(grant, in: workspace.state) != nil
+            else { return false }
+        }
         if let grant = selection.agentTools {
             guard toolChoiceCompatible, toolOffer(options) == grant.offer else { return false }
         }
@@ -329,7 +340,7 @@ struct ChatContextPicker: View {
         VStack(alignment: .leading, spacing: 10) {
             DesktopSectionHeader(L10n.text("Context for next message"))
             if let options, live, checkedRevision == workspace.state.revision {
-                if selection.agentTools == nil && !options.items.isEmpty && !selection.limitedToMessage &&
+                if !selection.stagesHostTools && !options.items.isEmpty && !selection.limitedToMessage &&
                     !choosingInterval && selection.reviewedInterval == nil { searchBar }
                 Form {
                     Section {
@@ -352,11 +363,16 @@ struct ChatContextPicker: View {
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
-                    if let offer = toolOffer(options) {
+                    if let offer = browseOffer(options) {
+                        ChatBrowseSection(workspace: workspace, target: target, offer: offer,
+                            compatible: workspace.canUseMessageOnly(in: chat.id, attached: attached) &&
+                                workspace.draftApprovals[chat.id] == nil, selection: $selection)
+                    }
+                    if selection.chatBrowse == nil, let offer = toolOffer(options) {
                         ChatAgentToolSection(offer: offer, host: workspace.deviceName,
                                              compatible: toolChoiceCompatible, selection: $selection)
                     }
-                    if selection.agentTools == nil && (selection.reviewedInterval != nil || choosingInterval ||
+                    if !selection.stagesHostTools && (selection.reviewedInterval != nil || choosingInterval ||
                        (model.kind == .chatGPT && options.supportsReviewedInterval == true &&
                         !attached && origin == nil && reference == nil && !workspace.nameDrafts.contains(chat.id) &&
                         ChatHistoryReview.mayReviewInterval(selection) &&
@@ -366,11 +382,11 @@ struct ChatContextPicker: View {
                             allowsShort: options.supportsShortInterval == true,
                             allowsStart: options.supportsConfirmedStart == true, selection: $selection, choosing: $choosingInterval)
                     }
-                    if selection.agentTools == nil && !choosingInterval && selection.reviewedInterval == nil &&
+                    if !selection.stagesHostTools && !choosingInterval && selection.reviewedInterval == nil &&
                         origin == nil && selection.preferredName == nil && !workspace.nameDrafts.contains(chat.id) {
                         messageOnlySection(options)
                     }
-                    if selection.agentTools == nil && !choosingInterval && selection.reviewedInterval == nil &&
+                    if !selection.stagesHostTools && !choosingInterval && selection.reviewedInterval == nil &&
                         !selection.limitedToMessage && !workspace.nameDrafts.contains(chat.id) {
                         if selection.selectedOnly == true || selection.hasSelectedMaterial(attachments:attached) {
                             selectedMaterialSection(options)
@@ -578,6 +594,10 @@ struct ChatContextPicker: View {
                 }
                 selection = target.initialSelection(payload.revision)
                 if let old = previous {
+                    if let grant = old.chatBrowse, browseOffer(payload) != grant.offer {
+                        error = ChatAgentToolReview.changed
+                        return
+                    }
                     if let grant = old.agentTools, toolOffer(payload) != grant.offer {
                         error = ChatAgentToolReview.changed
                         return

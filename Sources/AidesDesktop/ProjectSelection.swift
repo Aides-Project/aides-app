@@ -57,14 +57,14 @@ enum ChatApprovalChoice: Hashable {
 }
 
 extension TurnSelection {
-    var excludesProjectCheck: Bool { limitedToMessage || selectedOnly == true || subagents == true || agentTools != nil }
+    var excludesProjectCheck: Bool { limitedToMessage || selectedOnly == true || subagents == true || stagesHostTools }
 }
 
 extension Workspace {
     /// A project check and composer attachments live outside TurnSelection.
     /// Check both against the live draft, including changes from another window.
     func selectedMaterialIssue(_ selection: TurnSelection?, in draft: UUID, attached: Bool) -> String? {
-        if selection?.agentTools != nil, !canUseMessageOnly(in: draft, attached: attached) || draftApprovals[draft] != nil {
+        if selection?.stagesHostTools == true, !canUseMessageOnly(in: draft, attached: attached) || draftApprovals[draft] != nil {
             return ChatAgentToolReview.incompatible
         }
         if selection?.subagents == true, !canUseMessageOnly(in: draft, attached: attached) {

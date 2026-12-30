@@ -1454,7 +1454,7 @@ final class Workspace {
             body.agentToolProof = try await agentTools.proof(for: input.text, workspace: self, chat: chat,
                 source: source, route: input.expectedRoute, selection: selection)
             try requireCurrentSession(session)
-        } else if input.selection?.agentTools != nil {
+        } else if input.selection?.stagesHostTools == true {
             throw ServerError.response(status: 409, message: ChatAgentToolReview.changed)
         }
         let needsReceipt = comparison != nil || whole != nil || shared != nil || agentTools != nil
@@ -1463,7 +1463,7 @@ final class Workspace {
             source: input.selection == nil ? nil : source)
         do {
             let action: ChatRoutes.Action
-            if agentTools != nil { action = .agentTools }
+            if agentTools != nil { action = input.selection?.chatBrowse == nil ? .agentTools : .browse }
             else if comparison != nil { action = .comparison }
             else if shared != nil { action = .shared }
             else if let localSolo { action = localSolo }
@@ -1715,7 +1715,7 @@ final class Workspace {
             let whole = approval?.whole
             let shared = approval?.shared
             let agentTools = approval?.agentTools
-            if staged?.agentTools != nil || agentTools != nil {
+            if staged?.stagesHostTools == true || agentTools != nil {
                 guard let approval, let agentTools, agentTools.take(approval),
                       agentTools.permits(message, in: self, chat: chatID, source: source, route: route,
                                          selection: staged, attached: !attachments.isEmpty) else {

@@ -109,29 +109,41 @@ struct ChatAgentToolReviewSheet: View {
     let current: Bool
     let decide: (Bool) -> Void
 
+    private var stop: String {
+        if case .browse = review.scope { return ChatBrowseReview.stop }
+        return ToolNotice.stop
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(verbatim: ccText("Allow for this message", "本次允许") + " · " + review.tools.desktopLabel)
+            Text(verbatim: ccText("Allow for this message", "本次允许") + " · " + review.label)
                 .desktopUIFont(.headline).fixedSize(horizontal: false, vertical: true)
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(verbatim: ccText("This Mac", "这台 Mac") + " · " + review.host + " · " + review.tools.offer.account)
+                    Text(verbatim: ccText("This Mac", "这台 Mac") + " · " + review.host + " · " + review.offer.account)
                     Text(verbatim: review.recipient)
-                    Text(verbatim: ToolNotice.results(terminal: review.tools.terminal, cloud: !review.target.route.kind.isLocal))
-                        .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
-                    if review.tools.web {
-                        Text(verbatim: ToolNotice.search(review.tools.offer)).desktopUIFont(.callout)
+                    switch review.scope {
+                    case .browse(_, let ranges):
+                        if current {
+                            ChatBrowseReview(ranges: ranges, destination: review.target.chatID)
+                        }
+                    case .tools(let tools):
+                        Text(verbatim: ToolNotice.results(terminal: tools.terminal, cloud: !review.target.route.kind.isLocal))
+                            .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                        if tools.web {
+                            Text(verbatim: ToolNotice.search(tools.offer)).desktopUIFont(.callout)
+                        }
+                        if tools.terminal {
+                            Text(verbatim: ToolNotice.shell).desktopUIFont(.callout, weight: .medium)
+                                .foregroundStyle(DesktopWarning())
+                            Text(verbatim: ToolNotice.offline).desktopUIFont(.callout)
+                        }
+                        if tools.web && tools.terminal {
+                            Text(verbatim: ToolNotice.both).desktopUIFont(.callout)
+                        }
+                        Text(verbatim: ToolNotice.budget)
+                            .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                     }
-                    if review.tools.terminal {
-                        Text(verbatim: ToolNotice.shell).desktopUIFont(.callout, weight: .medium)
-                            .foregroundStyle(DesktopWarning())
-                        Text(verbatim: ToolNotice.offline).desktopUIFont(.callout)
-                    }
-                    if review.tools.web && review.tools.terminal {
-                        Text(verbatim: ToolNotice.both).desktopUIFont(.callout)
-                    }
-                    Text(verbatim: ToolNotice.budget)
-                        .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                     Text(verbatim: ccText("Message", "本条消息")).desktopUIFont(.callout, weight: .semibold)
                     Text(verbatim: review.original.trimmed).desktopContentFont()
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -142,7 +154,7 @@ struct ChatAgentToolReviewSheet: View {
                 }
                 .fixedSize(horizontal: false, vertical: true)
             }
-            Text(verbatim: current ? ToolNotice.stop : ChatAgentToolReview.changed)
+            Text(verbatim: current ? stop : ChatAgentToolReview.changed)
                 .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
                 .fixedSize(horizontal: false, vertical: true)
             SettingsActions(alignment: .trailing) {
@@ -162,6 +174,7 @@ struct ChatAgentToolReviewSheet: View {
 
 extension RunSummary {
     var agentToolNotice: String? {
+        if chatBrowse == true { return ChatBrowseReview.stop }
         guard agentWeb == true || agentTerminal == true else { return nil }
         return ToolNotice.label(web: agentWeb == true, terminal: agentTerminal == true) + " · " + ToolNotice.stop
     }

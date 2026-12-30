@@ -68,6 +68,17 @@ enum WorkspaceLookup {
                   let current = state.chats.first(where: { $0.id == interval.chat }),
                   interval.start(in: current) != nil else { return false }
         }
+        if let grant = selection.chatBrowse {
+            // This is also called on each composer edit. Validate the full
+            // digest at review and submission, not on every keystroke.
+            return selection.permitsChatBrowse && grant.chats.allSatisfy { choice in
+                guard let chat = state.chats.first(where: { $0.id == choice.chat }),
+                      chat.archivedAt == nil, chat.role == .task,
+                      let first = chat.messages.firstIndex(where: { $0.id == choice.firstUser }),
+                      choice.turns <= (chat.messages.count - first) / 2 else { return false }
+                return chat.messages[first + choice.turns * 2 - 1].id == choice.lastReply
+            }
+        }
         guard let sources = selection.workspaceSources else { return selection.handoffChatID == nil }
         guard !sources.isEmpty, sources.allSatisfy({
             (selection.reviewedInterval != nil || $0.intervalOnly == nil) && owns($0, in: state)
@@ -80,7 +91,7 @@ enum WorkspaceLookup {
     /// specified destination requires clearing that choice first.
     static func attaching(_ source: WorkspaceSource, to selection: TurnSelection, destination: UUID?,
                           from area: UUID?, in state: AppState) -> TurnSelection? {
-        guard selection.reviewedInterval == nil, source.intervalOnly == nil, wellFormed(source) else { return nil }
+        guard !selection.stagesHostTools, selection.reviewedInterval == nil, source.intervalOnly == nil, wellFormed(source) else { return nil }
         var copy = selection
         if let prior = selection.workspaceSources {
             guard selection.handoffChatID == destination, !prior.isEmpty else { return nil }

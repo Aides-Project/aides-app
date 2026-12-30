@@ -25,7 +25,27 @@ extension ChatTurnTarget {
 }
 
 extension TurnSelection {
+    func validHostToolScope(for target: ChatTurnTarget, in state: AppState) -> Bool {
+        if let chatBrowse {
+            return agentTools == nil && permitsChatBrowse && target.reviewedChats(chatBrowse, in: state) != nil
+        }
+        return agentTools != nil && permitsAgentTools
+    }
+
+    @MainActor func approvedHostOffer(for target: ChatTurnTarget, in workspace: Workspace,
+                                      options: ContextOptions) -> AgentToolOffer? {
+        if let grant = chatBrowse {
+            guard agentTools == nil, permitsChatBrowse,
+                  grant.offer == target.verifiedChatBrowse(in: workspace, options: options) else { return nil }
+            return grant.offer
+        }
+        guard let grant = agentTools, permitsAgentTools,
+              grant.offer == target.verifiedAgentTools(in: workspace, options: options) else { return nil }
+        return grant.offer
+    }
+
     mutating func chooseAgentTools(_ offer: AgentToolOffer, web: Bool, terminal: Bool) {
+        guard chatBrowse == nil else { return }
         guard web || terminal else { agentTools = nil; return }
         var next = self
         next.agentTools = AgentToolGrant(offer: offer, web: web, terminal: terminal)
@@ -39,7 +59,19 @@ struct ChatAgentToolReview: Identifiable {
     let id = UUID()
     let original: String
     let approval: ChatSubmissionApproval
-    let tools: AgentToolGrant
+    enum Scope {
+        case tools(AgentToolGrant)
+        case browse(ChatBrowseGrant, [ChatBrowseRange])
+    }
+
+    let scope: Scope
+    let offer: AgentToolOffer
+    var label: String {
+        switch scope {
+        case .tools(let grant): grant.desktopLabel
+        case .browse(let grant, _): grant.desktopLabel
+        }
+    }
     let host: String
     let recipient: String
     let target: ChatTurnTarget
@@ -64,15 +96,20 @@ struct ChatAgentToolReview: Identifiable {
                      workspace: Workspace, options: ContextOptions, attached: Bool) {
         guard !original.trimmed.isEmpty, approval.agentTools == nil, approval.shared == nil,
               approval.draft == nil, approval.comparison == nil, approval.whole == nil,
-              let selection = workspace.turnSelections[target.chatID], let tools = selection.agentTools,
+              let selection = workspace.turnSelections[target.chatID],
               target.accepts(selection, in: options),
-              target.verifiedAgentTools(in: workspace, options: options) == tools.offer,
+              let offer = selection.approvedHostOffer(for: target, in: workspace, options: options),
               workspace.canUseMessageOnly(in: target.chatID, attached: attached),
               let profile = workspace.state.chatModels.first(where: { $0.id == target.route.modelID }),
               target.permitsOriginal(original, localHost: true) else { return nil }
         self.original = original
         self.approval = approval
-        self.tools = tools
+        if let grant = selection.chatBrowse, let ranges = target.reviewedChats(grant, in: workspace.state) {
+            scope = .browse(grant, ranges)
+        } else if let tools = selection.agentTools, selection.chatBrowse == nil {
+            scope = .tools(tools)
+        } else { return nil }
+        self.offer = offer
         self.host = workspace.deviceName
         self.recipient = workspace.modelDestination(profile) + " · " + profile.localPickerName
         self.target = target
@@ -128,7 +165,7 @@ final class ChatAgentToolApproval: Equatable, Sendable {
               target.sameReview(as: ChatTurnTarget(workspace, chat: current, model: model)),
               recipient == workspace.modelDestination(model) + " · " + model.localPickerName,
               workspace.canUseMessageOnly(in: source, attached: attached),
-              let selection, selection.permitsAgentTools, selection.agentTools != nil,
+              let selection, selection.validHostToolScope(for: target, in: workspace.state),
               baseline.matches(selection), baseline.matches(workspace.turnSelections[source]) else { return false }
         return true
     }
@@ -140,16 +177,15 @@ final class ChatAgentToolApproval: Equatable, Sendable {
             permits(text, in: workspace, chat: chat.id, source: source, route: route,
                     selection: selection, attached: false)
         }
-        guard current(), let grant = selection.agentTools else { throw changed }
+        guard current() else { throw changed }
         let options: ContextOptions = try await workspace.authenticated().post(
             ["context", "options"], body: OptionsRequest(chat, locale: ccText("en", "zh-Hans")))
         try Task.checkCancellation()
         guard current(), target.accepts(selection, in: options),
-              let offer = target.verifiedAgentTools(in: workspace, options: options),
-              grant.offer == offer else { throw changed }
+              let offer = selection.approvedHostOffer(for: target, in: workspace, options: options) else { throw changed }
         let proof = try await LocalService.run("desktop-proof", arguments: [offer.workspace.uuidString, offer.host.uuidString])
         try Task.checkCancellation()
-        guard current(), target.verifiedAgentTools(in: workspace, options: options) == offer,
+        guard current(), selection.approvedHostOffer(for: target, in: workspace, options: options) == offer,
               proof.utf8.count == 64, proof.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
         else { throw changed }
         return proof

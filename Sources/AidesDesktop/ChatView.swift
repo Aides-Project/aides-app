@@ -74,7 +74,7 @@ struct ChatView: View {
         workspace.nameDrafts.contains(chat.id) || workspace.turnSelections[chat.id]?.messageOnly == true
     }
 
-    private var toolSelected: Bool { workspace.turnSelections[chat.id]?.agentTools != nil }
+    private var toolSelected: Bool { workspace.turnSelections[chat.id]?.stagesHostTools == true }
 
     private var materialIssue: String? {
         workspace.selectedMaterialIssue(workspace.turnSelections[chat.id], in: chat.id, attached: !draftAttachments.isEmpty)
@@ -1195,7 +1195,9 @@ struct ChatView: View {
               review.target == turnTarget, review.approval == workspace.submissionApproval(for: chat),
               review.original.utf8.elementsEqual(draft.utf8),
               review.baseline.matches(workspace.turnSelections[chat.id]),
-              let options = sources.options, review.target.verifiedAgentTools(in: workspace, options: options) == review.tools.offer,
+              let options = sources.options, let selection = workspace.turnSelections[chat.id],
+              selection.approvedHostOffer(for: review.target, in: workspace, options: options) == review.offer,
+              selection.validHostToolScope(for: review.target, in: workspace.state),
               workspace.canUseMessageOnly(in: chat.id, attached: !draftAttachments.isEmpty) else { return false }
         return true
     }

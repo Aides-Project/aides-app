@@ -147,7 +147,7 @@ struct ApprovalMenu: View {
                         Text(L10n.text("Choose a check folder in Project Settings."))
                     } else if model?.kind.isLocal != true {
                         Text(L10n.text("Choose a local model for a project check."))
-                    } else if workspace.turnSelections[chat.id]?.agentTools != nil {
+                    } else if workspace.turnSelections[chat.id]?.stagesHostTools == true {
                         Text(verbatim: ChatAgentToolReview.incompatible)
                             .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                             .fixedSize(horizontal: false, vertical: true)

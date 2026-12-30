@@ -1197,7 +1197,7 @@ struct WorkspaceView: View {
         return SelectionContext(workspace:workspace,workspaceID:workspace.currentWorkspaceID,client:session.client,ask:{ attachment in
             guard valid(), !workspace.isWorking else { throw CancellationError() }
             let chat = unsentChats[location] ?? location.makeChat()
-            guard workspace.turnSelections[chat.id]?.agentTools == nil else {
+            guard workspace.turnSelections[chat.id]?.stagesHostTools != true else {
                 throw ServerError.response(status: 409, message: ChatAgentToolReview.incompatible)
             }
             guard !workspace.nameDrafts.contains(chat.id), workspace.turnSelections[chat.id]?.messageOnly != true else {
@@ -1225,7 +1225,7 @@ struct WorkspaceView: View {
         let client = chat.projectID == nil && active?.client.area == chat.areaID ? active?.client : nil
         let attach: @MainActor (ChatFileAttachment) throws -> Void = { attachment in
             guard valid(), chat.archivedAt == nil, !workspace.isWorking else { throw CancellationError() }
-            guard workspace.turnSelections[chat.id]?.agentTools == nil else {
+            guard workspace.turnSelections[chat.id]?.stagesHostTools != true else {
                 throw ServerError.response(status: 409, message: ChatAgentToolReview.incompatible)
             }
             guard !workspace.nameDrafts.contains(chat.id), workspace.turnSelections[chat.id]?.messageOnly != true else {
