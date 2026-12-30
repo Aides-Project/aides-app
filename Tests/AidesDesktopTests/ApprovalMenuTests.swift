@@ -262,7 +262,8 @@ private final class ApprovalTransport: URLProtocol, @unchecked Sendable {
                 peer.state.chats[0].approval = ApprovalSetting(change.mode)
             } else if url.lastPathComponent == "messages" {
                 struct Submission: Decodable { let expectedApproval: UUID? }
-                peer.expectedApproval = try JSONDecoder().decode(Submission.self, from: body()).expectedApproval
+                let payload = try desktopMessagePayload(body(), action: url.lastPathComponent)
+                peer.expectedApproval = try JSONDecoder().decode(Submission.self, from: payload).expectedApproval
             }
             peer.state.revision += 1
             let encoder = JSONEncoder()
