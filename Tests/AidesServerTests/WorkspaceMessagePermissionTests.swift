@@ -310,7 +310,7 @@ struct WorkspaceMessagePermissionTests {
         let state = await f.service.store.snapshot()
         let pin = try #require(state.context.requests[claim.run.id])
         #expect(pin.selection?.lookup == true && pin.selection?.workspaceSources == nil)
-        #expect(pin.basis?.selectionPolicy == 1 && pin.basis?.workspaceRead?.hasSearchTargets == true)
+        #expect(pin.basis?.selectionPolicy == AppState.currentInputPolicy && pin.basis?.workspaceRead?.hasSearchTargets == true)
         var turn = try await session(chat, pin: pin, work: claim.run, state: state)
         let menu = try turn.plan(.lookup, model: f.model)
         #expect(try menu.input.reviewableText().contains("search_workspace"))
@@ -344,13 +344,15 @@ struct WorkspaceMessagePermissionTests {
 
         try await restore(state)
         // A stored pre-policy grant cannot be resumed as an explicit search.
-        var legacy = state
-        var oldPin = pin
-        oldPin.basis?.selectionPolicy = nil
-        legacy.context.requests[claim.run.id] = oldPin
-        #expect(throws: ApprovalExpired.self) { try policy.validate(legacy) }
-        await #expect(throws: StorageError.self) {
-            try await gateway.readWorkspace(source, caller: .run(oldPin), in: legacy)
+        for version in [nil, 1] as [Int?] {
+            var legacy = state
+            var oldPin = pin
+            oldPin.basis?.selectionPolicy = version
+            legacy.context.requests[claim.run.id] = oldPin
+            #expect(throws: ApprovalExpired.self) { try policy.validate(legacy) }
+            await #expect(throws: StorageError.self) {
+                try await gateway.readWorkspace(source, caller: .run(oldPin), in: legacy)
+            }
         }
         var unrelated = state
         let third = Chat(title: "Unrelated", role: .task)
