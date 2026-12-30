@@ -239,7 +239,15 @@ struct AboutMeOutboundTests {
             _ = try await service.message(in: f.chat.id, input: input, deviceID: f.peer)
             let claim = try #require(try await service.store.claimQueuedReply())
             let packets = Mutex<[String]>([])
-            @Sendable func capture(_ request: URLRequest) throws -> String {
+            // Completed tasks discard ephemeral excerpts. Audit the live
+            // receipt ID and the exact binding before cleanup on both routes.
+            let observed = Mutex(Set<UUID>())
+            @Sendable func capture(_ request: URLRequest) async throws -> String {
+                let rows = await service.store.snapshot().agentReceipts(claim.run.id)
+                for (id, row) in rows {
+                    #expect(row["binding"]?.uuid == connector && row["status"] == .string("ok"))
+                    _ = observed.withLock { $0.insert(id) }
+                }
                 let data = try #require(request.httpBody)
                 let wire = String(decoding: data, as: UTF8.self)
                 let json = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
@@ -262,14 +270,14 @@ struct AboutMeOutboundTests {
             }
             let client = ModelClient(exchange: { request in
                 #expect(method == .openAIKey)
-                let text = try capture(request)
+                let text = try await capture(request)
                 let answer: [String: Any] = ["status": "completed", "output": [
                     ["type": "message", "role": "assistant", "content": [["type": "output_text", "text": text]]]
                 ], "usage": ["input_tokens": 27, "output_tokens": 4]]
                 return HTTPPayload(statusCode: 200, body: try JSONSerialization.data(withJSONObject: answer))
             }, exchangeLines: { request, receive in
                 #expect(method == .qwenKey)
-                let text = try capture(request)
+                let text = try await capture(request)
                 let answer: [String: Any] = ["choices": [["delta": ["content": text], "finish_reason": "stop"]]]
                 let payload = try JSONSerialization.data(withJSONObject: answer)
                 try await receive(Data("data: ".utf8) + payload)
@@ -302,9 +310,11 @@ struct AboutMeOutboundTests {
                 #expect(sent[0].contains(question) && !sent[0].contains("PublicHazelRow"))
                 if lookup {
                     #expect(sent[1].contains("PublicHazelRow") && sent[2].contains("PublicHazelRow"))
-                    #expect(current.agentReceipts(claim.run.id).count == 1)
+                    #expect(observed.withLock { $0.count } == 1)
+                    #expect(current.agentReceipts(claim.run.id).isEmpty)
                 } else {
                     #expect(!sent.contains { $0.contains("PublicHazelRow") })
+                    #expect(observed.withLock { $0.isEmpty })
                     #expect(current.agentReceipts(claim.run.id).isEmpty)
                 }
             }
