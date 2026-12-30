@@ -17,6 +17,8 @@ struct NewChat: Decodable {
 struct NewProject: Decodable { let id: UUID?; let name: String; let areaID: UUID }
 struct ProjectAreaChange: Decodable { let areaID: UUID }
 struct NewMessage: Codable, Sendable {
+    // Synthesized decoding keeps a missing value nil on legacy submissions.
+    var inputPolicyVersion: Int? = AppState.currentInputPolicy
     let text: String
     let modelID: UUID?
     let approveCloud: Bool?

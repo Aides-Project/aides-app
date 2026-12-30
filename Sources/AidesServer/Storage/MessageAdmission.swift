@@ -29,6 +29,7 @@ extension ServerState {
                                  handoff: AreaHandoffRecord? = nil,
                                  homeResearch: HomeResearchGrant? = nil, agentToolRoute: Bool = false,
                                  browseRoute: Bool = false, areaChangeRoute: Bool = false) throws {
+        guard input.inputPolicyVersion == AppState.currentInputPolicy else { throw Abort(.conflict) }
         guard areaChangeRoute == (input.selection?.areaChange != nil),
               areaChangeRoute || input.selection?.handoffChatID == nil else { throw Abort(.badRequest) }
         if areaChangeRoute {

@@ -10,6 +10,7 @@ extension AidesService {
     func checkBrowseSubmission(_ input: NewMessage, device: UUID) throws {
         guard let selection = input.selection, selection.permitsChatBrowse,
               let grant = selection.chatBrowse, grant.offer.host == device,
+              grant.offer.version == AgentToolOffer.currentVersion,
               let proof = input.agentToolProof, input.requestID != nil,
               let route = input.expectedRoute, route.kind == .openAI || route.kind == .chatGPT,
               route.modelID == selection.modelID, route.modelID == input.modelID,

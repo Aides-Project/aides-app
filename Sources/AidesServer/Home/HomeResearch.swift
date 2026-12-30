@@ -262,6 +262,7 @@ extension HomeComparison {
 extension ServerState {
     fileprivate func researchTarget(_ proposal: HomeResearchProposal, device: UUID, token: UUID) throws -> ResearchTarget {
         try requirePairedDevice(device)
+        guard proposal.inputPolicyVersion == AppState.currentInputPolicy else { throw Abort(.conflict) }
         guard HomeLegacyComparison.permits(proposal.subagents, delivery: proposal.delivery) else {
             throw Abort(.conflict, reason: HomeLegacyComparison.notice)
         }

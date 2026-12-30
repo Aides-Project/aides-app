@@ -295,10 +295,14 @@ struct AidesService: Sendable {
     func message(in id: UUID, input supplied: NewMessage, deviceID: UUID, preferredNameRoute: Bool = false,
                  agentToolRoute: Bool = false, terminalVersion: Int? = nil, browseRoute: Bool = false,
                  areaChangeRoute: Bool = false) async throws -> AppState {
+        guard supplied.inputPolicyVersion == AppState.currentInputPolicy else {
+            throw Abort(.conflict, reason: "Update the sending app and review this message and its sources again.")
+        }
         guard areaChangeRoute == (supplied.selection?.areaChange != nil),
               areaChangeRoute || supplied.selection?.handoffChatID == nil else { throw Abort(.badRequest) }
         if areaChangeRoute {
-            guard !preferredNameRoute, !agentToolRoute, !browseRoute,
+            guard ProcessInfo.processInfo.environment["AIDES_DISABLE_AGENT_LOOP"] != "1",
+                  !preferredNameRoute, !agentToolRoute, !browseRoute,
                   supplied.expectedRoute?.modelID == supplied.modelID, supplied.modelID != nil,
                   supplied.requestID != nil, supplied.sensitiveReply == nil, supplied.expectedApproval == nil,
                   supplied.operation == nil, supplied.targetDevice == nil, supplied.attachments?.isEmpty != false,

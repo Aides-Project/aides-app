@@ -55,7 +55,9 @@ actor AgentRuntime {
             let preparation = TurnPreparation(claim: claim, gateway: gateway, registry: registry,
                                               clock: clock, useLoop: useLoop)
             if request?.selection?.areaChange != nil {
-                guard useLoop, !claim.isHomeResearch, claim.run.handoffID == nil else { throw ObsoleteAttempt() }
+                guard useLoop, !claim.isHomeResearch, claim.run.handoffID == nil else {
+                    throw ApprovalExpired(StorageError("The change request is no longer available."))
+                }
                 try await OperationGateway(registry: registry).deliverAreaChange(claim, model: model, store: gateway.store)
                 outcome = .completed
             } else if let request, request.selection?.chatBrowse != nil {

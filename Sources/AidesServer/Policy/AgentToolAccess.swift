@@ -39,7 +39,7 @@ struct AgentToolAccess: Sendable {
     var argumentLimit: Int { extended ? 32 * 1024 : 4096 }
 
     init?(grant: AgentToolGrant) {
-        guard grant.offer.version == 1, grant.validToolVersion, grant.web || grant.terminal else { return nil }
+        guard grant.offer.version == AgentToolOffer.currentVersion, grant.validToolVersion, grant.web || grant.terminal else { return nil }
         self.grant = grant
     }
 }
@@ -89,7 +89,10 @@ extension ContextRequest {
         let invalid = StorageError("Invalid one-message host tool approval.")
         guard (basisVersion == 12) == (selection?.agentTools != nil) else { throw invalid }
         guard let selection, let grant = selection.agentTools else { return }
-        guard selection.permitsAgentTools, AgentToolAccess(grant: grant) != nil,
+        // Persisted grants are readable even if they predate explicit input.
+        // Only a current offer and live host proof authorize new work.
+        guard selection.permitsAgentTools, grant.web || grant.terminal, grant.validToolVersion,
+              grant.offer.version == 1 || grant.offer.version == AgentToolOffer.currentVersion,
               grant.offer.workspace == scope.workspaceID, grant.offer.host == deviceID,
               selection.revision == scope.revision, selection.modelID == modelID,
               selection.connectionID == connectionID, selection.credentialRevision == credentialRevision,

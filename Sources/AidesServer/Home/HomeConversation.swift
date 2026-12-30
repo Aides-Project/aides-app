@@ -28,7 +28,7 @@ struct HomeReplyPlan: Sendable {
 
     init(_ action: HomeAgentAction, in state: ServerState, device: UUID, now: Date) throws {
         let ledger = try state.homeLedger(action, device: device)
-        guard ledger.settings.enabled, action.action == .ask, let id = action.conversationID,
+        guard action.inputPolicyVersion == AppState.currentInputPolicy, ledger.settings.enabled, action.action == .ask, let id = action.conversationID,
               action.task == nil, action.settings == nil, action.until == nil,
               (action.itemID == nil) == (action.version == nil) else { throw Abort(.badRequest) }
         self.action = action

@@ -53,6 +53,7 @@ private extension StateStore where State == ServerState {
             }) == true else { throw FollowUpError.reused }
             return state.chatState(for: device)
         }
+        guard input.inputPolicyVersion == AppState.currentInputPolicy else { throw FollowUpError.changed }
         let progress = try inspect { _, tx in try TaskLedger(tx).summary(input.taskID)?.display }
         return try update { live in
             try live.requirePairedDevice(device)
@@ -137,6 +138,7 @@ private extension ServerState {
         guard let index = runs.firstIndex(where: { $0.chatID == input.chatID && !$0.status.isTerminal }),
               runs[index].id == task, runs[index].inputMessageID == input.originMessageID,
               let pin = context.requests[task], pin.followUpTarget == input.attemptID,
+              input.inputPolicyVersion == AppState.currentInputPolicy, pin.basis?.selectionPolicy == 1,
               pin.queuedAfter == nil || pin.queueHistoryRevision != nil,
               let progress, progress.workspaceID == input.workspaceID, progress.chatID == input.chatID,
               progress.taskID == task, progress.originMessageID == input.originMessageID,

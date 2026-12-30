@@ -87,6 +87,7 @@ extension ServerState {
     /// Rebuild the offer in this transaction. The formatted question is
     /// a display receipt only and is never parsed to decide what to read.
     mutating func applyScopeRequest(_ action: HomeAgentAction, device: UUID, now: Date) throws {
+        guard action.inputPolicyVersion == AppState.currentInputPolicy else { throw Abort(.conflict) }
         try Task.checkCancellation()
         let current = max(now, .now)
         let plan = try HomeReplyPlan(action, in: self, device: device, now: current)
