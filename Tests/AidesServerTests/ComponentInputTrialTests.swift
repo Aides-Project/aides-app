@@ -31,7 +31,17 @@ struct ComponentInputTrialTests {
             let report = try await trial.cpu(mirror:mirror)
             #expect(report.selectedTables == [pkg.rawValue])
             #expect(report.admitted && report.sameAnswerOnBothDevices)
-            #expect(report.requests.map(\.menu) == prior.requests.map(\.menu))
+            // The other package is also installed in the dual-table trial.
+            // The selected menu entry stays identical to its single-table run.
+            let chosen = "read_operation/" + pkg.label + " · "
+            let other = "read_operation/" + (pkg == .tasks ? Fixture.Package.notes : .tasks).label + " · "
+            #expect(report.requests.map { $0.menu.filter { $0.hasPrefix(chosen) } } == prior.requests.map(\.menu))
+            for request in report.requests where request.purpose == "lookup" {
+                let sibling = request.menu.filter { $0.hasPrefix(other) }
+                #expect(sibling.count == 1 && sibling.first?.contains("(selected)") == false)
+                #expect(request.menu.filter { $0.hasPrefix("load_skill/") }.count == 1)
+                #expect(request.menu.count == 3)
+            }
             #expect(report.requests.map(\.pages) == prior.requests.map(\.pages))
             #expect(report.requests.map(\.receiptCount) == prior.requests.map(\.receiptCount))
             #expect(report.requests.map { $0.loadedSkills == [pkg.skill] } == prior.requests.map(\.skill))
@@ -46,21 +56,22 @@ struct ComponentInputTrialTests {
     }
 
     @Test(arguments:[true,false])
-    func activeSubsetAndExplicitColumn(_ granted: Bool) async throws {
+    func activeSubsetAndExplicitColumn(_ pickedTasks: Bool) async throws {
         let request = Trial.Step(table:.tasks,input:["limit":.int(1),
             "filter":.object(["title":.string("Kite")])],column:"priority")
         let trial = Trial(id:"selected",question:"Check both tables.",skill:nil,missing:nil,
-                          correction:nil,correctionAt:nil,proposals:[request],tables:granted ? [.tasks] : [.notes])
+                          correction:nil,correctionAt:nil,proposals:[request],tables:pickedTasks ? [.tasks] : [.notes])
         let report = try await trial.cpu(mirror:mirror)
-        #expect(report.selectedTables == (granted ? ["tasks"] : ["notes"]))
-        #expect(report.skippedProposals == (granted ? [] : [1]))
-        if granted {
-            let receipt = try #require(report.receipts.first)
-            #expect(receipt.table == "tasks" && receipt.page.items == [.object(["priority":.string("high")])])
-            #expect(report.requests.last?.pages == [receipt.page])
-        } else {
-            #expect(report.receipts.isEmpty && report.requests.allSatisfy { $0.pages.isEmpty })
-        }
+        #expect(report.selectedTables == (pickedTasks ? ["tasks"] : ["notes"]))
+        #expect(report.skippedProposals.isEmpty && report.unusedProposals == 0)
+        let menu = try #require(report.requests.first { $0.purpose == "lookup" }?.menu)
+        let tasks = try #require(menu.first { $0.hasPrefix("read_operation/Tasks · ") })
+        #expect(tasks.contains("(selected)") == pickedTasks)
+        try #require(report.receipts.count == 1)
+        let receipt = report.receipts[0]
+        #expect(receipt.table == "tasks" && receipt.page.items == [.object(["priority":.string("high")])])
+        #expect(report.requests.last?.pages == [receipt.page])
+        #expect(report.sameAnswerOnBothDevices)
         let encoded = String(decoding:try JSONEncoder().encode(report),as:UTF8.self)
         #expect(!encoded.contains(#""priority":"high""#) && !encoded.contains(trial.question))
     }
@@ -70,7 +81,9 @@ struct ComponentInputTrialTests {
                              correction:nil,correctionAt:nil,proposals:[])
         greeting.tables = []
         let chat = try await greeting.cpu(mirror:mirror)
-        #expect(chat.selectedTables.isEmpty && chat.requests.allSatisfy { $0.purpose == "reply" })
+        #expect(chat.selectedTables.isEmpty && chat.requests.map(\.purpose) == ["lookup","reply"])
+        #expect(chat.requests.first?.choices == ["answer"])
+        #expect(chat.requests.first?.menu.filter { $0.hasPrefix("read_operation/") }.count == 2)
         #expect(chat.admitted && chat.sameAnswerOnBothDevices && chat.receipts.isEmpty)
         #expect(chat.requests.contains { $0.purpose == "reply" && $0.originalQuestion })
         #expect(chat.requests.allSatisfy { $0.loadedSkills.isEmpty && $0.pages.isEmpty })
@@ -89,7 +102,11 @@ struct ComponentInputTrialTests {
             trial.tables = [table]
             let denied = try await trial.cpu(mirror:mirror)
             #expect(denied.admitted && denied.receipts.isEmpty && denied.observedCardRows.isEmpty)
-            #expect(denied.requests.allSatisfy { $0.pages.isEmpty && !$0.menu.contains { $0.hasPrefix("read_operation/") } })
+            let missing = "read_operation/" + pkg.label + " · "
+            let other = "read_operation/" + (pkg == .tasks ? Fixture.Package.notes : .tasks).label + " · "
+            #expect(denied.requests.allSatisfy { $0.pages.isEmpty && !$0.menu.contains { $0.hasPrefix(missing) } })
+            #expect(denied.requests.contains { $0.menu.contains { $0.hasPrefix(other) } })
+            #expect(denied.skippedProposals == [1] && denied.selectedTables.isEmpty)
             #expect(denied.titleOccurrences.values.allSatisfy { $0 == 0 })
         }
     }

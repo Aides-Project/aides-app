@@ -133,7 +133,11 @@ struct ComponentInputTrial: Decodable, Sendable {
         }
         let claim = try #require(try await f.service.store.claimQueuedReply())
         initial.admitted = true
-        let observer = Receiver(trial:self,fixture:f,sources:sources,model:model,claim:claim,report:initial,trace:trace)
+        let frozen = await f.service.store.snapshot()
+        let admitted = try Flagship.admittedLists(sources,claim:claim,in:frozen,registry:f.registry)
+        let basis = try #require(frozen.context.requests[claim.run.id]?.basis)
+        let observer = Receiver(trial:self,fixture:f,sources:sources,model:model,claim:claim,
+                                admitted:admitted,basis:basis,report:initial,trace:trace)
         if correctionAt == .admission { try await observer.steer() }
         let client = ModelClient(exchange:{ _ in throw ModelExecutionError.unavailable },
             exchangeLines:{ _,_ in throw ModelExecutionError.unavailable },
@@ -163,18 +167,23 @@ struct ComponentInputTrial: Decodable, Sendable {
         let sources: [Fixture.Enabled]
         let model: ModelProfile
         let claim: ClaimedReply
+        let admitted: [UUID:Fixture.Package]
+        let basis: TaskBasis
         let trace: ComponentListTrace?
         var report: Report
         var seen = Set<UUID>()
         var next = 0
 
         init(trial: ComponentInputTrial, fixture: Fixture, sources: [Fixture.Enabled], model: ModelProfile,
-             claim: ClaimedReply, report: Report, trace: ComponentListTrace?) {
+             claim: ClaimedReply, admitted: [UUID:Fixture.Package], basis: TaskBasis,
+             report: Report, trace: ComponentListTrace?) {
             self.trial = trial
             self.fixture = fixture
             self.sources = sources
             self.model = model
             self.claim = claim
+            self.admitted = admitted
+            self.basis = basis
             self.trace = trace
             self.report = report
         }
@@ -188,7 +197,19 @@ struct ComponentInputTrial: Decodable, Sendable {
                 guard let source = sources.first(where:{ $0.connector == row["binding"]?.uuid }),
                       row["status"] == .string("excerpt") else { throw StorageError("Unexpected component receipt") }
                 let page = try AppJSON.decoder().decode(Page.self,from:Data(row.field("preview").utf8))
-                guard report.selectedTables.contains(source.package.rawValue), page.ids.isEmpty,
+                // Selection is reported separately. Check the frozen list
+                // and its live binding, even at finish after the run closed.
+                guard admitted[source.connector] == source.package,
+                      let binding = state.bindings?.first(where: { $0.id == source.connector }),
+                      binding.enabled, binding.component == source.key,
+                      state.componentsAllowed(binding), state.bindingInTime(binding.id),
+                      basis.epoch(for: binding) == state.componentEpoch(binding),
+                      let pack = state.installed?[source.key], basis.allows(binding, package: pack),
+                      let settings = state.components.settings[source.connector],
+                      settings["dataset"]?.uuid == source.dataset,
+                      try state.agentGrant(binding, settings) == basis.operationGrants?[binding.id.uuidString],
+                      state.components.datasets[source.dataset]?.revision == page.revision,
+                      page.ids.isEmpty,
                       page.items.allSatisfy({ cell in
                           guard cell.objectValue?.count == 1, let pair = cell.objectValue?.first else { return false }
                           return source.package.records.contains { $0[pair.key] == pair.value }
