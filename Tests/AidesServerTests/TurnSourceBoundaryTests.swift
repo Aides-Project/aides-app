@@ -65,7 +65,7 @@ struct TurnSourceBoundaryTests {
             let body = try #require(outbound.httpBody)
             let fields = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
             let rules = try #require(fields["instructions"] as? String)
-            let response = Flagship.Frame.isLookup(rules) ? #"{"action":"answer"}"# : "Done"
+            let response = rules.contains(#"{"action":"answer"}"#) ? #"{"action":"answer"}"# : "Done"
             let message = ["type": "message", "role": "assistant",
                            "content": [["type": "output_text", "text": response]]] as [String: Any]
             return HTTPPayload(statusCode: 200, body: try JSONSerialization.data(withJSONObject:

@@ -30,7 +30,7 @@ struct HomeResearchComparisonTests {
                 try #require(request.httpMethod == "POST" && request.url?.absoluteString == ChatGPTPlan.resource + "/responses")
                 let body = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
                 let rules = try #require(body["instructions"] as? String)
-                let planning = Flagship.Frame.isLookup(rules)
+                let planning = rules.contains(#"{"action":"answer"}"#)
                 // Only ordinary source setup may offer a default directory.
                 // Acknowledge the question without consulting that directory.
                 try #require(ordinarySeed || !planning)

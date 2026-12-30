@@ -106,8 +106,9 @@ struct HomeFactsTests {
         #expect(accepted.message.text == question)
         switch scope {
         case .ordinary:
-            #expect(pin.selection == nil && pin.basis?.blocksDiscovery == true)
+            #expect(pin.selection == nil && pin.basis?.defaultTools == true)
             #expect(pin.basis?.isolated == false)
+            #expect(state.agentReceipts(waiting.id).isEmpty && state.context.calls.isEmpty)
             let fact = try #require(state.homeTask(waiting, for: f.owner, now: .now))
             #expect(fact.kind == .waiting && fact.taskID == waiting.id && fact.evidence.isEmpty)
             #expect(state.homeFacts(for: f.peer, now: .now).map(\.taskID) == [waiting.id])

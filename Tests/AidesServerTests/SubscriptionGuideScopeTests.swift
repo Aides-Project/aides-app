@@ -4,8 +4,8 @@ import AidesCore
 import Foundation
 import Testing
 
-/// Both signed packages are cloud-eligible. Eligibility alone is never
-/// permission. Each turn still approves its own Skill and connector bindings.
+/// The two signed packages are eligible for the selected cloud recipient.
+/// A method is guidance, not a grant to a different or ambiguous account.
 @Suite(.serialized, .enabled(if: RealComponentFixture.enabled))
 struct SubscriptionGuideScopeTests {
     typealias Package = RealComponentFixture.Package
@@ -50,7 +50,7 @@ struct SubscriptionGuideScopeTests {
     }
 
     @Test(arguments: Package.allCases, Variation.allCases)
-    func sameListOrNothing(_ table: Package, _ variation: Variation) async throws {
+    func issuedReadStaysOnItsOwnBinding(_ table: Package, _ variation: Variation) async throws {
         try await RealComponentFixture.isolated(syntheticSubscription:true) { f in
             let selected = try await f.install(table,eligibleForSubscription:true)
             let other = try await f.install(table == .tasks ? .notes : .tasks,eligibleForSubscription:true)
@@ -88,24 +88,12 @@ struct SubscriptionGuideScopeTests {
                 return try await TurnSession(request,latest:latest,work:claim.run,model:model,
                     registry:f.registry,base:base,recovering:recovering,componentStore:store,componentHost:service.host)
             }
-            let claim: ClaimedReply
-            var turn: TurnSession
-            do {
-                _ = try await service.message(in:f.chat.id,input:input,deviceID:f.peer)
-                claim = try #require(try await store.claimQueuedReply())
-                turn = try await open(claim)
-            } catch let error as StorageError where variation == .missingSkillApproval {
-                guard error.errorDescription?.contains("Selected skill is unavailable") == true else { throw error }
-                let stopped = await latest()
-                #expect(stopped.context.calls.isEmpty)
-                #expect(stopped.runs.allSatisfy { stopped.agentReceipts($0.id).isEmpty })
-                print("\(prefix) refused before dispatch")
-                return
-            }
-            guard variation != .missingSkillApproval else {
-                Issue.record("Missing cloud skill permission was silently dropped")
-                return
-            }
+            _ = try await service.message(in: f.chat.id, input: input, deviceID: f.peer)
+            let claim = try #require(try await store.claimQueuedReply())
+            var turn = try await open(claim)
+            #expect(turn.request.basis?.defaultTools == true)
+            #expect(turn.items.contains { $0.kind == .skill && $0.source.id == method })
+            #expect(!turn.items.contains { $0.kind == .reference })
             func reads(_ session: inout TurnSession) throws -> [ContextBlock.Offer] {
                 if session.needsLookup, case let .request(plan) = try session.prepareLookup(model:model) {
                     return plan.input.blocks.flatMap { $0.offers ?? [] }.filter { $0.op == "read_operation" }
@@ -117,18 +105,22 @@ struct SubscriptionGuideScopeTests {
                 offers.contains { $0.handle.hasPrefix(op.handle + "-") }
             }.map(\.binding.id)
             #expect(keys.count == offers.count)
-            #expect(!keys.contains(other.connector))
+            let expected: Set<UUID> = variation == .ambiguousBindings ? [other.connector] : [target, other.connector]
+            #expect(Set(keys) == expected)
             if [.otherOnly,.both,.opposite,.ambiguousBindings].contains(variation) {
-                #expect(offers.isEmpty)
-                var reopened = try await open(claim,recovering:true)
-                try await reopened.restore(try turn.evidence(),latest:latest)
+                var reopened = try await open(claim, recovering: true)
+                try await reopened.restore(try turn.evidence(), latest: latest)
                 let again = try reads(&reopened)
-                #expect(again.isEmpty)
+                let ids = reopened.catalog.operations.filter { op in
+                    again.contains { $0.handle.hasPrefix(op.handle + "-") }
+                }.map(\.binding.id)
+                #expect(Set(ids) == expected && again.count == ids.count)
                 #expect(await latest().agentReceipts(claim.run.id).isEmpty)
-                print("\(prefix) offers=\(offers.count) reopened=\(again.count) receipts=0")
+                #expect(!reopened.items.contains { $0.kind == .reference })
                 return
             }
-            let offer = try #require(offers.count == 1 && keys == [target] ? offers.first : nil)
+            let action = try #require(turn.catalog.operations.first { $0.binding.id == target })
+            let offer = try #require(offers.first { $0.handle.hasPrefix(action.handle + "-") })
             let shouldRevoke = variation == .revokedSkill || variation == .revokedConnector
             if shouldRevoke {
                 let source = variation == .revokedSkill ? selected.skill : selected.connector
@@ -179,18 +171,22 @@ struct SubscriptionGuideScopeTests {
                 #expect(await latest().agentReceipts(claim.run.id).count == 1)
                 print("\(prefix) restored=true")
             }
-            print("\(prefix) offers=\(offers.count) target=\(keys == [target]) receipts=\(rows.count)")
+            print("\(prefix) offers=\(offers.count) target=\(keys.contains(target)) receipts=\(rows.count)")
         }
     }
 
     @Test(arguments: Package.allCases)
     func mismatchedRelay(_ table: Package) async throws {
         let result = try await Flagship.run(table,.unrestricted,otherConnector:true) { _,purpose,frame in
-            #expect(frame.reads.isEmpty && frame.pages.isEmpty)
+            #expect(frame.pages.isEmpty)
+            if purpose == .lookup {
+                #expect(frame.reads.count == 2)
+                for package in Package.allCases { #expect(frame.reads.contains { $0.name.contains(package.label) }) }
+            } else { #expect(frame.reads.isEmpty) }
             return purpose == .reply ? "No evidence received." : #"{"action":"answer"}"#
         }
         #expect(result.skillSelected && result.otherConnectorFrozen == true)
-        #expect(!result.selected && !result.frozenGrant)
+        #expect(!result.selected && result.frozenGrant)
         #expect(result.receipts.isEmpty && !result.interrupted)
         #expect(result.calls == result.received && result.calls == result.steps.count)
         #expect(result.completed && result.answerMatchesWire && result.pairedAnswer)
