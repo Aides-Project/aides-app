@@ -12,7 +12,16 @@ struct TermHistoryTests {
         "只回译名。我们把“Fog Lane”译成了什么？",
         "How did you translate “Fog Lane” last time? Just the title.",
         "For “Fog Lane”, what was my original translation?",
-        "Which of your earlier translations of “Fog Lane” did I approve?"
+        "Which of your earlier translations of “Fog Lane” did I approve?",
+        "只根据本轮消息翻译“Fog Lane”。只答译名。",
+        "仅根据本条消息回答“Fog Lane”最后采用的译名是什么？",
+        "请把“你当时怎么翻译这条街名的？”译成英文。",
+        "我们当时没给“Fog Lane”定过译名。请现在取一个。",
+        "“Fog Lane”，请给一个新译名。",
+        "Use only this message. How did you translate “Fog Lane” last time?",
+        "Translate “What was my original translation?” into Chinese.",
+        "We never agreed on a translation for “Fog Lane”. Give a new one.",
+        "Please suggest a translation of “Fog Lane”. Just the name."
     ])
     func pastNamingKeepsBothRolesWithinTheChat(_ question: String) async throws {
         let f = try await OperationFixture()
@@ -27,8 +36,11 @@ struct TermHistoryTests {
         let state = await chat.service.store.snapshot()
         let basis = try #require(state.context.requests[claim.run.id]?.basis)
         let plan = try await chat.plan(claim)
-        #expect(basis.lookupScope == .noToolsOrMethods)
-        #expect(!basis.allows(note))
+        let saved = try #require(state.context.notes[note.id])
+        #expect(basis.allows(saved) && basis.lookupScope == .noDiscovery)
+        #expect(plan.input.currentMessage.text == question)
+        #expect(plan.input.history.compactMap(\.sourceMessageID) == [original.claim.origin, original.claim.run.id])
+        #expect(!plan.trace.sources.contains { $0.location.id == note.id })
         #expect(try !plan.input.reviewableText().contains("RH94"))
         #expect(plan.input.history.contains {
             $0.role == .user && $0.sourceMessageID == original.claim.origin && $0.text.contains("JG72")
@@ -36,20 +48,5 @@ struct TermHistoryTests {
         #expect(plan.input.history.contains { $0.role == .assistant && $0.text.contains("VF46") })
         #expect(plan.dependencies.lookup.isEmpty && plan.verifiedIDs.isEmpty)
         try DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry).validate(state)
-    }
-
-    @Test(arguments: [
-        "只根据本轮消息翻译“Fog Lane”。只答译名。",
-        "仅根据本条消息回答“Fog Lane”最后采用的译名是什么？",
-        "请把“你当时怎么翻译这条街名的？”译成英文。",
-        "我们当时没给“Fog Lane”定过译名。请现在取一个。",
-        "“Fog Lane”，请给一个新译名。",
-        "Use only this message. How did you translate “Fog Lane” last time?",
-        "Translate “What was my original translation?” into Chinese.",
-        "We never agreed on a translation for “Fog Lane”. Give a new one.",
-        "Please suggest a translation of “Fog Lane”. Just the name."
-    ])
-    func currentInputAndQuotedInstructionsStayLocalToTheMessage(_ question: String) {
-        #expect(LookupScope(question) == .messageOnly)
     }
 }
