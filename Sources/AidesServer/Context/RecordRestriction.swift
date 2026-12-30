@@ -39,6 +39,8 @@ struct RecordRestriction {
     let field: String?
     let offset: Int
     let limit: Int
+    private let filtered: Bool
+    private let exactTitle: String?
 
     init(_ action: ComponentContextRead, input: CJ, column: String?, local: Bool) throws {
         let invalid = LookupFailure.invalidResponse
@@ -81,6 +83,18 @@ struct RecordRestriction {
             guard names.contains(sort.stringValue ?? "") else { throw invalid }
         } else if input["descending"] != nil { throw invalid }
 
+        // An additional predicate (including ids) changes the meaning of an
+        // empty result. Never describe such a query as a title-only check.
+        filtered = input["filter"] != nil || input["where"] != nil || input["ids"] != nil
+        if input["ids"] == nil, input["where"] == nil, input["filter"]?.objectValue?.count == 1 {
+            exactTitle = input["filter"]?["title"]?.stringValue
+        } else if input["ids"] == nil, input["filter"] == nil, let terms = input["where"]?.arrayValue,
+                  terms.count == 1, terms[0]["field"] == .string("title"), terms[0]["op"] == .string("eq") {
+            exactTitle = terms[0]["value"]?.stringValue
+        } else {
+            exactTitle = nil
+        }
+
         if let fields = input["fields"] {
             guard column == nil, fields.arrayValue?.count == 1, let name = fields.strings.first,
                   action.listFieldNames.contains(name) else { throw invalid }
@@ -94,7 +108,20 @@ struct RecordRestriction {
         }
     }
 
-    func project(_ result: CJ) throws -> CJ {
+    // Copy only a bounded literal from the same approved question, never
+    // another column, an attachment, a method, or model-supplied private text.
+    private func titleLiteral(in question: String?) -> String? {
+        guard let exactTitle, let question, (1...96).contains(exactTitle.utf8.count),
+              !exactTitle.unicodeScalars.contains(where: CharacterSet.controlCharacters.union(.newlines).contains),
+              !exactTitle.trimmingCharacters(in:.whitespaces).isEmpty,
+              AgentProjection.displayable(exactTitle), CloudBoundary.classify(exactTitle) == .ordinary,
+              CloudBoundary.classify(question) == .ordinary else { return nil }
+        let bytes = Data(question.utf8)
+        guard let range = bytes.range(of:Data(exactTitle.utf8)) else { return nil }
+        return String(decoding:bytes[range],as:UTF8.self)
+    }
+
+    func project(_ result: CJ, question: String? = nil) throws -> CJ {
         guard result["revision"]?.intValue == revision,
               let total = result["total"]?.intValue, total >= 0,
               let rows = result["items"]?.arrayValue,
@@ -103,6 +130,13 @@ struct RecordRestriction {
         else { throw CheckpointError() }
         var output: [String:CJ] = ["total": .int(total), "revision": .int(revision),
                                    "partial": .bool(offset > 0 || rows.count < total)]
+        if filtered || offset > 0 || rows.count < total {
+            // These are applied criteria, separate from the returned cells.
+            // In particular total == 0 and an empty later page are distinct.
+            var applied: [String:CJ] = ["filtered":.bool(filtered), "offset":.int(offset), "limit":.int(limit)]
+            if let title = titleLiteral(in:question) { applied["titleEquals"] = .string(title) }
+            output["applied"] = .object(applied)
+        }
         if let field {
             let cells = try rows.map { row -> CJ in
                 guard let value = row[field], value.arrayValue == nil, value.objectValue == nil
@@ -114,6 +148,21 @@ struct RecordRestriction {
             output["count"] = .int(rows.count)
         }
         return .object(output)
+    }
+
+    // Keep small query/result pairs intact in the next lookup. If the page
+    // is too large, omit the rows rather than cut a value at a byte boundary.
+    static func planningExcerpt(_ receipt: String) throws -> String {
+        guard receipt.utf8.count > 100 else { return receipt }
+        guard var fields = (try? JSONDecoder().decode(CJ.self,from:Data(receipt.utf8)))?.objectValue else {
+            return "[partial list receipt]"
+        }
+        // Older complete receipts have no query metadata.
+        guard fields["applied"] != nil else { return String(receipt.prefix(100)) }
+        guard receipt.utf8.count > 384 else { return receipt }
+        fields["items"] = nil
+        fields["rowsOmitted"] = .bool(true)
+        return String(decoding:try JSONEncoder.sortedComponent(.object(fields)),as:UTF8.self)
     }
 
     // An older, wider preview must not re-enter a reply after an upgrade
