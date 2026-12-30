@@ -410,11 +410,16 @@ extension ContextRequest {
             if lookup.canDiscover && !lookup.named { lookup = .noToolsOrMethods }
         }
         if restrictions.currentOnly { lookup = .messageOnly }
-        if restrictions.requiresRange && lookup != .messageOnly {
+        let tail = try reviewedTail(restrictions, state: state)
+        if restrictions.requiresRange && lookup != .messageOnly && tail == nil {
             throw Abort(.badRequest, reason: local ? "Review the exact turns to use, or use only this message." :
                         TurnOmission.boundedRangeNotice)
         }
-        if restrictions.exclusiveRecall {
+        if tail != nil {
+            guard !local, !omitTurns, !lookup.named, lookup != .messageOnly,
+                  requestedRecall == .excluded, !listOnly, standalone else { throw Abort(.badRequest) }
+            lookup = .noDiscovery
+        } else if restrictions.exclusiveRecall {
             guard !supplied, selection?.skill == nil, selection?.workspaceSources?.isEmpty != false,
                   !lookup.named, homeResearch == nil, selection?.reference == nil else {
                 throw Abort(.badRequest, reason: "Review the selected sources for this message.")
@@ -439,7 +444,7 @@ extension ContextRequest {
         let messageOnly = lookup == .messageOnly || lookup.named || listOnly
         let recall: RecallPolicy = selection?.selectedOnly == true ? .selectedOnly :
             (messageOnly ? .excluded : requestedRecall)
-        if recall.excludesHistory, selection?.reference != nil ||
+        if recall.excludesHistory, tail == nil, selection?.reference != nil ||
             selection?.workspaceSources?.contains(where: { $0.kind == .memory || $0.kind == .message }) == true {
             throw Abort(.badRequest, reason:"Remove the prior source or clarify which material to use.")
         }
@@ -498,7 +503,7 @@ extension ContextRequest {
         }
         // Greetings never enter lookup. Do not hash the full installation set
         // to grant capabilities this turn cannot use.
-        let skipCatalog = comparison || lookup == .messageOnly || (selection == nil && TurnSession.isGreeting(message.text))
+        let skipCatalog = tail != nil || comparison || lookup == .messageOnly || (selection == nil && TurnSession.isGreeting(message.text))
         for binding in skipCatalog ? [] : state.bindings ?? [] where binding.enabled && state.componentsAllowed(binding) && state.bindingInTime(binding.id) && binding.area == scope.areaID &&
             (binding.projects.isEmpty || binding.projects.contains(where: { $0 == scope.projectID })) {
             // A contrast can only narrow one explicit grant. Check exact
@@ -624,7 +629,9 @@ extension ContextRequest {
         if restrictions.excludesRecall || restrictions.prohibitSave {
             basis?.sourceLimits = sourceLimits
         }
-        if comparison {
+        if let tail {
+            basis?.workspaceRead = tail
+        } else if comparison {
             let reviewed = try WorkspaceReadBasis(research: sources, revision: cutoff)
             basis?.workspaceRead = reviewed
             let digest = try homeResearch?.subagentDigest(self)

@@ -744,6 +744,47 @@ struct SubscriptionHistoryReplayTests {
         return try JSONSerialization.data(withJSONObject: result, options: [.sortedKeys])
     }
 
+    @Test func exactReviewedSuffixCanSatisfyACountWithoutMemory() async throws {
+        let clauses = [
+            "Give the model only our last three exchanges. Don't pass along any project memories. Which colour did I choose?",
+            "Which colour did I choose? Limit the model to the three exchanges immediately before this question. Leave out anything earlier and all project memories.",
+            "只把最近三轮问答交给模型。不要读项目记忆。我选了哪种颜色？"
+        ]
+        for (index, ask) in clauses.enumerated() {
+            let directions = RecallDirections(ask)
+            #expect(directions.exactTail == 3)
+            for count in [3, 7] {
+                let row = Story(id:.label("signedTail"), turns:(1...count).map { ["Sample " + String($0), "Recorded."] },
+                                ask:ask, peer:true)
+                let result = try await replay(row, window:32768, text:false, interval:(count-3)..<count,
+                                              confirmStart:count == 3)
+                let meta = try #require(try JSONSerialization.jsonObject(with: result) as? [String:Any])
+                let stage = meta["errorStage"] as? String ?? "complete"
+                print("checked-tail case=\(index) size=\(count) stage=\(stage) review=\(meta["requiresRangeReview"] as? Bool == true)")
+                try #require(meta["ok"] as? Bool == true)
+                #expect(meta["reviewedOriginalsMatch"] as? Bool == true)
+                #expect(meta["selectedReferenceOrder"] as? [Int] == Array(2*(count-3)..<(2*count)))
+                #expect(meta["wireHistoryCount"] as? Int == 0 && meta["lookups"] as? Int == 0)
+                #expect(meta["executionWireMatches"] as? Bool == true)
+            }
+        }
+    }
+
+    @Test func reviewedTailRejectsConflictsAndUnverifiedPositions() async throws {
+        let ask = "Give the model only our last three exchanges. Don't pass along any project memories. Which colour did I choose?"
+        let pairs = (1...6).map { ["Sample " + String($0), "Recorded."] }
+        for (range, veto) in [(0..<3, ""), (4..<6, ""), (2..<6, ""), (3..<6, " Ignore the last turn."),
+                               (3..<6, " Don't use chat history."), (3..<6, " Use only this message."),
+                               (3..<6, " Use only our last two exchanges."), (3..<6, " Do not send this to the cloud.")] {
+            let row = Story(id:.label("conflictingTail"), turns:pairs, ask:ask + veto, peer:true)
+            let data = try await replay(row,window:32768,text:false,interval:range)
+            let result = try #require(try JSONSerialization.jsonObject(with:data) as? [String:Any])
+            #expect(result["ok"] as? Bool == false)
+            #expect(result["errorStage"] as? String == "admission")
+            #expect(result["calls"] == nil)
+        }
+    }
+
     @Test func aCountDoesNotVerifyAnInputRange() async throws {
         let question = "Limit the model to the three exchanges immediately before this question. Leave out anything earlier and all project memories. Which colour did I choose?"
         for count in [3, 7] {

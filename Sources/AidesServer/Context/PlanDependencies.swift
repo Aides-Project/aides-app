@@ -244,6 +244,13 @@ struct PlanDependencies: Sendable {
                   let orderedMessagePicks, orderedMessagePicks == request.selection?.workspaceSources,
                   try MemoryWorkspaceAdapter().reviewedSources(interval, device: request.deviceID, state: state) == orderedMessagePicks
             else { throw StorageError("Review this conversation range again.") }
+            if request.basis?.sourceLimits != nil {
+                guard let chat = state.app.chats.first(where: { $0.id == interval.chat }),
+                      let original = chat.messages.first(where: { $0.id == request.origin }) else {
+                    throw StorageError("Review this conversation range again.")
+                }
+                try request.validateRecall(of: original.text, state: state)
+            }
         } else if let orderedMessagePicks,
            WorkspaceMessageOrder.grouped(request.selection?.workspaceSources ?? [], in: state.app) != orderedMessagePicks {
             throw StorageError("Workspace source changed. Search again.")
