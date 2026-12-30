@@ -1842,7 +1842,7 @@ extension TurnSession {
         if !tools.isEmpty {
             menu += """
 
-            For a delegated list read use {"goal":"what to verify","handle":"<copy>","input":{"limit":N}} as the job instead. Only the following listed handles qualify: \(tools.joined(separator: ", ")). Use the listed input schema and respect every user limit. Assign separate sources for independent checks. The original results will also return to you.
+            For a delegated list read use {"goal":"what to verify","handle":"<copy>","input":{"limit":N}} as the job instead. Only the following listed handles qualify: \(tools.joined(separator: ", ")). Use the listed schema and respect every user limit. For a single listed column, add "column":"<name>" beside input instead of input.fields. Assign separate sources for independent checks. The original results will also return to you.
             """
         }
         if !delegatedDocuments.isEmpty {

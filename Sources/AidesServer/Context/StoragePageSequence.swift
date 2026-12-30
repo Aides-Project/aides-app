@@ -6,7 +6,7 @@ extension RecordRestriction {
     /// background page fetch. Reject filters, explicit columns, changed
     /// versions, partial responses and offsets outside the fixed ceiling.
     func continuation(_ receipt: VerifiedEvidence.Read, result: CJ) throws -> CJ? {
-        guard offset == 0, limit <= Self.maximumRows / 2,
+        guard receipt.target == target, offset == 0, limit <= Self.maximumRows / 2,
               receipt.outcome == .hit, receipt.points.count == 1,
               try receipt.isFirstPage(limit: limit),
               result["revision"] == .int(revision), result["partial"] == .bool(true),
