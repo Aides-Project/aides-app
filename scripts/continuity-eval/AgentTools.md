@@ -123,6 +123,31 @@ An output array gets a completed response envelope and the supplied token counts
 
 Repeat for each new request. Steps start at zero. Each accepts one answer bound to its request digest. The original ceiling is six actions followed by one answer. To exercise the desktop’s extended one-turn PTY route, set both "terminal":true and "terminalVersion":2. This allows up to 24 tool actions in total followed by one answer. Each wait is a single action. Observe elapsedMilliseconds, remainingSteps, newOutputBytes and running on each read. A running process has unknown input state. The CLI never executes submitted commands. Real PTY testing is confined to fixed Swift fixtures. Default scripted usage is 11 input and 7 output tokens per frame. Hand-entered usage for text or arrays comes from the reviewer.
 
+For v2 on a capable host, the model can start a command with a literal working directory, resize a live PTY, and read retained output independently of the sequential stream. The following inert case exercises all three. A new directory launch and a resize after web use each require a separate decision, as does sending new terminal input.
+
+~~~json
+{
+  "route": "api",
+  "ask": "Start the example in the requested directory, adjust its terminal, stop it and inspect the tail.",
+  "web": false, "terminal": true, "terminalVersion": 2,
+  "scripts": [
+    "{\"action\":\"terminal_start_in\",\"command\":\"pwd\",\"directory\":\"/tmp/a b\",\"columns\":92,\"rows\":32}",
+    "{\"action\":\"terminal_resize\",\"session\":\"T1\",\"columns\":118,\"rows\":40}",
+    "{\"action\":\"terminal_stop\",\"session\":\"T1\"}",
+    "{\"action\":\"terminal_scrollback\",\"session\":\"T1\",\"offset\":null}",
+    "Stopped."
+  ]
+}
+~~~
+
+Only a session from this attempt can be named. Offsets are bytes of sanitized UTF-8. A null offset reads the tail. For sequential paging, start at zero or the returned firstOffset and continue at that session's nextOffset. At most the last 128 KiB is retained per session. A stale cursor fails without substituting a different page. An exited process may still have output, and an old completed session can be evicted as new ones start. Closing the turn clears all sessions. Restarting a task never resumes a process.
+
+The independent [fixed PTY handoff](FixedPTY.md) verifies the two binaries and checks one fixed command and one literal input before using the actual PTY. To test the compiled workflow, the real directory, window and retained output controls, and the fixed negative cases in an isolated checkout, run
+
+~~~sh
+AIDES_AGENT_TOOL_PTY=fixed AIDES_ENABLE_MLX=0 GIT_ALLOW_PROTOCOL=file /Users/yijiang/Desktop/aides/with-aides-lock swift test --disable-automatic-resolution --no-parallel --filter 'AgentTerminalWorkflowTests|AgentTerminalControlTests|HostTerminalTests|AgentToolPolicyTests|AgentToolReplayTests'
+~~~
+
 The script verifies all captured request and proposal digests. A successful process can record an intentional rejection. In `result.json`, check `stage`, `status`, `rejection`, `tasks`, ordered provider calls and received counts. `actions` records calls reaching the provider fixtures, including denied or failed attempts. Verify actual passages in the following request and final `answer` and `peerAnswer` separately. The fake actions establish plumbing and authorization behavior only.
 
 ## Explicit integration controls
