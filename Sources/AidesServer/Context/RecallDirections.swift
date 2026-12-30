@@ -49,12 +49,17 @@ struct RecallDirections {
         // A pronoun may carry a veto across a clause boundary. Never
         // propagate consent, or an antecedent through quoted material.
         var antecedent: (chat: Bool, facts: Bool)?
+        // Only an explicit recipient in the immediately preceding clause
+        // can resolve a pronoun in a positive model-input instruction.
+        var previousModel = false
         for part in plain.split(whereSeparator: { "。！？；，,;!?.\n".contains($0) }) {
             let clause = String(part).trimmingCharacters(in: .whitespaces)
             guard !clause.isEmpty else { continue }
             let previous = antecedent
+            let addressedModel = previousModel
+            previousModel = !clause.contains("\u{fffc}") && clause.contains(/\b(?:the model|the assistant)\b/)
             antecedent = nil
-            if let read = evaluated[clause], previous == nil, !clause.contains(/记忆|聊天|memor|history/) {
+            if let read = evaluated[clause], previous == nil, !addressedModel, !clause.contains(/记忆|聊天|memor|history|transcript|conversation|chat/) {
                 if read { readClauses.append(clause) }
                 continue
             }
@@ -96,13 +101,28 @@ struct RecallDirections {
             let boundary = InputBoundary(direct)
             if boundary.newInput { currentOnly = true }
             if boundary.emptyChat { excludeChat = true }
-            if boundary.projectBackground {
+            let input = Self.modelOperand(direct, addressedModel: addressedModel)
+            if input == .uncertainRecipient {
+                excludeChat = true
+                excludeSaved = true
+                excludePreferences = true
+            }
+            if boundary.projectBackground || input == .project {
                 projectFactsOnly = true
                 consultFacts = true
                 excludeChat = true
                 excludePreferences = true
             }
+            if input == .chat {
+                chatOnly = true
+                consultHistory = true
+                excludeSaved = true
+                excludePreferences = true
+            }
             let conversation = direct.contains(/(?:从|自)(?:开聊|开始(?:聊天|对话)?|第一轮)(?:到现在|以来)|\bmessages? (?:we(?: have|['’]ve) )?(?:exchanged|sent)\b|\b(?:earlier|previous|prior) (?:questions?|replies|responses?)\b/)
+            // A transcript could also be a file. It can carry a veto but
+            // its bare name cannot authorize recall of chat history.
+            let transcript = direct.contains(/\btranscript\b/)
             let namedChat = conversation || direct.contains(/(?:前文|上文|聊天历史|聊天记录|对话记录|旧(?:聊天|对话|消息)|(?:前面?|上|最近)[一二两三四五六七八九十0-9]+轮(?:问答|对话|聊天)|(?:先前|前面|之前|以前|上次|过去|此前|早先)(?:的|聊过?的)?(?:内容|消息|聊天|对话|问答|记录|几轮|聊过(?:什么|的))|\b(?:(?:earlier|prior|previous|past|preceding|old|last (?:one|two|three|four|five|six|\d+)) (?:chat|conversation|message|exchange|turn)s?|(?:conversation|chat) (?:history|log)|conversation so far|what (?:we|i|you) (?:discussed|said|wrote))\b)/)
             let namedFacts = direct.contains(/记忆|(?:已?保存(?:的|过的?)?|存储的|存下来?的|长期)(?:项目)?(?:偏好|事实|资料)|\b(?:memor(?:y|ies)|(?:saved|stored) (?:project )?(?:preferences?|facts?|notes?)|(?:facts?|preferences?|notes?) (?:saved|stored) (?:in|for) (?:the |our |my )?project)\b/)
             let exposure = direct.contains(/模型|输入|请求里|接收方|\b(?:model|input|prompt|recipient)\b/)
@@ -115,10 +135,10 @@ struct RecallDirections {
             let anaphoric = !namedChat && !namedFacts &&
                 (deliveryVeto || (refusal && (exposure || access) &&
                     direct.contains(/(?:它|这些|那些|上述|一(?:条|项|个)也不)|\b(?:it|them|these|those|either)\b/)))
-            let chat = namedChat || (anaphoric && previous?.chat == true)
+            let chat = namedChat || transcript || (anaphoric && previous?.chat == true)
             let saved = namedFacts || (anaphoric && previous?.facts == true)
-            if !clause.contains("\u{fffc}"), namedChat || namedFacts || boundary.retainedChat {
-                antecedent = (namedChat || boundary.retainedChat, namedFacts)
+            if !clause.contains("\u{fffc}"), namedChat || transcript || namedFacts || boundary.retainedChat {
+                antecedent = (namedChat || transcript || boundary.retainedChat, namedFacts)
             }
             // A requested subrange is not a license for our usual six.
             // Until a reviewed selection can establish that interval, stop.
@@ -159,8 +179,8 @@ struct RecallDirections {
                 // instruction to consult it. Neither a mention, a contrast
                 // inside a quotation nor a negative is an affirmative read.
                 if chat != saved && Self.consult(direct) {
-                    if chat { consultHistory = true }
-                    if saved { consultFacts = true }
+                    if namedChat && !transcript { consultHistory = true }
+                    if namedFacts { consultFacts = true }
                 }
                 continue
             }
@@ -217,6 +237,21 @@ struct RecallDirections {
             omitSource = !negate && text.contains(/^(?:please )?(?:leave out|omit)\s+/) &&
                 !text.contains(/\b(?:from|in|of) (?:the |your |my )?(?:final )?(?:answer|response|reply|output|summary)\b/)
         }
+    }
+
+    private enum ModelOperand { case chat, project, uncertainRecipient }
+
+    /// "Only" governs the object of an input verb, never the location
+    /// where an answer is printed. Consume the complete source phrase.
+    /// Resolve the receiver, not the source, by an adjacent pronoun.
+    private static func modelOperand(_ clause: String, addressedModel: Bool) -> ModelOperand? {
+        guard clause.utf8.count <= 384,
+              let directive = clause.wholeMatch(of: /(?:please )?(?:let (the model|the assistant|it)|(?:the model|the assistant) (?:may|can|should)) (?:see|access|receive|read|use|consult) (?:only|solely) (.+)/) else { return nil }
+        let source = directive.2
+        let ambiguous = directive.1 == "it" && !addressedModel
+        if source.wholeMatch(of: /(?:the |our |this |my )?(?:chat history|conversation history|previous messages|earlier messages|previous exchanges)/) != nil { return ambiguous ? .uncertainRecipient : .chat }
+        if source.wholeMatch(of: /(?:the |our |my )?(?:confirmed |saved )?project (?:memor(?:y|ies)|facts?)(?: (?:that )?i(?: have|['’]ve)? confirmed)?/) != nil { return ambiguous ? .uncertainRecipient : .project }
+        return nil
     }
 
     private static func soleChatOperand(_ text: String) -> Bool {
