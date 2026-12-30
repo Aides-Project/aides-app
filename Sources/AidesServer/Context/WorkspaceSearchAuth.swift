@@ -87,7 +87,7 @@ extension ServerState {
         let source = proposal.source
         guard let pin = context.requests[proposal.taskID], pin.taskID == request.taskID,
               pin.attemptID == proposal.attemptID, request.attemptID == proposal.attemptID,
-              pin.deviceID == proposal.device, pin.permitsOriginalHandoff,
+              pin.deviceID == proposal.device, pin.permitsOriginalHandoff, pin.basis?.selectionPolicy == 1,
               pin.basis?.blocksDiscovery != true, pin.handoffDigest == nil,
               pin.projectWork == nil, pin.sensitiveReply == nil,
               pin.scope.workspaceID == workspaceID, pin.basis?.workspaceRead != nil,
@@ -101,6 +101,13 @@ extension ServerState {
               pin.accepts(try resolve(chat)),
               pin.basis?.target.provider.isLocal == true || [.record, .rule].contains(source.kind)
         else { throw OperationGateway.Denied() }
+        // Old receipts remain displayable. A prior host's inference cannot
+        // be upgraded into a current typed, mutable operation. Bind every
+        // issued action to the originally approved object and parameters.
+        if let change = pin.selection?.areaChange {
+            guard pin.selection?.workspaceSources == [source], pin.selection?.lookup == true,
+                  try change.handoffAction() == proposal.action else { throw OperationGateway.Denied() }
+        }
         try requirePairedDevice(proposal.device)
         _ = try work.acceptedInput(in: chat, request: pin)
         if case .addTravelEvent(let reference) = proposal.action {
