@@ -21,6 +21,12 @@ struct AgentToolReplayTests {
         var event: Event? = nil
         var pageWindow: Int? = nil
         var responseScripts: Bool? = nil
+        var expectedCommand: String? = nil
+        var expectedInput: String? = nil
+    }
+
+    private enum TerminalMismatch: String, Encodable, Sendable {
+        case commandBytes, inputBytes, commandRepeated, inputRepeated, missingCommand, missingInput
     }
 
     private struct Review: Encodable, Sendable {
@@ -48,6 +54,8 @@ struct AgentToolReplayTests {
         var tasks = 0
         var actions = [String]()
         var terminalClosed = false
+        var terminalMismatch: TerminalMismatch?
+        var terminalChecked: Bool?
     }
 
     // Only fixed integration tests can select real adapters. Not Decodable
@@ -72,12 +80,37 @@ struct AgentToolReplayTests {
         private let longOutput: Bool
         private let fixed: Fixed?
         private let terminal: (any TerminalAccess)?
+        private let expectedCommand, expectedInput: String?
+        private var strict: Bool { expectedCommand != nil || expectedInput != nil }
+        private var started = false
         private var written = false
+        private var mismatch: TerminalMismatch?
         private var interrupt: (@Sendable () async throws -> Void)?
+
+        var terminalMismatch: TerminalMismatch? {
+            if let mismatch { return mismatch }
+            if expectedCommand != nil && !started { return .missingCommand }
+            if expectedInput != nil && !written { return .missingInput }
+            return nil
+        }
+
+        // Stop this fixture before a mismatched call can produce a receipt
+        // or a later proposal can mask the failure. No argument is logged.
+        private func reject(_ reason: TerminalMismatch) throws -> Never {
+            mismatch = reason
+            throw CancellationError()
+        }
 
         func onRead(_ callback: (@Sendable () async throws -> Void)?) { interrupt = callback }
 
-        init(fixed: Fixed?, directory: URL, longOutput: Bool) throws {
+        init(fixed: Fixed?, directory: URL, story: Story) throws {
+            let longOutput = story.pageWindow != nil
+            let expected = [story.expectedCommand, story.expectedInput].compactMap { $0 }
+            guard expected.isEmpty || (fixed == nil && story.terminal && !longOutput &&
+                expected.allSatisfy { (1...3072).contains($0.utf8.count) && !$0.utf8.contains(0) })
+            else { throw Invalid.fixture }
+            self.expectedCommand = story.expectedCommand
+            self.expectedInput = story.expectedInput
             self.longOutput = longOutput
             self.fixed = fixed
             if fixed?.command != nil {
@@ -126,6 +159,13 @@ struct AgentToolReplayTests {
 
         func start(command: String) async throws -> TerminalFrame {
             actions.append("terminal_start")
+            if strict {
+                guard !started else { try reject(.commandRepeated) }
+                if let expectedCommand, !command.utf8.elementsEqual(expectedCommand.utf8) {
+                    try reject(.commandBytes)
+                }
+                started = true
+            }
             guard id == nil, !closed else { throw TerminalAccessError.busy }
             if let fixed {
                 guard let literal = fixed.command, let terminal, actions.count == 1,
@@ -168,6 +208,16 @@ struct AgentToolReplayTests {
         func write(id: UUID, input: String) async throws -> TerminalFrame {
             actions.append("terminal_write")
             guard self.id == id else { throw TerminalAccessError.missing }
+            if strict {
+                guard !written else { try reject(.inputRepeated) }
+                if let expectedInput, !input.utf8.elementsEqual(expectedInput.utf8) {
+                    try reject(.inputBytes)
+                }
+                written = true
+                // Leave it live until stop or answer, so duplicate writes reach
+                // this check even if they use a fresh provider call ID.
+                return .init(id: id, text: "FAKE-RECEIVED", running: true, exitCode: nil, truncated: false)
+            }
             if let terminal {
                 guard !written, input.utf8.elementsEqual(Self.reply.utf8) else { throw TerminalAccessError.invalid }
                 written = true
@@ -371,8 +421,9 @@ struct AgentToolReplayTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let io = ProbeExchange(folder: folder, scripts: story.scripts)
         let receiver = Receiver(io, story: story)
-        let tools = try Tools(fixed: fixed, directory: root.appending(path: "shell"), longOutput: story.pageWindow != nil)
+        let tools = try Tools(fixed: fixed, directory: root.appending(path: "shell"), story: story)
         var report = Report()
+        if story.expectedCommand != nil || story.expectedInput != nil { report.terminalChecked = true }
         let host = try AidesServer.Host(environment: ["AIDES_DATA_DIR": root.appending(path: "workspace").path,
             "AIDES_MODEL_CACHE_DIR": root.appending(path: "cache").path], deviceDescription: .init(family: .mini))
         let client = ModelClient(exchange: { request in
@@ -420,6 +471,7 @@ struct AgentToolReplayTests {
         } catch let error as Abort {
             report.rejection = Int(error.status.code)
             report.tasks = await service.store.snapshot().runs.count
+            report.terminalMismatch = await tools.terminalMismatch
             return report
         }
         guard let claim = try await service.store.claimQueuedReply(), claim.chatID == chat,
@@ -467,6 +519,7 @@ struct AgentToolReplayTests {
         report.frames = await receiver.frames
         report.actions = await tools.actions
         report.terminalClosed = terminalClosed
+        report.terminalMismatch = await tools.terminalMismatch
         report.calls = calls.map { $0.purpose.rawValue }
         report.received = calls.filter { $0.receivedAt != nil }.count
         report.inputTokens = calls.reduce(0) { $0 + ($1.inputTokens ?? 0) }
@@ -485,6 +538,7 @@ struct AgentToolReplayTests {
                   progress.summary?.status == .completed else { throw Invalid.ledger }
             report.stage = "complete"
         }
+        if report.terminalMismatch != nil { report.stage = "terminalMismatch" }
         return report
     }
 
@@ -867,6 +921,47 @@ struct AgentToolReplayTests {
                 #expect(!rules.contains("blue") && !rules.contains("FAKE-RECEIVED"))
                 let items = try #require(frame["input"]?.arrayValue)
                 #expect(!items.contains { $0["name"]?.stringValue == "terminal_write" })
+            }
+        }
+    }
+
+    @Test(arguments: [Route.api, .subscription])
+    func strictFakeChecksTheExactInputWithoutEcho(_ route: Route) async throws {
+        let story = Story(route: route, ask: "Use the synthetic terminal.", web: false, terminal: true,
+            scripts: [#"{"action":"terminal_start","command":"read colour"}"#,
+                      #"{"action":"terminal_write","session":"T1","input":"CyanSample\n"}"#,
+                      #"{"action":"terminal_stop","session":"T1"}"#, "Finished."],
+            expectedCommand: "read colour", expectedInput: "CyanSample\n")
+        try await check(story) { result, bodies in
+            try #require(result.stage == "complete" && bodies.count == 4)
+            #expect(result.terminalChecked == true && result.terminalMismatch == nil && result.terminalClosed)
+            #expect(result.actions == ["terminal_start", "terminal_write", "terminal_stop"])
+            #expect(bodies[2].contains("FAKE-RECEIVED") && bodies[3].contains("FAKE-STOPPED"))
+            #expect(!bodies.contains { $0.contains("CyanSample") })
+        }
+    }
+
+    @Test func strictFakeRejectsDifferentMissingAndRepeatedBytes() async throws {
+        let start = #"{"action":"terminal_start","command":"read café"}"#
+        // Canonically equivalent text must still fail a byte comparison.
+        let other = #"{"action":"terminal_start","command":"read cafe\u0301"}"#
+        let write = #"{"action":"terminal_write","session":"T1","input":"CyanSample\n"}"#
+        let short = #"{"action":"terminal_write","session":"T1","input":"CyanSample"}"#
+        let rows: [([String], TerminalMismatch)] = [
+            ([other], .commandBytes), ([start, short], .inputBytes),
+            ([start, start], .commandRepeated), ([start, write, write], .inputRepeated),
+            (["Skipped."], .missingCommand), ([start, "Skipped."], .missingInput)
+        ]
+        for (scripts, expected) in rows {
+            let story = Story(route: .api, ask: "Use the synthetic terminal.", web: false, terminal: true,
+                              scripts: scripts, expectedCommand: "read café", expectedInput: "CyanSample\n")
+            try await check(story) { result, bodies in
+                #expect(result.terminalMismatch == expected && result.stage == "terminalMismatch")
+                #expect(bodies.count == scripts.count && result.terminalClosed)
+                #expect(!bodies.contains { $0.contains("CyanSample") })
+                if expected != .missingCommand && expected != .missingInput {
+                    #expect(result.answer == nil && result.status != "completed")
+                }
             }
         }
     }

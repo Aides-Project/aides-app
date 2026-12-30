@@ -50,6 +50,19 @@ A terminal case can use the following input.
 
 These proposals go only to an in-memory fixture. It reports `FAKE-READY`, `FAKE-WAITING`, then `FAKE-RECEIVED` with the input. A stop action with the same session reports `FAKE-STOPPED`. The fixture never evaluates command text. Supply a single plain-text reply to check a direct answer without tool use.
 
+## Exact fake terminal checks
+
+For a strict replay add `"expectedCommand":"read colour"` and `"expectedInput":"blue\n"` to the terminal case above, or pass either field once on the command line. For example, save the original terminal case as `"$D/terminal.json"` and run in zsh or bash.
+
+```sh
+python3 -B "$T" run --case "$D/terminal.json" --bundle "$B" --sha256 "$H" \
+  --out "$D/checked" --expected-command 'read colour' --expected-input $'blue\n'
+```
+
+Each supplied expectation requires exactly one matching operation. Comparison uses the decoded UTF-8 bytes, including newlines, whitespace and Unicode composition. Each value must contain 1–3072 bytes without NUL. Enabling either check limits the fixture to one start and one write. Successful writes return only `FAKE-RECEIVED` and keep the fake session running until stop or the end of the turn. A second start or write reaching the fixture stops the trial, even with a new call ID. This works in scripted and paused sessions with `terminal:true`. It cannot select a real PTY or run with `pageWindow`.
+
+The CLI exits nonzero for a mismatch. Check `terminalChecked` in `result.json` and the optional `terminalMismatch` code (`commandBytes`, `inputBytes`, `commandRepeated`, `inputRepeated`, `missingCommand` or `missingInput`). These diagnostics contain no argument values. The host can have completed a direct answer even when the expected operation was missing. Inspect the original task status separately. Use only synthetic examples. Case and proposal files retain their original values, and command-line arguments can appear in shell history.
+
 ## Native Responses calls
 
 Inspect the top-level `tools` field in each captured cloud request. When present, the adapter converts a single complete scripted action object into a completed `function_call`. It uses the action value as the function name and serializes the remaining arguments. Only in the script adapter, a legacy terminal read without a wait maps to a null wait. For example, the first open needs an explicit `offset` of zero. IDs are `fc_000` and `call_000` for step zero, advancing with each frame. Only the seven known web, terminal and result-reading actions use this conversion. Text, unrelated business JSON and concatenated messages remain assistant content. A body without `tools` keeps the legacy message format, including on subscriptions. The host checks the actual grants and current catalog.

@@ -53,10 +53,11 @@ def handoff(args):
         os.link(stream.name, args.out / (prefix + ".proposal.json"))
 
 
-def load_case(path):
+def load_case(path, *, expected_command=None, expected_input=None):
     data = read(path, 256 * 1024)
     case = json.loads(data, object_pairs_hook=unique_keys)
-    if (not isinstance(case, dict) or set(case) - {"ask", "route", "web", "terminal", "scripts", "event", "pageWindow", "responseScripts"}
+    if (not isinstance(case, dict) or set(case) - {"ask", "route", "web", "terminal", "scripts", "event",
+                                                    "pageWindow", "responseScripts", "expectedCommand", "expectedInput"}
             or ("event" in case and case["event"] not in ("peerProof", "spentProof", "revokeFirst", "cancelSecond", "approve", "deny", "refusal", "mixedRefusal"))
             or case.get("route") not in ("local", "api", "subscription")
             or type(case.get("web")) is not bool or type(case.get("terminal")) is not bool
@@ -82,6 +83,21 @@ def load_case(path):
             raise SystemExit("responseScripts requires cloud scripts without an injected refusal.")
         for item in case["scripts"]:
             validate_response(item)
+    for field, value in (("expectedCommand", expected_command), ("expectedInput", expected_input)):
+        if value is not None:
+            if field in case:
+                raise SystemExit(f"Provide {field} in the case or on the command line, once.")
+            case[field] = value
+        if field in case:
+            text = case[field]
+            if not case["terminal"] or "pageWindow" in case:
+                raise SystemExit("Terminal expectations require the interactive fake terminal.")
+            if not isinstance(text, str) or "\0" in text or not 1 <= len(text.encode()) <= 3072:
+                raise SystemExit(f"{field} needs 1–3072 UTF-8 bytes without NUL.")
+    if expected_command is not None or expected_input is not None:
+        data = json.dumps(case, ensure_ascii=False).encode()
+        if len(data) > 256 * 1024:
+            raise SystemExit("Synthetic case with terminal expectations is too large.")
     return data
 
 
@@ -90,7 +106,9 @@ def launch(args):
     binary = cpu.verified_binary(args.bundle, args.sha256)
     command = cpu.command(binary)
     command[command.index("--filter") + 1] = "AgentToolReplayTests/replay"
-    data = load_case(args.case)
+    data = load_case(args.case, expected_command=getattr(args, "expected_command", None),
+                     expected_input=getattr(args, "expected_input", None))
+    strict = bool({"expectedCommand", "expectedInput"} & json.loads(data).keys())
     args.out.mkdir(mode=0o700)
     folder = args.out.resolve(strict=True)
     with (folder / "story.json").open("xb") as stream:
@@ -116,9 +134,16 @@ def launch(args):
         response = json.loads(read(folder / f"{i:02d}.proposal.json", 131072))
         if expected != sha256(actual).hexdigest() or response["requestSHA256"] != expected:
             raise SystemExit("A request or corresponding proposal changed.")
-    print(json.dumps(dict(stage=result["stage"], status=result.get("status"), rejection=result.get("rejection"),
-                          actions=result["actions"], reviews=len(result["reviews"]), frames=len(result["frames"]), received=result["received"],
-                          tasks=result["tasks"]), sort_keys=True))
+    summary = dict(stage=result["stage"], status=result.get("status"), rejection=result.get("rejection"),
+                   actions=result["actions"], reviews=len(result["reviews"]), frames=len(result["frames"]),
+                   received=result["received"], tasks=result["tasks"])
+    if strict:
+        if result.get("terminalChecked") is not True:
+            raise SystemExit("Use a matching bundle with strict terminal replay support.")
+        summary["terminalMismatch"] = result.get("terminalMismatch")
+    print(json.dumps(summary, sort_keys=True))
+    if strict and summary["terminalMismatch"] is not None:
+        raise SystemExit(1)
 
 
 def main():
@@ -131,6 +156,8 @@ def main():
     run.add_argument("--sha256", required=True)
     run.add_argument("--case", required=True, type=Path)
     run.add_argument("--out", required=True, type=Path)
+    run.add_argument("--expected-command", help="Require one exact synthetic terminal command.")
+    run.add_argument("--expected-input", help="Require one exact synthetic write, including any trailing newline.")
     reply = modes.add_parser("respond", help="Submit assistant text or a Responses payload bound to a paused request.")
     reply.set_defaults(action=handoff)
     reply.add_argument("--out", required=True, type=Path)
