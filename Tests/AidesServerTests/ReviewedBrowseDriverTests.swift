@@ -2,6 +2,7 @@
 import AidesCore
 @testable import AidesExecution
 @testable import AidesServer
+import Darwin
 import Foundation
 import Testing
 import Vapor
@@ -326,9 +327,12 @@ struct ReviewedBrowseDriverTests {
               path.hasPrefix("/private/tmp/") else { throw Stop.input }
         let session = URL(fileURLWithPath: path, isDirectory: true)
         let out = session.deletingLastPathComponent()
-        guard session.lastPathComponent.hasPrefix(".reviewed-"), session.resolvingSymlinksInPath().path == path else {
-            throw Stop.input
-        }
+        // Foundation rewrites /private/tmp as /tmp on macOS. Compare the
+        // actual canonical filesystem bytes, without accepting symlinks.
+        guard session.lastPathComponent.hasPrefix(".reviewed-"), let resolved = realpath(path, nil)
+        else { throw Stop.input }
+        defer { free(resolved) }
+        guard String(cString: resolved).utf8.elementsEqual(path.utf8) else { throw Stop.input }
         for folder in [session, out, out.deletingLastPathComponent()] {
             let info = try FileManager.default.attributesOfItem(atPath: folder.path)
             guard info[.type] as? FileAttributeType == .typeDirectory,
