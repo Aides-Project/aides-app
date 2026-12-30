@@ -61,6 +61,8 @@ extension RealComponentFixture {
         let rows: [[Int]]
         let total: Int
         var selected = true
+        // Independent task goal for deliberately mismatched proposals.
+        var requested: [[Int]]?
     }
     struct Trace: Codable {
         let id: String
@@ -71,6 +73,7 @@ extension RealComponentFixture {
         var menus = [[String]]()
         var rejected = [Int]()
         var lookupAgain = [Bool]()
+        var matchesRequestedRows: Bool?
         var receipts = [Page]()
         var answer = [Page]()
         var restored = [Page]()
@@ -165,6 +168,9 @@ extension RealComponentFixture {
         try await resumed.restore(evidence,latest:latest)
         trace.restored = Page.from(try resumed.plan(.reply,model:model).input.blocks)
         if trace.receipts.map(\.titles) != trace.expected { trace.issues.append("unexpected receipt titles") }
+        if let requested = t.requested {
+            trace.matchesRequestedRows = trace.answer.map(\.titles) == requested.map { $0.map { pkg.titles[$0] } }
+        }
         if trace.answer != trace.receipts { trace.issues.append("main answer differs from receipts") }
         if trace.restored != trace.answer { trace.issues.append("restored answer differs") }
         #expect((await latest()).agentReceipts(claim.run.id).count == receipts.count)

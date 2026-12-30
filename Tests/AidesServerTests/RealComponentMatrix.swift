@@ -24,19 +24,22 @@ extension RealComponentFixture.Package {
         // Adversarial proposals use real, schema-valid arguments. A receipt records
         // what the host actually returned, independent of the scripted planner.
         return [
+            .init(id:"reject-page-size",question:english,args:[["limit":.int(101)]],rows:[],total:3),
+            .init(id:"reject-page-end",question:chinese,args:[["limit":.int(2),"offset":.int(99)]],rows:[],total:3),
+            .init(id:"reject-unlisted",question:named,args:[["limit":.int(1),"filter":.object(["unknown":.int(1)])]],rows:[],total:3),
             .init(id:"limit",question:english,args:[first],rows:[[0,1]],total:3),
             .init(id:"explicit-zero",question:english,args:[zero],rows:[[0,1]],total:3),
             .init(id:"no-skill",question:english,args:[first],rows:[[0,1]],total:3,selected:false),
             .init(id:"zh-plain",question:chinese.replacingOccurrences(of:"只看",with:"看"),args:[zero],rows:[[0,1]],total:3),
-            .init(id:"zh-plain-over",question:chinese.replacingOccurrences(of:"只看",with:"看"),args:[over],rows:[],total:3),
+            .init(id:"zh-plain-over",question:chinese.replacingOccurrences(of:"只看",with:"看"),args:[over],rows:[[0,1,2]],total:3,requested:[[0,1]]),
             .init(id:"zh-limit",question:chinese,args:[zero],rows:[[0,1]],total:3),
-            .init(id:"over-cap",question:english,args:[over],rows:[],total:3),
-            .init(id:"zh-over-cap",question:chinese,args:[over],rows:[],total:3),
-            .init(id:"wrong-offset",question:english,args:[second],rows:[],total:3),
+            .init(id:"over-cap",question:english,args:[over],rows:[[0,1,2]],total:3,requested:[[0,1]]),
+            .init(id:"zh-over-cap",question:chinese,args:[over],rows:[[0,1,2]],total:3,requested:[[0,1]]),
+            .init(id:"wrong-offset",question:english,args:[second],rows:[[2]],total:3,requested:[[0,1]]),
             .init(id:"date",question:"On April 1, 2027, I'm reviewing Workshop. Check all rows in Aides \(label).",
                   args:[over],rows:[[0,1,2]],total:3),
             .init(id:"date-limit",question:"On April 1, 2027, I'm reviewing Workshop. Check at most two rows in Aides \(label).",
-                  args:[over],rows:[],total:3),
+                  args:[over],rows:[[0,1,2]],total:3,requested:[[0,1]]),
             .init(id:"same-list",question:pages,args:[first,second],rows:[[0,1],[2]],total:3),
             .init(id:"same-list-zero",question:pages,args:[zero,second],rows:[[0,1],[2]],total:3),
             .init(id:"zh-same-list",question:chinesePages,args:[first,second],rows:[[0,1],[2]],total:3),
@@ -46,8 +49,8 @@ extension RealComponentFixture.Package {
                 .object(["field":.string("title"),"op":.string("eq"),"value":.string("Kite")])])]],rows:[[0]],total:1),
             .init(id:"exclusive",question:exclusive,args:[exact],rows:[[0]],total:1),
             .init(id:"named",question:named,args:[exact],rows:[[0]],total:1),
-            .init(id:"named-broad",question:named,args:[first],rows:[],total:3),
-            .init(id:"named-other",question:named,args:[["limit":.int(2),"filter":.object(["title":.string(titles[1])])]],rows:[],total:1),
+            .init(id:"named-broad",question:named,args:[first],rows:[[0,1]],total:3,requested:[[0]]),
+            .init(id:"named-other",question:named,args:[["limit":.int(2),"filter":.object(["title":.string(titles[1])])]],rows:[[1]],total:1,requested:[[0]]),
             .init(id:"empty",question:"Check only the entry titled Aurora in Aides \(label) in Workshop.",
                   args:[["limit":.int(2),"filter":.object(["title":.string("Aurora")])]],rows:[[]],total:0),
             .init(id:"sorted-short",question:"In Workshop, check Aides \(label). Sort by descending ID and show the first two rows.",
@@ -69,6 +72,8 @@ extension RealComponentTests {
                 try await RealComponentFixture.isolated { f in
                     let item = try await f.install(pkg)
                     let result = try await f.probe(trial,item)
+                    if trial.requested != nil { #expect(result.matchesRequestedRows == false) }
+                    if trial.rows.isEmpty { #expect(result.rejected == [0] && result.receipts.isEmpty) }
                     #expect(result.issues.isEmpty, "\(result.id) \(result.issues)")
                 }
             }

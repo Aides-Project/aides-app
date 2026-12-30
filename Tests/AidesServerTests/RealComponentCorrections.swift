@@ -24,7 +24,7 @@ extension RealComponentFixture {
             "Read only the entry titled \(pkg.titles[1]) in \(pkg.label)."
         var report = Correction(id:pkg.rawValue + (withdraw ? ".withdraw" : ".retitle"),
                                 question:query,amendment:text)
-        let claim = try await submit(query,skill:item.skill)
+        let claim = try await submit(query,skill:item.skill,approved:[item.connector])
         let store = service.store
         let latest: @Sendable () async -> ServerState = { await store.snapshot() }
         let state = await latest()
@@ -41,8 +41,8 @@ extension RealComponentFixture {
         _ = try await turn.evaluate(Self.proposal(offer.handle,Proposal.exact.input(pkg)),latest:latest)
         let evidence = try turn.evidence()
         let plan = try turn.plan(.reply,model:model)
-        report.observed = Page.from(plan.input.blocks).flatMap(\.ids)
-        if report.observed != [pkg.ids[0]] { report.problems.append("original record missing") }
+        report.observed = Page.from(plan.input.blocks).flatMap(\.titles)
+        if report.observed != [pkg.titles[0]] { report.problems.append("original record missing") }
         let snapshot = await latest()
         let other = snapshot.chatState(for:owner)
         let run = try #require(other.tasks.first { $0.id == claim.run.id })
@@ -62,8 +62,8 @@ extension RealComponentFixture {
         catch is ApprovalExpired { report.fittedBlocked = true }
         var recovered = initial
         try await recovered.restore(evidence,latest:latest)
-        report.live = Page.from(try turn.plan(.reply,model:model).input.blocks).flatMap(\.ids)
-        report.recovered = Page.from(try recovered.plan(.reply,model:model).input.blocks).flatMap(\.ids)
+        report.live = Page.from(try turn.plan(.reply,model:model).input.blocks).flatMap(\.titles)
+        report.recovered = Page.from(try recovered.plan(.reply,model:model).input.blocks).flatMap(\.titles)
         if !report.fittedBlocked { report.problems.append("old fitted read not rejected") }
         if !report.live.isEmpty || !report.recovered.isEmpty { report.problems.append("previous result reused") }
         if (await latest()).agentReceipts(run.id).count != 1 { report.problems.append("unexpected receipt count") }
@@ -81,7 +81,7 @@ extension RealComponentTests {
                     let item = try await f.install(pkg)
                     let question = "In Workshop, look up the entry titled Kite in \(qualifier)\(pkg.label)."
                     let trial = RealComponentFixture.Trial(id:id,question:question,args:[positive],
-                        rows:qualifier.isEmpty ? [[0]] : [],total:1,selected:useMethod)
+                        rows:[[0]],total:1,selected:useMethod)
                     let trace = try await f.probe(trial,item)
                     #expect(trace.issues.isEmpty, "\(trace.id) \(trace.issues)")
                 }
