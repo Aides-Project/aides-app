@@ -5,26 +5,59 @@ import Testing
 @testable import AidesServer
 
 struct AdaptiveContextBudgetTests {
-    // The two files together exceed the default evidence share of a small
-    // window, although a passage from each file fits in the overall budget.
-    @Test(arguments: [4096, 8192], [false, true])
-    func comparingDocumentsUnderPressure(_ window: Int, _ repeated: Bool) async throws {
+    /// No document is evidence until a request against the actual menu has
+    /// produced a checked read. Keep both passages optional, as in a live search.
+    private func search(_ originals: [LibraryDocument], in turn: inout TurnSession,
+                        state: ServerState, fixture f: LookupFixture, model: ModelProfile) async throws {
+        try #require(turn.verifiedIDs.isEmpty && turn.needsLookup)
+        let menu = try turn.plan(.lookup, model: model)
+        let offers = menu.input.blocks.flatMap { $0.offers ?? [] }
+        let actions = try originals.map { original in
+            let resource = try turn.catalog.resource(original.id, version: original.version)
+            let offer = try #require(offers.first { $0.op == "search_resources" && $0.handle == resource.handle })
+            #expect(offer.name == original.name)
+            return ["op": offer.op, "handle": offer.handle, "query": "clearance"]
+        }
+        #expect(f.audit.opened.isEmpty && f.audit.physicalReads.isEmpty)
+        let data = try JSONEncoder().encode(["requests": actions])
+        let observation = try await turn.evaluate(String(decoding: data, as: UTF8.self), latest: fixedState(state))
+        let ids = originals.map(\.id)
+        try #require(observation.gained && turn.reads == ids.count)
+        try #require(f.audit.opened == ids && Set(f.audit.physicalReads) == Set(ids))
+        for item in turn.items where item.kind == .reference {
+            #expect(!item.required)
+            #expect(try turn.dependency(of: item) == .document(item.source.id, item.source.version, .excerpt))
+        }
+    }
+
+    // The two files exceed the soft evidence share on small windows. On
+    // larger windows, fill the remaining space with unrelated recent turns.
+    @Test(arguments: [16384, 32768, 4096, 8192], [29, 58, 59])
+    func comparingDocumentsUnderPressure(_ window: Int, _ sentences: Int) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
+        let repeated = sentences > 29
         let question = repeated ? "请比较两份文档，桥梁开放条件有什么变化？" :
             "Compare both documents. Which bridge clearance changed?"
         let sentence = "Bridge clearance CP37 applies during inspection. "
         let f = try LookupFixture(root, question: question, file: "Crossing.md",
-                                  contents: String(repeating: sentence, count: repeated ? 59 : 29))
+                                  contents: String(repeating: sentence, count: sentences))
         let data = Data(String(repeating: "Final clearance RX65 replaces the temporary rule. ", count: 28).utf8)
         let update = LibraryDocument(binding: f.first.binding, name: "Change.md", digest: LocalImport.digest(data), version: 1)
         try data.write(to: f.registry.file(update.id))
 
+        // A same-name sibling can be advertised, but was never requested.
+        let sibling = Data("Bridge clearance UNUSED42".utf8)
+        let unqueried = LibraryDocument(binding: f.first.binding, name: update.name,
+            digest: LocalImport.digest(sibling), version: 1)
+        try sibling.write(to: f.registry.file(unqueried.id))
         var state = f.state
-        state.documents = [f.first, update]
+        state.documents = [f.first, unqueried, update]
+        let filler = "Fold the corner. "
+        let repeats = window >= 16384 ? (window - 2560) / filler.utf8.count : 97
         let history = (0..<2).flatMap { i in
             [Message("How do I fold a paper bird? \(i)", role: .user),
-             Message(String(repeating: "Fold the corner. ", count: 97), role: .assistant)]
+             Message(String(repeating: filler, count: repeats), role: .assistant)]
         }
         state.app.chats[0].messages.insert(contentsOf: history, at: 0)
         var model = f.model
@@ -39,9 +72,15 @@ struct AdaptiveContextBudgetTests {
         try #require(base.history.count == 4)
         var turn = try await TurnSession(pin, latest: fixedState(state), work: f.work, model: model,
                                          registry: f.registry, base: base)
+        try await search([f.first, update], in: &turn, state: state, fixture: f, model: model)
         let docs: Set<UUID> = [f.first.id, update.id]
         try #require(turn.verifiedIDs == docs)
-        try #require(turn.items.filter { $0.kind == .reference }.count == (repeated ? 3 : 2))
+        // Searches return up to three passages per file. Two 1500-character
+        // slices overlap by 150: 58 sentences fit in two, 59 need a third.
+        let hits = turn.items.filter { $0.kind == .reference }
+        let count = sentences == 29 ? 1 : (sentences == 58 ? 2 : 3)
+        try #require(hits.filter { $0.source.id == f.first.id }.count == count)
+        try #require(hits.filter { $0.source.id == update.id }.count == 1)
         let reads = f.audit.physicalReads
         let budget = ContextBudget(model: model, purpose: .reply)
         var plan = try turn.plan(.reply, model: model)
@@ -50,14 +89,16 @@ struct AdaptiveContextBudgetTests {
             try #require(try plan.trimOptional())
             refits += 1
         }
+        if window >= 16384 { #expect(refits > 0) }
         let input = try plan.input.reviewableText()
         let sources = plan.trace.sources.filter { $0.kind == .reference }
         let ids = Set(sources.map(\.location.id))
-        print("budget08 compare window=\(window) repeated=\(repeated) docs=\(ids.count) passages=\(sources.count) history=\(plan.input.history.count) bytes=\(plan.trace.estimatedBytes) refits=\(refits)")
+        print("budget08 compare window=\(window) repeated=\(repeated) sentences=\(sentences) docs=\(ids.count) passages=\(sources.count) history=\(plan.input.history.count) bytes=\(plan.trace.estimatedBytes) refits=\(refits)")
         if let n = ProcessInfo.processInfo.environment["AIDES_BUDGET_SAMPLES"].flatMap(Int.init), (1...50).contains(n) {
             try measure(turn, in: budget, final: plan, repeats: n, window: window)
         }
         #expect(ids == docs)
+        #expect(!input.contains("UNUSED42"))
         #expect(input.contains("CP37") && input.contains("RX65"))
         #expect(plan.input.history.count.isMultiple(of: 2))
         #expect(plan.coverage.verified == 2 && plan.coverage.missing == 0)
@@ -82,8 +123,8 @@ struct AdaptiveContextBudgetTests {
 
     // Both one-passage hits fit with the baseline host instructions. Mixed
     // widths exercise the local estimator without splitting either passage.
-    @Test(arguments: [false, true])
-    func comparisonGuidancePreservesBothLocalDocuments(_ compare: Bool) async throws {
+    @Test(arguments: [16384, 32768, 4096], [false, true])
+    func comparisonGuidancePreservesBothLocalDocuments(_ window: Int, _ compare: Bool) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let question = compare ? "Compare both documents. Which bridge clearance changed?" :
@@ -99,16 +140,17 @@ struct AdaptiveContextBudgetTests {
         var state = f.state
         state.documents = [f.first, update]
         var model = f.model
-        model.contextLength = 4096
+        model.contextLength = window
         state.app.models = [model]
         var pin = ContextRequest(scope: f.pin.scope, deviceID: f.pin.deviceID, taskID: f.work.id,
             origin: f.pin.origin, modelID: model.id, connectionID: nil, credentialRevision: nil,
-            preferenceRevision: 0, cutoff: state.app.revision, contextLength: 4096, attemptID: UUID())
+            preferenceRevision: 0, cutoff: state.app.revision, contextLength: window, attemptID: UUID())
         try pin.freeze(work: f.work, model: model, in: state)
         state.context.requests[f.work.id] = pin
         let base = try ChatContextPreparation.prepare(work: f.work, model: model, snapshot: state)
         var turn = try await TurnSession(pin, latest: fixedState(state), work: f.work, model: model,
                                          registry: f.registry, base: base)
+        try await search([f.first, update], in: &turn, state: state, fixture: f, model: model)
         let docs: Set<UUID> = [f.first.id, update.id]
         try #require(turn.verifiedIDs == docs)
         try #require(turn.items.filter { $0.kind == .reference && !$0.required }.count == 2)
@@ -122,12 +164,8 @@ struct AdaptiveContextBudgetTests {
         #expect(plan.input.currentMessage.text == question)
         #expect(ContextBudget(model: model, purpose: .reply).accommodates(plan.input))
         #expect(f.audit.physicalReads == reads)
-        if compare {
-            #expect(plan.input.applicationInstructions.contains(ComparisonGuidance.briefAnswer))
-            #expect(plan.input.applicationInstructions.contains("evidence for each side"))
-        } else {
-            #expect(plan.input.applicationInstructions == base.applicationInstructions)
-        }
+        // A comparison in free text does not select a different host policy.
+        #expect(plan.input.applicationInstructions == base.applicationInstructions)
         try plan.dependencies.validate(pin, state: state, registry: f.registry)
     }
 
