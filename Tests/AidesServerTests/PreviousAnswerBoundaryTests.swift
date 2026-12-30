@@ -26,7 +26,12 @@ struct PreviousAnswerBoundaryTests {
                 if variation == .excluded {
                     try state.editMemory(.init(revision, .exclude(prior.claim.origin, true)), device: fixture.owner)
                 } else {
-                    try state.editMemory(.init(revision, .forget(prior.claim.run.id)), device: fixture.owner)
+                    let note = ContextNote(scope: .chat(fixture.chat.id), value: "Fixture name.",
+                                           source: prior.claim.run.id)
+                    try state.editMemory(.init(revision, .save(note)), device: fixture.owner)
+                    try state.editMemory(.init(state.memorySettings.revision, .forget(note.id)), device: fixture.owner)
+                    try #require(state.context.notes[note.id] == nil)
+                    try #require(state.context.forgotten[prior.claim.origin] == true)
                 }
             }
         }
