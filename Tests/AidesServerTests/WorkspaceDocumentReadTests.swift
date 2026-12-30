@@ -154,7 +154,9 @@ struct WorkspaceDocumentReadTests {
     @Test func documentPermissionsAndClassificationPrecedeClipping() async throws {
         for (suffix, outbound, reference, local, excluded) in [
             ("", true, true, false, false), ("", false, true, true, false),
-            ("", true, false, true, false), ("medical history", true, true, true, false),
+            ("", true, false, true, false), ("medical history", true, true, false, false),
+            ("诊断：测试", true, true, false, false), ("password", true, true, false, false),
+            ("SSN 000-12-3456", true, true, true, false),
             ("password: fixture-value", true, true, true, true)
         ] {
             let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
@@ -166,7 +168,11 @@ struct WorkspaceDocumentReadTests {
             let query = WorkspaceSearchRequest(workspace: try #require(state.workspaceID), draft: draft,
                                                query: "voucher", kind: .document)
             let page = try await gateway.searchWorkspace(query, caller: .page(device: f.pin.deviceID, draft: draft), in: state)
-            if excluded { #expect(page.hits.isEmpty); continue }
+            if excluded {
+                #expect(page.hits.isEmpty && page.total == 0)
+                #expect(page.issues.contains { $0.kind == .document && $0.reason == .unauthorized })
+                continue
+            }
             let source = try #require(page.hits.first?.source)
             #expect(source.localOnly == local)
             let adapter = DocumentWorkspaceAdapter()

@@ -141,12 +141,31 @@ struct ChatCardTests {
         let exact = String(repeating: "x", count: ChatCardProjection.maxScalarBytes)
         let full = try ChatCardProjection(.object(["text":.string(exact)]), fields: ["text"], schema: schema)
         #expect(!full.partial && full.rows == [["text":.string(exact)]])
-        let sensitive = CJ.object(["text":.string(exact + "Bearer sensitive")])
-        let hidden = try ChatCardProjection(sensitive, fields: ["text"], schema: schema)
-        #expect(hidden.partial && hidden.rows.isEmpty)
+        // Put the credential scheme at a word boundary, beyond the visible prefix.
+        for suffix in ["Bearer sensitive", "password: fixture-value", "SSN 000-12-3456"] {
+            let sensitive = CJ.object(["text":.string(exact + "\n" + suffix)])
+            let hidden = try ChatCardProjection(sensitive, fields: ["text"], schema: schema)
+            #expect(hidden.partial && hidden.rows.isEmpty)
+        }
         let item = CJ.object(["title":.string(excerpt), "id":.string("one"), "version":.int(1)])
         let record = try ChatCardProjection(.object(["items":.array([item])]), fields: ["items.title"], schema: schema)
         #expect(record.partial && record.rows.isEmpty)
+    }
+
+    @Test func typedFieldsRemainProtectedWhenTheirNamesAreOrdinaryText() throws {
+        let schema = try json(#"""
+            {"type":"object","properties":{"text":{"type":"string"},
+             "medicalHistory":{"type":"string"},"password":{"type":"string"}}}
+            """#)
+        let text = "medical history, password, 诊断：测试"
+        let result = CJ.object(["text":.string(text), "medicalHistory":.string(text), "password":.string(text)])
+        let visible = try ChatCardProjection(result, fields: ["text"], schema: schema)
+        #expect(!visible.partial && visible.rows == [["text":.string(text)]])
+        for key in ["medicalHistory", "password"] {
+            #expect(throws: ComponentAdapterError.denied) {
+                try ChatCardProjection(result, fields: [key], schema: schema)
+            }
+        }
     }
 
     @Test func unsafeLeavesAndMalformedLocatorsFailClosed() throws {

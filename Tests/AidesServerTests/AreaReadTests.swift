@@ -76,7 +76,8 @@ struct AreaReadTests {
     }
 
     @Test(arguments: ["area", "project", "chat", "global", "noLookup", "private", "linked", "medical",
-                      "credential", "candidate", "expired", "later"])
+                      "medicalTopic", "bareWord", "passwordTopic", "assignedValue", "splitCredential",
+                      "identity", "candidate", "expired", "later"])
     func cloudDiscoveryOfASingleInScopeFactDoesNotGrantAmbientMemory(_ mode: String) async throws {
         var f = Fixture()
         let scope: ContextScope = switch mode {
@@ -90,7 +91,12 @@ struct AreaReadTests {
         switch mode {
         case "linked": note.source = UUID()
         case "medical": note.value += " medical record 888"
-        case "credential": note.topic = "password"
+        case "medicalTopic": note.topic = "medical record"
+        case "bareWord": note.value += " password"
+        case "passwordTopic": note.topic = "password"
+        case "assignedValue": note.value += " password: fixture-value"
+        case "splitCredential": note.topic = "password:"
+        case "identity": note.value += " SSN 000-12-3456"
         case "candidate": note.status = .candidate
         case "expired": note.expires = .distantPast
         case "later": note.revision = 1
@@ -98,7 +104,11 @@ struct AreaReadTests {
         }
         f.state.context.notes = [note.id: note]
         let pin = try f.run(cloudLookup: mode != "noLookup")
-        let allowed = ["area", "project", "chat", "global"].contains(mode)
+        // Topics are user text. A credential assignment can still straddle topic and value.
+        let allowed = ["area", "project", "chat", "global", "medical", "medicalTopic",
+                       "bareWord", "passwordTopic"].contains(mode)
+        if mode == "identity" { #expect(note.modelContentLevel == .sensitive) }
+        if mode == "assignedValue" || mode == "splitCredential" { #expect(note.modelContentLevel == .credential) }
         let (_, catalog) = try f.gateway.runCatalog(for: pin, in: f.state, local: false, checking: nil)
         #expect(catalog.notes.isEmpty)
         #expect(pin.basis?.notes.isEmpty == true)
@@ -113,7 +123,10 @@ struct AreaReadTests {
         #expect(page.total == (allowed ? 1 : 0))
         if allowed {
             let source = try #require(page.hits.first?.source)
+            #expect(source.id == note.id && !source.localOnly && page.hits.first?.title == note.topic)
             #expect(try await f.gateway.readWorkspace(source, caller: .run(pin), in: f.state) == note.value)
+        } else {
+            #expect(page.hits.isEmpty)
         }
     }
 
