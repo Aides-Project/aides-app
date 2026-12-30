@@ -469,6 +469,7 @@ extension HomeAgentDesktopTests {
     private enum Sample: String, CaseIterable {
         case overview, englishDark, compact, compactEnglish, quiet, noModel, paused, off, details, later, conversation, settings
         case settingsEnglish, compactInterrupted, compactWithdrawn, compactUpdatedTask
+        case noModelChinese, noModelEnglish
         case offline, withdrawn, cited, dependency, queue, editing, history, historyChinese, many, interrupted
         case compactKeyboard, queuedMessage, compactQueuedMessage
         case updatedTask, compactTrimmed, trimmed
@@ -477,9 +478,9 @@ extension HomeAgentDesktopTests {
         var correction: Bool { self == .correctionChinese || self == .correctionEnglish }
         var usesReplay: Bool { [.scopeChinese, .scopeEnglish, .deviceChinese, .deviceEnglish].contains(self) }
         var settingsPane: Bool { self == .settings || self == .settingsEnglish }
-        var english: Bool { compact && ![.compact, .scopeChinese, .deviceChinese, .correctionChinese].contains(self) || [.englishDark, .noModel, .off, .later, .editing, .history, .dependency, .settingsEnglish].contains(self) }
+        var english: Bool { compact && ![.compact, .scopeChinese, .deviceChinese, .correctionChinese, .noModelChinese].contains(self) || [.englishDark, .noModel, .off, .later, .editing, .history, .dependency, .settingsEnglish].contains(self) }
         var dark: Bool { [.correctionEnglish, .scopeEnglish, .deviceEnglish, .englishDark, .compactEnglish, .quiet, .details, .later, .withdrawn, .history, .queue, .settingsEnglish, .compactWithdrawn, .compactKeyboard].contains(self) }
-        var compact: Bool { correction || usesReplay || [.compact, .compactEnglish, .compactInterrupted, .compactWithdrawn, .compactUpdatedTask, .compactKeyboard, .compactQueuedMessage, .compactTrimmed].contains(self) }
+        var compact: Bool { correction || usesReplay || [.compact, .compactEnglish, .compactInterrupted, .compactWithdrawn, .compactUpdatedTask, .compactKeyboard, .compactQueuedMessage, .compactTrimmed, .noModelChinese, .noModelEnglish].contains(self) }
         var sourceWithdrawn: Bool { self == .withdrawn || self == .compactWithdrawn }
         var theme: DesktopTheme {
             switch self {
@@ -514,7 +515,11 @@ extension HomeAgentDesktopTests {
             workspace.state.areas = [area]
             workspace.state.chats = [home, chat]
         }
-        if sample != .noModel && sample != .settingsEnglish && !sample.usesReplay {
+        let withoutModel = [.noModel, .noModelChinese, .noModelEnglish].contains(sample)
+        if sample.settingsPane || sample == .noModelChinese || sample == .noModelEnglish {
+            snapshot.scopeQueryVersion = 1
+        }
+        if !withoutModel && sample != .settingsEnglish && !sample.usesReplay {
             workspace.state.models = [model]
             snapshot.settings.modelID = model.id
             snapshot.modelAvailable = true
@@ -696,7 +701,7 @@ extension HomeAgentDesktopTests {
         }
         if [.overview, .englishDark, .compact, .compactEnglish].contains(sample) {
             let editor = try #require(composer(in: host))
-            #expect(editor.placeholder == (sample.english ? "Ask about this workspace…" : "询问工作区…"))
+            #expect(editor.placeholder == (sample.english ? "Ask the local model…" : "向本地模型提问…"))
         }
         if sample == .editing || sample.sourceWithdrawn {
             let editor = try #require(composer(in: host))
@@ -740,6 +745,22 @@ extension HomeAgentDesktopTests {
             try data.write(to: directory.appending(path: name + ".png"), options: .atomic)
         }
         try save(sample.rawValue)
+        if withoutModel {
+            let editor = try #require(composer(in: host))
+            #expect(editor.placeholder == (sample.english ? "Choose a model to ask a question…" : "选择模型后提问…"))
+            #expect(hasControl("home-agent-tasks", in: host) == (sample != .noModel))
+            let draft = sample.english ? "Unsent note" : "尚未发送的草稿"
+            reading.draft = draft
+            reading.reply(to: linked, in: snapshot)
+            try await Task.sleep(for: .milliseconds(260))
+            host.layoutSubtreeIfNeeded()
+            let itemEditor = try #require(composer(in: host))
+            #expect(itemEditor.placeholder == (sample.english ? "Check this item’s status…" : "核对当前事项的状态…"))
+            #expect(!hasControl("home-agent-tasks", in: host))
+            try save(sample.rawValue + "-item")
+            reading.overview()
+            #expect(reading.draft == draft)
+        }
         if sample.correction {
             let scope = try #require(reading.scopeCorrection(in: snapshot))
             let thread = try #require(reading.target.conversation)
@@ -990,6 +1011,8 @@ extension HomeAgentDesktopTests {
         popup.selection.confirm()
         try await settle()
         try #require(requests.count == 1 && reading.target.conversation == requests.first?.conversationID)
+        // A status list has a conversation, but no item is attached to an ordinary question.
+        #expect(composer(in: host)?.placeholder == (english ? "Choose a model to ask a question…" : "选择模型后提问…"))
         let followUp = english ? "My unsent reply" : "还没发的追问"
         reading.draft = followUp
         try await settle()

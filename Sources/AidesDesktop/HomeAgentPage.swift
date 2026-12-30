@@ -225,7 +225,7 @@ struct HomeAgentPage: View {
                     .frame(maxWidth: 736, alignment: .leading)
                     .padding(.horizontal, 28)
                 }
-                composer(snapshot).padding(.top, 6)
+                composer(snapshot, hasItems: snapshot.items.count > pending).padding(.top, 6)
             }
             if shape.quiet { Spacer() }
         }
@@ -606,7 +606,7 @@ struct HomeAgentPage: View {
         }
     }
 
-    private func composer(_ snapshot: HomeAgentSnapshot) -> some View {
+    private func composer(_ snapshot: HomeAgentSnapshot, hasItems: Bool) -> some View {
         let destination = reading.target
         let current = reading.valid(in: snapshot)
         let allowed = !checking && current && workspace.acceptsCurrentInput && !sending && !reading.draft.trimmed.isEmpty
@@ -651,7 +651,7 @@ struct HomeAgentPage: View {
             if !singleRow {
                 HStack(spacing: 10) {
                     Label {
-                        Text(snapshot.modelAvailable ? local : L10n.text("Without a model, Home can only check workspace status."))
+                        Text(snapshot.modelAvailable ? local : modelHint(snapshot, hasItems: hasItems, current: current))
                             .fixedSize(horizontal: false, vertical: true)
                     } icon: { Image(systemName: "desktopcomputer") }
                     .desktopUIFont(.callout)
@@ -666,13 +666,23 @@ struct HomeAgentPage: View {
         }
     }
 
-    private func prompt(_ snapshot: HomeAgentSnapshot, current: Bool) -> String {
-        if !current { return L10n.text("Keep writing your draft…") }
-        if selected { return L10n.text("Ask a follow-up…") }
-        if !snapshot.modelAvailable {
-            return shortWindow ? L10n.text("Ask about task progress…") : L10n.text("Ask about task progress or pending approvals…")
+    private func modelHint(_ snapshot: HomeAgentSnapshot, hasItems: Bool, current: Bool) -> String {
+        guard current, workspace.acceptsCurrentInput else { return L10n.text("Model unavailable") }
+        if reading.item(in: snapshot) != nil {
+            return L10n.text("Without a model, Home can only show this item’s status.")
         }
-        return L10n.text("Ask about this workspace…")
+        if !selected && hasItems {
+            return L10n.text("Choose a local model for questions. Use “Ask about this” to check an item’s status.")
+        }
+        return L10n.text("Choose a local model for answers.")
+    }
+
+    private func prompt(_ snapshot: HomeAgentSnapshot, current: Bool) -> String {
+        guard current, workspace.acceptsCurrentInput else { return L10n.text("Keep writing your draft…") }
+        if reading.item(in: snapshot) != nil {
+            return snapshot.modelAvailable ? L10n.text("Ask a follow-up…") : L10n.text("Check this item’s status…")
+        }
+        return snapshot.modelAvailable ? L10n.text("Ask the local model…") : L10n.text("Choose a model to ask a question…")
     }
 
     @ViewBuilder private func sendControl(_ destination: HomeAgentReading.Target, allowed: Bool) -> some View {
