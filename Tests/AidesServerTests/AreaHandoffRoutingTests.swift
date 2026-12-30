@@ -144,6 +144,39 @@ struct AreaHandoffRoutingTests {
         #expect(state.components.datasets[scenario.dataset]?.records == before.components.datasets[scenario.dataset]?.records)
     }
 
+    @Test func oneSignedSourceDoesNotAuthorizeAnUnselectedOrConflictingAction() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let scenario = try await Scenario(f, text: "Synthetic", times: ["09:00", "14:00"], explicit: true,
+                                          change: .shiftEvent(minutes: 15))
+        let state = await f.service.store.snapshot()
+        let pin = try #require(state.context.requests[scenario.claim.run.id])
+        let choice = try #require(pin.selection)
+        let source = try #require(choice.workspaceSources?.first)
+        try state.validateAreaChange(choice, scope: pin.scope, model: f.model)
+        var invalid = source
+        invalid.signature = ""
+        #expect(state.areaChangeAction(for: invalid) == nil)
+        func denied(_ update: (inout TurnSelection) -> Void) {
+            var copy = choice
+            update(&copy)
+            #expect(throws: (any Error).self) { try state.validateAreaChange(copy, scope: pin.scope, model: f.model) }
+        }
+        denied { $0.lookup = false }
+        denied { $0.handoffChatID = f.chat.id }
+        denied { $0.areaChange = nil }
+        denied { $0.areaChange = .pauseRule }
+        denied { $0.areaChange = .markRead }
+        denied { $0.workspaceSources = nil }
+        denied { $0.workspaceSources = [invalid] }
+        denied { $0.workspaceSources = [source, source] }
+        denied { $0.approved = [UUID()] }
+        denied { $0.subagents = true }
+        denied { $0.messageOnly = true }
+        denied { $0.modelID = UUID() }
+        #expect(state.handoffs == nil && state.components.receipts.isEmpty && state.context.calls.isEmpty)
+    }
+
     @Test(arguments: ["source", "device", "destination", "command", "policy"])
     func changedApprovalDoesNotCreateAnInboxOrSendAModelRequest(_ change: String) async throws {
         let f = try await OperationFixture()
