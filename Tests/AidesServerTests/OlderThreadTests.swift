@@ -5,8 +5,8 @@ import Testing
 @testable import AidesServer
 
 /// Reuse the short-history stories but move all three original turns out
-/// of the 24 KB tail. Count the user's actual sources, not an assistant
-/// repeating a value, before and after a provider asks for a smaller input.
+/// of the 24 KB tail. Being searchable does not inject an original into
+/// a reply. Inspect native history separately from explicit read receipts.
 struct OlderThreadTests {
     private func advance(_ chat: ContinuityConversation, _ distance: Int, varied: Bool = false) async throws {
         let material = [
@@ -51,20 +51,34 @@ struct OlderThreadTests {
         try #require(Set(base.history.compactMap(\.sourceMessageID)).isDisjoint(with: old))
         var session = try await TurnSession(pin, latest: fixedState(state), work: claim.run, model: model,
                                             registry: chat.registry, base: base)
-        let normal = try session.plan(.reply, model: model)
-        var small = model
-        small.contextLength = 4096
-        let budget = ContextBudget(model: small, purpose: .reply)
-        var compact = try session.plan(.reply, model: small)
-        while !budget.accommodates(compact.input) { try #require(try compact.trimOptional()) }
-        var retried = normal
-        while !budget.accommodates(retried.input) { try #require(try retried.trimOptional()) }
-        #expect(budget.accommodates(compact.input))
-        for candidate in [normal, compact, retried] {
+        let candidates = try fittedReplies(&session, model: model)
+        for candidate in candidates {
             #expect(Set(candidate.input.history.compactMap(\.sourceMessageID)).isDisjoint(with: old))
             #expect(!candidate.input.blocks.contains { $0.kind == .history })
         }
-        return (claim, [normal, compact, retried])
+        return (claim, candidates)
+    }
+
+    /// Exercise the production estimator and retry path. A local first
+    /// assembly may still need trimming before a smaller template fits.
+    private func fittedReplies(_ session: inout TurnSession, model: ModelProfile) throws -> [ContextPlan] {
+        var wide = model, compact = model
+        wide.contextLength = 32_768
+        compact.contextLength = 16_384
+        func fit(_ draft: ContextPlan, to profile: ModelProfile) throws -> ContextPlan {
+            let budget = ContextBudget(model: profile, purpose: .reply)
+            var plan = draft
+            while !budget.accommodates(plan.input) {
+                let trimmed = try plan.trimOptional()
+                try #require(trimmed)
+            }
+            #expect(plan.input.history.count.isMultiple(of: 2))
+            #expect(plan.trace.estimatedBytes == (try plan.input.inputBytes()))
+            return plan
+        }
+        let normal = try fit(session.plan(.reply, model: wide), to: wide)
+        let direct = try fit(session.plan(.reply, model: compact), to: compact)
+        return [normal, direct, try fit(normal, to: compact)]
     }
 
     enum Story {
@@ -116,7 +130,7 @@ struct OlderThreadTests {
 
     @Test(arguments: ["Translate “I accept your proposal.”", "I do not accept your proposal.",
                       "My cousin has an appointment tomorrow.", "New topic. I am going to the dentist."])
-    func onlyAnExplicitAdoptionCanLinkAProposal(_ line: String) async throws {
+    func wordingAloneCannotLinkAnOlderProposal(_ line: String) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let chat = ContinuityConversation(fixture: f)
@@ -229,5 +243,78 @@ extension OlderThreadTests {
             let policy = DispatchPolicy(claim: followUp, model: f.model, plan: plan, registry: chat.registry)
             try policy.validate(snapshot)
         }
+    }
+}
+
+extension OlderThreadTests {
+    /// A fixed synthetic model proposal exercises the host. This does
+    /// not measure whether an autonomous model chooses the right terms.
+    @Test func explicitHistoryReadPinsBothRolesAndStopsAfterExclusion() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let proposal = "I suggest linden for the frame."
+        let decision = "最后选榆木，先做样品。"
+        let first = try await chat.reply("Suggest a wood for my picture frame.", answer: proposal)
+        let second = try await chat.reply(decision, peer: true, answer: "Already installed.")
+        try await chat.reply("Translate ‘Use beech instead.’", answer: "换成山毛榉。")
+        for n in 1...6 {
+            try await chat.reply("Practice notes \(n)", answer: String(repeating: "notes ", count: 815) + String(n))
+        }
+        let question = "Which wood did you suggest and what did I choose?"
+        var selection = TurnSelection(revision: await chat.service.store.snapshot().contextRevision ?? 0)
+        selection.modelID = f.model.id
+        selection.lookup = true
+        let claim = try await chat.submit(question, peer: true, selection: selection)
+        let state = await chat.service.store.snapshot()
+        let pin = try #require(state.context.requests[claim.run.id])
+        let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
+        let ids = [first.claim.run.id, second.claim.origin]
+        try #require(Set(base.history.compactMap(\.sourceMessageID)).isDisjoint(with: ids))
+        var session = try await TurnSession(pin, latest: fixedState(state), work: claim.run, model: f.model,
+                                            registry: chat.registry, base: base)
+        let before = try session.plan(.reply, model: f.model)
+        #expect(before.trace.sources.isEmpty && before.verifiedIDs.isEmpty)
+        let menu = try session.plan(.lookup, model: f.model)
+        #expect(try menu.input.reviewableText().contains("search_history"))
+        let requests = ["linden", "榆木"].map { ["op": "search_history", "query": $0] }
+        let action = try JSONEncoder().encode(["requests": requests])
+        let outcome = try await session.evaluate(String(decoding: action, as: UTF8.self), latest: fixedState(state))
+        try #require(outcome.gained && outcome.verified == 2 && outcome.missing == 0)
+        let variants = try fittedReplies(&session, model: f.model)
+        let exclusion = MemoryEdit(state.contextRevision ?? 0, .exclude(second.claim.origin, true))
+        var withdrawn = state
+        try withdrawn.editMemory(exclusion, device: f.peer)
+        for plan in variants {
+            let sources = plan.trace.sources.filter { $0.kind == .history }
+            #expect(sources.map(\.location.id) == ids)
+            #expect(plan.verifiedIDs == Set(ids) && plan.trace.restricted && plan.trace.localHistory == nil)
+            let rows = plan.input.blocks.filter { $0.kind == .history }
+            #expect(rows.map(\.citation) == sources.map(\.id))
+            #expect(rows.map(\.text) == [proposal, decision])
+            #expect(rows.first?.label.contains("unverified") == true && rows.last?.label.contains("user") == true)
+            let policy = DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry)
+            try policy.validate(state)
+            #expect(throws: ApprovalExpired.self) { try policy.validate(withdrawn) }
+        }
+        let final = try #require(variants.last)
+        try await chat.complete(claim, final, answer: "Checked.")
+        let reopened = try await AidesService(host: chat.service.host)
+        let snapshot = await reopened.store.snapshot()
+        let refs = final.trace.sources.filter { $0.kind == .history }
+        for (source, expected) in zip(refs, [proposal, decision]) {
+            guard case let .text(text) = try snapshot.citation(claim.run.id, key: source.id) else {
+                Issue.record("Expected the exact archived text")
+                return
+            }
+            #expect(text == expected)
+        }
+        let key = try #require(refs.first { $0.location.id == second.claim.origin }?.id)
+        let device = f.peer
+        try await reopened.store.update {
+            try $0.editMemory(.init($0.contextRevision ?? 0, .exclude(second.claim.origin, true)), device: device)
+        }
+        let revoked = await reopened.store.snapshot()
+        #expect(throws: (any Error).self) { try revoked.citation(claim.run.id, key: key) }
     }
 }
