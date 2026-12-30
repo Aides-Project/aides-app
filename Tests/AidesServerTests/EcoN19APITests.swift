@@ -99,6 +99,63 @@ struct EcoN19APITests {
         #expect(writes[1].3?["settings"]?["meeting_invitees"] == nil)
     }
 
+    @Test(arguments:["密码学读书会", "Passwordless sign-in", "口令管理", "Passcode design"])
+    func ordinaryTopicSurvivesReviewWritePaginationAndSummary(_ topic: String) async throws {
+        let input: [String:CJ] = ["topic":.string(topic), "minutes":.string("30"),
+                                  "zone":.string("UTC"), "start":.string(start)]
+        let preview = try EcoN19.preview(.object(input),owner:ZoomOwner("org:user"),op:"create",now:.distantPast)
+        #expect(preview.contains(topic))
+        var fields = try #require(body(start,type:2).objectValue)
+        fields["topic"] = .string(topic)
+        fields["password"] = .string("private")
+        fields["join_url"] = .string("https://zoom.us/j/123456789?pwd=private")
+        let item = CJ.object(fields)
+        var other = try #require(body(moved,type:2).objectValue)
+        other["id"] = .int(234567891)
+        other["uuid"] = .string("def==")
+        let head = CJ.object(["meetings":.array([.object(other)]), "next_page_token":.string("page2")])
+        let tail = CJ.object(["meetings":.array([item]), "next_page_token":.string("")])
+        let summary = CJ.object(["meeting_host_id":.string("user"), "meeting_uuid":.string("abc=="),
+            "meeting_id":.int(123456789), "summary_content":.string(
+                topic + "\n密码：abcdef\nPasscode 483912\nzoom.us/j/123456789\ntoken=private\n" + topic)])
+        let wire = try ZoomWire([(200,me),(201,item),(200,item),(200,me),(200,head),
+                                 (200,me),(200,tail),(200,me),(200,summary)])
+        let reply = try await api(input,wire).execute("create")
+        #expect(reply["items"]?.list.first?["status"] == .string("created"))
+        let first = try await api([:],wire).execute("agenda")
+        let cursor = try #require(first["next"])
+        #expect(cursor == .string("page2"))
+        let second = try await api(["cursor":cursor],wire).execute("agenda")
+        let row = try #require(second["items"]?.list.first)
+        #expect(row["topic"] == .string(topic))
+        #expect(row["password"] == nil && row["join_url"] == nil)
+        let ref = ["id":try #require(row["id"]), "uuid":try #require(row["uuid"])]
+        let material = try await api(ref,wire).execute("summary")
+        #expect(material["items"]?.list.first?["content"] == .string(topic + "\n•••\n•••\n•••\n•••\n" + topic))
+        let sent = await wire.requests
+        #expect(sent.first(where:{ $0.0 == "POST" })?.3?["topic"] == .string(topic))
+        #expect(sent.contains(where:{ $0.2["next_page_token"] == "page2" }))
+        #expect(sent.last?.1 == "/v2/meetings/abc==/meeting_summary")
+    }
+
+    @Test func credentialCannotBeReviewedWrittenOrListed() async throws {
+        let input: [String:CJ] = ["topic":.string("Meeting password: abcdef"), "minutes":.string("30"),
+                                  "zone":.string("UTC"), "start":.string(start)]
+        #expect(throws:ComponentAdapterError.denied) {
+            try EcoN19.preview(.object(input),owner:ZoomOwner("org:user"),op:"create",now:.distantPast)
+        }
+        var fields = try #require(body(start,type:2).objectValue)
+        fields["topic"] = input["topic"]
+        let page = CJ.object(["meetings":.array([.object(fields)]), "next_page_token":.string("")])
+        let wire = try ZoomWire([(200,me),(200,me),(200,page)])
+        let remote = try api(input,wire)
+        await #expect(throws:ComponentAdapterError.denied) { try await remote.execute("create") }
+        let list = try api([:],wire)
+        await #expect(throws:ComponentAdapterError.denied) { try await list.execute("agenda") }
+        let sent = await wire.requests
+        #expect(sent.map { $0.0 } == ["GET","GET","GET"])
+    }
+
     @Test func materialNotReadyAndRestrictedAccess() async throws {
         let data: CJ = .object(["host_id":.string("user"),"account_id":.string("org"),"meeting_id":.string("abc=="),
             "can_download":.bool(false),"download_restriction_reason":.string("NOT_READY")])

@@ -57,11 +57,19 @@ struct ZoomMeeting: Sendable {
     }
 
     static func safe(_ text: String, limit: Int) throws -> String {
-        let lower = text.lowercased()
-        guard !text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
-              text.utf8.count <= limit, !text.contains(where:{ $0.isNewline }),
-              !["://", "zoom.us/", "zoom.com/", "pwd=", "passcode", "password", "zak=", "口令", "密码"]
-                .contains(where:{ lower.contains($0) }) else { throw ComponentAdapterError.denied }
+        guard text.utf8.count <= limit, !text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
+              !text.contains(where:{ $0.isNewline }), ModelContent.classify(text) != .credential else {
+            throw ComponentAdapterError.denied
+        }
+        // The shared classifier covers assignments (including alphabetic values) and tokens.
+        // Invites can also carry a join link, Zoom parameters or a code without a colon.
+        let lower = text.precomposedStringWithCompatibilityMapping.lowercased()
+            .replacingOccurrences(of: #"[\p{Cf}\\]"#, with:"", options:.regularExpression)
+        guard !["://", "zoom.us/", "zoom.com/"].contains(where:{ lower.contains($0) }),
+              lower.firstMatch(of: /(?:pwd|zak)\s*[:=]/) == nil,
+              lower.firstMatch(of: #/(?:passcode|password|口令|密码)(?:\s+["']?[a-z0-9_+./-]*)?\d/#) == nil else {
+            throw ComponentAdapterError.denied
+        }
         return text
     }
 
