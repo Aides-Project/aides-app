@@ -140,10 +140,7 @@ struct DispatchPolicy: Sendable {
             if let pin = state.context.requests[claim.run.id], pin.usesPreferredName {
                 try validatePreferredName(pin, in: state)
             }
-            if plan.sideQuestionID != nil {
-                try validateSideQuestion(in: state)
-                return
-            }
+            guard plan.sideQuestionID == nil else { throw ObsoleteAttempt() }
             if plan.purpose == .lookup || plan.purpose == .reply {
                 let pin = state.context.requests[claim.owner.taskID]
                 let steering = pin?.steering ?? .init()
@@ -304,7 +301,7 @@ struct DispatchPolicy: Sendable {
                 else { throw invalid }
             }
             if plan.purpose == .lookup {
-                guard let pin, pin.explicitLookup(local: model.kind.isLocal) ||
+                guard let pin, pin.explicitLookup(local: model.kind.isLocal) || pin.permitsSubagents ||
                     (claim.isHomeResearch && comparison != nil && subagent != nil && pin.permitsResearchSubagents)
                 else { throw invalid }
             }

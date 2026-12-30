@@ -7,20 +7,13 @@ actor ReplyFollowUp {
     private let gateway: ModelGateway
     private let registry: ComponentRegistry
     private var titles: [AttemptToken: Task<Void, Never>] = [:]
-    private var idle: (AttemptToken, Task<Void, Never>)?
 
     init(gateway: ModelGateway, registry: ComponentRegistry) {
         self.gateway = gateway
         self.registry = registry
     }
 
-    func interruptIdle() {
-        idle?.1.cancel()
-        idle = nil
-    }
-
     func stop() {
-        interruptIdle()
         for title in titles.values { title.cancel() }
     }
 
@@ -38,22 +31,6 @@ actor ReplyFollowUp {
                 try? await run(policy)
             }
         }
-        if snapshot.refinementModelID != nil, snapshot.context.summaries[claim.run.id] != nil,
-           snapshot.context.notes[claim.run.id] == nil {
-            interruptIdle()
-            idle = (claim.owner, Task(priority: .utility) {
-                defer { if idle?.0 == claim.owner { idle = nil } }
-                do {
-                    try await Task.sleep(for: .seconds(2))
-                    let current = await gateway.store.snapshot()
-                    guard !Task.isCancelled, titles.isEmpty,
-                          !current.runs.contains(where: { $0.status == .queued || $0.status == .running }),
-                          let pass = LocalRefinement(claim.run.id, state: current) else { return }
-                    let plan = ContextPlan(purpose: .extraction, input: pass.input, trace: .init())
-                    try await run(.init(claim: claim, model: model, plan: plan, registry: registry, refinement: pass))
-                } catch { /* Keep the extractive summary when the optional idle pass fails. */ }
-            })
-        }
     }
 
     private func run(_ policy: DispatchPolicy) async throws {
@@ -62,9 +39,7 @@ actor ReplyFollowUp {
             guard state.receive(result, for: policy.claim.owner) else { return }
             state.revise()
             guard (try? policy.validate(state, verifyFiles: false)) != nil else { return }
-            if let refinement = policy.refinement {
-                refinement.apply(result.output.text, to: &state)
-            } else if let title = ChatTitleGeneration.title(from: result.output.text,
+            if let title = ChatTitleGeneration.title(from: result.output.text,
                                                            approvedOpening: policy.plan.input.currentMessage.text),
                       let index = state.app.chats.firstIndex(where: { $0.id == policy.claim.chatID }) {
                 let old = state.app.chats[index].title

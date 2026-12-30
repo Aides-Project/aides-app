@@ -25,9 +25,6 @@ struct ModelGateway: Sendable {
         if plan.steering.sequence > 0 && !snapshot.hasReplySlot(policy.claim.run.id) {
             throw SteeringLimit()
         }
-        if let pass = policy.refinement, plan.purpose == .extraction {
-            return try await perform(policy, model: pass.profile, input: pass.input, purpose: .extraction)
-        }
         let model = policy.model
         if !model.kind.isLocal {
             let text = try plan.input.reviewableText()
@@ -86,14 +83,6 @@ struct ModelGateway: Sendable {
                 try policy.checkServiceDestination(model, purpose: purpose, in: state)
                 try policy.checkDeadline()
                 let revision = state.app.revision
-                if purpose == .reply, let pin = state.context.requests[policy.claim.run.id], pin.hasQuestion {
-                    guard state.hasReplySlot(pin.taskID) else { throw SteeringLimit() }
-                    if let question = pin.pendingQuestion {
-                        guard policy.plan.sideQuestionID == question.display.id else { throw SideQuestionPending() }
-                        guard question.sideDispatchID == nil else { throw ObsoleteAttempt() }
-                        state.context.requests[pin.taskID]?.followUps?[question.display.sequence - 1].sideDispatchID = id
-                    }
-                }
                 if policy.plan.steering.sequence > 0 && purpose != .review {
                     guard state.hasReplySlot(policy.claim.run.id) else { throw SteeringLimit() }
                     try state.applySteering(policy.plan.steering, to: policy.claim.run.id)
@@ -104,14 +93,6 @@ struct ModelGateway: Sendable {
                 state.context.calls[id]?.dispatchedAt = .now
                 if policy.subagent == nil, policy.plan.sideQuestionID == nil, purpose == .reply || purpose == .lookup {
                     try state.confirmMainContinuation(policy.claim.run.id, since: revision)
-                }
-                // Only an in-flight plain local reply may be replaced by
-                // a single combined reply. Never infer this on recovery.
-                if purpose == .reply, policy.agentToolStep == nil, model.kind.isLocal, policy.plan.inlineComparison == nil, policy.plan.sideQuestionID == nil,
-                   policy.plan.presentationOffer == nil, policy.plan.chartClarification == nil,
-                   !policy.plan.checksPlainTotal, policy.plan.canvasInput == nil,
-                   !policy.plan.dependencies.mail, !policy.plan.dependencies.deviceOperation {
-                    state.context.calls[id]?.allowsCombinedQuestion = true
                 }
             }
             #if DEBUG
@@ -137,7 +118,7 @@ struct ModelGateway: Sendable {
                 var request = ModelRequest(provider: .mlx, endpoint: location.directory, model: location.modelID,
                     context: input, maxOutputTokens: policy.outputLimit(for: purpose), localModel: location,
                     requiresCompleteOutput: requireComplete,
-                    prefersDirectLocalResponse: purpose == .reply && policy.plan.prefersDirectLocalResponse(for: location.modelID))
+                    prefersDirectLocalResponse: purpose == .reply && policy.plan.prefersDirectLocalResponse)
                 if purpose == .reply, let offer = policy.plan.presentationOffer {
                     request.localCanvasHeader = offer.creationHeader
                     request.allowsPresentationFallback = true

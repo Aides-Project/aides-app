@@ -275,81 +275,6 @@ extension ServerState {
         return true
     }
 
-    // Only a fixed host question without evidence, operations or prior
-    // lookups can omit dispatch. Recheck the same links at commit time.
-    func canClarifyLocally(_ policy: DispatchPolicy) -> Bool {
-        let plan = policy.plan
-        let id = policy.claim.run.id
-        guard plan.purpose == .reply, plan.presentationOffer == nil,
-              !plan.trace.restricted, plan.trace.sources.isEmpty, plan.coverage.missing == 0,
-              plan.input.history.isEmpty, plan.input.attachments.isEmpty, plan.input.excerpts.isEmpty,
-              plan.input.blocks.allSatisfy({ $0.citation == DeviceTurn.citation && $0.kind == .progress }),
-              !plan.dependencies.mail, !plan.dependencies.deviceOperation, plan.dependencies.uses.isEmpty,
-              let chat = app.chats.first(where: { $0.id == policy.claim.chatID }),
-              let pin = context.requests[id], pin.selection == nil, pin.projectWork == nil,
-              context.mail[id] == nil, pendingChatAttachments?[id] == nil else { return false }
-        if plan.queuedClarification != nil {
-            // A later sibling may have answered the question independently.
-            // Match the adjacent pair and its durable queue receipt by ID.
-            guard plan.chartClarification == nil, policy.model.kind.isLocal,
-                  pin.steering.sequence == 0, !pin.hasQuestion, pin.queueHistoryRevision != nil,
-                  let parent = pin.queuedAfter, let prior = context.requests[parent],
-                  prior.projectWork != nil, prior.basisVersion == 2,
-                  prior.scope.workspaceID == pin.scope.workspaceID, prior.scope.path == pin.scope.path,
-                  let run = runs.first(where: { $0.id == parent }), run.status == .completed,
-                  run.operationSeal != nil, run.inputMessageID == prior.origin, run.chatID == chat.id,
-                  let end = context.traces[parent]?.completedAtRevision, end <= pin.historyEnd,
-                  context.traces[parent]?.restricted == true, !canReplay(run, for: pin, local: true),
-                  let i = chat.messages.firstIndex(where: { $0.id == pin.origin }), i >= 2,
-                  chat.messages[i-1].role == .assistant, chat.messages[i-1].id == parent,
-                  chat.messages[i-2].role == .user, chat.messages[i-2].id == prior.origin,
-                  prior.followUps?.contains(where: { item in
-                      let receipt = item.display
-                      return item.deviceID == pin.deviceID && receipt.mode == .queue && receipt.status == .started &&
-                          receipt.taskID == parent && receipt.chatID == chat.id && receipt.originMessageID == prior.origin &&
-                          receipt.queuedTaskID == id && receipt.id == pin.origin
-                  }) == true, !context.calls.values.contains(where: { $0.taskID == id }) else { return false }
-        } else {
-            // A withheld preference also records an omission. Only the first
-            // message can receive the standalone chart question.
-            guard plan.chartClarification != nil, chat.messages.first?.id == policy.claim.origin else { return false }
-        }
-        return !context.calls.values.contains { $0.attemptID == policy.claim.owner.attemptID } &&
-            !components.receipts.values.contains { $0["task"]?.uuid == id }
-    }
-
-    mutating func completeLocalClarification(_ policy: DispatchPolicy, elapsed: Int) throws {
-        try policy.validate(self, verifyFiles: false)
-        let queued = policy.plan.queuedClarification
-        guard canClarifyLocally(policy), let question = queued ?? policy.plan.chartClarification else {
-            throw ObsoleteAttempt()
-        }
-        var trace = policy.plan.trace
-        trace.calls = 0
-        trace.estimatedBytes = 0
-        trace.firstTextMilliseconds = elapsed
-        if queued != nil { trace.restricted = true }
-        context.finalCoverage = (policy.claim.run.id, 0, queued == nil ? 0 : 1)
-        try commitReply(policy.claim, model: policy.model, trace: trace, completion: .clarification(question))
-    }
-
-    mutating func completeEditInquiry(_ claim: ClaimedReply, model: ModelProfile,
-                                      language: ProjectEditInquiry.Language) throws {
-        guard editInquiryLanguage(claim.run) == language else { throw ObsoleteAttempt() }
-        let index = try claim.index(in: self)
-        let inquiry = ProjectEditInquiry(source: priorEdit(for: index))
-        runs[index].editInquiry = inquiry
-        var trace = ContextTrace()
-        trace.restricted = true
-        try commitReply(claim, model: model, trace: trace, completion: .clarification(inquiry.answer(language)))
-    }
-
-    mutating func completeAreaClarification(_ claim: ClaimedReply, model: ModelProfile, question: String) throws {
-        var trace = ContextTrace()
-        trace.restricted = true
-        try commitReply(claim, model: model, trace: trace, completion: .clarification(question))
-    }
-
     mutating func completeReply(_ claim: ClaimedReply, model: ModelProfile, result: CallResult,
                                 trace: ContextTrace, history: [ModelMessage] = [], prepared: PreparedReply? = nil) throws {
         try commitReply(claim, model: model, trace: trace, completion: .model(result, prepared), history: history)
@@ -452,11 +377,6 @@ extension ServerState {
             saved.localMemory = nil
         }
         context.traces[id] = saved
-        if !claim.isHomeResearch, context.requests[id]?.selection?.chatBrowse == nil, context.requests[id]?.selection?.agentTools == nil, context.requests[id]?.selection?.delivery == nil,
-           context.requests[id]?.usesPreferredName != true {
-            indexCompletedTurn(claim.run)
-            maintainMemory(claim.run)
-        }
         discardChatAttachments(for: id)
         context.replyRevision = app.revision + 1
         revise()

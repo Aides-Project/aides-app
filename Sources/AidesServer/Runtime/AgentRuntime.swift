@@ -41,7 +41,7 @@ actor AgentRuntime {
         let outcome: WorkStatus
         do {
             try Task.checkCancellation()
-            var state = await gateway.store.snapshot()
+            let state = await gateway.store.snapshot()
             guard let model = state.replyProfile(for: claim.run),
                   state.app.canUse(model, interactively: true) else { throw ModelExecutionError.unavailable }
             do { try claim.validate(in: state, model: model) }
@@ -78,28 +78,12 @@ actor AgentRuntime {
                 outcome = .completed
             } else if claim.run.handoffID != nil || state.handoff(forTargetTask: claim.run.id) != nil {
                 outcome = try await AreaHandoffExecution.run(claim, gateway: gateway, registry: registry)
-            } else if let question = state.editInquiryLanguage(claim.run) {
-                // Never send a receipt lookup through a provider, autonomous
-                // tool loop, operation planner, or component dispatch.
-                let current = claim
-                try await gateway.store.update { live in
-                    try live.completeEditInquiry(current, model: model, language: question)
-                }
-                outcome = .completed
             } else {
-                // A handoff can finish the source without entering prepare.
-                // Settle its isolated question before looking for an owner.
-                if let question = request?.pendingQuestion {
-                    try await gateway.answerQuestion(question, claim: claim, model: model, registry: registry)
-                    state = await gateway.store.snapshot()
-                }
-                if try await !preparation.routeAreaHandoff(model, state: state) {
-                    #if DEBUG
-                    if model.kind == .mock { ContextFixtureTiming.prepare.record(model.model) }
-                    #endif
-                    let plan = try await preparation.prepare(model, state: state)
-                    try await reply(model, plan: plan)
-                }
+                #if DEBUG
+                if model.kind == .mock { ContextFixtureTiming.prepare.record(model.model) }
+                #endif
+                let plan = try await preparation.prepare(model, state: state)
+                try await reply(model, plan: plan)
                 outcome = .completed
             }
         } catch is ApprovalWait {
@@ -183,23 +167,6 @@ actor AgentRuntime {
         // A private operation can leave a turn even if no excerpt survived
         // fitting. Do not infer preview access from the fitted excerpts alone.
         let snapshot = await gateway.store.snapshot()
-        if (initial.chartClarification != nil || initial.queuedClarification != nil) &&
-            snapshot.context.requests[claim.run.id]?.steering.sequence == 0 &&
-            snapshot.context.requests[claim.run.id]?.hasQuestion != true {
-            let policy = DispatchPolicy(claim: claim, model: model, plan: initial, registry: registry)
-            if snapshot.canClarifyLocally(policy) {
-                do {
-                    try policy.validate(snapshot)
-                    let elapsed = elapsedMilliseconds
-                    try await gateway.store.update { state in
-                        try policy.validate(state, verifyFiles: false)
-                        guard state.context.requests[policy.claim.run.id]?.pendingQuestion == nil else { throw SteeringChanged() }
-                        try state.completeLocalClarification(policy, elapsed: elapsed)
-                    }
-                    return
-                } catch is SteeringChanged { /* Process the new request below. */ }
-            }
-        }
         // A preview is readable by paired devices without reopening its
         // sources. Hold revocable document replies for the final live check.
         let privateTurn = initial.inlineComparison != nil || initial.input.blocks.contains { $0.citation == "checks" } ||
@@ -214,10 +181,6 @@ actor AgentRuntime {
         while true {
             try Task.checkCancellation()
             let pin = await gateway.store.snapshot().context.requests[claim.run.id]
-            if let question = pin?.pendingQuestion {
-                try await gateway.answerQuestion(question, claim: claim, model: model, registry: registry)
-                continue
-            }
             let updates = pin?.steering ?? .init()
             if plan.steering != updates {
                 firstText = nil
@@ -228,8 +191,7 @@ actor AgentRuntime {
             let policy = DispatchPolicy(claim: claim, model: model, plan: plan, registry: registry)
             // A structured provider may omit the header, or start with code.
             // Only the final validated answer can safely expose these replies.
-            let previewsText = !privateTurn && !plan.dependencies.mail && plan.presentationOffer == nil &&
-                !plan.checksPlainTotal && plan.chartClarification == nil
+            let previewsText = !privateTurn && !plan.dependencies.mail && plan.presentationOffer == nil
             // Never interrupt planning, tools, private deliveries, a separate
             // question or a negotiated response to hurry a replacement.
             let canRetire = previewsText && model.kind == .mlx && plan.purpose == .reply &&
@@ -252,10 +214,8 @@ actor AgentRuntime {
                         if previewsText { await self?.append(delta, stream: stream) }
                     }
                 }
-                try await finish(result, policy: policy, mayCorrect: true)
+                try await finish(result, policy: policy)
                 return
-            } catch is SideQuestionPending {
-                continue
             } catch is SteeringChanged {
                 // No restart of the tool loop. The new generation reuses
                 // the same verified receipts and consumes a reply slot.
@@ -269,43 +229,26 @@ actor AgentRuntime {
         }
     }
 
-    private func finish(_ result: CallResult, policy: DispatchPolicy, mayCorrect: Bool) async throws {
+    private func finish(_ result: CallResult, policy: DispatchPolicy) async throws {
         do {
             let snapshot = await gateway.store.snapshot()
             try policy.validate(snapshot, verifyFiles: false)
-            guard snapshot.context.requests[claim.run.id]?.pendingQuestion == nil else { throw SideQuestionPending() }
-            let (prepared, issue) = try await snapshot.checkedReply(
+            let (prepared, _) = try await snapshot.checkedReply(
                 claim: claim, result: result, plan: policy.plan, workspace: gateway.host.directory,
                 compile: CanvasRunner.checkSyntax
             )
             defer { withExtendedLifetime(prepared) {} }
             let current = await gateway.store.snapshot()
             try policy.validate(current)
-            if mayCorrect, current.context.requests[claim.run.id]?.hasQuestion != true, let issue,
-               let (retry, corrected) = try await correctCanvas(issue, result, policy, current) {
-                do {
-                    try await gateway.account(result, owner: claim.owner)
-                } catch {
-                    try? await gateway.account(corrected, owner: claim.owner)
-                    throw error
-                }
-                try await finish(corrected, policy: retry, mayCorrect: false)
-                return
-            }
-            var delivered = policy.plan
-            let hasQuestion = current.context.requests[claim.run.id]?.hasQuestion == true
-            if hasQuestion { delivered.restrictUpdates(includingQuestion: true) }
-            var trace = delivered.trace
+            var trace = policy.plan.trace
             trace.firstTextMilliseconds = firstText ?? elapsedMilliseconds
             let saved = trace
             let coverage = policy.plan.coverage
-            let checkLateCorrection = mayCorrect && issue != nil && policy.model.kind == .mlx
             try await gateway.store.update { state in
                 try policy.validate(state, verifyFiles: false)
-                guard state.context.requests[policy.claim.run.id]?.pendingQuestion == nil else { throw SideQuestionPending() }
                 state.context.finalCoverage = (policy.claim.run.id, coverage.verified, coverage.missing)
                 var finalTrace = saved
-                if checkLateCorrection || policy.plan.steering.sequence > 0 || hasQuestion {
+                if policy.plan.steering.sequence > 0 {
                     // The timer or the post-handoff clock check may have
                     // discarded a known reply. Count the receipt exactly once,
                     // never an unreturned reservation or a previous attempt.
@@ -316,67 +259,21 @@ actor AgentRuntime {
                         finalTrace.inputTokens += call.inputTokens ?? 0
                     }
                 }
-                if policy.plan.steering.sequence > 0 || hasQuestion {
+                if policy.plan.steering.sequence > 0 {
                     state.context.requests[policy.claim.run.id]?.steeredReplyID = result.id
                 }
-                let revision = state.app.revision
                 try state.completeReply(policy.claim, model: policy.model, result: result, trace: finalTrace,
                                         history: policy.plan.input.history, prepared: prepared)
-                if hasQuestion { try state.confirmMainContinuation(policy.claim.run.id, since: revision) }
             }
             await gateway.store.scheduleChatCardExpiry(policy.claim.run.id)
-        } catch is SideQuestionPending {
-            // Do not discard a valid main result for a separate question.
-            // Re-check the original claim, evidence and presentation again
-            // after the independently verified answer is visible.
-            do {
-                guard let question = await gateway.store.snapshot().context.requests[claim.run.id]?.pendingQuestion else {
-                    throw ObsoleteAttempt()
-                }
-                _ = try await notifications.openStream(claim.owner, previewsText: false)
-                try await gateway.answerQuestion(question, claim: claim, model: policy.model, registry: registry)
-                try await finish(result, policy: policy, mayCorrect: false)
-            } catch {
-                try? await gateway.account(result, owner: claim.owner)
-                throw error
-            }
         } catch {
             // Accounting is idempotent for each handoff, including a result
-            // that became stale during compilation or the bounded correction.
+            // that became stale during compilation or the receipt check.
             if error is ObsoleteAttempt || error is ApprovalExpired || error is CancellationError || error is SteeringChanged {
                 try? await gateway.account(result, owner: claim.owner)
             }
             throw error
         }
-    }
-
-    private func correctCanvas(_ issue: CanvasReplyIssue, _ result: CallResult, _ policy: DispatchPolicy,
-                               _ state: ServerState) async throws -> (DispatchPolicy, CallResult)? {
-        let deadline = started + .seconds(OperationLimits.activeSeconds)
-        guard clock.now() < deadline, claim.run.operationSeal == nil,
-              let revised = policy.plan.correctingCanvas(issue, model: policy.model, previous: result),
-              state.context.calls.values.filter({ $0.taskID == claim.run.id && $0.purpose == .reply }).count
-                < OperationLimits.replies else { return nil }
-        var retry = DispatchPolicy(claim: claim, model: policy.model, plan: revised, registry: registry)
-        retry.clock = clock
-        retry.lookupDeadline = deadline
-        _ = try await notifications.openStream(claim.owner, previewsText: false)
-        let preparation = TurnPreparation(claim: claim, gateway: gateway, registry: registry, clock: clock, useLoop: useLoop)
-        let response: CallResult
-        do {
-            response = try await preparation.lookup(retry, deadline: deadline)
-        } catch {
-            try Task.checkCancellation()
-            try policy.validate(await gateway.store.snapshot())
-            return nil
-        }
-        // A delayed timer can lose the task-group race even when the reply
-        // already missed its absolute deadline. Never inspect its content.
-        guard clock.now() < deadline else {
-            try await gateway.account(response, owner: claim.owner)
-            return nil
-        }
-        return (retry, response)
     }
 
     private var elapsedMilliseconds: Int {

@@ -55,7 +55,6 @@ actor JobRunner {
             if Task.isCancelled { break }
             do {
                 if running == nil, let claim = try await store.claimQueuedReply(alongside: research?.owner) {
-                    await followUp.interruptIdle()
                     // Research never publishes partial text or takes ownership
                     // of an ordinary chat's preview, edits or cancellation.
                     let stream = claim.isHomeResearch ? ReplyNotifications() : notifications
