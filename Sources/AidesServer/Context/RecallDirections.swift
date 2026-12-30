@@ -156,16 +156,10 @@ struct RecallDirections {
             }
             // A requested subrange is not a license for our usual six.
             // Until a reviewed selection can establish that interval, stop.
-            let subset = direct.contains(/(?:最近|之前|前面|最后)[零一二两三四五六七八九十0-9]+轮|\b(?:last|latest|most recent) (?:one|two|three|four|five|six|\d+) (?:rounds?|turns?|messages?|exchanges?)\b/)
-            let sole = direct.contains(/(?:只|仅)(?:把|从|能用|能看|可用|用|允许)|\b(?:only|solely|exclusively)\b/)
-            // The quantity can qualify the material given to a model
-            // even when the user puts the receiver after the object.
-            // This is a veto on the default tail, never an instruction
-            // to select turns by count or to approve a conversation.
-            let delivery = direct.contains(/\b(?:share|show|give|pass|provide|forward|send|include|supply|feed)\b|(?:给|交给|转给|发给|传给)(?:它|模型|助手)/)
-            let bound = sole || direct.contains(/\b(?:just|exactly|at most|no more than)\b|(?:仅限|最多|不超过)/)
-            let scopedInput = bound && (access || exposure || delivery) || (delivery && exposure)
-            if boundary.limitedExchanges || (subset && scopedInput && !refusal) {
+            let window = HistoryWindow(direct)
+            let subset = window.hasCount
+            if window.restrictsInput || boundary.limitedExchanges ||
+                (subset && window.hasDeliveryLimit && !refusal) {
                 requiresRange = true
                 excludeChat = true
                 excludeSaved = true
@@ -223,6 +217,37 @@ struct RecallDirections {
                 excludeSaved = true
                 if direct.contains(/偏好|\bpreferences?\b/) { excludePreferences = true }
             }
+        }
+    }
+
+    /// Detect a ceiling on conversation input before resolving any
+    /// selection. A quantity is not proof of either its unit or its
+    /// position. Ambiguous units still block an automatic history tail.
+    private struct HistoryWindow {
+        let hasCount, restrictsInput, hasDeliveryLimit: Bool
+
+        init(_ clause: String) {
+            // Quantity belongs to a dialogue unit. A number of days,
+            // products, sentences or repetitions is not such a unit.
+            let english = clause.firstMatch(of: /\b(?:last|latest|final|past|previous|preceding|most recent) (?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|\d+) (?:(?:full|whole|complete|conversation|chat|dialogue|entire|consecutive) ){0,3}(?:rounds?|turns?|messages?|exchanges?|pairs?(?: of (?:messages?|turns?|questions?|replies|exchanges?))|questions?|replies|responses?|prompts?|q\s*&\s*a|question[ -]and[ -]answer)\b/)
+            let chinese = clause.firstMatch(of: /(?:最近|刚才|之前|前面|最后|上)(?:的)?\s*[零一二两三四五六七八九十百0-9]+\s*(?:轮|(?:次|组|条|对|个)(?:的)?\s*(?:完整的?)?(?:问答|提问|发问|聊天|对话|消息|交谈|问话|问题|答复|回答))/)
+            hasCount = english != nil || chinese != nil
+            guard let start = [english?.range.lowerBound, chinese?.range.lowerBound].compactMap({ $0 }).min() else {
+                restrictsInput = false
+                hasDeliveryLimit = false
+                return
+            }
+            // A limiting operator must govern the input. A trailing
+            // "in just one sentence" governs the output instead.
+            let before = clause[..<start]
+            let exclusive = before.contains(/(?:只|仅)(?:能|可|需|许|允许)?(?:把|从|参考|读|看|用|查|依|根据|选|取|限|基于)|限定|限制|限于|最多|不超过|\b(?:only|just|solely|exclusively|exactly|at most|no more than|limit(?:ed|ing)?|restrict(?:ed|ing)?|confine(?:d)?|stick to)\b/)
+            let trailing = clause[start...].contains(/(?:为限|以内|以外.*(?:不用|别用|不许))|\b(?:only|alone|at most)\s*$/)
+            restrictsInput = exclusive || trailing
+            let exposure = clause.contains(/模型|输入|请求里|接收方|\b(?:model|input|prompt|recipient)\b/)
+            let delivery = clause.contains(/\b(?:share|show|give|pass|provide|forward|send|include|supply|feed)\b|(?:给|交给|转给|发给|传给)(?:它|模型|助手)/)
+            let access = clause.contains(/(?:参考|查|读|看|使用|依据|交给|转给|展示|对外|传给)|\b(?:consult|show|pass|access|read|use|see|send|available|rely)\b/)
+            let bound = clause.contains(/(?:只|仅)(?:把|从|能用|能看|可用|用|允许)|\b(?:only|solely|exclusively|just|exactly|at most|no more than)\b|(?:仅限|最多|不超过)/)
+            hasDeliveryLimit = (bound && (access || exposure || delivery)) || (delivery && exposure)
         }
     }
 

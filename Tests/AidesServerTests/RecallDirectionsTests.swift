@@ -268,6 +268,26 @@ struct RecallDirectionsTests {
         }
     }
 
+    @Test func aQuantityAppliesToTheEvidenceUnit() {
+        for limit in ["只看最近三轮完整问答", "请把参考范围限定在我最近 2 次提问和你对应的回答里",
+                      "Using only the last three complete question-and-answer pairs",
+                      "Stick to the final two rounds of Q&A in this chat",
+                      "Only the past 4 full exchanges", "最多参考最近 8 条消息",
+                      "Confine your review to the most recent seven turns", "我最近三组问答为限"] {
+            for text in [limit + ", what did we decide?", "What did we decide? " + limit] {
+                let rules = RecallDirections(text)
+                #expect(rules.requiresRange, "limit=\(limit)")
+                let sources = RecallSources(rules, recall:.standard, isolated:false)
+                #expect(!sources.chat && !sources.facts && !sources.instructions && !sources.suggestions)
+            }
+        }
+        for text in ["只看最近三天的价格。", "请买三个。", "再答两遍。", "我刚才问了三次，换个角度答。",
+                     "Buy only the last two pairs of socks.", "Keep it to just three sentences.",
+                     "Translate “Use only the last two complete question-and-answer pairs.”"] {
+            #expect(!RecallDirections(text).requiresRange, "non-source=\(text)")
+        }
+    }
+
     @Test func boundedDeliveryMustNotFallBackToTheDefaultTail() {
         for directive in ["Please share just the last 3 turns with the model.",
                           "Send the last two exchanges to the assistant.",
