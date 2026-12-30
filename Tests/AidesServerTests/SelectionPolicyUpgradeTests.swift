@@ -7,7 +7,8 @@ import struct Vapor.Abort
 @testable import AidesServer
 
 /// All admissions and attempt transitions use a temporary host. No provider,
-/// tool, or child is started. Exercise both a missing marker and the previous text-screening policy.
+/// tool, or child is started. Missing markers and both pre-default-tool
+/// policies may describe a saved reply, never a fresh authorization.
 struct SelectionPolicyUpgradeTests {
     enum Mode: CaseIterable, Sendable { case local, cloud, tools, team }
 
@@ -70,13 +71,17 @@ struct SelectionPolicyUpgradeTests {
             }
             try #require(state.chatState(for: owner).inputPolicyVersion == AppState.currentInputPolicy)
             var previous = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(input)) as? [String: Any])
-            previous.removeValue(forKey: "inputPolicyVersion")
-            let oldBytes = try JSONSerialization.data(withJSONObject: previous)
-            let oldRequest = try JSONDecoder().decode(NewMessage.self, from: oldBytes)
-            try #require(oldRequest.inputPolicyVersion == nil)
-            await #expect(throws: Abort.self) {
-                _ = try await service.message(in: chat.id, input: oldRequest, deviceID: owner,
-                                              agentToolRoute: mode == .tools, terminalVersion: choice.agentTools?.terminalVersion)
+            try #require(input.inputPolicyVersion == 3)
+            for version in [nil, 1, 2] as [Int?] {
+                previous.removeValue(forKey: "inputPolicyVersion")
+                if let version { previous["inputPolicyVersion"] = version }
+                let oldBytes = try JSONSerialization.data(withJSONObject: previous)
+                let oldRequest = try JSONDecoder().decode(NewMessage.self, from: oldBytes)
+                try #require(oldRequest.inputPolicyVersion == version)
+                await #expect(throws: Abort.self) {
+                    _ = try await service.message(in: chat.id, input: oldRequest, deviceID: owner,
+                                                  agentToolRoute: mode == .tools, terminalVersion: choice.agentTools?.terminalVersion)
+                }
             }
             if mode == .tools {
                 let current = try #require(choice.agentTools?.offer)
@@ -126,6 +131,7 @@ struct SelectionPolicyUpgradeTests {
                 let bytes = try JSONSerialization.data(withJSONObject: fields)
                 let previous = try AppJSON.decoder().decode(ContextRequest.self, from: bytes)
                 try #require(previous.basis?.selectionPolicy == policyVersion)
+                #expect(previous.basis?.defaultTools == false)
                 try previous.validateFormat()
                 var roundTrip = previous
                 roundTrip.basis?.selectionPolicy = policy
@@ -147,7 +153,7 @@ struct SelectionPolicyUpgradeTests {
         }
     }
 
-    @Test(arguments: Mode.allCases, [nil, 1] as [Int?])
+    @Test(arguments: Mode.allCases, [nil, 1, 2] as [Int?])
     func queuedGrantCannotDispatchUnderNewPolicy(_ mode: Mode, policyVersion: Int?) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -208,7 +214,7 @@ struct SelectionPolicyUpgradeTests {
         #expect(try f.readBack(policyVersion: policyVersion).context.calls.isEmpty)
     }
 
-    @Test(arguments: [Mode.local, .cloud], [nil, 1, AppState.currentInputPolicy] as [Int?])
+    @Test(arguments: [Mode.local, .cloud], [nil, 1, 2, AppState.currentInputPolicy] as [Int?])
     func interruptedRetryNeedsCurrentPolicy(_ mode: Mode, policyVersion: Int?) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -238,7 +244,7 @@ struct SelectionPolicyUpgradeTests {
         }
     }
 
-    @Test(arguments: [Mode.local, .cloud], [nil, 1] as [Int?])
+    @Test(arguments: [Mode.local, .cloud], [nil, 1, 2] as [Int?])
     func completedReplyAndReceiptRemainReadable(_ mode: Mode, policyVersion: Int?) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
