@@ -559,11 +559,14 @@ struct SubscriptionHistoryReplayTests {
                     result["preparedAfterForget"] = seenAfterForget
                     result["preparedAfterExclude"] = seenAfterExclude
                 }
+                // These are raw recent turns from this same chat. Pausing
+                // cross-chat recall or removing a separate saved copy does
+                // not exclude the original. Test both directions explicitly.
                 let checks = [
-                    "forget": accepted.isEmpty,
+                    "recentIndependentOfSavedCopy": Set(accepted) == group,
                     "removeCaller": rejected { $0.app.devices.removeAll { $0.id == device } },
-                    "pause": rejected { $0.disabledMemory = [.chat(id)] },
-                    "newEpoch": rejected { $0.automaticEpochs = [.chat(id): UUID()] },
+                    "recentIndependentOfCrossChatPause": !rejected { $0.disabledMemory = [.chat(id)] },
+                    "recentIndependentOfCrossChatEpoch": !rejected { $0.automaticEpochs = [.chat(id): UUID()] },
                     "exclude": groupUsers.allSatisfy { user in
                         rejected { $0.contextVisibility = [user.id: 0] }
                     },
@@ -836,6 +839,13 @@ struct SubscriptionHistoryReplayTests {
         let checks = try #require(result["rechecks"] as? [String:Bool])
         #expect(checks.values.allSatisfy { $0 })
         #expect(result["sent"] as? [Int] == Array(6..<18))
+        #expect(result["executionWireMatches"] as? Bool == true)
+        #expect(result["changedOnRestore"] as? [Int] == [])
+        #expect(result["invalidAfterSave"] as? [Int] == [])
+        // The only admissible exclusion is the independent fourth index
+        // outside the selected tail. Any actually delivered user is required.
+        #expect(result["validAfterExclude"] as? [Int] == [4])
+        #expect(result["validAfterForget"] as? [Int] == [4] + Array(6..<18))
     }
 
     #if DEBUG
