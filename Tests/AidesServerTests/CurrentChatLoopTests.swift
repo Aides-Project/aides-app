@@ -124,12 +124,17 @@ struct CurrentChatLoopTests {
         #expect(status == .completed && message?.text == answer)
         let trace = try #require(end.context.traces[task])
         #expect(trace.restricted && trace.approved && trace.calls == sent.count && trace.inputTokens == 27 * sent.count)
+        let note = ChatBrowseLoop.followUpGuidance
+        #expect(!sent[0].contains(note))
         if scenario == .differentChat {
+            #expect(sent.dropFirst().allSatisfy { $0.contains(note) })
             #expect(!sent[0].contains("Prints") && sent[1].contains("Prints"))
             #expect(!sent[1].contains("PQ83") && !sent[1].contains("VK61"))
             #expect(sent[2].contains("PQ83") && sent[2].contains("VK61"))
             #expect(trace.sources.map(\.location.id) == chat.messages[2...5].map(\.id))
         } else if scenario == .open {
+            #expect(!sent[1].contains(note) && sent[2].contains(note))
+            #expect(sent[2].contains("Cite [R#]") && sent[2].contains("Use only supplied originals"))
             #expect(sent[1].contains("Navigation only") && sent[1].contains("PQ83"))
             #expect(!sent[2].contains("Navigation only") && sent[2].contains("VK61") && sent[2].contains("PQ83"))
             #expect(trace.sources.map(\.location.id) == chat.messages[2...5].map(\.id))
@@ -141,6 +146,7 @@ struct CurrentChatLoopTests {
                 #expect(original == chat.messages[2 + index].text)
             }
         } else {
+            #expect(!sent.contains { $0.contains(note) })
             #expect(trace.sources.isEmpty && !sent.contains { $0.contains("VK61") || $0.contains("PQ83") })
         }
     }

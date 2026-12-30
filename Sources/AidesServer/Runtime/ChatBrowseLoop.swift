@@ -5,6 +5,8 @@ import Foundation
 /// A browse reply never enters automatic recall, the general catalog or the
 /// external tools loop. There is no preliminary intent-classification call.
 struct ChatBrowseLoop: Sendable {
+    static let followUpGuidance = "Read enough to check relevant sources and revisions. Answer only what was asked. Cite values and changes. If only a past assistant supports a claim, flag that up front and say what to verify before acting. Limit negative findings to what you checked. Ask for missing sources without describing unrelated records."
+
     let claim: ClaimedReply
     let model: ModelProfile
     let gateway: ModelGateway
@@ -135,8 +137,7 @@ struct ChatBrowseLoop: Sendable {
             input = advised
         }
         if !nav.results.isEmpty,
-           let advised = try? input.appendingInstructions(
-              "Read enough to check relevant sources and revisions. Answer only what was asked. Cite values and changes. If only a past assistant supports a claim, flag that up front and say what to verify before acting. Limit negative findings to what you checked. Ask for missing sources without describing unrelated records."),
+           let advised = try? input.appendingInstructions(Self.followUpGuidance),
            budget.accommodates(advised) {
             input = advised
         }

@@ -130,10 +130,16 @@ struct ChatReading: Sendable {
             }
             previous = n
         }
-        let input = ModelContext(applicationInstructions: instructions, currentMessage:
+        var input = ModelContext(applicationInstructions: instructions, currentMessage:
             .init(role: .user, text: window.question, sourceMessageID: pin.origin))
             .including(blocks, localOnly: false, removalOrder: [])
-        guard ContextBudget(model: window.model, purpose: purpose).accommodates(input) else { throw ChatReadAccess.Failure.tooLarge }
+        let budget = ContextBudget(model: window.model, purpose: purpose)
+        guard budget.accommodates(input) else { throw ChatReadAccess.Failure.tooLarge }
+        if !planning, !originals.isEmpty,
+           let advised = try? input.appendingInstructions(ChatBrowseLoop.followUpGuidance),
+           budget.accommodates(advised) {
+            input = advised
+        }
         trace.estimatedBytes = try input.inputBytes()
         return ContextPlan(purpose: purpose, input: input, trace: trace, dependencies: deps)
     }
