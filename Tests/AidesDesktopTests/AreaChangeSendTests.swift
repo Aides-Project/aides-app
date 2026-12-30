@@ -297,8 +297,9 @@ private final class ChangeTransport: URLProtocol, @unchecked Sendable {
                 peer.beforeOptionsReply?()
                 data = try encoder.encode(peer.options)
             } else if url.path == peer.submitPath, peer.failure != .missingRoute {
-                peer.bodies.append(body)
-                peer.acknowledge(try AppJSON.decoder().decode(ChangePeer.Submission.self, from: body))
+                let payload = try desktopMessagePayload(body, action: url.lastPathComponent)
+                peer.bodies.append(payload)
+                peer.acknowledge(try AppJSON.decoder().decode(ChangePeer.Submission.self, from: payload))
                 data = try encoder.encode(peer.state)
             } else {
                 status = 404

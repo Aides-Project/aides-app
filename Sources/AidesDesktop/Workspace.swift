@@ -1526,7 +1526,14 @@ final class Workspace {
             else if input.selection?.messageOnly == true { action = .messageOnly }
             else if input.selection?.selectedOnly == true { action = .selected }
             else { action = labels.isEmpty ? .messages : .attachments }
-            try await update(chatRoutes.path(action, in: id), body)
+            let path = chatRoutes.path(action, in: id)
+            if action == .messageOnly {
+                // This endpoint already enforces the exclusive selection on
+                // older hosts. It must never fall back to a regular message.
+                try await update(path, body)
+            } else {
+                try await update(path, ExplicitInput(body))
+            }
             // A generic success response is insufficient for a versioned
             // comparison. Read back the exact same-device receipt if absent.
             if needsReceipt, pendingSubmission(in: id)?.receipt == nil {
@@ -1729,7 +1736,7 @@ final class Workspace {
             let body = target.request(attempt.id, mode:mode, text:message, review:review)
             pendingFollowUps[id] = attempt
             do {
-                try await update(chatRoutes.path(.followUp,in:id),body)
+                try await update(chatRoutes.path(.followUp, in: id), ExplicitInput(body))
             } catch let ServerError.response(status, message) where (400..<500).contains(status) {
                 pendingFollowUps[id] = nil
                 if status == 409, mode == .steer, let offer, let alternative = FollowUpAlternative(rawValue: message) {

@@ -25,15 +25,15 @@ struct HomeResearchAPI {
         let path = ["home", "research"]
         let compare = path + ["compare"]
         let subagents = compare + ["scoped"]
-        return Self(preview: { try await client.post(path + ["preview"], body: $0) },
-                    confirm: { try await client.post(path + ["confirm"], body: $0) },
+        return Self(preview: { try await client.post(path + ["preview"], body: ExplicitInput($0)) },
+                    confirm: { try await client.post(path + ["confirm"], body: ExplicitInput($0)) },
                     detail: { try await client.post(path + ["detail"], body: $0) },
                     cancel: { try await client.post(path + ["cancel"], body: $0) },
                     search: { try await client.post(compare + ["search"], body: $0) },
-                    comparePreview: { try await client.post(compare + ["preview"], body: $0) },
-                    compareConfirm: { try await client.post(compare + ["confirm"], body: $0) },
-                    subagentPreview: { try await client.post(subagents + ["preview"], body: $0) },
-                    subagentConfirm: { try await client.post(subagents + ["confirm"], body: $0) })
+                    comparePreview: { try await client.post(compare + ["preview"], body: ExplicitInput($0)) },
+                    compareConfirm: { try await client.post(compare + ["confirm"], body: ExplicitInput($0)) },
+                    subagentPreview: { try await client.post(subagents + ["preview"], body: ExplicitInput($0)) },
+                    subagentConfirm: { try await client.post(subagents + ["confirm"], body: ExplicitInput($0)) })
     }
 }
 

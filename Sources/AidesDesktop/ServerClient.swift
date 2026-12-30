@@ -125,6 +125,14 @@ final class ConnectionRequests {
     }
 }
 
+/// Keep every field off the legacy root. A host can change after the
+/// capability check, and an older decoder would ignore a version field.
+/// Only the HTTP body is wrapped, never the draft or receipt identity.
+struct ExplicitInput<Body: Encodable & Sendable>: Encodable, Sendable {
+    let explicitInput: Body
+    init(_ body: Body) { explicitInput = body }
+}
+
 struct ServerClient: Sendable {
     #if DEBUG
     // An isolated integration test can trust its ephemeral CA for a scoped task.
@@ -198,7 +206,7 @@ struct ServerClient: Sendable {
         #else
         let session = Self.homeQuestionSession
         #endif
-        return try await request("POST", route: ["home", "action"], body: AppJSON.encoder().encode(action),
+        return try await request("POST", route: ["home", "action"], body: AppJSON.encoder().encode(ExplicitInput(action)),
                                  session: session)
     }
 

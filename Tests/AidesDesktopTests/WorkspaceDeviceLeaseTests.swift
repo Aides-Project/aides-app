@@ -152,7 +152,12 @@ private final class LeaseServer {
             try homeNotice(action, connection)
         case "/api/v1/home/action":
             #expect(connection.request.httpMethod == "POST")
-            let action = try AppJSON.decoder().decode(HomeAgentAction.self, from: connection.body())
+            let data = try connection.body()
+            let fields = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            let question = fields["explicitInput"] != nil
+            let payload = question ? try desktopMessagePayload(data, action: "action") : data
+            let action = try AppJSON.decoder().decode(HomeAgentAction.self, from: payload)
+            try #require(question == (action.action == .ask))
             if action.action == .delivered || action.action == .failed {
                 try homeNotice(action, connection)
                 return
