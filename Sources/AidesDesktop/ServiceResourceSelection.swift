@@ -57,6 +57,23 @@ struct ServiceResourceSelection {
 
     var uploadSource: Bool { ServiceUploadSelection.handles(profile) }
 
+    var homeAssistant: Bool { entry == "homeassistant" && profile == entry }
+
+    /// This is only a prerequisite for displaying a review. The host still
+    /// checks the binding, the live Assist entity and each operation.
+    func offersLightControl(_ account: ComponentJSON?) -> Bool {
+        guard homeAssistant, let account, accepts(account) else { return false }
+        let required: Set<String> = ["devices", "light"]
+        guard required.isSubset(of: permitted(account)), required.isSubset(of: resourceOperations) else { return false }
+        return required.allSatisfy { id in
+            operations.contains { operation in
+                operation.fieldID == id && operation.text("connection") == entry &&
+                    operation["execution"]?.text("adapter") == "host" &&
+                    operation["execution"]?["profile"]?.fieldID == entry
+            }
+        }
+    }
+
     var fileOperations: Set<String> {
         profile == "immich" ? ImmichSelection.transfers : ServiceUploadSelection.transfer
     }
@@ -389,8 +406,12 @@ struct ServiceResourceEditor: View {
                 get: { selection.joined(separator: "\n") },
                 set: { update($0.isEmpty ? [] : $0.components(separatedBy: "\n")) }
             ), kind: .multiline, lines: 2...6, onRevert: revertResources)
-            Text(verbatim:hint ?? service.help).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
-                .fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
+            if service.homeAssistant {
+                HomeLightResourceHelp()
+            } else {
+                Text(verbatim:hint ?? service.help).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+                    .fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
+            }
         }
     }
 

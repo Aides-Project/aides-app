@@ -406,8 +406,12 @@ struct RetiredBindingShutdown {
 
 struct BindingDraft: Identifiable {
     let id = UUID()
+    var confirmedHomeLights: HomeLightReview?
     var value: ComponentJSON {
-        didSet { value = ComponentDataPurposeSelection.restrictAfterChange(from: oldValue, to: value) }
+        didSet {
+            value = ComponentDataPurposeSelection.restrictAfterChange(from: oldValue, to: value)
+            if confirmedHomeLights?.matches(value) == false { confirmedHomeLights = nil }
+        }
     }
     var sourceDefaults: AdditionalSourceDefaults?
     var vercelTarget: VercelTarget?
@@ -418,7 +422,7 @@ struct BindingDraft: Identifiable {
         value = existing.updating("widgetLayout", nil).updating("presentationTitleZH", nil)
             .updating("enabled", existing["configuredEnabled"] ?? existing["enabled"])
             .updating("configuredEnabled", nil)
-            .updating("appleCloud", nil).updating("availableOperations",nil)
+            .updating("appleCloud", nil).updating("availableOperations",nil).updating("homeLightReview", nil)
         appleTarget = existing["apple"]?["device"]?.stringValue.flatMap(UUID.init(uuidString:))
     }
     init(area: UUID, installation: String, kind: String, entry: ComponentJSON) {
@@ -437,6 +441,7 @@ struct BindingDraft: Identifiable {
         let remaining = dependent.reduce(value) { $0.updating($1, original.value[$1]) }
         guard remaining == original.value else { return false }
         var restored = original
+        restored.confirmedHomeLights = nil
         restored.appleTarget = appleTarget
         restored.appleTicket = appleTicket
         restored.ecosystemFile = ecosystemFile
@@ -447,6 +452,7 @@ struct BindingDraft: Identifiable {
     /// Some source choices are staged before a host-issued reference exists.
     /// They must protect departure without being treated as saveable grants.
     func hasUnsavedAccess(from initial: BindingDraft?, files: ComponentFileChoices, remote: Bool) -> Bool {
+        if confirmedHomeLights != nil { return true }
         if vercelTarget != nil || appleTicket != nil || ecosystemFile != nil || files.changed { return true }
         if remote && (!files.metricSheet.isEmpty || !files.metricCell.isEmpty || files.actions != ["list"]) { return true }
         guard let initial else { return false }
@@ -493,6 +499,7 @@ struct ComponentBindingEditor: View {
         let epoch: UUID
         let connection: Int
         let activity: UUID
+        let lights: HomeLightReview?
     }
     @ViewState private var reviewingSource = false
     @ViewState private var switchedOff = Set<String>()
@@ -543,6 +550,8 @@ struct ComponentBindingEditor: View {
     @ViewState private var remoteDirectory: ReadyResource?
     private var directorySelected: Bool { directory != nil || remoteDirectory != nil }
     private var fileBinding: ComponentJSON {
+        // Never trim or drop a row after reviewing the exact room inventory.
+        if kind == "connector", entry.fieldID == "homeassistant" { return draft.value }
         var resources = draft.value.strings("resources").map(\.trimmed).filter { !$0.isEmpty }
         if storage == nil && serviceResources == nil && offersFilePicker && resources.isEmpty {
             resources = [connector?.items("resources").first?.fieldID ?? "files"]
@@ -644,6 +653,12 @@ struct ComponentBindingEditor: View {
     private var serviceResources: ServiceResourceSelection? {
         guard kind == "connector", storage == nil else { return nil }
         return ServiceResourceSelection(connector:connector,entry:entry.fieldID,installation:item.fieldID)
+    }
+    private var homeLights: HomeLightReview? {
+        guard kind == "connector", entry.fieldID == "homeassistant" else { return nil }
+        return HomeLightReview(binding: draft.value, service: serviceResources, account: selectedAccount,
+                               version: client.catalog?["homeLightTargetVersion"], activation: activation != nil,
+                               epoch: client.epoch, connectionRevision: workspace.connectionRevision)
     }
     private var gmailAgent: Bool { kind == "connector" && entry.fieldID == GmailAgentPermissions.entry }
     private var gmailView: Bool { kind == "connector" && entry.fieldID == MailConsent.gmail.rawValue }
@@ -847,6 +862,7 @@ struct ComponentBindingEditor: View {
         return !scope.canSave(Set(draft.value.strings("operations")))
     }
     private var blockedSelection: Bool {
+        if homeLights?.blocksSave == true { return true }
         if missingSource { return true }
         if draft.value.flag("enabled") && invalidReferences { return true }
         if draft.value.flag("enabled") && (VercelBinding.previewOnly(item,kind:kind) ||
@@ -964,6 +980,11 @@ struct ComponentBindingEditor: View {
         .preference(key: SettingsDraftKey.self, value: hasEdits)
         .preference(key: SettingsBusyKey.self, value: exitBlocked)
         .onAppear { if original == nil { original = draft } }
+        .onChange(of: homeLights) { _, current in
+            if draft.confirmedHomeLights != nil && draft.confirmedHomeLights != current {
+                draft.confirmedHomeLights = nil
+            }
+        }
         .onChange(of: additionalScope) { _, scope in
             guard let scope, let defaults = draft.sourceDefaults else { return }
             let wanted = defaults.selection(current: Set(draft.value.strings("operations")),
@@ -1005,6 +1026,7 @@ struct ComponentBindingEditor: View {
             get: { impactReview != nil }, set: { if !$0 { impactReview = nil } }), presenting: impactReview) { review in
             Button(L10n.text("Save")) {
                 guard review.value == draft.value, review.epoch == client.epoch,
+                      review.lights == draft.confirmedHomeLights,
                       review.connection == workspace.connectionRevision, review.activity == client.activityStamp else {
                     error = ComponentActivationError.changed.localizedDescription
                     return
@@ -1416,6 +1438,9 @@ struct ComponentBindingEditor: View {
                               (!directorySelected && draft.value.text("directoryName").isEmpty))) ||
                               (allowed?.contains(operation.fieldID) == false && !draft.value.strings("operations").contains(operation.fieldID)))
             }
+            if let review = homeLights {
+                HomeLightConfirmation(review: review, confirmed: $draft.confirmedHomeLights)
+            }
         } header: {
             DesktopSectionHeader(L10n.text("Allowed operations"))
         }
@@ -1591,12 +1616,13 @@ struct ComponentBindingEditor: View {
         let connection = workspace.connectionRevision
         let activity = client.activityStamp
         let value = draft.value
+        let lights = draft.confirmedHomeLights
         reviewingSource = true
         Task {
             var list = pending
             if list == nil { list = try? await CenterAreaStatus.pending(client) }
             reviewingSource = false
-            guard !Task.isCancelled, value == draft.value, epoch == client.epoch,
+            guard !Task.isCancelled, value == draft.value, epoch == client.epoch, lights == draft.confirmedHomeLights,
                   connection == workspace.connectionRevision, activity == client.activityStamp, !scopeChanged else {
                 error = ComponentActivationError.changed.localizedDescription
                 return
@@ -1608,7 +1634,7 @@ struct ComponentBindingEditor: View {
             let area = workspace.state.areas.first { $0.id == client.area }?.name ?? ""
             let lines = [area, workspace.componentHostName, item.componentName, client.entryTitle(value), notice]
             impactReview = ImpactReview(summary: lines.filter { !$0.isEmpty }.joined(separator: "\n"), value: value,
-                                        epoch: epoch, connection: connection, activity: activity)
+                                        epoch: epoch, connection: connection, activity: activity, lights: lights)
         }
     }
 
@@ -1617,6 +1643,8 @@ struct ComponentBindingEditor: View {
         saving = true
         let session = ChatSession(workspace)
         let connection = workspace.connectionRevision
+        let review = homeLights
+        let lights = draft.confirmedHomeLights
         error = nil
         Task {
             defer { saving = false }
@@ -1625,7 +1653,8 @@ struct ComponentBindingEditor: View {
                 guard !invalidSystemAccess else {
                     throw ServerError.response(status: 403, message: L10n.text("Device unavailable. Check access and reconnect."))
                 }
-                guard !blockedSelection else { throw ServerError.invalidResponse }
+                guard !blockedSelection, review == homeLights, lights == draft.confirmedHomeLights,
+                      lights == nil || lights == review else { throw ServerError.invalidResponse }
                 guard !verifyingDrive else { return }
                 verifyingDrive = storage == .googledrive && draft.value.flag("enabled")
                 defer { verifyingDrive = false }
@@ -1648,6 +1677,7 @@ struct ComponentBindingEditor: View {
                 if let standard, binding["connection"] != nil {
                     binding = binding.updating("resources",.array([.string(standard.entry)]))
                 }
+                if let review { binding = try review.submission(binding, confirmed: lights) }
                 if let activation {
                     if let remoteDirectory { binding = binding.updating("directoryToken", .string(remoteDirectory.id.uuidString)) }
                     if appleProfile != nil { binding = draft.appleSubmission(binding, connector: connector) }
@@ -1681,7 +1711,8 @@ struct ComponentBindingEditor: View {
                 if draft.sourceDefaults != nil, item["additionalSourceOperations"] != nil, binding.flag("enabled") {
                     binding = binding.updating("requireReadySource", .bool(true))
                 }
-                guard !scopeChanged, session == ChatSession(workspace), connection == workspace.connectionRevision else {
+                guard !scopeChanged, session == ChatSession(workspace), connection == workspace.connectionRevision,
+                      review == homeLights, lights == draft.confirmedHomeLights else {
                     throw CancellationError()
                 }
                 try await client.change("bind", ["binding": binding], at: revision)
