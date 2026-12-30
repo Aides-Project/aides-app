@@ -36,7 +36,11 @@ struct FieldObservationTests {
         // A conservative stop for the isolated single-positive-clause arm.
         // Unknown combinations never acquire a positive interpretation here.
         let doubtful = #"\b(?:if|unless|until|before|after|wait|not|never|no|without|except|only when|don['’]t|translate|rewrite|example)\b|如果|假设|举例|翻译|改写|之前|之后|除非|等我|不要|不许|不能|禁止|(?<!分)别"#
-        guard direct.range(of:doubtful,options:[.regularExpression,.caseInsensitive]) == nil else { return .conditional }
+        // The original text still controls scope, consent and the prompt.
+        // Only the redundant conservative filter can use a complete read
+        // left after separating a proven write policy.
+        let read = ReadOrder.independentRead(text).map { RecallPolicy.direct($0) } ?? direct
+        guard read.range(of:doubtful,options:[.regularExpression,.caseInsensitive]) == nil else { return .conditional }
         return .candidate
     }
 
@@ -44,10 +48,16 @@ struct FieldObservationTests {
     /// A mention inside an example, multiple labels or a missing grant
     /// cannot turn one approved list into a substitute for another.
     private static func candidates(_ raw: String, installed: Set<String>,
-                                   approved: Set<String>) -> Set<String> {
+                                   approved: Set<String>, nouns: [String:String] = [:]) -> Set<String> {
         func labels(in text: String) -> Set<String> {
-            Set(text.lowercased().split { !$0.isLetter && !$0.isNumber && $0 != "_" }
+            let names = Set(text.lowercased().split { !$0.isLetter && !$0.isNumber && $0 != "_" }
                 .map(String.init)).intersection(installed)
+            // Chinese component names need no surrounding punctuation.
+            // Names from installed packages only veto alternatives. No
+            // metadata for an unapproved list enters the proposed frame.
+            return names.union(nouns.compactMap { key, noun in
+                !noun.isEmpty && text.contains(noun) ? key : nil
+            })
         }
         let outside = labels(in:RecallPolicy.direct(raw))
         guard outside.count <= 1, outside == labels(in:raw) else { return [] }
@@ -158,7 +168,12 @@ struct FieldObservationTests {
             if intake == .candidate {
                 let labels = Set(sources.map { $0.package.rawValue })
                 let signed = Set(sources.filter { approved.contains($0.connector) }.map { $0.package.rawValue })
-                let permitted = Self.candidates(q,installed:labels,approved:signed)
+                var nouns = [String:String]()
+                for entry in sources {
+                    let labels = state.installed?[entry.key]?.definitions?["locales/zh-Hans.json"]
+                    if let name = labels?["component.name"]?.text { nouns[entry.package.rawValue] = name }
+                }
+                let permitted = Self.candidates(q,installed:labels,approved:signed,nouns:nouns)
                 if permitted.isEmpty { intake = .competing }
                 for entry in sources where permitted.contains(entry.package.rawValue) {
                     let group = ops.filter { $0.binding.id == entry.connector }
@@ -348,6 +363,23 @@ struct FieldObservationTests {
             let visible = Self.candidates(q,installed:labels,approved:["journal"])
             #expect(visible.isEmpty)
         }
+    }
+
+    @Test func aDisplayNameCanVetoButNeverGrantAnAlternative() {
+        let names = ["journal":"工作札记","inbox":"待办事项"]
+        let all = Set(names.keys)
+        let read = "请查看工作札记「Lake」的正文。"
+        let allowed = Self.candidates(read,installed:all,approved:all,nouns:names)
+        #expect(allowed == ["journal"])
+        for question in [read, "读待办事项和工作札记。", "Check Inbox. 还要查工作札记。",
+                         "我问的是「工作札记」。"] {
+            let excluded = Self.candidates(question,installed:all,approved:["inbox"],nouns:names)
+            #expect(excluded.isEmpty)
+        }
+        let lookup = "Find the status of the task Kite."
+        #expect(Self.intake(lookup + " Get my approval before making changes.",authorized:true) == .candidate)
+        #expect(Self.intake(lookup + " Get my approval before reading.",authorized:true) != .candidate)
+        #expect(Self.intake(lookup + " Get my approval before reading and editing.",authorized:true) != .candidate)
     }
 
     @Test func aLiteralOccurrenceCannotSelectAListOrGrantLookup() async throws {
