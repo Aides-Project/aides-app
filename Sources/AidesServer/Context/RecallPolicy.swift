@@ -869,7 +869,8 @@ enum LookupScope: String, Codable, Sendable {
 
     init(_ original: String, limitedToNames: Bool = false, selectedMethod: Bool = false, selectedOnly: Bool = false,
          timeLimitedMaterial: Bool = false, hasMaterial: Bool = false, attachmentsOnly: Bool = false,
-         explicitListRead: Bool = false, inlineComparison: Bool = false, reviewedPair: Bool = false) {
+         explicitListRead: Bool = false, inlineComparison: Bool = false, reviewedPair: Bool = false,
+         reviewedChat: Bool = false) {
         let limits = RecallDirections(original)
         if limits.currentOnly { self = .messageOnly; return }
         let direct = RecallPolicy.direct(original)
@@ -903,9 +904,24 @@ enum LookupScope: String, Codable, Sendable {
         // A noun in two proven section labels is not a command to quote.
         // Only the transformation tests consult this view. All exclusions,
         // reads and other restrictions still see the entire outer text.
-        let actions = inlineComparison && quoted && text.contains(/\bquote\b/) &&
+        var actions = inlineComparison && quoted && text.contains(/\bquote\b/) &&
             SubagentMessage(original).hasQuoteHeadings(in: direct)
             ? text.replacing(/\bquote\b/, with: " ") : text
+        if reviewedChat, quoted, !has(text, veto), !original.contains("\u{fffc}") {
+            // The signed chat reader has no workspace search, write or other
+            // tool capabilities. Only disambiguate nouns in the transformation
+            // test. The actual source vetoes below see the unmodified text.
+            let marked = RecallPolicy.direct(original, quoteMarker: "\u{fffc}").lowercased()
+            let location = #"(\x{FFFC}\s*(?:里|中|内)(?:我们?|你)?(?:当时|之前|曾经?)?(?:发(?:过|送)?|写(?:过)?|说(?:过)?|留(?:下)?)?的)\s*原文"#
+            actions = marked.replacingOccurrences(of: location, with: "$1", options: .regularExpression)
+            // Describing where quoted material occurs does not ask for a
+            // transformation. Require an independent, unquoted instruction
+            // pointing to the already selected records.
+            let selected = #"(?:根据|参考|核对|查阅|使用|依据)[^，。！？；\n]{0,12}(?:确认|选中|选择|所选|勾选)[^，。！？；\n]{0,24}(?:聊天|记录|对话|问答)"#
+            if has(marked, selected) {
+                actions = actions.replacingOccurrences(of: #"在引文(?=中|里|内)"#, with: "在", options: .regularExpression)
+            }
+        }
         let quotedTask = quoted && (has(actions,Self.transform) || actions.contains(/\btranslations?\b/))
         let past = quotedTask && !hasMaterial ? Self.priorTextClause(in:original) : nil
         var read = false, files = false, methods = false, toolsOff = false

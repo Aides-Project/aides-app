@@ -24,7 +24,7 @@ enum ChatBrowseAccess {
         if TurnOmission(text) != nil { return .omittedTurns }
         if CloudDeliveryRestriction.applies(to: text) || CloudBoundary.classify(text) != .ordinary { return .delivery }
         if RecallPolicy(text).excludesHistory { return .recall }
-        let scope = LookupScope(text)
+        let scope = LookupScope(text, reviewedChat: true)
         if !scope.canDiscover { return .discovery(scope) }
         if TurnOmission.cloudIssue(text, prior: [], audience: .ordinary) != nil { return .audience }
         return nil

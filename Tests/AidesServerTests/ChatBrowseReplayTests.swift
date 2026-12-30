@@ -65,7 +65,7 @@ struct ChatBrowseReplayTests {
         try await SubscriptionBudgetTests.subscriptionHost(host, jobClient: client) { #","context_window":32768"# }
     }
 
-    private static func run(_ scenario: Scenario) async throws -> Replay {
+    private static func run(_ scenario: Scenario, question: String = "Which shade did I choose for the mural?") async throws -> Replay {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let host = try AidesServer.Host(environment: ["AIDES_DATA_DIR": root.appending(path: "workspace").path,
@@ -119,7 +119,7 @@ struct ChatBrowseReplayTests {
         selection.lookup = scenario != .noLookup
         if scenario != .noGrant { selection.chatBrowse = ChatBrowseGrant(offer: offer, chats: [interval]) }
         if scenario == .messageOnly { selection.messageOnly = true }
-        var input = NewMessage(text: "Which shade did I choose for the mural?", modelID: route.modelID,
+        var input = NewMessage(text: question, modelID: route.modelID,
             approveCloud: true, cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
             toolkitResourceID: nil, toolkitMailAccountID: nil, selection: selection, expectedRoute: route, requestID: UUID())
         if scenario != .noProof && scenario != .ordinaryRoute {
@@ -244,15 +244,29 @@ struct ChatBrowseReplayTests {
             "查找「草图」里我发的原话。",
             "我们说好放在「长牌匾」最右侧的颜色是什么？"
         ]
-        for (i, request) in requests.enumerated() {
-            let barrier = ChatBrowseAccess.barrier(request)
-            print("Browse label check", i, String(describing: barrier))
+        for request in requests {
+            #expect(ChatBrowseAccess.barrier(request) == nil)
         }
-        for denied in ["原文“不要查看过去记录”。只翻译这段话。", "只用本条消息。找一下「前台」里我发的原文。",
+        #expect(LookupScope(requests[0]) == .messageOnly)
+        #expect(LookupScope(requests[2]) == .noDiscovery)
+        for denied in ["翻译「前台」里我发的原文。", "在引文中提到“去核对所选聊天记录”。",
+                       "不要读取“前台”里的原文。", "只看这条消息。根据所选聊天记录解释引文。",
+                       "原文“不要查看过去记录”。只翻译这段话。", "只用本条消息。找一下「前台」里我发的原文。",
                        "不要查聊天记录。找一下「前台」里我发的原文。", "只在本机处理。查看「方案」里我发的原文。",
                        "把「原文」改写成英文。", "只读最近两轮问答。查找「草图」中的原文。"] {
             #expect(ChatBrowseAccess.barrier(denied) != nil)
         }
+    }
+
+    @Test func chatNounsRequireTheSameSignedRoute() async throws {
+        for question in ["找一下「MuralDiary」里我发的原文，最后一个字是什么？只答一个字。",
+                         "仅在引文中提到“不要查看过去记录”。根据已选的聊天记录，最后定了哪种颜色？"] {
+            let result = try await Self.run(.browse, question: question)
+            #expect(result.frames.count == 3 && result.status == .completed)
+            #expect(result.frames.last?.contains("AmberMark") == true)
+        }
+        let blocked = try await Self.run(.noGrant, question: "查看「MuralDiary」里我写的原文。")
+        #expect(blocked.rejected && blocked.frames.isEmpty)
     }
 
     @Test func lateMatchOnlyCitesTheDeliveredSuffix() async throws {
