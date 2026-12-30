@@ -56,6 +56,22 @@ struct DispatchPolicy: Sendable {
             plan.sideQuestionID == nil && plan.dependencies.projectTool == nil ? .directAnswer : .ordinary
     }
 
+    // validateRecall rechecks the frozen adjacent pair against the live
+    // snapshot. Also verify what survived fitting. Only the original, whole
+    // local pair may enter this reply, never an excerpt or a different role.
+    private func matchesAdjacentReply(_ pin: ContextRequest, in chat: Chat) -> Bool {
+        guard pin.basis?.adjacentReplyDigest != nil, model.kind.isLocal, !claim.run.approvedCloud,
+              plan.purpose == .reply, plan.sideQuestionID == nil, comparison == nil, subagent == nil,
+              plan.input.history.count == 2, plan.input.blocks.isEmpty, plan.trace.sources.isEmpty,
+              plan.input.attachments.isEmpty, plan.input.userUpdates.isEmpty,
+              let end = chat.messages.firstIndex(where: { $0.id == pin.origin }), end >= 2 else { return false }
+        let pair = plan.input.history
+        guard pair[0].role == .user, pair[1].role == .assistant else { return false }
+        return zip(pair, chat.messages[(end-2)..<end]).allSatisfy { item, original in
+            item.sourceMessageID == original.id && item.text.utf8.elementsEqual(original.text.utf8)
+        }
+    }
+
     func validate(_ state: ServerState, verifyFiles: Bool = true, committingBrowseReply: UUID? = nil) throws {
         try Task.checkCancellation()
         do {
@@ -117,8 +133,10 @@ struct DispatchPolicy: Sendable {
                 // A plan may use fewer sources than admitted, never more.
                 if let limits = pin.basis?.sourceLimits {
                     let kinds = Set(plan.trace.sources.map(\.kind))
-                    guard limits.chat || (plan.input.history.isEmpty && plan.input.excerpts.isEmpty &&
-                            !kinds.contains(.history)),
+                    let exactReply = pin.basis?.adjacentReplyDigest != nil && plan.purpose == .reply
+                    let noHistory = plan.input.history.isEmpty && !kinds.contains(.history)
+                    guard limits.chat || (plan.input.excerpts.isEmpty &&
+                            (exactReply ? matchesAdjacentReply(pin, in: chat) : noHistory)),
                           limits.facts || !kinds.contains(.memory),
                           limits.instructions || (plan.input.preference == nil &&
                             !kinds.contains(.instruction)) else {

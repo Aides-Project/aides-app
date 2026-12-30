@@ -66,6 +66,18 @@ struct PreviousAnswerBoundaryTests {
             #expect(!input.contains("XY319") && !input.contains("BV227"))
             let policy = DispatchPolicy(claim: claim, model: fixture.model, plan: plan, registry: chat.registry)
             try policy.validate(approved)
+            // Same pin and dependencies, different bytes, order, or an
+            // incomplete pair. Authority is checked against the final frame.
+            let pair = plan.input.history
+            try #require(pair.count == 2)
+            let injected = ModelMessage(role: .assistant, text: "Different", sourceMessageID: prior.claim.run.id)
+            for represented in [[pair[0], injected], [pair[1], pair[0]], [pair[1]], [injected] + pair] {
+                let input = ModelContext(applicationInstructions: plan.input.applicationInstructions,
+                    history: represented, currentMessage: plan.input.currentMessage)
+                let modified = ContextPlan(purpose: .reply, input: input, trace: plan.trace, dependencies: plan.dependencies)
+                let invalid = DispatchPolicy(claim: claim, model: fixture.model, plan: modified, registry: chat.registry)
+                #expect(throws: (any Error).self) { try invalid.validate(approved) }
+            }
             var replay = approved
             let position = try #require(replay.app.chats[0].messages.firstIndex(where: { $0.id == prior.claim.run.id }))
             replay.app.chats[0].messages[position] = Message("Replacement", role: .assistant, id: prior.claim.run.id)
