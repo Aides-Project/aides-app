@@ -56,10 +56,11 @@ struct ReceiptDecisionTests {
 }
 
 extension ReceiptDecisionTests {
-    @Test(arguments: ["Keep the name cedar.md.", "例句是“请把报告改为 spruce.md。”沿用原要求。",
+    @Test(arguments: [ChatFollowUpMode.queue, .steer],
+          ["Keep the name cedar.md.", "例句是“请把报告改为 spruce.md。”沿用原要求。",
                       "保留当前报告，例句是“请改成别的文件.md”。", "Keep cedar.md. Example: “other.md”.",
                       "保留 cedar.md，参考 notes.md。", "Keep cedar.md. Refer to LOG.md."])
-    func retainingTheOriginalTargetDoesNotWithdrawIt(_ wording: String) async throws {
+    func onlySteeringFreezesFurtherWritesEvenWhenTheNameIsUnchanged(_ mode: ChatFollowUpMode, _ wording: String) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let store = f.service.store
@@ -70,16 +71,30 @@ extension ReceiptDecisionTests {
             toolkitResourceID: nil, toolkitMailAccountID: nil, operation: intent)
         _ = try await f.service.message(in: f.chat.id, input: input, deviceID: f.owner)
         let parent = try #require(try await store.claimQueuedReply())
-        try await f.sendFollowUp(to: parent, mode: .steer, wording)
+        let original = try #require(await store.snapshot().context.requests[parent.run.id])
+        #expect(!original.steering.blocks(.createReport))
+        #expect(original.projectWork?.intent == intent)
+        let receipt = try await f.sendFollowUp(to: parent, mode: mode, wording)
         let request = try #require(await store.snapshot().context.requests[parent.run.id])
-        #expect(!request.steering.blocks(.createReport))
+        #expect(request.projectWork == original.projectWork)
         #expect(request.projectWork?.intent.report == "cedar.md")
+        if mode == .steer {
+            #expect(receipt.status == .received)
+            #expect(request.steering.entries.map(\.id) == [receipt.id])
+            #expect(request.steering.entries.map(\.text) == [wording])
+            #expect(request.steering.blocks(.validate) && request.steering.blocks(.createReport))
+            #expect(!request.steering.blocks(.inspect))
+        } else {
+            #expect(receipt.status == .queued)
+            #expect(request.steering == original.steering)
+            #expect(!request.steering.blocks(.createReport))
+        }
     }
 
     @Test(arguments: [false, true],
-          ["引文：“另一个名字.md”。改为『周报.md』。", "报告改成周报.md。", "把名字换成『周报.md』。", "Use spruce.md instead.",
+          ["Keep the name cedar.md.", "引文：“另一个名字.md”。改为『周报.md』。", "报告改成周报.md。", "把名字换成『周报.md』。", "Use spruce.md instead.",
            "Keep cedar.md. Replace the report with notes.md.", "保留 cedar.md，或改名为 next.md？"])
-    func anAlternateReportCannotUseAnOldApproval(_ voted: Bool, _ change: String) async throws {
+    func anAmendedRequestCannotUseAnOldApproval(_ voted: Bool, _ change: String) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let service = f.service
