@@ -16,7 +16,7 @@ enum AgentProjection {
     /// decision and must still be checked against the full, untrimmed source.
     static func displayable(_ text: String) -> Bool {
         !text.contains("/Users/") && !text.contains("/private/") &&
-            !text.lowercased().contains("bearer ") && CloudBoundary.classify(text) != .credential
+            CloudBoundary.classify(text) != .credential
     }
 
     static func allowsCloud(_ row: CJ) -> Bool {
@@ -43,7 +43,7 @@ enum AgentProjection {
         case .string(let text):
             let level = CloudBoundary.classify(text)
             if level == .credential || (!local && (level != .ordinary || text.contains("/Users/") ||
-                text.contains("/private/") || text.lowercased().contains("bearer "))) {
+                text.contains("/private/"))) {
                 return .string("[withheld]")
             }
             return value

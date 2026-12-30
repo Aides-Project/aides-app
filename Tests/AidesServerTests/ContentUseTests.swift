@@ -70,6 +70,19 @@ struct ContentUseTests {
             "next":.string("private cursor"), "reason":.string("private details")])
         let data = try ContentUse.projection(raw, operation:"find")
         #expect(!String(decoding:try JSONEncoder().encode(data),as:UTF8.self).contains("private"))
+        for text in ["basic income", "Basics of basic editing", "the bearer ", "flagbearer training"] {
+            #expect(try ContentUse.screen(text) == text)
+            #expect(AgentProjection.displayable(text))
+            #expect(try AgentProjection.publicResult(.string(text)) == .string(text))
+        }
+        let basic = Data("fixture:example".utf8).base64EncodedString()
+        for text in ["Basic " + basic, "basic " + basic.replacingOccurrences(of: "=", with: ""),
+                     "authorization: Basic abc", "Bearer x", "BEARER synthetic.42"] {
+            #expect(CloudBoundary.classify(text) == .credential)
+            #expect(!AgentProjection.displayable(text))
+            #expect(try AgentProjection.publicResult(.string(text)) == .string("[withheld]"))
+            #expect(throws: ComponentAdapterError.denied) { try ContentUse.screen(text) }
+        }
         for text in ["Bearer abc","token: secret","sk-proj-aaaaaaaaaaaaaaaaaaaaaaaaaaaa","验证码：112233",
                      "https://example.test/report?sig=1234","Cookie: ID","password=example"] {
             #expect(throws:ComponentAdapterError.denied) {

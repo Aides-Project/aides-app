@@ -16,8 +16,28 @@ public enum ModelContent {
         #"\beyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]{8,}"#,
         #"\bhttp://127\.0\.0\.1:[0-9]{1,5}/oauth/[a-z0-9_-]+\?(?:[^\s#]*&)?(?:code|state)=[^\s&]+"#,
         #"(?:https?|imaps?)://[^\s/]+:[^\s/]+@"#,
-        #"\b(?:authorization[\s"']*:\s*(?:bearer|basic)|bearer)\s+[^\s",]{4,}"#
+        #"\bauthorization[\s"']*:\s*(?:bearer|basic)\s+[^\s",]+"#,
+        #"\bbearer\s+[a-z0-9._~+/-]+=*"#
     ])
+
+    // An HTTP Basic value encodes user:password. A standalone scheme name
+    // or an ordinary word after it is not evidence of a credential.
+    private static let basicValue = try! NSRegularExpression(
+        pattern: #"(?i)\bbasic\s+([a-z0-9+/]+={0,2})"#)
+
+    private static func containsBasicValue(_ text: String, range: NSRange) -> Bool {
+        var found = false
+        basicValue.enumerateMatches(in: text, range: range) { match, _, stop in
+            guard let match, let value = Range(match.range(at: 1), in: text) else { return }
+            var encoded = String(text[value])
+            encoded += String(repeating: "=", count: (4 - encoded.utf8.count % 4) % 4)
+            if Data(base64Encoded: encoded)?.contains(0x3a) == true {
+                found = true
+                stop.pointee = true
+            }
+        }
+        return found
+    }
 
     // Check the required separator first. The full expression uses the
     // exact same rule on the same normalized string, including word boundaries.
@@ -76,7 +96,8 @@ public enum ModelContent {
         func matches(_ rule: NSRegularExpression) -> Bool {
             rule.firstMatch(in: normalized, range: range) != nil
         }
-        if credentials.contains(where: matches) || assignment.allSatisfy(matches) { return .credential }
+        if credentials.contains(where: matches) || assignment.allSatisfy(matches) ||
+            containsBasicValue(normalized, range: range) { return .credential }
         let hasDigits = matches(threeDigits)
         if hasDigits && numericCredentials.contains(where: matches) { return .credential }
         if level == .ordinary && (identities.contains(where: matches) ||
