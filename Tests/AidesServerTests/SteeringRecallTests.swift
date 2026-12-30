@@ -150,6 +150,23 @@ extension SteeringRecallTests {
         print("local-sources mode=\(use) size=\(repeats) frames=\(sent.count) turns=\(input.history.count) bytes=\(input.history.reduce(0) { $0 + $1.text.utf8.count })")
     }
 
+    @Test func untouchedSourcesAreNotInputs() async throws {
+        let suffix = " What color is the invitation ribbon?"
+        let untouched = "Go ahead and check the old chats. Leave the project's saved memories alone."
+        let (sent, history) = try await localSourceFrames(untouched + suffix, 1)
+        let latest = try #require(sent.last)
+        #expect(latest.history.map(\.text) == history)
+        for frame in sent {
+            #expect(try !frame.reviewableText().contains("RN64"))
+        }
+        let inverse = RecallDirections("Leave previous conversations alone. Please consult project memory.")
+        #expect(inverse.excludeChat && !inverse.excludeSaved && inverse.consultFacts)
+        let changes = RecallDirections("Please consult project memory. Leave project memory unchanged.")
+        #expect(changes.prohibitSave && !changes.excludeSaved)
+        let quote = RecallDirections("Translate “Leave project memory alone.”")
+        #expect(!quote.excludeSaved)
+    }
+
     /// Input is a synthetic array of {ask} with no expected answers. Vary
     /// only the length of the three fixed exchanges. Each arm has a new
     /// store, a paired sender, and the same user-saved project fact.
