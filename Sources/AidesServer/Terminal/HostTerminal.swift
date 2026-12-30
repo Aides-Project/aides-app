@@ -31,7 +31,7 @@ actor HostTerminal: TerminalAccess {
         deinit { monitor?.cancel() }
     }
 
-    private let directory: URL
+    private let home: URL
     private let temporary: URL
     private let timeout: Duration
     private var closed = false
@@ -39,23 +39,31 @@ actor HostTerminal: TerminalAccess {
     private var buffer = [UInt8](repeating: 0, count: 8192)
 
     init() {
-        directory = FileManager.default.homeDirectoryForCurrentUser
+        home = FileManager.default.homeDirectoryForCurrentUser
         temporary = FileManager.default.temporaryDirectory
         timeout = .seconds(30 * 60)
     }
 
     init(directory: URL, timeout: Duration = .seconds(10)) {
-        self.directory = directory
+        home = directory
         self.temporary = directory
         self.timeout = timeout
     }
 
     func start(command: String) async throws -> TerminalFrame {
+        try await start(command: command, directory: nil, columns: 100, rows: 32)
+    }
+
+    /// The working directory is a literal host path, never a shell fragment.
+    func start(command: String, directory: String?, columns: Int, rows: Int) async throws -> TerminalFrame {
         guard !closed else { throw TerminalAccessError.closed }
         try Task.checkCancellation()
         guard !command.utf8.contains(0), command.utf8.count <= 64 * 1024,
               !command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else { throw TerminalAccessError.invalid }
+        if let directory {
+            guard directory.hasPrefix("/"), !directory.utf8.contains(0) else { throw TerminalAccessError.invalid }
+        }
         guard sessions.values.count(where: { $0.process.exitCode == nil }) < 4 else { throw TerminalAccessError.busy }
         if sessions.count >= 12 {
             guard let expired = sessions.filter({
@@ -68,7 +76,8 @@ actor HostTerminal: TerminalAccess {
             ? bundle.bundleURL.deletingLastPathComponent().appending(path: "AidesServer")
             : Bundle.main.executableURL
         guard let executable else { throw TerminalAccessError.failed }
-        let process = try TerminalProcess(command: command, directory: directory, temporary: temporary, executable: executable)
+        let process = try TerminalProcess(command: command, home: home, directory: directory ?? home.path,
+                                          temporary: temporary, executable: executable, columns: columns, rows: rows)
         let id = UUID()
         let session = Session(process, deadline: .now + timeout)
         sessions[id] = session
@@ -79,6 +88,14 @@ actor HostTerminal: TerminalAccess {
             }
         }
         return try await exchange(id: id, launching: true)
+    }
+
+    /// Resizing may prompt a foreground program to redraw. Leave its output for read.
+    func resize(id: UUID, columns: Int, rows: Int) async throws {
+        guard !closed else { throw TerminalAccessError.closed }
+        try Task.checkCancellation()
+        guard let session = sessions[id] else { throw TerminalAccessError.missing }
+        try session.process.resize(columns: columns, rows: rows)
     }
 
     func read(id: UUID) async throws -> TerminalFrame { try await exchange(id: id) }

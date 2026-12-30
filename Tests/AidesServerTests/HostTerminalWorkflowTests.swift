@@ -100,3 +100,55 @@ extension HostTerminalTests {
         }
     }
 }
+
+extension HostTerminalTests {
+    @Test func explicitDirectoryIsLiteralAndSeparateFromHome() async throws {
+        try await isolated { terminal, root in
+            let folder = root.appending(path: "测试 $HOME; 'quoted' *")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+            let job = try await terminal.start(command: #"printf '%s\n%s\n' "$HOME" "$PWD"; stty size"#,
+                                               directory: folder.path, columns: 132, rows: 48)
+            let (text, code) = try await collect(terminal, job)
+            #expect(text == root.path + "\n" + folder.path + "\n48 132\n")
+            #expect(code == 0)
+            for invalid in ["", "relative", root.path + "\0ignored"] {
+                await #expect(throws: TerminalAccessError.invalid) {
+                    try await terminal.start(command: "exit 0", directory: invalid, columns: 80, rows: 24)
+                }
+            }
+            let absent = root.appending(path: "absent").path
+            await #expect(throws: TerminalAccessError.failed) {
+                try await terminal.start(command: "printf unexpected", directory: absent, columns: 80, rows: 24)
+            }
+        }
+    }
+
+    @Test func resizeKeepsSessionAndLeavesOutputForReader() async throws {
+        try await isolated { terminal, _ in
+            let job = try await terminal.start(command: """
+                stty -echo; stty size; IFS= read -r line; stty size
+                """, directory: nil, columns: 80, rows: 24)
+            _ = try await collect(terminal, job, until: "24 80\n")
+            for bad in [0, -1, 1001, Int.max] {
+                await #expect(throws: TerminalAccessError.invalid) {
+                    try await terminal.resize(id: job.id, columns: bad, rows: 10)
+                }
+                await #expect(throws: TerminalAccessError.invalid) {
+                    try await terminal.start(command: "exit 0", directory: nil, columns: 80, rows: bad)
+                }
+            }
+            try await terminal.resize(id: job.id, columns: 122, rows: 43)
+            let response = try await terminal.write(id: job.id, input: "\n")
+            let (resized, status) = try await collect(terminal, response)
+            #expect(resized == "43 122\n")
+            #expect(status == 0)
+            await #expect(throws: TerminalAccessError.missing) {
+                try await terminal.resize(id: job.id, columns: 100, rows: 32)
+            }
+            await terminal.close()
+            await #expect(throws: TerminalAccessError.closed) {
+                try await terminal.resize(id: job.id, columns: 100, rows: 32)
+            }
+        }
+    }
+}

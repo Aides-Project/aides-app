@@ -12,10 +12,22 @@ final class TerminalProcess {
 
     var hasForegroundGroup: Bool { master >= 0 && tcgetpgrp(master) > 0 }
 
-    init(command: String, directory: URL, temporary: URL, executable: URL) throws {
+    private static func size(columns: Int, rows: Int) throws -> winsize {
+        guard (1...1000).contains(columns), (1...1000).contains(rows) else { throw TerminalAccessError.invalid }
+        return winsize(ws_row: UInt16(rows), ws_col: UInt16(columns), ws_xpixel: 0, ws_ypixel: 0)
+    }
+
+    func resize(columns: Int, rows: Int) throws {
+        guard master >= 0, exitCode == nil else { throw TerminalAccessError.missing }
+        var value = try Self.size(columns: columns, rows: rows)
+        guard ioctl(master, TIOCSWINSZ, &value) == 0 else { throw TerminalAccessError.failed }
+    }
+
+    init(command: String, home: URL, directory: String, temporary: URL, executable: URL,
+         columns: Int, rows: Int) throws {
         var master: Int32 = -1
         var slave: Int32 = -1
-        var size = winsize(ws_row: 32, ws_col: 100, ws_xpixel: 0, ws_ypixel: 0)
+        var size = try Self.size(columns: columns, rows: rows)
         guard openpty(&master, &slave, nil, nil, &size) == 0 else { throw TerminalAccessError.failed }
         // Darwin flushes unread output on the last slave close, including short-lived commands.
         self.slave = slave
@@ -30,7 +42,8 @@ final class TerminalProcess {
             guard current >= 0, fcntl(master, F_SETFL, current | O_NONBLOCK) == 0,
                   fcntl(master, F_SETFD, FD_CLOEXEC) == 0, fcntl(slave, F_SETFD, FD_CLOEXEC) == 0
             else { throw TerminalAccessError.failed }
-            self.pid = try Self.spawn(command, slave, directory.path, temporary.path, executable.path)
+            self.pid = try Self.spawn(command, slave, home: home.path, cwd: directory,
+                                      tmp: temporary.path, executable: executable.path)
             self.master = master
         } catch {
             Darwin.close(master)
@@ -39,7 +52,8 @@ final class TerminalProcess {
         }
     }
 
-    private static func spawn(_ command: String, _ slave: Int32, _ cwd: String, _ tmp: String, _ executable: String) throws -> pid_t {
+    private static func spawn(_ command: String, _ slave: Int32, home: String, cwd: String,
+                              tmp: String, executable: String) throws -> pid_t {
         var actions: posix_spawn_file_actions_t?
         var attributes: posix_spawnattr_t?
         guard posix_spawn_file_actions_init(&actions) == 0 else { throw TerminalAccessError.failed }
@@ -69,7 +83,7 @@ final class TerminalProcess {
         // No login profiles, host process environment, agent sockets or extra descriptors.
         let arguments = [executable, "terminal-session", command]
         let environment = [
-            "HOME=" + cwd, "PWD=" + cwd, "TMPDIR=" + tmp + "/", "TERM=dumb",
+            "HOME=" + home, "PWD=" + cwd, "TMPDIR=" + tmp + "/", "TERM=dumb",
             "PATH=/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin",
             "PS1=> ", "PS2=... ", "ZDOTDIR=/var/empty", "HISTFILE=/dev/null", "LC_ALL=en_US.UTF-8"
         ]
