@@ -6,8 +6,10 @@ Each STEP line identifies one independent pending request. In a second terminal 
 is valid. --show-bodies also prints the corresponding HTTP JSON, never headers.
 --api selects the isolated API fixture. 'answer STEP_DIRECTORY --raw' accepts a
 complete UTF-8 Responses JSON body instead of visible text for an API STEP.
---realtime includes operator waits in the host lookup clock. --no-lookup
-omits both the ordinary lookup permission and the subtask permission.
+--realtime includes operator waits in the host lookup clock.
+--no-selection (also --no-lookup) sends no selection or delegation grant.
+Ordinary v3 turns may still discover and request eligible area tools.
+Check SUMMARY.listScope for admitted lists and receipts for completed reads.
 Use 'home' for a synthetic, two-source Home comparison. Add --subagents to
 offer independent checks. 'refuse STEP_DIRECTORY' simulates a typed refusal.
 For scoped comparisons use 'run --team --grants none' or 'home --subagents'
@@ -329,7 +331,7 @@ def verified_diagnostic(root, requests, *, comparison=False, team=False, scoped=
 
 def verify_mode(root, expected):
     # This receipt must precede the first STEP. Old builds are safe only for
-    # the default paused clock and ordinary lookup permission.
+    # the default paused clock and default selection mode.
     if "mode.json" not in os.listdir(root):
         if any(expected.values()):
             raise Diagnostic("modeUnsupported")
@@ -815,15 +817,17 @@ def main():
     runner.add_argument("--sha256", required=True)
     runner.add_argument("--question", required=True)
     runner.add_argument("--grants", choices=["both", "tasks", "notes", "none"],
-                        help="Default: both, or none when --no-lookup is set.")
-    runner.add_argument("--solo", action="store_true")
+                        help="Explicit connector choices (default both). These cap team reads. V3 ordinary discovery uses the host catalog.")
+    runner.add_argument("--solo", action="store_true", help="Omit the delegation grant. Ordinary discovery still applies.")
     runner.add_argument("--team", action="store_true", help="Request read-only checks. No implicit input approval.")
     runner.add_argument("--shared", action="store_true",
                         help="Confirm full-question sharing. Two recognized inline originals still require --choices.")
     runner.add_argument("--choices", type=audiences, help="One approved audience per comparison condition.")
     runner.add_argument("--api", action="store_true", help="Use the offline OpenAI Responses API fixture.")
     runner.add_argument("--realtime", action="store_true", help="Keep lookup deadlines running during handoffs.")
-    runner.add_argument("--no-lookup", action="store_true", help="Do not grant lookups or subtasks (implies --grants none).")
+    runner.add_argument("--no-selection", "--no-lookup", dest="no_lookup", action="store_true",
+                        help="Submit with nil selection and no delegation (implies --grants none). "
+                             "The old --no-lookup spelling does not block v3 tools.")
     runner.add_argument("--timeout", type=int, default=300)
     runner.add_argument("--repos", type=Path, default=Path(home.LOCK).parent)
     runner.add_argument("--show-bodies", action="store_true")
@@ -860,7 +864,7 @@ def main():
             cli.error("--legacy-replay requires run --team or home --subagents without --choices.")
         if args.cmd == "run":
             if args.team and (args.solo or args.no_lookup):
-                runner.error("--team conflicts with --solo and --no-lookup.")
+                runner.error("--team conflicts with --solo and --no-selection/--no-lookup.")
             if args.choices is not None and (not args.team or args.grants != "none"):
                 runner.error("Scoped inline checks require --team --grants none --choices.")
             if args.shared and (not args.team or args.choices is not None or args.legacy_replay):
@@ -870,7 +874,7 @@ def main():
         if args.cmd == "home" and args.withdraw and not args.subagents:
             comparison.error("--withdraw requires --subagents.")
         if args.no_lookup and args.grants not in (None, "none"):
-            runner.error("--no-lookup conflicts with a source grant.")
+            runner.error("--no-selection/--no-lookup conflicts with a source grant.")
         if args.grants is None:
             args.grants = "none" if args.no_lookup else "both"
         try:

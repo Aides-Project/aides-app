@@ -21,6 +21,13 @@ enum SubagentFixture {
         let status: String
     }
 
+    struct ListScope: Encodable, Sendable {
+        let policy: Int?
+        let defaultTools: Bool
+        let messageOnly: Bool
+        let lists: [String]
+    }
+
     struct Report: Sendable {
         let taskID: UUID
         let status: WorkStatus
@@ -29,6 +36,8 @@ enum SubagentFixture {
         let receipts: [Receipt]
         let events: [TaskProgress]
         let snapshot: ServerState
+        // Other replay fixtures share Report but do not install these lists.
+        var listScope: ListScope? = nil
     }
 
     static func runPair(_ delivery: ComparisonDelivery,
@@ -142,14 +151,34 @@ enum SubagentFixture {
             let (claim, sources, initial) = try await submit(question, fixture: f, grants: grants, solo: solo,
                 billing: billing, noLookup: noLookup, verifyRefusal: verifyRefusal, delivery: delivery,
                 shareInput: shareInput, messageOnly: messageOnly)
-            if let delivery {
-                let admitted = await f.service.store.snapshot()
-                try #require(admitted.context.requests[claim.run.id]?.selection?.delivery == delivery)
-            }
-            let selected = sources.filter { grants == "both" || grants == $0.package.rawValue }
             let service = f.service
-            try await setup(f, claim)
             let task = claim.run.id
+            // Record the actual ceiling before any mid-run withdrawal. This is
+            // an audit of the run, never an extra source of grants on recovery.
+            let admitted = await service.store.snapshot()
+            let pin = try #require(admitted.context.requests[task])
+            let basis = try #require(pin.basis)
+            try #require(pin.selection?.delivery == delivery)
+            let (_, catalog) = try OperationGateway(registry: f.registry).runCatalog(
+                for: pin, in: admitted, local: false, checking: nil)
+            let conditions = ReadConditions(pin)
+            var bindings = [UUID: String]()
+            for action in catalog.operations where conditions.permits(action) {
+                let id = action.binding.id
+                let item = try #require(sources.first { $0.connector == id })
+                try #require(action.binding.component == item.key && action.binding.area == f.area.id)
+                try #require(admitted.components.settings[id]?["dataset"]?.uuid == item.dataset)
+                try #require(action.id == "list" && ReadConditions.list(action) && !action.mutatingAction)
+                if basis.defaultTools {
+                    try #require(pin.permitsDefaultTools && basis.permitsAreaTool(id))
+                } else {
+                    try #require(conditions.selected.contains(id) && (grants == "both" || grants == item.package.rawValue))
+                }
+                bindings[id] = item.package.rawValue
+            }
+            let scope = ListScope(policy: basis.selectionPolicy, defaultTools: basis.defaultTools,
+                                  messageOnly: pin.selection?.messageOnly == true, lists: bindings.values.sorted())
+            try await setup(f, claim)
             let device = f.peer
             // Successful completion purges ephemeral excerpt rows. Observe
             // their identities while the synthetic transport is still live.
@@ -195,7 +224,6 @@ enum SubagentFixture {
                 try #require(original.revision == current.revision && original.records == current.records)
             }
             let progress = try await service.taskProgress(task, after: 0, deviceID: device)
-            let bindings = Dictionary(uniqueKeysWithValues: selected.map { ($0.connector, $0.package.rawValue) })
             let rows = observed.withLock { seen in
                 for (id, row) in end.agentReceipts(task) { seen[id] = row }
                 return seen
@@ -205,6 +233,8 @@ enum SubagentFixture {
                 let name = try #require(bindings[binding])
                 let state = try #require(row["status"]?.text)
                 try #require(state == "excerpt")
+                let preview = try #require(row["preview"]?.stringValue)
+                try #require(row["resultDigest"] == .string(LocalImport.digest(Data(preview.utf8))))
                 return Receipt(id: id, package: name, status: state)
             }
             let calls = end.context.calls.values.filter { $0.taskID == task && $0.dispatchedAt != nil }
@@ -216,7 +246,50 @@ enum SubagentFixture {
             try #require(end.runs.map(\.id) == [task])
             try #require(calls.allSatisfy { $0.attemptID == claim.owner.attemptID && $0.modelID == claim.run.modelID })
             return Report(taskID: task, status: status, answer: answer, calls: calls,
-                          receipts: receipts, events: progress.events, snapshot: end)
+                          receipts: receipts, events: progress.events, snapshot: end, listScope: scope)
+        }
+    }
+}
+
+@Suite(.serialized, .enabled(if: RealComponentFixture.enabled &&
+    ProcessInfo.processInfo.environment["AIDES_SUBAGENT_HANDOFF"] == nil))
+struct SubagentExchangeScopeTests {
+    enum Mode: CaseIterable, Sendable { case tasks, noSelection, messageOnly, team }
+
+    @Test(arguments: Mode.allCases, [SubagentFixture.Route.subscription, .openai])
+    func receiptsFollowTheAdmittedLists(_ mode: Mode, route: SubagentFixture.Route) async throws {
+        let ordinary = mode == .tasks || mode == .noSelection
+        let omitted = mode == .noSelection || mode == .messageOnly
+        let check = ColumnChecks([.notes: "body"], grants: [.notes, .tasks], solo: true, names: [.notes: "Lake"])
+        let report = try await SubagentFixture.observe("Check the body of Lake in Notes.",
+            grants: omitted ? "none" : "tasks", solo: mode != .team && mode != .noSelection,
+            clock: .init(), billing: route, noLookup: omitted, messageOnly: mode == .messageOnly) { body, _ in
+            if ordinary { return .text(try await check.receive(body, stream: route == .subscription)) }
+            var request = URLRequest(url: URL(fileURLWithPath: "/"))
+            request.httpBody = body
+            let frame = try Flagship.Frame(request, expectsStream: route == .subscription)
+            let json = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+            let rules = try #require(json["instructions"] as? String)
+            #expect(!String(decoding: body, as: UTF8.self).contains("Drift"))
+            if Flagship.Frame.isLookup(rules) {
+                #expect(mode == .team && frame.reads.count == 1)
+                #expect(frame.reads.first?.name.contains("Tasks") == true)
+                return .text(#"{"action":"answer"}"#)
+            }
+            #expect(frame.reads.isEmpty)
+            return .text("No check made.")
+        }
+        try #require(report.status == .completed)
+        let scope = try #require(report.listScope)
+        #expect(scope.policy == 3 && scope.defaultTools == ordinary)
+        #expect(scope.messageOnly == (mode == .messageOnly))
+        #expect(scope.lists == (ordinary ? ["notes", "tasks"] : mode == .team ? ["tasks"] : []))
+        #expect(report.receipts.map(\.package) == (ordinary ? ["notes"] : []))
+        #expect(report.calls.allSatisfy { $0.subagent == nil })
+        if ordinary {
+            #expect(await check.delivered == [.notes: [.string("Drift")]])
+        } else {
+            #expect(report.calls.map(\.purpose) == (mode == .team ? [.lookup, .reply] : [.reply]))
         }
     }
 }

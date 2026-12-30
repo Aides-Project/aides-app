@@ -316,6 +316,7 @@ final class OfflineSubagentSession: Sendable {
         let solo: Bool
         let answer: String?
         let calls: [ModelCallRecord]
+        let listScope: SubagentFixture.ListScope?
         let receipts: [SubagentFixture.Receipt]
         let events: [TaskProgress]
         let frames: [Frame]
@@ -422,7 +423,8 @@ final class OfflineSubagentSession: Sendable {
                               legacyReplay: inputMode == .legacyReplay ? true : nil,
                               route: route, taskID: report.taskID,
                               status: report.status, grants: grants, solo: solo,
-                              answer: report.answer, calls: report.calls, receipts: report.receipts, events: report.events,
+                              answer: report.answer, calls: report.calls, listScope: report.listScope,
+                              receipts: report.receipts, events: report.events,
                               frames: frames, peakInFlight: peak)
         try root.publish(AppJSON.encoder().encode(summary), as: "summary.json")
     }

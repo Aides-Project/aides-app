@@ -1,6 +1,6 @@
 # 普通聊天子任务的离线逐帧复验
 
-只用虚构问题和经批准的测试材料。脚本创建一次性主机，在普通聊天里提交一条消息，经真实的授权、调度前的任务认领、AgentRuntime 和所选路线的请求编码，再由内存接收器逐帧停住。模型目录和凭证都是合成的，默认订阅型号为 `gpt-example`。可用 `--api` 单独复验 OpenAI Responses API 路线。本机不登录、不监听、不向外发送内容。普通聊天的 `run` 命令从本地仓库导出固定版本的 Tasks 与 Notes，用临时签名目录安装到一次性主机。两处均只提供 `list`，该次消息可用的来源由 `--grants` 决定。
+只用虚构问题和经批准的测试材料。脚本创建一次性主机，在普通聊天里提交一条消息，经真实的授权、调度前的任务认领、AgentRuntime 和所选路线的请求编码，再由内存接收器逐帧停住。模型目录和凭证都是合成的，默认订阅型号为 `gpt-example`。可用 `--api` 单独复验 OpenAI Responses API 路线。本机不登录、不监听、不向外发送内容。普通聊天的 `run` 命令从本地仓库导出固定版本的 Tasks 与 Notes，用临时签名目录安装到一次性主机。两处均只提供 `list`，主机在受理消息时固定当轮可用的来源。
 
 ## 准备
 
@@ -24,8 +24,8 @@ python3 -B "$F" run --bundle "$B" --sha256 "$H" --team --shared \
   --question '请核对 Workshop 里的 Tasks 和 Notes，分别查明各自有哪些标题。再列出两边同名的条目和各自独有的条目，并标出依据。'
 ~~~
 
-- `--grants both` 为默认值，还可选择 `tasks`、`notes`、`none`。两处都安装，只有勾选的连接器有本轮授权。`none` 适合直接在问题中附上两份合成材料，或用简单问题观察是否直答。
-- `--solo` 保留同一问题和来源授权，省略本轮的云端子任务授权。可用作单模型对照。
+- `--grants both` 为默认值，另可选 `tasks`、`notes`、`none`，表示显式勾选的连接器。分工模式只能查勾选且获准的列表。普通 v3 独做可按需使用本领域已获准的列表，即使未勾选。两处均已安装且允许合成云端路线。
+- `--solo` 不授予本轮分工权限。例如 `--solo --grants tasks` 时，模型仍可请求 Notes。可见目录不代表已经取数。
 - `--show-bodies` 会在每个 `STEP` 后输出一行 `BODY`。默认只显示路径和最后的回执，回执含合成主答。本工具不会代发任何请求。不要传入密钥、请求头或真实用户资料。
 - `--timeout` 为每帧的实际等待秒数，默认 300，允许 1 至 600。问题上限为 4096 个 UTF-8 字节。
 
@@ -33,7 +33,7 @@ python3 -B "$F" run --bundle "$B" --sha256 "$H" --team --shared \
 
 | 命令 | 合成人类在本轮作出的选择 |
 |---|---|
-| `run --solo` | 单独作答，仍可按原有授权检索。与分工对照时保留同一 `--grants` |
+| `run --solo` | 单独作答。与分工对照时保留同一 `--grants` 并检查两次实际目录 |
 | `run --team --shared` | 明确同意每位助手都可看到本条完整的合成问题。可见来源仍由 `--grants` 和正式主机决定，核对 `SUMMARY.sharedInput=true`。两份明确的内嵌原文仍须逐段选择 |
 | `run --team --grants none --choices …`、`home --subagents --choices …` | 按段逐一指定接收方。可加 `--separate` |
 | `run --team`、`home --subagents` | 未指明共享范围，向正式准入流程提交旧格式，预期主机拒绝且没有 `STEP`。普通聊天不加 `--team`、`--solo` 或 `--no-lookup` 的旧命令也属于此类 |
@@ -123,14 +123,14 @@ python3 -B "$F" home --bundle "$B" --sha256 "$H" --question "$Q" --first "$A" --
 - 在勾选时另加 `--withdraw S1` 或 `--withdraw S2` 可测试撤权。仅在两项检查同时派发后，由另一台合成设备停用指定原文所属聊天的自动上下文权限。测试会在撤权完成前暂缓接收两份答复。撤权后不能看到答案或再次派发汇总，原来的派发保留在计数中。主模型选择独做或提前停止时，未触发撤权的回合不能算作撤权通过。
 - 用 `python3 -B "$F" refuse "$STEP"` 模拟订阅提供方的结构化拒绝，帧状态为 `refused`。这与模型返回一段文字、`fail` 模拟传输故障、主机主动取消分别记录。`home` 不支持 `--api` 或 `answer --raw`。
 
-## 真实时钟和关闭检索的对照
+## 真实时钟和未传选择的对照
 
 - `--realtime` 让主机使用正常检索时钟，人工判断和回填也消耗规划及协作时间。默认人工模式在等待时暂停注入的检索时钟。两种模式下 `--timeout` 都单独限制每帧的回填等待时间。即使给它设了 300 秒，真实时钟下的子任务仍可能先被主机取消。
-- `--no-lookup` 同时省去普通检索和额外子任务授权。未指定 `--grants` 时自动使用 `none`，显式指定其他值会在启动前拒绝。`--grants none` 只控制组件授权，仍可配合明确的本条共享或逐段选择来复验分工。`--solo` 保留实际传入的值，关闭检索不会自动把它改成真。
+- `--no-selection` 兼容旧名 `--no-lookup`，均发 `selection=nil`，不请求分工。它们自动使用 `--grants none`，显式指定其他值会在启动前拒绝。保留旧字段 `noLookup=true` 和原样传入的 `solo`。旧版不提供检索，v3 普通消息仍可请求已获准的工具。需要真正禁用检索时，用独立测试 `SubagentExchangeScopeTests` 中的 `messageOnly` 对照。
 - 两个开关可独立使用或叠加，也都能配合 `--api`。主机在第一帧前写入 `mode.json`，脚本核对 `realtime` 和 `noLookup` 两个布尔值，再与最终 `SUMMARY` 对照。旧包缺少标记时仅支持默认设置。
 
 ~~~sh
-python3 -B "$F" run --bundle "$B" --sha256 "$H" --no-lookup \
+python3 -B "$F" run --bundle "$B" --sha256 "$H" --no-selection \
   --question 'What is 13 times 7?'
 python3 -B "$F" run --bundle "$B" --sha256 "$H" --realtime --grants both --team --shared \
   --question 'Which titles are common to Tasks and Notes?'
@@ -189,6 +189,7 @@ python3 -B scripts/continuity-eval/subagents.py fail "$STEP"
 ## 核验和边界
 
 - `SUMMARY` 核对每个请求和已读答复的摘要、私有文件权限、派发次数以及原始数据没有被修改。`status` 和 `answer` 来自同一父任务和该聊天的配对端。正常退出仅表明传输和回执校验通过，仍需检查答案、引用、缺口和失败说明。
+- 普通聊天的 `SUMMARY.listScope` 记录认领时的 `policy`、`defaultTools`、`messageOnly` 和可查的 `lists`。夹具用安装包、绑定、数据集和冻结后的操作目录核对每笔读取回执。旧包没有该字段时，不根据 `grants` 或 `noLookup` 猜测实际可见范围。撤回后是否仍可读取须按当时的主机复核结果判断。
 - `frames` 的 `startNS` 和 `finishNS` 是同一主机上的单调时钟读数。两个对应子请求的较晚开始时间早于较早结束时间，才证明它们在模拟传输内重叠。`peakInFlight` 是全部帧的峰值，可能包含协调请求。目录序号是到达顺序，不能直接当作子任务编号或调度顺序。配对端 `events` 记录主任务及各子任务的真实状态，`calls` 是主机已派发的调用账本，`receipts` 是主机当前可见的组件回执。某项材料实际传给哪一帧，须按该帧正文核对。
 - 若主机撤销等待，帧可能显示 `cancelled`。停止原因和是否采纳由主任务及各项 `events` 决定。此时不要继续提交该帧，其他仍开放的帧可以继续。回填命令输出的摘要只证明文件已发布，是否交接成功要检查最终帧状态。只有主机读到答复的帧才提供对应的响应摘要和服务状态。不能根据 `ok` 或服务正常停止推断父任务已采用该结果。
 - 即使暂停检索时钟，其他有效期仍照常检查。纯文本答复的模拟用量、等待时长和重叠不能证明真实提供商的延迟、并发额度、账单或模型表现。
