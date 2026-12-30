@@ -260,7 +260,11 @@ struct AgentToolReplayTests {
         let result = try await run(story, folder: folder)
         try #require(result.stage == "complete" && result.frames.count == 4)
         #expect(result.actions == ["search_web", "open_url", "open_url"])
-        #expect(result.answer == "Indigo and ochre.")
+        #expect(result.calls == Array(repeating: "reply", count: 4))
+        #expect(result.received == 4)
+        #expect(result.answer?.hasPrefix("Indigo and ochre.") == true)
+        #expect(result.answer?.contains("](" + Tools.url + ")") == true)
+        #expect(result.answer == result.peerAnswer)
         #expect(result.inputTokens == 44 && result.outputTokens == 28)
         let wire = ProbeExchange(folder: folder, scripts: nil)
         let bodies = try (0..<4).map { try String(contentsOf: wire.file($0, "request"), encoding: .utf8) }

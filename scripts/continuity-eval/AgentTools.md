@@ -1,0 +1,66 @@
+# Offline ordinary agent tool replay
+
+This DEBUG receiver creates an empty temporary workspace, pairs a host and a peer, registers the host using a single-use desktop proof and submits one ordinary turn with its own proof, selection and model route. The real admission, claim, AgentRuntime, dispatch ledger and reply commit run. HTTP exchanges stop inside the injected receiver. No model, account, network or live shell is needed for `run`.
+
+Use only synthetic text. The output directory retains the question, raw request bodies, injected replies and task report. Keep it private. The subscription and API files contain the exact encoded HTTP body without headers. The local route uses the stub receiver and records a JSON view of `ModelContext.reviewableText()`. It does not measure MLX inference or its chat template.
+
+## Scripted replay
+
+From the matching isolated checkout, set `B` to the absolute path of a private `AidesServerTests.xctest` clone in an owned 0700 directory. Set `H` to the trusted SHA-256 for `Contents/MacOS/AidesServerTests` in that bundle. A rebuild from an isolated package root uses `/Users/yijiang/Desktop/aides/with-aides-lock swift test --disable-automatic-resolution --filter AgentToolReplayTests`. The script itself uses the prebuilt bundle with the same lock and a network-denying sandbox.
+
+```sh
+umask 077
+D=$(mktemp -d /private/tmp/aides-tools.XXXXXX)
+T=scripts/continuity-eval/agent_tools.py
+cat > "$D/case.json" <<'JSON'
+{
+  "route": "subscription",
+  "ask": "Find the palette and read its two colours.",
+  "web": true,
+  "terminal": false,
+  "scripts": [
+    "{\"action\":\"search_web\",\"query\":\"palette\"}",
+    "{\"action\":\"open_url\",\"url\":\"https://example.org/synthetic\",\"offset\":0}",
+    "{\"action\":\"open_url\",\"url\":\"https://example.org/synthetic\",\"offset\":15}",
+    "Indigo and ochre."
+  ]
+}
+JSON
+python3 -B "$T" run --case "$D/case.json" --bundle "$B" --sha256 "$H" --out "$D/search"
+```
+
+Choose `subscription`, `api` or `local`. The booleans select web and terminal independently. The fake web provider returns one search hit with only a snippet. Opening its exact URL at zero yields the first passage and the next UTF-8 byte offset. The second passage requires the same provider instance and offset 15. No other URL can return a page. Search and open never contact a site.
+
+A terminal case can use the following input.
+
+```json
+{
+  "route": "api",
+  "ask": "Start the test session, check if it is ready, then enter blue.",
+  "web": false,
+  "terminal": true,
+  "scripts": [
+    "{\"action\":\"terminal_start\",\"command\":\"read colour\"}",
+    "{\"action\":\"terminal_read\",\"session\":\"T1\"}",
+    "{\"action\":\"terminal_write\",\"session\":\"T1\",\"input\":\"blue\\n\"}",
+    "Sent blue."
+  ]
+}
+```
+
+These proposals go only to an in-memory fixture. It reports `FAKE-READY`, `FAKE-WAITING`, then `FAKE-RECEIVED` with the input. A stop action with the same session reports `FAKE-STOPPED`. The fixture never evaluates command text. Supply a single plain-text reply to check a direct answer without tool use.
+
+## Pause and respond
+
+Omit the entire `scripts` field, start `run` with a fresh output directory such as `"$D/live"`, and leave the process running. From another shell, inspect `00.request.json` and hash those exact bytes. Keep the original request unchanged. The exchange waits for up to ten minutes, subject to the runtime's own deadlines.
+
+```sh
+shasum -a 256 "$D/live/00.request.json"
+printf '%s' '{"action":"search_web","query":"palette"}' > "$D/proposal.txt"
+python3 -B "$T" respond --out "$D/live" --step 0 --request-sha256 "$REQUEST_HASH" \
+  --text-file "$D/proposal.txt" --input-tokens 20 --output-tokens 8
+```
+
+Repeat for each new request. Steps start at zero. Each accepts one raw assistant string bound to its request digest. Only the injected assistant's response text should be provided. Scripted usage is 11 input and 7 output tokens per frame. Hand-entered usage is supplied by the reviewer.
+
+The script verifies all captured request and proposal digests. A successful process can record an intentional rejection. In `result.json`, check `stage`, `status`, `rejection`, `tasks`, ordered provider calls and received counts. `actions` records calls reaching the provider fixtures, including denied or failed attempts. Verify actual passages in the following request and final `answer` and `peerAnswer` separately. The fake actions establish plumbing and authorization behavior only.
