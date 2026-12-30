@@ -14,7 +14,7 @@ struct ProjectFinalReplyTests {
                 currentMessage: .init(role: .user, text: text)), trace: .init())
         }
         for text in ["只回复 COPY。", "Reply only with PING.", "请仅输出「确认收到」。", "Respond with “ready”."] {
-            #expect(make(text).prefersDirectLocalResponse)
+            #expect(!make(text).prefersDirectLocalResponse)
             #expect(!make(text, .lookup).prefersDirectLocalResponse)
         }
         for text in ["只回复数字。", "请解方程，只回复结果。", "Reply only with the winning number.",

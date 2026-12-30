@@ -32,7 +32,7 @@ struct MaterialChannelTests {
         #expect(!ocr.prefersDirectLocalResponse)
         let words = try plan(text.files, "Transcribe the visible text.")
         #expect(words.input.images.isEmpty)
-        #expect(words.prefersDirectLocalResponse)
+        #expect(!words.prefersDirectLocalResponse)
         material.images = [("region",encoded)]
         material.coverage = ["Only the matching separate image contains pixels."]
         let both = try material.finish(name: "blue.jpg", bytes: original)
@@ -43,6 +43,6 @@ struct MaterialChannelTests {
         #expect(stripped.input.images.isEmpty)
         let captions = try plan([.init(name:"movie.srt", text:"The background color is red.")],question)
         #expect(captions.input.images.isEmpty)
-        #expect(captions.prefersDirectLocalResponse)
+        #expect(!captions.prefersDirectLocalResponse)
     }
 }
