@@ -740,7 +740,7 @@ struct DialogueProbeTests {
                                      lastPairs:nil,fromDay:nil,throughDay:nil)
         var turns = (1...24).map { ["Label \($0)","OK."] }
         for i in stride(from:1,to:18,by:3) {
-            turns[i][0] = "Signal \(i) " + String(repeating:"indigo ",count:300)
+            turns[i][0] = "Signal \(i) " + String(repeating:"indigo ",count:300) + "End."
         }
         let page = #"{"action":"search","terms":["Signal"],"maxHits":20,"precedingPairs":1,"followingPairs":1}"#
         let small = #"{"action":"read","start":1,"count":1}"#
@@ -748,7 +748,7 @@ struct DialogueProbeTests {
             let folder = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
             try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:false)
             defer { try? FileManager.default.removeItem(at:folder) }
-            if giant { turns[1][0] += String(repeating:"hazel ",count:2500) }
+            if giant { turns[1][0] += String(repeating:"hazel ",count:2500) + "End." }
             let story = ProbeStory(turns:turns,ask:"Find a label.",grant:grant,days:nil,
                                    window:8192,scripts:[small,page,"done"],revoke:nil,lookup:true)
             let report = await Self.run(story,in:folder)
