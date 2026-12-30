@@ -395,25 +395,46 @@ extension TaskBasis {
 }
 
 extension ContextRequest {
-    /// A reviewed interval replaces all automatic sources. The ordered
-    /// locators, not the count or the presence of a chat, grant access.
-    /// Verify the exact suffix before this user message on every reopen.
-    func reviewedTail(_ rules: RecallDirections, state: ServerState) throws -> WorkspaceReadBasis? {
-        guard let count = rules.exactTail, let selection, selection.validIntervalPicks,
-              let range = selection.reviewedInterval, let sources = selection.workspaceSources,
-              range.chat == scope.chatID, sources.count == 2 * count,
+    /// A separately reviewed message never authorizes the adapter's
+    /// saved facts. A count requires a true interval immediately before
+    /// this message. Additive citations may still have recent context.
+    func reviewedChatGrant(_ rules: RecallDirections, state: ServerState) throws -> WorkspaceReadBasis? {
+        guard rules.excludeSaved, !rules.currentOnly, !rules.projectFactsOnly,
+              let selection, !selection.limitedToMessage,
+              let sources = selection.workspaceSources, !sources.isEmpty,
               homeResearch == nil, queuedAfter == nil, steering.sequence == 0,
-              let chat = state.app.chats.first(where: { $0.id == range.chat }),
-              let start = range.start(in: chat),
-              let end = chat.messages.firstIndex(where: { $0.id == origin }),
-              start + sources.count == end,
-              try MemoryWorkspaceAdapter().reviewedSources(range, device:deviceID, state:state) == sources
-        else { return nil }
-        for source in sources where source.messageAuthor == .assistant {
-            guard let trace = state.context.traces[source.id], !trace.restricted,
-                  trace.localMemory == nil, trace.sources.allSatisfy({ $0.kind != .memory }) else { return nil }
+              let chat = state.app.chats.first(where: { $0.id == scope.chatID }),
+              let end = chat.messages.firstIndex(where: { $0.id == origin }) else { return nil }
+        if !rules.requiresRange {
+            guard rules.consultHistory, !rules.excludeChat else { return nil }
         }
-        return try WorkspaceReadBasis(interval: selection, revision: cutoff)
+        if let range = selection.reviewedInterval {
+            guard range.chat == chat.id, selection.validIntervalPicks,
+                  let start = range.start(in:chat), start + sources.count <= end,
+                  try MemoryWorkspaceAdapter().reviewedSources(range, device:deviceID, state:state) == sources
+            else { return nil }
+            if rules.requiresRange {
+                guard let count = rules.exactTail, sources.count == 2 * count,
+                      start + sources.count == end else { return nil }
+            }
+        } else {
+            var rest = selection
+            rest.workspaceSources = nil
+            guard !rules.requiresRange, rest.compatibleWithMessageOnly, (1...8).contains(sources.count),
+                  Set(sources.map(\.id)).count == sources.count,
+                  sources.allSatisfy({ $0.intervalOnly == nil && $0.confirmedChatStart == nil }) else { return nil }
+        }
+        for source in sources {
+            guard source.chat == chat.id, source.kind == .message, !source.localOnly,
+                  let author = source.messageAuthor,
+                  let original = chat.messages[..<end].first(where: { $0.id == source.id }),
+                  original.role == author, state.context.forgotten[original.id] == nil else { return nil }
+            if author == .assistant {
+                guard let trace = state.context.traces[source.id], !trace.restricted,
+                      trace.localMemory == nil, trace.sources.allSatisfy({ $0.kind != .memory }) else { return nil }
+            }
+        }
+        return try WorkspaceReadBasis(reviewedMessages: sources, revision: cutoff)
     }
 
     func permitsMemoryCapture(_ original: String) -> Bool {
@@ -435,8 +456,8 @@ extension ContextRequest {
         }
         guard limit.excludesRecall else { return }
         let changed = StorageError("Review the message and its sources again before sending.")
-        if limit.requiresRange, selection?.reviewedInterval != nil {
-            guard let bound = try reviewedTail(limit, state:state), let basis, basis.approvedCloud,
+        if selection?.workspaceSources?.contains(where: { $0.kind == .message }) == true {
+            guard let bound = try reviewedChatGrant(limit, state:state), let basis, basis.approvedCloud,
                   basis.lookupScope == .noDiscovery, basis.recall == .excluded,
                   basis.sourceLimits == RecallSources(limit, recall:.excluded, isolated:false),
                   basis.reference == nil, basis.notes.isEmpty, basis.bindings.isEmpty, basis.packages.isEmpty,

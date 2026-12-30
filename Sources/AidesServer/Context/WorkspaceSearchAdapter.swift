@@ -159,8 +159,8 @@ struct WorkspaceReadBasis: Codable, Sendable {
 
     /// No note catalog, chat-wide grant, or capability to search. A
     /// shorter or wider selection cannot reuse these signed originals.
-    init(interval selection: TurnSelection, revision: Int) throws {
-        guard selection.validIntervalPicks, let sources = selection.workspaceSources else {
+    init(reviewedMessages sources: [WorkspaceSource], revision: Int) throws {
+        guard !sources.isEmpty, Set(sources.map(\.id)).count == sources.count else {
             throw OperationGateway.Denied()
         }
         var selected = ["cutoff": String(revision)]

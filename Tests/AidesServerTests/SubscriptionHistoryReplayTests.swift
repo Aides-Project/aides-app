@@ -744,6 +744,26 @@ struct SubscriptionHistoryReplayTests {
         return try JSONSerialization.data(withJSONObject: result, options: [.sortedKeys])
     }
 
+    @Test func reviewedMessagesDoNotApproveProjectMemory() async throws {
+        let pairs = (1...5).map { ["Sample " + String($0), "Reply " + String($0)] }
+        for (index, ask) in ["Do not check project memory this time. You can read our previous conversation. Which name did we use?",
+                             "这轮不要查项目记忆，可以读我们之前的对话。上次用了哪个名字？"].enumerated() {
+            let row = Story(id:.label("reviewChat"), turns:pairs, ask:ask, peer:true)
+            for interval in [true,false] {
+                let result = try await replay(row,window:32768,text:false,interval:interval ? 0..<2 : nil,
+                                              referenceTurns:interval ? nil : 0..<2, confirmStart:interval)
+                let meta = try #require(try JSONSerialization.jsonObject(with:result) as? [String:Any])
+                let stage = meta["errorStage"] as? String ?? "complete"
+                print("checked-chat case=\(index) interval=\(interval) stage=\(stage)")
+                #expect(meta["ok"] as? Bool == true)
+                #expect(meta["selectedReferenceOrder"] as? [Int] == Array(0..<4))
+                #expect(meta["lookups"] as? Int == 0)
+                #expect(meta["executionWireMatches"] as? Bool == true)
+                if interval { #expect(meta["wireHistoryCount"] as? Int == 0) }
+            }
+        }
+    }
+
     @Test func exactReviewedSuffixCanSatisfyACountWithoutMemory() async throws {
         let clauses = [
             "Give the model only our last three exchanges. Don't pass along any project memories. Which colour did I choose?",
