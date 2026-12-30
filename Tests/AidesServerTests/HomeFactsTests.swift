@@ -56,13 +56,23 @@ struct HomeFactsTests {
         #expect(state.homeFacts(for: device, now: .now).isEmpty)
     }
 
-    @Test(arguments: [true, false])
-    func turnScopedEvidenceCannotBecomeAHomeWait(_ selectSource: Bool) async throws {
+    enum WaitScope: CaseIterable { case ordinary, messageOnly, signedSource }
+
+    @Test(arguments: WaitScope.allCases, ["Review this note.", "Answer based solely on this prompt. What is our meeting code?"])
+    func turnScopedEvidenceCannotBecomeAHomeWait(_ scope: WaitScope, _ question: String) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let chat = ContinuityConversation(fixture: f)
-        var choice: TurnSelection?
-        if selectSource {
+        let initial = await f.service.store.snapshot()
+        var choice = TurnSelection(revision: initial.contextRevision ?? 0)
+        choice.modelID = f.model.id
+        switch scope {
+        case .ordinary:
+            break
+        case .messageOnly:
+            choice.messageOnly = true
+            choice.preferenceRevision = initial.app.settings.preferenceRevision
+        case .signedSource:
             let area = Area(name: "Study", icon: .book, sortOrder: 1)
             let note = ContextNote(scope: .area(area.id), type: .fact, topic: "Travel", value: "Travel notes")
             try await f.service.store.update { state in
@@ -75,25 +85,39 @@ struct HomeFactsTests {
                                                draft: draft, query: "Travel", kind: .memory)
             let page = try await OperationGateway(registry: chat.registry).searchWorkspace(
                 query, caller: .page(device: f.owner, draft: draft), in: state)
-            choice = TurnSelection(revision: state.contextRevision ?? 0)
-            choice?.modelID = f.model.id
-            choice?.workspaceSources = [try #require(page.hits.first?.source)]
+            choice.revision = state.contextRevision ?? 0
+            choice.workspaceSources = [try #require(page.hits.first?.source)]
         }
-        let question = selectSource ? "Review this note." : "Answer based solely on this prompt. What is our meeting code?"
-        let claim = try await chat.submit(question, selection: choice)
+        let route = try #require(ChatModelRoute(f.model, in: initial.app))
+        let input = NewMessage(text: question, modelID: f.model.id, approveCloud: false,
+            cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
+            toolkitResourceID: nil, toolkitMailAccountID: nil, selection: scope == .ordinary ? nil : choice,
+            expectedRoute: route, requestID: UUID())
+        _ = try await f.service.message(in: f.chat.id, input: input, deviceID: f.owner)
+        let claim = try #require(try await f.service.store.claimQueuedReply())
         try await f.service.store.update {
             try $0.stopReply(claim, status: .waiting, reason: "Needs input")
         }
         let state = await f.service.store.snapshot()
         let waiting = try #require(state.runs.first { $0.id == claim.run.id })
         let pin = try #require(state.context.requests[waiting.id])
-        #expect(waiting.status == .waiting && pin.selection?.messageOnly != true)
-        if selectSource {
-            #expect(pin.selection?.workspaceSources?.count == 1 && pin.basis?.isolated == false)
-        } else {
-            #expect(pin.basis?.isolated == true)
+        #expect(waiting.status == .waiting && !pin.permitsSubagents)
+        let accepted = try waiting.acceptedInput(in: #require(state.app.chats.first), request: pin)
+        #expect(accepted.message.text == question)
+        switch scope {
+        case .ordinary:
+            #expect(pin.selection == nil && pin.basis?.blocksDiscovery == true)
+            #expect(pin.basis?.isolated == false)
+            let fact = try #require(state.homeTask(waiting, for: f.owner, now: .now))
+            #expect(fact.kind == .waiting && fact.taskID == waiting.id && fact.evidence.isEmpty)
+            #expect(state.homeFacts(for: f.peer, now: .now).map(\.taskID) == [waiting.id])
+            return
+        case .signedSource:
+            #expect(pin.selection?.messageOnly != true && pin.selection?.workspaceSources?.count == 1)
+            #expect(pin.basis?.isolated == false)
+        case .messageOnly:
+            #expect(pin.selection?.messageOnly == true && pin.basis?.isolated == true)
         }
-        _ = try waiting.acceptedInput(in: #require(state.app.chats.first), request: pin)
         #expect(state.homeSharedFacts(now: .now).isEmpty)
         #expect(state.homeTask(waiting, for: f.owner, now: .now) == nil)
         #expect(state.homeFacts(for: f.peer, now: .now).isEmpty)

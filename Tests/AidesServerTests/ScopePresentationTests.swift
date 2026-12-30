@@ -33,12 +33,38 @@ struct ScopePresentationTests {
                                            device: f.peer, in: snapshot)
             #expect(text == note.value)
         }
-        let run = try await conversation.reply("What is Mulberry printed on?")
-        let task = run.claim.run.id
-        let sent = try run.plan.input.reviewableText()
+        // Previewing the picker grants no discovery rights to a new message.
+        let question = "What is Mulberry printed on?"
+        let ordinary = try await conversation.reply(question, answer: "Please choose a source.")
+        let before = try ordinary.plan.input.reviewableText()
+        #expect(before.contains(local.value) && before.contains(broad.value))
+        #expect(!before.contains(fact.value) && !before.contains(other.value))
+        #expect(!ordinary.plan.trace.sources.contains { $0.kind == .memory })
+
+        // Only the authorized lookup and its explicit query select the fact.
+        let current = await f.service.store.snapshot()
+        var choice = TurnSelection(revision: current.contextRevision ?? 0)
+        choice.modelID = f.model.id
+        choice.lookup = true
+        let claim = try await conversation.submit(question, selection: choice)
+        let task = claim.run.id
+        let state = await f.service.store.snapshot()
+        let pin = try #require(state.context.requests[task])
+        let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
+        var session = try await TurnSession(pin, latest: fixedState(state), work: claim.run, model: f.model,
+                                            registry: conversation.registry, base: base)
+        let menu = try session.plan(.lookup, model: f.model).input.reviewableText()
+        #expect(menu.contains("search_memory(query)") && !menu.contains(fact.value) && !menu.contains(other.value))
+        let proposal = #"{"requests":[{"op":"search_memory","query":"Mulberry"}]}"#
+        let result = try await session.evaluate(proposal, latest: fixedState(state))
+        try #require(result.gained && result.verified == 1)
+        let plan = try session.plan(.reply, model: f.model)
+        #expect(plan.verifiedIDs == [fact.id])
+        let sent = try plan.input.reviewableText()
         #expect(sent.contains(local.value) && sent.contains(broad.value))
         #expect(sent.contains(fact.value) && !sent.contains(other.value))
         #expect(!sent.contains(area.uuidString) && !sent.contains(f.project.id.uuidString))
+        try await conversation.complete(claim, plan)
         let completed = await f.service.store.snapshot()
         func reply(in state: ServerState) throws -> ChatCitationTrace {
             let trace = try gateway.trace(task, device: f.peer, in: state)
@@ -48,6 +74,8 @@ struct ScopePresentationTests {
         for note in [broad, local, fact] {
             let source = try #require(shown.trace.sources.first { $0.location.id == note.id })
             #expect(shown.displayScopes?[source.id] == note.scope)
+            let originalText = try gateway.citation(task, key: source.id, device: f.peer, in: completed)
+            #expect(originalText == note.value)
         }
         #expect(!shown.trace.sources.contains { $0.location.id == other.id })
         #expect(try !String(decoding: AppJSON.encoder().encode(shown), as: UTF8.self).contains(local.value))
