@@ -240,9 +240,19 @@ struct RecallDirections {
             if !clause.contains("\u{fffc}"), namedChat || chatObject || transcript || namedFacts || boundary.retainedChat {
                 antecedent = (namedChat || chatObject || transcript || boundary.retainedChat, namedFacts)
             }
+            // An unquantified prohibition on the entirety of prior
+            // messages governs that source. "Previous messages" has no
+            // upper bound to apply to an independent, requested source.
+            if clause.wholeMatch(of: /(?:please )?(?:do not|don['’]t|never) (?:read|check|consult|use|include|send|share) (?:the |our |my |any )?(?:previous|past|preceding) (?:messages|exchanges|turns|questions|replies|answers|responses)/) != nil {
+                rejectsChat = true
+                continue
+            }
             // Store the result from the original clause, including any
             // negation. A transformed veto string must never prove consent.
-            let window = HistoryWindow(clause)
+            // A turn indexing *when* a source veto applies is not a
+            // measure of past dialogue. Keep the original for all vetoes.
+            let window = HistoryWindow(saved && !chat && refusal
+                ? clause.replacing(/^这一轮(?=不|别|请勿|勿|禁止)/,with:"") : clause)
             let subset = window.hasCount
             if subset { windows[clause] = window }
             if window.restrictsInput || (window.hasDeliveryLimit && !refusal) {
