@@ -68,9 +68,18 @@ extension ServerState {
                 guard shared.count >= 2, shared.utf8.count >= 3 else { continue }
                 // An ASCII or Latin-script suffix inside another word is not a copy.
                 let ideographic = shared.first?.unicodeScalars.first?.properties.isIdeographic == true
-                // For text without word separators a shared suffix cannot
-                // identify the answer. Only protect a complete literal reply.
-                if ideographic && shared.count != tail.count { continue }
+                // A short shared ending is not an attribution. Either the
+                // complete reply was copied or both non-overlapping spans
+                // of a substantive source clause appear verbatim, in order.
+                if ideographic {
+                    if shared.count == tail.count {
+                        guard clause == tail || clause.count - shared.count >= 2 else { continue }
+                    } else {
+                        let prefix = clause.dropLast(shared.count)
+                        guard clause.count >= 6, prefix.count >= 2,
+                              tail.dropLast(shared.count).contains(prefix) else { continue }
+                    }
+                }
                 let word = shared.reversed().prefix { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" }
                 let token = ideographic ? shared : shared.suffix(word.count)
                 guard token.count >= 2, token.utf8.count >= 3,
