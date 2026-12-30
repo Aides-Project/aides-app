@@ -242,7 +242,12 @@ extension ContextRequest {
         let skipCatalog = messageOnly || interval || comparison
         for binding in skipCatalog ? [] : state.bindings ?? [] where binding.enabled && state.componentsAllowed(binding) && state.bindingInTime(binding.id) && binding.area == scope.areaID &&
             (binding.projects.isEmpty || binding.projects.contains(where: { $0 == scope.projectID })) {
-            if binding.kind == .skill && selection?.skill != binding.id { continue }
+            // Discovery is an explicit capability. Manual skills and cloud
+            // delivery still require their own grants.
+            if binding.kind == .skill && selection?.skill != binding.id &&
+               (!discover || binding.manual || (!local && !(binding.eligible && approved.contains(binding.id)))) {
+                continue
+            }
             if !discover && !report && !connectorIDs.contains(binding.id) {
                 guard binding.kind == .skill || (binding.kind == .connector &&
                     state.documents?.contains(where: { $0.binding == binding.id && copies.contains($0.id) }) == true)
