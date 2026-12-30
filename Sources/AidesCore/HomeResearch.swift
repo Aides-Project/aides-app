@@ -47,6 +47,7 @@ package struct HomeSubagentConsent: Codable, Equatable, Sendable {
 
 /// Comparisons carry ordered, signed locations, never client-provided excerpts.
 package struct HomeResearchProposal: Codable, Equatable, Sendable {
+    package var inputPolicyVersion: Int? = AppState.currentInputPolicy
     package let workspaceID: UUID
     package let requestID: UUID
     package let chatID: UUID

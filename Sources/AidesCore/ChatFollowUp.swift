@@ -20,6 +20,7 @@ package enum ChatFollowUpStatus: String, Sendable, Codable {
 /// The host derives both the submitting device and the public message ID.
 /// Approval covers only this submission to the reviewed model.
 package struct ChatFollowUpRequest: Codable, Sendable, Equatable {
+    package var inputPolicyVersion: Int? = AppState.currentInputPolicy
     package let workspaceID: UUID
     package let chatID: UUID
     package let taskID: UUID

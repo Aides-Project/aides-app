@@ -341,6 +341,10 @@ public struct AppState: Codable, Sendable {
     package var supportsExtendedAreaAppearance = false
     /// Advertised only by the serving process, never inferred from a draft.
     package var supportsLocalSolo = false
+    /// Live capability. Missing on a client or host that relied on wording
+    /// to derive the recipients or automatic sources of a turn.
+    package static let currentInputPolicy = 1
+    package var inputPolicyVersion: Int?
     package var supportsChatFollowUps = false
     package var chatFollowUps: [ChatFollowUp] = []
     private var storedAreas: [Area]? = []
@@ -362,7 +366,7 @@ public struct AppState: Codable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case revision, chats = "threads", projects, storedAreas = "areas", tasks, models, chatGPTAccount
         case cloudConnections, devices, settings, metrics, schedules, supportsExtendedAreaAppearance
-        case supportsChatFollowUps, chatFollowUps, supportsLocalSolo
+        case supportsChatFollowUps, chatFollowUps, supportsLocalSolo, inputPolicyVersion
     }
 
     public init() {}
@@ -373,6 +377,7 @@ public struct AppState: Codable, Sendable {
         chats = try box.decode([Chat].self, forKey: .chats)
         projects = try box.decode([Project].self, forKey: .projects)
         supportsExtendedAreaAppearance = try box.decodeIfPresent(Bool.self, forKey: .supportsExtendedAreaAppearance) ?? false
+        inputPolicyVersion = try box.decodeIfPresent(Int.self, forKey: .inputPolicyVersion)
         supportsLocalSolo = try box.decodeIfPresent(Bool.self, forKey: .supportsLocalSolo) ?? false
         supportsChatFollowUps = try box.decodeIfPresent(Bool.self, forKey: .supportsChatFollowUps) ?? false
         chatFollowUps = try box.decodeIfPresent([ChatFollowUp].self, forKey: .chatFollowUps) ?? []
@@ -404,6 +409,7 @@ public struct AppState: Codable, Sendable {
         try box.encode(metrics, forKey: .metrics)
         guard includingClient else { return }
         if supportsExtendedAreaAppearance { try box.encode(true, forKey: .supportsExtendedAreaAppearance) }
+        try box.encodeIfPresent(inputPolicyVersion, forKey: .inputPolicyVersion)
         if supportsLocalSolo { try box.encode(true, forKey: .supportsLocalSolo) }
         if supportsChatFollowUps {
             try box.encode(true, forKey: .supportsChatFollowUps)

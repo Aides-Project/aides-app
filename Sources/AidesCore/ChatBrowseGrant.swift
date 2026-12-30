@@ -62,7 +62,9 @@ package struct ChatBrowseGrant: Codable, Equatable, Sendable {
     }
 
     package var valid: Bool {
-        version == 1 && offer.version == 1 && (1...Self.maxChats).contains(chats.count) &&
+        // Admit both persisted formats for reading old receipts. Dispatch
+        // separately checks equality to a new offer from this host.
+        version == 1 && (offer.version == 1 || offer.version == AgentToolOffer.currentVersion) && (1...Self.maxChats).contains(chats.count) &&
             Set(chats.map(\.chat)).count == chats.count &&
             chats.allSatisfy { (1...Self.maxTurns).contains($0.turns) && $0.firstUser != $0.lastReply } &&
             chats.reduce(0) { $0 + $1.turns } <= Self.maxTurns
