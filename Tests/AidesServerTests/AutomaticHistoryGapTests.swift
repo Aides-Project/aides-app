@@ -102,3 +102,60 @@ struct AutomaticHistoryGapTests {
         #expect(throws: ApprovalExpired.self) { try policy.validate(changed) }
     }
 }
+
+extension AutomaticHistoryGapTests {
+    @Test(arguments: [true, false])
+    func onlyCompleteApprovedSteerCanReachASuccessor(_ queued: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let service = f.service
+        let library = try await ReviewTestLibrary(root: f.root, store: service.store)
+        let model = try #require(await service.store.snapshot().app.models.first { $0.kind == .mlx && $0.canRun })
+        func submit(_ text: String) async throws {
+            let input = NewMessage(text: text, modelID: model.id, approveCloud: false,
+                cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil, toolkitResourceID: nil,
+                toolkitMailAccountID: nil, requestID: UUID())
+            _ = try await service.message(in: f.chat.id, input: input, deviceID: f.owner)
+        }
+        try await submit("Prepare a short workshop notice.")
+        let parent = try #require(try await service.store.claimQueuedReply())
+        let update = "Change the venue to Cypress PC36."
+        let follow = "Where is it?"
+        try await f.sendFollowUp(to: parent, mode: .steer, update)
+        if queued { try await f.sendFollowUp(to: parent, mode: .queue, follow, by: f.owner) }
+        let client = ModelClient(exchange: { _ in throw ModelExecutionError.unavailable },
+            exchangeLines: { _, _ in throw ModelExecutionError.unavailable },
+            localGenerate: { request, _, _ in
+                #expect(request.context.userUpdates == [update])
+                return ModelOutput(text: "Meet at Cypress PC36.", inputTokens: 10, outputTokens: 6)
+            })
+        let gateway = ModelGateway(host: service.host, store: service.store, chatGPT: service.chatGPT,
+                                   localModels: library.library, client: client)
+        let registry = ComponentRegistry(workspace: service.host.directory)
+        let runtime = AgentRuntime(parent, gateway: gateway, notifications: ReplyNotifications(),
+                                   registry: registry, useLoop: true)
+        try #require(await runtime.run() == .completed)
+        if !queued { try await submit(follow) }
+        let next = try #require(try await service.store.claimQueuedReply())
+        let live = await service.store.snapshot()
+        let pin = try #require(live.context.requests[next.run.id])
+        let base = try ChatContextPreparation.prepare(work: next.run, model: model, snapshot: live)
+        #expect(base.history.compactMap(\.sourceMessageID) == [parent.origin, parent.run.id])
+        #expect(base.history.first?.text.contains(update) == true)
+        var turn = try await TurnSession(pin, latest: fixedState(live), work: next.run, model: model,
+                                         registry: registry, base: base)
+        let policy = DispatchPolicy(claim: next, model: model, plan: try turn.plan(.reply, model: model), registry: registry)
+        try policy.validate(live)
+        for legacy in [false, true] {
+            var invalid = live
+            if legacy {
+                invalid.context.requests[parent.run.id]?.followUps?[0].repeatsOriginal = false
+            } else {
+                invalid.context.requests[parent.run.id]?.needsNewApproval = true
+            }
+            let withheld = try ChatContextPreparation.prepare(work: next.run, model: model, snapshot: invalid)
+            #expect(withheld.history.isEmpty)
+            #expect(throws: ApprovalExpired.self) { try policy.validate(invalid) }
+        }
+    }
+}
