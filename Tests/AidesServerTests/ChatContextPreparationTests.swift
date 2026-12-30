@@ -281,3 +281,100 @@ extension ChatContextPreparationTests {
         #expect(!ContextPurpose.title.allowed.contains(.progress) && !ContextPurpose.extraction.allowed.contains(.progress))
     }
 }
+
+extension ChatContextPreparationTests {
+    // Seed actual v5 rows, including the original authority. A damaged
+    // present-day task is not a substitute for a pre-pin queued task.
+    @Test func migratedQueuedInputChecksOriginalBeforePreparationAndDispatch() async throws {
+        for cloud in [false,true] {
+            for pinned in [false,true] {
+                for limited in [false,true] {
+                    try await migratedQueue(cloud:cloud, pinned:pinned, limited:limited)
+                }
+            }
+        }
+    }
+
+    private func migratedQueue(cloud: Bool, pinned: Bool, limited: Bool) async throws {
+        typealias Store = StateStore<ServerState>
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var old = ServerState()
+        old.schemaVersion = 5
+        old.workspaceID = UUID()
+        old.workspaceSourceKey = nil
+        old.app.revision = 30
+        old.contextRevision = 10
+        let device = PairedDevice(name:"Fixture")
+        let connection = CloudConnection(method:.openAIKey, isEnabled:true, credentialRevision:7)
+        let model = cloud
+            ? ModelProfile(name:"Cloud fixture",kind:.openAI,endpoint:"",model:"fixture",
+                           hasCredential:true,connectionID:connection.id)
+            : ModelProfile(name:"Local fixture",kind:.mock,endpoint:"",model:"fixture")
+        old.app.devices = [device]
+        old.app.models = [model]
+        if cloud { old.app.cloudConnections = [connection] }
+        var chat = Chat(title:"Migration fixture",role:.task)
+        let scope = try old.resolve(chat)
+        let current = Message(limited ? "只把最近两轮问答交给模型。代号是什么？" : "代号是什么？",role:.user)
+        for i in 0...3 {
+            let message = i == 3 ? current : Message("代号 \(i)",role:.user)
+            chat.messages.append(message)
+            var work = Run(chatID:chat.id,input:message,modelID:model.id,
+                           authority:pinned ? .revision(cutoff:i*3+1) : .historic,approvedCloud:cloud)
+            work.cloudCredentialRevision = cloud ? 7 : nil
+            if pinned {
+                old.context.requests[work.id] = ContextRequest(scope:scope,deviceID:device.id,taskID:work.id,
+                    origin:message.id,modelID:model.id,connectionID:cloud ? connection.id : nil,
+                    credentialRevision:cloud ? 7 : nil,preferenceRevision:0,cutoff:i*3+1)
+            }
+            if i != 3 {
+                work.status = .completed
+                chat.messages.append(Message("回答 \(i)",role:.assistant,id:work.id))
+                if pinned {
+                    var trace = ContextTrace()
+                    trace.completedAtRevision = i*3+2
+                    old.context.traces[work.id] = trace
+                }
+            }
+            old.runs.append(work)
+        }
+        old.app.chats = [chat]
+        let seed = try Store(directory:root,defaultState:old)
+        let before = await seed.snapshot()
+        #expect(before.schemaVersion == 5)
+        let store = try Store(directory:root,defaultState:ServerState())
+        let claim = try #require(try await store.claimQueuedReply())
+        let snapshot = await store.snapshot()
+        #expect(snapshot.schemaVersion == ServerState.currentSchema)
+        #expect(claim.run.authority == (pinned ? .revision(cutoff:10) : .historic))
+        #expect((snapshot.context.requests[claim.run.id] != nil) == pinned)
+        #expect(claim.run.matches(current))
+        let input: ModelContext?
+        do {
+            input = try ChatContextPreparation.prepare(work:claim.run,model:model,snapshot:snapshot)
+        } catch is StorageError where limited {
+            input = nil
+        }
+        // Revalidate even when asked to dispatch an already prepared frame.
+        let frame = input ?? ModelContext(applicationInstructions:ChatContextPreparation.applicationInstructions,
+            preference:nil,history:[],currentMessage:ModelMessage(role:.user,text:current.text,sourceMessageID:current.id))
+        let plan = ContextPlan(purpose:.reply,input:frame,trace:.init())
+        let policy = DispatchPolicy(claim:claim,model:model,plan:plan,registry:ComponentRegistry(workspace:root))
+        var approved = false
+        do {
+            try policy.validate(snapshot)
+            approved = true
+        } catch is ApprovalExpired where limited {}
+        print("migrated-input cloud=\(cloud) pin=\(pinned) limited=\(limited) history=\(input?.history.count ?? -1) dispatch=\(approved)")
+        if limited {
+            #expect(input == nil)
+            #expect(!approved)
+        } else {
+            #expect(input != nil)
+            #expect(approved)
+            if !pinned { #expect(input?.history.count == 6) }
+        }
+        #expect(snapshot.context.calls.isEmpty)
+    }
+}
