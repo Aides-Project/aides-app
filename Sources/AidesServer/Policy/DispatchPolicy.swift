@@ -58,6 +58,8 @@ struct DispatchPolicy: Sendable {
                 throw StorageError("Private access expired. Select the source again.")
             }
             try claim.validate(in: state, model: model, status: status)
+            // Delivery of an Area change is a host transaction, never a prompt.
+            guard state.context.requests[claim.run.id]?.selection?.areaChange == nil else { throw ObsoleteAttempt() }
             let browsing = state.context.requests[claim.run.id]?.selection?.chatBrowse != nil
             guard browsing == (browseCheck != nil) else { throw ObsoleteAttempt() }
             if let browseCheck {

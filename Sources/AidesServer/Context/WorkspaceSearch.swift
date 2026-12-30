@@ -249,7 +249,16 @@ private enum WorkspaceResults {
         }
         var seen = Set<WorkspaceSearchIssue>()
         let issues = results.issues.filter { seen.insert($0).inserted }
-        return WorkspaceSearchPage(hits: ordered.dropFirst(first).prefix(search.limit).map(\.hit),
+        let page = ordered.dropFirst(first).prefix(search.limit).map { ranked in
+            var hit = ranked.hit
+            // Offers are only for the interactive picker, never for model discovery.
+            if reader.request == nil, hit.source.area != reader.scope.areaID,
+               ProcessInfo.processInfo.environment["AIDES_DISABLE_AGENT_LOOP"] != "1" {
+                hit.areaChangeAction = state.areaChangeAction(for: hit.source)
+            }
+            return hit
+        }
+        return WorkspaceSearchPage(hits: page,
                                    nextCursor: next, issues: Array(issues.prefix(40)), total: ordered.count)
     }
 }

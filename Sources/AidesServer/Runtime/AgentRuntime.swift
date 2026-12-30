@@ -54,7 +54,11 @@ actor AgentRuntime {
             }
             let preparation = TurnPreparation(claim: claim, gateway: gateway, registry: registry,
                                               clock: clock, useLoop: useLoop)
-            if let request, request.selection?.chatBrowse != nil {
+            if request?.selection?.areaChange != nil {
+                guard useLoop, !claim.isHomeResearch, claim.run.handoffID == nil else { throw ObsoleteAttempt() }
+                try await OperationGateway(registry: registry).deliverAreaChange(claim, model: model, store: gateway.store)
+                outcome = .completed
+            } else if let request, request.selection?.chatBrowse != nil {
                 guard useLoop, !claim.isHomeResearch else { throw ObsoleteAttempt() }
                 let loop = ChatBrowseLoop(claim: claim, model: model, gateway: gateway, registry: registry)
                 try await loop.run(request, in: state)

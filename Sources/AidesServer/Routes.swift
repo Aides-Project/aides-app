@@ -273,6 +273,12 @@ private func registerChatRoutes(_ api: RoutesBuilder, service: AidesService) {
         return try await json(service.message(in: id(request), input: input, deviceID: device,
                                               agentToolRoute: true, terminalVersion: 2))
     }
+    // A legacy host must reject this action, not decode it as a plain reference.
+    api.on(.POST, ":id", "area-change-v1", body: .collect(maxSize: "768kb")) { request in
+        let device = try await service.authenticatedDevice(request)
+        let input = try chatSubmission(request)
+        return try await json(service.message(in: id(request), input: input, deviceID: device, areaChangeRoute: true))
+    }
     api.on(.POST, ":id", "agent-tools-v1", body: .collect(maxSize: "768kb")) { request in
         let device = try await service.authenticatedDevice(request)
         let input = try chatSubmission(request)

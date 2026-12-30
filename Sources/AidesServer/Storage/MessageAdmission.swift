@@ -28,7 +28,18 @@ extension ServerState {
                                  projectWork: ProjectAuthority? = nil, submissionDigest: String? = nil,
                                  handoff: AreaHandoffRecord? = nil,
                                  homeResearch: HomeResearchGrant? = nil, agentToolRoute: Bool = false,
-                                 browseRoute: Bool = false) throws {
+                                 browseRoute: Bool = false, areaChangeRoute: Bool = false) throws {
+        guard areaChangeRoute == (input.selection?.areaChange != nil),
+              areaChangeRoute || input.selection?.handoffChatID == nil else { throw Abort(.badRequest) }
+        if areaChangeRoute {
+            guard let selection = input.selection, !agentToolRoute, !browseRoute,
+                  input.expectedRoute == ChatModelRoute(model, in: app), input.modelID == model.id,
+                  input.requestID != nil, input.expectedApproval == nil, input.cloudPreferenceRevision == nil,
+                  homeResearch == nil, projectWork == nil, handoff == nil, input.sensitiveReply == nil,
+                  input.targetDevice == nil, input.operation == nil, input.attachments?.isEmpty != false
+            else { throw Abort(.badRequest) }
+            try validateAreaChange(selection, scope: scope, model: model)
+        }
         guard browseRoute == (input.selection?.chatBrowse != nil),
               agentToolRoute == (input.selection?.agentTools != nil) else { throw Abort(.forbidden) }
         if browseRoute {
@@ -119,7 +130,7 @@ extension ServerState {
         request.projectWork = projectWork
         request.sensitiveReply = input.sensitiveReply
         request.handoffDigest = reply.handoffDigest
-        let messageOnly = browseRoute || agentToolRoute || homeResearch != nil || input.selection?.limitedToMessage == true || input.selection?.delivery != nil
+        let messageOnly = areaChangeRoute || browseRoute || agentToolRoute || homeResearch != nil || input.selection?.limitedToMessage == true || input.selection?.delivery != nil
         if !messageOnly {
             let turn = try Policy().resolveTurn(request, text:message.text, selected:input.targetDevice, cloud:!model.kind.isLocal,
                                                sender:input.senderDescription, hostInfo:hostInfo, in:self)

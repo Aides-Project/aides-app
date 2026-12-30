@@ -293,7 +293,17 @@ struct AidesService: Sendable {
     }
 
     func message(in id: UUID, input supplied: NewMessage, deviceID: UUID, preferredNameRoute: Bool = false,
-                 agentToolRoute: Bool = false, terminalVersion: Int? = nil, browseRoute: Bool = false) async throws -> AppState {
+                 agentToolRoute: Bool = false, terminalVersion: Int? = nil, browseRoute: Bool = false,
+                 areaChangeRoute: Bool = false) async throws -> AppState {
+        guard areaChangeRoute == (supplied.selection?.areaChange != nil),
+              areaChangeRoute || supplied.selection?.handoffChatID == nil else { throw Abort(.badRequest) }
+        if areaChangeRoute {
+            guard !preferredNameRoute, !agentToolRoute, !browseRoute,
+                  supplied.expectedRoute?.modelID == supplied.modelID, supplied.modelID != nil,
+                  supplied.requestID != nil, supplied.sensitiveReply == nil, supplied.expectedApproval == nil,
+                  supplied.operation == nil, supplied.targetDevice == nil, supplied.attachments?.isEmpty != false,
+                  supplied.cloudPreferenceRevision == nil else { throw Abort(.badRequest) }
+        }
         guard terminalVersion == supplied.selection?.agentTools?.terminalVersion,
               supplied.selection?.agentTools?.validToolVersion != false,
               agentToolRoute == (supplied.selection?.agentTools != nil),
@@ -434,7 +444,8 @@ struct AidesService: Sendable {
             try state.enqueueMessage(message, input: input, replyID: replyID, deviceID: deviceID,
                                      scope: scope, model: model, hostInfo: host.deviceDescription,
                                      projectWork: projectWork, submissionDigest: digest,
-                                     agentToolRoute: agentToolRoute, browseRoute: browseRoute)
+                                     agentToolRoute: agentToolRoute, browseRoute: browseRoute,
+                                     areaChangeRoute: areaChangeRoute)
             state.revise()
             return state.chatState(for: deviceID)
         }

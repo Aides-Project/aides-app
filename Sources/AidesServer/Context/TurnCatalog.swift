@@ -442,6 +442,9 @@ func registerTurnRoutes(_ api: RoutesBuilder, service: AidesService) {
                                        analysisWidgets: widgets,
                                        analysisWorkerLimit: analysisWorkerLimit(project: catalog.scope.projectID),
                                        supportsSelectedOnly: true, supportsMessageOnly: true)
+        if options.supportsWorkspaceSearch == true, ProcessInfo.processInfo.environment["AIDES_DISABLE_AGENT_LOOP"] != "1" {
+            options.areaChangeVersion = 1
+        }
         options.supportsReviewedInterval = options.supportsWorkspaceSearch
         if SubagentGrant.available {
             options.subagentVersion = SubagentGrant.version
