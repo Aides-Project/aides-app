@@ -471,27 +471,29 @@ struct DialogueProbeTests {
         try JSONEncoder().encode(report).write(to:folder.appending(path:"result.json"),options:.withoutOverwriting)
     }
 
-    @Test func scopeTrialReportsDeviceIntentWithoutGrantingIt() async throws {
+    @Test(arguments: ["How much will I save each month?", "How much would I save?",
+                      "How much will I spend each month?", "Save this as a project memory.",
+                      "Use neither chat history nor project memory. What is the label?"])
+    func wordingDoesNotChangeTheApprovedScope(_ ask: String) async throws {
         let grant = ProbeStory.Grant(version:"synthetic-chat-v5",first:1,last:12,lastPairs:nil,fromDay:nil,throughDay:nil)
-        for (ask,blocked) in [("How much will I save each month?",true), ("How much would I save?",false),
-                              ("How much will I spend each month?",false), ("Save this as a project memory.",true)] {
-            let folder = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
-            try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:false)
-            defer { try? FileManager.default.removeItem(at:folder) }
-            let story = ProbeStory(turns:(1...12).map { ["Sample \($0)", "Noted."] },ask:ask,grant:grant,
-                                   days:nil,window:32768,scripts:["Done."],revoke:nil,lookup:true)
-            let report = await Self.run(story,in:folder,diagnose:true)
-            let facts = try #require(report.diagnostics)
-            #expect(facts["lookup"] == "yes")
-            #expect(facts["deviceAction"] == (blocked ? "save" : "absent"))
-            #expect(facts["deviceTarget"] == "no")
-            #expect(facts["deviceClarify"] == (blocked ? "yes" : "no"))
-            #expect(report.frames.count == (blocked ? 0 : 1))
-            #expect(report.stage == (blocked ? "scope" : "complete"))
-            if blocked {
-                #expect(!FileManager.default.fileExists(atPath:folder.appending(path:"00.request.json").path))
-            }
-        }
+        let folder = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:false)
+        defer { try? FileManager.default.removeItem(at:folder) }
+        let story = ProbeStory(turns:(1...12).map { ["Sample \($0)", "Noted."] },ask:ask,grant:grant,
+                               days:nil,window:32768,scripts:["Done."],revoke:nil,lookup:true)
+        let report = await Self.run(story,in:folder,diagnose:true)
+        let facts = try #require(report.diagnostics)
+        #expect(facts["lookup"] == "yes" && facts["blocksDiscovery"] == "no")
+        #expect(facts["deviceAction"] == "absent" && facts["deviceTarget"] == "no")
+        #expect(facts["deviceClarify"] == "no")
+        try #require(report.stage == "complete" && report.frames.count == 1)
+        #expect(report.answer == "Done." && report.frames[0].localResult == nil)
+        #expect(report.frames[0].positions == Array(7...12))
+        let file = ProbeExchange(folder:folder,scripts:nil).file(0,"request")
+        let wire = try ComponentJSONDocument.decode(Data(contentsOf:file), path:"request")
+        let last = try #require(wire["input"]?.arrayValue?.last)
+        let text = try #require(last["content"]?.stringValue ?? last["content"]?.arrayValue?.last?["text"]?.stringValue)
+        #expect(last["role"]?.stringValue == "user" && text.utf8.elementsEqual(ask.utf8))
     }
 
     @Test func firstTurnAndBoundedSuccessor() async throws {
@@ -554,7 +556,7 @@ struct DialogueProbeTests {
         let read = #"{"action":"read","start":1,"count":1}"#
         for (ask,lookup,script,expected) in [
             ("Find the first label.",false,[read],0),
-            ("Use neither chat history nor project memory. What is the label?",true,[read],0),
+            ("Use neither chat history nor project memory. What is the label?",false,[read],0),
             ("What is the label?",true,[#"{"action":"read","start":2,"count":2}"#],1),
             ("What is the label?",true,[#"{"action":"read","start":1,"count":1,"chat":"other"}"#],1),
             ("What is the label?",true,[read,read,read,read],4)
@@ -569,6 +571,7 @@ struct DialogueProbeTests {
             #expect(files.filter { $0.hasSuffix(".request.json") }.count == expected, "\(report.stage)")
             #expect(report.frames.count == expected)
             #expect(report.stopped != nil && report.answer == nil)
+            if !lookup { #expect(report.stage == "scope" && report.stopped == "approval") }
         }
     }
 
