@@ -914,6 +914,14 @@ enum LookupScope: String, Codable, Sendable {
             let marked = RecallPolicy.direct(original, quoteMarker: "\u{fffc}").lowercased()
             let location = #"(\x{FFFC}\s*(?:里|中|内)(?:我们?|你)?(?:当时|之前|曾经?)?(?:发(?:过|送)?|写(?:过)?|说(?:过)?|留(?:下)?)?的)\s*原文"#
             actions = marked.replacingOccurrences(of: location, with: "$1", options: .regularExpression)
+            // A separately requested citation after a question about a named
+            // conversation refers to that source. It does not transform the
+            // title itself. Keep every actual exclusion and inline passage.
+            let address = #"\b(?:from|in)\s+(?:(?:the|our|my)\s+)?(?:chat|conversation)\s+\x{FFFC}"#
+            if has(marked, address), marked.filter({ $0 == "\u{fffc}" }).count == 1 {
+                let citation = #"([?？]\s*)(?:please\s+)?quote\s+(?:the|that)\s+(?:original\s+)?(?:record|source|message|passage|exchange)\s*[.!]?\s*\z"#
+                actions = actions.replacingOccurrences(of: citation, with: "$1", options: .regularExpression)
+            }
             // Describing where quoted material occurs does not ask for a
             // transformation. Require an independent, unquoted instruction
             // pointing to the already selected records.

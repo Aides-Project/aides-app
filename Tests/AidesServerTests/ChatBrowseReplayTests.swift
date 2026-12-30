@@ -273,6 +273,21 @@ struct ChatBrowseReplayTests {
         }
     }
 
+    @Test func citationInstructionIsNotAnInlineTransformation() async throws {
+        let ask = "From the conversation “MuralDiary” in the studio's exhibit project, which colour was selected? Quote the source."
+        #expect(!LookupScope(ask).canDiscover)
+        try #require(ChatBrowseAccess.barrier(ask) == nil)
+        let result = try await Self.run(.browse, question: ask)
+        #expect(result.status == .completed && result.frames.last?.contains("AmberMark") == true)
+        for deny in ["Quote the record “Text in this message”.",
+                     "In my chat “MuralDiary”, what was selected? Quote “this instead”.",
+                     "From the chat “MuralDiary”, which colour? Quote the source. Use only this message.",
+                     "Do not read earlier messages. From the chat “MuralDiary”, what did I say? Quote the record.",
+                     "Translate this: From the conversation “MuralDiary”, which colour? Quote the source."] {
+            #expect(ChatBrowseAccess.barrier(deny) != nil)
+        }
+    }
+
     @Test func chatNounsRequireTheSameSignedRoute() async throws {
         for question in ["找一下「MuralDiary」里我发的原文，最后一个字是什么？只答一个字。",
                          "仅在引文中提到“不要查看过去记录”。根据已选的聊天记录，最后定了哪种颜色？"] {
