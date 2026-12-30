@@ -25,6 +25,7 @@ struct AutomaticHistoryGapTests {
         let initial = await chat.service.store.snapshot()
         var selection = TurnSelection(revision: try #require(initial.contextRevision))
         selection.modelID = f.model.id
+        selection.preferenceRevision = initial.app.settings.preferenceRevision
         selection.lookup = mode == .lookup
         if mode == .reference { selection.reference = chosen.claim.origin }
         if mode == .isolated { selection.messageOnly = true }
@@ -36,9 +37,14 @@ struct AutomaticHistoryGapTests {
                 search, caller: .page(device: f.peer, draft: draft), in: initial)
             selection.workspaceSources = [try #require(hits.hits.first { $0.source.id == chosen.claim.origin }?.source)]
         }
-        let claim = try await chat.submit("Use the previous messages.", peer: true,
+        let input = NewMessage(text: "Use the previous messages.", modelID: f.model.id, approveCloud: false,
+            cloudPreferenceRevision: nil, computerObservation: nil,
+            attachments: mode == .attachment ? [.init(name: "now.txt", text: "Current AU62")] : nil,
+            toolkitResourceID: nil, toolkitMailAccountID: nil,
             selection: mode == .ordinary || mode == .attachment ? nil : selection,
-            file: mode == .attachment ? .init(name: "now.txt", text: "Current AU62") : nil)
+            expectedRoute: try #require(ChatModelRoute(f.model, in: initial.app)), requestID: UUID())
+        _ = try await f.service.message(in: f.chat.id, input: input, deviceID: f.peer)
+        let claim = try #require(try await f.service.store.claimQueuedReply())
         let state = await chat.service.store.snapshot()
         let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
         let expected = mode == .isolated ? [] : [latest.claim.origin, latest.claim.run.id]
