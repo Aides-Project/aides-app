@@ -1,0 +1,248 @@
+#if DEBUG
+import AidesCore
+@testable import AidesExecution
+@testable import AidesServer
+import Foundation
+import Testing
+import Vapor
+
+/// Only the prior replies and the Responses transport are synthetic. Admission,
+/// the queue, the gateway and every workspace read belong to the host.
+struct ChatBrowseReplayTests {
+    enum Scenario: Sendable {
+        case browse, reopen, direct, noGrant, noLookup, noProof, spentProof, peerProof, ordinaryRoute, messageOnly
+        case editQuestion, editSource, revoke, disableSource, excludeSource
+    }
+
+    private enum Invalid: Error { case transport, source }
+    private struct Replay {
+        var frames: [String]
+        var rejected = false
+        var changed = false
+        var status: WorkStatus?
+        var answer: String?
+        var error: String?
+    }
+
+    private actor Receiver {
+        var frames = [String]()
+        var changed = false
+        private var interrupt: (@Sendable () async throws -> Void)?
+
+        func beforeRead(_ action: (@Sendable () async throws -> Void)?) {
+            interrupt = action
+        }
+
+        func respond(_ request: URLRequest, direct: Bool) async throws -> HTTPPayload {
+            guard let body = request.httpBody else { throw Invalid.transport }
+            let step = frames.count
+            frames.append(String(decoding: body, as: UTF8.self))
+            if step == 1, let interrupt {
+                self.interrupt = nil
+                try await interrupt()
+                changed = true
+            }
+            let output: String
+            switch (step, direct) {
+            case (0, false):
+                output = #"[{"type":"function_call","status":"completed","call_id":"list_01","name":"catalog","arguments":"{\"limit\":10}"}]"#
+            case (1, false):
+                output = #"[{"type":"function_call","status":"completed","call_id":"read_02","name":"read","arguments":"{\"chat\":\"C1\",\"at\":\"C1.1\",\"bytes\":4096,\"limit\":2}"}]"#
+            case (2, false), (0, true):
+                output = #"[{"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"Reviewed."}]}]"#
+            default: throw Invalid.transport
+            }
+            let payload = #"{"status":"completed","output":\#(output),"usage":{"input_tokens":45,"output_tokens":9}}"#
+            return HTTPPayload(statusCode: 200, body: Data(payload.utf8))
+        }
+    }
+
+    private static func open(_ host: AidesServer.Host, client: ModelClient) async throws -> AidesService {
+        try await SubscriptionBudgetTests.subscriptionHost(host, jobClient: client) { #","context_window":32768"# }
+    }
+
+    private static func run(_ scenario: Scenario) async throws -> Replay {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let host = try AidesServer.Host(environment: ["AIDES_DATA_DIR": root.appending(path: "workspace").path,
+            "AIDES_MODEL_CACHE_DIR": root.appending(path: "cache").path], deviceDescription: .init(family: .mini))
+        let receiver = Receiver()
+        let client = ModelClient(exchange: { request in
+            try await receiver.respond(request, direct: scenario == .direct)
+        }, exchangeLines: { _, _ in throw Invalid.transport })
+        let original = try await open(host, client: client)
+        let owner = try await original.pair(code: host.createInvite(), name: "Owner").deviceID
+        let peer = try await original.pair(code: host.createInvite(), name: "Peer").deviceID
+        let paired = await original.store.snapshot()
+        let workspace = try #require(paired.workspaceID)
+        var register = DeviceCall(.register, workspace: workspace)
+        register.profile = .init(owner, alias: "Studio", enabled: false, description: host.deviceDescription)
+        register.localProof = try host.createDesktopProof(workspace: workspace, device: owner)
+        _ = try await original.deviceCall(register, device: owner)
+        let saved = try await original.saveCloudKey(.init(apiKey: "demo-key", replace: false),
+                                                    method: .openAIKey, deviceID: owner)
+        let connection = try #require(saved.cloudConnections?.first { $0.method == .openAIKey })
+        let app = try await original.enableCloudConnection(connection.id, deviceID: owner)
+        let model = try #require(app.chatModels.first { $0.kind == .openAI })
+        let route = try #require(ChatModelRoute(model, in: app))
+
+        let source = UUID(), other = UUID(), target = UUID()
+        for (id, title) in [(source, "MuralDiary"), (other, "HiddenDiary"), (target, "Inquiry")] {
+            _ = try await original.createChat(.init(title: title, role: .task, projectID: nil,
+                                                     areaID: nil, id: id), deviceID: owner)
+        }
+        try await SubscriptionHistoryReplayTests.seed([
+            ["Choose AmberMark.", "Noted MuralReply."],
+            ["UnselectedTurn", "UnselectedReply"]
+        ], in: original, chat: source, owner: owner, route: route, model: model)
+        try await SubscriptionHistoryReplayTests.seed([["HiddenUser", "HiddenReply"]], in: original,
+                                                        chat: other, owner: owner, route: route, model: model)
+        let snapshot = await original.store.snapshot()
+        let chat = try #require(snapshot.app.chats.first { $0.id == source })
+        try #require(chat.messages.count == 4)
+        let reply = chat.messages[1].id
+        let interval = try #require(ChatBrowseSelection(chat: chat, firstUser: chat.messages[0].id,
+                                                        lastReply: reply, in: snapshot.app))
+        let offer = try #require(snapshot.agentToolOffer(for: owner))
+        var selection = TurnSelection(revision: snapshot.contextRevision ?? 0)
+        selection.modelID = route.modelID
+        selection.connectionID = route.connectionID
+        selection.credentialRevision = route.credentialRevision
+        selection.lookup = scenario != .noLookup
+        if scenario != .noGrant { selection.chatBrowse = ChatBrowseGrant(offer: offer, chats: [interval]) }
+        if scenario == .messageOnly { selection.messageOnly = true }
+        var input = NewMessage(text: "Which shade did I choose for the mural?", modelID: route.modelID,
+            approveCloud: true, cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
+            toolkitResourceID: nil, toolkitMailAccountID: nil, selection: selection, expectedRoute: route, requestID: UUID())
+        if scenario != .noProof && scenario != .ordinaryRoute {
+            input.agentToolProof = scenario == .spentProof ? register.localProof :
+                try host.createDesktopProof(workspace: workspace, device: scenario == .peerProof ? peer : owner)
+        }
+        do {
+            _ = try await original.message(in: target, input: input, deviceID: owner, browseRoute: scenario != .ordinaryRoute)
+        } catch let error as Abort {
+            let stopped = await original.store.snapshot()
+            #expect((400..<500).contains(Int(error.status.code)))
+            #expect(stopped.runs.count == snapshot.runs.count)
+            #expect(stopped.app.chats.first { $0.id == target }?.messages.isEmpty == true)
+            return Replay(frames: await receiver.frames, rejected: true, error: error.reason)
+        }
+        let service = scenario == .reopen ? try await open(host, client: client) : original
+        let queued = try await service.store.claimQueuedReply()
+        let claim = try #require(queued)
+        try #require(claim.chatID == target && claim.run.approvedCloud)
+        let task = claim.run.id
+        let accepted = await service.store.snapshot()
+        let pin = try #require(accepted.context.requests[task])
+        #expect(pin.selection?.chatBrowse?.id == selection.chatBrowse?.id)
+        #expect(pin.deviceID == owner && pin.modelID == model.id && pin.selection?.lookup == true)
+        switch scenario {
+        case .revoke:
+            await receiver.beforeRead { _ = try await service.revoke(owner, deviceID: peer) }
+        case .disableSource, .excludeSource:
+            await receiver.beforeRead {
+                try await service.store.update { state in
+                    let edit = MemoryEdit(state.contextRevision ?? 0, scenario == .excludeSource
+                                          ? .exclude(chat.messages[0].id, true) : .automatic(.chat(source), false))
+                    try state.editMemory(edit, device: owner)
+                }
+            }
+        case .editQuestion, .editSource:
+            let chatID = scenario == .editQuestion ? target : source
+            let messageID = scenario == .editQuestion ? claim.origin : reply
+            await receiver.beforeRead {
+                try await service.store.update { state in
+                    guard let i = state.app.chats.firstIndex(where: { $0.id == chatID }),
+                          let j = state.app.chats[i].messages.firstIndex(where: { $0.id == messageID })
+                    else { throw Invalid.source }
+                    let old = state.app.chats[i].messages[j]
+                    // The ID and timestamp alone are insufficient to authorize edited text.
+                    state.app.chats[i].messages[j] = AidesCore.Message("EditedMark", role: old.role,
+                                                                      now: old.createdAt, id: messageID)
+                    state.revise()
+                }
+            }
+        default: break
+        }
+        let gateway = ModelGateway(host: host, store: service.store, chatGPT: service.chatGPT,
+                                   localModels: service.localModels, client: client)
+        let runtime = AgentRuntime(claim, gateway: gateway, notifications: ReplyNotifications(),
+                                   registry: .init(workspace: host.directory), useLoop: true)
+        let status = await runtime.run()
+        await receiver.beforeRead(nil)
+        let state = await service.store.snapshot()
+        let frames = await receiver.frames
+        let calls = state.context.calls.values.filter { $0.taskID == task && $0.dispatchedAt != nil }
+        #expect(calls.count == frames.count)
+        #expect(calls.allSatisfy { $0.attemptID == claim.owner.attemptID && $0.modelID == model.id && $0.subagent == nil })
+        if status == .completed {
+            #expect(calls.allSatisfy { $0.receivedAt != nil && $0.inputTokens == 45 && $0.outputTokens == 9 })
+        }
+        let run = try #require(state.runs.first { $0.id == task })
+        let answer = state.chatState(for: peer).chats.first { $0.id == target }?.messages
+            .first { $0.role == .assistant && $0.id == task }?.text
+        for marker in ["HiddenDiary", "HiddenUser", "HiddenReply", "UnselectedTurn", "UnselectedReply", "EditedMark",
+                       other.uuidString, source.uuidString, reply.uuidString, chat.messages[0].id.uuidString] {
+            #expect(!frames.contains { $0.localizedCaseInsensitiveContains(marker) })
+        }
+        if let proof = input.agentToolProof {
+            #expect(!frames.contains { $0.contains(proof) })
+        }
+        return Replay(frames: frames, changed: await receiver.changed, status: status, answer: answer, error: run.error)
+    }
+
+    private static func receipt(_ frame: ComponentJSON, id: String, name: String) throws -> String {
+        let messages = try #require(frame["input"]?.arrayValue)
+        let pair = messages.filter { $0["call_id"]?.stringValue == id }
+        try #require(pair.count == 2)
+        #expect(pair[0]["type"]?.stringValue == "function_call" && pair[0]["name"]?.stringValue == name)
+        #expect(pair[1]["type"]?.stringValue == "function_call_output")
+        return try #require(pair[1]["output"]?.stringValue)
+    }
+
+    @Test(arguments: [Scenario.browse, .reopen])
+    func grantedIntervalIsReadOnlyAfterListing(_ scenario: Scenario) async throws {
+        let result = try await Self.run(scenario)
+        try #require(result.status == .completed && result.frames.count == 3, "\(result.error ?? "No completion")")
+        let wire = try result.frames.map { try ComponentJSONDocument.decode(Data($0.utf8), path: "browse") }
+        let tools = try #require(wire[0]["tools"]?.arrayValue)
+        #expect(Set(tools.compactMap { $0["name"]?.stringValue }) == ["catalog", "areas"])
+        #expect(wire[0]["parallel_tool_calls"]?.boolValue == false)
+        #expect(tools.allSatisfy { $0["strict"]?.boolValue == true })
+        #expect(!result.frames[0].contains("MuralDiary"))
+        #expect(!result.frames.prefix(2).contains { $0.contains("AmberMark") || $0.contains("MuralReply") })
+        let catalog = try Self.receipt(wire[1], id: "list_01", name: "catalog")
+        #expect(catalog.contains("MuralDiary"))
+        let next = try #require(wire[1]["tools"]?.arrayValue?.first { $0["name"]?.stringValue == "read" })
+        #expect(next["parameters"]?["properties"]?["chat"]?["enum"]?.arrayValue == [.string("C1")])
+        let repeated = try Self.receipt(wire[2], id: "list_01", name: "catalog")
+        #expect(repeated == catalog)
+        let page = try Self.receipt(wire[2], id: "read_02", name: "read")
+        #expect(page.contains("AmberMark") && page.contains("MuralReply"))
+        #expect(page.contains("C1.1") && page.contains("C1.2"))
+        #expect(result.answer == "Reviewed.")
+    }
+
+    @Test func directAnswerNeedsNoDirectoryOrSecondCall() async throws {
+        let result = try await Self.run(.direct)
+        #expect(result.status == .completed && result.frames.count == 1)
+        #expect(result.answer == "Reviewed.")
+        #expect(!result.frames.contains { $0.contains("MuralDiary") || $0.contains("AmberMark") })
+    }
+
+    @Test(arguments: [Scenario.noGrant, .noLookup, .noProof, .spentProof, .peerProof, .ordinaryRoute, .messageOnly])
+    func incompatibleOrMissingApprovalNeverQueues(_ scenario: Scenario) async throws {
+        let result = try await Self.run(scenario)
+        #expect(result.rejected && result.frames.isEmpty && result.status == nil)
+    }
+
+    @Test(arguments: [Scenario.editQuestion, .editSource, .revoke, .disableSource, .excludeSource])
+    func staleProposalStopsBeforeSendingOriginals(_ scenario: Scenario) async throws {
+        let result = try await Self.run(scenario)
+        try #require(result.changed && result.frames.count == 2, "\(result.error ?? "Not interrupted")")
+        #expect(result.status != .completed && result.answer == nil)
+        #expect(result.frames[1].contains("MuralDiary"))
+        #expect(!result.frames.contains { $0.contains("AmberMark") || $0.contains("MuralReply") })
+    }
+}
+#endif
