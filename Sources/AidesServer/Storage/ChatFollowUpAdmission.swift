@@ -190,6 +190,13 @@ private extension ServerState {
             catch { throw FollowUpError.unsupported }
         }
         if input.mode == .steer {
+            // A new ceiling needs a fresh review of the immediately
+            // preceding messages. Steering cannot replace the frozen
+            // interval or recall material already delivered.
+            guard !RecallDirections(text).requiresRange else {
+                throw Abort(.badRequest, reason: model.kind.isLocal
+                    ? ContextRequest.localRangeNotice : TurnOmission.boundedRangeNotice)
+            }
             // No note may acquire a broader audience by arriving in
             // pieces, even across devices or after earlier dispatches.
             if !model.kind.isLocal || basis.subagentVersion != nil {

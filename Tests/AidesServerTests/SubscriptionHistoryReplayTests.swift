@@ -1029,6 +1029,34 @@ struct SubscriptionHistoryReplayTests {
         }
     }
 
+    #if DEBUG
+    @Test func verifiedSuffixSurvivesReopenButNotRevocation() async throws {
+        let turns = (1...5).map { ["Entry " + String($0), "Reply " + String($0)] }
+        let story = Story(id:.label("tail"), turns:turns,
+                          ask:"Use only the last two complete question-and-answer pairs. Tell me the code.", peer:true)
+        for (interval, event) in [(Range<Int>?.none, RangeEvent.normal), (1..<3, .normal), (2..<5, .normal),
+                                  (3..<5, .reopen), (3..<5, .revokeAfterReview), (3..<5, .revokeQueued)] {
+            let bytes = try await compareRange(story, window:32768, interval:interval, event:event)
+            let row = try #require(try JSONSerialization.jsonObject(with:bytes) as? [String:Any])
+            if event == .reopen {
+                #expect(row["reopened"] as? Bool == true)
+                #expect(row["reviewedOriginalsMatch"] as? Bool == true)
+                #expect(row["selectedReferenceOrder"] as? [Int] == [6,7,8,9])
+                #expect(row["wireHistoryCount"] as? Int == 0 && row["lookups"] as? Int == 0)
+                #expect(row["executionWireMatches"] as? Bool == true)
+                continue
+            }
+            #expect(row["calls"] == nil && row["noPendingTask"] as? Bool == true)
+            if event != .normal { #expect(row["peerRevoked"] as? Bool == true) }
+            if event == .revokeQueued {
+                #expect(row["unclaimable"] as? Bool == true && row["cancelled"] as? Bool == true)
+            } else {
+                #expect(row["historyUnchanged"] as? Bool == true && row["errorStage"] as? String == "admission")
+            }
+        }
+    }
+    #endif
+
     @Test func reviewedTailRejectsConflictsAndUnverifiedPositions() async throws {
         let ask = "Give the model only our last three exchanges. Don't pass along any project memories. Which colour did I choose?"
         let pairs = (1...6).map { ["Sample " + String($0), "Recorded."] }

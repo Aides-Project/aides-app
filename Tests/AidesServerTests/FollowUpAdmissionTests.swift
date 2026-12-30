@@ -20,6 +20,29 @@ private extension ContinuityConversation {
 }
 
 struct FollowUpAdmissionTests {
+    @Test func aNewHistoryCeilingCannotAmendAnExistingApproval() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        try await chat.reply("The first code was green.", answer: "Noted.")
+        try await chat.reply("Now make the code blue.", answer: "Done.")
+        let active = try await chat.submit("Tell me the code.", peer: true)
+        let before = await f.service.store.snapshot()
+        let original = try #require(before.context.requests[active.run.id])
+        #expect(original.followUpModes(in: before) == nil) // unrestricted ordinary task
+        for limit in ["The scope is our final exchange.", "只看我的消息。"] {
+            let change = try await chat.addition(active, .steer, limit)
+            await #expect(throws: (any Error).self) { try await chat.submit(change, peer: true) }
+        }
+        let after = await f.service.store.snapshot()
+        #expect(after.context.requests[active.run.id]?.steering.sequence == 0)
+        #expect(after.runs.count == before.runs.count)
+        let allowed = try await chat.addition(active, .steer, "Please answer in blue ink.")
+        _ = try await chat.submit(allowed, peer:true)
+        let updated = await f.service.store.snapshot()
+        #expect(updated.context.requests[active.run.id]?.steering.sequence == 1)
+    }
+
     @Test func adjacentFieldRejectsSteeringBeforeReceivingAnyText() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }

@@ -83,7 +83,8 @@ struct RecallDirectionsTests {
         let claim = try await chat.submit("Please use prior messages.", peer:true)
         let state = await chat.service.store.snapshot()
         let pin = try #require(state.context.requests[claim.run.id])
-        for rule in ["之前的对话不许离开这台设备。", "This note is all you may use.", "Skip saved project facts."] {
+        for rule in ["之前的对话不许离开这台设备。", "This note is all you may use.", "Skip saved project facts.",
+                     "The scope is our final exchange.", "聊天记录只看昨晚的问答。", "Read only my own messages."] {
             #expect(throws: StorageError.self) { try pin.validateRecall(of:rule,state:state) }
         }
     }
@@ -363,6 +364,51 @@ struct RecallDirectionsTests {
             let rule = RecallDirections("这轮不要查项目记忆，可以读我们之前的对话。" + limit + "我选了哪种颜色？")
             #expect(rule.requiresRange, "veto \(limit)")
             #expect(rule.exactTail == (suffix ? 2 : nil), "proof \(limit)")
+        }
+    }
+
+    @Test func inputBoundsAreIndependentOfTheAnswerForm() {
+        for (limit, count) in [
+            ("只用最近两轮问答。", 2),
+            ("聊天记录只给你最后一组完整的一问一答。", 1),
+            ("仅使用我最近两次发言以及对应回复。", 2),
+            ("参考范围是最末两次一问一答。", 2),
+            ("只看最近的三组一问一答。", 3),
+            ("Use only the last two complete question-and-answer pairs. ", 2),
+            ("The scope is our final two exchanges. ", 2),
+            ("我最后的两次提问连同你的回复可以看，别用再往前的。", 2),
+            ("The latest two question-and-answer pairs are all you may consult. ", 2),
+            ("Look back no further than our three most recent exchanges. ", 3)
+        ] {
+            for task in ["告诉我代号。", "代号是什么？", "Tell me the code name.", "What was the name?"] {
+                for question in [limit + task, task + " " + limit] {
+                    #expect(RecallDirections(question).dialogueRange == .tail(count), "\(question)")
+                }
+            }
+        }
+        for restriction in [
+            "从我说另选日期那儿开始看。", "Use our chat since I changed the colour.",
+            "只能查用户这边的消息。", "只允许用助手的原话。", "我最后的两次提问可以看。",
+            "Your last two replies are all you can use.", "Do not read my messages.",
+            "只读我写的消息。", "聊天记录里只看我最近发的三条。", "聊天记录只看昨晚的问答。",
+            "只用最近两轮问答。但不要读助手答复。", "只看最近两轮问答。仅昨晚的。",
+            "除了紧挨着这条消息的两组一问一答，其他都可以看。",
+            "Only read messages by the user.", "Look only at what I wrote in my messages.", "Read only my own messages.", "Use only yesterday's chat history.",
+            "Use only the last two exchanges. Skip the messages about the trip.",
+            "Use the last two turns. Do not read your answers.",
+            "Use the last two exchanges. Only from yesterday.",
+            "Use the last two turns. I withdraw my permission."
+        ] {
+            let rule = RecallDirections(restriction + " Tell me the code name.")
+            #expect(rule.requiresRange && rule.exactTail == nil, "\(restriction)")
+        }
+        let answer = "Please check the full chat. Just don't quote anything older than our last two exchanges."
+        #expect(!RecallDirections(answer).excludeChat)
+        #expect(RecallDirections("Only use the final two exchanges. " + answer).requiresRange)
+        #expect(RecallDirections("Don't quote or read anything before the last two exchanges.").requiresRange)
+        for task in ["请再说两次。", "从明天开始安排。", "Plan the trip starting tomorrow.", "只看最近几天的价格。", "Tell me the code name.", "Go back two pages.",
+                     "Only proofread the last three paragraphs.", "Repeat “Use only the last exchange.”"] {
+            #expect(RecallDirections(task).dialogueRange == .unrestricted, "\(task)")
         }
     }
 
