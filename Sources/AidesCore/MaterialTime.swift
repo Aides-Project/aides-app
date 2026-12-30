@@ -39,55 +39,8 @@ struct MaterialTime: Equatable, Sendable {
         return Double(offset*60) + seconds
     }
 
-    static func selection(_ value: String, question: String = "") throws -> Self? {
-        if value.isEmpty {
-            // Recognize a complete interval before considering an instant.
-            // In particular the unit in "8–10 seconds" belongs to both ends.
-            let seconds = #"[0-9]{1,5}(?:[.,][0-9]{1,3})?"#
-            let clock = #"(?:[0-9]{1,2}:){1,2}[0-9]{2}(?:[.,][0-9]{1,3})?"#
-            let unit = #"\s*(?:秒|s\b|sec(?:ond)?s?\b)"#
-            let prefix = #"\bsec(?:ond)?s?\s+"#
-            let join = #"\s*(?:[-–—~至到]|\bto\b|\bthrough\b)\s*"#
-            let point = "(?:" + clock + "|" + seconds + unit + "|" + prefix + seconds + ")"
-            let span = "(?:" + clock + join + clock + "|" +
-                prefix + seconds + join + seconds + "|" +
-                seconds + "(?:" + unit + ")?" + join + seconds + unit + ")"
-            let pattern = #"(?<![0-9:.])(?:"# + span + "|" + point + ")(?![0-9])"
-            let text = question.precomposedStringWithCompatibilityMapping.lowercased()
-            // A seconds fragment may be relative to an earlier minute or
-            // hour. Never treat that suffix as seconds from the beginning.
-            if text.range(of:#"[0-9〇零一二三四五六七八九十百两]\s*(?:分(?:钟)?|小时|(?:h(?:ours?)?|m(?:in(?:ute)?s?)?)(?![a-z]))\s*[0-9〇零一二三四五六七八九十百两]"#,options:.regularExpression) != nil {
-                throw MaterialRange.manual
-            }
-            // Do not select just the numeric end of a mixed-numeral interval.
-            // Unsupported time expressions need a reviewed range.
-            if text.range(of:#"[〇零一二三四五六七八九十百两]\s*(?:秒|分钟|(?:到|至|[-–—~])\s*[0-9〇零一二三四五六七八九十百两]+秒?)|\bsecs?\.\s*(?:to|through|[-–—~])"#,options:.regularExpression) != nil {
-                throw MaterialRange.manual
-            }
-            guard let phrase = try MaterialRange.single(text,pattern:pattern) else {
-                if text.range(of:#"(?:[0-9]\s*(?:秒|分钟|分[0-9]|hours?\b|minutes?\b|sec(?:ond)?s?\b)|\bsec(?:ond)?s?\s+[0-9]|[0-9]+:[0-9])"#,options:.regularExpression) != nil {
-                    throw MaterialRange.manual
-                }
-                return nil
-            }
-            let rest = text.replacingOccurrences(of:phrase,with:"@")
-            // Never accept the last endpoint of an unsupported expression.
-            if rest.range(of:#"[0-9]\s*(?:minutes?\b|分钟|[-–—~至到和、,]|\b(?:and|or|to|through)\b)\s*(?:[0-9]|@)|[0-9]\s*(?:minutes?\b|分钟)|@\s*(?:[-–—~至到和、]|\b(?:and|or|to|through)\b)\s*[0-9]"#,options:.regularExpression) != nil {
-                throw MaterialRange.manual
-            }
-            let numbers = try NSRegularExpression(pattern:clock+"|"+seconds)
-                .matches(in:phrase,range:NSRange(phrase.startIndex...,in:phrase))
-            let times = try numbers.map { try parse((phrase as NSString).substring(with:$0.range)) }
-            guard let start = times.first, let end = times.last else { throw MaterialRange.manual }
-            if times.count == 1 {
-                // A point in a recording can include nearby audio. Require a
-                // reviewed field for a request restricted to that instant.
-                if rest.range(of:#"(?:只|仅|\bonly\b|\bjust\b)[^，。,.!?？\n]{0,32}@|@\s*(?:only\b|之前|之后|以前|以后|以内)|(?:\bbefore|\bafter|\buntil|\bfrom|从)\s*第?\s*@"#,options:.regularExpression) != nil {
-                    throw MaterialRange.manual
-                }
-            } else if times.count != 2 || start >= end { throw MaterialRange.manual }
-            return try Self(start,end)
-        }
+    static func selection(_ value: String) throws -> Self? {
+        guard !value.isEmpty else { return nil }
         let parts = value.split(separator:"-", omittingEmptySubsequences:false)
         guard parts.count <= 2, let a = parts.first, let b = parts.last else { throw SelectedMaterial.rangeError }
         return try Self(parse(String(a)),parse(String(b)))
@@ -143,12 +96,14 @@ struct MaterialCue: Sendable {
 
     static func chosen(_ all: [Self], time: MaterialTime?, query: String, byteLimit: Int) throws -> [Self] {
         if let time { return all.filter { time.includes($0.time) } }
-        if all.reduce(0,{ $0+$1.line.utf8.count+1 }) <= byteLimit { return all }
+        if query.isEmpty, all.reduce(0,{ $0+$1.line.utf8.count+1 }) <= byteLimit { return all }
         let hits = try MaterialRanking.hits(query, in: all.map(\.text))
         guard !all.isEmpty else { return [] }
+        guard query.isEmpty || !hits.isEmpty else { throw MaterialSelectionError("No matching subtitles. Enter a time or different search terms.") }
         let anchors = hits.isEmpty ? [0,all.count/2,all.count-1] : Array(hits.prefix(6))
         var remaining = byteLimit, selected = Set<Int>()
-        for i in anchors + anchors.flatMap({ [$0-1,$0+1] }) {
+        let candidates = query.isEmpty ? anchors + anchors.flatMap({ [$0-1,$0+1] }) : anchors
+        for i in candidates {
             guard all.indices.contains(i), !selected.contains(i) else { continue }
             let bytes = all[i].line.utf8.count+1
             if bytes <= remaining {
@@ -163,7 +118,8 @@ struct MaterialCue: Sendable {
     static func subtitles(_ data: Data, vtt: Bool, options: MaterialOptions) throws -> MaterialDraft {
         let start = Date()
         let cues = try parse(data,vtt:vtt)
-        let time = try MaterialTime.selection(options.range,question:options.query)
+        try options.validate(for: .subtitles)
+        let time = try MaterialTime.selection(options.range)
         let budget = try options.previewBytes()
         let selected = try chosen(cues,time:time,query:options.query,byteLimit:min(8400,budget))
         guard selected.reduce(0,{ $0+$1.line.utf8.count+2 }) <= budget else { throw SelectedMaterial.narrow }

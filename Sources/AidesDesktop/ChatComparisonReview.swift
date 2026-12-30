@@ -67,8 +67,6 @@ struct ChatComparisonGrant: Equatable {
         guard review.draft.mode == .inline, edited.mode == .inline,
               review.approval.comparison == nil, review.approval.whole == nil, review.approval.shared == nil,
               review.approval.version == nil, review.approval.draft == nil,
-              edited.block == nil,
-              review.target.permitsOriginal(review.draft.question, localHost: review.localHost),
               edited.question.utf8.elementsEqual(review.draft.question.utf8),
               edited.originals.elementsEqual(review.draft.originals, by: { $0.utf8.elementsEqual($1.utf8) }),
               let result = edited.delivery, result.hasCopyReview,
@@ -89,7 +87,7 @@ struct ChatComparisonGrant: Equatable {
     }
 
     func matchesOriginal(_ text: String) -> Bool {
-        target.permitsOriginal(text, localHost: localHost) && originalDigest == ChatComparisonReview.digest(text)
+        originalDigest == ChatComparisonReview.digest(text)
     }
 
     @MainActor
@@ -180,18 +178,6 @@ struct ChatComparisonReviewSheet: View {
             }
             if !current {
                 Text(verbatim: ChatComparisonReview.changed).foregroundStyle(DesktopWarning())
-            } else if draft.block != nil {
-                Text(verbatim: ccText("Go back and review the question and both originals.",
-                                      "请返回核对问题和两份原文。"))
-                    .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
-                    .fixedSize(horizontal: false, vertical: true)
-            } else if draft.requiresWithholding && draft.choices.contains(nil) {
-                Text(verbatim: ccText("Choose originals only or return to edit.", "请选择仅核对原文，或返回编辑。"))
-                    .desktopUIFont(.callout).fixedSize(horizontal: false, vertical: true)
-            } else if draft.disclosureConflict, let copy = draft.otherCopies.first {
-                Text(verbatim: draft.copyNotice(copy, blocked: true))
-                    .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
-                    .fixedSize(horizontal: false, vertical: true)
             } else if draft.choices.contains(nil) {
                 let remaining = draft.choices.filter { $0 == nil }.count
                 Text(verbatim: ccText("Choose recipients for \(remaining) more.", "还有 \(remaining) 段待选择"))
@@ -205,7 +191,7 @@ struct ChatComparisonReviewSheet: View {
             } else if multiline && !reviewedContinuations {
                 Text(verbatim: ccText("Review all lines of both originals first.", "请先确认两份原文的全部续行。"))
                     .desktopUIFont(.callout)
-            } else if draft.block == nil {
+            } else {
                 Text(verbatim: ccText("These materials cannot be sent as selected. Cancel to adjust the draft.",
                                       "当前材料无法按此范围发送。请取消并调整原稿。"))
                     .foregroundStyle(DesktopWarning())

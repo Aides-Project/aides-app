@@ -2,53 +2,6 @@ import Foundation
 
 package enum FileAction: String, Codable, Sendable, CaseIterable {
     case list, read, save, organize, rename, folder
-    package static func intent(_ text: String) -> Self? {
-        let q = text.lowercased()
-        if q.contains("整理") || q.contains("organize") { return .organize }
-        if q.contains("重命名") || q.contains("rename") { return .rename }
-        if q.contains("新建文件夹") || q.contains("create folder") { return .folder }
-        if q.contains("保存") || q.contains("save ") {
-            // A downloadable result is not a request to write to a device.
-            // Keep any separate explicit save instruction in the same message.
-            let actions = q.replacingOccurrences(
-                of: #"可保存的(?:结果|文件|表格|数据|csv)|\b(?:file|result|csv) i can save(?=\s*(?:[.,!?;]|$))"#,
-                with: "", options: .regularExpression)
-            if actions.contains("保存") || actions.contains("save ") { return .save }
-        }
-        if q.contains("读取文件") || q.contains("read file") { return .read }
-        if q.contains("列出文件") || q.contains("list files") { return .list }
-        return nil
-    }
-
-    /// For an unbound local turn only. A report is conversational text,
-    /// never evidence that a device wrote anything. Mask just the reported
-    /// occurrence so a second action anywhere still requires review.
-    package static func onlyReportsCompletedSave(_ text: String) -> Bool {
-        let part = #"[^请你您，。！？；：\n,.!?;:]"#
-        let object = #"(?:[把将]\#(part){1,40}?)?"#
-        // Completion can apply to coordinated verbs. Keep the subject and
-        // conjunction bounded; don't skip over a request to a second person.
-        let joined = #"(?:[\p{Han}&&[^请你您]]{1,4}并(?:且)?)?"#
-        let location = #"(?:在\#(part){1,16}?)?"#
-        let speaker = #"(?:^\s*|是)我(?:们)?(?:刚[才刚]?|已(?:经)?|[昨前]天|上个?[周月]|去年)?\#(location)"#
-        let aspect = #"(?=保存(?:[好完]?[了过]|的|[到在为成]\#(part){1,24}了))"#
-        let status = #"(?:^|[：:]|显示\#(part){0,16}?)\s*(?=保存(?:成功|完成)\s*$)"#
-        let prefix = #"已(?:经)?\#(object)\#(joined)"#
-        let completed = #"(\#(prefix)|\#(speaker)\#(object)\#(joined)\#(aspect)|\#(status))保存"#
-        let noun = #"\b(the |a )save (?=(?:succeeded|was successful)\b)"#
-        var reported = false
-        for clause in text.split(whereSeparator: { "，。；\n,.;".contains($0) }) {
-            let phrase = String(clause)
-            guard let action = intent(phrase) else { continue }
-            guard action == .save, phrase.range(of: #"[？?吗]|是否|\b(?:whether|if)\b"#,
-                                                 options: .regularExpression) == nil else { return false }
-            let remaining = phrase.replacingOccurrences(of: completed, with: "$1 ", options: .regularExpression)
-                .replacingOccurrences(of: noun, with: "$1 ", options: .regularExpression)
-            guard remaining != phrase, intent(remaining) == nil else { return false }
-            reported = true
-        }
-        return reported
-    }
 
     package static func leaf(_ name: String) -> Bool {
         !name.isEmpty && name.utf8.count <= 180 && name.unicodeScalars.first != "." &&

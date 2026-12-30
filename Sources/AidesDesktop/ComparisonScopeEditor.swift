@@ -15,18 +15,13 @@ extension ComparisonDraft {
         return notice + "\n" + countSummary
     }
 
-    func copyNotice(_ copy: OtherCopies, blocked: Bool = false) -> String {
+    func copyNotice(_ copy: OtherCopies) -> String {
         let prefix = mode == .home ? "S" : "I"
         let originals = copy.originals.map { prefix + String($0) }
         let parts = copy.sent.map(String.init)
         let locations = ccText(
             (originals + parts.map { "part " + $0 }).joined(separator: ", "),
             (originals + parts.map { "第 " + $0 + " 段" }).joined(separator: "、"))
-        if blocked {
-            return ccText(
-                "Can’t send. Restricted text from part \(copy.local) also appears in \(locations). Edit the draft or change your selection.",
-                "暂不能发送。\(locations) 也包含第 \(copy.local) 段的受限文字。请修改草稿或调整选择。")
-        }
         if originals.count == 1, parts.isEmpty {
             return ccText(
                 "Part \(copy.local)’s text will be sent with \(locations). This copy stays on this Mac.",
@@ -59,10 +54,6 @@ extension ComparisonDraft {
         let kept = choices.filter { $0 == .withheld }.count
         let sent = choices.count - kept
         let local = kept == 1 ? "1 part stays on this Mac." : "\(kept) parts stay on this Mac."
-        if requiresWithholding && sent == 0 {
-            return ccText("Both originals only. Your question and supplements (\(kept) parts) stay on this Mac.",
-                          "仅发送两份原文，问题和补充共 \(kept) 段仅留本机")
-        }
         if sent == 0 {
             if kept == 0 { return ccText("Both originals only.", "仅发送两条原文") }
             return ccText("Both originals only. \(local)", "仅发送两条原文，\(kept) 段条件仅留本机")
@@ -101,30 +92,13 @@ struct ComparisonScopeEditor: View {
             }
             scope(prefix)
             if shown.slots.count == shown.choices.count {
-                if !shown.slots.isEmpty && shown.block == nil {
+                if !shown.slots.isEmpty {
                     Divider()
-                    if shown.requiresWithholding {
-                        originalsOnly(shown)
-                    } else {
-                        assignments(shown, prefix: prefix)
-                            // Dismantle a pending picker if the text or order changes.
-                            .id(([shown.question] + shown.originals).map { Data($0.utf8) })
-                    }
+                    assignments(shown, prefix: prefix)
+                        // Dismantle a pending picker if the text or order changes.
+                        .id(([shown.question] + shown.originals).map { Data($0.utf8) })
                 }
-                if let block = shown.block {
-                    warning(block)
-                } else if shown.disclosureConflict, let copy = shown.otherCopies.first {
-                    Text(verbatim: shown.copyNotice(copy, blocked: true))
-                        .desktopUIFont(.callout, weight: .medium)
-                        .foregroundStyle(DesktopWarning())
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("comparison-copy-conflict")
-                } else if shown.disclosureConflict {
-                    Text(verbatim: ccText("Restricted text appears more than once. Review the originals and all copies before sending.",
-                                          "受限文字有多份副本。请核对原文和各段去向，移除受限内容后再发送。"))
-                        .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
-                        .fixedSize(horizontal: false, vertical: true)
-                } else if let delivery = shown.previewDelivery {
+                if let delivery = shown.previewDelivery {
                     if shown.allPartsShared && shown.mode == .home {
                         explanation(shown.reviewedSummary)
                     } else if !shown.allPartsShared && !delivery.conditions.isEmpty {
@@ -144,9 +118,6 @@ struct ComparisonScopeEditor: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     .accessibilityIdentifier("comparison-scope-disclosure")
-                } else if shown.requiresWithholding && shown.choices.contains(nil) {
-                    explanation(ccText("Go back to edit the question or change the originals.",
-                                       "也可返回修改问题或调整原文。"))
                 } else if shown.choices.contains(nil) {
                     explanation(ccText(
                         "Choose who gets each unassigned part or keep it in the local draft.",
@@ -180,12 +151,7 @@ struct ComparisonScopeEditor: View {
                     "The model decides whether to split the work using only the type of check and the source numbers. It cannot see your originals or criteria at that step.",
                     "模型只根据核对类型和来源编号决定是否分工。判断时看不到原文或补充条件。"))
             }
-            if draft.requiresWithholding {
-                explanation(ccText("Each assigned assistant gets its own original. The main model receives both originals and any reports with checked quotes.",
-                                   "每位参与核对的助手只看对应原文。主答会收到两份原文及附有核实引文的报告（如有）。"))
-            } else if draft.block == nil {
-                regularScope(prefix)
-            }
+            regularScope(prefix)
         }
     }
 
@@ -198,42 +164,6 @@ struct ComparisonScopeEditor: View {
         explanation(ccText(
             "The main model always gets both originals and every part you send, plus any reports with verified quotes.",
             "主答会收到两条原文和你允许发送的所有段落。如有附核实引文的报告，也会交给主答。"))
-    }
-
-    /// One local action covers every slot. There is no grant for a single
-    /// paragraph and no fallback to sharing the text of the original draft.
-    private func originalsOnly(_ shown: ComparisonDraft) -> some View {
-        let kept = shown.choices.allSatisfy { $0 == .withheld }
-        return VStack(alignment: .leading, spacing: 8) {
-            heading(ccText("Your question and supplements", "你写的问题和补充"))
-            explanation(ccText(
-                "You restricted who may see a supplement. Only the two originals can be compared. Your question and all supplements will stay on this Mac and won’t be used. The reply may quote the originals and is shared according to chat permissions.",
-                "你限制了补充内容的接收方。本次只能比较两份原文。你写的问题和全部补充都会留在本机，不会用于比较。回复可能引用原文，仍按聊天权限共享。"))
-            Text(verbatim: kept ? shown.reviewedSummary : ccText(
-                "\(shown.slots.count) parts awaiting your choice", "\(shown.slots.count) 段待选择"))
-                .desktopUIFont(.body, weight: .medium)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("comparison-scope-summary")
-            Button {
-                guard current(shown), draft.requiresWithholding else { return }
-                expanded = false
-                if kept { draft.choices = Array(repeating: nil, count: shown.choices.count) }
-                else { draft.withholdAll() }
-            } label: {
-                action(kept ? ccText("Reset choice", "重置选择") :
-                    ccText("Choose originals only", "选择仅核对两份原文"))
-            }
-            .accessibilityIdentifier(kept ? "comparison-scope-reset" : "comparison-scope-originals")
-            if !kept {
-                explanation(ccText("This won’t send anything. Confirmation is still required.",
-                                   "选择后仍需确认，当前不会发送。"))
-            }
-            ForEach(shown.slots.indices, id: \.self) { index in
-                Divider()
-                ComparisonScopePart(number: index + 1, text: shown.slots[index])
-                explanation(kept ? ccText("Stays on this Mac", "仅留本机") : ccText("Awaiting your choice", "待选择"))
-            }
-        }
     }
 
     private func heading(_ text: String) -> some View {
@@ -282,11 +212,10 @@ struct ComparisonScopeEditor: View {
                                    "可逐段修改。要批量设置，请先重置全部选择。"))
             }
             let copies = shown.otherCopies
-            let blocked = shown.disclosureConflict
             ForEach(shown.slots.indices, id: \.self) { index in
                 Divider()
                 slot(index, in: shown, prefix: prefix)
-                if !blocked, let copy = copies.first(where: { $0.local == index + 1 }) {
+                if let copy = copies.first(where: { $0.local == index + 1 }) {
                     Text(verbatim: shown.copyNotice(copy))
                         .desktopUIFont(.callout, weight: .medium)
                         .fixedSize(horizontal: false, vertical: true)
@@ -400,21 +329,6 @@ struct ComparisonScopeEditor: View {
         Text(verbatim: ccText("Go back and check the question and both originals.", "请返回核对问题和两条原文。"))
             .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
             .fixedSize(horizontal: false, vertical: true)
-    }
-
-    private func warning(_ block: ComparisonDraft.Block) -> some View {
-        let message = switch block {
-        case .recipient:
-            ccText("The main model needs both originals and every part you send. A supplement can’t go to an assistant alone. Go back and remove or replace restricted content, then review again.",
-                   "主答必须收到两份原文和所有发出的补充。补充无法单独发给助手。请返回移除或替换受限内容，再重新核对。")
-        case .delegation:
-            ccText("The question may rule out subtasks. Go back to edit it or review a comparison by the main model alone.",
-                   "问题可能不允许分工。请返回修改问题，或关闭子任务，复核由主模型独自完成的比较。")
-        }
-        return Text(verbatim: message)
-            .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
-            .fixedSize(horizontal: false, vertical: true)
-            .accessibilityIdentifier("comparison-scope-conflict")
     }
 }
 

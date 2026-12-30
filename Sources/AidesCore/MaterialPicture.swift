@@ -15,6 +15,7 @@ extension SelectedMaterial {
     }
 
     static func picture(_ data: Data, _ options: MaterialOptions) throws -> MaterialDraft {
+        try options.validate(for: .image)
         var result = MaterialDraft()
         let start = Date()
         let (image,size,orientation,multiple) = try ChatImageSnapshot.original(data)
@@ -46,10 +47,15 @@ extension SelectedMaterial {
         let values = rows.map(\.text)
         let shown: [Int]
         var groups: [MaterialVision.Row]?
-        if let focused = try matchingRows(values,options:options,budget:budget) {
+        if !options.tableIDs.isEmpty {
+            let wanted = try identifiers(options.tableIDs)
+            let focused = try matchingRows(values, wanted: wanted, budget: budget)
+            guard !focused.indices.isEmpty else {
+                throw MaterialSelectionError("No matching IDs were recognized. Check the IDs or choose an image region.")
+            }
             shown = focused.indices
             if focused.missing == 0,
-               let records = matchingColumns(shown.map { rows[$0] },options:options),
+               let records = matchingColumns(shown.map { rows[$0] }, wanted: wanted),
                records.reduce(0,{ $0 + $1.text.utf8.count + 2 }) <= budget {
                 groups = records
                 result.coverage.append("Only matching column groups with their original headings are shown. Review the full table to see other columns.")
@@ -57,12 +63,10 @@ extension SelectedMaterial {
             if focused.missing > 0 {
                 result.coverage.append("No exact OCR match for \(focused.missing) requested identifiers. Do not guess. Try a closer crop or review the full table.")
             }
-            if !shown.isEmpty {
-                result.coverage.append("Exact matches and nearby labels only. Original row numbers: " +
-                    shown.map { String($0+1) }.joined(separator:", ") + ". Not for whole-table totals.")
-            }
+            result.coverage.append("Exact matches and nearby labels only. Original row numbers: " +
+                shown.map { String($0+1) }.joined(separator:", ") + ". Not for whole-table totals.")
         } else {
-            shown = try selectedRows(values,query:options.query,budget:budget)
+            shown = try selectedRows(values,query:"",budget:budget)
         }
         let selected = groups ?? shown.map { rows[$0] }
         result.text = selected.map(\.text)
@@ -80,18 +84,18 @@ extension SelectedMaterial {
         return result
     }
 
-    // Match an entire short identifier, never a substring in a neighbouring
-    // record. Leave broad, visual and aggregate questions on the normal path.
-    static func matchingRows(_ values: [String], options: MaterialOptions, budget: Int) throws -> (indices:[Int], missing:Int)? {
-        guard options.focusRows, !options.pixels, options.range.isEmpty, values.count > 12,
-              values.reduce(0,{ $0 + $1.utf8.count }) > 1200 else { return nil }
-        let query = options.query
-        guard query.range(of:#"全[表部页]|整[表页张]|所有|汇总|合计|总[数额计]|平均|统计|最[大小高低]|排序|图形|形状|颜色|色彩|\b(?:all|every|whole|entire|full|summari[sz]e|sum|count|total|average|highest|lowest|max(?:imum)?|min(?:imum)?|statistics|sort|shape|colou?r)\b"#,
-                          options:[.regularExpression,.caseInsensitive]) == nil else { return nil }
-        guard query.range(of:#"除.+外|排除|忽略|其[余他]|以外|不要|不含|别看|\b(?:except|excluding|exclude|other than|ignore|without|omit|not|rest)\b"#,
-                          options:[.regularExpression,.caseInsensitive]) == nil else { return nil }
-        let wanted = keys(query)
-        guard (1...3).contains(wanted.count) else { return nil }
+    /// Accept complete, comma-separated IDs from the dedicated field only.
+    static func identifiers(_ raw: String) throws -> Set<String> {
+        let ids = raw.precomposedStringWithCompatibilityMapping.uppercased()
+            .split(separator: ",", omittingEmptySubsequences: false)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+        guard (1...3).contains(ids.count), ids.allSatisfy({ keys($0) == [$0] }) else {
+            throw MaterialSelectionError("Enter up to three letter-and-number IDs separated by commas, e.g. AB3,TB2.")
+        }
+        return Set(ids)
+    }
+
+    static func matchingRows(_ values: [String], wanted: Set<String>, budget: Int) throws -> (indices:[Int], missing:Int) {
         var records = Set<Int>(), hits = Set<Int>(), missing = wanted
         for (i,value) in values.enumerated() {
             try Task.checkCancellation()
@@ -99,17 +103,16 @@ extension SelectedMaterial {
             if !found.isEmpty { records.insert(i) }
             if !found.isDisjoint(with:wanted) { hits.insert(i); missing.subtract(found) }
         }
-        // Don't shrink ordinary prose with an isolated reference. A failed
-        // lookup must not substitute a near match from the same column.
-        guard records.count >= values.count/2, let first = records.min() else { return nil }
-        if hits.isEmpty { return ([], missing.count) }
+        guard !hits.isEmpty, let first = records.min() else { return ([], missing.count) }
         var selected = hits
-        selected.formUnion(0..<min(3,first))
-        let adjacent = query.range(of:#"相邻|上下行|前后|\b(?:adjacent|nearby|neighbou?ring|preceding|following)\b"#,
-                                   options:[.regularExpression,.caseInsensitive]) != nil
-        for i in hits {
-            for index in [i-1,i+1] where values.indices.contains(index) {
-                if adjacent || !records.contains(index) { selected.insert(index) }
+        // Include nearby labels only for a dense table. A lone identifier
+        // in prose does not select surrounding paragraphs.
+        if records.count * 2 >= values.count {
+            selected.formUnion(0..<min(3,first))
+            for i in hits {
+                for index in [i-1,i+1] where values.indices.contains(index) && !records.contains(index) {
+                    selected.insert(index)
+                }
             }
         }
         guard selected.reduce(0,{ $0 + values[$1].utf8.count + 2 }) <= budget else { throw narrow }
@@ -128,11 +131,8 @@ extension SelectedMaterial {
 
     /// Only called on the already selected original rows. Columns come
     /// directly from Vision cells, never a delimiter in recognized text.
-    static func matchingColumns(_ rows:[MaterialVision.Row], options:MaterialOptions) -> [MaterialVision.Row]? {
-        let wanted = keys(options.query)
-        guard !wanted.isEmpty, options.query.range(of:#"对比|比较|对照|相邻|前后|上下行|\b(?:compare|comparison|difference|adjacent|nearby|neighbou?ring|preceding|following)\b"#,
-              options:[.regularExpression,.caseInsensitive]) == nil,
-              let first = rows.firstIndex(where: { !keys($0.text).isDisjoint(with:wanted) }), first > 0 else { return nil }
+    static func matchingColumns(_ rows:[MaterialVision.Row], wanted: Set<String>) -> [MaterialVision.Row]? {
+        guard let first = rows.firstIndex(where: { !keys($0.text).isDisjoint(with:wanted) }), first > 0 else { return nil }
         let header = rows[first-1].cells
         let labels = header.map { $0.value.precomposedStringWithCompatibilityMapping.lowercased() }
         guard let name = labels.first, !name.isEmpty,

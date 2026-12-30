@@ -183,6 +183,10 @@ struct ChatSubagentConsentTests {
                 localization.language = english ? .english : .simplifiedChinese
                 #expect(ChatSubagentConsent.finalReview.contains(english ? "go back to edit" : "返回编辑"))
                 #expect(ChatSubagentConsent.finalReview.contains(english ? "Tool permissions" : "工具权限"))
+                for marker in ["I1:", "I2:"] {
+                    #expect(ChatSubagentConsent.finalReview.contains(marker))
+                    #expect(ChatSharedSubagentReview.notice.contains(marker))
+                }
                 #expect(ChatSubagentConsent.unavailable.contains(english ? "unavailable" : "不可用"))
                 for local in [false, true] {
                     var choice = TurnSelection(revision: 4)

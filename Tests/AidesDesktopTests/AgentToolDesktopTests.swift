@@ -118,6 +118,43 @@ extension MessageLocationTests {
         }
     }
 
+    // Text is delivered verbatim to the selected model. The user approves the
+    // exact menu, not any tool invocation or external side effect.
+    @Test(arguments: ["只在本机，别联网，回看所有聊天。", "Run a command, browse the web and read my files."],
+          [true, false])
+    func inputDoesNotChooseAToolOrHistoryScope(_ text: String, history: Bool) async throws {
+        try await withToolHost(.chatGPT) { workspace, peer, target, initial, offer, proofs in
+            let id = peer.chat.id
+            let options: ContextOptions
+            var selection = target.initialSelection(initial.revision)
+            if history {
+                (options, selection) = try browseFixture(workspace, peer, target, initial, offer, single: true)
+            } else {
+                options = initial
+                selection.chooseAgentTools(offer, web: true, terminal: false)
+                workspace.turnSelections[id] = selection
+            }
+            let unconfirmed = await workspace.send(text, in: id, modelID: peer.model.id, approveCloud: true)
+            #expect(!unconfirmed && peer.initialBodies.isEmpty && proofs.calls.isEmpty)
+            let approval = try reviewed(text, in: workspace, peer: peer, target: target, options: options)
+            let accepted = await workspace.send(text, in: id, modelID: peer.model.id, approveCloud: true, approval: approval)
+            try #require(accepted && peer.initialBodies.count == 1 && proofs.calls.count == 1)
+            struct Wire: Decodable {
+                let text: String
+                let expectedRoute: ChatModelRoute
+                let selection: TurnSelection
+            }
+            let body = try AppJSON.decoder().decode(Wire.self, from: peer.initialBodies[0])
+            #expect(body.text.utf8.elementsEqual(text.utf8))
+            #expect(body.expectedRoute == target.route)
+            #expect(body.selection.agentTools == selection.agentTools)
+            #expect(body.selection.chatBrowse == selection.chatBrowse)
+            #expect(body.selection.subagents != true)
+            #expect(body.selection.agentTools?.terminal != true)
+            await workspace.cancel(peer.task.id)
+        }
+    }
+
     @Test func agentToolRequiresVerifiedLocalLease() async throws {
         for (local, loopback) in [(false, true), (true, false)] {
             try await withToolHost(local: local, loopback: loopback) { workspace, peer, target, options, offer, proofs in

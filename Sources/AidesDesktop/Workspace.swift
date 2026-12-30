@@ -1439,7 +1439,7 @@ final class Workspace {
             throw ServerError.response(status: 409, message: ChatComparisonReview.changed)
         }
         let localSolo = try await localSoloAction(session, chat: chat, source: source, input: input)
-        try checkProcessing(input.text, route: input.expectedRoute, thisMacOnly: thisMacOnly)
+        try checkProcessing(route: input.expectedRoute, thisMacOnly: thisMacOnly)
         var body = input
         body.requestID = attempt.requestID
         if let agentTools {
@@ -1609,16 +1609,12 @@ final class Workspace {
                      "草稿已保留。请在这台 Mac 的本地工作区使用本机模型。")
     }
 
-    func processingIssue(_ text: String, provider: ProviderKind, thisMacOnly: Bool = false) -> String? {
-        if thisMacOnly && !runsOnThisMac(provider) { return locationConflict }
-        guard CloudDeliveryRestriction.preventsSubmission(of: text, to: provider, localHost: isLocalMode)
-        else { return nil }
-        return ccText("Draft kept. Check where this message can be processed or use a local model on this Mac.",
-                      "草稿已保留。请核对允许处理这条消息的位置，或使用这台 Mac 上的本地模型。")
+    func processingIssue(provider: ProviderKind, thisMacOnly: Bool = false) -> String? {
+        thisMacOnly && !runsOnThisMac(provider) ? locationConflict : nil
     }
 
-    private func checkProcessing(_ text: String, route: ChatModelRoute, thisMacOnly: Bool) throws {
-        if let issue = processingIssue(text, provider: route.kind, thisMacOnly: thisMacOnly) {
+    private func checkProcessing(route: ChatModelRoute, thisMacOnly: Bool) throws {
+        if let issue = processingIssue(provider: route.kind, thisMacOnly: thisMacOnly) {
             throw ServerError.response(status: 400, message: issue)
         }
     }
@@ -1638,7 +1634,7 @@ final class Workspace {
                   let chat = state.chats.first(where: { $0.id == id }),
                   !nameDrafts.contains(id), turnSelections[id] == nil, projectSelections[id] == nil, files.targets[id] == nil,
                   target.current(in: self) else { throw changed }
-            try checkProcessing(message, route: target.route, thisMacOnly: thisMacOnly)
+            try checkProcessing(route: target.route, thisMacOnly: thisMacOnly)
             guard ModelContent.classify(message) == .ordinary else {
                 throw ServerError.response(status:400, message:L10n.text("Follow-ups are unavailable for this task or message."))
             }
@@ -1671,7 +1667,7 @@ final class Workspace {
                 attempt.editor = homeDraft
                 homeDraft?.pending = attempt.id
             }
-            try checkProcessing(message, route: target.route, thisMacOnly: thisMacOnly)
+            try checkProcessing(route: target.route, thisMacOnly: thisMacOnly)
             let body = target.request(attempt.id, mode:mode, text:message, review:review)
             pendingFollowUps[id] = attempt
             do {
@@ -1724,7 +1720,7 @@ final class Workspace {
                 throw ChatModelProblem.changed
             }
             let thisMacOnly = approval?.thisMacOnly == true
-            try checkProcessing(message, route: route, thisMacOnly: thisMacOnly)
+            try checkProcessing(route: route, thisMacOnly: thisMacOnly)
             let staged = turnSelections[source]
             let comparison = approval?.comparison
             let whole = approval?.whole

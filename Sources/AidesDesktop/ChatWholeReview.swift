@@ -58,23 +58,19 @@ struct ChatWholeReview: Identifiable {
     let approval: ChatSubmissionApproval
     let baseline: ChatReviewBaseline
     let recipient: String
+    let localHost: Bool
     let withheldRanges: [Range<String.Index>]
     let displayed: String
 
     init?(guardID: UUID?, original: String, target: ChatTurnTarget, approval: ChatSubmissionApproval,
           selection: TurnSelection?, recipient: String, localHost: Bool, previouslyWithheld: [Int] = []) {
         guard let guardID, !original.trimmed.isEmpty, approval.comparison == nil, approval.whole == nil, approval.shared == nil,
-              approval.draft == nil, !ModelInputAudience.isRestricted(original, planning: false),
-              target.permitsOriginal(original, localHost: localHost) else { return nil }
+              approval.draft == nil else { return nil }
         if var remainder = selection {
-            if remainder.subagents == true, case .direct = ChatCheckReview(original) {
-                // A refusal may open an explicit direct review. It never
-                // approves sending or silently drops any selected material.
-                remainder.subagents = nil
-            }
             remainder.lookup = false
             guard remainder.compatibleWithMessageOnly else { return nil }
         }
+        self.localHost = localHost
         self.guardID = guardID
         self.original = original
         let display = original.trimmed
@@ -101,6 +97,7 @@ struct ChatWholeReview: Identifiable {
 
 struct ChatWholeGrant: Equatable {
     private let reviewID: UUID
+    private let localHost: Bool
     let guardID: UUID
     private let target: ChatTurnTarget
     private let baseline: ChatReviewBaseline
@@ -116,6 +113,7 @@ struct ChatWholeGrant: Equatable {
         let selection = review.target.messageOnlySelection(options.revision)
         guard options.supportsMessageOnly == true, review.target.accepts(selection, in: options) else { return nil }
         reviewID = review.id
+        localHost = review.localHost
         guardID = review.guardID
         target = review.target
         baseline = review.baseline
@@ -142,7 +140,7 @@ struct ChatWholeGrant: Equatable {
               workspace.canUseMessageOnly(in: source, attached: attached),
               workspace.canUseMessageOnly(in: chat, attached: attached),
               messageDigest == ChatComparisonReview.digest(text),
-              !CloudDeliveryRestriction.preventsSubmission(of: text, to: route.kind, localHost: workspace.isLocalMode),
+              localHost == workspace.isLocalMode,
               let room = workspace.state.chats.first(where: { $0.id == chat }),
               room.projectID == target.project, room.archivedAt == nil else { return false }
         let area = room.projectID.flatMap { id in workspace.state.projects.first { $0.id == id }?.areaID } ?? room.areaID

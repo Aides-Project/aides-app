@@ -118,8 +118,7 @@ struct ChatAgentToolReview: Identifiable {
               target.accepts(selection, in: options),
               let offer = selection.approvedHostOffer(for: target, in: workspace, options: options),
               workspace.canUseMessageOnly(in: target.chatID, attached: attached),
-              let profile = workspace.state.chatModels.first(where: { $0.id == target.route.modelID }),
-              target.permitsOriginal(original, localHost: true) else { return nil }
+              let profile = workspace.state.chatModels.first(where: { $0.id == target.route.modelID }) else { return nil }
         self.original = original
         self.approval = approval
         if let grant = selection.chatBrowse, let ranges = target.reviewedChats(grant, in: workspace.state) {

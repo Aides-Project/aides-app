@@ -1,24 +1,35 @@
 import CryptoKit
 import Foundation
 
+/// The same file can be reviewed again with a corrected local selection.
+package struct MaterialSelectionError: LocalizedError, Sendable {
+    package let errorDescription: String?
+    package init(_ message: String) { errorDescription = message }
+}
+
 /// A choice on the requesting device. No URL, path or reusable file grant
 /// crosses the attachment boundary. Nonempty ranges are strict, never hints.
 package struct MaterialOptions: Sendable {
     package enum Stage: Sendable { case image, text, captions, speech, frames }
     package var progress: @Sendable (Stage) -> Void = { _ in }
+    /// Local search terms entered in the file picker. The message itself is
+    /// never passed to a reader. Only its estimated cost affects the budget.
     package let query: String
     package let range: String
     package let pixels: Bool
-    let focusRows: Bool
+    let tableIDs: String
+    let wholeImage: Bool
+    let sampleRecording: Bool
     package let language: String
-    private let incompleteDraft: Bool
     private let remaining: Int
     package init(query: String, range: String = "", pixels: Bool = false, language: String = "en-US",
-                 contextLength: Int? = nil, existing: [ChatFileAttachment] = [], focusRows: Bool = true) {
-        self.query = String(query.prefix(800))
-        incompleteDraft = query.count > 800
-        self.focusRows = focusRows && query.count <= 800
+                 contextLength: Int? = nil, existing: [ChatFileAttachment] = [], draftCost: Int? = nil,
+                 tableIDs: String = "", wholeImage: Bool = false, sampleRecording: Bool = false) {
         self.range = range.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.query = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.tableIDs = tableIDs.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.wholeImage = wholeImage
+        self.sampleRecording = sampleRecording
         self.pixels = pixels
         self.language = language
         // Share the receiver's input and output accounting. Its exact template,
@@ -27,7 +38,7 @@ package struct MaterialOptions: Sendable {
             total + (file.image == nil ? ContextPurpose.estimatedCost(file.text ?? file.entries?.joined(separator:"\n") ?? "") : 1024)
         }
         remaining = ContextPurpose.reply.inputLimit(contextLength:contextLength, local:true) -
-            ContextPurpose.estimatedCost(query) - used - 960
+            max(0, draftCost ?? ContextPurpose.estimatedCost("")) - used - 960
     }
 
     package func previewBytes(images: Int = 0) throws -> Int {
@@ -52,8 +63,31 @@ package struct MaterialOptions: Sendable {
         return numbers.sorted()
     }
 
-    func requireCompleteScope() throws {
-        if range.isEmpty && incompleteDraft { throw MaterialRange.manual }
+    package func validate(for kind: SelectedMaterial.Kind) throws {
+        switch kind {
+        case .pdf, .text, .subtitles:
+            guard !range.isEmpty || !query.isEmpty else {
+                throw MaterialSelectionError("Enter a range or search terms.")
+            }
+            guard range.isEmpty || query.isEmpty else {
+                throw MaterialSelectionError("Clear the search terms to use the range, or clear the range to search.")
+            }
+            guard query.count <= 800 else {
+                throw MaterialSelectionError("Enter up to 800 characters to search this file.")
+            }
+        case .audio, .video:
+            guard range.isEmpty == sampleRecording else {
+                throw MaterialSelectionError("Enter a time or select sampling, but not both.")
+            }
+        case .image:
+            guard [wholeImage, !range.isEmpty, !tableIDs.isEmpty].count(where: { $0 }) == 1 else {
+                throw MaterialSelectionError("Choose one option for this image. Enter a region, enter table IDs, or select the whole image.")
+            }
+            if !tableIDs.isEmpty {
+                guard !pixels else { throw MaterialSelectionError("Table IDs require recognized text only.") }
+                _ = try SelectedMaterial.identifiers(tableIDs)
+            }
+        }
     }
 }
 
@@ -109,7 +143,7 @@ package enum SelectedMaterial {
         return ChatImageSnapshot.supports(url) ? .image : .text
     }
 
-    static let rangeError = StorageError("Invalid or excessive range. Choose a shorter range within the file.")
+    static let rangeError = MaterialSelectionError("Invalid or excessive range. Choose a shorter range within the file.")
     static let narrow = StorageError("The selection is too long. Select fewer pages, lines or a shorter time range.")
     static let unsupported = StorageError("Use a PDF, a UTF-8 text export, or a connected format reader.")
     static let textFormats: Set<String> = ["txt", "md", "csv", "tsv", "markdown", "log", "json", "jsonl", "rst"]
@@ -125,7 +159,7 @@ package enum SelectedMaterial {
         try Task.checkCancellation()
         let ext = url.pathExtension.lowercased()
         let type = kind(url)
-        if type != .text && type != .image { try options.requireCompleteScope() }
+        try options.validate(for: type)
         guard type != .text || textFormats.contains(ext) else { throw unsupported }
         let start = Date()
         let limit: Int = switch type {

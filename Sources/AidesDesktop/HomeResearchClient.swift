@@ -2,6 +2,13 @@ import AidesCore
 import Foundation
 import Observation
 
+// Older hosts can reject a preview or a confirmation under these notices.
+// Never infer the outcome on the client or retry a different route.
+private enum LegacyResearchNotice {
+    static let audience = "Remove restricted notes before comparing these messages."
+    static let planning = "Review the full question before sharing it with the comparison planner."
+}
+
 @MainActor
 struct HomeResearchAPI {
     let preview: @MainActor (HomeResearchProposal) async throws -> HomeResearchReview
@@ -89,7 +96,6 @@ final class HomeResearchDraft {
         didSet {
             if !question.utf8.elementsEqual(oldValue.utf8) {
                 if !question.trimmed.utf8.elementsEqual(oldValue.trimmed.utf8) {
-                    restrictedQuestion = false
                     hostRejectedRecipients = false
                 }
                 edit()
@@ -121,13 +127,9 @@ final class HomeResearchDraft {
     private(set) var review: HomeResearchReview?
     // Keep a host-only restriction on the unchanged question even if the user
     // reselects a source, edits the search or switches delegation off.
-    private var restrictedQuestion = false
     private var hostRejectedRecipients = false
     var audienceConflict: Bool {
-        guard comparing && page == .compose else { return false }
-        if hostRejectedRecipients { return true }
-        if let comparisonDraft { return comparisonDraft.block == .recipient }
-        return restrictedQuestion
+        comparing && page == .compose && hostRejectedRecipients
     }
     private var otherFailure: String?
     private(set) var failure: String? {
@@ -253,11 +255,7 @@ final class HomeResearchDraft {
             subagents = .v2
             comparisonDraft = ComparisonDraft(question: question, originals: selection(in: workspace).map(\.text), mode: .home)
         }
-        if blocked || CloudDeliveryRestriction.applies(to: question.trimmed) {
-            requireLocalProcessing()
-        } else if !enabled, HomeComparisonAudience.isRestricted(question.trimmed, planning: false) {
-            restrictedQuestion = true
-        }
+        if blocked { requireLocalProcessing() }
     }
 
     func updateComparisonDraft(_ value: ComparisonDraft, id: UUID, in workspace: Workspace) {
@@ -334,11 +332,7 @@ final class HomeResearchDraft {
     func useWholeDraft(in workspace: Workspace) {
         guard needsSharingChoice, !busy, pending == nil, presented, current(in: workspace),
               page == .compose, !comparing else { return }
-        guard !CloudDeliveryRestriction.applies(to: question.trimmed) else {
-            requireLocalProcessing()
-            return
-        }
-        guard !restrictedQuestion, !HomeComparisonAudience.isRestricted(question.trimmed, planning: false) else {
+        guard !hostRejectedRecipients else {
             failure = L10n.text("Remove text that cannot be shared with the main model before reviewing the full draft.")
             return
         }
@@ -380,7 +374,6 @@ final class HomeResearchDraft {
                   source.kind == .message, source.position == MessageRole.user.rawValue,
                   source.version >= 0, !source.fingerprint.isEmpty, !source.signature.isEmpty, !source.localOnly,
                   (1...4096).contains(material.text.utf8.count), !material.text.trimmed.isEmpty,
-                  !CloudDeliveryRestriction.applies(to: material.text),
                   case .ordinary = ModelContent.classify(material.text) else { return false }
             return material.destination(in: workspace.state) != nil
         }
@@ -536,16 +529,13 @@ final class HomeResearchDraft {
         guard current(in: workspace), proposal.workspaceID == lease?.workspaceID,
               proposal.chatID == chatID, proposal.modelID == modelID,
               !needsSharingChoice, proposal.subagents == subagents, matchesDelivery(proposal.delivery, in: workspace),
-              !CloudDeliveryRestriction.applies(to: question.trimmed),
-              !CloudDeliveryRestriction.applies(to: proposal.question),
               proposal.question.utf8.elementsEqual((proposal.delivery?.question(for: .answer) ?? question.trimmed).utf8),
               let chat = workspace.state.researchChat(chatID),
               chat.title.utf8.elementsEqual(value.chatTitle.utf8),
               value.route == workspace.state.researchRoute(modelID),
               value.preferenceRevision == workspace.state.settings.preferenceRevision else { return false }
         if !comparing { return proposal.sources == nil && value.materials == nil }
-        guard !audienceConflict, proposal.delivery != nil ||
-            !HomeComparisonAudience.isRestricted(proposal.question, planning: false) else { return false }
+        guard !audienceConflict else { return false }
         let expected = selection(in: workspace)
         guard expected.count == 2, proposal.sources == expected.map(\.source),
               let materials = value.materials, materials.count == expected.count,
@@ -591,10 +581,9 @@ final class HomeResearchDraft {
     }
 
     private func requireAudienceChange(scoped: Bool) {
-        // A refusal from a newer host can't be resolved by changing an
+        // A host refusal can't be resolved by changing an
         // unrelated picker, withholding another part or toggling planning.
         hostRejectedRecipients = true
-        restrictedQuestion = true
         if scoped {
             delegationConflict = true
             failure = L10n.text("No model request was sent. Review who can see each part and remove anything that cannot be sent to the main model.")
@@ -604,10 +593,6 @@ final class HomeResearchDraft {
     func prepare(in workspace: Workspace) async {
         guard canPrepare(in: workspace), let chatID, let modelID, let lease,
               let api = workspace.home.researchAPI(for: lease), allowsPreview(question.trimmed) else { return }
-        guard !CloudDeliveryRestriction.applies(to: question.trimmed) else {
-            requireLocalProcessing()
-            return
-        }
         let delivery = selectedDelivery(in: workspace)
         guard subagents == nil || delivery != nil else { return }
         let submitted = delivery?.question(for: .answer) ?? question.trimmed
@@ -619,20 +604,7 @@ final class HomeResearchDraft {
             let questions = [submitted, delivery.question(for: .first), delivery.question(for: .second)]
             for text in questions + delivery.conditions.map(\.text) {
                 guard allowsPreview(text) else { return }
-                guard !CloudDeliveryRestriction.applies(to: text) else {
-                    requireLocalProcessing()
-                    return
-                }
             }
-        }
-        if let delivery, restrictedQuestion {
-            guard !hostRejectedRecipients, comparisonDraft?.requiresWithholding == true,
-                  delivery.conditions.isEmpty else { return }
-        }
-        if comparing, delivery == nil, HomeComparisonAudience.isRestricted(submitted, planning: false) {
-            failure = nil
-            restrictedQuestion = true
-            return
         }
         let selected = selection(in: workspace)
         if comparing && !valid(selected, destination: chatID, in: workspace) {
@@ -672,11 +644,11 @@ final class HomeResearchDraft {
                     requireLocalProcessing()
                     return
                 }
-                if input.subagents != nil, case ServerError.response(422, HomeComparisonAudience.planningNotice) = error {
+                if input.subagents != nil, case ServerError.response(422, LegacyResearchNotice.planning) = error {
                     requireDirectReview()
                     return
                 }
-                if comparing, case ServerError.response(422, HomeComparisonAudience.notice) = error {
+                if comparing, case ServerError.response(422, LegacyResearchNotice.audience) = error {
                     requireAudienceChange(scoped: delivery != nil)
                     return
                 }
@@ -776,13 +748,12 @@ final class HomeResearchDraft {
                     requireScopedHost()
                     return
                 }
-                let blocksPlan = value.proposal.subagents != nil && message == HomeComparisonAudience.planningNotice
-                if status == 422, message == HomeComparisonAudience.notice || blocksPlan,
+                let blocksPlan = value.proposal.subagents != nil && message == LegacyResearchNotice.planning
+                if status == 422, message == LegacyResearchNotice.audience || blocksPlan,
                    let reviewedScope, reviewedScope == searchScope(in: workspace),
                    question.utf8.elementsEqual(originalQuestion.utf8),
                    let materials = value.materials, materials.count == 2,
                    valid(materials, destination: value.proposal.chatID, in: workspace) {
-                    // A newer host can detect a restriction this client missed.
                     // Restore the selection only while the original lease and versions match.
                     scope = reviewedScope
                     chosen = materials

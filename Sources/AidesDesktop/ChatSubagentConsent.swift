@@ -35,8 +35,8 @@ struct ChatSubagentConsent: View {
     }
 
     static var finalReview: String {
-        ccText("Before sending, review who receives each part. If separate materials aren’t detected, review the whole message or go back to edit it. Tool permissions and approval rules stay the same.",
-               "发送前还要复核每段发给谁。若未识别出可分开的材料，可核对整条消息或返回编辑。工具权限和审批规则不变。")
+        ccText("For two originals, start separate lines with I1: and I2: and review recipients for each part. Otherwise review the full message or go back to edit it. Tool permissions and approval rules stay the same.",
+               "两份原文请分行用 I1: 和 I2: 开头，发送前复核每段发给谁。未分段时可核对整条消息或返回编辑。工具权限和审批规则不变。")
     }
 
     var body: some View {

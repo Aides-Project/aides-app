@@ -23,7 +23,8 @@ enum MaterialMedia {
     }
 
     static func selection(_ options: MaterialOptions) throws -> MaterialTime? {
-        let interval = try MaterialTime.selection(options.range,question:options.query)
+        try options.validate(for: .audio)
+        let interval = try MaterialTime.selection(options.range)
         if let interval, ((interval.end-interval.start)*1000).rounded() > 120_000 {
             throw SelectedMaterial.narrow
         }
