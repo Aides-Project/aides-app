@@ -18,9 +18,9 @@ struct LookupLimitsTests {
         }
     }
 
-    @Test func automaticRecallReservesRoomForOneFullBatch() {
-        #expect(LookupLimits.prefetchReads == 3)
-        #expect(LookupLimits.prefetchReads + LookupLimits.batchSize.upperBound == 6)
+    @Test func fixedReadCeilingAllowsTwoFullBatches() {
+        #expect(LookupLimits.readsPerAttempt == 6)
+        #expect(LookupLimits.batchSize.upperBound * 2 == LookupLimits.readsPerAttempt)
         #expect(!LookupLimits.permitsCall(after: -1))
         #expect(!LookupLimits.permitsRead(after: -1))
         let now = ContinuousClock.now
