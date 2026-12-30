@@ -118,7 +118,7 @@ struct SubscriptionGuideScopeTests {
             }.map(\.binding.id)
             #expect(keys.count == offers.count)
             #expect(!keys.contains(other.connector))
-            if [.otherOnly,.opposite,.ambiguousBindings].contains(variation) {
+            if [.otherOnly,.both,.opposite,.ambiguousBindings].contains(variation) {
                 #expect(offers.isEmpty)
                 var reopened = try await open(claim,recovering:true)
                 try await reopened.restore(try turn.evidence(),latest:latest)
@@ -148,8 +148,10 @@ struct SubscriptionGuideScopeTests {
             #expect(rows.allSatisfy { $0.1["binding"]?.uuid == target })
             for (_,row) in rows {
                 let page = try AppJSON.decoder().decode(RealComponentFixture.Page.self,from:Data(row.field("preview").utf8))
-                if checking { #expect(page.ids == (variation == .absent ? [] : [table.ids[0]])) }
-                else { #expect(page.ids == (hasTwin ? ["OTHER"] : Array(table.ids.prefix(2)))) }
+                #expect(page.ids.isEmpty)
+                #expect(page.items.allSatisfy { $0.objectValue?.count == 1 && $0["title"] != nil })
+                if checking { #expect(page.titles == (variation == .absent ? [] : [literal])) }
+                else if !hasTwin { #expect(page.titles == Array(table.titles.prefix(2))) }
             }
             if !shouldRevoke {
                 let bytes = try AppJSON.encoder().encode(turn.evidence())
@@ -162,27 +164,18 @@ struct SubscriptionGuideScopeTests {
                 let titles = page.items.compactMap { $0["title"]?.text }
                 let references = reply.input.blocks.filter { $0.kind == .reference }
                 #expect(references.count == 1)
-                #expect(!reply.input.blocks.contains { $0.text == recovered })
-                if checking {
-                    #expect(restored.missingCount == 0 && reply.unresolved == 0)
-                    #expect(references.first?.text == (variation == .absent ? #"{"matched":false}"# : #"{"matched":true}"#))
-                    // A stale value or unverified page must never become a
-                    // positive/negative answer or a fallback raw preview.
-                    let list = try #require(turn.catalog.operations.first { $0.binding.id == target })
-                    let predicate = try #require(RecordRestriction(question,direct:question,operations:[list]))
-                    let record = try saved.checked(for:turn.request)
-                    var evidence = try #require(record.operations.first { $0.operation == .read_operation })
-                    let view = CloudListView.presence(predicate)
-                    let missing = #"{"evidence":"incomplete"}"#
-                    let truncated = try view.render(evidence,text:recovered + " ",op:list,planning:false)
-                    #expect(truncated == missing)
-                    evidence.titleRestriction = nil
-                    let unverified = try view.render(evidence,text:recovered,op:list,planning:true)
-                    #expect(unverified == missing)
-                } else {
-                    let visible = try JSONDecoder().decode([String:[String]].self,from:Data(try #require(references.first).text.utf8))
-                    #expect(!titles.isEmpty && visible == ["titles":titles])
-                }
+                #expect(references.first?.text == recovered)
+                #expect(page.ids.isEmpty && titles == page.titles)
+                #expect(references.first?.text.contains("2027-04-") == false)
+                let record = try saved.checked(for:turn.request)
+                let evidence = try #require(record.operations.first { $0.operation == .read_operation })
+                #expect(evidence.target?.id == target && evidence.titleRestriction != nil)
+                var missing = evidence
+                missing.titleRestriction = nil
+                let stale = try VerifiedEvidence(turn.request,consulted:turn.consulted,operations:[missing])
+                var unbound = try await open(claim,recovering:true)
+                try await unbound.restore(stale,latest:latest)
+                #expect(unbound.verifiedIDs.isEmpty && unbound.needsReplacementRead)
                 #expect(await latest().agentReceipts(claim.run.id).count == 1)
                 print("\(prefix) restored=true")
             }
