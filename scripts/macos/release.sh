@@ -10,13 +10,13 @@ fi
 required=(AIDES_UPDATE_PUBLIC_KEY AIDES_SPARKLE_PRIVATE_KEY)
 case "${AIDES_RELEASE_CHANNEL:-production}" in
     github)
-        [[ "${2#v}" == 0.8.6 && "$3" -gt 23 ]] || { echo 'GitHub requires 0.8.6 and build > 23.' >&2; exit 1; }
+        [[ "${2#v}" == 0.9.0 && "$3" -gt 24 ]] || { echo 'GitHub requires 0.9.0 and build > 24.' >&2; exit 1; }
         export AIDES_CODESIGN_IDENTITY=- AIDES_NOTARIZE=0
         export AIDES_UPDATE_FEED_URL=https://github.com/Aides-Project/aides-app/releases/latest/download/appcast.xml
         ;;
     production)
-        if [[ "${2#v}" == 0.8.6 && "$3" -le 23 ]]; then
-            echo 'Aides 0.8.6 requires a build newer than 0.8.5 (23).' >&2
+        if [[ "${2#v}" == 0.9.0 && "$3" -le 24 ]]; then
+            echo 'Aides 0.9.0 requires a build newer than 0.8.6 (24).' >&2
             exit 64
         fi
         required+=(AIDES_DEVELOPER_ID_P12 AIDES_DEVELOPER_ID_PASSWORD AIDES_CODESIGN_IDENTITY
