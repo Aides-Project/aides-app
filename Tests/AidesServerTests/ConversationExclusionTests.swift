@@ -57,7 +57,12 @@ struct ConversationExclusionTests {
         let allow = mode != .messageOnly
         choice.lookup = mode == .lookupOn
         if !allow { choice.messageOnly = true }
-        let claim = try await chat.submit(question, peer: true, selection: mode == .ordinary ? nil : choice)
+        let input = NewMessage(text: question, modelID: f.model.id, approveCloud: false,
+            cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
+            toolkitResourceID: nil, toolkitMailAccountID: nil, selection: mode == .ordinary ? nil : choice,
+            expectedRoute: ChatModelRoute(f.model, in: snapshot.app), requestID: UUID())
+        _ = try await f.service.message(in: f.chat.id, input: input, deviceID: f.peer)
+        let claim = try #require(try await f.service.store.claimQueuedReply())
         let live = await f.service.store.snapshot()
         let pin = try #require(live.context.requests[claim.run.id])
         let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: live)

@@ -245,7 +245,11 @@ struct AboutMeOutboundTests {
             @Sendable func capture(_ request: URLRequest) async throws -> String {
                 let rows = await service.store.snapshot().agentReceipts(claim.run.id)
                 for (id, row) in rows {
-                    #expect(row["binding"]?.uuid == connector && row["status"] == .string("ok"))
+                    #expect(row["binding"]?.uuid == connector)
+                    #expect(row["status"] == .string("excerpt"))
+                    let preview = try #require(row["preview"]?.stringValue)
+                    #expect(row["resultDigest"] == .string(LocalImport.digest(Data(preview.utf8))))
+                    #expect(preview.contains("PublicHazelRow") && !preview.contains("PrivateWillowField"))
                     _ = observed.withLock { $0.insert(id) }
                 }
                 let data = try #require(request.httpBody)
