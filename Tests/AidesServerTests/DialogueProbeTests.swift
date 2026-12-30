@@ -7,7 +7,7 @@ import Testing
 
 /// Only a request BODY can cross this local test boundary. No transport,
 /// authorization headers, signing keys or opaque source handles are exported.
-private struct ProbeExchange: Sendable {
+struct ProbeExchange: Sendable {
     struct Proposal: Codable {
         let requestSHA256, text: String
         let inputTokens, outputTokens: Int
@@ -49,15 +49,11 @@ private struct ProbeExchange: Sendable {
         }) else { throw ProbeFailure.payload }
     }
 
-    func respond(to data: Data, input: ModelContext, step: Int) async throws -> Data {
-        try inspect(data,input:input)
+    static func exchange(data:Data,request:URL,proposal:URL,script:String?) async throws -> Proposal {
         let digest = LocalImport.digest(data)
-        let request = file(step,"request"), proposal = file(step,"proposal")
         try data.write(to:request,options:.withoutOverwriting)
-        if let scripts {
-            guard scripts.indices.contains(step) else { throw ProbeFailure.proposal }
-            // Scripted costs test accounting, not a tokenizer measurement.
-            let scripted = Proposal(requestSHA256:digest,text:scripts[step],inputTokens:11,outputTokens:7)
+        if let script {
+            let scripted = Proposal(requestSHA256:digest,text:script,inputTokens:11,outputTokens:7)
             try JSONEncoder().encode(scripted).write(to:proposal,options:.withoutOverwriting)
         }
         let deadline = ContinuousClock.now.advanced(by:.seconds(600))
@@ -72,6 +68,14 @@ private struct ProbeExchange: Sendable {
         guard value.requestSHA256 == digest, (1...32768).contains(value.text.utf8.count),
               (0...1_000_000).contains(value.inputTokens), (0...1_000_000).contains(value.outputTokens)
         else { throw ProbeFailure.proposal }
+        return value
+    }
+
+    func respond(to data: Data, input: ModelContext, step: Int) async throws -> Data {
+        try inspect(data,input:input)
+        if let scripts, !scripts.indices.contains(step) { throw ProbeFailure.proposal }
+        let value = try await Self.exchange(data:data,request:file(step,"request"),
+                                            proposal:file(step,"proposal"),script:scripts?[step])
         let message: [String:Any] = ["type":"message", "role":"assistant",
                                     "content":[["type":"output_text","text":value.text]]]
         let response: [String:Any] = ["status":"completed","output":[message],
@@ -93,6 +97,7 @@ private struct ProbeFrame: Codable {
 private struct ProbeReport: Codable {
     var frames = [ProbeFrame]()
     var answer: String?
+    var local: ProbeScopeDecision?
     var stage = "input"
     var stopped: String?
 }
@@ -166,11 +171,26 @@ struct DialogueProbeTests {
         return ContextPlan(purpose:.reply,input:input,trace:trace,dependencies:deps)
     }
 
-    private static func run(_ story: ProbeStory, in folder: URL) async -> ProbeReport {
+    private static func run(_ fixture: ProbeStory, in folder: URL) async -> ProbeReport {
         var report = ProbeReport()
         let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:root) }
         do {
+            var draft = fixture
+            if fixture.grant.localFirst || fixture.senderReview != nil {
+                report.stage = "sender"
+                guard fixture.grant.localFirst, let approval = fixture.senderReview,
+                      fixture.lookup != false, !fixture.ask.isEmpty, fixture.ask.utf8.count <= 4096
+                else { throw ProbeFailure.approval }
+                let decision = try await ProbeSender.propose(fixture.ask,approval:approval,folder:folder)
+                report.local = decision
+                draft.checkedScope = decision
+                if decision.scope == .review || decision.scope == .none {
+                    report.stage = decision.scope == .review ? "reviewRequired" : "noChat"
+                    throw ProbeFailure.approval
+                }
+            }
+            let story = draft
             _ = try story.range()
             let window = story.window ?? 32768
             guard (4096...131072).contains(window) else { throw ProbeFailure.input }
@@ -327,7 +347,7 @@ struct DialogueProbeTests {
             throw ProbeFailure.limit
         } catch {
             report.stopped = (error as? ProbeFailure)?.rawValue ?? String(describing:type(of:error))
-            if story.scripts != nil, ProcessInfo.processInfo.environment["AIDES_DIALOGUE_PROBE"] == nil {
+            if fixture.scripts != nil, ProcessInfo.processInfo.environment["AIDES_DIALOGUE_PROBE"] == nil {
                 print("Offline probe stopped",report.stage,report.stopped ?? "unknown")
             }
             return report
@@ -479,6 +499,53 @@ struct DialogueProbeTests {
             let wire = String(decoding:data,as:UTF8.self)
             #expect(!wire.contains("amber"))
             if i == 2 { #expect(wire.contains("Too large")) }
+        }
+    }
+
+    @Test func senderAdviceIsOnlyANarrowerCeiling() async throws {
+        let question = "Which option did I settle on?"
+        let askDigest = LocalImport.digest(Data(question.utf8))
+        let turns = (1...10).map { ["Private pair \($0)","OK."] }
+        let grant = ProbeStory.Grant(version:"synthetic-chat-v3",first:3,last:10,
+                                     lastPairs:5,fromDay:nil,throughDay:nil)
+        let scripts = [#"{"action":"all"}"#,"done"]
+        let last = #"{"scope":"last","count":2,"excludeProjectMemory":true}"#
+        let ordinary = #"{"scope":"ordinary","count":null,"excludeProjectMemory":false}"#
+        let invalid = #"{"scope":"ordinary","count":1,"excludeProjectMemory":false}"#
+        let review = #"{"scope":"review","count":null,"excludeProjectMemory":false}"#
+        let none = #"{"scope":"none","count":null,"excludeProjectMemory":true}"#
+        for (answer,digest,stage,limit) in [
+            (ordinary,askDigest,"complete",5),(last,askDigest,"complete",2),
+            (review,askDigest,"reviewRequired",0),(none,askDigest,"noChat",0),
+            (invalid,askDigest,"sender",0),(ordinary,"stale","sender",0)
+        ] {
+            let folder = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+            try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:false)
+            defer { try? FileManager.default.removeItem(at:folder) }
+            var story = ProbeStory(turns:turns,ask:question,grant:grant,days:nil,
+                                   window:8192,scripts:scripts,revoke:nil,lookup:true)
+            story.senderReview = ProbeSenderGrant(version:"synthetic-sender-v1",device:"sender",
+                model:"qwen3.5-4b-4bit",questionSHA256:digest,proposal:answer)
+            let report = await Self.run(story,in:folder)
+            #expect(report.stage == stage, "\(report.stage) \(report.stopped ?? "")")
+            let sender = folder.appending(path:"sender.request.json")
+            if digest == askDigest {
+                let raw = try String(contentsOf:sender,encoding:.utf8)
+                #expect(!raw.contains("Private pair") && raw.contains(question))
+            } else {
+                #expect(!FileManager.default.fileExists(atPath:sender.path))
+            }
+            if limit == 0 {
+                #expect(report.frames.isEmpty)
+                #expect(!FileManager.default.fileExists(atPath:folder.appending(path:"00.request.json").path))
+            } else {
+                #expect(report.frames.count == 2)
+                for frame in report.frames { #expect(frame.positions == Array(1...limit)) }
+                let data = try Data(contentsOf:folder.appending(path:"01.request.json"))
+                let wire = String(decoding:data,as:UTF8.self)
+                #expect(!wire.contains("Private pair \(10-limit)"))
+                #expect(!wire.contains("excludeProjectMemory"))
+            }
         }
     }
 }

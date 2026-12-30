@@ -18,7 +18,8 @@ struct ProbeStory: Decodable, Sendable {
         let lastPairs, fromDay, throughDay: Int?
         // Separate affirmative trial scope. Never inferred from regular
         // lookup, a prior trial, or an unrecognized version.
-        var capacity: Bool { version == "synthetic-chat-v2" }
+        var capacity: Bool { version == "synthetic-chat-v2" || localFirst }
+        var localFirst: Bool { version == "synthetic-chat-v3" }
     }
     let turns: [[String]]
     let ask: String
@@ -28,6 +29,12 @@ struct ProbeStory: Decodable, Sendable {
     let scripts: [String]?
     let revoke: String?
     let lookup: Bool?
+    var senderReview: ProbeSenderGrant?
+    // Excluded from coding keys. Never trust a pre-filled decision.
+    var checkedScope: ProbeScopeDecision? = nil
+    enum CodingKeys: String, CodingKey {
+        case turns,ask,grant,days,window,scripts,revoke,lookup,senderReview
+    }
 
     // Days are synthetic selection metadata, never read from message content
     // or inferred by the model. Missing chronology cannot satisfy a time pin.
@@ -36,6 +43,17 @@ struct ProbeStory: Decodable, Sendable {
               (1...turns.count).contains(grant.first), (grant.first...turns.count).contains(grant.last),
               !ask.isEmpty, turns.allSatisfy({ $0.count == 2 }) else { throw ProbeFailure.approval }
         var lo = grant.first - 1, hi = grant.last
+        guard grant.localFirst == (senderReview != nil), grant.localFirst == (checkedScope != nil)
+        else { throw ProbeFailure.approval }
+        if let checkedScope {
+            switch checkedScope.scope {
+            case .none, .review: throw ProbeFailure.approval
+            case .ordinary: break
+            case .last:
+                guard let count = checkedScope.count else { throw ProbeFailure.proposal }
+                lo = max(lo,turns.count-count)
+            }
+        }
         if let count = grant.lastPairs {
             guard (1...turns.count).contains(count) else { throw ProbeFailure.approval }
             lo = max(lo, turns.count - count)
@@ -111,7 +129,7 @@ struct ProbeDialogue: Sendable {
         let sourceDigest = try TaskBasis.fingerprint(verified.flatMap(\.sources))
         binding = try TaskBasis.fingerprint([task.uuidString,attemptID.uuidString,device.uuidString,chat.uuidString,
             try TaskBasis.fingerprint(story.grant),try TaskBasis.fingerprint(story.days ?? []),
-            try TaskBasis.fingerprint(pin.basis), LocalImport.digest(Data(story.ask.utf8)),sourceDigest])
+            try TaskBasis.fingerprint(story.checkedScope),try TaskBasis.fingerprint(pin.basis), LocalImport.digest(Data(story.ask.utf8)),sourceDigest])
     }
 
     func revalidate(_ story: ProbeStory, state:ServerState) throws {

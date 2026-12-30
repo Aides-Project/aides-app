@@ -38,7 +38,7 @@ def drive(args):
     command[command.index("--filter") + 1] = "DialogueProbeTests/replay"
     data = read(args.case, 16 * 1024 * 1024)
     story = json.loads(data)
-    if story.get("grant", {}).get("version") not in {"synthetic-chat-v1","synthetic-chat-v2"}:
+    if story.get("grant", {}).get("version") not in {"synthetic-chat-v1","synthetic-chat-v2","synthetic-chat-v3"}:
         raise SystemExit("Explicit versioned synthetic chat scope required.")
     args.out.mkdir(mode=0o700)
     with (args.out / "story.json").open("xb") as stream:
@@ -57,7 +57,7 @@ def respond(args):
     cpu_runner().check_private(args.out.lstat(), stat.S_IFDIR | 0o700)
     if (args.out / "result.json").exists():
         raise SystemExit("This trial has ended.")
-    prefix = f"{args.step:02d}"
+    prefix = "sender" if args.step == "sender" else f"{int(args.step):02d}"
     request = read(args.out / (prefix + ".request.json"), 2 * 1024 * 1024)
     json.loads(request)
     digest = sha256(request).hexdigest()
@@ -87,7 +87,7 @@ def main():
     reply = modes.add_parser("respond")
     reply.set_defaults(action=respond)
     reply.add_argument("--out", required=True, type=Path)
-    reply.add_argument("--step", type=int, required=True, choices=range(4))
+    reply.add_argument("--step", required=True, choices=["sender", "0", "1", "2", "3"])
     reply.add_argument("--request-sha256", required=True)
     reply.add_argument("--text-file", required=True, type=Path)
     reply.add_argument("--input-tokens", type=int, default=0)
