@@ -214,3 +214,37 @@ extension HomeScopeCorrectionTests {
         await #expect(throws: (any Error).self) { try await f.service.homeAction(attempt, device: f.owner) }
     }
 }
+
+extension HomeScopeCorrectionTests {
+    @Test func anExplicitRoleChangeStartsItsOwnOrderedListBeforePaging() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        try await nameDevices(f)
+        var chosen = [UUID]()
+        for index in 1...9 {
+            chosen.append(try await queue("Bin \(index)", in: f, from: f.owner, to: f.peer))
+        }
+        _ = try await queue("Wrong origin", in: f, from: f.peer, to: f.peer)
+        _ = try await queue("Wrong target", in: f, from: f.owner, to: f.owner)
+        let before = try await f.service.homeSnapshot(f.owner)
+        let id = UUID()
+        var query = HomeAgentAction(workspaceID: before.workspaceID, action: .ask)
+        query.conversationID = id
+        query.scopeQuery = .start(status: .queued, revision: before.revision)
+        let first = try await f.service.homeAction(query, device: f.owner)
+        try #require(first.nextScopeTurns?[id] == 0)
+        let edit = try request(first, id: id, origin: .device(f.owner), target: .device(f.peer))
+        let filtered = try await f.service.homeAction(edit, device: f.owner)
+        try #require(filtered.nextScopeTurns?[id] == 1)
+        query.scopeQuery = .more(turn: 0, revision: filtered.revision)
+        await #expect(throws: (any Error).self) { try await f.service.homeAction(query, device: f.owner) }
+        query.scopeQuery = .more(turn: 1, revision: filtered.revision)
+        let final = try await f.service.homeAction(query, device: f.owner)
+        let turns = try #require(final.conversations.first?.turns)
+        #expect(turns.count == 3 && final.nextScopeTurns == nil)
+        let members = turns.dropFirst().flatMap { $0.tasks ?? [] }.map(\.chatID)
+        #expect(members == Array(chosen.reversed()))
+        #expect(final.scopeCorrections?[id]?.initial.target == .device(f.peer))
+        #expect(final.scopeCorrections?[id]?.initial.origin == .device(f.owner))
+    }
+}
