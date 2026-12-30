@@ -6,40 +6,28 @@ import Testing
 
 struct PresentationCommitTests {
     private struct Fixture {
-        let model = ModelProfile(name: "Fixture", kind: .mlx, endpoint: "", model: "local", downloadAvailable: true)
+        let model: ModelProfile
         let store: StateStore<ServerState>
         let claim: ClaimedReply
         let plan: ContextPlan
         let answer: CallResult
 
-        init(_ root: URL) throws {
-            let device = PairedDevice(name: "Fixture")
-            let origin = Message("Create an interactive canvas with a slider.", role: .user)
-            var chat = Chat(title: "Fixture", role: .task)
-            chat.messages.append(origin)
-            var state = ServerState()
-            state.workspaceID = UUID()
-            state.contextRevision = 0
-            state.app.devices = [device]
-            state.app.models = [model]
-            state.app.chats = [chat]
-            let run = Run(chatID: chat.id, input: origin, modelID: model.id, authority: .frozen(cutoff: 0))
-            state.runs = [run]
-            var request = ContextRequest(scope: try state.resolve(chat), deviceID: device.id, taskID: run.id,
-                origin: origin.id, modelID: model.id, connectionID: nil, credentialRevision: nil,
-                preferenceRevision: 0, cutoff: 0)
-            try request.freeze(work: run, model: model, in: state)
-            state.context.requests[run.id] = request
-            claim = try #require(try state.claimReply())
-            let input = ModelContext(applicationInstructions: "Respond.", currentMessage: .init(role: .user, text: origin.text))
-            var fitted = ContextPlan(purpose: .reply, input: input, trace: .init())
-            fitted.selectPresentation(for: model)
+        init(_ root: URL) async throws {
+            let source = try LookupFixture(root, question: "Use the selected totals.", file: "Summary.csv",
+                contents: "category,total\nReading,8\nDrawing,5")
+            model = source.model
+            let (session, initial, owner) = try await CanvasInputGrantTests().session(source, export: false, state: source.state)
+            var state = initial
+            claim = owner
+            var turn = session
+            let fitted = try turn.plan(.reply, model: source.model)
             plan = fitted
             let header = try #require(fitted.presentationOffer?.header)
+            let key = try #require(fitted.canvasInput?.key)
             let body = #"""
             {"summary":"Drag the slider to double the number.","blocks":[
               {"kind":"markdown","text":"Double a number"},
-              {"kind":"canvas","fallback":"Number slider","payload":{"version":1,
+              {"kind":"canvas","source":"\#(key)","fallback":"Number slider","payload":{"version":1,
                 "title":"Double","purpose":"Example","summary":"Double a number","interaction":"Move n",
                 "controls":[{"kind":"slider","id":"n","label":"Number","min":0,"max":10,"step":1}],
                 "initialState":{"n":2,"result":4},"script":"if(event)state.n=event.value;state.result=2*state.n;return {state};"}}
@@ -61,7 +49,7 @@ struct PresentationCommitTests {
     @Test func artifactIndexFailureRollsBackUsageJournalAndMessageTogether() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let f = try Fixture(root)
+        let f = try await Fixture(root)
         let before = await f.store.snapshot()
         let prepared = before.prepareReply(claim: f.claim, result: f.answer, plan: f.plan, workspace: root)
         defer { withExtendedLifetime(prepared) {} }
@@ -100,13 +88,13 @@ struct PresentationCommitTests {
         #expect(messages.map(\.id) == [f.claim.origin, f.claim.run.id])
         #expect(messages.last?.text == "Drag the slider to double the number.")
         let blocks = try #require(messages.last?.presentation?.blocks)
-        #expect(blocks.map(\.kind) == ["markdown", "canvas"])
+        #expect(blocks.map(\.kind) == ["markdown", "canvas", "citation"])
         #expect(saved.artifacts.count == 1 && saved.app.metrics.requests == 1)
         #expect(saved.context.traces[f.claim.run.id]?.inputTokens == 8 && saved.app.metrics.outputTokens == 13)
         let record = try #require(saved.artifacts.values.first)
-        #expect(record.messageID == f.claim.run.id && record.chatID == f.claim.chatID && record.ref == blocks.last?.artifact)
+        #expect(record.messageID == f.claim.run.id && record.chatID == f.claim.chatID && record.ref == blocks[1].artifact)
         let object = try ArtifactFiles(directory: root).read(record)
-        #expect(try CanvasDocument.decode(object, validators: .standard).snapshot.basis == .example)
+        #expect(try CanvasDocument.decode(object, validators: .standard).snapshot.basis == .verified)
         let durable = try [saved.workspaceSnapshot()] + Array(saved.workspaceRows().values)
         for bytes in durable {
             let text = String(decoding: bytes, as: UTF8.self)
@@ -119,7 +107,7 @@ struct PresentationCommitTests {
     @Test func fileLostAfterPreparationCommitsOnlyTheSafeSummary() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let f = try Fixture(root)
+        let f = try await Fixture(root)
         let before = await f.store.snapshot()
         let prepared = before.prepareReply(claim: f.claim, result: f.answer, plan: f.plan, workspace: root)
         let workspace = try #require(before.workspaceID)
@@ -130,7 +118,10 @@ struct PresentationCommitTests {
         try await f.commit(prepared)
         let result = try #require(try StateStore<ServerState>.readExisting(directory: root))
         #expect(result.artifacts.isEmpty && result.runs[0].status == .completed)
-        #expect(result.app.chats[0].messages.count == 2 && result.app.chats[0].messages.last?.presentation == nil)
+        #expect(result.app.chats[0].messages.count == 2)
+        let blocks = try #require(result.app.chats[0].messages.last?.presentation?.blocks)
+        #expect(blocks.map(\.kind) == ["markdown", "fallback", "citation"])
+        #expect(blocks.compactMap(\.artifact).isEmpty)
         #expect(result.app.chats[0].messages.last?.text == "Drag the slider to double the number.")
         #expect(result.app.metrics.requests == 1)
     }
@@ -138,7 +129,7 @@ struct PresentationCommitTests {
     @Test func cancelledOrSubstitutedResultsCannotAdoptPreparedFiles() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let f = try Fixture(root)
+        let f = try await Fixture(root)
         var state = await f.store.snapshot()
         let prepared = state.prepareReply(claim: f.claim, result: f.answer, plan: f.plan, workspace: root)
         let other = CallResult(id: f.answer.id, output: .init(text: "Substitute", inputTokens: 8, outputTokens: 13))
