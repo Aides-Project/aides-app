@@ -189,9 +189,23 @@ struct HomeSubagentExchange {
             if session.inputMode == .reviewRequired, proposal.subagents == .v1, proposal.delivery == nil,
                refusal.status == .conflict, refusal.reason == HomeLegacyComparison.notice {
                 reason = .scopedComparisonRequired
+            } else if refusal.status == .badRequest {
+                // Diagnose the exact preview failure, never infer it from a
+                // missing frame or from a failure setting up the two sources.
+                do {
+                    try CloudBoundary.validate(proposal.question)
+                    throw refusal
+                } catch let error as StorageError where error.localizedDescription == refusal.reason {
+                    switch CloudBoundary.classify(proposal.question) {
+                    case .credential: reason = .credentialQuestion
+                    case .sensitive: reason = .protectedQuestion
+                    default: throw refusal
+                    }
+                }
             } else { throw refusal }
             let after = await service.store.snapshot()
-            try #require(after.runs.count == setup.runs.count && after.context.calls.count == setup.context.calls.count)
+            try #require(after.runs.map(\.id) == setup.runs.map(\.id))
+            try #require(Set(after.context.calls.keys) == Set(setup.context.calls.keys))
             try #require(!after.runs.contains { $0.submissionID == proposal.requestID })
             try #require(after.app.chats.first { $0.id == destination }?.messages.isEmpty == true)
             try session.refusedHomeRequest(reason)

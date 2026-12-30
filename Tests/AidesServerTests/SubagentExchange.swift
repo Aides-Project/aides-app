@@ -348,10 +348,11 @@ final class OfflineSubagentSession: Sendable {
     enum HomeRefusal: String {
         case scopedComparisonRequired
         case confirmationRejected
+        case protectedQuestion, credentialQuestion
     }
 
     func refusedHomeRequest(_ reason: HomeRefusal) throws {
-        guard let comparison, comparison.team || reason == .confirmationRejected,
+        guard let comparison, comparison.team || reason != .scopedComparisonRequired,
               state.withLock({ $0.frames.isEmpty && $0.waiting == 0 && !$0.invalid })
         else { throw Failure.invalidSession }
         let result = Diagnostic(kind: reason.rawValue, status: nil, pairedReply: nil, dispatched: 0, frames: [])

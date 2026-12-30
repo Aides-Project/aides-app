@@ -300,6 +300,10 @@ def verified_diagnostic(root, requests, *, comparison=False, team=False, scoped=
                 or requests or set(row) != {"kind", "frames", "dispatched"}):
             raise SystemExit("Invalid scoped comparison receipt.")
         return Diagnostic(kind, dispatched=0)
+    if kind in ("protectedQuestion", "credentialQuestion"):
+        if not comparison or requests or set(row) != {"kind", "frames", "dispatched"}:
+            raise SystemExit("Invalid Home question rejection.")
+        return Diagnostic(kind, stage="preview", dispatched=0)
     if kind == "sourceUnavailable":
         if (not comparison or requests or set(row) != {"kind", "frames", "dispatched", "source", "stage"}
                 or row["source"] not in ("S1", "S2") or row["stage"] not in ("restricted", "notFound")):
