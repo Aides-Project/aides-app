@@ -24,6 +24,7 @@ struct ProjectToolOfferTests {
         _ = try await ChatProjection.$projectEditEnabled.withValue(true) {
             try await f.service.message(in: f.chat.id, input: message, deviceID: f.peer)
         }
+        try await f.restoreSealedEdit(.files(.modify, ["A.md"]))
         let claim = try #require(try await f.service.store.claimQueuedReply())
         let state = await f.service.store.snapshot()
         let grant = try #require(state.editFolders?[f.project.id])

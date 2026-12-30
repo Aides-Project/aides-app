@@ -58,6 +58,7 @@ struct ProjectToolMultipleStepsTests {
             _ = try await ChatProjection.$projectEditEnabled.withValue(true) {
                 try await service.message(in: f.chat.id, input: message, deviceID: f.peer)
             }
+            try await f.restoreSealedEdit(.files(.modify, names))
             let current = try #require(try await service.store.claimQueuedReply())
             claim = current
             let pin = try #require(await service.store.snapshot().context.requests[current.run.id])
@@ -393,11 +394,10 @@ extension ProjectToolMultipleStepsTests {
     }
 
     @Test(arguments: ["en", "zh", "passed", "noRepairRequest", "revoked"])
-    func onlyActualFailedChecksWithRepairIntentPermitOneFollowUp(_ scenario: String) async throws {
+    func aFailedCheckNeverAuthorizesAnotherEditFromTheMessage(_ scenario: String) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let code = scenario == "passed" ? 0 : 1
-        let repair = code != 0 && scenario != "noRepairRequest"
         let prompt: String = switch scenario {
         case "zh": "修改 a.md，运行已授权的项目检查并纠正失败项。"
         case "noRepairRequest": "Edit a.md to change one to 1. Run the authorized check.sh."
@@ -405,29 +405,17 @@ extension ProjectToolMultipleStepsTests {
         }
         let turn = try await Turn(f, question: prompt, checkExit: code)
         let status = await turn.run { request in
-            let instructions = request.context.applicationInstructions
-            if !instructions.contains("Project check failed") {
-                return try Self.proposal(request, edits: [("one", "1")])
-            }
-            try #require(repair)
-            #expect(try Data(contentsOf: turn.file) == Self.bytes("1 two three"))
-            let prior = try turn.batches()
-            try #require(prior.count == 1 && prior.first?.plan.items.first?.status == .verified)
-            let commands = try await f.service.operationDetails(turn.task, device: f.owner)
-            try #require(commands.entries.first { $0.action == .validate }?.exitCode == 1)
-            if scenario == "revoked" { try await Self.revoke(f) }
-            return try Self.proposal(request, from: "1 two three", edits: [("two", "2")])
+            #expect(!request.context.applicationInstructions.contains("Project check failed"))
+            return try Self.proposal(request, edits: [("one", "1")])
         }
+        try #require(status == .completed)
+        if scenario == "revoked" { try await Self.revoke(f) }
         let state = await f.service.store.snapshot()
-        if scenario != "revoked" {
-            try #require(status == .completed, "\(state.runs.first?.error ?? "nil")")
-        }
         let operations = try await f.service.operationDetails(turn.task, device: f.owner)
         #expect(operations.entries.filter { $0.action == .validate }.compactMap(\.exitCode) == [Int32(code)])
-        #expect(state.consumedLookups(for: turn.task) == (repair ? 2 : 1))
-        let fixed = repair && scenario != "revoked"
-        #expect(try Data(contentsOf: turn.file) == Self.bytes(fixed ? "1 2 three" : "1 two three"))
-        #expect(try turn.batches().flatMap { $0.receipts.values }.count == (fixed ? 2 : 1))
+        #expect(state.consumedLookups(for: turn.task) == 1)
+        #expect(try Data(contentsOf: turn.file) == Self.bytes("1 two three"))
+        #expect(try turn.batches().flatMap { $0.receipts.values }.count == 1)
         if scenario == "revoked" {
             #expect(state.editFolders?[f.project.id] == nil)
             return
@@ -441,7 +429,7 @@ extension ProjectToolMultipleStepsTests {
 }
 
 extension ProjectToolMultipleStepsTests {
-    @Test func rejectingDestructiveRepairKeepsTheFirstEditAndNeverRepeatsTheCheck() async throws {
+    @Test func noDestructiveRepairIsOfferedAfterTheFirstVerifiedEdit() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let turn = try await Turn(f, question: "Edit a.md. Run the project check and fix any failures.", checkExit: 1)
@@ -452,29 +440,16 @@ extension ProjectToolMultipleStepsTests {
             let whole = String(decoding: Self.bytes("1 two three").dropFirst(3), as: UTF8.self)
             return try Self.proposal(request, from: "1 two three", edits: [(whole, "replacement")])
         }
-        try #require(status == .waiting)
+        try #require(status == .completed)
         let store = f.service.store
         let pending = try await store.routedEditResult(turn.task, device: f.owner).summary
-        let review = try #require(pending.reviews.first)
         let previous = try #require(pending.files.first { $0.status == .verified })
-        #expect(previous.operation != review.id && pending.reviews.count == 1)
-        #expect(!review.selected.contains(previous.id))
-        // Reading the prior verified receipt must not release the later wait.
+        #expect(pending.reviews.isEmpty)
         let reread = try await store.routedEditResult(turn.task, device: f.peer).summary
         #expect(reread == pending)
         #expect(try await store.claimQueuedReply() == nil)
         #expect(try Data(contentsOf: turn.file) == Self.bytes("1 two three"))
-        let reject = ProjectEditReviewRequest(revision: pending.revision, id: review.id,
-            fingerprint: review.fingerprint, sequence: review.sequence, selected: [])
-        let result = try await store.routedEditResult(turn.task, device: f.owner, command: .decide(reject)).summary
-        #expect(result.reviews.isEmpty)
-        #expect(result.files.contains { $0.status == .denied && $0.operation == review.id })
-        let next = try #require(try await store.claimQueuedReply())
-        let resumed = await turn.run(next) { _ in
-            Issue.record("The rejected repair was retried")
-            throw CancellationError()
-        }
-        #expect(resumed == .completed)
+        try await turn.replay()
         let operations = try await f.service.operationDetails(turn.task, device: f.peer)
         #expect(operations.entries.filter { $0.action == .validate }.compactMap(\.exitCode) == [1])
         #expect(try turn.batches().flatMap { $0.receipts.values }.count == 1)

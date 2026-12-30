@@ -92,14 +92,23 @@ extension ProjectToolBudgetTests {
         _ = try await ChatProjection.$projectEditEnabled.withValue(true) {
             try await f.service.message(in: f.chat.id, input: input, deviceID: f.peer)
         }
+        if scenario != .wrongTarget && scenario != .separateDeviceAction {
+            try await f.restoreSealedEdit(.files(.modify, ["daily.md"]))
+        }
         let claim = try #require(try await store.claimQueuedReply())
         let id = claim.run.id
         let pin = try #require(await store.snapshot().context.requests[id])
         try #require(pin.projectWork == nil && pin.selection?.analysisDocuments == docs)
         try #require(pin.deviceTurn?.target == target)
-        try #require(pin.deviceTurn?.action == (scenario == .separateDeviceAction ? .list : nil))
-        if scenario == .wrongTarget {
-            try #require(pin.editIntent == nil && pin.editBlock == .target)
+        try #require(pin.deviceTurn?.action == nil)
+        if scenario == .wrongTarget || scenario == .separateDeviceAction {
+            try #require(pin.editIntent == nil && pin.editBlock == nil)
+            let operations = OperationGateway(registry: registry)
+            await #expect(throws: (any Error).self) {
+                try await operations.projectToolOffer(claim: claim, model: model, store: store)
+            }
+            #expect(try Data(contentsOf: file) == Data(before.utf8))
+            return
         } else {
             try #require(pin.editIntent?.target == f.owner)
         }
@@ -136,12 +145,7 @@ extension ProjectToolBudgetTests {
         let current = await store.snapshot()
         let run = try #require(current.runs.first { $0.id == id })
         let progress = try await f.service.taskProgress(id, after: 0, deviceID: f.owner)
-        if scenario == .wrongTarget || scenario == .separateDeviceAction {
-            #expect(result == .waiting && progress.summary?.reason == .approvalChanged)
-            #expect(current.consumedLookups(for: id) == 0 && current.app.metrics.requests == 0)
-            #expect(progress.summary?.workers == nil)
-            #expect(try Data(contentsOf: file) == Data(before.utf8))
-        } else if scenario == .twoWithSecondFragment {
+        if scenario == .twoWithSecondFragment {
             #expect(result == .waiting && run.summary().projectEditPlanningIssue == .limit)
             #expect(current.consumedLookups(for: id) == 1 && current.app.metrics.requests == 1)
             #expect(progress.summary?.workers == nil)

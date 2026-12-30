@@ -188,6 +188,7 @@ extension SubscriptionProfileSwitchTests {
         try await ChatProjection.$projectEditEnabled.withValue(true) {
             try await send(text, service, f, route, selection: selection)
         }
+        try await service.store.update { try $0.restoreSealedEdit(.files(.modify, ["notes.md"])) }
         let claim = try #require(try await service.store.claimQueuedReply())
         let state = await service.store.snapshot()
         let pin = try #require(state.context.requests[claim.run.id])
@@ -199,8 +200,7 @@ extension SubscriptionProfileSwitchTests {
             cloudPreferenceRevision: state.app.settings.preferenceRevision)
         await #expect(throws: (any Error).self) { try await service.followUp(in: f.chat.id, input: update, deviceID: f.peer) }
         if window == 65536 {
-            // Cloud edits cannot accept steering, and the directive parser
-            // caps source text at 16 KiB. Exercise the two size checks directly
+            // Cloud edits cannot accept steering. Exercise both size checks directly
             // on the real offer. Never dispatch a substituted input.
             let operations = OperationGateway(registry: .init(workspace: service.host.directory))
             let offer = try await operations.projectToolOffer(claim: claim, model: model, store: service.store)

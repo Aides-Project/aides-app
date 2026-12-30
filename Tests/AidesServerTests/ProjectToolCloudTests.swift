@@ -40,6 +40,7 @@ struct ProjectToolCloudTests {
         _ = try await ChatProjection.$projectEditEnabled.withValue(true) {
             try await service.message(in: f.chat.id, input: message, deviceID: f.peer)
         }
+        if scenario != "withheld" { try await service.store.update { try $0.restoreSealedEdit(.files(.modify, ["notes.md"])) } }
         let claim = try #require(try await service.store.claimQueuedReply())
         let client = ModelClient(exchange: { request in
             let data = try #require(request.httpBody)
