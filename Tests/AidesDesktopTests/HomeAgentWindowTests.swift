@@ -368,6 +368,7 @@ extension HomeAgentDesktopTests {
     @MainActor private func checkChatRoundTrip(_ defaults: UserDefaults) async throws {
         let workspace = Workspace(preview: true)
         workspace.state = AppState()
+        workspace.state.inputPolicyVersion = AppState.currentInputPolicy
         var chat = Chat(title: "Reading position", role: .task)
         let reply = (1...40).map { "Line \($0)" }.joined(separator: "\n\n")
         chat.messages = [Message("Read", role: .user), Message(reply, role: .assistant)]
@@ -493,6 +494,7 @@ extension HomeAgentDesktopTests {
         let workspace = Workspace(preview: true)
         try #require(workspace.isPreview)
         workspace.state = AppState()
+        workspace.state.inputPolicyVersion = AppState.currentInputPolicy
         let model = ModelProfile(name: "Workspace MLX", kind: .mlx, endpoint: "", model: "test", downloadAvailable: true)
         let reading = HomeAgentReading()
         var snapshot = HomeAgentSnapshot(workspaceID: UUID(), revision: 8)
@@ -884,6 +886,7 @@ extension HomeAgentDesktopTests {
         let workspace = Workspace(preview: true)
         try #require(workspace.isPreview)
         workspace.state = AppState()
+        workspace.state.inputPolicyVersion = AppState.currentInputPolicy
         let reading = HomeAgentReading()
         let draft = english ? "A note for tomorrow" : "明天的备忘"
         reading.draft = draft
@@ -986,6 +989,7 @@ extension HomeAgentDesktopTests {
     @MainActor private func checkScopeKeys(_ snapshot: HomeAgentSnapshot, draft: String,
                                             defaults: UserDefaults) async throws {
         let workspace = Workspace(preview: true)
+        workspace.state.inputPolicyVersion = AppState.currentInputPolicy
         let thread = try #require(snapshot.conversations.first)
         let scope = try #require(snapshot.activeCorrection(thread.id))
         let firstDevice = try #require(scope.devices.first)

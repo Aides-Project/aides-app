@@ -8,12 +8,13 @@ struct HomeAgentAPI {
     let action: @MainActor (HomeAgentAction) async throws -> HomeAgentSnapshot
     let claim: @MainActor (HomeAgentAction) async throws -> HomeAgentClaim
     var research: HomeResearchAPI? = nil
+    var inputCurrent: @MainActor () -> Bool = { false }
 
-    static func server(_ client: ServerClient) -> Self {
+    static func server(_ client: ServerClient, inputCurrent: @escaping @MainActor () -> Bool) -> Self {
         Self(fetch: { try await client.get(["home"]) },
              action: { try await client.homeAction($0) },
              claim: { try await client.post(["home", "claim"], body: $0) },
-             research: .server(client))
+             research: .server(client), inputCurrent: inputCurrent)
     }
 }
 
@@ -372,6 +373,12 @@ final class HomeAgentClient {
               !isRechecking || action.action == .delivered || action.action == .failed else {
             throw CancellationError()
         }
+        // Only a free-form submission needs the live input policy. Structured
+        // queries have their own receipt path and never carry editor text.
+        if action.action == .ask {
+            guard action.inputPolicyVersion == AppState.currentInputPolicy, session.api.inputCurrent()
+            else { throw CancellationError() }
+        } else if action.question != nil { throw CancellationError() }
         let generation = session.generation
         if let id = action.itemID, action.action != .delivered, action.action != .failed {
             guard let snapshot, (snapshot.items + snapshot.snoozed).contains(where: {

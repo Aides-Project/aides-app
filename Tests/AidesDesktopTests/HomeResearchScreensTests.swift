@@ -94,6 +94,7 @@ struct HomeResearchScreensTests {
         let id = UUID(), device = PairedDevice(name: "Studio")
         let workspace = try isolatedWorkspace(id, device: device)
         var state = AppState()
+        state.inputPolicyVersion = AppState.currentInputPolicy
         state.devices = [device]
         state.revision = 1
         let connection = CloudPreviewData.save(.chatGPTSubscription, to: &state)
@@ -292,6 +293,7 @@ struct HomeResearchScreensTests {
                              : "第一份报价给布展留出了 6 月 7 日一整天。第二份要到开幕当天才到货。"
         let target = Chat(title: english ? "Opening day" : "开幕筹备", role: .task)
         var state = AppState()
+        state.inputPolicyVersion = AppState.currentInputPolicy
         state.revision = 10
         state.devices = [device]
         state.chats = [target]

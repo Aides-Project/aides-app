@@ -995,6 +995,7 @@ struct FollowUpInteractionTests {
                 credential:.init(token:"synthetic",deviceID:device),requests:ConnectionRequests(revoked:{}))
         }
         workspace.previewPeer(peer,cursor:cursor)
+        state.inputPolicyVersion = AppState.currentInputPolicy
         state.supportsChatFollowUps = true
         if cloud {
             let connection = CloudPreviewData.save(.openAIKey,to:&state)

@@ -52,6 +52,7 @@ struct AreaChangeWindowTests {
         let first = Chat(title: zh ? "协调" : "Coordination", role: .task, areaID: owner.id)
         let second = Chat(title: first.title, role: .task, areaID: owner.id)
         var state = AppState()
+        state.inputPolicyVersion = AppState.currentInputPolicy
         let connection = CloudPreviewData.save(.openAIKey, to: &state)
         try #require(state.enableCloudConnection(connection) == true)
         let model = try #require(state.chatModels.first { $0.connectionID == connection })

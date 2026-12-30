@@ -597,6 +597,12 @@ struct ChatView: View {
                     reviewContext(review: target)
                 }
             }
+            if !policyAllowsDraft, !draft.isEmpty, interruptedSubmission == nil, workspace.pendingFollowUps[chat.id] == nil {
+                Text(verbatim: Workspace.inputPolicyNotice)
+                    .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("chat-input-policy")
+            }
             if let materialIssue {
                 Text(verbatim: materialIssue).desktopUIFont(.callout).foregroundStyle(DesktopWarning())
                     .fixedSize(horizontal: false, vertical: true)
@@ -1133,15 +1139,19 @@ struct ChatView: View {
         }
     }
 
+    private var policyAllowsDraft: Bool {
+        workspace.acceptsInput(activeTask == nil ? workspace.turnSelections[chat.id] : nil)
+    }
+
     private var canSendDraft: Bool {
-        !locationBlocked && homeEdit == nil && workspace.isConnected && !workspace.isConnectionBusy && workspace.connectionError == nil &&
+        policyAllowsDraft && !locationBlocked && homeEdit == nil && workspace.isConnected && !workspace.isConnectionBusy && workspace.connectionError == nil &&
             workspace.pendingFollowUps[chat.id] == nil && interruptedSubmission == nil && !draftNeedsReview &&
             !workspace.isWorking && pendingReply == nil && !sendingFollowUp && !isPickingFiles && !draft.trimmed.isEmpty &&
             modelPrompt == .ready && contextReady && attachmentWarning == nil && !staleProjectCheck
     }
 
     private func canSendFollowUp(retryID: UUID?) -> Bool {
-        !locationBlocked && workspace.pendingFollowUps[chat.id]?.id == retryID && interruptedSubmission == nil && !draftNeedsReview &&
+        workspace.acceptsCurrentInput && !locationBlocked && workspace.pendingFollowUps[chat.id]?.id == retryID && interruptedSubmission == nil && !draftNeedsReview &&
             !sendingFollowUp && !workspace.isWorking && ChatSession(workspace) != nil &&
             plainTextOnly && !draft.trimmed.isEmpty
     }

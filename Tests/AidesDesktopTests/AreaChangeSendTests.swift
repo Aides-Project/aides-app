@@ -198,6 +198,7 @@ struct AreaChangeSendTests {
 
     init(cloud: Bool) throws {
         var initial = AppState()
+        initial.inputPolicyVersion = AppState.currentInputPolicy
         if cloud {
             let account = CloudPreviewData.save(.openAIKey, to: &initial)
             try #require(initial.enableCloudConnection(account) == true)
