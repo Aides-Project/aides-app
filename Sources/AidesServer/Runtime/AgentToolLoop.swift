@@ -60,7 +60,7 @@ struct AgentToolLoop: Sendable {
             if !command || step == initial.access.stepLimit || turn.declined != nil {
                 do {
                     guard !output.isEmpty else { throw ModelExecutionError.unexpectedResponse }
-                    let answer = turn.deliver(result, question: question, outOfSteps: command)
+                    let answer = turn.deliver(result, locale: pin.componentLocale, outOfSteps: command)
                     try await gateway.store.update { state in
                         try policy.validate(state)
                         try state.completeReply(claim, model: model, result: answer, trace: plan.trace)
@@ -285,8 +285,8 @@ extension AgentToolSession {
         throw ModelExecutionError.inputLimit
     }
 
-    func deliver(_ result: CallResult, question: String, outOfSteps: Bool) -> CallResult {
-        let zh = question.unicodeScalars.contains { (0x3400...0x9fff).contains($0.value) }
+    func deliver(_ result: CallResult, locale: String?, outOfSteps: Bool) -> CallResult {
+        let zh = locale?.lowercased().hasPrefix("zh") == true
         var body = result.output.text
         if outOfSteps && declined != nil {
             body = zh ? "本步未获批准，未再调用工具。" : "This step was not approved. No further tools ran."

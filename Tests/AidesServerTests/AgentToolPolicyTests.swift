@@ -115,7 +115,7 @@ struct AgentToolPolicyTests {
         #expect(wrong == nil)
     }
 
-    @Test func strictOperations() {
+    @Test func strictOperations() throws {
         let access = try #require(AgentToolAccess(grant: .init(offer: offer, web: true, terminal: true)))
         for json in [
             #"{"action":"terminal_start","command":"date","command":"echo"}"#,
