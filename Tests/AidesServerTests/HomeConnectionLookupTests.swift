@@ -54,7 +54,7 @@ struct HomeConnectionLookupTests {
         state.components.rules[id] = .object(fields)
     }
 
-    @Test func searchableLabelsExceedCardLimitButStayOutOfEvidenceAndLedger() async throws {
+    @Test func questionsCannotPromoteHiddenLabelsOrSelectAnotherAccount() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let (state, device, connection, now, host) = try await Self.fixture(root: root, extraConnection: true)
@@ -63,33 +63,30 @@ struct HomeConnectionLookupTests {
         let main = try #require(snapshot.items.first { $0.connectionID == connection })
         let other = try #require(snapshot.items.first { $0.connectionID != connection })
         #expect(main.count == 51 && main.sourceNames.count == 6)
-        for name in ["Archive 07", "Archive 51"] {
-            #expect(!main.sourceNames.contains(name))
-            var visits = 0
-            let results = state.homeConnectionMatches(snapshot.items, for: device, now: now) { candidate in
-                visits += 1
-                return candidate == name
+        for source in [nil, main] {
+            for name in ["Archive 07", "Archive 51", "Separate"] {
+                #expect(!main.sourceNames.contains(name))
+                var action = HomeAgentAction(workspaceID: snapshot.workspaceID, action: .ask, item: source)
+                action.question = "Find the automation named " + name
+                action.conversationID = UUID()
+                let plan = try HomeReplyPlan(action, in: state, device: device, now: now)
+                #expect(plan.items == (source == nil ? [] : [main.version]))
+                #expect(!plan.items.contains(other.version))
+                let material = plan.page.lines(chinese: false, forModel: true).joined()
+                #expect(!material.contains("Archive") && !material.contains("Separate"))
+                #expect(!plan.answer(interpretation: nil).contains(name))
             }
-            #expect(visits == 52)
-            let hit = try #require(results[main.version])
-            #expect(hit.count == 1 && hit.name == name && hit.crossArea)
-            #expect(results[other.version]?.count == 0 && results[other.version]?.crossArea == false)
-            #expect(results[other.version]?.name == nil)
         }
-        let all = state.homeConnectionMatches([main], for: device, now: now) { $0.hasPrefix("Archive") }
-        #expect(all[main.version]?.count == 51 && all[other.version] == nil)
         let encoded = try AppJSON.encoder().encode(snapshot)
         let saved = try AppJSON.encoder().encode(state.homeAgent)
         #expect(!String(decoding: encoded, as: UTF8.self).contains("Archive 51"))
         #expect(!String(decoding: saved, as: UTF8.self).contains("Archive"))
-        // Search labels are derived again from permitted source records
-        // after reloading, and never cached as part of the Home ledger.
+        // The same host-generated card is rebuilt from live permissions.
         let reopened = try await AidesService(host: host.service.host)
         let loaded = await reopened.store.snapshot()
         let restored = try loaded.homeSnapshot(for: device, now: now)
-        let matches = loaded.homeConnectionMatches(restored.items, for: device, now: now) { $0 == "Archive 51" }
-        let version = try #require(restored.items.first { $0.connectionID == connection }?.version)
-        #expect(matches[version]?.name == "Archive 51" && matches[version]?.count == 1)
+        let refreshed = try #require(restored.items.first { $0.connectionID == connection })
+        #expect(refreshed.version == main.version && refreshed.sourceNames == main.sourceNames)
         let facts = state.homeAutomationFacts(now: now)
         #expect(!facts.flatMap(\.evidence).joined().contains("Archive"))
     }
@@ -110,21 +107,22 @@ struct HomeConnectionLookupTests {
         state.reconcileHome(now: now, force: true)
         let snapshot = try state.homeSnapshot(for: device, now: now)
         let item = try #require(snapshot.items.first)
-        let hits = state.homeConnectionMatches([item], for: device, now: now) { name in
-            #expect(!name.contains("hidden"))
-            return name == long
+        let shortened = try #require(HomeRuleSource(ids[6], raw: try #require(state.components.rules[ids[6]]),
+                                                     in: state, now: now)?.name)
+        #expect(shortened.count == 48 && shortened.hasSuffix("…"))
+        for id in [ids[7], ids[8]] {
+            let rule = try #require(state.components.rules[id])
+            #expect(HomeRuleSource(id, raw: rule, in: state, now: now)?.name == nil)
         }
-        let hit = try #require(hits[item.version])
-        #expect(hit.count == 1 && hit.name?.count == 48 && hit.name?.hasSuffix("…") == true)
-        let duplicates = state.homeConnectionMatches([item], for: device, now: now) { $0 == "Archive 51" }
-        #expect(duplicates[item.version]?.count == 2)
-
+        var selection = HomeAgentAction(workspaceID: snapshot.workspaceID, action: .ask, item: item)
+        selection.question = "Check Archive 51"
+        selection.conversationID = UUID()
+        let selected = try HomeReplyPlan(selection, in: state, device: device, now: now)
+        #expect(selected.items == [item.version])
         func denied(_ current: ServerState, caller: UUID) {
-            let result = current.homeConnectionMatches([item], for: caller, now: now) { _ in
-                Issue.record("A restricted or stale source reached the matcher.")
-                return true
+            #expect(throws: (any Error).self) {
+                try HomeReplyPlan(selection, in: current, device: caller, now: now)
             }
-            #expect(result.isEmpty)
         }
         denied(state, caller: UUID())
         for scenario in 0..<8 {
