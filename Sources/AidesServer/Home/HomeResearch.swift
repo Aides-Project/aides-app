@@ -241,12 +241,10 @@ private struct ResearchTarget {
 }
 
 extension HomeComparison {
-    // Apply the same checks at preview, confirmation and live authorization.
-    // Only the fixed planning instruction goes to the planner. Inspect each
-    // selected condition alone as well as in its recipients' final texts so
-    // surrounding quotes or a different condition cannot suppress a veto.
+    // Authorize exactly the reviewed projections. Check content policy
+    // on every recipient and every individual field after reconstruction.
     static func validateDelivery(_ delivery: ComparisonDelivery, question: String,
-                                 originals: [String], prior: ArraySlice<Message>) throws {
+                                 originals: [String]) throws {
         guard delivery.isValid(question: question, originals: originals, mode: .home),
               delivery.question(for: .answer).utf8.elementsEqual(question.utf8) else {
             throw Abort(.badRequest, reason: "Review the comparison question and the recipients again.")
@@ -257,18 +255,6 @@ extension HomeComparison {
         for text in texts where checked.insert(Data(text.utf8)).inserted {
             do { try CloudBoundary.validate(text) }
             catch { throw Abort(.badRequest, reason: error.localizedDescription) }
-            if let issue = TurnOmission.cloudIssue(text, prior: prior, audience: .separatelyReviewed) {
-                throw Abort(.badRequest, reason: issue)
-            }
-            guard !HomeComparisonAudience.isRestricted(text, planning: false) else {
-                throw Abort(.unprocessableEntity, reason: HomeComparisonAudience.notice)
-            }
-            guard !SubagentMessage.declined(text) else {
-                throw Abort(.unprocessableEntity, reason: delegationConflict)
-            }
-            guard !hasAdditionalSources(text, originals: originals, planning: false) else {
-                throw Abort(.unprocessableEntity, reason: additionalSources)
-            }
         }
     }
 }
@@ -298,30 +284,12 @@ extension ServerState {
         guard text.utf8.elementsEqual(proposal.question.utf8) else { throw Abort(.badRequest) }
         do { try CloudBoundary.validate(text) }
         catch { throw Abort(.badRequest, reason: error.localizedDescription) }
-        // A standalone question also sends its own text. Recheck the
-        // recipient before preview as well as at admission and dispatch.
-        if let issue = TurnOmission.cloudIssue(text, prior: chat.messages[...], messageOnly: proposal.sources == nil,
-                                                audience: proposal.sources == nil ? .directAnswer : .separatelyReviewed) {
-            throw Abort(.badRequest, reason: issue)
-        }
         let materials = try proposal.sources.map {
             try researchMaterials($0, for: chat.id, device: device, route: route)
         }
         if let materials {
-            switch HomeComparisonAudience.limit(of: text) {
-            case .sharedQuestion: throw Abort(.unprocessableEntity, reason: HomeComparisonAudience.notice)
-            case .planning where proposal.subagents == .v1:
-                throw Abort(.unprocessableEntity, reason: HomeComparisonAudience.planningNotice)
-            default: break
-            }
-            if proposal.subagents != nil, SubagentMessage.declined(text) {
-                throw Abort(.unprocessableEntity, reason: HomeComparison.delegationConflict)
-            }
             if let delivery = proposal.delivery {
-                try HomeComparison.validateDelivery(delivery, question: text, originals: materials.map(\.text),
-                                                    prior: chat.messages[...])
-            } else if proposal.subagents != nil, HomeComparison.hasAdditionalSources(text, originals: materials.map(\.text)) {
-                throw Abort(.unprocessableEntity, reason: HomeComparison.additionalSources)
+                try HomeComparison.validateDelivery(delivery, question: text, originals: materials.map(\.text))
             }
             let original = try Self.researchInput(question: text, id: proposal.requestID, materials: materials, model: model)
             if proposal.subagents != nil {
@@ -343,13 +311,10 @@ extension ServerState {
               runs[index].submissionDigest == grant.digest, runs[index].submissionID != nil,
               let chat = app.chats.first(where: { $0.id == pin.scope.chatID }),
               let question = chat.messages.firstIndex(where: runs[index].matches),
-              !TurnOmission.needsCloudRangeReview(chat.messages[question].text, prior: chat.messages[..<question],
-                                                   messageOnly: grant.sourceEpoch == nil),
-              !HomeComparisonAudience.isRestricted(chat.messages[question].text, planning: grant.subagents == .v1),
+              (try? CloudBoundary.validate(chat.messages[question].text)) != nil,
               grant.subagents == nil || pin.permitsResearchSubagents,
               grant.route == ChatModelRoute(model, in: app), app.canUse(model, interactively: false),
-              researchSourceAvailable(pin, teamQuestion: grant.subagents == nil ? nil : chat.messages[question].text,
-                                      prior: chat.messages[..<question]) else { throw Abort(.conflict) }
+              researchSourceAvailable(pin, teamQuestion: grant.subagents == nil ? nil : chat.messages[question].text) else { throw Abort(.conflict) }
     }
 
     // Home may stop following an accepted request. The ordinary run still
@@ -364,17 +329,14 @@ extension ServerState {
         return try researchMaterials(sources, for: pin.scope.chatID, device: pin.deviceID, route: grant.route, pin: pin)
     }
 
-    func researchSourceAvailable(_ pin: ContextRequest, teamQuestion: String? = nil,
-                                 prior: ArraySlice<Message> = []) -> Bool {
+    func researchSourceAvailable(_ pin: ContextRequest, teamQuestion: String? = nil) -> Bool {
         do {
             let materials = try reviewedResearchMaterials(pin)
             if let teamQuestion {
                 guard let materials, materials.count == 2 else { return false }
                 if let delivery = pin.homeResearch?.delivery {
                     try HomeComparison.validateDelivery(delivery, question: teamQuestion,
-                                                        originals: materials.map(\.text), prior: prior)
-                } else if HomeComparison.hasAdditionalSources(teamQuestion, originals: materials.map(\.text)) {
-                    return false
+                                                        originals: materials.map(\.text))
                 }
             }
         } catch { return false }

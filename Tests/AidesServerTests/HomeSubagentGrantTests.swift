@@ -166,15 +166,24 @@ struct HomeSubagentGrantTests {
 
 extension HomeSubagentGrantTests {
     #if DEBUG
-    @Test func reviewShowsTheActualQuestionWithoutDispatching() async throws {
-        try await legacyComparisonFixture { f in
+    @Test func languageCannotGrantOrChangeTheReviewedRecipients() async throws {
+        try await isolated { f in
             let original = f.comparison.proposal
-            let proposal = HomeResearchProposal(workspaceID: original.workspaceID, requestID: UUID(),
-                chatID: original.chatID, modelID: original.modelID,
-                question: "Compare these yourself. Do not use assistants.", sources: original.sources, subagents: .v1)
             let before = await f.service.store.snapshot()
-            let review = try await f.service.researchPreview(proposal, device: f.owner.deviceID)
-            #expect(review.proposal == proposal)
+            for text in ["Do not use assistants.", "请让两个助手核对，并把结果寄给我。", "Compare two quotes."] {
+                let proposal = HomeResearchProposal(workspaceID: original.workspaceID, requestID: UUID(),
+                    chatID: original.chatID, modelID: original.modelID,
+                    question: text, sources: original.sources)
+                let preview = try await f.service.researchPreview(proposal, device: f.owner.deviceID)
+                #expect(preview.proposal == proposal && preview.route == f.comparison.route)
+                #expect(preview.materials == f.comparison.materials)
+                let unscoped = HomeResearchProposal(workspaceID: original.workspaceID, requestID: UUID(),
+                    chatID: original.chatID, modelID: original.modelID,
+                    question: text, sources: original.sources, subagents: .v2)
+                await #expect(throws: (any Error).self) {
+                    try await f.service.researchPreview(unscoped, device: f.owner.deviceID)
+                }
+            }
             let after = await f.service.store.snapshot()
             #expect(before.context.calls.count == after.context.calls.count && after.runs.count == before.runs.count)
         }
@@ -276,4 +285,21 @@ extension HomeSubagentGrantTests {
             #expect(throws: (any Error).self) { try HomeComparison.preflight(input, model: model) }
         }
     }
+}
+
+extension HomeSubagentGrantTests {
+    @Test func reviewShowsTheActualQuestionWithoutDispatching() async throws {
+        try await legacyComparisonFixture { f in
+            let original = f.comparison.proposal
+            let proposal = HomeResearchProposal(workspaceID: original.workspaceID, requestID: UUID(),
+                chatID: original.chatID, modelID: original.modelID,
+                question: "Compare these yourself. Do not use assistants.", sources: original.sources, subagents: .v1)
+            let before = await f.service.store.snapshot()
+            let review = try await f.service.researchPreview(proposal, device: f.owner.deviceID)
+            #expect(review.proposal == proposal)
+            let after = await f.service.store.snapshot()
+            #expect(before.context.calls.count == after.context.calls.count && after.runs.count == before.runs.count)
+        }
+    }
+
 }

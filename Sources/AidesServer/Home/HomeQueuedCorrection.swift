@@ -9,31 +9,10 @@ struct HomeQueuedCorrection: Sendable {
     let original: String
     let queued: String
 
-    /// In a long keyed list the later request may name one exact row.
-    /// Point back to that line in the same untrusted record. Never drop
-    /// surrounding constraints or turn the row into an independent source.
-    private var selectedRow: (key: String, text: String)? {
-        // Only search a short correction for a single matching row. A
-        // second long list stays intact without a quadratic cross-check.
-        guard original.utf8.count > 2_048, queued.utf8.count <= 2_048,
-              original.contains(where: { $0.isNewline }) else { return nil }
-        var result: (String, String)?
-        for line in original.split(whereSeparator: { $0.isNewline }) {
-            guard line.utf8.count <= 256, let split = line.firstIndex(where: { $0 == ":" || $0 == "：" }) else { continue }
-            let key = line[..<split].trimmingCharacters(in: .whitespaces)
-            guard (2...48).contains(key.count), key.contains(where: { $0.isNumber }),
-                  Self.contains(key, in: queued) else { continue }
-            guard result == nil else { return nil }
-            result = (key, String(line))
-        }
-        return result
-    }
-
     var evidence: [String] {
-        let focus = selectedRow.map { "\nThe named row in that same request reads: " + $0.text } ?? ""
-        return [
-            "The original task is waiting for the user. Its unchanged request was: " + original + focus,
-            "The same user queued this separate message behind that task. It has not changed the original: " + queued
+        [
+            "Original task waiting for the user: " + original,
+            "Separate message queued behind it by the same user: " + queued
         ]
     }
 }
@@ -83,24 +62,18 @@ extension HomeQueuedCorrection {
               let later = Self.statement(about: subject, in: queued),
               Self.contains(old, in: prior), Self.contains(new, in: later),
               !Self.contains(new, in: prior) else { return (.insufficientEvidence, []) }
-        if let key = selectedRow?.key, !Self.contains(key, in: subject) { return (.insufficientEvidence, []) }
         return (.conflict, citations)
     }
 
     private static func statement(about subject: String, in request: String) -> String? {
-        // Require a single shared subject. Never combine a key from one
-        // reservation with a value from another row of the same request.
-        guard let match = request.range(of: subject, options: [.literal, .caseInsensitive]),
-              request[match.upperBound...].range(of: subject, options: [.literal, .caseInsensitive]) == nil,
-              contains(subject, in: request) else { return nil }
-        let before = request[..<match.lowerBound].suffix(112)
-        let after = request[match.upperBound...].prefix(112)
-        let boundary: (Character) -> Bool = { $0.isNewline || "。？！!?".contains($0) }
-        let start = before.lastIndex(where: boundary).map { before.index(after: $0) } ?? before.startIndex
-        let end = after.firstIndex(where: boundary) ?? after.endIndex
-        let clause = String(request[start..<end])
-        guard !clause.contains(where: { "“”‘’「」『』\"`".contains($0) }) else { return nil }
-        return clause
+        // The model supplies a literal span. Do not infer its meaning,
+        // resolve a reference or combine values across record lines.
+        let matches = request.split(whereSeparator: \.isNewline).filter { contains(subject, in: String($0)) }
+        guard matches.count == 1 else { return nil }
+        let row = String(matches[0])
+        guard let range = row.range(of: subject, options: [.literal, .caseInsensitive]),
+              row[range.upperBound...].range(of: subject, options: [.literal, .caseInsensitive]) == nil else { return nil }
+        return row
     }
 
     private static func contains(_ value: String, in statement: String) -> Bool {
