@@ -899,7 +899,7 @@ struct WorkspaceView: View {
         let selection = workspace.turnSelections[pendingChat.id]
         let baseline = ChatReviewBaseline(selection)
         let protection = comparisonGuards[pendingChat.id] ?? ComparisonDraftGuard()
-        let reviewed = protection.active || approval.shared != nil
+        let reviewed = protection.active || approval.shared != nil || approval.agentTools != nil
         let original = reviewed ? drafts[pendingChat.id] : nil
         guard protection.accepts(approval, original: original ?? "") else {
             workspace.error = ChatComparisonReview.changed

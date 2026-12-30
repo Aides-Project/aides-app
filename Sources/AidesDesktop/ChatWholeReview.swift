@@ -34,6 +34,9 @@ struct ComparisonDraftGuard: Equatable {
     mutating func release() { self = Self() }
 
     func accepts(_ approval: ChatSubmissionApproval, original: String) -> Bool {
+        if let tools = approval.agentTools {
+            return !active && tools.matches(approval, original: original)
+        }
         if let shared = approval.shared {
             return !active && shared.matchesApproval(approval) && shared.matchesOriginal(original)
         }

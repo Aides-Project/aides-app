@@ -94,6 +94,11 @@ struct ChatTurnTarget: Equatable {
         // A final review belongs to one submission. Never restore its approved
         // message or audience projection in the source editor.
         guard selection.preferredName == nil, selection.isEditableSubagentSelection else { return false }
+        if let tools = selection.agentTools {
+            guard selection.permitsAgentTools, options.agentTools == tools.offer,
+                  tools.offer.version == 1, tools.offer.workspace == workspaceID,
+                  tools.offer.host == session.device else { return false }
+        }
         if let interval = selection.reviewedInterval {
             guard interval.route == route, interval.chat == chatID else { return false }
         }
@@ -221,7 +226,7 @@ extension TurnSelection {
     }
 
     var hasChoices: Bool {
-        limitedToMessage || selectedOnly == true || hasReportChoices || workspaceSources != nil ||
+        agentTools != nil || limitedToMessage || selectedOnly == true || hasReportChoices || workspaceSources != nil ||
             handoffChatID != nil || !approved.isEmpty || !documents.isEmpty ||
             skill != nil || reference != nil || record != nil || lookup || approvePreference == true
     }
@@ -376,7 +381,7 @@ struct ChatTurnBar: View {
                               systemImage: "cloud").desktopUIFont(.callout)
                     }
                     SettingsActions {
-                        if !workspace.nameDrafts.contains(chat.id) && selection?.messageOnly != true && selection?.canvasSummary == nil && selection?.analysisDocuments == nil && selection?.hasReportChoices != true &&
+                        if !workspace.nameDrafts.contains(chat.id) && selection?.agentTools == nil && selection?.messageOnly != true && selection?.canvasSummary == nil && selection?.analysisDocuments == nil && selection?.hasReportChoices != true &&
                             selection?.workspaceSources == nil && selection?.subagents != true &&
                             (target.route.kind.isLocal || offer.flag("eligible")) {
                             Button(target.route.kind.isLocal ? L10n.text("Use in a Chat") : ccText("Allow once with the next message", "允许随下一条消息发送一次")) {
@@ -591,6 +596,10 @@ struct ChatTurnBar: View {
             guard !Task.isCancelled, requested == scope, ChatSession(workspace) == target.session else { return }
             sources.options = options
             sources.loaded = target
+            if incoming != nil, selection?.agentTools != nil {
+                sources.failure = ChatAgentToolReview.incompatible
+                return
+            }
             if incoming != nil, workspace.nameDrafts.contains(chat.id) || selection?.messageOnly == true {
                 sources.failure = L10n.text("Only this message cannot be combined with other sources or actions.")
                 return
@@ -615,7 +624,7 @@ struct ChatTurnBar: View {
     }
 
     private func choose(_ item: TurnOption) {
-        guard !workspace.nameDrafts.contains(chat.id) && selection?.messageOnly != true, scoped, let target, let options = sources.options, valid,
+        guard !workspace.nameDrafts.contains(chat.id) && selection?.agentTools == nil && selection?.messageOnly != true, scoped, let target, let options = sources.options, valid,
               ChatSession(workspace) == target.session, target.revision == workspace.state.revision,
               target.route.available(in: workspace.state), !workspace.isWorking else { return }
         if let consent = selection?.canvasSummary, item.id != consent.documentID {

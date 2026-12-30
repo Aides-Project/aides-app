@@ -12,6 +12,7 @@ struct ChatSubmissionApproval: Equatable {
     var comparison: ChatComparisonGrant? = nil
     var whole: ChatWholeGrant? = nil
     var shared: ChatSharedSubagentGrant? = nil
+    var agentTools: ChatAgentToolApproval? = nil
 }
 
 @MainActor
@@ -1355,7 +1356,8 @@ final class Workspace {
 
     private func submitMessage(in id: UUID, from source: UUID, _ input: MessageRequest,
                                comparison: ChatComparisonGrant?, whole: ChatWholeGrant?,
-                               shared: ChatSharedSubagentGrant?, thisMacOnly: Bool) async throws {
+                               shared: ChatSharedSubagentGrant?, agentTools: ChatAgentToolApproval?,
+                               thisMacOnly: Bool) async throws {
         let session = try authenticated()
         guard let device = session.credential?.deviceID, let chat = state.chats.first(where: { $0.id == id }) else {
             throw ServerError.invalidResponse
@@ -1440,12 +1442,29 @@ final class Workspace {
         try checkProcessing(input.text, route: input.expectedRoute, thisMacOnly: thisMacOnly)
         var body = input
         body.requestID = attempt.requestID
-        pendingSends[id] = PendingSend(attempt: attempt, comparison: comparison != nil || whole != nil || shared != nil,
+        if let agentTools {
+            guard let selection = input.selection, comparison == nil, whole == nil, shared == nil,
+                  input.attachments == nil, input.operation == nil, input.targetDevice == nil,
+                  input.sensitiveReply == nil, input.cloudPreferenceRevision == nil,
+                  input.approveCloud == !input.expectedRoute.kind.isLocal else {
+                throw ServerError.response(status: 409, message: ChatAgentToolReview.changed)
+            }
+            // Obtain a new local proof only after any receipt readback. The
+            // retry fingerprint above never contains this short-lived value.
+            body.agentToolProof = try await agentTools.proof(for: input.text, workspace: self, chat: chat,
+                source: source, route: input.expectedRoute, selection: selection)
+            try requireCurrentSession(session)
+        } else if input.selection?.agentTools != nil {
+            throw ServerError.response(status: 409, message: ChatAgentToolReview.changed)
+        }
+        let needsReceipt = comparison != nil || whole != nil || shared != nil || agentTools != nil
+        pendingSends[id] = PendingSend(attempt: attempt, comparison: needsReceipt,
             retainedDraftDigest: comparison?.hasWithheld == true ? comparison?.originalDigest : nil,
             source: input.selection == nil ? nil : source)
         do {
             let action: ChatRoutes.Action
-            if comparison != nil { action = .comparison }
+            if agentTools != nil { action = .agentTools }
+            else if comparison != nil { action = .comparison }
             else if shared != nil { action = .shared }
             else if let localSolo { action = localSolo }
             else if input.selection?.messageOnly == true { action = .messageOnly }
@@ -1454,13 +1473,16 @@ final class Workspace {
             try await update(chatRoutes.path(action, in: id), body)
             // A generic success response is insufficient for a versioned
             // comparison. Read back the exact same-device receipt if absent.
-            if comparison != nil || whole != nil || shared != nil, pendingSubmission(in: id)?.receipt == nil {
+            if needsReceipt, pendingSubmission(in: id)?.receipt == nil {
                 throw ServerError.invalidResponse
             }
             pendingSends[id] = nil
         } catch let ServerError.response(status, message) where (400..<500).contains(status) &&
-            (status != 408 || (comparison == nil && shared == nil)) {
+            (status != 408 || (comparison == nil && shared == nil && agentTools == nil)) {
             pendingSends[id] = nil
+            if agentTools != nil, status == 404 || status == 405 {
+                throw ServerError.response(status: status, message: ChatAgentToolReview.unsupported)
+            }
             if localSolo == .localReply, status == 404 || status == 405 {
                 throw ServerError.response(status: status, message: localSoloNotice())
             }
@@ -1692,6 +1714,14 @@ final class Workspace {
             let comparison = approval?.comparison
             let whole = approval?.whole
             let shared = approval?.shared
+            let agentTools = approval?.agentTools
+            if staged?.agentTools != nil || agentTools != nil {
+                guard let approval, let agentTools, agentTools.take(approval),
+                      agentTools.permits(message, in: self, chat: chatID, source: source, route: route,
+                                         selection: staged, attached: !attachments.isEmpty) else {
+                    throw ServerError.response(status: 409, message: ChatAgentToolReview.changed)
+                }
+            }
             guard staged?.delivery == nil, staged?.sharedSubagentInput == nil else {
                 throw ServerError.response(status: 409, message: ChatComparisonReview.changed)
             }
@@ -1703,7 +1733,7 @@ final class Workspace {
                 }
             }
             let selection = whole?.choice ?? staged
-            if comparison == nil, whole == nil, shared == nil, pendingComparison(in: chatID) {
+            if comparison == nil, whole == nil, shared == nil, agentTools == nil, pendingComparison(in: chatID) {
                 throw ServerError.response(status: 409, message: ccText(
                     "Check the earlier request before sending another message.",
                     "请先核对上次请求是否送达，再发送新消息。"))
@@ -1728,7 +1758,7 @@ final class Workspace {
             } else if selection?.subagents == true {
                 // Neither an old caller nor a retry can bypass either review.
                 throw ServerError.response(status: 409, message: ChatComparisonReview.changed)
-            } else if route.kind == .mlx, whole == nil, selection?.subagents == nil,
+            } else if route.kind == .mlx, whole == nil, agentTools == nil, selection?.subagents == nil,
                       selection?.permitsSubagents(local: true) == true {
                 // A paired host can be downgraded after its menu was loaded.
                 // Preserve the user's selection and veto implicit delegation
@@ -1782,7 +1812,7 @@ final class Workspace {
                         ? turnSelections[source]?.preferenceRevision : nil,
                     attachments: attachments.isEmpty ? nil : attachments, operation: operation, expectedRoute: route, targetDevice:files.targets[source],
                     expectedApproval: version, sensitiveReply: consent
-                ), comparison: comparison, whole: whole, shared: shared, thisMacOnly: thisMacOnly
+                ), comparison: comparison, whole: whole, shared: shared, agentTools: agentTools, thisMacOnly: thisMacOnly
             )
             let kept = attachments.filter { $0.keepSnapshot == true }
             if !kept.isEmpty {
@@ -2008,6 +2038,7 @@ private struct MessageRequest: Encodable {
     let targetDevice: UUID?
     var expectedApproval: UUID?
     var sensitiveReply: SensitiveReplyConsent?
+    var agentToolProof: String? = nil
     let senderDescription = DeviceDescription.current
     let componentTimeZone = TimeZone.current.identifier
     let componentLocale = Locale.current.identifier(.bcp47)
