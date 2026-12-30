@@ -1,6 +1,7 @@
 import AidesCore
 import AidesExecution
 import Foundation
+import Synchronization
 
 extension ContextTrace {
     // A standing instruction can leave an otherwise ordinary exchange
@@ -166,13 +167,53 @@ extension ServerState {
         return blocked
     }
 
+    /// Check a repeated ancestor only once during one immutable snapshot
+    /// pass. Neither caller-specific omissions nor the ordered replay pass
+    /// use this object. A failed walk never contributes partial successes.
+    final class EchoPass: Sendable {
+        private let state: ServerState
+        private let legacy: Set<UUID>
+        private let verified = Mutex(Set<UUID>())
+
+        init(_ state: ServerState, chat: Chat) {
+            self.state = state
+            legacy = state.excludedLegacyCopies(in: chat)
+        }
+
+        // Each call site binds the index only over the snapshot that built
+        // it. In particular, a live side check or a new handoff must never
+        // be wrapped in an earlier pass, even after a restore.
+        func matchesEpoch(of live: ServerState) -> Bool {
+            state.workspaceID == live.workspaceID && state.app.revision == live.app.revision &&
+                state.contextRevision == live.contextRevision && state.contextVisibility == live.contextVisibility
+        }
+
+        func permits(_ task: UUID) -> Bool {
+            verified.withLock { passed in
+                // Always validate the requested reply itself. Only stop at
+                // previously validated parents of this exact snapshot.
+                var seen = Set<UUID>()
+                guard state.checkEcho(task, replayed: nil, legacy: legacy, passed: passed, seen: &seen)
+                else { return false }
+                passed.formUnion(seen)
+                passed.insert(task)
+                return true
+            }
+        }
+    }
+
     // ChatHistory checks parents in its existing forward pass. An individual
     // workspace read has no pass to reuse, so walk only its sparse edges.
     func permitsEcho(_ task: UUID, replayed: [UUID: Int]? = nil, legacy: Set<UUID> = []) -> Bool {
+        var seen = Set<UUID>()
+        return checkEcho(task, replayed: replayed, legacy: legacy, passed: [], seen: &seen)
+    }
+
+    private func checkEcho(_ task: UUID, replayed: [UUID: Int]?, legacy: Set<UUID>,
+                           passed: Set<UUID>, seen: inout Set<UUID>) -> Bool {
         guard !legacy.contains(task) else { return false }
         guard let pin = context.requests[task], pin.echoOrigins != nil || pin.echoDigest != nil else { return true }
         var queue = [pin]
-        var seen = Set<UUID>()
         while let current = queue.popLast() {
             guard let parents = current.echoOrigins, let digest = current.echoDigest,
                   digest == echoDigest(for: current, parents: parents) else { return false }
@@ -180,7 +221,7 @@ extension ServerState {
                 guard !legacy.contains(id) else { return false }
                 if let replayed {
                     guard replayed[id] != nil else { return false }
-                } else if seen.insert(id).inserted, let prior = context.requests[id],
+                } else if !passed.contains(id), seen.insert(id).inserted, let prior = context.requests[id],
                           prior.echoOrigins != nil || prior.echoDigest != nil {
                     queue.append(prior)
                 }

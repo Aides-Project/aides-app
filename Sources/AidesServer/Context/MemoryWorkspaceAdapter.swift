@@ -270,7 +270,8 @@ struct MemoryWorkspaceAdapter: WorkspaceSearchAdapter {
               let start = CurrentChatPositions.start(interval, in: chat) else { throw unavailable }
         let scope = try state.resolve(chat)
         let auth = try WorkspaceSourceAuth(state)
-        let legacy = state.excludedLegacyCopies(in: chat)
+        let copies = CurrentChatPositions.copies(in: chat, state: state)
+        let legacy = copies == nil ? state.excludedLegacyCopies(in: chat) : []
         let showTitle = permitsTitle(chat, in: state)
         var sources = [WorkspaceSource]()
         for i in stride(from: start, to: start + interval.ids.count, by: 2) {
@@ -284,7 +285,7 @@ struct MemoryWorkspaceAdapter: WorkspaceSearchAdapter {
                   prior.basis?.target.sameHistoryRecipient(as: TaskBasis.Model(profile)) == true,
                   let pair = pair(run, chat: chat, index: i, scope: scope, state: state, access: nil),
                   !pair.localOnly, state.includesOriginal(pair.user.id, through: state.app.revision),
-                  state.permitsEcho(pair.reply.id, legacy: legacy)
+                  copies?.permits(pair.reply.id) ?? state.permitsEcho(pair.reply.id, legacy: legacy)
             else { throw unavailable }
             for message in [pair.user, pair.reply] {
                 let visible = state.projectedMessage(message, chatID: chat.id, deviceID: device)
@@ -420,7 +421,8 @@ struct MemoryWorkspaceAdapter: WorkspaceSearchAdapter {
             origin = scope
             if source.kind == .message {
                 guard state.includesOriginal(turn.user.id, through: access?.request?.cutoff ?? state.app.revision),
-                      id == turn.user.id || state.permitsEcho(turn.reply.id, legacy: state.excludedLegacyCopies(in: chat)) else {
+                      id == turn.user.id || (CurrentChatPositions.copies(in: chat, state: state)?.permits(turn.reply.id)
+                        ?? state.permitsEcho(turn.reply.id, legacy: state.excludedLegacyCopies(in: chat))) else {
                     throw unavailable
                 }
                 entry = try messageEntry(turn.user.id == id ? turn.user : turn.reply, pair: turn, chat: chat,

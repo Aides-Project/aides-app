@@ -1,8 +1,8 @@
 import AidesCore
 import Foundation
 
-/// Position hints, never data or grants. Constructed anew inside the
-/// validator or gateway from its immutable snapshot. Preserve first-match
+/// One pass, constructed anew inside the validator or gateway from
+/// its immutable snapshot. Preserve first-match
 /// semantics even for an ambiguous input/reply ID. Only the current chat's
 /// message IDs are indexed. No locations are carried to a later check.
 struct CurrentChatPositions: Sendable {
@@ -14,6 +14,7 @@ struct CurrentChatPositions: Sendable {
 
     @TaskLocal static var current: CurrentChatPositions?
     private let chat: UUID
+    private let copies: ServerState.EchoPass
     private var runSlots = [UUID:Int]()
     private var messageSlots = [UUID:Int]()
     private var replySlots = [UUID:Int]()
@@ -23,6 +24,7 @@ struct CurrentChatPositions: Sendable {
               let selected = state.app.chats.first(where: { $0.id == id && $0.archivedAt == nil })
         else { return nil }
         chat = id
+        copies = ServerState.EchoPass(state, chat: selected)
         for i in selected.messages.indices {
             let key = selected.messages[i].id
             if messageSlots[key] == nil { messageSlots[key] = i }
@@ -35,6 +37,13 @@ struct CurrentChatPositions: Sendable {
                 runSlots[key] = i
             }
         }
+    }
+
+    // Only for an ordinary, unfiltered ancestor walk. Do not use
+    // these results for a forward replay or a caller's omitted range.
+    static func copies(in chat: Chat, state: ServerState) -> ServerState.EchoPass? {
+        guard let current, current.chat == chat.id, current.copies.matchesEpoch(of: state) else { return nil }
+        return current.copies
     }
 
     static func runs(_ state: ServerState, id: UUID) -> ArraySlice<Run> {
