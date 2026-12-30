@@ -27,7 +27,7 @@
   "These file drafts are unavailable. Request new drafts or enter the proposed text.": "这些文件草稿不可用。请重新请求草稿，或输入拟写入的文本。",
   "Unexpected presentation data in a legacy workspace.": "旧版工作区中出现了意外的消息展示数据。",
   "Unsupported Aides workspace version.": "不支持此版本的 Aides 工作区。",
-  "Review the selected CSV summary and canvas request.": "请核对所选 CSV 汇总表，并明确要求创建交互看板。",
+  "Review the selected CSV summary and canvas request.": "请核对所选 CSV 汇总表和画布设置。",
   "Choose a supported image under 32 MiB.": "请选择小于 32 MiB 的受支持图片。",
   "Attach up to three images per message.": "每条消息最多可附加三张图片。",
   "Keep image snapshots under 512 KiB in total. Select fewer images or choose them together.": "图片快照合计不能超过 512 KiB。请减少图片数量，或一次选取多张图片。",

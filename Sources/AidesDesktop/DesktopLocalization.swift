@@ -118,7 +118,16 @@ enum L10n {
     /// Translates app-defined errors from current and older servers. Unrecognized
     /// provider messages and other data remain available in their original form.
     static func error(_ message: String, language: AppLanguage = DesktopLocalization.shared.language) -> String {
-        guard language.resolved == .simplifiedChinese else { return message }
+        guard language.resolved == .simplifiedChinese else {
+            // These older host errors refer to controls that now use explicit choices.
+            switch message {
+            case "Nothing was sent to the cloud. Specify which turns to exclude, or remove previous sources and use only this message.":
+                return "Nothing was sent to the cloud. The host couldn’t verify the chat range. Select the exchanges again or turn on “This message only”."
+            case "Remove the prior source or clarify which material to use.":
+                return "Remove the previous source or select the material again."
+            default: return message
+            }
+        }
         if let translated = translation(for: message) { return translated }
         let range = NSRange(message.startIndex..., in: message)
         for template in errorTemplates {

@@ -98,12 +98,17 @@ struct ChatCanvasConsent: View {
                                      set: { selection.canvasSummary?.allowExport = $0 }))
                 .accessibilityIdentifier("canvas-summary-export")
             }
-            Text(chinese
-                 ? "请先查看内容。仅选这一份 CSV，使用“分类,合计”两列，最多 99 行数据。在下一条消息中要求创建交互看板。模型只会收到表格结构，配对设备可在来源有效时使用汇总值。"
-                 : "Review the contents first. Select just this CSV with two columns (category,total) and up to 99 data rows. Ask for an interactive dashboard next. Only the table structure goes to the model. Paired devices can use the totals while the source remains available.")
-                .desktopUIFont(.caption)
-                .foregroundStyle(DesktopSecondary())
-                .fixedSize(horizontal: false, vertical: true)
+            Group {
+                Text(chinese
+                     ? "请先查看内容，只选择这一份 CSV。表头可用“分类,合计”，最多 99 行数据，不含表头。"
+                     : "Review the contents and select only this CSV. Use two columns such as category,total and up to 99 data rows.")
+                Text(chinese
+                     ? "开启后，这份 CSV 只向模型提供表结构。来源有效时，配对设备可使用汇总值。导出需另行授权。"
+                     : "Only the table structure from this CSV goes to the model when enabled. Paired devices can use the totals while the source remains available. Export requires separate permission.")
+            }
+            .desktopUIFont(.caption)
+            .foregroundStyle(DesktopSecondary())
+            .fixedSize(horizontal: false, vertical: true)
         }
         .toggleStyle(.switch)
     }
