@@ -56,7 +56,10 @@ struct HistoryQuestionFrameTests {
                     #expect(prior == tail)
                     if index < past.count {
                         #expect(roles.last == "user")
-                        #expect(wire.last?["content"] as? String == text || (wire.last?["content"] as? String)?.contains(text) == true)
+                        let content = wire.last?["content"]
+                        let parts = content as? [[String:String]]
+                        let question = try #require((content as? String) ?? parts?.last?["text"])
+                        #expect(question.utf8.elementsEqual(text.utf8))
                     }
                     let scope = Self.coverage(text,roles:roles,frame:frame,lookedUp:n > 1)
                     let lookup = frame.blocks.contains { $0.text.contains("Lookup incomplete.") }
