@@ -109,7 +109,11 @@ struct RevokedTitleTests {
             #expect(!body.contains("Glassfin opens") && !body.contains(marker))
             #expect(direct.dependencies.lookup.isEmpty && direct.verifiedIDs.isEmpty)
             let policy = DispatchPolicy(claim: claim, model: f.model, plan: direct, registry: registry)
-            _ = try await localGateway(service).invoke(policy)
+            let result = try await localGateway(service).invoke(policy)
+            try await service.store.update { current in
+                try policy.validate(current, verifyFiles: false)
+                try current.completeReply(claim, model: f.model, result: result, trace: direct.trace, history: direct.input.history)
+            }
             let finished = await service.store.snapshot()
             let sent = finished.context.calls.values.filter { $0.taskID == claim.run.id && $0.dispatchedAt != nil }
             #expect(sent.count == 1 && sent.first?.purpose == .reply && sent.first?.receivedAt != nil)
