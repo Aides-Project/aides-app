@@ -234,10 +234,19 @@ extension ContextRequest {
         var selected = [UUID]()
 
         let isolated = messageOnly || interval || exclusive || comparison
-        for note in state.context.notes.values where !isolated && scope.path.contains(note.scope) &&
-            note.availableForRead(through: cutoff) &&
-            (local || (note.eligible && approved.contains(note.id))) {
-            notes[note.id.uuidString] = try TaskBasis.fingerprint(note)
+        if local {
+            for note in state.context.notes.values where !isolated && scope.path.contains(note.scope) &&
+                note.availableForRead(through: cutoff) {
+                notes[note.id.uuidString] = try TaskBasis.fingerprint(note)
+            }
+        } else {
+            // Expiry can advance between admission and freeze. Pin every
+            // selected note or refuse the entire request before scheduling.
+            let picked = try state.selectedCloudNotes(approved, in: scope, through: cutoff)
+            guard !isolated || picked.isEmpty else {
+                throw Abort(.conflict, reason: "Context changed. Review this selection again.")
+            }
+            for note in picked { notes[note.id.uuidString] = try TaskBasis.fingerprint(note) }
         }
         let skipCatalog = messageOnly || interval || comparison
         for binding in skipCatalog ? [] : state.bindings ?? [] where binding.enabled && state.componentsAllowed(binding) && state.bindingInTime(binding.id) && binding.area == scope.areaID &&

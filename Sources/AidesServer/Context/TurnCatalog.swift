@@ -257,6 +257,29 @@ extension ServerState {
         return picks
     }
 
+    // Cloud approval IDs share a namespace with optional component offers.
+    // Resolve only the IDs on this request. An unknown ID may have been a
+    // withdrawn note, and an ambiguous one cannot authorize both sources.
+    func selectedCloudNotes(_ approved: Set<UUID>, in scope: ResolvedScope, through cutoff: Int) throws -> [ContextNote] {
+        guard !approved.isEmpty else { return [] }
+        let changed = Abort(.conflict, reason: "Context changed. Review this selection again.")
+        var remaining = approved
+        for binding in bindings ?? [] where binding.kind == .connector || binding.kind == .skill {
+            if remaining.remove(binding.id) != nil, context.notes[binding.id] != nil { throw changed }
+        }
+        guard !remaining.isEmpty else { return [] }
+        for document in documents ?? [] where remaining.contains(document.id) {
+            guard context.notes[document.id] == nil else { throw changed }
+            remaining.remove(document.id)
+        }
+        return try remaining.map { id in
+            guard let note = context.notes[id], note.id == id, scope.path.contains(note.scope),
+                  note.availableForRead(through: cutoff), note.eligible, note.modelContentLevel == .ordinary
+            else { throw changed }
+            return note
+        }
+    }
+
     func validateSelection(_ selection: TurnSelection, chat: Chat, model: ModelProfile) throws {
         let connection = app.cloudConnection(for: model)
         if selection.subagents == true {
@@ -285,6 +308,9 @@ extension ServerState {
         // away (for example, an expiry between choosing and submitting).
         let approved = Set(selection.approved)
         let scope = try resolve(chat)
+        if !model.kind.isLocal {
+            _ = try selectedCloudNotes(approved, in: scope, through: app.revision)
+        }
         for binding in bindings ?? [] where binding.kind == .connector && approved.contains(binding.id) {
             guard binding.area == scope.areaID, binding.enabled, componentsAllowed(binding), bindingInTime(binding.id),
                   binding.projects.isEmpty || binding.projects.contains(where: { $0 == chat.projectID }),
