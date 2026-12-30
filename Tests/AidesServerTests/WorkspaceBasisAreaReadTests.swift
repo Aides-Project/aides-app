@@ -26,14 +26,15 @@ struct WorkspaceBasisAreaReadTests {
             }
         }
 
-        func search() async throws -> [WorkspaceSource] {
+        func search(for pin: ContextRequest? = nil) async throws -> [WorkspaceSource] {
             let draft = OptionsRequest(chat)
             let input = WorkspaceSearchRequest(workspace: workspace, draft: draft, query: "unsubmitted", kind: .memory)
-            let result = try await gateway.searchWorkspace(input, caller: .page(device: device.id, draft: draft), in: state)
+            let caller = pin.map { WorkspaceCaller.run($0) } ?? .page(device: device.id, draft: draft)
+            let result = try await gateway.searchWorkspace(input, caller: caller, in: state)
             return result.hits.map(\.source)
         }
 
-        mutating func run(selecting source: WorkspaceSource? = nil) throws -> ContextRequest {
+        mutating func run(selecting source: WorkspaceSource? = nil, lookup: Bool = false) throws -> ContextRequest {
             let model = ModelProfile(name: "Synthetic", kind: .mock, endpoint: "", model: "fixture")
             state.app.models = [model]
             let message = Message("Find expenses for this trip", role: .user)
@@ -44,10 +45,11 @@ struct WorkspaceBasisAreaReadTests {
             var pin = ContextRequest(scope: try state.resolve(chat), deviceID: device.id, taskID: task.id,
                 origin: message.id, modelID: model.id, connectionID: nil, credentialRevision: nil,
                 preferenceRevision: 0, cutoff: 0)
-            if let source {
+            if source != nil || lookup {
                 var choice = TurnSelection(revision: 0)
                 choice.modelID = model.id
-                choice.workspaceSources = [source]
+                choice.lookup = lookup
+                choice.workspaceSources = source.map { [$0] }
                 try state.validateSelection(choice, chat: chat, model: model)
                 pin.selection = choice
             }
@@ -62,12 +64,39 @@ struct WorkspaceBasisAreaReadTests {
         }
     }
 
+    @Test(arguments: [false, true])
+    func aPageSignatureCannotEnableDiscoveryOrAuthorizeAnotherAreaItem(_ selected: Bool) async throws {
+        var f = Fixture()
+        let page = try await f.search()
+        try #require(page.count == 2)
+        #expect(page.allSatisfy { $0.area == f.area.id && $0.area != f.chat.areaID })
+        let pin = try f.run(selecting: selected ? page[0] : nil)
+        await #expect(throws: (any Error).self) { try await f.search(for: pin) }
+        if selected {
+            let body = try await f.gateway.readWorkspace(page[0], caller: .run(pin), in: f.state)
+            #expect(body == f.state.context.notes[page[0].id]?.value)
+        }
+        for source in page.dropFirst(selected ? 1 : 0) {
+            await #expect(throws: (any Error).self) {
+                try await f.gateway.readWorkspace(source, caller: .run(pin), in: f.state)
+            }
+            var widened = f.plan(pin)
+            widened.lookup = [.workspace(source)]
+            #expect(throws: (any Error).self) {
+                try widened.validate(pin, state: f.state, registry: f.gateway.registry)
+            }
+        }
+    }
+
     @Test func fittingKeepsOnlyVisibleCitationsButRechecksEveryConsultedDependency() async throws {
         var f = Fixture()
         let sources = try await f.search()
         try #require(sources.count == 2)
         let visible = sources[0], trimmed = sources[1]
-        let pin = try f.run(selecting: visible)
+        let pin = try f.run(selecting: visible, lookup: true)
+        let discovered = try await f.search(for: pin)
+        #expect(Set(discovered) == Set(sources))
+        let value = try await f.gateway.readWorkspace(visible, caller: .run(pin), in: f.state)
         var plan = f.plan(pin)
         plan.mandatory = [.workspace(visible)]
         plan.lookup = [.workspace(trimmed)]
@@ -78,7 +107,7 @@ struct WorkspaceBasisAreaReadTests {
             .init(id: "R2", kind: .reference, location: trimmed.location, label: "Expense")
         ]
         let empty = ModelContext(applicationInstructions: "", currentMessage: .init(role: .user, text: "Trip"))
-        let fitted = empty.including([.init(.reference, citation: "R1", label: "Expense", text: "Train")],
+        let fitted = empty.including([.init(.reference, citation: "R1", label: "Expense", text: value)],
                                      localOnly: true, removalOrder: [])
         #expect(!plan.keepsReference(in: empty))
         #expect(plan.keepsReference(in: fitted))
@@ -99,8 +128,8 @@ struct WorkspaceBasisAreaReadTests {
 
     @Test func checkpointBindsExactLocatorsWithoutPersistingQueryContentOrHandle() async throws {
         var f = Fixture()
-        var pin = try f.run()
-        let sources = try await f.search()
+        var pin = try f.run(lookup: true)
+        let sources = try await f.search(for: pin)
         let source = try #require(sources.first)
         let body = try await f.gateway.readWorkspace(source, caller: .run(pin), in: f.state)
         let query = "unsubmitted"
@@ -137,13 +166,15 @@ struct WorkspaceBasisAreaReadTests {
 
     @Test func laterGrantsAndNewAttemptsCannotBroadenOrReuseAnEarlierPlan() async throws {
         var f = Fixture()
-        var pin = try f.run()
-        let before = try await f.search()
+        var pin = try f.run(lookup: true)
+        let before = try await f.search(for: pin)
         let source = try #require(before.first)
         let later = ContextNote(scope: .area(f.area.id), value: "unsubmitted new item")
         f.state.context.notes[later.id] = later
         let after = try await f.search()
         let newer = try #require(after.first(where: { $0.id == later.id }))
+        let frozen = try await f.search(for: pin)
+        #expect(Set(frozen) == Set(before))
         var plan = f.plan(pin)
         for denied in [source.unsigned, newer] {
             plan.lookup = [.workspace(denied)]
@@ -162,9 +193,9 @@ struct WorkspaceBasisAreaReadTests {
 
     @Test func fullyTrimmedLookupStillBlocksHistoryReplayAndAutomaticSummaries() async throws {
         var f = Fixture()
-        let sources = try await f.search()
+        let pin = try f.run(lookup: true)
+        let sources = try await f.search(for: pin)
         let source = try #require(sources.first)
-        let pin = try f.run()
         var dependencies = f.plan(pin)
         dependencies.lookup = [.workspace(source)]
         dependencies.blocks = ["R1": [.workspace(source)]]
@@ -174,6 +205,7 @@ struct WorkspaceBasisAreaReadTests {
         try dependencies.fit(empty, trace: &trace)
         #expect(trace.sources.isEmpty && trace.restricted && trace.localReplayRevision == nil)
         #expect(dependencies.uses == [.workspace(source)])
+        try dependencies.validate(pin, state: f.state, registry: f.gateway.registry)
         trace.completedAtRevision = 0
         f.state.context.traces[pin.taskID] = trace
         f.state.runs[0].status = .completed
