@@ -37,7 +37,7 @@ struct TermHistoryTests {
         let basis = try #require(state.context.requests[claim.run.id]?.basis)
         let plan = try await chat.plan(claim)
         let saved = try #require(state.context.notes[note.id])
-        #expect(basis.allows(saved) && basis.lookupScope == .noDiscovery)
+        #expect(basis.allows(saved) && basis.defaultTools && basis.lookupScope == .standard)
         #expect(plan.input.currentMessage.text == question)
         #expect(plan.input.history.compactMap(\.sourceMessageID) == [original.claim.origin, original.claim.run.id])
         #expect(!plan.trace.sources.contains { $0.location.id == note.id })

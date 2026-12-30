@@ -47,7 +47,9 @@ struct TranslationScopeTests {
         let basis = try #require(current.context.requests[claim.run.id]?.basis)
         let only = mode == .messageOnly
         let saved = try #require(current.context.notes[note.id])
-        #expect(basis.isolated == only && basis.blocksDiscovery)
+        #expect(basis.isolated == only && basis.blocksDiscovery == only)
+        #expect(basis.defaultTools == !only)
+        #expect(basis.lookupScope == (only ? .messageOnly : .standard))
         #expect(basis.allows(saved) == !only)
         #expect(plan.input.currentMessage.text == question)
         #expect(try !plan.input.reviewableText().contains("QC75"))

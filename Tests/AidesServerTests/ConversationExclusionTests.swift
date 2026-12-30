@@ -38,9 +38,11 @@ struct ConversationExclusionTests {
         #expect(sent.contains("DF48") && sent.contains("BC65"))
     }
 
+    enum Discovery: CaseIterable, Sendable { case ordinary, lookupOff, lookupOn, messageOnly }
+
     @Test(arguments: ["Do not use previous messages or saved facts.", "Find the saved Banner detail.",
-                      "查找全部记忆和之前的聊天记录。"], [false, true])
-    func explicitDiscoveryAndRevocationControlLookup(_ question: String, _ allow: Bool) async throws {
+                      "查找全部记忆和之前的聊天记录。"], Discovery.allCases)
+    func explicitDiscoveryAndRevocationControlLookup(_ question: String, _ mode: Discovery) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let chat = ContinuityConversation(fixture: f)
@@ -52,19 +54,29 @@ struct ConversationExclusionTests {
         var choice = TurnSelection(revision: try #require(snapshot.contextRevision))
         choice.modelID = f.model.id
         choice.preferenceRevision = snapshot.app.settings.preferenceRevision
-        choice.lookup = allow
-        let claim = try await chat.submit(question, peer: true, selection: choice)
+        let allow = mode != .messageOnly
+        choice.lookup = mode == .lookupOn
+        if !allow { choice.messageOnly = true }
+        let claim = try await chat.submit(question, peer: true, selection: mode == .ordinary ? nil : choice)
         let live = await f.service.store.snapshot()
         let pin = try #require(live.context.requests[claim.run.id])
         let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: live)
         var session = try await TurnSession(pin, latest: fixedState(live), work: claim.run, model: f.model,
                                             registry: chat.registry, base: base)
         let query = #"{"requests":[{"op":"search_memory","query":"Banner"}]}"#
+        #expect(pin.permitsWorkspaceDiscovery == allow)
         #expect(session.needsLookup == allow)
+        var unasked = session
+        let direct = try unasked.plan(.reply, model: f.model)
+        #expect(unasked.reads == 0 && direct.verifiedIDs.isEmpty && direct.dependencies.lookup.isEmpty)
+        #expect(!direct.trace.sources.contains { $0.location.id == fact.id })
+        #expect(try !direct.input.reviewableText().contains("JQ43"))
         if allow {
             let menu = try session.plan(.lookup, model: f.model).input.reviewableText()
             #expect(menu.contains("search_memory") && !menu.contains("JQ43"))
+            #expect(session.reads == 0)
             _ = try await session.evaluate(query, latest: fixedState(live))
+            #expect(session.reads == 1)
         } else {
             #expect(throws: (any Error).self) { try session.plan(.lookup, model: f.model) }
             var attempt = session
@@ -78,6 +90,13 @@ struct ConversationExclusionTests {
         #expect(plan.trace.sources.contains { $0.location.id == fact.id } == allow)
         try plan.dependencies.validate(pin, state: live, registry: chat.registry)
         guard allow else { return }
+        let policy = DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry)
+        try policy.validate(live)
+        for version in [nil, 1, 2] as [Int?] {
+            var old = live
+            old.context.requests[claim.run.id]?.basis?.selectionPolicy = version
+            #expect(throws: ApprovalExpired.self) { try policy.validate(old) }
+        }
         try await f.service.store.update { state in
             try state.editMemory(.init(state.memorySettings.revision, .forget(fact.id)), device: f.owner)
         }
