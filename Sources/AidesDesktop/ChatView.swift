@@ -598,6 +598,12 @@ struct ChatView: View {
                 }.desktopLink()
             }
             if homeEdit == nil, protection.wrappedValue.active {
+                if idle && !draft.isEmpty && workspace.turnSelections[chat.id]?.subagents != true {
+                    Text(verbatim: ChatWholeReview.wholeDraftNotice)
+                        .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("comparison-whole-reminder")
+                }
                 Button(draft.isEmpty ? ccText("Finish reviewing empty draft", "结束空草稿复核") :
                         ccText("Keep draft on this Mac", "将草稿留在本机")) {
                     guard !workspace.isWorking, protection.wrappedValue.active else { return }
@@ -1249,9 +1255,7 @@ struct ChatView: View {
                       target: target, approval: approval, selection: workspace.turnSelections[chat.id],
                       recipient: recipient(selectedModel), localHost: workspace.isLocalMode,
                       previouslyWithheld: protection.wrappedValue.copy(draft).withheld) else {
-                workspace.error = ccText(
-                    "Draft kept. To send it whole, clear other sources and turn off subtasks.",
-                    "草稿已保留。若要发送整稿，请取消其他来源并关闭子任务。")
+                workspace.error = ChatWholeReview.blockedNotice
                 return
             }
             editor.save()

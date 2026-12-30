@@ -48,6 +48,18 @@ struct ComparisonDraftGuard: Equatable {
 /// A full draft can be sent only via the existing message-only route. This
 /// sheet owns the plaintext. The approval contains equality checks only.
 struct ChatWholeReview: Identifiable {
+    static var wholeDraftNotice: String {
+        ccText(
+            "Sending the full draft will also send any text still in it that you previously kept on this Mac. Review the full text and confirm before sending.",
+            "发送整稿时，草稿中原先仅留本机的内容也会一并发送。请先核对全文并确认发送。")
+    }
+
+    static var blockedNotice: String {
+        ccText(
+            "Not sent. Your draft is saved. Remove any selections and attachments you no longer need. Clearing selections won’t send the message.",
+            "未发送，草稿已保留。请移除不需要的选择和附件。清除选择不会发送消息。") + "\n\n" + wholeDraftNotice
+    }
+
     let id = UUID()
     let guardID: UUID
     let original: String
