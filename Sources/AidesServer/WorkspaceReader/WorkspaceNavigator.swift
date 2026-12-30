@@ -33,12 +33,14 @@ struct WorkspaceNavigator: Sendable {
         let role: String
         let startByte, endByte: Int
         let more: Bool
+        var missingPrefix: Bool?
     }
     struct Result: Codable, Sendable {
         let step: Int
         let owner: String
         var items = [Item]()
         var parts = [Piece]()
+        var matches: [String]?
         var next: Bool = false
         var covered: [String] = []
         var gaps: [String] = []
@@ -82,10 +84,12 @@ struct WorkspaceNavigator: Sendable {
         let owner: String
         let first, byte, limit, bytes: Int
         var filter: CatalogFilter?
+        var needle: String?
 
         func token(binding: String, step: Int, state: ServerState) throws -> String {
             var parts = [binding, owner, String(first), String(byte), String(limit), String(bytes), String(step)]
             if let filter { parts += [filter.field.rawValue, filter.text] }
+            if let needle { parts += ["find_message", needle] }
             let digest = try TaskBasis.fingerprint(parts)
             return try WorkspaceSourceAuth(state).cursor(offset: first, digest: digest)
         }
@@ -129,12 +133,21 @@ struct WorkspaceNavigator: Sendable {
                   entry.sources.indices.contains(n - 1) else { throw Failure.proposal }
             return Page(owner: handle, first: n - 1, byte: 0, limit: limit, bytes: bytes)
         }
-        let limit = try count("limit", 1...40, 20)
-        if action == "filter_catalog", native {
-            guard fields.count == 2, let name = fields["field"]?.stringValue,
-                  let field = CatalogFilter.Field(rawValue: name), let text = fields["text"]?.stringValue,
+        func literal() throws -> String {
+            guard fields.count == 2, let text = fields["text"]?.stringValue,
                   (1...256).contains(text.utf8.count), text.contains(where: { !$0.isWhitespace }),
                   !text.contains(where: \.isNewline) else { throw Failure.proposal }
+            return text
+        }
+        if action == "find_message", native {
+            guard let handle = fields["chat"]?.stringValue, listed.contains(handle) else { throw Failure.proposal }
+            return Page(owner: handle, first: 0, byte: 0, limit: 8, bytes: 0, needle: try literal())
+        }
+        let limit = try count("limit", 1...40, 20)
+        if action == "filter_catalog", native {
+            guard let name = fields["field"]?.stringValue,
+                  let field = CatalogFilter.Field(rawValue: name) else { throw Failure.proposal }
+            let text = try literal()
             return Page(owner: action, first: 0, byte: 0, limit: limit, bytes: 0,
                         filter: CatalogFilter(field: field, text: text))
         }
@@ -213,6 +226,77 @@ struct WorkspaceNavigator: Sendable {
         return offset < entry.sources.count ? (offset, 0) : nil
     }
 
+    // Resolve only the approved addresses. Index IDs (never the bodies of
+    // neighbouring messages) to allow an interval to start inside a chat.
+    private func locate(_ page: Page, needle: String, pin: ContextRequest, state: ServerState) throws
+        -> (hits: [(index: Int, source: WorkspaceSource)], next: Int?) {
+        guard let entry = snapshot.entries.first(where: { $0.handle == page.owner }),
+              let id = entry.sources.first?.chat, entry.sources.indices.contains(page.first),
+              let chat = state.app.chats.first(where: { $0.id == id && $0.archivedAt == nil })
+        else { throw Failure.changed }
+        let slice = entry.sources[page.first...].prefix(2048)
+        let ids = Set(slice.map(\.id))
+        guard ids.count == slice.count else { throw Failure.changed }
+        var addresses = [UUID: Int]()
+        for index in chat.messages.indices {
+            let key = chat.messages[index].id
+            if ids.contains(key), addresses.updateValue(index, forKey: key) != nil { throw Failure.changed }
+        }
+        var hits = [(index: Int, source: WorkspaceSource)]()
+        var remaining = 16 * 1024 * 1024
+        var offset = page.first
+        for i in slice.indices {
+            try Task.checkCancellation()
+            let source = slice[i]
+            guard source.kind == .message, source.chat == id, let index = addresses[source.id],
+                  chat.messages[index].role.rawValue == source.position,
+                  source.position == (i.isMultiple(of: 2) ? "user" : "assistant")
+            else { throw Failure.changed }
+            try state.validateWorkspaceSource(source, for: pin)
+            let text = chat.messages[index].text
+            guard text.utf8.count <= remaining else {
+                guard i > page.first else { throw Failure.limit }
+                break
+            }
+            remaining -= text.utf8.count
+            offset = i + 1
+            if text.range(of: needle, options: [.literal, .caseInsensitive]) != nil {
+                hits.append((index: i, source: source))
+                if hits.count == page.limit { break }
+            }
+        }
+        return (hits, offset < entry.sources.count ? offset : nil)
+    }
+
+    private mutating func search(_ page: Page, needle: String, result: inout Result,
+                                 pin: ContextRequest, state: ServerState, gateway: OperationGateway,
+                                 store: StateStore<ServerState>) async throws -> (Int, Int)? {
+        let (hits, next) = try locate(page, needle: needle, pin: pin, state: state)
+        result.matches = hits.map { "\(page.owner).\($0.index + 1)" }
+        // A match position is not a delivered message. Reopen only the first
+        // match through the live reader, and derive the actual excerpt from it.
+        if let hit = hits.first {
+            let raw = try await gateway.readWorkspace(hit.source, caller: .run(pin), in: state, store: store)
+            guard let match = raw.range(of: needle, options: [.literal, .caseInsensitive]) else { throw Failure.changed }
+            let bytes = Data(raw.utf8)
+            var start = max(0, raw.utf8.distance(from: raw.startIndex, to: match.lowerBound) - 512)
+            var end = min(bytes.count, raw.utf8.distance(from: raw.startIndex, to: match.upperBound) + 512)
+            while start < end, bytes[start] & 192 == 128 { start += 1 }
+            while end > start, end < bytes.count, bytes[end] & 192 == 128 { end -= 1 }
+            guard start < end, let piece = String(data: bytes[start..<end], encoding: .utf8) else { throw Failure.changed }
+            let position = "\(page.owner).\(hit.index + 1)"
+            let role = hit.source.position
+            result.parts.append(.init(position: position, role: role, startByte: start, endByte: end,
+                                      more: end < bytes.count, missingPrefix: start > 0))
+            sources.insert(hit.source)
+            let full = start == 0 && end == bytes.count
+            if full { complete[page.owner, default: []].insert(hit.index + 1) }
+            blocks.append(.init(.reference, citation: "W\(result.step)-\(hit.index + 1)",
+                label: "\(position) \(role) UTF-8 [\(start),\(end)) \(full ? "complete" : "excerpt")", text: piece))
+        }
+        return next.map { ($0, 0) }
+    }
+
     // Visit only listed chats and read positions, even when the unvisited
     // prefix of a chat contains many messages.
     private func coverage(_ result: inout Result) {
@@ -247,14 +331,17 @@ struct WorkspaceNavigator: Sendable {
         let step = results.count + 1
         var result = Result(step: step, owner: page.owner)
         let next: (Int, Int)?
-        if page.bytes > 0 {
+        if let needle = page.needle {
+            next = try await search(page, needle: needle, result: &result, pin: pin, state: state,
+                                    gateway: gateway, store: store)
+        } else if page.bytes > 0 {
             next = try await originals(page, result: &result, pin: pin, state: state, gateway: gateway, store: store)
         } else {
             next = try directory(page, result: &result)
         }
         if let (first, byte) = next {
             let cursor = Page(owner: page.owner, first: first, byte: byte, limit: page.limit, bytes: page.bytes,
-                              filter: page.filter)
+                              filter: page.filter, needle: page.needle)
             continued[step] = (cursor, try cursor.token(binding: snapshot.binding, step: step, state: state))
             result.next = true
         }
@@ -320,10 +407,12 @@ extension WorkspaceNavigator {
                 pageTool("read", "Read 1-8 original messages of a listed chat. at is a one-based position qualified by chat, e.g. C2.3. bytes is the total UTF-8 page budget, 4-20000.",
                     ["chat": options(listed), "at": .object(["type": .string("string")]), "limit": count, "bytes": count],
                     available)
+                add("find_message", "Find a literal substring (1-256 UTF-8 bytes, ignoring case) in one listed chat. Return up to 8 matching message positions and an excerpt of the first. Next continues the search, not the excerpt. Use read for full originals.",
+                    ["chat": options(listed), "text": .object(["type": .string("string")])])
             }
             if !continued.isEmpty {
                 let steps = continued.keys.sorted().map { JSON.number(Double($0)) }
-                pageTool("next", "Continue a partial directory or message using its exact owner and page step as after.",
+                pageTool("next", "Continue a partial directory, search or message using its exact owner and page step as after.",
                     ["owner": options(Set(continued.values.map { $0.page.owner })),
                      "after": .object(["type": .string("integer"), "enum": .array(steps)])], continued.count)
             }
