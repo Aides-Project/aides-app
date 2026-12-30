@@ -113,7 +113,7 @@ struct DialogueProbeTests {
     private static func plan(dialogue: ProbeDialogue, model: ModelProfile, pin: ContextRequest,
                              question: String, positions: [Int], results: [ProbeAction.Result]) throws -> ContextPlan {
         let remaining = LookupLimits.callsPerRun - results.count
-        let search = dialogue.positioned ? """
+        let search = dialogue.paged ? ProbeKeywordPage.instructions : dialogue.positioned ? """
         {"action":"search","terms":["word","phrase"],"startAt":1,"followingPairs":1} finds any of 1–4 literal terms in either role, ignoring case. Optional startAt is the first position to search, inclusive, 1...\(dialogue.pairs.count) (default 1). Optional followingPairs adds 0–3 pairs after each hit (default 0). Up to 4 pairs per page. If more matches, repeat with the suggested startAt. For consecutive context without matching a term use read or range.
         """ : """
         {"action":"search","terms":["word","phrase"],"after":1,"offset":0} finds any of 1–4 literal terms in either role, ignoring case, and includes 0–3 following pairs per hit. Pages hold up to 4 pairs, in chronological order. Offset skips that many matching pairs. To page use the same search and nextOffset.
@@ -141,9 +141,10 @@ struct DialogueProbeTests {
         \(actions)
         """
         if dialogue.capacity && remaining > 0 {
+            let atomic = dialogue.paged ? "Only keyword searches are paged. Other reads must fit in full." : "No partial grants."
             rules += """
 
-            Or {"action":"range","start":1,"end":5} for an inclusive span, or {"action":"all"} for the entire approved excerpt. Choose based on the question and cost. Each call resends all visible pairs. No partial grants. An oversized request costs a step and adds no pairs.
+            Or {"action":"range","start":1,"end":5} for an inclusive span, or {"action":"all"} for the entire approved excerpt. Choose based on the question and cost. Each call resends all visible pairs. \(atomic) An oversized request costs a step and adds no pairs.
             Estimated input limit \(budget.limit) units after reserving \(ContextPurpose.reply.outputLimit) output tokens. This frame ~CURRENT_U units. With all approved pairs ~ALL_UNITS units before new receipts.
             """
         }
@@ -320,9 +321,20 @@ struct DialogueProbeTests {
                     throw error
                 }
                 report.stage = "proposal"
-                if let result = try ProbeAction.interpret(text,in:dialogue) {
-                    guard LookupLimits.permitsCall(after:step), LookupLimits.permitsRead(after:step)
-                    else { throw ProbeFailure.limit }
+                if !final && !(LookupLimits.permitsCall(after:step) && LookupLimits.permitsRead(after:step)) {
+                    throw ProbeFailure.limit
+                }
+                func excess(_ next: ProbeAction.Result) throws -> Int? {
+                    let candidate = Set(positions + next.positions).sorted()
+                    do {
+                        // Every trial includes the exact proposed receipt and
+                        // retained evidence. No model call during local fitting.
+                        _ = try Self.plan(dialogue:dialogue,model:model,pin:pin,question:story.ask,
+                                          positions:candidate,results:results + [next])
+                        return nil
+                    } catch let size as Capacity { return size.required }
+                }
+                if let result = try ProbeAction.interpret(text,in:dialogue,visible:Set(positions),excess:excess) {
                     // Correction consumes the current attempt, carries no new
                     // evidence, and is offered only if a lookup still remains.
                     if result.needsCorrection {
@@ -332,17 +344,10 @@ struct DialogueProbeTests {
                     }
                     let candidate = Set(positions + result.positions).sorted()
                     var receipt = result
-                    if dialogue.capacity {
-                        do {
-                            // Try the exact next request with its own instructions
-                            // and receipt. A failed read cannot evict previous pairs.
-                            _ = try Self.plan(dialogue:dialogue,model:model,pin:pin,question:story.ask,
-                                              positions:candidate,results:results + [result])
-                        } catch let size as Capacity {
-                            guard !result.needsCorrection else { throw ProbeFailure.limit }
-                            receipt = .init(action:result.action,positions:[],moreMatches:false,
-                                            nextOffset:nil,requiredUnits:size.required)
-                        }
+                    if dialogue.capacity, let required = try excess(result) {
+                        guard !result.needsCorrection, result.hitPositions == nil else { throw ProbeFailure.limit }
+                        receipt = .init(action:result.action,positions:[],moreMatches:false,
+                                        nextOffset:nil,requiredUnits:required)
                     }
                     if receipt.requiredUnits == nil { positions = candidate }
                     results.append(receipt)
@@ -699,6 +704,72 @@ struct DialogueProbeTests {
             if count == 3 { #expect(report.frames[2].positions == [1,5,6,7,8,9,10]) }
             if stage == "complete" { #expect(report.answer == "done") }
             else { #expect(report.answer == nil) }
+        }
+    }
+
+    @Test func pagesAdvanceAcrossTermsAndExpandOnlyVisibleCenters() async throws {
+        let grant = ProbeStory.Grant(version:"synthetic-chat-v5",first:2,last:33,
+                                     lastPairs:nil,fromDay:nil,throughDay:nil)
+        var turns = [["Unapproved signal","Private"]]
+        for i in 1...32 {
+            turns.append(i.isMultiple(of:2) ? ["Line \(i)","Signal"] : ["标识 \(i)","OK."])
+        }
+        let search = #"{"action":"search","terms":["signal","标识","word","other","term"],"maxHits":8}"#
+        let around = #"{"action":"around","positions":[1,15,16],"precedingPairs":1,"followingPairs":2}"#
+        let folder = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:false)
+        defer { try? FileManager.default.removeItem(at:folder) }
+        let story = ProbeStory(turns:turns,ask:"What was the signal?",grant:grant,days:nil,
+                               window:8192,scripts:[search,search,around,"done"],revoke:nil,lookup:true)
+        let report = await Self.run(story,in:folder)
+        try #require(report.stage == "complete" && report.frames.count == 4)
+        let first = try #require(report.frames[0].localResult)
+        let second = try #require(report.frames[1].localResult)
+        #expect(first.hitPositions == Array(1...8))
+        #expect(first.nextStartAt == 9)
+        #expect(second.hitPositions == Array(9...16))
+        #expect(second.nextStartAt == 17)
+        #expect(report.frames[2].localResult?.positions == [1,2,3,14,15,16,17,18])
+        #expect(report.frames[3].positions == Array(1...18) + Array(27...32))
+        let bytes = try Data(contentsOf:folder.appending(path:"03.request.json"))
+        #expect(!String(decoding:bytes,as:UTF8.self).contains("Unapproved"))
+    }
+
+    @Test func smallerPagesCannotSkipAnOversizedFirstWindow() async throws {
+        let grant = ProbeStory.Grant(version:"synthetic-chat-v5",first:1,last:24,
+                                     lastPairs:nil,fromDay:nil,throughDay:nil)
+        var turns = (1...24).map { ["Label \($0)","OK."] }
+        for i in stride(from:1,to:18,by:3) {
+            turns[i][0] = "Signal \(i) " + String(repeating:"indigo ",count:300)
+        }
+        let page = #"{"action":"search","terms":["Signal"],"maxHits":20,"precedingPairs":1,"followingPairs":1}"#
+        let small = #"{"action":"read","start":1,"count":1}"#
+        for giant in [false,true] {
+            let folder = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+            try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:false)
+            defer { try? FileManager.default.removeItem(at:folder) }
+            if giant { turns[1][0] += String(repeating:"hazel ",count:2500) }
+            let story = ProbeStory(turns:turns,ask:"Find a label.",grant:grant,days:nil,
+                                   window:8192,scripts:[small,page,"done"],revoke:nil,lookup:true)
+            let report = await Self.run(story,in:folder)
+            try #require(report.stage == "complete" && report.frames.count == 3)
+            let receipt = try #require(report.frames[1].localResult)
+            let limit = try #require(report.frames[2].inputLimit)
+            let needed = try #require(receipt.fullPageUnits)
+            #expect(needed > limit)
+            #expect(receipt.moreMatches)
+            let hits = try #require(receipt.hitPositions)
+            let retained = Set(report.frames[1].positions).isSubset(of:report.frames[2].positions)
+            #expect(retained)
+            if giant {
+                #expect(receipt.requiredUnits != nil)
+                #expect(hits.isEmpty && receipt.positions.isEmpty)
+                #expect(report.frames[1].positions == report.frames[2].positions)
+            } else {
+                try #require(!hits.isEmpty && hits.count < 6)
+                #expect(receipt.positions == Array(1...hits.count*3))
+                #expect(receipt.nextStartAt == hits.count*3)
+            }
         }
     }
 }

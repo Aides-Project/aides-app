@@ -19,8 +19,9 @@ struct ProbeStory: Decodable, Sendable {
         // Separate affirmative trial scope. Never inferred from regular
         // lookup, a prior trial, or an unrecognized version.
         var capacity: Bool { version == "synthetic-chat-v2" || localFirst || positioned }
-        var positioned: Bool { version == "synthetic-chat-v4" || version == "synthetic-chat-v4-local" }
-        var localFirst: Bool { version == "synthetic-chat-v3" || version == "synthetic-chat-v4-local" }
+        var positioned: Bool { version == "synthetic-chat-v4" || version == "synthetic-chat-v4-local" || paged }
+        var paged: Bool { version == "synthetic-chat-v5" || version == "synthetic-chat-v5-local" }
+        var localFirst: Bool { version == "synthetic-chat-v3" || version == "synthetic-chat-v4-local" || version == "synthetic-chat-v5-local" }
     }
     let turns: [[String]]
     let ask: String
@@ -79,7 +80,7 @@ struct ProbeDialogue: Sendable {
         let messages: [ModelMessage]
         let sources: [WorkspaceSource]
     }
-    let capacity, positioned, checkGaps: Bool
+    let capacity, positioned, checkGaps, paged: Bool
     let pairs: [Pair]
     let binding: String
     let grant: Range<Int>
@@ -89,6 +90,7 @@ struct ProbeDialogue: Sendable {
         grant = try story.range()
         capacity = story.grant.capacity
         positioned = story.grant.positioned
+        paged = story.grant.paged
         checkGaps = story.guide.map { $0 == .checkGaps } ?? positioned
         guard let attemptID = pin.attemptID, let selection = pin.selection, selection.lookup == true,
               pin.basisVersion == 1, pin.authorizationVersion == 1, pin.basis?.approvedCloud == true,
@@ -148,6 +150,8 @@ struct ProbeAction: Decodable {
     let action: String
     let start, end, count, after, offset, startAt, followingPairs: Int?
     let terms: [String]?
+    let maxHits, precedingPairs: Int?
+    let positions: [Int]?
 
     struct Result: Codable, Sendable {
         let action: String
@@ -156,6 +160,8 @@ struct ProbeAction: Decodable {
         let nextOffset: Int?
         var requiredUnits: Int? = nil
         var nextStartAt: Int? = nil
+        var hitPositions: [Int]? = nil
+        var fullPageUnits: Int? = nil
 
         var needsCorrection: Bool { action == "invalidSearch" || action == "mixedResponse" }
 
@@ -167,6 +173,16 @@ struct ProbeAction: Decodable {
             }
             if action == "invalidSearch" {
                 return "Search NOT run. Invalid arguments. Use terms, optional startAt (inclusive position), optional followingPairs (0 to 3 extra pairs per hit). Do not use after or offset. Send a corrected request or answer. No further correction attempts."
+            }
+            if let hits = hitPositions {
+                if let requiredUnits {
+                    return "Search page too large. First window needs \(requiredUnits) units. Nothing added. Retry from startAt=\(nextStartAt ?? 1) with smaller context, change terms, or choose a different range."
+                }
+                guard !hits.isEmpty else { return "Search found no additional matching windows in the searched scope." }
+                var note = "Search hits \(ProbeAction.spans(hits)), pairs \(ProbeAction.spans(positions))."
+                if let fullPageUnits { note += " Limited by space (requested page needs \(fullPageUnits) units)." }
+                if let nextStartAt { note += " More available, continue with startAt=\(nextStartAt)." }
+                return note
             }
             if let requiredUnits {
                 return "\(action) needs \(requiredUnits) input units. Too large. No new positions. Choose a smaller slice or answer."
@@ -194,6 +210,8 @@ struct ProbeAction: Decodable {
     private enum Checked {
         case receipt(Result)
         case search([String], start: Int, following: Int, offset: Int)
+        case page(ProbeKeywordPage)
+        case around([Int], before: Int, after: Int)
 
         var validCommand: Bool {
             if case .receipt(let result) = self { return !result.needsCorrection }
@@ -201,7 +219,7 @@ struct ProbeAction: Decodable {
         }
     }
 
-    private static func check(_ raw: String, count n: Int, capacity: Bool, positioned: Bool) throws -> Checked {
+    private static func check(_ raw: String, count n: Int, capacity: Bool, positioned: Bool, paged: Bool) throws -> Checked {
         let keys = Set(try SubagentProtocol.object(raw,unsignedIntegersOnly:true).keys)
         let command = try JSONDecoder().decode(Self.self,from:Data(raw.utf8))
         switch command.action {
@@ -217,8 +235,17 @@ struct ProbeAction: Decodable {
                   let count = command.count, (1...4).contains(count), (1...n).contains(start),
                   count <= n-start+1 else { throw ProbeFailure.proposal }
             return .receipt(Result(action:"read",positions:Array(start..<(start+count)),moreMatches:false,nextOffset:nil))
+        case "around" where paged:
+            guard keys == ["action","positions","precedingPairs","followingPairs"],
+                  let centers = command.positions, !centers.isEmpty, centers.count <= n,
+                  Set(centers).count == centers.count, centers.allSatisfy({ (1...n).contains($0) }),
+                  let before = command.precedingPairs, let after = command.followingPairs,
+                  (0...3).contains(before), (0...3).contains(after), before+after > 0
+            else { throw ProbeFailure.proposal }
+            return .around(centers,before:before,after:after)
         case "search":
-            guard let terms = command.terms, (1...4).contains(terms.count),
+            let termLimit = paged ? 12 : 4
+            guard let terms = command.terms, (1...termLimit).contains(terms.count),
                   terms.allSatisfy({ !$0.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty &&
                                       $0.utf8.count <= 96 && !$0.contains("\u{0}") })
             else { throw ProbeFailure.proposal }
@@ -227,7 +254,11 @@ struct ProbeAction: Decodable {
                 // Never reinterpret an ambiguous number as a position. Unknown
                 // keys, non-integers, cross-scope arguments and invalid positions
                 // stop before any scan. Retry only recognized paging mistakes.
-                guard keys.isSubset(of:["action","terms","startAt","followingPairs","after","offset"]),
+                var allowed: Set<String> = ["action","terms","startAt","followingPairs","after","offset"]
+                if paged { allowed.formUnion(["maxHits","precedingPairs"]) }
+                guard keys.isSubset(of:allowed),
+                      keys.contains("maxHits") == (command.maxHits != nil),
+                      keys.contains("precedingPairs") == (command.precedingPairs != nil),
                       keys.contains("startAt") == (command.startAt != nil),
                       keys.contains("followingPairs") == (command.followingPairs != nil),
                       keys.contains("after") == (command.after != nil),
@@ -236,11 +267,17 @@ struct ProbeAction: Decodable {
                       (0...n).contains(command.offset ?? 0)
                 else { throw ProbeFailure.proposal }
                 guard command.after == nil, command.offset == nil,
+                      (1...1024).contains(command.maxHits ?? 4),
+                      (0...3).contains(command.precedingPairs ?? 0),
                       (0...3).contains(command.followingPairs ?? 0) else {
                     return .receipt(Result(action:"invalidSearch",positions:[],moreMatches:false,nextOffset:nil))
                 }
                 start = command.startAt ?? 1
                 following = command.followingPairs ?? 0
+                if paged {
+                    return .page(ProbeKeywordPage(terms:terms,start:start,maxHits:command.maxHits ?? 4,
+                                                  preceding:command.precedingPairs ?? 0,following:following))
+                }
             } else {
                 guard keys.isSubset(of:["action","terms","after","offset"]),
                       (0...3).contains(command.after ?? 0), (0...n).contains(command.offset ?? 0)
@@ -255,7 +292,7 @@ struct ProbeAction: Decodable {
 
     // Recognize a *format* problem only after each apparent command passes
     // the strict validator. No prefix is dispatched, scored or returned.
-    private static func isMixed(_ raw: String, count: Int) -> Bool {
+    private static func isMixed(_ raw: String, count: Int, paged: Bool) -> Bool {
         guard raw.utf8.count <= 4096 else { return false }
         var quoted = false, escaped = false
         for index in raw.indices {
@@ -266,17 +303,18 @@ struct ProbeAction: Decodable {
             guard !quoted && c == "}" else { continue }
             let rest = raw[raw.index(after:index)...].trimmingCharacters(in:.whitespacesAndNewlines)
             guard !rest.isEmpty,
-                  let first = try? check(String(raw[...index]),count:count,capacity:true,positioned:true),
+                  let first = try? check(String(raw[...index]),count:count,capacity:true,positioned:true,paged:paged),
                   first.validCommand else { return false }
             if rest.hasPrefix("{") {
-                return (try? check(rest,count:count,capacity:true,positioned:true).validCommand) == true
+                return (try? check(rest,count:count,capacity:true,positioned:true,paged:paged).validCommand) == true
             }
             return rest.first?.isLetter == true && !rest.contains(where:{ "{}[]".contains($0) })
         }
         return false
     }
 
-    static func interpret(_ text:String, in dialogue:ProbeDialogue) throws -> Result? {
+    static func interpret(_ text:String, in dialogue:ProbeDialogue, visible:Set<Int>,
+                          excess:(Result) throws -> Int?) throws -> Result? {
         let raw = text.trimmingCharacters(in:.whitespacesAndNewlines)
         guard !raw.isEmpty else { throw ProbeFailure.proposal }
         // Plain text ends the turn, with no separate intent call.
@@ -284,13 +322,19 @@ struct ProbeAction: Decodable {
         let n = dialogue.pairs.count
         let checked: Checked
         do {
-            checked = try check(raw,count:n,capacity:dialogue.capacity,positioned:dialogue.positioned)
+            checked = try check(raw,count:n,capacity:dialogue.capacity,positioned:dialogue.positioned,paged:dialogue.paged)
         } catch {
-            guard dialogue.positioned, isMixed(raw,count:n) else { throw error }
+            guard dialogue.positioned, isMixed(raw,count:n,paged:dialogue.paged) else { throw error }
             return Result(action:"mixedResponse",positions:[],moreMatches:false,nextOffset:nil)
         }
         switch checked {
         case .receipt(let result): return result
+        case .page(let page):
+            return try page.run(pairs:dialogue.pairs,visible:visible,excess:excess)
+        case .around(let centers,let before,let after):
+            guard centers.allSatisfy(visible.contains) else { throw ProbeFailure.proposal }
+            let spans = centers.flatMap { ProbeKeywordPage.span($0,before,after,n) }
+            return Result(action:"around",positions:Set(spans).sorted(),moreMatches:false,nextOffset:nil)
         case .search(let terms,let start,let following,let offset):
             // Page across literal matches in stable chronological order.
             // A bounded successor may carry a correction with no keyword.
