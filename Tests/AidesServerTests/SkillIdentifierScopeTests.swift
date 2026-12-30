@@ -21,7 +21,7 @@ struct SkillIdentifierScopeTests {
         "Follow review-spec to check Standard.md in the library."
     ], Binding.allCases)
     func addressedRead(_ question: String, _ access: Binding) async throws {
-        let enabled = access == .automatic || access == .selected
+        let enabled = access != .disabled
         try await check(question, access: access, document: enabled, method: enabled)
     }
 
@@ -42,6 +42,34 @@ struct SkillIdentifierScopeTests {
     ])
     func sameMenuWithDifferentProposals(_ question: String, _ document: Bool, _ method: Bool) async throws {
         try await check(question, access: .automatic, document: document, method: method)
+    }
+
+    @Test func messageOnlyRejectsPreviouslyOfferedMethod() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var f = try LookupFixture(root, question: "Use review-spec to check Standard.md.", lookup: false)
+        var ordinary = try await f.session()
+        _ = try ordinary.plan(.lookup, model: f.model)
+        let handle = try #require(ordinary.offers.first { $0.op == "load_skill" }?.handle)
+        var pin = f.pin
+        var choice = TurnSelection(revision: f.state.contextRevision ?? 0)
+        choice.modelID = f.model.id
+        choice.preferenceRevision = f.state.app.settings.preferenceRevision
+        choice.messageOnly = true
+        pin.selection = choice
+        pin.basis = nil
+        pin.basisVersion = nil
+        try pin.freeze(work: f.work, model: f.model, in: f.state)
+        f.state.context.requests[pin.taskID] = pin
+        let live = fixedState(f.state)
+        let input = try ChatContextPreparation.prepare(work: f.work, model: f.model, snapshot: f.state)
+        var restricted = try await TurnSession(pin, latest: live, work: f.work, model: f.model,
+                                               registry: f.registry, base: input)
+        #expect(!restricted.needsLookup && restricted.catalog.skills.isEmpty && restricted.catalog.resources.isEmpty)
+        let request = #"{"requests":[{"op":"load_skill","handle":"\#(handle)"}]}"#
+        await #expect(throws: LookupFailure.self) { try await restricted.evaluate(request, latest: live) }
+        #expect(!restricted.items.contains { $0.kind == .skill })
+        #expect(f.audit.physicalReads.isEmpty && !f.audit.recorded.contains { $0.action == "load_skill" })
     }
 
     private func check(_ question: String, access: Binding, document: Bool, method: Bool) async throws {
@@ -67,14 +95,18 @@ struct SkillIdentifierScopeTests {
         }
         let basis = try #require(pin.basis)
         let picked = access == .selected
-        let available = picked || access == .automatic
-        let candidates = picked ? [f.first.id] : [f.first.id, f.missing.id]
+        let available = access != .disabled
+        // A selection supplies the requested originals. It is not an
+        // exclusive source limit unless selectedOnly was actually set.
+        #expect(basis.defaultTools)
+        let candidates = [f.first.id, f.missing.id]
         #expect(Set(basis.documents.keys) == Set(candidates.map(\.uuidString)))
         #expect(basis.bindings.keys.contains(skill.id.uuidString) == available)
         #expect(basis.operationGrants == nil && basis.workspaceRead?.hasSearchTargets != true)
         #expect(turn.catalog.skills.map(\.binding.id) == (available ? [skill.id] : []))
         #expect(turn.catalog.operations.isEmpty)
         let live = fixedState(f.state)
+        #expect(!f.audit.physicalReads.contains(f.missing.id))
         if !picked {
             let plan = try turn.plan(.lookup, model: f.model)
             #expect(plan.input.currentMessage.text == question)
@@ -87,10 +119,12 @@ struct SkillIdentifierScopeTests {
             let direct = try stopped.plan(.reply, model: f.model).input.reviewableText()
             #expect(!direct.contains("Offline evidence") && !direct.contains("Compare the supplied draft"))
             #expect(f.audit.physicalReads.isEmpty && !f.audit.recorded.contains { $0.action == "load_skill" })
-            if !available {
-                let forged = #"{"requests":[{"op":"load_skill","handle":"review-spec"}]}"#
-                await #expect(throws: LookupFailure.self) { try await turn.evaluate(forged, latest: live) }
-            }
+            // A method name never stands in for its live offered handle,
+            // even when the method is enabled and named in the question.
+            var guessed = turn
+            let forged = #"{"requests":[{"op":"load_skill","handle":"review-spec"}]}"#
+            await #expect(throws: LookupFailure.self) { try await guessed.evaluate(forged, latest: live) }
+            #expect(!guessed.items.contains { $0.kind == .skill })
             if method {
                 let handle = try #require(methods.first?.handle)
                 let load = #"{"requests":[{"op":"load_skill","handle":"\#(handle)"}]}"#

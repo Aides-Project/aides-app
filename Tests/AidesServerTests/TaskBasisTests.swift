@@ -173,9 +173,11 @@ extension ComponentTests {
         f.state.documents = [doc] // No file exists. Freezing the directory must not try to open it.
         var generic = f
         let plain = try generic.add("Check")
-        #expect(generic.state.context.requests[plain.id]?.basis?.allows(doc) == false)
+        let ordinary = try #require(generic.state.context.requests[plain.id]?.basis)
+        #expect(ordinary.defaultTools && ordinary.allows(doc))
+        #expect(Set(ordinary.documents.keys) == [doc.id.uuidString])
         let nameAlone = try generic.add("Open Private.md")
-        #expect(generic.state.context.requests[nameAlone.id]?.basis?.documents.isEmpty == true)
+        #expect(generic.state.context.requests[nameAlone.id]?.basis?.documents == ordinary.documents)
         let task = try f.add("Check the library", lookup: true)
         let basis = try #require(f.state.context.requests[task.id]?.basis)
         #expect(basis.allows(original, package: installed))
@@ -183,9 +185,13 @@ extension ComponentTests {
         #expect(!basis.allows(LibraryDocument(id: doc.id, binding: doc.binding, name: doc.name, digest: doc.digest, version: doc.version)))
         #expect(!basis.allows(LibraryDocument(binding: doc.binding, name: "Added.md", digest: "new", version: 1)))
         var ambiguous = f
-        ambiguous.state.documents?.append(LibraryDocument(binding:doc.binding,name:"PRIVATE.md",digest:"new", version:1))
+        let sibling = LibraryDocument(binding: doc.binding, name: "PRIVATE.md", digest: "new", version: 1)
+        ambiguous.state.documents?.append(sibling)
         let requested = try ambiguous.add("Open Private.md")
-        #expect(ambiguous.state.context.requests[requested.id]?.basis?.documents.isEmpty == true)
+        let both = try #require(ambiguous.state.context.requests[requested.id]?.basis)
+        #expect(Set(both.documents.keys) == [doc.id.uuidString, sibling.id.uuidString])
+        #expect(both.allows(doc) && both.allows(sibling))
+        #expect(!ordinary.allows(sibling))
         let unique = try f.add("Open Private.md", lookup: true)
         #expect(f.state.context.requests[unique.id]?.basis?.allows(doc) == true)
         var off = original
@@ -196,6 +202,7 @@ extension ComponentTests {
         try f.state.bind(enabled)
         let rebound = try #require(f.state.bindings?.first)
         #expect(!basis.allows(rebound, package: installed))
+        #expect(!ordinary.allows(rebound, package: installed))
         f.state.bindings = []
         try f.state.bind(proposal)
         let recreated = try #require(f.state.bindings?.first)
