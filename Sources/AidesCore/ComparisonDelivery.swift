@@ -82,14 +82,12 @@ package struct ComparisonDelivery: Equatable, Sendable, Codable {
         guard isKnownFormat, mode == expected, sources.count == 2,
               sources.allSatisfy(Self.validText), !sources[0].utf8.elementsEqual(sources[1].utf8),
               sourceDigests == sources.map(Self.digest),
-              !sources.contains(where: { ModelInputAudience.isRestricted($0, planning: false) }),
               mode == .home ? originals.isEmpty : originals.elementsEqual(sources, by: { $0.utf8.elementsEqual($1.utf8) }),
               conditions.count <= 48,
               conditions.allSatisfy({ $0.audience != .withheld && Self.validText($0.text) }),
               question.utf8.count <= 32_768, question.utf8.elementsEqual(self.question(for: .answer).utf8)
         else { return false }
-        let inputs = conditions.map(\.text) + [question, self.question(for: .first), self.question(for: .second)]
-        return inputs.allSatisfy { !ModelInputAudience.isRestricted($0, planning: false) && !ComparisonIntent.declined($0) }
+        return true
     }
 
     private static func validText(_ text: String) -> Bool {
@@ -101,7 +99,6 @@ package struct ComparisonDelivery: Equatable, Sendable, Codable {
 /// Local editing state only. A detected pair proposes source boundaries.
 /// Neither the parser nor an earlier selection makes a sharing decision.
 package struct ComparisonDraft: Equatable, Sendable {
-    package enum Block: Sendable { case recipient, delegation }
     package let mode: ComparisonDelivery.Mode
     package let question: String
     package let originals: [String]
@@ -109,10 +106,7 @@ package struct ComparisonDraft: Equatable, Sendable {
     package var choices: [ComparisonDelivery.Audience?] {
         didSet { if oldValue != choices { invalidateCopies() } }
     }
-    package let block: Block?
     private let matches: [OtherCopies]
-    /// Local decision only. It cannot be encoded into a request or grant.
-    package let requiresWithholding: Bool
     package var separateChecks = false {
         didSet { if oldValue != separateChecks { invalidateCopies() } }
     }
@@ -129,8 +123,7 @@ package struct ComparisonDraft: Equatable, Sendable {
     }
 
     package var requiresCopyReview: Bool {
-        !matches.isEmpty && !choices.contains(nil) && block == nil &&
-            !otherCopies.isEmpty && !disclosureConflict
+        !matches.isEmpty && !choices.contains(nil) && !otherCopies.isEmpty
     }
 
     package mutating func setCopiesApproved(_ confirmed: Bool) {
@@ -151,17 +144,6 @@ package struct ComparisonDraft: Equatable, Sendable {
         slots = Self.paragraphs(question)
         matches = Self.locations(slots, originals: originals)
         choices = Array(repeating: nil, count: slots.count)
-        let excluded = ModelInputAudience.isRestricted(question, planning: false)
-        // Home reopens the sources independently. Don't let a question
-        // or an unmatched quotation in the other source mask a direct veto.
-        let restrictedSource = originals.contains { ModelInputAudience.isRestricted($0, planning: false) }
-        requiresWithholding = !restrictedSource && excluded && ComparisonSupplement.permitsOriginalsOnly(
-            question: question, slots: slots, originals: originals)
-        if restrictedSource || (excluded && !requiresWithholding) {
-            block = .recipient
-        } else if !requiresWithholding && ComparisonIntent.declined(question) {
-            block = .delegation
-        } else { block = nil }
     }
 
     package static func inline(_ original: String) -> Self? {
@@ -178,8 +160,7 @@ package struct ComparisonDraft: Equatable, Sendable {
     /// part never changes the number shown beside any other part. The same
     /// predicate builds the model input. Ordinals stay off the wire.
     package func partNumbers(for role: ComparisonDelivery.Role?) -> [Int] {
-        guard block == nil, choices.count == slots.count, !choices.contains(nil),
-              !requiresWithholding || choices.allSatisfy({ $0 == .withheld }) else { return [] }
+        guard choices.count == slots.count, !choices.contains(nil) else { return [] }
         return choices.indices.compactMap { index in
             guard let choice = choices[index] else { return nil }
             let included = role.map { choice.allows($0) } ?? (choice == .withheld)
@@ -198,9 +179,7 @@ package struct ComparisonDraft: Equatable, Sendable {
     /// For local rendering only. Only delivery may be submitted, including
     /// to a paired host to obtain a signed preview.
     package var previewDelivery: ComparisonDelivery? {
-        guard block == nil, choices.count == slots.count, !choices.contains(nil),
-              !requiresWithholding || choices.allSatisfy({ $0 == .withheld }) else { return nil }
-        guard !disclosureConflict else { return nil }
+        guard choices.count == slots.count, !choices.contains(nil) else { return nil }
         let selected: [ComparisonDelivery.Condition] = zip(slots, choices).compactMap { text, choice in
             guard let choice, choice != .withheld else { return nil }
             return .init(text: text, audience: choice)
@@ -214,7 +193,8 @@ package struct ComparisonDraft: Equatable, Sendable {
     private static func paragraphs(_ text: String) -> [String] {
         var sections = [String]()
         var start = text.startIndex
-        let protected = (try? NSRegularExpression(pattern: CloudDeliveryRestriction.quotedMaterialPattern))?
+        let quotes = #"(?m)^\s*>[^\n]*|“[^”]*”|‘[^’]*’|「[^」]*」|『[^』]*』|《[^》]*》|"[^"]*"|(?<![A-Za-z])'(?:[^']|(?<=[A-Za-z])'(?=[A-Za-z]))*'|\x60[^\x60]*\x60"#
+        let protected = (try? NSRegularExpression(pattern: quotes))?
             .matches(in: text, range: NSRange(text.startIndex..., in: text))
             .compactMap { Range($0.range, in: text) } ?? []
         var position = 0
@@ -293,13 +273,5 @@ extension ComparisonDraft {
             start = right
         }
         return false
-    }
-
-    package var disclosureConflict: Bool {
-        guard slots.count == choices.count else { return true }
-        if block == .recipient || requiresWithholding { return !otherCopies.isEmpty }
-        // Changing a picker cannot erase a confidentiality instruction.
-        guard !matches.isEmpty, ComparisonSupplement.forbidsSharing(question) else { return false }
-        return matches.contains { !$0.originals.isEmpty || $0.sent.contains(where: isSent) }
     }
 }

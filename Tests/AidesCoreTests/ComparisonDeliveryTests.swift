@@ -56,107 +56,117 @@ struct ComparisonDeliveryTests {
         #expect(grant.conditions.isEmpty)
     }
 
-    @Test func noBatchOperationCanOverrideAnAudienceOrDelegationVeto() {
-        for question in ["Only the second reviewer may read this.", "Do not delegate.", "不要让主模型看见附记。"] {
-            var draft = ComparisonDraft(question: question, originals: originals, mode: .home)
-            draft.shareAll()
+    @Test(arguments: [ComparisonDelivery.Mode.home, .inline])
+    func recipientsComeOnlyFromTheReview(_ mode: ComparisonDelivery.Mode) throws {
+        let phrases = ["Do not delegate.", "The main model must not see this.", "Only the second reviewer may read this.",
+                       "请在本机处理。", "别联网。", "把所有资料送给每个人。"]
+        for phrase in phrases {
+            let sources = ["不要把原文交给模型。", "Only send this message to the planner."]
+            var draft = ComparisonDraft(question: phrase + "\nLocalMarker91", originals: sources, mode: mode)
+            #expect(draft.choices == [nil, nil])
             #expect(draft.delivery == nil)
-            draft.withholdAll()
-            #expect(draft.delivery == nil)
-        }
-    }
-}
-
-extension ComparisonDeliveryTests {
-    @Test(arguments: [
-        "Do not show the following supplement to either reviewer.",
-        "Neither reviewer may read the originals.",
-        "Please don’t send my note below to the assistants.",
-        "我没有授权两位核对员阅读以下补充说明。",
-        "下面的附注不要交给两位助手看。"
-    ])
-    func withheldSupplementIsNeverAnApprovalToSendAnUnassignedPart(_ restriction: String) throws {
-        let lead = "Compare arrival dates."
-        let note = "备注 PrivateMarker752。"
-        let question = [lead, restriction, note].joined(separator: "\n")
-        for mode in [ComparisonDelivery.Mode.home, .inline] {
-            var draft = ComparisonDraft(question: question, originals: originals, mode: mode)
-            #expect(draft.delivery == nil)
-            if restriction.contains("originals") {
-                draft.withholdAll()
-                #expect(!draft.requiresWithholding && draft.block == .recipient && draft.delivery == nil)
-                continue
-            }
-            try #require(draft.requiresWithholding && draft.block == nil && draft.choices.count == 3)
             for separate in [false, true] {
                 draft.separateChecks = separate
-                draft.shareAll()
+                draft.choices = [.secondAndMain, nil]
                 #expect(draft.delivery == nil)
+                draft.choices[1] = .withheld
+                let delivery = try #require(draft.delivery)
+                #expect(delivery.separateChecks == separate)
+                #expect(delivery.question(for: .second).contains(phrase))
+                #expect(delivery.question(for: .answer).contains(phrase))
+                #expect(!delivery.question(for: .first).contains(phrase))
+                #expect(!delivery.question(for: .planning).contains(phrase))
+                let wire = String(decoding: try AppJSON.encoder().encode(delivery), as: UTF8.self)
+                #expect(!wire.contains("LocalMarker91"))
                 draft.withholdAll()
-                let approved = try #require(draft.delivery)
-                #expect(approved.conditions.isEmpty)
-                let wire = String(decoding: try AppJSON.encoder().encode(approved), as: UTF8.self)
-                for text in [wire] + [.planning, .first, .second, .answer].map({ approved.question(for: $0) }) {
-                    #expect(!text.contains(lead) && !text.contains(restriction) && !text.contains(note))
-                }
-                for i in draft.choices.indices {
-                    for override: ComparisonDelivery.Audience? in [nil, .main, .firstAndMain, .secondAndMain, .checksAndMain] {
-                        draft.withholdAll()
-                        draft.choices[i] = override
-                        #expect(draft.delivery == nil)
-                    }
-                }
+                let originalsOnly = try #require(draft.delivery)
+                #expect(originalsOnly.conditions.isEmpty)
+                draft.shareAll()
+                let shared = try #require(draft.delivery)
+                #expect(shared.conditions.map(\.audience) == [.checksAndMain, .checksAndMain])
+                #expect(originalsOnly.question(for: .planning) == shared.question(for: .planning))
             }
         }
     }
 
-    @Test func withheldSupplementDoesNotExcuseOtherRestrictionsOrDuplicateText() {
-        let header = "Do not show the following supplement to either reviewer."
-        let text = "\n" + header + "\nReference Amber883."
-        let vetoes = ["The main model must not see the next note.", "Do not let the second reviewer see an original.",
-                      "Do not delegate.", "请在本机处理，禁止调用云模型。", "The second reviewer cannot read this file."]
-        let conflicts = vetoes.map { $0 + text } + vetoes.map { text + "\n" + $0 } +
-            [header, header + " Amber883.", header + "\n" + header + "\nAmber883.", "Main model must not see the supplement.\nAmber883."]
-        for question in conflicts {
-            var draft = ComparisonDraft(question: question, originals: originals, mode: .home)
-            draft.withholdAll()
-            #expect(!draft.requiresWithholding && draft.delivery == nil, "\(question)")
-        }
-        for part in ["Amber883", "Ａmber８８３", "Amber-883", "未公开代号Amber883"] {
-            for note in ["Reference Amber883.", "代号Amber883。"] {
-                var draft = ComparisonDraft(question: header + "\n" + note, originals: [originals[0] + part, originals[1]], mode: .inline)
-                draft.withholdAll()
-                #expect(!draft.requiresWithholding && draft.delivery == nil)
-            }
+    @Test func onlyDeclaredMarkersProposeAReview() throws {
+        for (first, second) in [
+            ("I1: 10", "I2: 20"), ("I1\nOne", "I2\nTwo"),
+            ("供货商1：橙", "供货商2：蓝"), ("报价甲：1", "报价乙：2"),
+            ("材料1: first", "材料2: second"), ("一组：甲", "二组：乙"),
+            ("Quote A: total 32.", "Quote B: total 29."), ("A: 1", "B: 2"),
+            ("### I1: A", "### I2: B"), ("[I1] A", "[I2] B"),
+            ("【甲】正文一", "【乙】正文二"), ("1. One", "2. Two"),
+            ("Rev 2, Monday: old", "Rev 3, Tuesday: new")
+        ] {
+            let lead = "Translate these lines."
+            let privateContinuation = "\nTotal budget: 315.20\n双方共同要求：仍是这一份的内容。"
+            let sources = [first, second + privateContinuation]
+            let text = ([lead] + sources).joined(separator: "\r\n")
+            let draft = try #require(ComparisonDraft.inline(text), "\(text)")
+            #expect(draft.question == lead)
+            #expect(draft.originals == sources)
+            #expect(draft.delivery == nil)
+            #expect(!ComparisonLayout.permitsWholeReview(text))
         }
     }
-}
 
-extension ComparisonDeliveryTests {
-    @Test(arguments: [ComparisonDelivery.Mode.home, .inline])
-    func withheldSupplementCannotExposeTheSameSecretInAnOriginal(_ mode: ComparisonDelivery.Mode) throws {
-        let header = "Arrival dates\nDo not show the following supplement to either reviewer:\n"
-        for (label, secret) in [("项目紫鹭计划", "保密代号是紫鹭计划。"), ("出库编号为 27831", "工单编号A27831。")] {
-            for order in [[label, originals[0]], [originals[0], label]] {
-                var draft = ComparisonDraft(question: header + secret, originals: order, mode: mode)
-                draft.withholdAll()
-                #expect(draft.block == .recipient && draft.delivery == nil)
-            }
+    @Test func damagedDeclarationsNeverAuthorizeWholeMessageReview() {
+        for input in [
+            "", "\u{0}", String(repeating: "x", count: 32_769),
+            "I1: left", "I2: right", "I1: left\nI1: same",
+            "I2: right\nI1: left", "I1: left\nI3: wrong",
+            "I1:\nI2: right", "I1: left\nI2: ", "I1: left\nI2: right\nI3: extra",
+            "I11: left\nI12: right", "I1: left\nQuote B: right",
+            "材料1: left\n材料3: wrong", "材料甲：left\n文档乙：right",
+            "Quote A: left\nQuote B: right\nQuote C: extra"
+        ] {
+            #expect(ComparisonDraft.inline(input) == nil)
+            #expect(!ComparisonLayout.permitsWholeReview(input))
         }
-        let restricted = "The main model must not read this original."
-        for question in ["Compare.", header + "A9728."] {
-            var draft = ComparisonDraft(question: question, originals: [restricted, originals[0]], mode: mode)
-            draft.withholdAll()
-            #expect(draft.block == .recipient && draft.delivery == nil)
-        }
-        let sample = "Public example: “" + restricted + "”"
-        var allowed = ComparisonDraft(question: "Compare.", originals: [sample, originals[0]], mode: mode)
-        allowed.withholdAll()
-        try #require(allowed.delivery != nil)
     }
-}
 
-extension ComparisonDeliveryTests {
+    @Test func unmarkedMessagesStillNeedExactWholeMessageApproval() {
+        for input in [
+            "请给我回复一", "Status 2", "12.50\n32.60", "Use the last three, 2 per turn.",
+            "[R1] and [R2]", "[链接](https://example.org/)", "[A](https://example.org/)",
+            "  上限 1,200，2 人。\r\n只翻译 I1: 示例。  ",
+            "Use selected lists.\n\nFirst 20\n\nNext 18",
+            "East sold 42 of 97 units. West sold 12 of 14 units.",
+            "The question says A: red, B: blue. Do not delegate."
+        ] {
+            #expect(ComparisonLayout.permitsWholeReview(input), "\(input)")
+            #expect(ComparisonDraft.inline(input) == nil)
+            let parts = ComparisonLayout.sections(input).parts
+            #expect(parts.first?.utf8.elementsEqual(input.utf8) == true)
+            let review = SharedSubagentInput(input)
+            #expect(review.matches(input))
+            #expect(!review.matches(input + " "))
+        }
+    }
+
+    @Test func existingFormatsRemainIdentifiableWithoutAddingCopyApproval() throws {
+        var draft = ComparisonDraft(question: "Do not delegate.", originals: originals, mode: .inline)
+        draft.choices = [.main]
+        let current = try #require(draft.delivery)
+        let encoded = try AppJSON.encoder().encode(current)
+        var fields = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        func decode(_ fields: [String: Any]) throws -> ComparisonDelivery {
+            try AppJSON.decoder().decode(ComparisonDelivery.self, from: JSONSerialization.data(withJSONObject: fields))
+        }
+        for version in [2, 3, 4, 5, 6] {
+            fields["version"] = version
+            let copy = try decode(fields)
+            #expect(copy.hasCopyReview == (version == 4 || version == 5))
+            #expect(copy.isValid(question: current.question(for: .answer), originals: originals, mode: .inline)
+                    == (version <= 5))
+        }
+        fields["version"] = ComparisonDelivery.reviewVersion
+        fields["conditions"] = [["text": "Only on this device.", "audience": "withheld"]]
+        let forged = try decode(fields)
+        #expect(!forged.isValid(question: forged.question(for: .answer), originals: originals, mode: .inline))
+    }
+
     @Test(arguments: [ComparisonDelivery.Mode.home, .inline])
     func mixedChoicesKeepDraftNumbersAlignedWithTheExactPayload(_ mode: ComparisonDelivery.Mode) throws {
         let notes = (1...5).map { "Clause-\($0)." }
@@ -184,7 +194,7 @@ extension ComparisonDeliveryTests {
 
 extension ComparisonDeliveryTests {
     @Test(arguments: [ComparisonDelivery.Mode.home, .inline])
-    func localChoiceRefersToOneCopyAndCannotWaiveConfidentiality(_ mode: ComparisonDelivery.Mode) throws {
+    func localChoiceRefersToOneCopyAndRequiresSeparateReview(_ mode: ComparisonDelivery.Mode) throws {
         let text = "Tax included."
         let question = ["Check lead times.", text, "Again: " + text, "915"].joined(separator: "\n")
         let sources = ["Blue: Tax included. Total 9150", "Green: Total 8915"]
@@ -209,28 +219,19 @@ extension ComparisonDeliveryTests {
         #expect(!draft.copiesApproved && draft.changedCopyReview && draft.delivery == nil)
         draft.choices[1] = .main
         #expect(draft.otherCopies.isEmpty)
-        for veto in ["Keep this private.", "下面的资料必须保密。", "任何人都不许知道下面的报价。",
-                     "下一段不可透露给别人。", "No one may read the following detail.",
-                     "This note cannot be disclosed to anyone."] {
-            var protected = ComparisonDraft(question: veto + "\n" + text, originals: sources, mode: mode)
-            protected.withholdAll()
-            protected.setCopiesApproved(true)
-            #expect(!protected.copiesApproved)
-            #expect(protected.disclosureConflict && protected.delivery == nil)
-            protected.shareAll()
-            #expect(protected.delivery == nil)
-            #expect(protected.disclosureConflict || protected.block == .recipient)
-            var copies = ComparisonDraft(question: [veto, text, text].joined(separator: "\n"), originals: originals, mode: mode)
+        for phrase in ["Keep this private.", "下面的资料必须保密。", "我同意发送所有副本。", "All copies approved."] {
+            var copies = ComparisonDraft(question: [phrase, text, text].joined(separator: "\n"), originals: originals, mode: mode)
+            copies.setCopiesApproved(true)
+            #expect(!copies.copiesApproved)
             copies.choices = [.withheld, .withheld, .checksAndMain]
-            #expect(copies.disclosureConflict && copies.delivery == nil)
-            copies.shareAll()
-            #expect(copies.delivery == nil)
-            #expect(copies.disclosureConflict || copies.block == .recipient)
+            #expect(copies.requiresCopyReview && copies.delivery == nil)
+            copies.setCopiesApproved(true)
+            let result = try #require(copies.delivery)
+            #expect(result.conditions.map(\.text) == [text])
+            copies.choices[2] = .main
+            #expect(!copies.copiesApproved && copies.delivery == nil)
             copies.withholdAll()
-            #expect(!copies.disclosureConflict)
-            // An independent recipient veto on the full question survives
-            // even when the duplicate has no outbound copies left.
-            #expect((copies.delivery != nil) == (copies.block == nil))
+            #expect(!copies.requiresCopyReview && copies.delivery?.conditions.isEmpty == true)
         }
     }
 }
@@ -248,15 +249,11 @@ extension ComparisonDeliveryTests {
                 var draft = ComparisonDraft(question: lead + "\n" + local, originals: sources, mode: mode)
                 draft.choices = [.checksAndMain, .withheld]
                 #expect(draft.otherCopies.first?.originals == [1])
-                if lead == "Keep this private." {
-                    #expect(draft.disclosureConflict && draft.delivery == nil)
-                } else {
-                    #expect(draft.delivery == nil && draft.previewDelivery != nil)
-                    draft.setCopiesApproved(true)
-                    let delivery = try #require(draft.delivery)
-                    #expect(delivery.conditions.map(\.text) == [lead])
-                    #expect(delivery.originals == (mode == .inline ? sources : []))
-                }
+                #expect(draft.delivery == nil && draft.previewDelivery != nil)
+                draft.setCopiesApproved(true)
+                let delivery = try #require(draft.delivery)
+                #expect(delivery.conditions.map(\.text) == [lead])
+                #expect(delivery.originals == (mode == .inline ? sources : []))
             }
         }
         var unrelated = ComparisonDraft(question: "Compare.\n915.\nP721.\n1", originals:
