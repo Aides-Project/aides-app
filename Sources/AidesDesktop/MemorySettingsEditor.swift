@@ -118,6 +118,12 @@ struct MemorySettingsEditor {
         }
     }
 
+    // Older hosts can still return a model preference. It may be
+    // removed explicitly, even if the model has since been uninstalled.
+    var canClearRefinement: Bool {
+        scope == .global && !fromMessage && settings?.refinementModelID != nil
+    }
+
     var supportsInstructions: Bool {
         switch scope {
         case .area, .project: true
@@ -262,7 +268,7 @@ struct MemorySettingsEditor {
                 $0.id == id && $0.scope == scope && $0.status != .superseded
             }) else { return nil }
         case .automatic(let target, _): guard target == scope else { return nil }
-        case .refinement: guard scope == .global && !fromMessage else { return nil }
+        case .refinement(let id): guard id == nil && canClearRefinement else { return nil }
         }
         return MemoryEdit(settings.revision, change)
     }

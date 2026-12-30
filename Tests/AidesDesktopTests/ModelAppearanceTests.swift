@@ -34,9 +34,6 @@ struct ModelAppearanceTests {
                 let missing = LocalModelChoices.review.options(for: UUID(), in: models)
                 #expect(missing.map(\.disabled) == [false, true, false])
                 #expect(missing.first?.title == L10n.text("None"))
-                let refinement = LocalModelChoices.refinement.options(for: local.id, in: models)
-                #expect(refinement.map(\.value) == [nil, local.id])
-                #expect(refinement.first?.title == L10n.text("Off"))
             }
         }
     }

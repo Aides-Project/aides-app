@@ -452,7 +452,7 @@ enum SettingsPane: String, CaseIterable {
             return ["Requests", "Input tokens", "Output tokens", "Current connections and billing methods"]
                 .contains(where: matchesKey)
         case .memory:
-            return ["Add memory", "Automatic chat memory", "Standing instructions", "Local refinement"]
+            return ["Add memory", "Allow automatic chat lookup", "Automatic chat memory", "Standing instructions"]
                 .contains(where: matchesKey)
         case .permissions:
             return ["Operation reviewer", "Cloud request review", "Local review model"].contains(where: matchesKey)

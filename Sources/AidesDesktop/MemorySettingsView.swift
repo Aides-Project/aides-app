@@ -254,7 +254,7 @@ private struct MemorySettingsPage: View {
         .disabled(saving)
         .preference(key: SettingsDraftKey.self, value: editor.dirty)
         .preference(key: SettingsBusyKey.self, value: saving || deletion != nil || pausing != nil)
-        .alert(ccText("Pause automatic memory?", "暂停自动记忆？"),
+        .alert(ccText("Pause automatic chat lookup?", "暂停自动查阅聊天？"),
                isPresented: Binding(get: { pausing != nil }, set: { if !$0 { pausing = nil } }),
                presenting: pausing) { scope in
             Button(L10n.text("Cancel"), role: .cancel) {}
@@ -264,8 +264,8 @@ private struct MemorySettingsPage: View {
             }
         } message: { scope in
             Text(verbatim: scopeTitle(scope) + "\n\n" + ccText(
-                "This pauses new suggestions and automatic use of these chats in other chats. Saved memories, chat history and eligible manual references remain available. Home hides dependent tasks and answers until they can be rechecked after you resume. To pause reminders only, go to Home.",
-                "暂停生成新建议，也暂停其他对话自动引用此范围的聊天。已保存的记忆、对话原文和符合条件的手动引用仍可用。主页会暂时隐藏依赖该范围的任务和回答，重新开启后再核对。若只想暂停提醒，请前往主页。"))
+                "Pausing limits on-demand lookup of these chats. Home temporarily hides related tasks and answers. Saved memories, history in the same chat and eligible manual references remain available. To pause reminders only, go to Home.",
+                "暂停后，系统将限制对这些聊天的按需查阅，主页也会暂时隐藏相关任务和回答。已保存的记忆、当前聊天的历史和符合条件的手动引用仍可使用。只想暂停提醒？请前往主页。"))
         }
         .alert(removalTitle,
                isPresented: Binding(get: { deletion != nil }, set: { if !$0 { deletion = nil } }),
@@ -370,7 +370,7 @@ private struct MemorySettingsPage: View {
         DesktopSettingsGroup {
             VStack(alignment: .leading, spacing: 6) {
                 Text(editor.scope.memoryEffect).desktopUIFont(.callout)
-                Toggle(L10n.text("Automatic chat memory"), isOn: Binding(
+                Toggle(L10n.text("Allow automatic chat lookup"), isOn: Binding(
                     get: { !settings.disabled.contains(editor.scope) }, set: { on in
                         if on { submit(.automatic(editor.scope, true)) } else { pausing = editor.scope }
                     }
@@ -378,8 +378,8 @@ private struct MemorySettingsPage: View {
                 if let parent = MemoryScopeOptions.disabledParent(of: editor.scope, state: workspace.state,
                                                                  disabled: settings.disabled) {
                     let name = scopeTitle(parent)
-                    Text(ccText("Paused in \(name). Memory won’t update automatically here. Your setting stays on.",
-                                "\(name)已暂停，当前不会自动更新记忆。本级仍保留开启偏好。"))
+                    Text(ccText("Paused in \(name). Automatic chat lookup is paused here. Your setting stays on.",
+                                "\(name)已暂停，当前不会自动查阅这里的聊天。本级仍保留开启偏好。"))
                         .desktopUIFont(.callout).fixedSize(horizontal: false, vertical: true)
                     Button(parent == .global ? ccText("Open workspace settings", "前往工作区设置")
                            : ccText("Open settings for \(name)", "前往\(name)设置")) {
@@ -390,8 +390,7 @@ private struct MemorySettingsPage: View {
                                 "此处已暂停。已保存的记忆与同一对话的历史仍可使用。"))
                         .desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
                 } else {
-                    Text(ccText("Allows suggestions and automatic lookup of these chats from other chats.",
-                                "允许生成记忆建议，也允许其他对话自动查找此范围的聊天。"))
+                    Text(verbatim: editor.scope.lookupEffect)
                         .desktopUIFont(.caption).foregroundStyle(palette.secondary.color)
                 }
             }
@@ -399,13 +398,17 @@ private struct MemorySettingsPage: View {
                 MemoryInheritance(state: workspace.state, scope: editor.scope, settings: settings, open: openParent)
                     .id(editor.scope)
             }
-            if initial == .global && editor.scope == .global {
+            if initial == .global && editor.canClearRefinement {
                 VStack(alignment: .leading, spacing: 6) {
-                    DesktopPicker(L10n.text("Local refinement"), selection: Binding(
-                        get: { settings.refinementModelID }, set: { submit(.refinement($0)) }
-                    ), options: LocalModelChoices.refinement.options(for: settings.refinementModelID, in: workspace.state.models))
-                    Text(L10n.text("When idle, use the local model to suggest quotes for review."))
+                    Text(ccText("Local memory refinement (legacy setting)", "本地记忆提炼（旧版设置）")).desktopUIFont(.callout)
+                    Text(ccText("This version doesn’t generate memory suggestions while idle. Clearing this setting keeps saved memories and existing suggestions. You can still save memories manually and review suggestions.",
+                                "本版本不会在空闲时生成记忆建议。清除旧设置不会删除已保存的记忆或已有建议。你仍可手动保存记忆、核对建议。"))
                         .desktopUIFont(.caption).foregroundStyle(palette.secondary.color)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button(ccText("Clear old setting", "清除旧设置")) {
+                        guard settings.revision == editor.settings?.revision else { return }
+                        submit(.refinement(nil))
+                    }.accessibilityIdentifier("memory-clear-refinement")
                 }
             }
         }

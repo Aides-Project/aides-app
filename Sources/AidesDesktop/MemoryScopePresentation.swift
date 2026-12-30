@@ -20,6 +20,17 @@ extension ContextScope {
         }
     }
 
+    var lookupEffect: String {
+        let scope = switch self {
+        case .global: ccText("chats in this workspace", "本工作区的聊天")
+        case .area: ccText("chats in this Area", "本领域的聊天")
+        case .project: ccText("chats in this project", "本项目的聊天")
+        case .chat: ccText("this chat", "本聊天")
+        }
+        return ccText("Allows on-demand lookup of \(scope) within approved limits. Home can also use related tasks.",
+                      "允许在已授权范围内按需查阅\(scope)。主页也可使用相关任务。")
+    }
+
     var memoryEffect: String {
         switch self {
         case .global: ccText("Workspace memories can be used across chats.", "工作区记忆可跨对话使用。")

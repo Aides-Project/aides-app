@@ -180,14 +180,14 @@ struct ModelSettingsView: View {
 }
 
 /// The empty choice remains available while trying a first default. A saved
-/// default cannot be cleared. Review and refinement always support turning off.
+/// default cannot be cleared. Review can always be turned off.
 enum LocalModelChoices {
-    case chat(defaultID: UUID?), review, refinement
+    case chat(defaultID: UUID?), review
 
     func accepts(_ model: ModelProfile) -> Bool {
         switch self {
         case .chat: model.kind == .mlx && model.canRun
-        case .review, .refinement: model.supportsLocalReview
+        case .review: model.supportsLocalReview
         }
     }
 
@@ -197,7 +197,6 @@ enum LocalModelChoices {
         case .chat(let saved):
             if saved == nil { result.append(.init(nil, L10n.text("Choose a local model"), systemImage: "cpu")) }
         case .review: result.append(.init(nil, L10n.text("None")))
-        case .refinement: result.append(.init(nil, L10n.text("Off")))
         }
         let available = models.filter(accepts)
         if let current, !available.contains(where: { $0.id == current }) {

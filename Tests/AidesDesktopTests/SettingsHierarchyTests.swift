@@ -31,6 +31,15 @@ struct SettingsHierarchyTests {
         }
     }
 
+    @Test func memorySearchOffersActiveActions() {
+        for query in ["Allow automatic chat lookup", "允许自动查阅聊天"] {
+            #expect(SettingsPane.memory.matches(query))
+        }
+        for query in ["Local refinement", "本地提炼"] {
+            #expect(!SettingsPane.memory.matches(query))
+        }
+    }
+
     @Test func discardingNamesTheEditorAndActualHistoryDestinationWithoutSecrets() throws {
         var state = AppState()
         let connection = CloudConnection(method: .openAIKey, account: "private@example.test", credentialRevision: 3)

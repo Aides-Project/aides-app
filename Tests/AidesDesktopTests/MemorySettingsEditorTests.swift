@@ -237,6 +237,50 @@ struct MemorySettingsEditorTests {
         #expect(editor.draft?.version == 1)
     }
 
+    @Test func onlyAnExistingGlobalRefinementSettingCanBeCleared() throws {
+        var editor = MemorySettingsEditor()
+        editor.receive(snapshot(1, []))
+        #expect(!editor.canClearRefinement)
+        #expect(editor.request(.refinement(nil)) == nil)
+        #expect(editor.request(.refinement(UUID())) == nil)
+
+        var candidate = note("Keep this exact suggestion")
+        candidate.status = .candidate
+        let saved = note("Existing memory")
+        var legacy = snapshot(2, [candidate, saved])
+        legacy.refinementModelID = UUID()
+        editor.receive(legacy)
+        try #require(editor.canClearRefinement)
+        #expect(editor.request(.refinement(legacy.refinementModelID)) == nil)
+        #expect(editor.request(.refinement(UUID())) == nil)
+
+        var fromChat = MemorySettingsEditor(initial: .chat(UUID()), message: Message("A memory", role: .user))
+        fromChat.receive(legacy)
+        fromChat.navigate(.scope(.global))
+        #expect(!fromChat.canClearRefinement && fromChat.request(.refinement(nil)) == nil)
+        editor.navigate(.scope(.area(UUID())))
+        #expect(!editor.canClearRefinement && editor.request(.refinement(nil)) == nil)
+        editor.navigate(.scope(.global))
+
+        editor.navigate(.add(.fact))
+        editor.draft?.value = "Unsaved"
+        let edit = try #require(editor.request(.refinement(nil)))
+        #expect(edit.revision == 2)
+        guard case .refinement(nil) = edit.change else {
+            Issue.record("Expected a clear-only request")
+            return
+        }
+        editor.receive(snapshot(3, legacy.notes))
+        editor.receive(legacy)
+        #expect(!editor.canClearRefinement && editor.request(.refinement(nil)) == nil)
+        #expect(editor.draft?.value == "Unsaved" && editor.dirty)
+        let groups = MemorySections(try #require(editor.settings), scope: .global, search: "")
+        #expect(groups.saved.map(\.id) == [saved.id])
+        #expect(groups.candidates.map(\.id) == [candidate.id])
+        #expect(editor.request(.save(candidate))?.revision == 3)
+        #expect(editor.request(.automatic(.global, false))?.revision == 3)
+    }
+
     @Test func rejectAndChangingPreferencesCannotSubmitForOtherScopes() {
         var candidate = note("Candidate")
         candidate.status = .candidate
