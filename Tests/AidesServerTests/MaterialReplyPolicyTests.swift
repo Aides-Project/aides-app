@@ -26,9 +26,9 @@ struct MaterialReplyPolicyTests {
         "Copy the pickup phrase verbatim.", "What is the pickup phrase?",
         "Extract the locker location. If not stated, leave blank."
     ])
-    func readsOneGivenValueWithoutNeedingAnAnswerKey(_ question: String) {
+    func literalWordingDoesNotSelectTheTemplate(_ question: String) {
         let p = plan(question)
-        #expect(p.prefersDirectLocalResponse)
+        #expect(!p.prefersDirectLocalResponse)
         #expect(p.input.currentMessage.text == question)
         #expect(p.input.attachments.first?.id == Self.sheet.id)
     }
@@ -54,7 +54,7 @@ struct MaterialReplyPolicyTests {
     @Test func provenanceAndFittedScopeMatter() throws {
         let question = "Transcribe the visible text."
         let image = ChatFileAttachment(name:"sample.jpg", image: Data([1]))
-        #expect(plan(question, files:[image]).prefersDirectLocalResponse)
+        #expect(!plan(question, files:[image]).prefersDirectLocalResponse)
         #expect(!plan(question, files:[image,.init(name:image.name, image:Data([2]))]).prefersDirectLocalResponse)
         #expect(!plan(question, files:[.init(name:"Folder", entries:["note"], truncated:false)]).prefersDirectLocalResponse)
         #expect(!plan(question, purpose:.lookup).prefersDirectLocalResponse)
@@ -72,7 +72,7 @@ struct MaterialReplyPolicyTests {
         #expect(!ContextPlan(purpose:.reply, input:extra, trace:p.trace).prefersDirectLocalResponse)
     }
 
-    @Test func onlyAnExplicitFullDocumentIsAnAlternativeToAnAttachment() {
+    @Test func selectingAFullDocumentDoesNotForceLiteralMode() {
         let id = UUID()
         let block = ContextBlock(.reference, citation:"R1", label:"Report", text:"Batch: T3")
         let input = plan("Copy the batch verbatim.", files:[]).input.including([block],localOnly:true,removalOrder:[])
@@ -84,7 +84,7 @@ struct MaterialReplyPolicyTests {
             if full { deps.mandatory.insert(.document(id,1,.full)) }
             var p = ContextPlan(purpose:.reply, input:input, trace:trace, dependencies:deps)
             p.verifiedIDs = [id]
-            #expect(p.prefersDirectLocalResponse == full)
+            #expect(!p.prefersDirectLocalResponse)
             p.verifiedIDs.insert(UUID())
             #expect(!p.prefersDirectLocalResponse)
         }
@@ -106,7 +106,7 @@ struct MaterialReplyPolicyTests {
             exchangeLines:{ _,_ in throw ModelExecutionError.unavailable },
             localGenerate:{ request,_,emit in
                 #expect(request.context.attachments.first?.id == Self.sheet.id)
-                #expect(request.prefersDirectLocalResponse)
+                #expect(!request.prefersDirectLocalResponse)
                 #expect(!request.requiresCompleteOutput && !request.allowsPresentationFallback)
                 #expect(request.recordsLocalFailureUsage && request.maxOutputTokens == 2048)
                 await emit("Q4R")

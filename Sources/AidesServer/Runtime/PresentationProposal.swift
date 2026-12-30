@@ -13,17 +13,15 @@ struct PresentationOffer: Sendable {
     let kinds: Set<String>
     let sources: Set<String>
     let chinese: Bool
-    let expectsJSON: Bool
     private let projectDrafts: Bool
     private let token = PresentationHeader()
     var header: String { token.line }
     var creationHeader: PresentationHeader? {
-        expectsJSON && kinds == ["markdown", "canvas"] ? token : nil
+        kinds == ["markdown", "canvas"] ? token : nil
     }
 
     init(kinds: Set<String>, sources: Set<String> = [], chinese: Bool = false,
-         projectDrafts: Bool = false, expectsJSON: Bool = true) {
-        self.expectsJSON = expectsJSON
+         projectDrafts: Bool = false) {
         self.projectDrafts = projectDrafts && kinds == ["code"] && sources.isEmpty
         let tokens = sources.filter { token in
             (1...64).contains(token.utf8.count) && token.utf8.allSatisfy(Self.tokenByte)
@@ -91,7 +89,10 @@ struct PresentationOffer: Sendable {
             if kinds.contains("table") {
                 lines.append("For a source table supply only kind, source and fallback. Never send its rows or totals.")
             }
-            if kinds.contains("chart") { lines.append("For chart source is optional.") }
+            if kinds.contains("chart") {
+                lines.append("Use a source token and chart payload.kind. Use column names for xLabel/yLabel where applicable. Never supply points or calculated values.")
+            }
+            if kinds.contains("file") { lines.append("A file proposes an in-chat CSV from a complete selected table. It never saves to disk.") }
             if kinds.contains("canvas") { lines.append("For canvas a source token is required.") }
             lines.append("Allowed source tokens: " + sources.sorted().joined(separator: ", ") + ".")
         }
@@ -169,7 +170,7 @@ struct PresentationProposal: Sendable {
         ) != nil
     }
 
-    static func parse(_ answer: String, offer: PresentationOffer?, question: String = "") -> Self {
+    static func parse(_ answer: String, offer: PresentationOffer?) -> Self {
         let invalid = Self(text: offer?.chinese == true
                            ? "无法显示这份回答。请重试或要求纯文字回答。"
                            : "This response could not be displayed. Try again or ask for plain text.")
@@ -182,16 +183,14 @@ struct PresentationProposal: Sendable {
             // repair a missing token by activating a bare object or code fence.
             guard let offer else { return Self(text: answer, isPlainAnswer: true) }
             guard !offer.containsNonce(answer), !resemblesUnframedProposal(answer) else { return invalid }
-            // Only ordinary prose with a source list. Artifact offers also
-            // rely on byte identity with the original output for eligibility.
-            let cleaned = offer.kinds.subtracting(PresentationOffer.inline) == ["citation"]
-                ? PlainReplyCitations.clean(answer, keys: offer.sources, question: question)
-                : offer.removingSources(answer)
-            if offer.kinds.contains("canvas"), CanvasAuthoringGuidance.echoesExample(
-                summary: cleaned, scripts: [], revision: offer.canvasDraft
-            ) { return invalid }
-            guard !cleaned.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return invalid }
-            return Self(text: cleaned, isPlainAnswer: true)
+            // Plain text cannot bind a source or create a block. A token
+            // shaped like a citation may itself be a literal in the answer.
+            if offer.kinds.contains("canvas"), offer.hasInternalText(answer) ||
+                CanvasAuthoringGuidance.echoesExample(summary: answer, scripts: [], revision: offer.canvasDraft) {
+                return invalid
+            }
+            guard !answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return invalid }
+            return Self(text: answer, isPlainAnswer: true)
         }
         guard let offer, !offer.kinds.isEmpty else { return invalid }
         let response = answer.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -244,23 +243,6 @@ private extension PresentationOffer {
     // An edit includes exactly one inert reference, not an authorized
     // source. Its token still must not enter the new work or its fallback.
     var reservedTokens: Set<String> { canvasDraft ? ["R1"] : sources }
-
-    func removingSources(_ value: String) -> String {
-        let tokens = reservedTokens
-        guard !tokens.isEmpty else { return value }
-        let bytes = value.utf8
-        var clean: [UInt8] = []
-        var start = bytes.startIndex
-        for token in bytes.split(whereSeparator: { !Self.tokenByte($0) }) {
-            if tokens.contains(String(decoding: token, as: UTF8.self)) {
-                clean += bytes[start..<token.startIndex]
-                start = token.endIndex
-            }
-        }
-        guard start != bytes.startIndex else { return value }
-        clean += bytes[start...]
-        return String(decoding: clean, as: UTF8.self)
-    }
 
     func hasInternalText(_ value: ComponentJSON) -> Bool {
         switch value {

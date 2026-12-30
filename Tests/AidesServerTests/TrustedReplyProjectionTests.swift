@@ -194,7 +194,7 @@ extension TrustedReplyProjectionTests {
 }
 
 extension TrustedReplyProjectionTests {
-    @Test func plainReplyProjectsOnlyRequestedOutputsFromUniqueHostData() async throws {
+    @Test func plainRepliesKeepCitationsWithoutCreatingOutputs() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let f = try LookupFixture(root, question: "给我折线图，并导出 CSV", file: "Daily.csv",
@@ -204,7 +204,7 @@ extension TrustedReplyProjectionTests {
         plan.selectPresentation(for: f.model)
         let claim = try claim(f)
         let answer = "周二比周一多 3。"
-        for (raw, expected) in [(answer, ["markdown","chart","file","citation"]),
+        for (raw, expected) in [(answer, ["markdown","citation"]),
                                 ("AIDES-PRESENTATION/1 stale\n{}", ["markdown","citation"])] {
             let result = CallResult(id: UUID(), output: .init(text: raw, inputTokens: 8, outputTokens: 5))
             var state = f.state
@@ -216,7 +216,7 @@ extension TrustedReplyProjectionTests {
             let blocks = try #require(state.app.chats[0].messages.last?.presentation?.blocks)
             #expect(blocks.map(\.kind) == expected)
             if raw == answer {
-                #expect(blocks.first?.text == answer && state.artifacts.count == 2)
+                #expect(blocks.first?.text == answer && state.artifacts.isEmpty)
             } else {
                 #expect(state.artifacts.isEmpty)
             }

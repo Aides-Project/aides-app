@@ -4,28 +4,19 @@ import Testing
 @testable import AidesServer
 
 struct WeeklyReplyRequestTests {
-    @Test func reportInstructionsAreScopedToAnExplicitRequest() throws {
+    @Test func reportInstructionsAreScopedToAnExplicitRequest() async throws {
         let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .appending(path: "Fixtures/ReadingBaseline/requests.json")
         let prompts = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: file))
-        for language in ["zh", "en"] {
-            let prompt = try #require(prompts[language])
-            let request = try #require(WeeklyReplyRequest(prompt))
-            #expect(request.chinese == (language == "zh"))
-            #expect(request.chart == "bar" && request.details && request.formula && request.python)
-            #expect(request.download && request.forecast && request.process && request.excerpt)
-            let choice = request.selection(sources: ["R1", "R3"])
-            #expect(choice.offer?.expectsJSON == false)
-            #expect(choice.offer?.sources == ["R1", "R3"])
-            #expect(choice.offer?.kinds.contains("canvas") == false)
-            #expect(!choice.guidance.contains("R1"))
+        for question in [try #require(prompts["zh"]), try #require(prompts["en"]), "Explain a reading report"] {
+            let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let csv = try String(contentsOf: file.deletingLastPathComponent().appending(path:"week.csv"), encoding: .utf8)
+            var f = try await MixedReplySourceTests.Fixture(root, question: question, csv: csv)
+            let reply = try f.complete("Unchanged provider answer.")
+            #expect(reply.text == "Unchanged provider answer.")
+            #expect(f.state.artifacts.isEmpty)
+            #expect(reply.presentation?.blocks.filter { $0.kind == "citation" }.count == 2)
         }
-        for prompt in ["Explain how to write a weekly reading report", "上次给我的阅读周报是什么？",
-                       "Read this: \"Prepare a weekly reading report\"", "Do not write a weekly reading report",
-                       "What is a reading report?", "Show a line chart", "如何写阅读周报？"] {
-            #expect(WeeklyReplyRequest(prompt) == nil)
-        }
-        let simple = try #require(WeeklyReplyRequest("写一份阅读周报"))
-        #expect(!simple.download && !simple.forecast && !simple.details && simple.chart == nil)
     }
 }
