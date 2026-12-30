@@ -745,18 +745,22 @@ struct SubscriptionHistoryReplayTests {
     }
 
     @Test func ordinaryScopeDescribesTheDeliveredDialogueWithoutClassifyingTheQuestion() async throws {
-        for ask in ["这段对话中，谁最早说了发货时间？", "In this conversation, who mentioned the date first?",
-                    "What deadline did I mention last?", "Translate this word into French: river."] {
+        for (ask, hasChat) in [("这段对话中，谁最早说了发货时间？", true),
+                               ("In this conversation, who mentioned the date first?", true),
+                               ("What deadline did I mention last?", true),
+                               ("Translate this word into French: river.", false)] {
             for count in [3,8] {
                 let pairs = (1...count).map { ["Question " + String($0), "Answer " + String($0)] }
                 let row = Story(id:.label("ordinaryScope"),turns:pairs,ask:ask,peer:true)
                 let wire = try await replay(row,window:131072,text:true)
                 let result = try #require(try JSONSerialization.jsonObject(with:wire) as? [String:Any])
                 let header = try #require(result["instructions"] as? String)
-                #expect(header.contains("This chat excerpt may be incomplete."))
+                #expect(header.contains("This chat excerpt may be incomplete.") == hasChat)
+                #expect(header.contains("No earlier messages were supplied.") == !hasChat)
                 #expect(result["ok"] as? Bool == true)
                 #expect(result["executionWireMatches"] as? Bool == true)
-                #expect(result["sent"] as? [Int] == Array(max(0,2*count-12)..<(2*count)))
+                let expected = hasChat ? Array(max(0,2*count-12)..<(2*count)) : []
+                #expect(result["sent"] as? [Int] == expected)
                 #expect(result["lookups"] as? Int == 0)
             }
         }
@@ -790,8 +794,28 @@ struct SubscriptionHistoryReplayTests {
         }
     }
 
+    @Test func boundedSharingBlocksUnreviewedSources() async throws {
+        let pairs = (1...7).map { ["Sample " + String($0), "Reply " + String($0)] }
+        let row = Story(id:.label("bounded"), turns:pairs, ask:"Please share just the last 3 turns with the model. Leave stored project facts out. What ribbon colour did I choose?", peer:true)
+        for lookup in [false,true] {
+            let data = try await replay(row,window:32768,text:false,lookup:lookup)
+            let result = try #require(try JSONSerialization.jsonObject(with:data) as? [String:Any])
+            #expect(result["errorStage"] as? String == "admission")
+            #expect(result["requiresRangeReview"] as? Bool == true)
+            #expect(result["historyUnchanged"] as? Bool == true)
+            #expect(result["noPendingTask"] as? Bool == true)
+            #expect(result["calls"] == nil)
+        }
+        // An additive quote can never prove that recent messages are absent.
+        let data = try await replay(row,window:32768,text:false,referenceTurns:4..<7)
+        let rejected = try #require(try JSONSerialization.jsonObject(with:data) as? [String:Any])
+        #expect(rejected["errorStage"] as? String == "admission")
+        #expect(rejected["calls"] == nil)
+    }
+
     @Test func exactReviewedSuffixCanSatisfyACountWithoutMemory() async throws {
         let clauses = [
+            "Please share just the last 3 turns with the model. Leave stored project facts out. What ribbon colour did I choose?",
             "Give the model only our last three exchanges. Don't pass along any project memories. Which colour did I choose?",
             "Which colour did I choose? Limit the model to the three exchanges immediately before this question. Leave out anything earlier and all project memories.",
             "只把最近三轮问答交给模型。不要读项目记忆。我选了哪种颜色？"
@@ -833,6 +857,7 @@ struct SubscriptionHistoryReplayTests {
 
     @Test func aSharedReadVerbVetoesBothOperands() async throws {
         for ban in ["Use neither chat history nor project memory.",
+                    "这回咱们把聊天记录和项目里保存的记忆都先搁一边，哪样都别拿来用。",
                     "Please consult neither the saved project facts nor our previous conversation.",
                     "Draw on neither our chat history nor the project memories."] {
             let ask = ban + " What time did we agree?"

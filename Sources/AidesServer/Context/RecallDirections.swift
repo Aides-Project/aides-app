@@ -40,6 +40,8 @@ struct RecallDirections {
             let number: String
             if let range = clause.wholeMatch(of: /(?:please )?(?:(?:give|show|send) the model only |(?:let the model (?:see|use|read)|use|include) only |(?:limit|restrict) the model to )(?:our |the )?(?:last|latest|most recent) ([a-z0-9]+) (?:rounds?|exchanges?|turns?)/) {
                 number = String(range.1)
+            } else if let range = clause.wholeMatch(of: /(?:please )?(?:share|show|send|give|pass|provide|forward) (?:only|just|exactly) (?:the |our )?(?:last|latest|most recent) ([a-z0-9]+) (?:rounds?|exchanges?|turns?) (?:with|to) (?:the )?(?:model|assistant)/) {
+                number = String(range.1)
             } else if let range = clause.wholeMatch(of: /(?:please )?(?:limit|restrict) the model to (?:the )?([a-z0-9]+) (?:rounds?|exchanges?|turns?) immediately (?:before|preceding) (?:this question|this message)/) {
                 number = String(range.1)
             } else if let range = clause.wholeMatch(of: /(?:请)?(?:这次|本次)?(?:只|仅)(?:把|用|看|参考|能读|允许模型读)(?:刚才的?|最近的?|最后的?)([一二两三四五六七八九十0-9]+)轮(?:聊天|对话|问答)(?:交给模型|发给模型|给模型看)?/) {
@@ -48,6 +50,7 @@ struct RecallDirections {
                 // Another directive, a condition, or an ambiguous pronoun
                 // cannot be satisfied by choosing a tail. Allow a separate
                 // veto naming only saved facts, and one content question.
+                if clause.wholeMatch(of: /(?:please )?leave (?:the |my |our |all )?(?:stored |saved |confirmed )?project (?:memory|memories|facts) out/) != nil { continue }
                 if clause.wholeMatch(of: /(?:please )?(?:(?:do not|don['’]t|never) (?:send|read|use|include|pass(?: along)?)|(?:omit|exclude|leave out)(?: anything earlier and)?)(?: (?:any|all|the|our|my))? (?:saved )?project (?:memories|memory|facts)|(?:请)?(?:不要|不许|别|禁止)(?:读|读取|用|使用|发送|带上)(?:已保存的)?项目(?:记忆|事实)/) != nil { continue }
                 guard !question, clause.contains(/^(?:what|which|who|when|where|how|did|is|was)\b|(?:哪|什么|多少|何时|谁|吗)/),
                       !clause.contains(/(?:问答|聊天|对话|消息|历史|上文|前文|轮|除了|否则|除外|例外|别|不|先|只|模型|如果|不要)|\b(?:chat|conversation|messages?|turns?|exchanges?|rounds?|transcript|except|unless|instead|if|model|before|after|without|not|no|never|only|exclude|omit|ignore|send|share)\b|\u{fffc}/) else { return nil }
