@@ -5,9 +5,21 @@ import Testing
 @testable import AidesDesktop
 
 struct GlobalSettingsTests {
+    @Test func everySettingsPageAppearsOnceInNavigationOrder() {
+        #expect(SettingsGroup.allCases == [.app, .ai, .workspace, .about])
+        #expect(SettingsGroup.app.panes == [.general, .appearance])
+        #expect(SettingsGroup.ai.panes == [.models, .homeAgent, .usage, .memory, .permissions])
+        #expect(SettingsGroup.workspace.panes == [.aboutMe, .server, .devices, .accounts, .archivedChats])
+        #expect(SettingsGroup.about.panes == [.application])
+        let pages = SettingsGroup.allCases.flatMap(\.panes)
+        #expect(Set(pages) == Set(SettingsPane.allCases))
+        #expect(pages.count == Set(pages).count)
+    }
+
     @Test func searchesBothLanguagesWithoutChangingTheActiveLocale() {
         let groups = SettingsGroup.allCases.flatMap(\.panes)
-        #expect(groups.count == 12)
+        #expect(groups.filter { $0.matches("Time zone & preferences") } == [.aboutMe])
+        #expect(groups.filter { $0.matches("时区与偏好") } == [.aboutMe])
         #expect(groups.filter { $0.matches("    MoDeLs ") } == [.models])
         #expect(groups.filter { $0.matches("归档") } == [.archivedChats])
         #expect(groups.filter { $0.matches("计费") } == [.usage])
