@@ -6,43 +6,19 @@ import Foundation
 /// silently become the answer to an older question.
 struct ProjectEditInquiry: Codable, Sendable {
     let source: UUID?
-
-    enum Language: Sendable { case english, chinese }
-
-    static func language(_ text: String) -> Language? {
-        guard text.utf8.count <= 256 else { return nil }
-        let query = text.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ")
-            .trimmingCharacters(in: CharacterSet(charactersIn: "。.?？!！ "))
-        if query.wholeMatch(of: /(?:请问|请告诉我|请列出|帮我回顾一下)?[，, ]?(?:你|我们)?(?:刚才|刚刚|上次|上一轮|这次|这一轮|之前)?(?:你|我们)?(?:修改|更改|改动|编辑|改|变更)了?哪些(?:项目)?文件(?:呢|吗)?/) != nil ||
-            query.wholeMatch(of: /(?:刚才|刚刚|上次|上一轮|这次|这一轮)?哪些文件被?(?:修改|更改|改动|编辑|改|变更)了(?:呢|吗)?/) != nil {
-            return .chinese
-        }
-        if query.wholeMatch(of: /(?:please )?(?:tell me |show me |list )?(?:which|what) (?:project )?files (?:(?:did|have) (?:you|we) (?:just )?(?:change|edit|modify|update|changed|edited|modified|updated)|(?:were |have been )?(?:just )?(?:changed|edited|modified|updated))(?: just now| last time| (?:in )?(?:the )?(?:last|previous|this) turn)?/) != nil {
-            return .english
-        }
-        return nil
-    }
-
-    func answer(_ language: Language) -> String {
-        if source == nil {
-            return language == .chinese ? "当前对话里没有可供核对的项目编辑记录。" :
-                "There’s no project edit record I can check in this chat."
-        }
-        return language == .chinese ? "这里只回看本对话最近一次项目编辑请求的核验记录，未重新执行操作。" :
-            "This is a read-only look at the last project edit request in this chat. Nothing was run again."
-    }
 }
 
 extension ServerState {
-    func editInquiryLanguage(_ run: Run) -> ProjectEditInquiry.Language? {
-        guard run.handoffID == nil, run.editSeal == nil,
+    /// Only a recorded result can be viewed. The text of a new message is never a receipt.
+    func hasRecordedEditInquiry(_ run: Run) -> Bool {
+        guard run.status == .completed, run.editInquiry != nil,
+              run.handoffID == nil, run.editSeal == nil,
               let request = context.requests[run.id], request.scope.projectID != nil,
               request.basis?.blocksDiscovery != true,
               request.handoffDigest == nil, request.sensitiveReply == nil, context.mail[run.id] == nil,
               let chat = app.chats.first(where: { $0.id == run.chatID }),
-              let input = try? run.acceptedInput(in: chat, request: request),
-              let language = ProjectEditInquiry.language(input.message.text) else { return nil }
-        return language
+              (try? run.acceptedInput(in: chat, request: request)) != nil else { return false }
+        return true
     }
 
     /// ServerState.runs is append-only. Do not skip an inaccessible or

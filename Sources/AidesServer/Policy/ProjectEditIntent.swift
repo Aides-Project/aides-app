@@ -42,30 +42,12 @@ struct ProjectEditIntent: Codable, Equatable, Sendable {
     // never saw. Only an unversioned chat can safely match missing proof.
     private let observedApproval: UUID?
     private let submitDigest, grantDigest: String
-    private var directive: ProjectEditDirective
+    private let directive: ProjectEditDirective
 
-    /// Keep the stored intent and run seal unchanged. Only a complete, direct
-    /// sibling replacement can produce another directory proposal. It cannot
-    /// turn into a file edit, choose another parent, or waive human review.
+    /// A follow-up message cannot replace the sealed directory.
     func reviewingDirectory(_ updates: SteeringSnapshot) throws -> Self {
-        guard let original = directoryPath, !updates.entries.isEmpty else { return self }
-        guard !updates.readOnly, remoteHost == nil, updates.entries.count < ProjectToolEdit.maxSteps
-        else { throw SteeringChanged() }
-        let parent = original.lastIndex(of: "/").map { original[...$0] } ?? ""
-        var copy = self
-        for entry in updates.entries {
-            let text = entry.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            let pattern = #/(?i)(?:(?:请)?改为(?:创建|新建)(?:目录|文件夹)?\s*|(?:please\s+)?(?:instead\s+)?create\s+(?:the\s+)?(?:directory|folder)\s+)([\p{L}\p{N}_/-]+)(?:\s+instead)?[。.!！]?/#
-            guard entry.cloudModel == nil, entry.direct == entry.text, text.utf8.count < 1200,
-                  let path = text.wholeMatch(of: pattern)?.output.1,
-                  let command = ProjectEditDirective.parse("Create directory " + String(path)),
-                  let name = command.directoryPath, name.utf8.elementsEqual(path.utf8),
-                  name.utf8.starts(with: parent.utf8), !name.dropFirst(parent.count).contains("/"),
-                  command.requiresReview, ProjectEditRiskPolicy.target(name) != .blocked
-            else { throw SteeringChanged() }
-            copy.directive = command
-        }
-        return copy
+        guard directoryPath == nil || updates.entries.isEmpty else { throw SteeringChanged() }
+        return self
     }
 
     var directoryPath: String? { directive.directoryPath }
@@ -89,28 +71,6 @@ struct ProjectEditIntent: Codable, Equatable, Sendable {
     func covers(_ paths: [String]) -> Bool { directive.covers(paths) }
     func allows(_ kind: ProjectEditKind, path: String, destination: String? = nil) -> Bool {
         directive.allows(kind, path: path, destination: destination)
-    }
-
-    fileprivate init(_ command: ProjectEditDirective, grant: ProjectEditGrant, request: ContextRequest,
-                     chat: Chat, submission: UUID, digest: String, observedApproval: UUID?) throws {
-        version = ProjectEditProtocol.version
-        turnVersion = ChatPresentationProtocol.turnVersion
-        workspace = grant.workspace
-        area = grant.area
-        project = grant.project
-        self.chat = chat.id
-        task = request.taskID
-        origin = request.origin
-        revision = grant.binding.revision
-        target = grant.grantor
-        remoteHost = grant.remoteSelection == nil ? nil : request.deviceTurn?.host
-        device = request.deviceID
-        self.submission = submission
-        setting = chat.approval
-        self.observedApproval = observedApproval
-        submitDigest = digest
-        grantDigest = try TaskBasis.fingerprint(grant)
-        directive = command
     }
 
     /// A separate save action can authorize exactly one vacant Markdown
@@ -175,105 +135,13 @@ struct ProjectEditIntent: Codable, Equatable, Sendable {
         try run.checkAuthority(request)
         try state.validateRequest(current, model: model)
         _ = try current.acceptedInput(in: conversation, request: stored)
-        _ = try proposalContext(state: state)
+        // Older proposal chains did not bind the preview by identity.
+        guard !directive.followsProposal else { throw ProjectIO.changed }
         let grant = try Policy().editGrant(project: project, device: device, state: state,
                                            workspace: directory, revision: revision)
         guard grant.grantor == target, grant.area == area, grant.workspace == workspace,
               remoteHost == (grant.remoteSelection == nil ? nil : state.devices?.host),
               try TaskBasis.fingerprint(grant) == grantDigest else { throw ProjectIO.changed }
         return grant
-    }
-
-    /// Only the previous authenticated preview request can supply context.
-    /// Do not send the assistant's generated instructions back to the tool.
-    func proposalContext(state: ServerState) throws -> String? {
-        guard directive.followsProposal else { return nil }
-        guard let conversation = state.app.chats.first(where: { $0.id == chat && $0.archivedAt == nil }),
-              let request = state.context.requests[task], request.editIntent == self,
-              let proposal = request.projectProposal(directive, in: conversation, state: state, revision: revision)
-        else { throw ProjectIO.changed }
-        return proposal
-    }
-}
-
-extension ContextRequest {
-    /// Called only for a newly accepted, authenticated user submission. Do not
-    /// inspect the project at all for ordinary conversation or preview requests.
-    mutating func admitProjectEdit(_ input: NewMessage, message: Message, run: Run, chat: Chat,
-                                   state: ServerState, workspace: URL) throws {
-        guard ChatProjection.available, ChatProjection.projectEditEnabled,
-              ProcessInfo.processInfo.environment["AIDES_DISABLE_AGENT_LOOP"] != "1",
-              editIntent == nil, editBlock == nil, basis == nil, run.handoffID == nil, handoffDigest == nil,
-              sensitiveReply == nil, selection?.canvasRevision == nil, run.matches(message),
-              input.text.trimmingCharacters(in: .whitespacesAndNewlines).utf8.elementsEqual(message.text.utf8),
-              let project = scope.projectID, let area = scope.areaID, chat.projectID == project, chat.areaID == area,
-              let submission = input.requestID, run.submissionID == submission, let digest = run.submissionDigest,
-              origin == ChatSubmission.messageID(device: deviceID, chat: chat.id, request: submission) else { return }
-        guard let command = ProjectEditDirective.parse(message.text) else {
-            if !run.approvedCloud, let path = ProjectEditDirective.proposalPath(message.text),
-               ProjectEditRiskPolicy.target(path) != .blocked,
-               let grant = state.editFolders?[project], grant.binding.access.allows(.modify, path: path),
-               deviceTurn?.clarify == false, deviceTurn?.target == nil || deviceTurn?.target == grant.grantor {
-                editPreviewRevision = grant.binding.revision
-            }
-            return
-        }
-        // The optional check already pins the same version in Policy.freeze.
-        // A nil version only matches a chat that has never had a policy set.
-        // Reject inside admission so no turn or attachments survive a race.
-        let observed = input.expectedApproval ?? projectWork?.intent.policy
-        guard observed == chat.approval?.version else {
-            throw Abort(.conflict, reason: "The original message, model or approval changed. Send a new message.")
-        }
-        guard !run.approvedCloud || (input.approveCloud == true && selection?.lookup == true &&
-              command.discovery.isEmpty && !command.followsProposal && command.changes.allSatisfy({ $0.kind == .create || $0.kind == .modify }))
-        else { editBlock = .localModel; return }
-        guard let previous = state.editFolders?[project], previous.binding.access.mode != .readOnly else {
-            editBlock = .authorization
-            return
-        }
-        if command.followsProposal,
-           projectProposal(command, in: chat, state: state, revision: previous.binding.revision) == nil {
-            editBlock = .followup
-            return
-        }
-        guard let turn = deviceTurn, !turn.clarify, turn.host != nil,
-              turn.host == (previous.remoteSelection == nil ? previous.grantor : state.devices?.host),
-              turn.target == nil || turn.target == previous.grantor,
-              let grant = try? Policy().editGrant(project: project, device: deviceID, state: state, workspace: workspace),
-              grant.workspace == scope.workspaceID, grant.area == area else {
-            editBlock = .target
-            return
-        }
-        let access = grant.binding.access
-        guard command.directoryPath == nil || access.recursive,
-              command.paths.allSatisfy({ ProjectEditRiskPolicy.target($0) != .blocked }),
-              command.changes.allSatisfy({ access.allows($0.kind, path: $0.name, destination: $0.destination) }),
-              command.discovery.allSatisfy({ access.operations.contains(.modify) &&
-                  ($0.directory.isEmpty || (access.recursive && access.includes($0.directory) &&
-                      ProjectEditRiskPolicy.target($0.directory) != .blocked)) }) else {
-            editBlock = .scope
-            return
-        }
-        editIntent = try ProjectEditIntent(command, grant: grant, request: self, chat: chat,
-                                           submission: submission, digest: digest, observedApproval: observed)
-    }
-
-    fileprivate func projectProposal(_ command: ProjectEditDirective, in chat: Chat,
-                                     state: ServerState, revision: UUID) -> String? {
-        guard let index = chat.messages.firstIndex(where: { $0.id == origin }), index >= 2,
-              let answer = chat.messages.prefix(index).last, answer.role == .assistant,
-              let prior = state.runs.first(where: { $0.id == answer.id && $0.chatID == chat.id }),
-              prior.status == .completed, prior.handoffID == nil, !prior.approvedCloud,
-              let source = prior.submissionID, prior.submissionDigest != nil,
-              prior.inputMessageID == ChatSubmission.messageID(device: deviceID, chat: chat.id, request: source),
-              let pin = state.context.requests[prior.id], pin.scope.path == scope.path, pin.deviceID == deviceID,
-              pin.scope.workspaceID == scope.workspaceID, pin.sensitiveReply == nil, pin.editIntent == nil,
-              pin.editPreviewRevision == revision, pin.selection == nil, pin.projectWork == nil,
-              state.context.forgotten[pin.origin] == nil, state.context.traces[prior.id]?.restricted != true,
-              let proposal = try? prior.acceptedInput(in: chat, request: pin),
-              proposal.index + 2 == index, proposal.message.attachments == nil,
-              command.matchesProposal(proposal.message.text) else { return nil }
-        return proposal.message.text
     }
 }

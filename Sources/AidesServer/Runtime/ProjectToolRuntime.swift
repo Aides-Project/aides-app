@@ -100,8 +100,7 @@ extension TurnPreparation {
     }
 
     func planProjectEdits(_ pin: ContextRequest, intent: ProjectEditIntent, model: ModelProfile, message: ModelMessage,
-                          deadline: ContinuousClock.Instant, result initial: ProjectToolResult,
-                          checkExit: Int32? = nil) async throws -> ProjectToolResult {
+                          deadline: ContinuousClock.Instant, result initial: ProjectToolResult) async throws -> ProjectToolResult {
         var result = initial
         let local = model.kind.isLocal
         let planned = await gateway.store.snapshot().context.requests[pin.taskID]?.steering ?? .init()
@@ -119,8 +118,7 @@ extension TurnPreparation {
         }
         let offer: ProjectToolOffer
         do {
-            offer = try await operations.projectToolOffer(claim: claim, model: model, store: gateway.store,
-                                                         continuing: checkExit == nil ? nil : result.versions)
+            offer = try await operations.projectToolOffer(claim: claim, model: model, store: gateway.store)
         } catch is CancellationError { throw CancellationError() }
         catch is ObsoleteAttempt { throw ObsoleteAttempt() }
         catch ComponentAdapterError.limit {
@@ -159,8 +157,7 @@ extension TurnPreparation {
                     result.observation += " No further project edits were dispatched after the user narrowed the task."
                     return result
                 }
-                let planning = try offer.planning(message, pin: pin, model: model, state: current, offsets: offsets,
-                                                  checkExit: checkExit).incorporating(updates, model: model)
+                let planning = try offer.planning(message, pin: pin, model: model, state: current, offsets: offsets).incorporating(updates, model: model)
                 guard let dispatch = planning.dependencies.projectTool else { throw UnconfirmedEffect() }
                 var policy = DispatchPolicy(claim: claim, model: model, plan: planning, registry: registry)
                 policy.clock = clock
@@ -196,10 +193,6 @@ extension TurnPreparation {
         } catch ComponentAdapterError.limit {
             throw ApprovalExpired(StorageError(ProjectEditPlanningIssue.size.rawValue))
         } catch is ProjectToolProposal.Invalid {
-            if checkExit != nil {
-                result.observation += " No valid correction was proposed. No check was repeated."
-                return result
-            }
             // Do not fall through into a different operation, check or component
             // to compensate for an incomplete edit proposal.
             throw StorageError(ProjectEditPlanningIssue.proposal.rawValue)

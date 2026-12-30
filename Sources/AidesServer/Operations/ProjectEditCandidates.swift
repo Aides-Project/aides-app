@@ -2,20 +2,6 @@ import AidesCore
 import Foundation
 
 enum ProjectEditCandidates {
-    /// Offer only displayable text in the already approved final model call.
-    /// There is no file selection, new model request or file access here.
-    static func selection(for plan: ContextPlan) -> PresentationSelection? {
-        let question = plan.input.currentMessage
-        guard plan.projectDraftsAllowed, plan.purpose == .reply, question.role == .user,
-              ProjectEditDrafts.requested(in: question.text), !plan.trace.restricted,
-              plan.trace.sources.isEmpty, plan.input.attachments.isEmpty, plan.input.excerpts.isEmpty,
-              !plan.dependencies.mail, !plan.dependencies.deviceOperation, plan.coverage.missing == 0
-        else { return nil }
-        let chinese = question.text.range(of: #"\p{Han}"#, options: .regularExpression) != nil
-        let offer = PresentationOffer(kinds: ["code"], chinese: chinese, projectDrafts: true)
-        return PresentationSelection(offer: offer, guidance: offer.instruction)
-    }
-
     /// Called only after the gateway verifies the user-selected ticket and
     /// its authority. Never accept a client projection or inspect other turns.
     static func resolve(run: UUID, items: [ProjectEditInput], state: ServerState) throws -> [UUID: String] {
