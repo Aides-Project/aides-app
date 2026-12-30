@@ -10,10 +10,10 @@ struct JUnitReceiptTests {
         defer { f.cleanup() }
         let service = f.service
         let original = try #require(await service.store.snapshot().chatState.projects.first?.checkBinding)
-        // This executable fixture evaluates two assertions and skips two. The
+        // This executable fixture evaluates two assertions and skips three. The
         // expected failure is emitted as XML, not synthesized from exit code 1.
         let source = """
-            printf '<testsuite tests="4" failures="1" skipped="2">\\n'
+            printf '<testsuite tests="5" failures="1" skipped="3">\\n'
             if test 4 -eq $((2+2)); then printf '<testcase name="sum"/>\\n'; fi
             printf '<testcase name="declined"><skipped/></testcase>\\n'
             code=0
@@ -22,6 +22,7 @@ struct JUnitReceiptTests {
                 code=1
             fi
             printf '<testcase name="secretName"><skipped/></testcase>\\n'
+            printf '<testcase name="Bearer fixture-value"><skipped/></testcase>\\n'
             printf '</testsuite>\\n'
             printf 'stderr-marker\\n' >&2
             exit "$code"
@@ -57,16 +58,20 @@ struct JUnitReceiptTests {
         let row = try #require(try await service.commandDisplays(task, request: request, device: f.peer).first)
         let report = try #require(row.junit)
         #expect(row.id == pending.id && row.exitCode == 1 && report.status == .complete)
-        #expect(report.passed == 1 && report.skipped == 2 && report.failed == 1)
+        #expect(report.passed == 1 && report.skipped == 3 && report.failed == 1)
         #expect(report.failures.first?.id == 3 && report.failures.first?.sourceLine == 19)
         let wire = String(decoding: try AppJSON.encoder().encode(row), as: UTF8.self)
-        #expect(!wire.contains("receiptCase") && !wire.contains("token=hidden"))
+        let privateValues = ["Bearer fixture-value", "token=hidden"]
+        let detailOnly = ["receiptCase", "secretName"]
+        #expect((detailOnly + privateValues).allSatisfy { !wire.contains($0) })
         let capture = try #require(row.captureID)
         for purpose in [CommandDisplayRequest.Purpose.summary, .display, .copy] {
             let read = CommandDisplayRequest(chatID: f.chat.id, operationID: pending.id,
                                              purpose: purpose, captureID: capture)
             let result = try #require(try await service.commandDisplays(task, request: read, device: f.owner).first)
             #expect(result.junit == report && result.junit?.cases == nil && result.output.isEmpty)
+            let encoded = String(decoding: try AppJSON.encoder().encode(result), as: UTF8.self)
+            #expect((detailOnly + privateValues).allSatisfy { !encoded.contains($0) })
         }
         for identity in [nil, UUID()] {
             let denied = CommandDisplayRequest(chatID: f.chat.id, operationID: pending.id, purpose: .testCases,
@@ -81,11 +86,13 @@ struct JUnitReceiptTests {
             let result = try #require(try await service.commandDisplays(task, request: detail, device: device).first)
             #expect(result.output.isEmpty && result.standardError == nil)
             let cases = try #require(result.junit?.details(matching: report))
-            #expect(cases.map(\.outcome) == [.passed, .skipped, .failed, .skipped])
-            #expect(cases.map(\.name) == ["sum", "declined", "receiptCase", nil])
+            #expect(cases.map(\.outcome) == [.passed, .skipped, .failed, .skipped, .skipped])
+            #expect(cases.map(\.name) == ["sum", "declined", "receiptCase", "secretName", nil])
             #expect(cases[2].sourceLine == 19 && cases[2].xmlLine == 4)
             let detailWire = String(decoding: try AppJSON.encoder().encode(result), as: UTF8.self)
-            #expect(!detailWire.contains("secretName") && !detailWire.contains("token=hidden"))
+            #expect(detailOnly.allSatisfy { detailWire.contains($0) })
+            #expect(privateValues.allSatisfy { !detailWire.contains($0) })
+            #expect(!detailWire.contains("stderr-marker"))
         }
         await #expect(throws: (any Error).self) {
             try await service.commandDisplays(task, request: detail, device: UUID())
@@ -94,7 +101,8 @@ struct JUnitReceiptTests {
         let snapshot = try state.workspaceSnapshot()
         let rows = try state.workspaceRows()
         for data in [snapshot] + Array(rows.values) {
-            #expect(!String(decoding: data, as: UTF8.self).contains("receiptCase"))
+            let saved = String(decoding: data, as: UTF8.self)
+            #expect((detailOnly + privateValues).allSatisfy { !saved.contains($0) })
         }
 
         // Same task, operation, policy fingerprint and exit code, different
