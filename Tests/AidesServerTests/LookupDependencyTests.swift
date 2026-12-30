@@ -41,7 +41,8 @@ struct LookupFixture {
          note: ContextNote? = nil, selected: Message? = nil,
          file: String = "Standard.md", contents: String = "Offline evidence",
          library: URL = ComponentTests.library, manual: Bool = true, chooseBoth: Bool = false,
-         initialState: ServerState = ServerState()) throws {
+         initialState: ServerState = ServerState(), lookup: Bool? = nil,
+         selectedOnly: Bool = false, selectSkill: Bool = false) throws {
         // Live-store tests seed the fixture from their host before freezing
         // grants. Standalone fixtures also exercise historical snapshots.
         state = initialState
@@ -79,11 +80,19 @@ struct LookupFixture {
 
         var request = ContextRequest(scope: try state.resolve(chat), deviceID: owner.id, taskID: task.id, origin: user.id,
             modelID: model.id, connectionID: nil, credentialRevision: nil, preferenceRevision: 0, cutoff: state.app.revision)
-        if required || selected != nil || chooseBoth {
-            var selection = TurnSelection(revision: 0)
+        // This is a lookup fixture. Admit resource discovery explicitly.
+        // A named selection by itself never opts into discovery. Set lookup
+        // to false to exercise the ordinary host with no selection at all.
+        let picked = required || selected != nil || chooseBoth || selectedOnly || selectSkill
+        let discover = lookup ?? !picked
+        if discover || picked {
+            var selection = TurnSelection(revision: state.contextRevision ?? 0)
             selection.modelID = model.id
-            selection.documents = chooseBoth ? [first.id] : required ? [missing.id] : []
-            if chooseBoth { selection.skill = method.id }
+            selection.preferenceRevision = state.app.settings.preferenceRevision
+            selection.lookup = discover
+            selection.documents = required ? [missing.id] : (chooseBoth || selectedOnly ? [first.id] : [])
+            if selectedOnly { selection.selectedOnly = true }
+            if chooseBoth || selectSkill { selection.skill = method.id }
             selection.reference = selected?.id
             request.selection = selection
         }
@@ -156,7 +165,11 @@ extension LookupTests {
         var revoked = f.state
         revoked.bindings?.removeAll { $0.id == f.first.binding }
         await #expect(throws: StorageError.self) { try await session.consume(read, latest: fixedState(revoked)) }
-        await #expect(throws: StorageError.self) { try await session.fallback(latest: fixedState(revoked)) }
+        let before = f.audit.recorded.count
+        try await session.fallback(latest: fixedState(revoked))
+        #expect(f.audit.recorded.count == before)
+        let fallback = try session.plan(.reply, model: f.model)
+        #expect(throws: StorageError.self) { try fallback.dependencies.validate(f.pin, state: revoked, registry: f.registry) }
         #expect(throws: StorageError.self) { try final.dependencies.validate(f.pin, state: revoked, registry: f.registry) }
         #expect(f.audit.opened == [f.first.id])
         try Data("tampered".utf8).write(to: f.registry.file(f.first.id))
@@ -171,14 +184,20 @@ extension LookupTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let optional = try LookupFixture(root.appending(path: "a"), question: "Review Broken")
         var session = try await optional.session()
-        #expect(optional.audit.opened == [optional.missing.id])
-        #expect(session.omissions.contains("An optional document was unreadable."))
+        #expect(optional.audit.opened.isEmpty)
         let plan = try session.plan(.lookup, model: optional.model)
         try plan.dependencies.validate(optional.pin, state: optional.state, registry: optional.registry)
+        let missing = try #require(session.catalog.resources.first { $0.document.id == optional.missing.id })
+        let search = #"{"requests":[{"op":"search_resources","handle":"\#(missing.handle)","query":"Broken"}]}"#
+        _ = try await session.evaluate(search, latest: fixedState(optional.state))
+        #expect(optional.audit.opened == [optional.missing.id])
+        #expect(session.omissions.contains("An optional document was unreadable."))
+        let partial = try session.plan(.reply, model: optional.model)
+        #expect(!partial.trace.sources.contains { $0.location.id == optional.missing.id })
         let required = try LookupFixture(root.appending(path: "b"), required: true)
         await #expect(throws: StorageError.self) { try await required.session() }
         #expect(required.audit.opened == [required.missing.id])
-        let greeting = try LookupFixture(root.appending(path: "c"), question: "Hello")
+        let greeting = try LookupFixture(root.appending(path: "c"), question: "Hello", lookup: false)
         var turn = try await greeting.session()
         #expect(!turn.needsLookup)
         let reply = try turn.plan(.reply, model: greeting.model)
@@ -190,7 +209,7 @@ extension LookupTests {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let selected = Message("ONLY-THIS-REFERENCE", role: .user)
-        let f = try LookupFixture(root, selected: selected)
+        let f = try LookupFixture(root, selected: selected, lookup: true)
         var session = try await f.session()
         let lookup = try session.plan(.lookup, model: f.model)
         #expect(lookup.input.history.isEmpty)
@@ -207,21 +226,36 @@ extension LookupTests {
         #expect(throws: StorageError.self) { try final.dependencies.validate(f.pin, state: changed, registry: f.registry) }
     }
 
-    @Test func trimmingUnusedMemoryRemovesOnlyItsDependencyAndRestriction() async throws {
+    @Test(arguments: [false, true])
+    func onlyAnActualMemoryReadSurvivesAsADependency(_ search: Bool) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let note = ContextNote(scope: .global, value: "hello example")
-        var f = try LookupFixture(root, question: "hello", note: note)
+        let note = ContextNote(scope: .global, value: "hello example MK51")
+        var f = try LookupFixture(root, question: "hello", note: note, lookup: search)
         var turn = try await f.session()
-        #expect(turn.catalog.resources.isEmpty && turn.catalog.skills.isEmpty)
+        if search {
+            _ = try turn.plan(.lookup, model: f.model)
+            let request = #"{"requests":[{"op":"search_memory","query":"hello"}]}"#
+            _ = try await turn.evaluate(request, latest: fixedState(f.state))
+        }
         var reply = try turn.plan(.reply, model: f.model)
-        #expect(reply.trace.restricted && reply.trace.sources.count == 1)
-        f.state.context.notes[note.id] = nil
-        #expect(throws: StorageError.self) { try reply.dependencies.validate(f.pin, state: f.state, registry: f.registry) }
-        #expect(try reply.trimOptional())
-        #expect(reply.trace.sources.isEmpty && !reply.trace.restricted)
-        #expect(reply.dependencies.uses.isEmpty)
+        #expect(reply.trace.sources.map(\.location.id) == (search ? [note.id] : []))
+        #expect(try reply.input.reviewableText().contains("MK51") == search)
+        if search {
+            #expect(try reply.trimOptional())
+            #expect(reply.trace.sources.isEmpty && reply.trace.restricted)
+            #expect(try !reply.input.reviewableText().contains("MK51"))
+        }
         try reply.dependencies.validate(f.pin, state: f.state, registry: f.registry)
+        try f.state.editMemory(.init(f.state.memorySettings.revision, .forget(note.id)), device: f.pin.deviceID)
+        if search {
+            #expect(throws: StorageError.self) {
+                try reply.dependencies.validate(f.pin, state: f.state, registry: f.registry)
+            }
+        } else {
+            #expect(reply.dependencies.uses.isEmpty && !reply.trace.restricted)
+            try reply.dependencies.validate(f.pin, state: f.state, registry: f.registry)
+        }
     }
 
     @Test func citationChecksOriginalBindingEvenAfterReenable() async throws {
@@ -278,7 +312,7 @@ extension ComponentTests {
         let nested = folder.appending(path: "skills/review-spec/references/extra")
         try LocalImport.makeDirectory(nested)
         try Data("Nested guidance".utf8).write(to: nested.appending(path: "checklist.md"))
-        let fixture = try LookupFixture(root, library: folder, manual: false)
+        let fixture = try LookupFixture(root, library: folder, manual: false, lookup: true, selectSkill: true)
         let gateway = OperationGateway(registry: fixture.registry)
         let method = try #require(fixture.state.bindings?.first { $0.kind == .skill })
         let name = "extra/checklist.md"
@@ -490,13 +524,13 @@ extension LookupTests {
 }
 
 extension LookupTests {
-    @Test func automaticRecallAndFallbackShareTheSixReadLimit() async throws {
+    @Test func onlySubmittedReadsConsumeTheSixReadLimit() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let f = try LookupFixture(root, question: "Review Standard")
         let latest = fixedState(f.state)
         var turn = try await f.session()
-        #expect(turn.reads == 1)
+        #expect(turn.reads == 0 && f.audit.opened.isEmpty)
         for start in [1, 4] {
             _ = try turn.plan(.lookup, model: f.model)
             let ops = (start..<(start + 3)).map {
