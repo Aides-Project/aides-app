@@ -10,6 +10,38 @@ import Testing
 /// No workspace, model, account, network client or visible window is involved.
 @MainActor
 struct ComparisonScopeScreensTests {
+    @Test
+    func onlyTheSelectionsDetermineTheReviewedScope() throws {
+        let suite = "scope-summary-\(UUID().uuidString)"
+        let preferences = try #require(UserDefaults(suiteName: suite))
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let localization = DesktopLocalization(preferences: preferences)
+        localization.language = .english
+        for mode in [ComparisonDelivery.Mode.home, .inline] {
+            var summaries = [String]()
+            for note in ["Compare the costs.", "Do not send to either reviewer.", "只在本机查看。"] {
+                var draft = ComparisonDraft(question: [note, "OakMemo733."].joined(separator: "\n"),
+                                            originals: ["15 units.", "16 units."], mode: mode)
+                try #require(draft.choices.count == 2 && draft.choices.allSatisfy { $0 == nil })
+                #expect(draft.delivery == nil)
+                draft.choices = [.withheld, .main]
+                summaries.append(DesktopLocalization.$shared.withValue(localization) { draft.reviewedSummary })
+                let delivery = try #require(draft.delivery)
+                #expect(delivery.conditions == [.init(text: "OakMemo733.", audience: .main)])
+                for role in [ComparisonDelivery.Role.planning, .first, .second] {
+                    #expect(!delivery.question(for: role).contains("OakMemo733"))
+                }
+                #expect(delivery.question(for: .answer).contains("OakMemo733"))
+                draft.shareAll()
+                #expect(draft.allPartsShared)
+                let shared = try #require(draft.delivery)
+                #expect(shared.question(for: .first).contains(note))
+                #expect(shared.question(for: .second).contains(note))
+            }
+            #expect(Set(summaries).count == 1)
+        }
+    }
+
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_SCOPE_SCREENS"]?.isEmpty == false))
     func narrowScopeAndDelivery() async throws {
         let path = try #require(ProcessInfo.processInfo.environment["AIDES_SCOPE_SCREENS"])
@@ -40,27 +72,26 @@ struct ComparisonScopeScreensTests {
                 let question = english
                     ? "Compare the quotes.\nCheck the quantity.\nVerify delivery dates.\nGive a short answer.\nThe venue is Elm Hall."
                     : "比较两份报价。\n核对供货数量。\n核实到货日期。\n简短总结。\n会场是桂花厅。"
-                let originals = ["Quote A: 15 units.", "Quote B: 16 units."]
-                let home: ComparisonDraft? = ComparisonDraft(question: question, originals: originals, mode: .home)
-                let inline = ComparisonDraft.inline(([question] + originals).joined(separator: "\n"))
-                let drafts = try [#require(home), #require(inline)]
-                for draft in drafts {
+                let originals = ["15 units.", "16 units."]
+                for mode in [ComparisonDelivery.Mode.home, .inline] {
+                    let draft = ComparisonDraft(question: question, originals: originals, mode: mode)
                     let name = (english ? "en-" : "zh-") + (draft.mode == .home ? "home-" : "inline-")
                     try await snapshots(draft, prefix: name, defaults: preferences, in: directory)
-                    let restricted = english
+                    let questionWithNote = english
                         ? "Check arrival times.\nDo not show the following supplement to either reviewer.\nOakMemo733."
                         : "检查到货时间。\n我没有授权两位核对员阅读以下补充说明。\n备注 OakMemo733。"
-                    var isolated = ComparisonDraft(question: restricted, originals: draft.originals, mode: draft.mode)
-                    try #require(isolated.requiresWithholding && isolated.delivery == nil)
+                    var isolated = ComparisonDraft(question: questionWithNote, originals: draft.originals, mode: draft.mode)
+                    try #require(isolated.choices.count == 3 && isolated.choices.allSatisfy { $0 == nil })
+                    try #require(isolated.delivery == nil)
                     isolated.separateChecks = draft.mode == .inline
                     for decided in [false, true] {
-                        let label = name + (decided ? "kept" : "restricted")
+                        let label = name + (decided ? "kept" : "undecided")
                         if decided {
                             isolated.withholdAll()
                             try #require(isolated.delivery?.conditions.isEmpty == true)
                         }
                         let editor = ComparisonScopeEditor(draft: .constant(isolated), supportsSeparateChecks: true)
-                        try await capture(editor, defaults: preferences, choices: 1,
+                        try await capture(editor, defaults: preferences, choices: isolated.choices.count + 1,
                                           file: directory.appending(path: label + ".png"))
                     }
                 }
@@ -84,7 +115,9 @@ struct ComparisonScopeScreensTests {
         try await editor("partial", mixed)
         mixed.choices = [.checksAndMain, .firstAndMain, .secondAndMain, .main, .withheld]
         let delivery = try #require(mixed.delivery)
-        try #require(mixed.block == nil)
+        #expect(mixed.partNumbers(for: .first) == [1, 2])
+        #expect(mixed.partNumbers(for: .second) == [1, 3])
+        #expect(mixed.partNumbers(for: .answer) == [1, 2, 3, 4])
         try await editor("mixed", mixed)
         var separate = mixed
         separate.separateChecks = true
@@ -125,11 +158,16 @@ struct ComparisonScopeScreensTests {
         try #require(duplicate.delivery != nil)
         try await editor("duplicate", duplicate)
         let privateLead = prefix.hasPrefix("zh-") ? "此条保密。" : "Keep this private."
-        var conflict = ComparisonDraft(question: [privateLead, note, note].joined(separator: "\n"),
-                                       originals: initial.originals, mode: initial.mode)
-        conflict.choices = [.withheld, .withheld, .firstAndMain]
-        try #require(conflict.disclosureConflict && conflict.delivery == nil)
-        try await editor("copy-conflict", conflict)
+        var reassigned = ComparisonDraft(question: [privateLead, note, note].joined(separator: "\n"),
+                                         originals: initial.originals, mode: initial.mode)
+        reassigned.choices = [.withheld, .withheld, .firstAndMain]
+        try #require(reassigned.requiresCopyReview && reassigned.delivery == nil)
+        reassigned.setCopiesApproved(true)
+        let approved = try #require(reassigned.delivery)
+        #expect(approved.conditions == [.init(text: note, audience: .firstAndMain)])
+        reassigned.choices[2] = .secondAndMain
+        try #require(reassigned.changedCopyReview && reassigned.delivery == nil)
+        try await editor("copy-reassigned", reassigned)
         changed.choices[4] = .withheld
         try #require(changed.choices.dropLast().allSatisfy { $0 == .checksAndMain })
         try #require(changed.delivery != nil)
