@@ -164,6 +164,9 @@ package struct HomeAgentSnapshot: Codable, Equatable, Sendable {
     package var snoozed: [HomeAgentItem] = []
     package var conversations: [HomeAgentConversation] = []
     package var modelAvailable = false
+    /// Presence of the version is how clients discover the explicit list command.
+    package var scopeQueryVersion: Int?
+    package var nextScopeTurns: [UUID: Int]?
     package var scopeCorrections: [UUID: HomeScopeCorrection]?
     package var continuations: [HomeTaskContinuation]?
     package var research: [HomeResearchSummary]?
@@ -174,6 +177,13 @@ package struct HomeAgentSnapshot: Codable, Equatable, Sendable {
         self.workspaceID = workspaceID
         self.revision = revision
     }
+}
+
+/// A list request is independent of the question text. The host owns the
+/// cursor and checks both the displayed turn and the snapshot revision.
+package enum HomeScopeQuery: Codable, Equatable, Sendable {
+    case start(status: WorkStatus, revision: Int)
+    case more(turn: Int, revision: Int)
 }
 
 package struct HomeAgentAction: Codable, Sendable {
@@ -191,6 +201,7 @@ package struct HomeAgentAction: Codable, Sendable {
     package var question: String?
     package var language: String?
     package var scopeEdit: HomeScopeCorrection.Edit?
+    package var scopeQuery: HomeScopeQuery?
     package init(workspaceID: UUID, action: Action, item: HomeAgentItem? = nil) {
         self.workspaceID = workspaceID
         self.action = action
