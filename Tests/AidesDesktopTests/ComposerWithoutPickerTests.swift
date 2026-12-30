@@ -49,8 +49,11 @@ struct ComposerWithoutPickerTests {
         peer.state.chats[0].messages = [message]
         let offer = AgentToolOffer(host: peer.device, account: "synthetic", searchProvider: "Mwmbl",
                                    workspace: peer.cursor.workspaceID)
-        var options = ContextOptions(revision: 8, items: [], supportsWorkspaceSearch: true, supportsMessageOnly: true)
+        let file = TurnOption(UUID(), .reference, "Atlas.txt", "Sample", eligible: true, version: 2)
+        var options = ContextOptions(revision: 8, items: [file], supportsWorkspaceSearch: true, supportsMessageOnly: true)
         options.agentTools = offer
+        options.subagentVersion = 1
+        options.sharedSubagentVersion = 1
         peer.contextOptions = options
         let store = WorkspaceConnectionStore(directory: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString))
         let local = LocalPairingFixture(store: store, credential: nil) { _, _ in
@@ -87,6 +90,7 @@ struct ComposerWithoutPickerTests {
                 try await checkOptions(view, folder: folder)
                 #expect(peer.contextRequests == 0)
                 #expect(!elements(view.window).contains { $0.accessibilityIdentifier?() == "chat-local-lookup-review" })
+                try await checkReferenceAccess(view, message: message, expected: true)
 
                 // Restoring old tool permissions is a local clear-only state,
                 // even when the fixture still advertises the same offer.
@@ -95,9 +99,16 @@ struct ComposerWithoutPickerTests {
                 workspace.turnSelections[chat.id] = stale
                 try await view.waitForElement { $0.accessibilityIdentifier?() == "chat-review-invalid-sources" }
                 checkNoPicker(view.window)
+                try await checkReferenceAccess(view, message: message, expected: false)
+                try FollowUpInteractionTests().pressReturn(editor)
+                try await Task.sleep(for: .milliseconds(140))
+                #expect(ChatReviewBaseline(stale).matches(workspace.turnSelections[chat.id]))
+                #expect(editor.string == draft && view.window.attachedSheet == nil)
+                #expect(peer.referencePreviews.isEmpty && peer.initialBodies.isEmpty && peer.attempts.isEmpty)
                 #expect(peer.contextRequests == 0)
                 try view.capture(to: folder.appending(path: "retired.png"))
                 try await clear(view, workspace: workspace, id: chat.id)
+                try await checkReferenceAccess(view, message: message, expected: true)
 
                 workspace.turnSelections[chat.id] = target.messageOnlySelection(options.revision)
                 try await view.waitForElement { $0.accessibilityIdentifier?() == "chat-message-only-review" }
@@ -118,6 +129,10 @@ struct ComposerWithoutPickerTests {
                 }
                 try await checkReference(view, workspace: workspace, id: chat.id, message: message, folder: folder)
                 try await clear(view, workspace: workspace, id: chat.id)
+                try await checkRestoredSubtasks(view, workspace: workspace, target: target, options: options,
+                                                file: file, message: message, folder: folder)
+                #expect(editor.string == draft && view.window.attachedSheet == nil)
+                #expect(peer.referencePreviews.isEmpty && peer.initialBodies.isEmpty && peer.attempts.isEmpty)
                 try await checkWorkspacePicks(view, workspace: workspace, target: target, editor: editor, folder: folder)
                 try await checkAttachments(view, folder: folder)
                 #expect(editor.string == draft)
@@ -126,6 +141,64 @@ struct ComposerWithoutPickerTests {
                 #expect(peer.chat.messages == [message] && peer.state.tasks.isEmpty)
             }
         }
+    }
+
+    private func checkReferenceAccess(_ view: ChatTimelineFixture, message: Message, expected: Bool) async throws {
+        let reference = L10n.text("Reference one message")
+        let remember = L10n.text("Remember…")
+        try await view.settle {
+            let actions = elements(view.window).flatMap { $0.accessibilityCustomActions?() ?? [] }.map(\.name)
+            return actions.contains(remember) && actions.contains(reference) == expected
+        }
+        // Ask for the message bubble's menu without posting any event or opening
+        // a native tracking loop. The editor's own text-selection menu is unrelated.
+        let field = try #require(view.find(SelectionTextView.self).first { $0.string == message.text })
+        let point = field.convert(NSPoint(x: field.bounds.minX - 3, y: field.bounds.midY), to: nil)
+        let event = try #require(NSEvent.mouseEvent(with: .rightMouseDown, location: point, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: view.window.windowNumber,
+            context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        let memory = ccText("Memory and automatic context…", "记忆与自动上下文…")
+        var parent = field.superview
+        while let current = parent, current.window === view.window {
+            if let menu = current.menu(for: event), menu.items.contains(where: { $0.title == memory }) {
+                #expect(menu.items.contains { $0.title == reference && !$0.isHidden } == expected)
+                return
+            }
+            if current === view.host { break }
+            parent = current.superview
+        }
+        Issue.record("The transcript menu must be observable even when the reference action is absent")
+    }
+
+    private func checkRestoredSubtasks(_ view: ChatTimelineFixture, workspace: Workspace, target: ChatTurnTarget,
+                                       options: ContextOptions, file: TurnOption, message: Message,
+                                       folder: URL) async throws {
+        let id = target.chatID
+        var restored = target.initialSelection(options.revision)
+        restored.includeLocal(file)
+        restored.lookup = true
+        restored.subagents = true
+        try #require(target.accepts(restored, in: options) && !restored.acceptsIndividualReference)
+        workspace.turnSelections[id] = restored
+        let remove = "chat-remove-reference-" + file.id.uuidString
+        try await view.waitForElement { $0.accessibilityIdentifier?() == "chat-subagent-review" }
+        try await view.waitForElement { $0.accessibilityIdentifier?() == remove && $0.isAccessibilityEnabled?() == true }
+        try await checkReferenceAccess(view, message: message, expected: false)
+        let items = elements(view.window)
+        let labels = items.filter { title($0) == file.displayTitle }
+        try #require(!labels.isEmpty)
+        #expect(!labels.contains { $0.accessibilityRole?() == .button })
+        #expect(ChatReviewBaseline(restored).matches(workspace.turnSelections[id]))
+        #expect(view.window.attachedSheet == nil)
+        try view.capture(to: folder.appending(path: "restored-subtasks.png"))
+        try await view.press(remove)
+        try await view.settle {
+            guard let remaining = workspace.turnSelections[id] else { return false }
+            return remaining.lookup && remaining.subagents == nil && remaining.documents.isEmpty && remaining.approved.isEmpty
+        }
+        #expect(view.window.attachedSheet == nil)
+        try await clear(view, workspace: workspace, id: id)
+        try await checkReferenceAccess(view, message: message, expected: true)
     }
 
     private func checkWorkspacePicks(_ view: ChatTimelineFixture, workspace: Workspace, target: ChatTurnTarget,
@@ -278,6 +351,7 @@ struct ComposerWithoutPickerTests {
     private func title(_ item: AnyObject) -> String {
         if let label = item.accessibilityLabel?(), !label.isEmpty { return label }
         if let label = item.accessibilityTitle?(), !label.isEmpty { return label }
+        if item.accessibilityRole?() == .staticText, let text = item.accessibilityValue?() as String? { return text }
         return (item as? NSAccessibilityProtocol)?.accessibilityValue() as? String ?? ""
     }
 

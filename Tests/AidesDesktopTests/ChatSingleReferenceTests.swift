@@ -183,6 +183,45 @@ extension FollowUpInteractionTests {
 }
 
 @MainActor struct SingleReferenceBoundaryTests {
+    @Test func restoredExclusiveSelectionsCannotStartAPreview() throws {
+        let workspace = Workspace(preview: true)
+        let model = try #require(workspace.state.chatModels.first { !$0.kind.isLocal })
+        var chat = Chat(title: "Single source", role: .task)
+        chat.modelID = model.id
+        workspace.state.chats = [chat]
+        let target = try #require(ChatTurnTarget(workspace, chat: chat, model: model))
+        let binding = UUID()
+        let file = TurnOption(UUID(), .reference, "Proof.csv", "", eligible: true, version: 1, canvasBindingID: binding)
+        let sources = ChatTurnSources()
+        sources.loaded = target
+        sources.options = ContextOptions(revision: 7, items: [file], supportsSelectedOnly: true)
+        let review = try #require(sources.reviewItem(file))
+        var regular = target.initialSelection(7)
+        regular.approved = [file.id]
+        regular.documents = [file.id]
+        workspace.turnSelections[chat.id] = regular
+        let previous = try #require(ChatReferenceRequest(review: review, target: target, sources: sources,
+                                                        chat: chat, workspace: workspace))
+        var csv = regular, analysis = regular, team = regular, limited = regular
+        csv.canvasSummary = .init(documentID: file.id, version: 1, bindingID: binding)
+        analysis.analysisDocuments = [file.id]
+        team.subagents = true
+        team.lookup = true
+        limited.selectedOnly = true
+        for exclusive in [csv, analysis, team, target.messageOnlySelection(7)] {
+            workspace.turnSelections[chat.id] = exclusive
+            #expect(!workspace.canStageReference(in: chat.id, message: true))
+            #expect(!previous.current(in: workspace, chat: chat, model: model, draft: ""))
+            #expect(ChatReferenceRequest(review: review, target: target, sources: sources,
+                                         chat: chat, workspace: workspace) == nil)
+            #expect(ChatReviewBaseline(exclusive).matches(workspace.turnSelections[chat.id]))
+        }
+        workspace.turnSelections[chat.id] = limited
+        #expect(!workspace.canStageReference(in: chat.id, message: true))
+        #expect(ChatReferenceRequest(review: review, target: target, sources: sources,
+                                     chat: chat, workspace: workspace) != nil)
+    }
+
     @Test func reviewBoundToTheSameGrantAndRecipient() throws {
         let workspace = Workspace(preview: true)
         let model = try #require(workspace.state.chatModels.first { !$0.kind.isLocal })

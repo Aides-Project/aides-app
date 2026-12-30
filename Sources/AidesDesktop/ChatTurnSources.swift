@@ -397,7 +397,7 @@ struct ChatTurnBar: View {
                     Text(L10n.text("Choose a model to review the selected document."))
                     Button(L10n.text("Cancel")) { document = nil }
                 }.desktopUIFont(.callout)
-            } else if sources.mention != nil, target != nil, selection?.stagesHostTools != true {
+            } else if sources.mention != nil, target != nil, workspace.canStageReference(in: chat.id) {
                 if scoped { suggestions } else { ProgressView().controlSize(.small) }
             }
         }
@@ -495,7 +495,7 @@ struct ChatTurnBar: View {
                     let owner = item.kind == .memory || item.kind == .instruction ? item.displayScope : nil
                     let name = owner.map { $0.scopeTitle(in: workspace.state) + " · " } ?? ""
                     chip(prefix + name + item.displayTitle, icon: item.kind == .skill ? "sparkles" : "doc.text",
-                         id: item.id, request: sources.reviewItem(item))
+                         id: item.id, request: selection.acceptsIndividualReference ? sources.reviewItem(item) : nil)
                 }
                 if let assigned = selection.analysisDocuments {
                     Text(ChatAgentProgress.choice(assigned.count))
@@ -514,7 +514,8 @@ struct ChatTurnBar: View {
                 if selection.record != nil { Label(L10n.text("Selected record"),systemImage:"doc.text") }
                 if let id = selection.reference, let message = chat.messages.first(where: { $0.id == id }) {
                     chip(ChatTurnSources.referenceLabel(message), icon: "quote.bubble", id: id,
-                         request: TurnReview(id: id, revision: selection.revision, mention: nil))
+                         request: workspace.canStageReference(in: chat.id, message: true)
+                            ? TurnReview(id: id, revision: selection.revision, mention: nil) : nil)
                         .privacySensitive()
                 }
                 if target?.route.kind == .mlx && selection.lookup && !selection.stagesHostTools && selection.subagents != true {
@@ -629,6 +630,11 @@ struct ChatTurnBar: View {
                 return
             }
             if let incoming, incoming.offer == nil {
+                guard workspace.canStageReference(in: chat.id), location.matches(chat, in: workspace) else {
+                    sources.failure = ccText("Clear the previous selection before choosing sources again.",
+                                             "请先清除之前的选择，再重新选择来源。")
+                    return
+                }
                 guard let item = incoming.find(in: options, for: target),
                       target.route.kind.isLocal || item.eligible else {
                     sources.failure = L10n.text("Document unavailable for this model. Check access and the document version.")
@@ -643,9 +649,7 @@ struct ChatTurnBar: View {
     }
 
     private func choose(_ item: TurnOption) {
-        guard location.matches(chat, in: workspace),
-              !workspace.hasChange(in: chat.id), !workspace.nameDrafts.contains(chat.id), !workspace.hasRetiredSources(in: chat.id),
-              selection?.stagesHostTools != true, selection?.messageOnly != true,
+        guard location.matches(chat, in: workspace), workspace.canStageReference(in: chat.id),
               scoped, let target, let options = sources.options, valid,
               ChatSession(workspace) == target.session, target.revision == workspace.state.revision,
               target.route.available(in: workspace.state), !workspace.isWorking else { return }
@@ -653,10 +657,6 @@ struct ChatTurnBar: View {
         guard let request = sources.reviewItem(item, mention: mention) else { return }
         let conflict = ccText("Clear the previous selection before choosing sources again.",
                               "请先清除之前的选择，再重新选择来源。")
-        if let selection, !selection.acceptsIndividualReference {
-            sources.failure = conflict
-            return
-        }
         if !target.route.kind.isLocal {
             review(request)
         } else {

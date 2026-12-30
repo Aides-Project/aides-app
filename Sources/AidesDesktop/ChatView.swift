@@ -362,7 +362,8 @@ struct ChatView: View {
                                 ChatTranscriptMessage(workspace: workspace, chat: chat, message: message,
                                                       streaming: streaming, target: menu,
                                                       results: streaming ? nil : results(for: message, in: replies),
-                                                      canReference: selectedModel?.kind.isLocal == true && chat.archivedAt == nil,
+                                                      canReference: selectedModel?.kind.isLocal == true && chat.archivedAt == nil &&
+                                                          workspace.canStageReference(in: chat.id, message: true),
                                                       canReview: turnTarget != nil && !workspace.isWorking,
                                                       reference: {
                                                           stageReference(ChatReferenceRequest(message: message, target: turnTarget,
@@ -674,7 +675,8 @@ struct ChatView: View {
                 text: composerText, placeholder: target == nil ? L10n.text("Message Aides ...") : available.placeholder,
                 fontSize: typography.contentSize, send: { submit(mode) },
                 sendAlternate: { submit(mode.other) }, focus: editor,
-                sources: homeEdit == nil && active == nil && turnTarget != nil && !messageOnly && !toolSelected ? sources : nil,
+                sources: homeEdit == nil && active == nil && turnTarget != nil &&
+                    workspace.canStageReference(in: chat.id) && referenceLocation.matches(chat, in: workspace) ? sources : nil,
                 presentSelection: { editor.save(); textRequest = $0 }
             )
                 .sheet(item: $textRequest, onDismiss: editor.restore) { SelectionSheet(request: $0) }

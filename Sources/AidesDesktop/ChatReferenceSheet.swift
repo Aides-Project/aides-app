@@ -1,6 +1,17 @@
 import AidesCore
 import SwiftUI
 
+extension Workspace {
+    /// Check before offering an editor action and again at request time.
+    /// Restricted drafts still show the selected items and their removal controls.
+    func canStageReference(in id: UUID, message: Bool = false) -> Bool {
+        let selection = turnSelections[id]
+        return !hasRetiredSources(in: id) && !hasRetiredName(in: id) && !nameDrafts.contains(id) &&
+            !hasChange(in: id) && selection?.acceptsIndividualReference != false &&
+            (!message || selection?.selectedOnly != true)
+    }
+}
+
 enum ChatReferenceLocation: Equatable {
     case transcript
     case firstMessage(created: UUID?)
@@ -45,6 +56,7 @@ struct ChatReferenceRequest: Identifiable {
 
     init?(message: Message, target: ChatTurnTarget?, workspace: Workspace) {
         guard let target, target.route.kind.isLocal, ChatTurnSources.mayReference(message),
+              workspace.canStageReference(in: target.chatID, message: true),
               workspace.state.chats.contains(where: {
                   $0.id == target.chatID && $0.archivedAt == nil && $0.messages.contains(message)
               }) else { return nil }
@@ -62,10 +74,12 @@ struct ChatReferenceRequest: Identifiable {
               let options = sources.options, review.revision == options.revision else { return nil }
         self.location = location
         let previous = workspace.turnSelections[chat.id]
+        let referencingMessage = previous?.reference == review.id && review.mention == nil
+        guard workspace.canStageReference(in: chat.id, message: referencingMessage) else { return nil }
         self.target = target
         baseline = ChatReviewBaseline(previous)
         mention = review.mention
-        if previous?.reference == review.id && mention == nil {
+        if referencingMessage {
             guard target.route.kind.isLocal,
                   let message = chat.messages.first(where: { $0.id == review.id }),
                   ChatTurnSources.mayReference(message) else { return nil }
@@ -88,8 +102,7 @@ struct ChatReferenceRequest: Identifiable {
         guard chat.id == target.chatID, chat.archivedAt == nil,
               target == ChatTurnTarget(workspace, chat: chat, model: model),
               baseline.matches(workspace.turnSelections[chat.id]),
-              !workspace.hasRetiredSources(in: chat.id), !workspace.hasRetiredName(in: chat.id),
-              !workspace.hasChange(in: chat.id), mention?.isCurrent(in: draft) != false else { return false }
+              workspace.canStageReference(in: chat.id), mention?.isCurrent(in: draft) != false else { return false }
         guard location.matches(chat, in: workspace), target.route.modelID == chat.modelID else { return false }
         if case .message(let message) = origin {
             return workspace.state.chats.contains { $0.id == chat.id && $0.messages.contains(message) }

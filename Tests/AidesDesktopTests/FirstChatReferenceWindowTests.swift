@@ -93,7 +93,8 @@ extension FollowUpInteractionTests {
                     host.layoutSubtreeIfNeeded()
                     if ready() { return }
                 }
-                try #require(ready(), sourceLocation: location)
+                let reached = ready()
+                try #require(reached, sourceLocation: location)
             }
             @MainActor func editor(_ node: NSView) -> ComposerTextView? {
                 if let field = node as? ComposerTextView { return field }
