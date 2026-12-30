@@ -139,12 +139,12 @@ struct WorkspaceNavigator: Sendable {
                   !text.contains(where: \.isNewline) else { throw Failure.proposal }
             return text
         }
-        if action == "find_message", native {
+        if action == "find_message" {
             guard let handle = fields["chat"]?.stringValue, listed.contains(handle) else { throw Failure.proposal }
             return Page(owner: handle, first: 0, byte: 0, limit: 8, bytes: 0, needle: try literal())
         }
         let limit = try count("limit", 1...40, 20)
-        if action == "filter_catalog", native {
+        if action == "filter_catalog" {
             guard let name = fields["field"]?.stringValue,
                   let field = CatalogFilter.Field(rawValue: name) else { throw Failure.proposal }
             let text = try literal()

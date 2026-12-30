@@ -57,3 +57,31 @@ Repeat with the new body and digest for step 1, 2 or 3. Zero usage means unmeasu
 * Set lookup to false to remove ordinary lookup permission. Set reopen to true to reopen the queued host before the first claim. Set change to revoke, withdraw, disable, forget, edit or restart and afterStep to a zero-based request number (default 0) to change the paired client, lookup permission, first visible chat, its last reply, or the active host after a proposal and before adoption. A mid-attempt restart reopens the stored call, then discards the extra in-process approval and cursor. No automatic retry follows.
 
 Read result.json for stage, stopped, reopened, frames and any committed answer. Check each request, proposal and receipt separately. A successful harness exit means the result was recorded, including refusals. The isolated host data is removed when the test exits. Keep the private trial directory only as long as its synthetic evidence is needed.
+
+## Native Responses control
+
+The independent DEBUG scope revision `synthetic-workspace-responses-v1` switches from the text protocol above to an injected Responses exchange. Keep the question, selected keys and device identity frozen. The CLI is unchanged. For each step provide the **entire completed output array** as the text file, or a JSON string containing that array as one element of `scripts`. An incomplete or failed transport must not be converted into a completed array. The production dispatch replay has a separate driver for whole responses. No account or network is used by either local test.
+
+The following Python fragment converts the scripted case above to two native steps and an answer.
+
+~~~python
+import json, sys
+from pathlib import Path
+story = json.loads(Path(sys.argv[1]).read_bytes())
+story["grant"]["version"] = "synthetic-workspace-responses-v1"
+
+def call(name, **args):
+    return json.dumps([dict(type="function_call", name=name, status="completed",
+                            call_id="op_" + name, arguments=json.dumps(args))])
+
+story["scripts"] = [
+    call("catalog", limit=20),
+    call("read_pages", pages=[dict(chat=c, at=c+".1", limit=4, bytes=4096)
+                              for c in ("C1", "C2")]),
+    json.dumps([dict(type="message", role="assistant", status="completed",
+                     content=[dict(type="output_text", text="Amber (C2.3).")])])
+]
+Path(sys.argv[2]).write_text(json.dumps(story))
+~~~
+
+Only displayed chat handles are available for reads. The host pairs every function with its output by call_id. A single request may group two or three distinct reads or resume two or three distinct cursors using next_pages. Each page consumes one of six operations, including directory pages, and gets its own one-based step. Use that step for after, independently of the model request number. Only the final page in a group describes the resulting coverage. All members are validated against the prior inventory before reading. A changed source or invalid cursor invalidates the entire group. A directory is for navigation. W citations record received text and its actual UTF-8 byte range. The extra grant remains confined to this fixture.

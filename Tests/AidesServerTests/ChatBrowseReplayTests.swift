@@ -10,7 +10,7 @@ import Vapor
 /// the queue, the gateway and every workspace read belong to the host.
 struct ChatBrowseReplayTests {
     enum Scenario: Sendable {
-        case browse, reopen, direct, noGrant, noLookup, noProof, spentProof, peerProof, ordinaryRoute, messageOnly
+        case browse, reopen, locate, direct, noGrant, noLookup, noProof, spentProof, peerProof, ordinaryRoute, messageOnly
         case editQuestion, editSource, revoke, disableSource, excludeSource
     }
 
@@ -33,7 +33,7 @@ struct ChatBrowseReplayTests {
             interrupt = action
         }
 
-        func respond(_ request: URLRequest, direct: Bool) async throws -> HTTPPayload {
+        func respond(_ request: URLRequest, scenario: Scenario) async throws -> HTTPPayload {
             guard let body = request.httpBody else { throw Invalid.transport }
             let step = frames.count
             frames.append(String(decoding: body, as: UTF8.self))
@@ -43,7 +43,11 @@ struct ChatBrowseReplayTests {
                 changed = true
             }
             let output: String
-            switch (step, direct) {
+            switch (step, scenario == .direct) {
+            case (0, false) where scenario == .locate:
+                output = #"[{"type":"function_call","status":"completed","call_id":"match_01","name":"filter_catalog","arguments":"{\"field\":\"title\",\"text\":\"diary\",\"limit\":10}"}]"#
+            case (1, false) where scenario == .locate:
+                output = #"[{"type":"function_call","status":"completed","call_id":"find_02","name":"find_message","arguments":"{\"chat\":\"C1\",\"text\":\"CoralMark\"}"}]"#
             case (0, false):
                 output = #"[{"type":"function_call","status":"completed","call_id":"list_01","name":"catalog","arguments":"{\"limit\":10}"}]"#
             case (1, false):
@@ -68,7 +72,7 @@ struct ChatBrowseReplayTests {
             "AIDES_MODEL_CACHE_DIR": root.appending(path: "cache").path], deviceDescription: .init(family: .mini))
         let receiver = Receiver()
         let client = ModelClient(exchange: { request in
-            try await receiver.respond(request, direct: scenario == .direct)
+            try await receiver.respond(request, scenario: scenario)
         }, exchangeLines: { _, _ in throw Invalid.transport })
         let original = try await open(host, client: client)
         let owner = try await original.pair(code: host.createInvite(), name: "Owner").deviceID
@@ -91,16 +95,20 @@ struct ChatBrowseReplayTests {
             _ = try await original.createChat(.init(title: title, role: .task, projectID: nil,
                                                      areaID: nil, id: id), deviceID: owner)
         }
-        try await SubscriptionHistoryReplayTests.seed([
-            ["Choose AmberMark.", "Noted MuralReply."],
-            ["UnselectedTurn", "UnselectedReply"]
-        ], in: original, chat: source, owner: owner, route: route, model: model)
+        var pairs = [["Choose AmberMark.", "Noted MuralReply."]]
+        if scenario == .locate {
+            for n in 2...8 { pairs.append(["Earlier prompt \(n)", "OK."]) }
+            pairs.append(["StartMark " + String(repeating: "花", count: 1550) + " CoralMark", "Noted."])
+        }
+        let end = pairs.count * 2 - 1
+        pairs.append(["UnselectedTurn CoralMark", "UnselectedReply"])
+        try await SubscriptionHistoryReplayTests.seed(pairs, in: original, chat: source, owner: owner, route: route, model: model)
         try await SubscriptionHistoryReplayTests.seed([["HiddenUser", "HiddenReply"]], in: original,
                                                         chat: other, owner: owner, route: route, model: model)
         let snapshot = await original.store.snapshot()
         let chat = try #require(snapshot.app.chats.first { $0.id == source })
-        try #require(chat.messages.count == 4)
-        let reply = chat.messages[1].id
+        try #require(chat.messages.count == pairs.count * 2)
+        let reply = chat.messages[end].id
         let interval = try #require(ChatBrowseSelection(chat: chat, firstUser: chat.messages[0].id,
                                                         lastReply: reply, in: snapshot.app))
         let offer = try #require(snapshot.agentToolOffer(for: owner))
@@ -198,6 +206,22 @@ struct ChatBrowseReplayTests {
         #expect(pair[0]["type"]?.stringValue == "function_call" && pair[0]["name"]?.stringValue == name)
         #expect(pair[1]["type"]?.stringValue == "function_call_output")
         return try #require(pair[1]["output"]?.stringValue)
+    }
+
+    @Test func lateMatchOnlyCitesTheDeliveredSuffix() async throws {
+        let replay = try await Self.run(.locate)
+        try #require(replay.status == .completed && replay.frames.count == 3, "\(replay.error ?? "No completion")")
+        let last = try ComponentJSONDocument.decode(Data(replay.frames[2].utf8), path: "located")
+        let body = try Self.receipt(last, id: "find_02", name: "find_message")
+        let parsed = try ComponentJSONDocument.decode(Data(body.utf8), path: "receipt")
+        let navigation = try #require(parsed["pages"]?.arrayValue?.first?["navigation"])
+        #expect(navigation["matches"] == .array([.string("C1.17")]))
+        let part = try #require(navigation["parts"]?.arrayValue?.first)
+        #expect(part["missingPrefix"] == .bool(true))
+        #expect((part["startByte"]?.intValue ?? 0) > 4096)
+        #expect(navigation["allVisibleRead"] == .bool(false))
+        #expect(navigation["directoryComplete"] == .bool(false))
+        #expect(body.contains("CoralMark") && !body.contains("StartMark") && !body.contains("AmberMark"))
     }
 
     @Test(arguments: [Scenario.browse, .reopen])

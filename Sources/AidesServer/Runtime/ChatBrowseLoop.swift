@@ -100,6 +100,7 @@ struct ChatBrowseLoop: Sendable {
 
             Either give the final answer in prose or output exactly one JSON command without prose.
             {"action":"catalog"} lists chats across approved groups. {"action":"areas"} lists groups. {"action":"chats","area":"A1"} lists chats for a shown group. Optional list limit 1–40. Use only displayed chat handles.
+            {"action":"filter_catalog","field":"title","text":"literal"} filters approved labels (title, area or project). {"action":"find_message","chat":"C1","text":"literal"} locates text in a listed chat. Only the first match includes an excerpt. A continuation finds more matches.
             {"action":"read","chat":"C1","at":"C1.1","limit":4,"bytes":4096} opens 1–8 original messages with a 4–20000 UTF-8 byte budget. {"action":"next","owner":"C1","after":2} continues exactly one page marked next using its owner and step.
             """
         }
