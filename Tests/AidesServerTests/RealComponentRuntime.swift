@@ -172,9 +172,12 @@ extension RealComponentFixture {
                 }
                 let output: String
                 if lookup {
-                    if named, index == 0, offers.count == 1, let offer = offers.first {
+                    // Choose only a matching offer for this scripted package. A
+                    // remaining same-Area list can have the very same title.
+                    let matches = offers.filter { $0.name.hasPrefix(pkg.label + " · ") }
+                    if named, index == 0, matches.count == 1, let offer = matches.first {
                         output = try Self.proposal(offer.handle,proposal.input(pkg))
-                    } else if !named, index < (goal.count == 2 ? 1 : 2), offers.count == 1, let offer = offers.first {
+                    } else if !named, index < (goal.count == 2 ? 1 : 2), matches.count == 1, let offer = matches.first {
                         var args: [String:CJ] = ["limit":.int(2)]
                         if index == 1 {
                             args["offset"] = .int(2)
@@ -256,6 +259,17 @@ extension RealComponentTests {
                     let result = try await f.worker(item,goal:missing ? .missingSource : .named,model:model,
                         library:library.library,proposal:proposal,alternate:alternate)
                     try RealComponentFixture.emit(result)
+                    if let alternate {
+                        // The eligible alternative is advertised, but no
+                        // proposal, receipt or reply can stand in for the
+                        // removed connector in this scripted stop case.
+                        let first = try #require(result.requests.first { $0.purpose == "lookup" })
+                        #expect(first.listOffers == 1)
+                        #expect(first.menu.contains { $0.hasPrefix("read_operation/" + alternate.package.label + " · ") })
+                        #expect(result.proposals == [["answer"]])
+                        #expect(result.receipts.isEmpty && result.sourcePackages.isEmpty)
+                        #expect(result.requests.last?.pages.isEmpty == true)
+                    }
                     if proposal == .other || proposal == .broad {
                         // A task error by the scripted model remains a task error.
                         // Validate the actual projection without crediting success.

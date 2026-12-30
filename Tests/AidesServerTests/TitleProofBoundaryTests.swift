@@ -52,14 +52,29 @@ struct TitleProofBoundaryTests {
             let action = try #require(turn.catalog.operations.first {
                 $0.binding.id == table.connector && ReadConditions.list($0)
             })
-            #expect(ReadConditions(request).permits(action))
+            let notes = try #require(sources.first { $0.package == .notes })
+            let other = try #require(turn.catalog.operations.first {
+                $0.binding.id == notes.connector && ReadConditions.list($0)
+            })
+            let basis = try #require(request.basis)
+            #expect(basis.defaultTools && basis.permitsAreaTool(notes.connector))
+            #expect(action.explicit && !other.explicit)
+            #expect(ReadConditions(request).permits(action) && ReadConditions(request).permits(other))
             var revoked = request
             revoked.selection?.approved = []
             #expect(!ReadConditions(revoked).permits(action))
             let filter = CJ.object(["title":.string("Kite")])
             _ = try turn.prepareLookup(model:model)
-            let offer = try #require(turn.offers.first { $0.op == "read_operation" })
-            #expect(offer.name.contains("Tasks") && !turn.offers.contains { $0.name.contains("Notes") })
+            let reads = turn.offers.filter { $0.op == "read_operation" }
+            let offer = try #require(reads.first { $0.handle.hasPrefix(action.handle + "-") })
+            let sibling = try #require(reads.first { $0.handle.hasPrefix(other.handle + "-") })
+            #expect(reads.count == 2 && offer.name.contains("Tasks") && sibling.name.contains("Notes"))
+            // Both tables contain Kite. A column valid for Tasks cannot be
+            // requested with the Notes handle. No record is read on failure.
+            let taskOnly = try #require(action.listFieldNames.subtracting(other.listFieldNames).sorted().first)
+            var cross = turn
+            let unsupported = Self.list(sibling.handle,title:"Kite",column:taskOnly)
+            await #expect(throws:LookupFailure.self) { try await cross.evaluate(unsupported,latest:latest) }
             let handle = offer.handle
             let good = Self.list(handle,title:"Kite",column:"status")
             // Invalid proposals in a mixed batch must not leave an orphaned
@@ -98,7 +113,8 @@ struct TitleProofBoundaryTests {
                     try await copy.evaluate(proposal,latest:latest)
                 }
             }
-            #expect(await latest().agentReceipts(claim.run.id).count == 1)
+            let receipts = await latest().agentReceipts(claim.run.id)
+            #expect(receipts.count == 1 && receipts.first?.1["binding"]?.uuid == table.connector)
             // The actual cloud lookup does not allow in-flight amendments.
             #expect(request.followUpModes(in:state) == [])
             let route = try #require(ChatModelRoute(model,in:state.app))

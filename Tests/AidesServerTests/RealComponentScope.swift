@@ -16,6 +16,7 @@ extension RealComponentFixture {
         let selected: Bool
         var skillLoaded = false
         var planned = false
+        var matchesRequestedBinding: Bool?
         var firstCount = 0
         var outcome = "not-offered"
         var records = [String]()
@@ -73,8 +74,12 @@ extension RealComponentFixture {
         let twins = [.twinAmbiguous,.twinPicked,.twinWrong].contains(scenario)
         let twoTables = [.chosen,.wrongTable,.missing,.revoked].contains(scenario)
         let explicit = scenario != .missing
+        // Exercise a deliberate proposal for the other eligible list without
+        // crediting its identically named row as a match for the requested one.
+        let proposeOther = scenario == .wrongTable || scenario == .missing
         var approved = explicit ? [source] : []
         var target = source
+        var targetPackage = pkg
         var replacement: UUID?
         if twins || scenario == .rebound {
             let other = try await alternateDataset(primary)
@@ -86,22 +91,27 @@ extension RealComponentFixture {
         }
         if twoTables {
             let other = try await install(pkg == .tasks ? .notes : .tasks)
-            if scenario == .missing || scenario == .wrongTable { target = other.connector }
+            if proposeOther {
+                target = other.connector
+                targetPackage = other.package
+            }
         }
         if scenario == .missing { try await manage("remove",["binding":.id(source)]) }
         let text = "In Workshop, follow the selected skill. Check the entry titled Kite in Aides \(pkg.label)."
         var trace = ScopeTrace(id:pkg.rawValue + "." + scenario.rawValue,question:text,selected:explicit)
-        if [.twinPicked,.chosen,.afterRead].contains(scenario) { trace.expected = [pkg.titles[0]] }
-        let claim: ClaimedReply
-        do {
-            claim = try await submit(text,skill:primary.skill,approved:approved)
-        } catch let error as StorageError where scenario == .missing {
-            guard error.errorDescription?.contains("Selected skill is unavailable") == true else { throw error }
-            trace.outcome = "admission-denied"
-            return trace
+        if proposeOther || [.twinPicked,.chosen,.afterRead].contains(scenario) {
+            trace.expected = [targetPackage.titles[0]]
         }
+        let claim = try await submit(text,skill:primary.skill,approved:approved)
         let state = await latest()
         let pin = try #require(state.context.requests[claim.run.id])
+        let basis = try #require(pin.basis)
+        try #require(basis.defaultTools && Set(basis.selectedConnectors ?? []) == Set(approved))
+        if proposeOther {
+            try #require(target != source && !approved.contains(target) && basis.permitsAreaTool(target))
+            try #require(basis.permitsAreaTool(source) == explicit)
+            #expect(state.agentReceipts(claim.run.id).isEmpty)
+        }
         let base = try ChatContextPreparation.prepare(work:claim.run,model:model,snapshot:state)
         var turn = try await TurnSession(pin,latest:latest,work:claim.run,model:model,registry:registry,base:base,
                                          componentStore:store,componentHost:service.host)
@@ -119,6 +129,10 @@ extension RealComponentFixture {
         let offer = op.flatMap { candidate in turn.offers.first { $0.op == "read_operation" && $0.handle.hasPrefix(candidate.handle + "-") } }
         trace.firstCount = turn.offers.filter { $0.op == "read_operation" }.count
         trace.planned = offer != nil
+        if proposeOther {
+            #expect(op?.explicit == false && trace.planned)
+            #expect(trace.firstCount == (explicit ? 2 : 1))
+        }
         if [.revoked,.rebound,.afterRead].contains(scenario) && offer == nil {
             trace.problems.append("source missing before permission change")
             return trace
@@ -138,14 +152,26 @@ extension RealComponentFixture {
             }
         }
         let observed = await latest()
-        for (_,value) in observed.agentReceipts(claim.run.id) {
-            if value["binding"]?.uuid != source { trace.problems.append("other binding read") }
+        let receipts = observed.agentReceipts(claim.run.id)
+        #expect(receipts.count == (trace.expected.isEmpty ? 0 : 1))
+        for (_,value) in receipts {
+            let actual = try #require(value["binding"]?.uuid)
+            trace.matchesRequestedBinding = actual == source
+            if actual != target { trace.problems.append("receipt did not match proposed binding") }
+            #expect(value["status"] == .string("excerpt"))
             let page = try AppJSON.decoder().decode(Page.self,from:Data(value.field("preview").utf8))
             #expect(page.ids.isEmpty && page.items.allSatisfy { $0.objectValue?.count == 1 })
             trace.records += page.titles
         }
         let reply = try turn.plan(.reply,model:model)
         trace.answer = Page.from(reply.input.blocks).flatMap(\.titles)
+        if !trace.expected.isEmpty {
+            #expect(trace.matchesRequestedBinding == !proposeOther)
+            #expect(trace.outcome == "evaluated")
+            let fitted = try #require(reply.fittedReads)
+            let action = try #require(op)
+            #expect(fitted.reads.compactMap(\.target) == [action.location])
+        }
         if scenario == .afterRead {
             let policy = DispatchPolicy(claim:claim,model:model,plan:reply,registry:registry)
             try policy.validate(observed)

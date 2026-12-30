@@ -33,13 +33,20 @@ struct SubscriptionListCoverageTests {
         let request = Flagship.Single(id:"extent",question:text,skill:"tasks",tables:["tasks"])
         let result = try await Flagship.run(.tasks,.unrestricted,withSkill:false,single:request) { step,purpose,frame in
             if purpose == .reply { return frame.titleReferences.flatMap { $0 }.joined(separator:", ") }
-            guard let action = frame.reads.first, step == 1 || step == 2 && mode != "stop" else {
+            guard step == 1 || step == 2 && mode != "stop" else {
                 return #"{"action":"answer"}"#
             }
+            let tasks = frame.reads.filter { $0.name.contains(Flagship.Package.tasks.label) }
+            try #require(tasks.count == 1)
+            let action = try #require(tasks.first)
             let offset = step == 1 ? 0 : (mode == "skip" ? 4 : 1)
             return try RealComponentFixture.proposal(action.handle,["offset":.int(offset),"limit":.int(2)])
         }
-        #expect(result.completed && result.pairedAnswer)
+        #expect(result.completed && result.pairedAnswer && result.answerMatchesWire && !result.interrupted)
+        #expect(result.grants?["tasks"]?.selected == true && result.grants?["notes"]?.selected == false)
+        #expect(result.grants?["notes"]?.frozen == true)
+        #expect(result.steps.first?.readTables?.sorted() == ["notes","tasks"])
+        #expect(result.receipts.allSatisfy { $0.table == "tasks" })
         #expect(result.receipts.first?.titles == ["Kite","Cedar"])
         #expect(result.receipts.count == (mode == "stop" ? 1 : 2))
         #expect(result.receipts.allSatisfy { $0.partial && $0.total == 3 && $0.ids.isEmpty })
