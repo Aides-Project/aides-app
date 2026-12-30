@@ -60,6 +60,7 @@ enum ChatBrowseAccess {
         let zhVeto = #"(?:不要|请勿|不得|不[许准能可]|禁止|(?<![特分别])别)"#
         let read = #"(?:read|open|consult|access|check|search|inspect|look (?:in|at)|refer to|use)"#
         let source = #"(?:\b(?:messages?|chats?|conversations?|projects?|areas?|posts?|repl(?:y|ies)|records?|turns?|others?|notes?|exchanges?)\b|\x{FFFC})"#
+        let pronoun = #"\b(?:them|it|those|these|both|either|all)\b"#
         let limit = #"(?:only|exclusively|solely)"#
         let veto = #"(?:never|do not|don['’]t|cannot|must not)"#
         for clause in direct.split(whereSeparator: { "，。！？；,.;!?\n".contains($0) }) {
@@ -69,12 +70,24 @@ enum ChatBrowseAccess {
                 has(#"\b(?:selected|picked|checked) the wrong (?:chat|project|conversation|messages?)\b"#) {
                 return .correction
             }
+            // A bare negative imperative can refer to the reviewed sources
+            // even if the noun was in an earlier clause. Do not treat a
+            // negative output request as an instruction about access.
+            if has(#"^\s*(?:请|本次|这次|现在|暂时|先|还|都|两份)*\#(zhVeto)\s*\#(recipient)(?:再)?\#(zhRead)(?:它们?|这两份|这些|那些|了|吧|啊|呀)*\s*$"#) ||
+                has(#"\b\#(veto)\s+\#(read)\s+\#(pronoun)"#) {
+                return .withheld
+            }
             if has(zhSource) {
-                if has(#"\#(zhVeto)\s*\#(recipient)\#(zhRead)"#) { return .withheld }
+                // Only a complete indirect question about a past, reported
+                // direction. Never discard other clauses or the question
+                // mark boundary, even if the speaker doesn't repeat a noun.
+                let reported = clause.endIndex < direct.endIndex && "？?".contains(direct[clause.endIndex]) &&
+                    has(#"^\s*(?:我|我们)(?:之前|以前|上次|当时|先前)(?:是不是|有没有)(?:曾经)?(?:让|叫|要求|嘱咐|告诉)过?\#(recipient)\#(zhVeto)\#(zhRead)(?:另|那|这|其[他它]|别的)?[一两二]?(?:份|个|条|段)?(?:聊天|对话|消息|记录)\s*$"#)
+                if !reported && has(#"\#(zhVeto)\s*\#(recipient)\#(zhRead)"#) { return .withheld }
                 if has(#"\#(zhLimit)\s*\#(recipient)\#(zhRead)|\#(zhRead)\s*仅限"#) { return .extent }
             }
-            if has(source) {
-                if has(#"\b\#(veto)\s+\#(read)\b"#) { return .withheld }
+            if has(source) || has(pronoun) {
+                if has(source) && has(#"\b\#(veto)\s+\#(read)\b"#) { return .withheld }
                 if has(#"\b(?:unread|unopened|inaccessible|off limits)\b"#) {
                     // "Did I leave instructions to keep ...?" asks whether
                     // a past instruction exists. Remove only the reported
@@ -86,6 +99,7 @@ enum ChatBrowseAccess {
                         return .withheld
                     }
                 }
+                guard has(source) else { continue }
                 if has(#"\b(?:\#(limit)\s+\#(read)|\#(read)\s+\#(limit))\b"#) { return .extent }
                 // Bind a postposed limit to the read, never to a later output verb.
                 if let action = clause.range(of: #"\b\#(read)\b"#, options: .regularExpression),

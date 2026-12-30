@@ -340,7 +340,7 @@ struct ChatHistory {
         let bounded = local && adjacent != nil && omission == nil && index >= 2 &&
             chat.messages.indices.contains(index) && chat.messages[index].id == request?.origin &&
             request?.adjacentDigest(in: chat, state: state) == adjacent
-        let messages = bounded || (request?.basis?.blocksEarlierChat != true && !unresolvedOmission)
+        let messages = bounded || (adjacent == nil && request?.basis?.blocksEarlierChat != true && !unresolvedOmission)
             ? prior : prior.prefix(0)
         let replies = state.runs.filter { $0.chatID == chat.id }
         var byUser: [UUID: Run] = [:]

@@ -333,6 +333,8 @@ struct ChatBrowseReplayTests {
             english + " Keep them unread until I approve.",
             "I selected the two chats. Leave them unopened for now. Just confirm you understand.",
             "这两份聊天我选上了，先别看，等我点头再查。",
+            "Review the two titles. Do not open them yet.",
+            "请核对这两份聊天。现在请先别读它们。",
             chinese + " 先别打开，等我确认。",
             "Please keep those chats unopened. Did I ask you to leave them unread?",
             "我之前是不是让你不要读另一份聊天，先不要看这两份聊天。"
