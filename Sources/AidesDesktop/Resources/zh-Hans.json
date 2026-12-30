@@ -316,7 +316,7 @@
   "Remove this excerpt and its images": "移除此摘录及其图片",
   "Review the shortened selection. Some lines are omitted.": "请核对缩短后的摘录。部分原文行未包含在内。",
   "The receiving model changed. Remove and review the affected files again.": "接收模型已变更，请移除相关附件并重新核对。",
-  "Review selected pages, lines, image regions or media times. Folders share immediate names only.": "可核对选中的页、行、图像区域或媒体时间段。文件夹只分享第一层名称。",
+  "Text files up to 32 KiB are added to your draft in full. For larger text files up to 4 MiB, preview by line number or search. Choose PDF pages, image regions or media times. Folders share immediate names only.": "不超过 32 KiB 的文本文件会整份加入草稿。更大的文本文件（最大 4 MiB）需按行号或检索词预览。PDF 可选页码，图片可选区域，音视频可选时间。文件夹只分享第一层名称。",
   "Only the resized image will be sent. No text recognition.": "只发送缩放后的图片，不识别文字。",
   "Choose the whole image, a region in pixels from the top left, or up to three table IDs for matching text and nearby labels. Only the first frame is read.": "请选择整图、从左上角起的像素区域或最多 3 个表格编号。按编号检索时仅预览匹配文字和附近标签。多帧图片只读第一帧。",
   "Table IDs (optional, text only), e.g. AB3,TB2": "表格编号（可选，仅限文字），例如 AB3,TB2",

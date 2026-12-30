@@ -16,7 +16,7 @@ enum ChatFilePicker {
         panel.canCreateDirectories = false
         panel.title = L10n.text("Attach images or files")
         panel.prompt = L10n.text("Attach")
-        panel.message = L10n.text("Review selected pages, lines, image regions or media times. Folders share immediate names only.")
+        panel.message = L10n.text("Text files up to 32 KiB are added to your draft in full. For larger text files up to 4 MiB, preview by line number or search. Choose PDF pages, image regions or media times. Folders share immediate names only.")
         panel.canChooseFiles = true
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = true
