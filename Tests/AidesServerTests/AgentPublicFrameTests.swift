@@ -41,6 +41,8 @@ struct AgentPublicFrameTests {
         var fetches = 0
         var writeApprovals = 0
         var httpStatus: Int?
+        var stage = "notRequested"
+        var fixedResponse = false
         var receipt: ComponentJSON?
         var status = ""
         var calls = 0
@@ -87,7 +89,7 @@ struct AgentPublicFrameTests {
                   !report.revoked, report.frames.count == 1, report.actions == 0 else { try reject() }
             report.actions += 1
             // Check the exact URL again at the last boundary before DNS. This
-            // hook never fabricates a response or follows a server redirect.
+            // live branch never fabricates a response or follows a redirect.
             return PublicWebClient(testFetch: { url, limit, deadline, check in
                 try await self.fetch(url, limit: limit, deadline: deadline, check: check)
             }, authorize: authorize)
@@ -100,6 +102,7 @@ struct AgentPublicFrameTests {
                   let fixed = URL(string: target.endpoint, encodingInvalidCharacters: false),
                   let authorize else { try reject() }
             if mode == .synthetic {
+                report.stage = "offlineFixture"
                 try await check()
                 let body = target == .mwmbl ?
                     #"{"query":"open source search engine","number_of_results":1,"results":[{"url":"https://example.org/","title":"Offline sample","content":"Synthetic search sample."}]}"# :
@@ -109,20 +112,27 @@ struct AgentPublicFrameTests {
             }
             guard mode == .live else { try reject() }
             report.fetches += 1
+            report.stage = "authorizing"
             try await authorize()
+            report.stage = "beforeHTTPWrite"
             let response = try await PublicWebHTTP.get(fixed, limit: limit, deadline: deadline) {
+                await self.connected()
                 try await check()
                 try await self.beforeWrite()
             }
+            report.stage = "httpResponse"
             report.httpStatus = response.status
             guard !(300...399).contains(response.status) else { throw WebAccessError.blocked }
             return response
         }
 
+        private func connected() { report.stage = "revalidatingBeforeWrite" }
+
         private func beforeWrite() throws {
             guard mode == .live, authorize != nil, report.fetches == 1, report.writeApprovals == 0
             else { try reject() }
             report.writeApprovals += 1
+            report.stage = "writeApproved"
         }
 
         func search(query: String) async throws -> [WebHit] {
@@ -135,6 +145,25 @@ struct AgentPublicFrameTests {
             report.toolEntries += 1
             guard offset == 0, url.utf8.elementsEqual(Target.page.utf8) else { try reject() }
             return try await client(for: .example).open(url: Target.page, offset: 0)
+        }
+
+        // A measured HTTP handoff may also be exercised without an external model.
+        // Neither the command nor its arguments come from an environment value.
+        private func script(_ step: Int) throws -> String? {
+            guard ProcessInfo.processInfo.environment["AIDES_FIXED_PUBLIC_REPLY"] == "fixed" else { return nil }
+            report.fixedResponse = true
+            let item: ComponentJSON
+            if step == 0 {
+                item = .object(["type": .string("function_call"), "name": .string(target.name),
+                    "call_id": .string("fixed_read"), "arguments": .string(target.arguments), "status": .string("completed")])
+            } else {
+                item = .object(["type": .string("message"), "role": .string("assistant"), "status": .string("completed"),
+                    "content": .array([.object(["type": .string("output_text"),
+                                                 "text": .string("Offline receiver got the tool response.")])])])
+            }
+            let response = ComponentJSON.object(["status": .string("completed"), "output": .array([item]),
+                "usage": .object(["input_tokens": .number(11), "output_tokens": .number(7)])])
+            return String(decoding: try JSONEncoder().encode(response), as: UTF8.self)
         }
 
         func respond(_ request: URLRequest) async throws -> HTTPPayload {
@@ -162,7 +191,7 @@ struct AgentPublicFrameTests {
             }
             report.frames.append(LocalImport.digest(data))
             let proposal = try await ProbeExchange.exchange(data: data, request: io.file(step, "request"),
-                                                           proposal: io.file(step, "proposal"), script: nil)
+                                                           proposal: io.file(step, "proposal"), script: script(step))
             let bytes = Data(proposal.text.utf8)
             report.responses.append(LocalImport.digest(bytes))
             let response = try ComponentJSONDocument.decode(bytes, path: "provider")
@@ -176,6 +205,7 @@ struct AgentPublicFrameTests {
                 callID = item["call_id"]?.stringValue
                 report.exactCall = item["name"]?.stringValue == target.name && callID != nil &&
                     item["arguments"]?.stringValue?.utf8.elementsEqual(target.arguments.utf8) == true
+                guard report.exactCall else { try reject() }
                 if mode == .revoke, let revoke {
                     try await revoke()
                     report.revoked = true

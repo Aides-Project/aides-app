@@ -23,7 +23,11 @@ python3 -B scripts/continuity-eval/fixed_public.py run --confirm-public mwmbl \
   --bundle "$B/AidesServerTests.xctest" --sha256 "$TEST_SHA" --out "$OUT"
 ```
 
-如需单独验证页面，另选一个新目录，改为 `--confirm-public example`。命令使用项目锁和测试包固定入口，公开模式在沙盒打开出站 TCP 443。Swift 在正式授权和函数解析后逐字核对目标与参数，PublicWebClient 的 DEBUG 取数钩子在解析域名前再核完整 URL，使用源码常量调用正式 PublicWebHTTP，拒绝跳转和重复取数。服务可获知请求、客户端 IP 和通用 User-Agent。查询不会携带聊天历史或账号。搜索结果仅为摘要，不会跟进链接。
+如需单独验证页面，另选一个新目录，改为 `--confirm-public example`。命令使用项目锁和测试包固定入口，公开模式在沙盒打开出站 TCP 443。Swift 核对函数参数原文，并在正式授权和函数解析后再次核对目标，PublicWebClient 的 DEBUG 取数钩子在解析域名前再核完整 URL，使用源码常量调用正式 PublicWebHTTP，拒绝跳转和重复取数。服务可获知请求、客户端 IP 和通用 User-Agent。查询不会携带聊天历史或账号。搜索结果仅为摘要，不会跟进链接。
+
+如果只核对传输，将 `--fixed-response` 加到 `run` 命令。它用 Swift 内置的两个合成回复核对请求和回执，不调用模型。公开模式仍需 `--confirm-public`，仍会尝试一次真实匿名请求。只在此模式允许访问系统域名解析套接字和 HTTPS。禁网模式仍然拒绝所有网络访问。
+
+`stage` 区分授权中、HTTP 写入前、连接成功后重验、准许写入以及已收到响应。只有 `httpResponse` 证明收到了状态码。`beforeHTTPWrite` 失败可能是解析、TCP 或 TLS 等环节，不能据此判断站点故障。即使请求失败，固定回填仍会完成交接并保留错误回执，进程退出码非零。
 
 ## 停帧
 

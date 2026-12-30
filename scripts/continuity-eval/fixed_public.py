@@ -27,7 +27,9 @@ def run(args, cpu):
         # Preserve the standard wrapper and narrow this opt-in process to HTTPS.
         # Swift independently pins the one allowed URL before DNS and denies redirects.
         command[command.index("-p") + 1] = (
-            '(version 1)(allow default)(deny network*)(allow network-outbound (remote tcp "*:443"))'
+            '(version 1)(allow default)(deny network*)'
+            '(allow network-outbound (literal "/private/var/run/mDNSResponder"))'
+            '(allow network-outbound (remote tcp "*:443"))'
         )
     args.out.mkdir(mode=0o700)
     cpu.check_private(args.out.lstat(), stat.S_IFDIR | 0o700)
@@ -37,6 +39,8 @@ def run(args, cpu):
                    AIDES_ENABLE_MLX="0", AIDES_ENABLE_SPARKLE="0", AIDES_FIXED_PUBLIC="public-v1",
                    AIDES_FIXED_PUBLIC_TEST_HASH=args.sha256, AIDES_FIXED_PUBLIC_DIR=str(args.out),
                    AIDES_FIXED_PUBLIC_MODE=mode, AIDES_FIXED_PUBLIC_TARGET=target)
+        if args.fixed_response:
+            env["AIDES_FIXED_PUBLIC_REPLY"] = "fixed"
         child = subprocess.Popen(command, cwd=cpu.REPO, env=env, start_new_session=True, stdin=subprocess.DEVNULL)
         try:
             if child.wait() != 0:
@@ -56,7 +60,9 @@ def run(args, cpu):
             raise SystemExit("A frame changed during handoff.")
     summary = {k: result[k] for k in ("status", "proposed", "exactCall", "blocked", "revoked", "toolEntries",
                                       "actions", "fetches", "writeApprovals", "received", "inputTokens", "outputTokens")}
-    summary.update(mode=mode, target=target, frames=len(frames), httpStatus=result.get("httpStatus"))
+    if result["fixedResponse"] != args.fixed_response:
+        raise SystemExit("Receiver mode mismatch.")
+    summary.update(stage=result["stage"], fixedResponse=result["fixedResponse"], mode=mode, target=target, frames=len(frames), httpStatus=result.get("httpStatus"))
     print(json.dumps(summary, sort_keys=True))
     if mode in ("invalid", "revoke"):
         stopped = (result["proposed"] and len(frames) == 1 and
@@ -98,6 +104,7 @@ def main():
     choices.add_argument("--offline-synthetic", choices=["mwmbl", "example"], help="Verify the entire handoff with fixed offline bytes.")
     choices.add_argument("--offline-invalid", choices=["mwmbl", "example"], help="Expect an incorrect proposal, no network.")
     choices.add_argument("--offline-revoke", choices=["mwmbl", "example"], help="Revoke after proposal, no network.")
+    start.add_argument("--fixed-response", action="store_true", help="Use built-in synthetic Responses replies for both frames.")
     start.add_argument("--bundle", type=Path, required=True)
     start.add_argument("--sha256", required=True)
     handoff = modes.add_parser("respond", allow_abbrev=False)
@@ -108,6 +115,8 @@ def main():
     for mode in (start, handoff):
         mode.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
+    if getattr(args, "fixed_response", False) and args.offline_invalid:
+        parser.error("The intentionally mismatched case needs an independent proposal.")
     cpu = cpu_runner()
     if args.out.parent != cpu.PRIVATE or not re.fullmatch(r"aides-fixed-public-[a-zA-Z0-9_-]{8,64}", args.out.name):
         raise SystemExit("Use /private/tmp/aides-fixed-public- followed by 8–64 letters, digits, underscores or dashes.")
