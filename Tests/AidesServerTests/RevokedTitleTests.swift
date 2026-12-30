@@ -40,8 +40,8 @@ struct RevokedTitleTests {
         return first.claim.origin
     }
 
-    @Test(arguments: ["visible", "exclude", "forget", "rename", "independent"])
-    func lookupOfLaterMessageAfterRestart(_ mode: String) async throws {
+    @Test(arguments: ["visible", "exclude", "forget", "rename", "independent"], [false, true])
+    func lookupOfLaterMessageAfterRestart(_ mode: String, lookupEnabled: Bool) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let origin = try await opening(f)
@@ -81,9 +81,14 @@ struct RevokedTitleTests {
         #expect(hit.excerpt == text)
         #expect(try await gateway.readWorkspace(hit.source, caller: page, in: snapshot) == text)
 
+        let route = try #require(ChatModelRoute(f.model, in: snapshot.app))
+        var selection = TurnSelection(revision: try #require(snapshot.contextRevision))
+        selection.modelID = route.modelID
+        selection.preferenceRevision = snapshot.app.settings.preferenceRevision
+        selection.lookup = true
         let message = NewMessage(text: "Find Glassfin in the workspace.", modelID: f.model.id, approveCloud: false,
             cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil, toolkitResourceID: nil,
-            toolkitMailAccountID: nil, selection: nil)
+            toolkitMailAccountID: nil, selection: lookupEnabled ? selection : nil, expectedRoute: route)
         _ = try await service.message(in: destination.id, input: message, deviceID: f.peer)
         let claim = try #require(try await service.store.claimQueuedReply())
         let state = await service.store.snapshot()
@@ -91,9 +96,28 @@ struct RevokedTitleTests {
         let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
         var turn = try await TurnSession(pin, latest: fixedState(state), work: claim.run, model: f.model,
                                          registry: registry, base: base)
-        _ = try turn.plan(.lookup, model: f.model)
-        _ = try await turn.evaluate(#"{"requests":[{"op":"search_workspace","query":"Glassfin"}]}"#,
-                                    latest: fixedState(state))
+        let proposal = #"{"requests":[{"op":"search_workspace","query":"Glassfin"}]}"#
+        #expect(turn.needsLookup == lookupEnabled)
+        guard lookupEnabled else {
+            // A successful search from the user's page does not grant the model access.
+            #expect(pin.basis?.workspaceRead == nil)
+            #expect(throws: StorageError.self) { try turn.plan(.lookup, model: f.model) }
+            await #expect(throws: LookupFailure.self) { try await turn.evaluate(proposal, latest: fixedState(state)) }
+            let direct = try turn.plan(.reply, model: f.model)
+            let body = try direct.input.reviewableText()
+            #expect(direct.input.currentMessage.text == message.text)
+            #expect(!body.contains("Glassfin opens") && !body.contains(marker))
+            #expect(direct.dependencies.lookup.isEmpty && direct.verifiedIDs.isEmpty)
+            let policy = DispatchPolicy(claim: claim, model: f.model, plan: direct, registry: registry)
+            _ = try await localGateway(service).invoke(policy)
+            let finished = await service.store.snapshot()
+            let sent = finished.context.calls.values.filter { $0.taskID == claim.run.id && $0.dispatchedAt != nil }
+            #expect(sent.count == 1 && sent.first?.purpose == .reply && sent.first?.receivedAt != nil)
+            return
+        }
+        let first = try turn.plan(.lookup, model: f.model)
+        #expect(try first.input.reviewableText().contains("search_workspace(query)"))
+        _ = try await turn.evaluate(proposal, latest: fixedState(state))
         let lookup = try turn.plan(.lookup, model: f.model)
         let directory = try lookup.input.reviewableText()
         #expect(directory.contains("Glassfin opens"))

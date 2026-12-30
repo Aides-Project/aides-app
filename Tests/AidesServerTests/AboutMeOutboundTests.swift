@@ -190,7 +190,7 @@ struct AboutMeOutboundTests {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let service = f.service
-        try await AgentScaleTests().install(1, enabled: 1, perPackage: 1, on: f, guidance: "Public method", paged: true)
+        try await AgentScaleTests().install(1, enabled: 1, perPackage: 1, on: f, guidance: "Public method", paged: true, titled: true)
         try await draft(f, withdraw: false)
         let connection = CloudConnection(method: method, isEnabled: true, modelCount: 1, credentialRevision: 1)
         let model = ModelProfile(name: "Synthetic", kind: method.kind, endpoint: method.endpoint,
@@ -202,7 +202,7 @@ struct AboutMeOutboundTests {
             state.bindings?[index].eligible = true
             let set = try #require(state.components.datasets.keys.first)
             state.components.datasets[set]?.records["rows"] = [
-                .object(["id": .string("one"), "title": .string("PublicHazelRow")])]
+                .object(["id": .string("one"), "title": .string("PublicHazelRow"), "token": .string("PrivateWillowField")])]
             state.revise()
             return try #require(state.bindings?[index].id)
         }
@@ -211,7 +211,7 @@ struct AboutMeOutboundTests {
         try service.host.saveAPIKey("sk-fixture-offline-only", for: key)
         _ = try await service.selectChatModel(model.id, in: f.chat.id, deviceID: f.peer)
         let route = try #require(ChatModelRoute(model, in: state.app))
-        for phase in ["followup", "lookup", "delegation", "typed"] {
+        for phase in ["followup", "unselected", "lookup", "delegation", "typed"] {
             let review = phase == "delegation"
             let documents = review ? try await publicDocuments(f) : []
             let live = await service.store.snapshot()
@@ -228,7 +228,8 @@ struct AboutMeOutboundTests {
                 choice.analysisDocuments = documents
                 choice.approved = documents
             }
-            let question = review ? "Review these two selected documents, citing the line from each." : lookup ? "Check Catalog 0. Read the first row." :
+            let question = review ? "Review these two selected documents, citing the line from each." :
+                (lookup || phase == "unselected") ? "Check Catalog 0. Read the first row." :
                 (phase == "typed" ? "Spell this word: " + Self.name : "Make it shorter. PublicAzure.")
             let input = NewMessage(text: question, modelID: model.id, approveCloud: true, cloudPreferenceRevision: nil,
                 computerObservation: nil, attachments: nil, toolkitResourceID: nil, toolkitMailAccountID: nil,
@@ -242,7 +243,7 @@ struct AboutMeOutboundTests {
                 let json = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
                 let decoded = String(describing: json)
                 let envelope = [request.url?.absoluteString ?? "", String(describing: request.allHTTPHeaderFields), wire, decoded].joined()
-                for token in [Self.answer, Self.draft, Self.zone] + (phase == "typed" ? [] : [Self.name]) {
+                for token in [Self.answer, Self.draft, Self.zone, "PrivateWillowField"] + (phase == "typed" ? [] : [Self.name]) {
                     #expect(!envelope.contains(token), "Restricted value in \(phase) request")
                 }
                 let call = packets.withLock { $0.append(decoded); return $0.count }
@@ -252,7 +253,7 @@ struct AboutMeOutboundTests {
                 }
                 if lookup && call == 1 {
                     let handle = try #require(wire.firstMatch(of: /o1-[0-9a-fA-F]{8}/)?.output)
-                    return #"{"requests":[{"op":"read_operation","handle":"\#(handle)","input":{"limit":1}}]}"#
+                    return #"{"requests":[{"op":"read_operation","handle":"\#(handle)","input":{"limit":1},"column":"title"}]}"#
                 }
                 if lookup && call == 2 { return #"{"action":"answer"}"# }
                 return "Public reply."
@@ -287,6 +288,11 @@ struct AboutMeOutboundTests {
                     #expect(sent.prefix(2).filter { $0.contains(word) }.count == 1)
                     #expect(sent[2].contains(word))
                 }
+            } else if phase == "unselected" {
+                #expect(sent[0].contains(question) && !sent[0].contains("PublicHazelRow"))
+                #expect(!sent[0].contains("read_operation"))
+                let current = await service.store.snapshot()
+                #expect(current.agentReceipts(claim.run.id).isEmpty)
             } else if lookup {
                 #expect(!sent[0].contains("PublicHazelRow"))
                 #expect(sent[1].contains("PublicHazelRow") && sent[2].contains("PublicHazelRow"))
