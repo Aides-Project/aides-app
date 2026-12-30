@@ -302,6 +302,9 @@ struct ChatBrowseReplayTests {
         let guidance = "filter_catalog matches chat labels, never message content."
         #expect(wire[0]["instructions"]?.stringValue?.contains(guidance) == true)
         #expect(!result.frames.dropFirst().contains { $0.contains(guidance) })
+        let focus = "Read enough to resolve the question and check revisions."
+        #expect(!result.frames[0].contains(focus))
+        #expect(wire.dropFirst().allSatisfy { $0["instructions"]?.stringValue?.contains(focus) == true })
         #expect(tools.allSatisfy { $0["strict"]?.boolValue == true })
         #expect(!result.frames[0].contains("MuralDiary"))
         #expect(!result.frames.prefix(2).contains { $0.contains("AmberMark") || $0.contains("MuralReply") })

@@ -115,6 +115,12 @@ struct ChatBrowseLoop: Sendable {
            budget.accommodates(advised) {
             input = advised
         }
+        if !nav.results.isEmpty,
+           let advised = try? input.appendingInstructions(
+              "Read enough to resolve the question and check revisions. In the answer, quote or report only relevant details. If the requested source is missing, ask for it without quoting unrelated chats."),
+           budget.accommodates(advised) {
+            input = advised
+        }
         guard budget.accommodates(input) else { throw ModelExecutionError.inputLimit }
         var dependencies = PlanDependencies(local: false, scopeRevision: pin.scope.revision,
                                             taskID: pin.taskID, attemptID: pin.attemptID)
