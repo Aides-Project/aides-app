@@ -64,7 +64,9 @@ python3 -B scripts/continuity-eval/score-plans.py "$OUT/device.json"
 
 ### 核对实际查阅阶段
 
-请从待测版目录启动 `run.py plan`。驱动从脚本旁读取 `Planning.swift`，仅更换 `--repo` 会继续使用旧脚本。每题的 `initiallyEligible` 是第一次进入查阅循环的资格。`preflight` 记录每次重新核对目标后调用 `prepareLookup` 的结果。无资格、缺前提、主机拒绝、无法装入和模型选择结束要分别计数。取得首屏后由主机确认完整的行数见 `completedPageCount`。这些字段不影响既有评分。
+请从待测版目录启动 `run.py plan`。驱动从脚本旁读取 `Planning.swift`，仅更换 `--repo` 会继续使用旧脚本。每题的 `initiallyEligible` 是第一次进入查阅循环的资格。`preflight` 记录每次重新核对目标后调用 `prepareLookup` 的结果。无资格、缺前提、主机拒绝、无法装入和模型选择结束要分别计数。
+
+可以在合成题目设置布尔字段 `lookup` 作为客户端本轮查阅开关。缺省时仅沿用旧版显式 `binding` 同时勾选查阅的行为。输入中未点选账户时，自动发现需要单独设置 `"lookup":true`。手选方法或账户仍按宿主的本机授权规则处理。结果的 `lookup` 记录请求上的开关，`initiallyEligible` 单独记录主机允许规划的结果。
 
 每步从 `visible` 查可用目录，`output`、`parsed` 和 `accepted` 查提议与协议，`receipts` 查该任务新建且核验摘要的账户和返回条目，`fallbackReads` 单列补救。末尾看 `delivered` 与 `reply`。它们是最终计划中保留的业务引用和可审阅输入。此入口不运行最终正文生成。固定提议、系统模型和 MLX 分开计，只有后者有 MLX 派发与实际用量。完整产品链另做配对发送。
 

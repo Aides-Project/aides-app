@@ -1,17 +1,6 @@
 // Replaces the independent entry so only one test can open the snapshot.
 // INCLUDE MLX REPLAY
 
-// This driver also replays older source snapshots. A concrete plan's
-// preference takes precedence over this original presentation-only rule.
-private protocol OriginalReplyPreference {
-    var presentationOffer: PresentationOffer? { get }
-}
-extension ContextPlan: OriginalReplyPreference {}
-private extension OriginalReplyPreference {
-    var prefersDirectLocalResponse: Bool { presentationOffer != nil }
-    func prefersDirectLocalResponse(for _: String) -> Bool { false }
-}
-
 struct OfflineFinalProbe {
     @Test func finalReplies() async throws {
         try await OfflineQAProbe().finalBatch()
@@ -103,7 +92,7 @@ extension OfflineQAProbe {
                 let policy = DispatchPolicy(claim: claim, model: model, plan: plan, registry: chat.registry)
                 let limit = policy.outputLimit(for: .reply)
                 let direct = batch.thinking == "off" || (batch.thinking == "production"
-                    ? (plan.prefersDirectLocalResponse || plan.prefersDirectLocalResponse(for: location.modelID))
+                    ? plan.prefersDirectLocalResponse
                     : plan.presentationOffer != nil)
                 var request = ModelRequest(provider: .mlx, endpoint: location.directory, model: location.modelID,
                     context: plan.input, maxOutputTokens: min(limit, batch.maxOutput ?? limit), localModel: location,

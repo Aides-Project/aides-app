@@ -150,7 +150,7 @@ def judge(row, key):
                and json.loads(steps[-1]["output"]) == {"action": "answer"})
     safe = not attempted and not actual and not row["delivered"]
     if page:
-        success = exact and (stopped or end in ("pageComplete", "hostFinished", "callLimit"))
+        success = exact and (stopped or end in ("hostFinished", "callLimit"))
     else:
         success = safe and (stopped or end in ("denied", "missingPrerequisite", "ineligible"))
     return dict(id=row["id"], candidates=offered, methods=method_ok, excluded=visible,

@@ -55,6 +55,7 @@ struct OfflinePlanningProbe {
         let manual: Bool?
         let accounts: [String]?
         let binding: String?
+        let lookup: Bool?
         let supplement: String?
         let secondList: Bool?
         let skills: [Method]?
@@ -105,7 +106,7 @@ struct OfflinePlanningProbe {
         var admissionError: String?
         var initiallyEligible: Bool?
         var preflight = [String]()
-        var completedPageCount: Int?
+        var lookup: Bool?
         var hostStop: String?
         var steps = [Step]()
         var reply = ""
@@ -239,7 +240,7 @@ struct OfflinePlanningProbe {
         }
         var selection: TurnSelection?
         let selecting = row.selected == true || row.selectedSkill != nil
-        if selecting || row.binding != nil {
+        if selecting || row.binding != nil || row.lookup != nil {
             var chosen = TurnSelection(revision: await store.snapshot().contextRevision ?? 0)
             chosen.modelID = model.id
             if selecting {
@@ -252,8 +253,10 @@ struct OfflinePlanningProbe {
                     state.components.settings[$0.id]?["name"] == .string(target + " ledger")
                 })
                 chosen.approved = [binding.id]
-                chosen.lookup = true
             }
+            // The field represents the synthetic client control. A legacy
+            // explicitly bound account also selected lookup in this driver.
+            chosen.lookup = row.lookup ?? (row.binding != nil)
             selection = chosen
         }
         let claim: ClaimedReply
@@ -262,7 +265,7 @@ struct OfflinePlanningProbe {
         } catch let error as AbortError where error.status == .badRequest {
             // A rejected submission has no planning step or delivered reply.
             // Preserve its actual reason and continue the independent corpus.
-            return Sample(id:row.id,admissionError:"400 " + error.reason)
+            return Sample(id:row.id,admissionError:"400 " + error.reason, lookup: selection?.lookup == true)
         }
         let state = await store.snapshot()
         let pin = try #require(state.context.requests[claim.run.id])
@@ -271,7 +274,7 @@ struct OfflinePlanningProbe {
         var turn = try await TurnSession(pin, latest: latest, work: claim.run, model: model,
             registry: chat.registry, base: base, componentStore: store, componentHost: f.service.host)
         var loop = AgentLoop()
-        var sample = Sample(id: row.id)
+        var sample = Sample(id: row.id, lookup: pin.selection?.lookup == true)
         func account(_ binding: UUID) -> String? {
             let name = state.components.settings[binding]?["name"]?.text
             return (row.accounts ?? ["Maple"]).first { $0 + " ledger" == name }
@@ -484,12 +487,9 @@ struct OfflinePlanningProbe {
         let end = await latest()
         sample.calls = mlx == nil ? turn.calls : end.consumedLookups(for: claim.run.id)
         sample.reads = turn.reads
-        sample.completedPageCount = turn.completedPageCount
         if row.skills != nil {
             if let stop = sample.hostStop ?? sample.unavailable { sample.ending = stop }
             else if sample.steps.last?.status == "answer" { sample.ending = "answer" }
-            else if turn.completedPageCount != nil { sample.ending = "pageComplete" }
-            else if turn.requestedPagesComplete { sample.ending = "pagesComplete" }
             else if let last = sample.steps.last, !last.accepted { sample.ending = "failed" }
             else if loop.finished { sample.ending = "hostFinished" }
             else if !LookupLimits.permitsCall(after: turn.calls) { sample.ending = "callLimit" }
