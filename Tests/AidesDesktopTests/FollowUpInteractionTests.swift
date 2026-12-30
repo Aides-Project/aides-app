@@ -920,6 +920,8 @@ struct FollowUpInteractionTests {
     let session: URLSession
     var state = AppState()
     var attempts = [ChatFollowUpRequest]()
+    var acceptsChatCreation = false
+    var chatCreations = [Data]()
     var initialSubmissions = [UUID]()
     var initialBodies = [Data]()
     var initialPaths = [String]()
@@ -1135,6 +1137,24 @@ private final class FollowWindowTransport: URLProtocol, @unchecked Sendable {
         case ("GET", "bootstrap") where peer.restart != nil:
             payload = try AppJSON.encoder().encode(peer.restart)
             peer.restart = nil
+        case ("POST", "chats") where peer.acceptsChatCreation && url.path == "/api/v1/chats":
+            struct Opening: Decodable {
+                let id: UUID
+                let title: String
+                let role: String
+                let projectID: UUID?
+                let areaID: UUID?
+                let automaticallyTitle: Bool
+            }
+            let data = try body()
+            peer.chatCreations.append(data)
+            let opening = try decoder.decode(Opening.self, from: data)
+            guard peer.state.chats.isEmpty, opening.role == "task" else { status = 409; break }
+            // Creation commits only the shell. The model belongs to the first accepted message.
+            peer.state.chats = [Chat(title: opening.title, role: .task, projectID: opening.projectID,
+                                     areaID: opening.areaID, id: opening.id,
+                                     awaitsAutomaticTitle: opening.automaticallyTitle ? true : nil)]
+            peer.state.revision += 1
         case ("POST","options") where url.path == "/api/v1/context/options":
             guard let options = peer.contextOptions else { throw ServerError.invalidResponse }
             peer.contextRequests += 1
@@ -1166,6 +1186,14 @@ private final class FollowWindowTransport: URLProtocol, @unchecked Sendable {
             if let rejection = peer.initialRejection { status = rejection; break }
             if action == "preferred-name", peer.preferredNameResponse != 200 { status = peer.preferredNameResponse; break }
             if action == "message-only", peer.missingMessageOnlyRoute { status = 404; break }
+            if peer.acceptsChatCreation {
+                struct Recipient: Decodable { let modelID: UUID; let expectedRoute: ChatModelRoute }
+                let recipient = try decoder.decode(Recipient.self, from: data)
+                guard peer.chat.modelID == nil, peer.chat.messages.isEmpty,
+                      recipient.modelID == peer.model.id, recipient.expectedRoute == ChatModelRoute(peer.model, in: peer.state)
+                else { status = 409; break }
+                peer.state.chats[0].modelID = recipient.modelID
+            }
             let message = ChatSubmission.messageID(device: peer.device, chat: peer.chat.id, request: input.requestID)
             peer.beginNext(input.text, messageID: message)
             peer.state.revision += 1

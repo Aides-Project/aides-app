@@ -291,6 +291,7 @@ struct ChatTurnBar: View {
     let sources: ChatTurnSources
     let editor: ChatComposerFocus
     @Binding var document: ChatDocumentRequest?
+    let location: ChatReferenceLocation
     let review: (TurnReview) -> Void
 
     private var selection: TurnSelection? { workspace.turnSelections[chat.id] }
@@ -642,7 +643,8 @@ struct ChatTurnBar: View {
     }
 
     private func choose(_ item: TurnOption) {
-        guard !workspace.hasChange(in: chat.id), !workspace.nameDrafts.contains(chat.id), !workspace.hasRetiredSources(in: chat.id),
+        guard location.matches(chat, in: workspace),
+              !workspace.hasChange(in: chat.id), !workspace.nameDrafts.contains(chat.id), !workspace.hasRetiredSources(in: chat.id),
               selection?.stagesHostTools != true, selection?.messageOnly != true,
               scoped, let target, let options = sources.options, valid,
               ChatSession(workspace) == target.session, target.revision == workspace.state.revision,

@@ -81,6 +81,11 @@ struct ChatView: View {
     struct Composition {
         let selectModel: (UUID) -> Void
         let send: @MainActor (String, ModelProfile, [ChatFileAttachment], ChatSubmissionApproval) async -> Void
+        var createdID: UUID? = nil
+    }
+
+    private var referenceLocation: ChatReferenceLocation {
+        composition.map { .firstMessage(created: $0.createdID) } ?? .transcript
     }
 
     @Environment(\.desktopTypography) private var typography
@@ -277,7 +282,8 @@ struct ChatView: View {
         .sheet(item: $referenceRequest, onDismiss: editor.restore) { request in
             ChatReferenceSheet(workspace: workspace, chat: chat, model: selectedModel,
                                request: request, draft: draft, attached: !draftAttachments.isEmpty,
-                               current: referenceRequest?.id == request.id && request.target == turnTarget,
+                               current: referenceRequest?.id == request.id && request.target == turnTarget &&
+                                   request.location == referenceLocation,
                                consume: editor.consume)
                 .environment(\.desktopTypography, typography)
         }
@@ -559,9 +565,9 @@ struct ChatView: View {
             } else if workspace.hasChange(in: chat.id) || workspace.turnSelections[chat.id] != nil || sources.mention != nil ||
                 documentRequest.wrappedValue?.chatID == chat.id {
                 ChatTurnBar(workspace: workspace, chat: chat, target: turnTarget, sources: sources,
-                            editor: editor, document: documentRequest) { review in
+                            editor: editor, document: documentRequest, location: referenceLocation) { review in
                     stageReference(ChatReferenceRequest(review: review, target: turnTarget, sources: sources,
-                                                        chat: chat, workspace: workspace))
+                                                        chat: chat, workspace: workspace, location: referenceLocation))
                 }
             }
             if !policyAllowsDraft, !toolSelected, !draft.isEmpty, interruptedSubmission == nil, workspace.pendingFollowUps[chat.id] == nil {

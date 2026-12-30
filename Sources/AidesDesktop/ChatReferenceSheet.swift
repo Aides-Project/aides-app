@@ -1,6 +1,32 @@
 import AidesCore
 import SwiftUI
 
+enum ChatReferenceLocation: Equatable {
+    case transcript
+    case firstMessage(created: UUID?)
+
+    @MainActor func matches(_ chat: Chat, in workspace: Workspace) -> Bool {
+        let live = workspace.state.chats.first { $0.id == chat.id }
+        if let live {
+            guard live.archivedAt == nil, live.areaID == chat.areaID,
+                  live.projectID == chat.projectID, live.role == chat.role else { return false }
+        }
+        switch self {
+        case .transcript:
+            return live != nil && live?.modelID == chat.modelID
+        case .firstMessage(let created):
+            guard chat.role == .task, chat.messages.isEmpty, chat.modelID != nil,
+                  workspace.pendingSubmission(in: chat.id) == nil,
+                  workspace.pendingFollowUps[chat.id] == nil,
+                  !workspace.state.tasks.contains(where: { $0.chatID == chat.id }) else { return false }
+            guard let created else { return live == nil }
+            // Options and previews name the draft's ID. Never reinterpret
+            // an unrelated empty chat or a host-assigned ID as this draft.
+            return created == chat.id && live?.messages.isEmpty == true && live?.modelID == nil
+        }
+    }
+}
+
 /// A single item chosen in the editor, on a document page, or in this transcript.
 /// There is no path from this review to a different resource or a tool grant.
 @MainActor
@@ -15,6 +41,7 @@ struct ChatReferenceRequest: Identifiable {
     let origin: Origin
     let mention: ComposerMention?
     let baseline: ChatReviewBaseline
+    let location: ChatReferenceLocation
 
     init?(message: Message, target: ChatTurnTarget?, workspace: Workspace) {
         guard let target, target.route.kind.isLocal, ChatTurnSources.mayReference(message),
@@ -23,13 +50,17 @@ struct ChatReferenceRequest: Identifiable {
               }) else { return nil }
         self.target = target
         origin = .message(message)
+        location = .transcript
         mention = nil
         baseline = ChatReviewBaseline(workspace.turnSelections[target.chatID])
     }
 
-    init?(review: TurnReview, target: ChatTurnTarget?, sources: ChatTurnSources, chat: Chat, workspace: Workspace) {
+    init?(review: TurnReview, target: ChatTurnTarget?, sources: ChatTurnSources, chat: Chat, workspace: Workspace,
+          location: ChatReferenceLocation = .transcript) {
         guard let target, target == sources.loaded, target.chatID == chat.id,
+              location.matches(chat, in: workspace),
               let options = sources.options, review.revision == options.revision else { return nil }
+        self.location = location
         let previous = workspace.turnSelections[chat.id]
         self.target = target
         baseline = ChatReviewBaseline(previous)
@@ -59,14 +90,10 @@ struct ChatReferenceRequest: Identifiable {
               baseline.matches(workspace.turnSelections[chat.id]),
               !workspace.hasRetiredSources(in: chat.id), !workspace.hasRetiredName(in: chat.id),
               !workspace.hasChange(in: chat.id), mention?.isCurrent(in: draft) != false else { return false }
-        guard let live = workspace.state.chats.first(where: { $0.id == chat.id }) else {
-            // The first message of a new chat has no transcript yet.
-            if case .message = origin { return false }
-            return chat.messages.isEmpty
+        guard location.matches(chat, in: workspace), target.route.modelID == chat.modelID else { return false }
+        if case .message(let message) = origin {
+            return workspace.state.chats.contains { $0.id == chat.id && $0.messages.contains(message) }
         }
-        guard live.modelID == chat.modelID, live.areaID == chat.areaID,
-              live.projectID == chat.projectID, live.archivedAt == nil else { return false }
-        if case .message(let message) = origin { return live.messages.contains(message) }
         return true
     }
 

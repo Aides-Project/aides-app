@@ -934,9 +934,12 @@ struct WorkspaceView: View {
         let request = ChatRequest.opening(message, in: pendingChat,
             id: createdChatIDs[pendingChat.id] ?? pendingChat.id,
             selection: approval.whole?.choice ?? selection, attached: !attachments.isEmpty)
+        let creating = !workspace.state.chats.contains { $0.id == request.id }
         guard let id = await workspace.createChat(request),
               workspace.workspaceResetRevision == revision else { return }
-        if id != pendingChat.id { createdChatIDs[pendingChat.id] = id }
+        // Creation has its own receipt. A rejected first message leaves
+        // this empty chat without a model until the user submits again.
+        if creating { createdChatIDs[pendingChat.id] = id }
         guard approval.thisMacOnly == deviceBoundDrafts.contains(pendingChat.id) else { return }
         if reviewed {
             guard (comparisonGuards[pendingChat.id] ?? ComparisonDraftGuard()) == protection,
@@ -1261,7 +1264,8 @@ struct WorkspaceView: View {
                 send: { message, model, attachments, approval in
                     await sendFirstMessage(message, model: model, attachments: attachments, approval: approval,
                                            from: chat, at: destination)
-                }
+                },
+                createdID: createdChatIDs[chat.id]
             )
         }
         let edit = homeEdits[chat.id]
