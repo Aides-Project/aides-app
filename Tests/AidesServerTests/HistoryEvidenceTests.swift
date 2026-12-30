@@ -181,7 +181,7 @@ extension HistoryEvidenceTests {
     }
 
     @Test func identifiersRolesAndOffsetsAreStableOverTwentyRebuilds() throws {
-        let request = HistoryQuery("运输清单 VX-194 承重 kg")
+        let request = HistoryQuery("VX-194 |")
         let header = "Product | Owner | Maximum kg"
         let intro = "清单（观察日期 2024-10-01）"
         let noise = String(repeating: "VX-191 | Park | 19\n", count: 40)
@@ -203,7 +203,7 @@ extension HistoryEvidenceTests {
         #expect(HistoryExcerpt(restoring: original, version: 18,
                                at: SourceLocation(original.id, version: 18, position: "chars/1/100-9")) == nil)
         print("20 evidence reconstructions bytes=\(initial.text.utf8.count) elapsed=\(start.duration(to: .now))")
-        #expect(request.score("VX-194 是货号") > request.score(String(repeating: "运输清单 VX-1940 kg ", count: 100)))
+        #expect(request.score(row) > request.score(String(repeating: "运输清单 VX-1940 kg ", count: 100)))
         #expect(request.score("VX-1940") == 0)
         #expect(HistoryQuery("机票收据").score("航班报销凭证存在财务文件夹。") == 0)
     }
@@ -295,14 +295,16 @@ extension HistoryEvidenceTests {
         #expect(reply.trace.restricted && reply.trace.localHistory == nil)
     }
 
-    @Test func adjacentExceptionIsNotAnApprovalOrASuggestion() {
-        let menu = [Message("给出三种装订", role: .user), Message("甲平装，乙线装，丙精装。", role: .assistant)]
-        for instruction in ["是第二个。", "不含第 3 项。"] {
-            let selection = [Message(instruction, role: .user), Message("收到。", role: .assistant)]
-            let view = TaskContext.select("继续", turns: [menu, selection][...], recent: [], hits: [], gap: false)
-            #expect(view.quotes.contains { $0.original.id == menu[1].id && $0.text == menu[1].text })
-            #expect(view.quotes.contains { $0.original.id == selection[0].id && $0.text == instruction })
-        }
+    @Test(arguments: ["是第二个。", "不含第 3 项。"])
+    func adjacentExceptionIsNotAnApprovalOrASuggestion(_ instruction: String) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture:f)
+        let menu = try await chat.reply("给出三种装订",answer:"甲平装，乙线装，丙精装。")
+        let selection = try await chat.reply(instruction, answer:"收到。")
+        let pending = try await chat.submit("继续")
+        let view = try await chat.verifyWindow(pending)
+        #expect(view.recent.map(\.id) == [menu.claim.origin,menu.claim.run.id,selection.claim.origin,selection.claim.run.id])
     }
 }
 

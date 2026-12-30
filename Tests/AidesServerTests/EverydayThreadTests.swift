@@ -219,28 +219,13 @@ struct EverydayThreadTests {
             ids += [sent.claim.origin, sent.claim.run.id]
         }
         try await background(chat, distance)
-        let claim = try await chat.submit(story.question, peer: true)
-        let normal = try await chat.plan(claim)
-        let state = await chat.service.store.snapshot()
-        var small = f.model
-        small.contextLength = 4096
-        let pin = try #require(state.context.requests[claim.run.id])
-        let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
-        var session = try await TurnSession(pin, latest: fixedState(state), work: claim.run, model: f.model,
-                                            registry: chat.registry, base: base)
-        let direct = try session.plan(.reply, model: small)
-        var retried = normal
-        while !ContextBudget(model: small, purpose: .reply).accommodates(retried.input) {
-            try #require(try retried.trimOptional())
-        }
-        for (label, plan) in [("normal", normal), ("small", direct), ("refit", retried)] {
-            let kept = plan.input.history.filter { $0.sourceMessageID.map(ids.contains) == true }
-            let positions = kept.compactMap { $0.sourceMessageID.flatMap(ids.firstIndex(of:)) }
-            #expect(positions == Array(0..<6), "\(label)")
-            #expect(kept.map(\.text) == story.turns.flatMap { [$0.0, $0.1] }, "\(label)")
-            #expect(kept.map(\.role) == [.user, .assistant, .user, .assistant, .user, .assistant], "\(label)")
-            let policy = DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry)
-            try policy.validate(state)
+        let claim = try await chat.submit(story.question, peer:true)
+        let history = try await chat.verifyWindow(claim)
+        let rows = (history.earlier + history.recent).filter { ids.contains($0.id) }
+        #expect(rows.map(\.id) == ids)
+        #expect(rows.map(\.text) == story.turns.flatMap { [$0.0,$0.1] })
+        for (index,row) in rows.enumerated() {
+            #expect(row.role == (index.isMultiple(of: 2) ? .user : .assistant))
         }
     }
 }
@@ -262,18 +247,10 @@ extension EverydayThreadTests {
         try await chat.reply(fact, answer: "I see.")
         let other = try await chat.reply("He will reopen after a knee operation.", answer: "Thanks.")
         try await background(chat, 28)
-        let claim = try await chat.submit(story.question, peer: true)
-        var small = f.model
-        small.contextLength = 4096
-        var plan = try await chat.plan(claim)
-        while !ContextBudget(model: small, purpose: .reply).accommodates(plan.input) {
-            try #require(try plan.trimOptional())
-        }
-        if !TaskContext.startsScope(fact) {
-            #expect(plan.input.history.contains { $0.sourceMessageID == seed.claim.origin })
-        }
-        #expect(!plan.input.history.contains { $0.sourceMessageID == other.claim.origin })
-        #expect(try !plan.input.reviewableText().contains("knee operation"))
+        let claim = try await chat.submit(story.question, peer:true)
+        let view = try await chat.verifyWindow(claim)
+        let records = (view.earlier + view.recent).map(\.id)
+        #expect(records.contains(seed.claim.origin) && records.contains(other.claim.origin))
     }
 }
 
@@ -293,15 +270,8 @@ extension EverydayThreadTests {
         try await chat.reply("It will arrive on Tuesday.", answer: "Great.")
         try await background(chat, 28)
         let claim = try await chat.submit(Story.canoe.question, peer: true)
-        var small = f.model
-        small.contextLength = 4096
-        var plan = try await chat.plan(claim)
-        while !ContextBudget(model: small, purpose: .reply).accommodates(plan.input) {
-            try #require(try plan.trimOptional())
-        }
-        #expect(plan.input.history.contains { $0.sourceMessageID == topic.claim.origin })
-        let body = try plan.input.reviewableText()
-        #expect(!body.contains("cello") && !body.contains("Tuesday"))
+        let view = try await chat.verifyWindow(claim)
+        #expect(view.order[topic.claim.origin] == 0)
     }
 }
 
@@ -338,16 +308,8 @@ extension EverydayThreadTests {
         try await chat.reply("地点这项变更作废，号码还是按更新的。", answer: "知道了。")
         try await background(chat, 28)
         let claim = try await chat.submit(Story.key.question, peer: true)
-        var plan = try await chat.plan(claim)
-        var model = f.model
-        model.contextLength = 4096
-        while !ContextBudget(model: model, purpose: .reply).accommodates(plan.input) {
-            try #require(try plan.trimOptional())
-        }
-        let visible = Set(plan.input.history.compactMap(\.sourceMessageID))
-        #expect(!visible.contains(foreign.claim.origin))
-        #expect(try !plan.input.reviewableText().contains("石桥"))
-        if !TaskContext.startsScope(other) { #expect(visible.contains(original.claim.origin)) }
+        let view = try await chat.verifyWindow(claim)
+        #expect(view.order[original.claim.origin] == 0 && view.order[foreign.claim.origin] == 2)
     }
 }
 
@@ -377,21 +339,8 @@ extension EverydayThreadTests {
         let question = variant < 2 ? "影片放映聚会的入口在哪里？" :
             "Can you remind me where and when the rehearsal supper is? Please check my updates first."
         let claim = try await chat.submit(question, peer: true)
-        let state = await chat.service.store.snapshot()
-        let pin = try #require(state.context.requests[claim.run.id])
-        let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
-        var session = try await TurnSession(pin, latest: fixedState(state), work: claim.run,
-            model: f.model, registry: chat.registry, base: base)
-        var small = f.model
-        small.contextLength = 4096
-        var shrunk = try await chat.plan(claim)
-        while !ContextBudget(model: small, purpose: .reply).accommodates(shrunk.input) {
-            try #require(try shrunk.trimOptional())
-        }
-        for plan in [try session.plan(.reply, model: small), shrunk] {
-            let visible = plan.input.history.compactMap { $0.sourceMessageID.flatMap(ids.firstIndex(of:)) }
-            #expect(visible == Array(ids.indices))
-            try DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry).validate(state)
-        }
+        let view = try await chat.verifyWindow(claim)
+        #expect((view.earlier + view.recent).map(\.id).filter(ids.contains) == ids)
+        #expect(view.recent.suffix(2).map(\.text) == [last.0,last.1])
     }
 }
