@@ -99,6 +99,8 @@ package struct HomeAgentConversation: Codable, Equatable, Sendable, Identifiable
         /// historical status rows, never authority to open an old revision.
         package var updatedTaskIDs: Set<UUID>?
         package var omittedHistory: Bool?
+        /// Echo of the explicitly accepted operation, including the submitted revision.
+        package var scopeQuery: HomeScopeQuery?
         package init(question: String, answer: String) {
             self.question = question
             self.answer = answer
