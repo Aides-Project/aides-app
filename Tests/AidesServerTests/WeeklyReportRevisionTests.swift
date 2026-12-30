@@ -56,7 +56,10 @@ struct WeeklyReportRevisionTests {
         var session = try await TurnSession(pin, latest: fixedState(active), work: claim.run, model: model,
                                             registry: registry, base: base)
         let plan = try session.plan(.reply, model: model)
-        let result = CallResult(id: UUID(), output: .init(text: "Synthetic answer", inputTokens: 10, outputTokens: 2))
+        let header = try #require(plan.presentationOffer?.header)
+        let key = try #require(plan.trace.sources.first { $0.location.id == doc.id }?.id)
+        let text = header + "\n" + #"{"summary":"Synthetic answer","blocks":[{"kind":"weeklyReport","source":"\#(key)","fallback":"Report"}]}"#
+        let result = CallResult(id: UUID(), output: .init(text: text, inputTokens: 10, outputTokens: 2))
         try await service.store.update { current in
             try current.reserveCall(result.id, for: claim, purpose: .reply, modelID: model.id)
             current.context.calls[result.id]?.dispatchedAt = .now
@@ -64,6 +67,7 @@ struct WeeklyReportRevisionTests {
             try current.completeReply(claim, model: model, result: result, trace: plan.trace, prepared: prepared)
         }
         let final = await service.store.snapshot()
+        #expect(final.app.chats.first?.messages.last?.text == "Synthetic answer")
         let blocks = try #require(final.app.chats.first?.messages.last?.presentation?.blocks)
         let file = try #require(blocks.first { $0.id == "weekly-report" }?.artifact)
         let photo = try #require(blocks.first { $0.kind == "gallery" }?.artifact)
