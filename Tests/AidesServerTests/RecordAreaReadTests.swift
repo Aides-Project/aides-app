@@ -25,6 +25,17 @@ struct RecordAreaReadTests {
 
         var caller: WorkspaceCaller { .page(device: peer.id, draft: draft) }
 
+        // Simulate a locator already issued by a host before literal-only
+        // search. Reopening still checks its signature and each exact row.
+        func previousTotal(_ data: ComponentDataset, ranges: String, visible: [CJ]) throws -> WorkspaceSource {
+            let locator = try RecordDatasetSearch(data.id, in: state)
+            let position = "sum:0:" + ranges
+            let stamp = try TaskBasis.fingerprint([locator.stamp, position, TaskBasis.fingerprint(visible)])
+            let source = WorkspaceSource(workspace: workspace, area: data.area, kind: .record, id: data.id,
+                version: data.revision, position: position, fingerprint: stamp, binding: nil, generation: nil, localOnly: true)
+            return try WorkspaceSourceAuth(state).issue(source)
+        }
+
         func search(_ query: String, area: UUID? = nil, kind: WorkspaceSourceKind = .record,
                     limit: Int = 20, cursor: String? = nil) async throws -> WorkspaceSearchPage {
             let input = WorkspaceSearchRequest(workspace: workspace, draft: draft, query: query,
@@ -80,8 +91,10 @@ struct RecordAreaReadTests {
         #expect(filtered.hits.map(\.source) == [source])
         for weekday in ["周五", "Friday"] {
             let day = try await f.search(weekday, area: f.work.id)
-            #expect(day.hits.map(\.source) == [source])
+            #expect(day.hits.isEmpty)
         }
+        let dated = try await f.search("2033-05-06", area: f.work.id)
+        #expect(dated.hits.map(\.source) == [source])
         let unrelated = try await f.search("星期四")
         #expect(unrelated.total == 0)
 
@@ -121,13 +134,16 @@ struct RecordAreaReadTests {
         let items = try await f.search("差旅")
         #expect(items.total == 2)
         let totals = try await f.search("差旅报销合计")
-        let total = try #require(totals.hits.first)
-        #expect(totals.total == 1 && total.excerpt.contains("3.55") && total.excerpt.contains("(2)"))
-        let result = try await f.gateway.readWorkspace(total.source, caller: f.caller, in: f.state)
-        #expect(result == total.excerpt && !result.contains("差旅"))
-        #expect(throws: (any Error).self) { try RecordWorkspaceAdapter.calendarEvent(total.source, in: f.state) }
+        #expect(totals.hits.isEmpty)
+        let visible = [("a", "差旅报销 A", "1.25"), ("c", "差旅报销 B", "2.30")].map { entry in
+            CJ.object(["id": .string(entry.0), "description": .string(entry.1), "amount": .string(entry.2)])
+        }
+        let total = try f.previousTotal(data, ranges: "0-1,2-3", visible: visible)
+        let result = try await f.gateway.readWorkspace(total, caller: f.caller, in: f.state)
+        #expect(result.contains("3.55 (2)") && !result.contains("差旅"))
+        #expect(throws: (any Error).self) { try RecordWorkspaceAdapter.calendarEvent(total, in: f.state) }
         f.state.components.datasets[data.id]?.records["records"]?[2] = row("c", "差旅报销 B", "4.80")
-        #expect(throws: (any Error).self) { try f.state.validateWorkspaceSource(total.source) }
+        #expect(throws: (any Error).self) { try f.state.validateWorkspaceSource(total) }
     }
 
     @Test func aggregateSpansMultiplePagesAndReportsExactDecimalSum() async throws {
@@ -138,9 +154,31 @@ struct RecordAreaReadTests {
         let data = f.data("ledger", collection: "records", fields: ["title","amount"], area: f.work.id, rows: rows)
         f.state.components.datasets[data.id] = data
         let page = try await f.search("total for taxi")
-        let total = try #require(page.hits.first?.source)
+        #expect(page.hits.isEmpty)
+        let literal = try await f.search("taxi")
+        #expect(literal.total == 501 && literal.hits.allSatisfy { $0.source.position.hasPrefix("row:") })
+        let total = try f.previousTotal(data, ranges: "0-501", visible: rows)
         let body = try await f.gateway.readWorkspace(total, caller: f.caller, in: f.state)
         #expect(body.contains("50.1 (501)"))
+    }
+
+    @Test func amountsAndWeekdayNamesStayLiteralInRecordSearch() async throws {
+        var f = Fixture()
+        let names = ["sum", "Total for Taxi", "差旅报销合计", "总计", "总金额", "总额", "Friday", "周五", "打车"]
+        let rows = names.enumerated().map { number, name in
+            CJ.object(["id": .string("r\(number)"), "title": .string(name), "amount": .string("0.25"),
+                       "date": .string("2033-05-06")])
+        }
+        let data = f.data("ledger", collection: "records", fields: ["title","amount","date"], area: f.work.id, rows: rows)
+        f.state.components.datasets[data.id] = data
+        for name in names {
+            let page = try await f.search(name.lowercased(), area: f.work.id)
+            try #require(page.hits.count == 1)
+            let source = page.hits[0].source
+            #expect(source.position.hasPrefix("row:") && source.localOnly)
+            let body = try await f.gateway.readWorkspace(source, caller: f.caller, in: f.state)
+            #expect(body.contains("title: " + name) && body.contains("amount: 0.25"))
+        }
     }
 
     @Test func cloudRequiresAnEligibleOwnerGrantAndLocalClassificationBeforeTruncation() async throws {

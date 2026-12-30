@@ -119,7 +119,7 @@ struct OrdinaryRecordLookupTests {
         }
     }
 
-    @Test func financeIncludesOnlyOrdinaryEligibleRowsInCloudTotals() async throws {
+    @Test func financeSearchPreservesLiteralTermsAndCloudEligibility() async throws {
         let fixture = try await LegacyCalendarFixture(joined: false)
         defer { fixture.f.cleanup() }
         let root = try #require(ProcessInfo.processInfo.environment["AIDES_PILOT_PACKS"])
@@ -140,9 +140,18 @@ struct OrdinaryRecordLookupTests {
             row("Travel", "1.50"), row("Travel", "2.25"), row("Review", "9.60", restricted: true)
         ]
         let lookup = try RecordDatasetSearch(id, in: state)
-        let hit = try #require(lookup.search("total for Airfare", local: false).hits.first)
-        #expect(hit.excerpt.contains("3.75 (2)"))
-        #expect(!hit.source.localOnly && saved.bindings?.allSatisfy { !$0.eligible } == true)
+        #expect(try lookup.search("total for Airfare", local: false).hits.isEmpty)
+        let visible = try lookup.search("Airfare", local: false).hits
+        #expect(visible.count == 2 && visible.allSatisfy { !$0.source.localOnly && $0.source.position.hasPrefix("row:") })
+        #expect(visible.allSatisfy { !$0.excerpt.contains("9.60") })
+        #expect(saved.bindings?.allSatisfy { !$0.eligible } == true)
+        #expect(try lookup.search("Airfare", local: true).hits.count == 3)
+        state.components.datasets[id]?.records["records"] = [
+            row("total for Airfare", "1.50"), row("Travel", "2.25"), row("total for Airfare", "9.60", restricted: true)
+        ]
+        let changed = try RecordDatasetSearch(id, in: state)
+        let exact = try changed.search("total for Airfare", local: false).hits
+        #expect(exact.count == 1 && exact.first?.excerpt.contains("1.50") == true)
     }
 }
 #endif
