@@ -53,7 +53,8 @@ extension ContextRequest {
         basis?.recall = .standard
         basis?.scopedRecall = true
         do {
-            basis?.workspaceRead = try WorkspaceReadBasis(browse: grant, state: state, revision: cutoff)
+            let approved = try WorkspaceReadBasis(browse: grant, state: state, revision: cutoff)
+            basis?.workspaceRead = approved
             try validateFormat()
             try state.validateChatBrowse(self, text: message.text)
         } catch { throw Abort(.conflict, reason: ChatBrowseAccess.notice) }
@@ -63,7 +64,7 @@ extension ContextRequest {
         let denied = StorageError(ChatBrowseAccess.notice)
         guard (basisVersion == 13) == (selection?.chatBrowse != nil) else { throw denied }
         guard let selection, let grant = selection.chatBrowse else { return }
-        guard selection.permitsChatBrowse, grant.offer.workspace == scope.workspaceID, grant.offer.host == deviceID,
+        guard selection.permitsChatBrowse, grant.reviewer == reviewModelID, grant.offer.workspace == scope.workspaceID, grant.offer.host == deviceID,
               selection.revision == scope.revision, selection.modelID == modelID,
               connectionID != nil, credentialRevision != nil,
               selection.connectionID == connectionID, selection.credentialRevision == credentialRevision,

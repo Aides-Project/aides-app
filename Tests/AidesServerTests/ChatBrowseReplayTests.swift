@@ -206,7 +206,7 @@ struct ChatBrowseReplayTests {
         try #require(result.status == .completed && result.frames.count == 3, "\(result.error ?? "No completion")")
         let wire = try result.frames.map { try ComponentJSONDocument.decode(Data($0.utf8), path: "browse") }
         let tools = try #require(wire[0]["tools"]?.arrayValue)
-        #expect(Set(tools.compactMap { $0["name"]?.stringValue }) == ["catalog", "areas"])
+        #expect(Set(tools.compactMap { $0["name"]?.stringValue }) == ["catalog", "areas", "filter_catalog"])
         #expect(wire[0]["parallel_tool_calls"]?.boolValue == false)
         #expect(tools.allSatisfy { $0["strict"]?.boolValue == true })
         #expect(!result.frames[0].contains("MuralDiary"))

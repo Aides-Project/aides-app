@@ -51,12 +51,14 @@ package struct ChatBrowseGrant: Codable, Equatable, Sendable {
     package let id: UUID
     package let offer: AgentToolOffer
     package let chats: [ChatBrowseSelection]
+    package let reviewer: UUID?
 
-    package init(offer: AgentToolOffer, chats: [ChatBrowseSelection]) {
+    package init(offer: AgentToolOffer, chats: [ChatBrowseSelection], reviewer: UUID? = nil) {
         version = 1
         id = UUID()
         self.offer = offer
         self.chats = chats
+        self.reviewer = reviewer
     }
 
     package var valid: Bool {
