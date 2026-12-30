@@ -3,79 +3,6 @@ import Foundation
 import Vapor
 
 extension OperationGateway {
-    struct HandoffNeedsReview: Error {}
-
-    /// One commit owns destination selection, both messages, and the optional
-    /// new task. The caller is already the worker holding the serial queue.
-    func deliverHandoff(_ proposal: AreaHandoffProposal, claim: ClaimedReply,
-                        store: StateStore<ServerState>) async throws -> UUID {
-        try await store.update { state in
-            try Task.checkCancellation()
-            guard let workspace = state.workspaceID, workspace == claim.owner.workspaceID,
-                  workspace == proposal.source.workspace, proposal.origin == claim.origin,
-                  proposal.taskID == claim.run.id, proposal.attemptID == claim.owner.attemptID,
-                  proposal.ordinal >= 0, claim.run.handoffID == nil,
-                  let pin = state.context.requests[claim.run.id], pin.deviceID == proposal.device,
-                  pin.attemptID == proposal.attemptID, pin.scope.chatID == claim.chatID,
-                  pin.selection?.handoffChatID == proposal.targetChatID,
-                  proposal.targetAreaID != pin.scope.areaID,
-                  proposal.source.area == proposal.targetAreaID, proposal.source.project == proposal.projectID,
-                  state.handoff(forTargetTask: claim.run.id) == nil else { throw ObsoleteAttempt() }
-            try state.requirePairedDevice(pin.deviceID)
-            if let previous = state.handoffs?.records.values.first(where: {
-                $0.workspaceID == workspace && $0.sourceMessageID == claim.origin && $0.proposal.ordinal == proposal.ordinal
-            }) {
-                guard previous.sourceChatID == claim.chatID, previous.proposal == proposal else {
-                    throw Abort(.conflict, reason: "This request was already delivered with different parameters.")
-                }
-                return previous.id
-            }
-            let sourceRun = try claim.index(in: state)
-            guard let model = state.app.models.first(where: { $0.id == claim.run.modelID }),
-                  let source = state.app.chats.firstIndex(where: { $0.id == claim.chatID }),
-                  !state.app.chats[source].messages.contains(where: { $0.id == claim.run.id }),
-                  state.runs[sourceRun].handoffID == nil else { throw ObsoleteAttempt() }
-            try claim.validate(in: state, model: model)
-            let revision = state.app.revision
-            guard proposal.searchRevision == revision, pin.pendingQuestion == nil else { throw HandoffNeedsReview() }
-            try proposal.validate(claim: claim, in: state, gateway: self)
-            let input = try claim.run.acceptedInput(in: state.app.chats[source], request: pin)
-            let chinese = pin.componentLocale?.lowercased().hasPrefix("zh") ??
-                input.message.text.unicodeScalars.contains { (0x4e00...0x9fff).contains($0.value) }
-            let target = try state.handoffDestination(area: proposal.targetAreaID, project: proposal.projectID,
-                                                      preferred: proposal.targetChatID, chinese: chinese)
-            let detail = chinese ? "来自其他领域的修改请求" : "Change requested from another Area"
-            let message = Message(ServerState.HandoffDisplay.text(detail, chinese: chinese), role: .user)
-            let receipt = Message(chinese ? "已将请求送达归属领域，等待处理。" : "Request delivered to the owning Area. Awaiting action.",
-                                  role: .assistant, id: claim.run.id)
-            let now = Date()
-            let record = AreaHandoffRecord(id: UUID(), workspaceID: workspace, sourceAreaID: pin.scope.areaID,
-                                           sourceChatID: claim.chatID, targetChatID: state.app.chats[target].id,
-                                           targetMessageID: message.id, targetTaskID: UUID(), proposal: proposal,
-                                           createdAt: now, updatedAt: now, status: .delivered)
-            if state.handoffs == nil { state.handoffs = .init() }
-            state.handoffs?.records[record.id] = record
-            state.app.chats[target].messages.append(message)
-            state.app.chats[source].messages.insert(receipt, at: input.index + 1)
-            state.transitionRun(at: sourceRun, to: .completed)
-            state.runs[sourceRun].updatedAt = now
-            state.discardChatAttachments(for: claim.run.id)
-            // Exclude delivery receipts and requests from history and memory.
-            var trace = ContextTrace()
-            trace.restricted = true
-            trace.completedAtRevision = state.app.revision + 1
-            state.context.traces[claim.run.id] = trace
-            try state.validateHandoffEndpoints(record)
-            let status = try state.admitHandoff(record, target: target, confirmed: nil)
-            state.handoffs?.records[record.id]?.status = status
-            state.context.replyRevision = nil
-            try Task.checkCancellation()
-            state.revise()
-            try state.confirmMainContinuation(claim.run.id, since: revision)
-            return record.id
-        }
-    }
-
     /// A waiting delivery has no claim yet. Attach one only after explicit
     /// target-side selection. Never infer cloud approval from the source run.
     func startHandoff(_ id: UUID, deviceID: UUID, modelID: UUID, approveCloud: Bool,
@@ -112,7 +39,7 @@ extension OperationGateway {
     }
 }
 
-private extension ServerState {
+extension ServerState {
     mutating func admitHandoff(_ record: AreaHandoffRecord, target: Int,
                                confirmed: ChatModelRoute?) throws -> AreaHandoffStatus {
         let chat = app.chats[target]

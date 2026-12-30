@@ -76,9 +76,9 @@ struct AreaHandoffExecution: Sendable {
               pin.handoffDigest == nil, pin.needsNewApproval != true,
               let work = state.runs.first(where: { $0.id == record.sourceTaskID }),
               let model = state.app.models.first(where: { $0.id == pin.modelID }),
-              record.proposal.action.kind == record.proposal.source.kind,
-              try state.workspaceHandoffIntent(pin).action == record.proposal.action
+              record.proposal.action.kind == record.proposal.source.kind
         else { throw ComponentAdapterError.denied }
+        try state.validateHandoffSource(record.proposal, for: pin)
         try state.validateRequest(work, model: model)
     }
 
@@ -117,8 +117,7 @@ extension ServerState {
               let chat = app.chats.firstIndex(where: { $0.id == record.targetChatID }),
               let origin = app.chats[chat].messages.firstIndex(where: runs[run].matches),
               !app.chats[chat].messages.contains(where: { $0.id == request.taskID }) else { throw ObsoleteAttempt() }
-        let input = app.chats[chat].messages[origin]
-        let chinese = input.text.range(of: #"\p{Han}"#, options: .regularExpression) != nil
+        let chinese = request.componentLocale?.lowercased().hasPrefix("zh") == true
         let reply = Message(chinese ? "请求已完成。" : "Request completed.", role: .assistant, id: request.taskID)
         app.chats[chat].messages.insert(reply, at: origin + 1)
         var trace = ContextTrace()

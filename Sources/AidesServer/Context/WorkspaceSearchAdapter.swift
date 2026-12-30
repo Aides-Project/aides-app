@@ -1,14 +1,11 @@
 import AidesCore
 import Foundation
-import Vapor
 
 /// Only host code can supply a caller. There is no client-decodable option for
 /// running as a model, a component, a background rule, or another device.
 enum WorkspaceCaller: Sendable {
     case page(device: UUID, draft: OptionsRequest)
     case run(ContextRequest)
-    // Host-side disambiguation only. Never a model lookup or a content read.
-    case handoff(ContextRequest)
 }
 
 protocol WorkspaceSearchAdapter: Sendable {
@@ -81,7 +78,6 @@ struct WorkspaceReadAccess: Sendable {
     let area: UUID?
     let kind: WorkspaceSourceKind?
     let frozen: [String: String]?
-    var handoff = false
     var research: HomeResearchReader?
 
     func includes(_ kind: WorkspaceSourceKind, area: UUID?) -> Bool {
@@ -117,36 +113,6 @@ struct WorkspaceReadBasis: Codable, Sendable {
         let item: UUID
     }
     private(set) var fileLocation: FileLocation?
-
-    /// A direct request to locate a file in a named area can use an
-    /// existing host listing. Never fall back to another directory, to
-    /// previews, or to a search across all workspace adapters.
-    init?(locating name: String, question: String, in state: ServerState) throws {
-        let direct = RecallPolicy.direct(question,preservingNames:true).trimmingCharacters(in:.whitespaces)
-        guard let range = direct.range(of:name,options:.caseInsensitive) else { return nil }
-        let before = direct[..<range.lowerBound].lowercased().trimmingCharacters(in:.whitespaces)
-        let after = direct[range.upperBound...].lowercased().trimmingCharacters(in:.whitespaces.union(.punctuationCharacters))
-        let areas = state.app.areas.filter { area in
-            let title = area.name.lowercased()
-            guard !title.isEmpty else { return false }
-            return (before.wholeMatch(of: /(?:please )?(?:find|locate|search for)/) != nil && after == "in " + title) ||
-                (after.isEmpty && ["查找","找","搜索"].contains(where: { before == "在" + title + $0 }))
-        }
-        if areas.isEmpty { return nil }
-        let ambiguous = Abort(.conflict, reason:"Choose a single available file location and try again.")
-        guard areas.count == 1, let area = areas.first, let workspace = state.workspaceID else { throw ambiguous }
-        let roots = (state.bindings ?? []).compactMap { page -> WorkspaceFileGrant? in
-            guard page.kind == .view, page.area == area.id, page.projects.isEmpty,
-                  let grant = try? WorkspaceFileGrant(page:page.id,project:nil,provider:.host,in:state),
-                  (try? grant.agentListing(in:state)) != nil else { return nil }
-            return grant
-        }
-        guard roots.count == 1, let root = roots.first else { throw ambiguous }
-        let item = try root.source(workspace:workspace,name:String(direct[range]),version:"").id
-        fileLocation = FileLocation(area:area.id,page:root.page.id,item:item)
-        grants = [Self.name(DocumentWorkspaceAdapter()):[root.page.id.uuidString:root.stamp]]
-        searchable = true
-    }
 
     var onlyNamedFile: Bool {
         guard let fileLocation, grants.count == 1, let grant = frozen(for:DocumentWorkspaceAdapter()) else { return false }
@@ -209,7 +175,7 @@ struct WorkspaceReadBasis: Codable, Sendable {
             entries[Self.name(adapter)] = frozen
         }
         grants = entries
-        // An explicit selection or owner handoff may need frozen references
+        // An explicit selection may need frozen references
         // even though the model cannot discover additional sources.
         guard selectedKinds == nil, local || cloudLookup else { return }
         // A capability hint only. Never expose a new planner tool merely

@@ -60,7 +60,7 @@ extension Policy {
         if request.handoffDigest != nil || state.handoff(forTargetTask: request.taskID) != nil {
             try AreaHandoffExecution.check(request, binding: binding, payload: payload, id: id, in: state)
         } else if item.mutatingAction {
-            try AreaHandoffIntent.checkLocalAction(request, in: state)
+            try AreaHandoffProposal.checkLocalAction(request, in: state)
         }
         let execution = item.descriptor["execution"]
         // resolve() calls this at request, approval, the host transport's
@@ -198,7 +198,7 @@ extension OperationGateway {
               let schema = item.descriptor["input"], let execution = item.descriptor["execution"],
               let values = input.objectValue else { throw ComponentAdapterError.denied }
         if item.mutatingAction && request.handoffDigest == nil {
-            try AreaHandoffIntent.checkLocalAction(request, in: state)
+            try AreaHandoffProposal.checkLocalAction(request, in: state)
         }
         try ComponentSchema.check(input, schema)
         let outbound = item.descriptor["effects"]?.strings.contains("outbound") == true

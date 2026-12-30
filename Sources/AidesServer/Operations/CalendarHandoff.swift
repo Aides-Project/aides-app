@@ -106,11 +106,11 @@ extension CalendarHandoff {
                   try state.grantedDataset(binding, execution: storage).id == source.id
             else { throw ComponentAdapterError.denied }
         }
-        if case .addTravelEvent = record.proposal.action {
+        if case .addTravelEvent(let reference) = record.proposal.action {
             guard let pin = state.context.requests[record.sourceTaskID],
                   operations.first(where: { $0.id == "commit" })?.descriptor["effects"]?.strings.contains("create") == true
             else { throw ComponentAdapterError.denied }
-            let draft = try TravelCalendarHandoff(intent: state.workspaceHandoffIntent(pin), request: pin, state: state)
+            let draft = try TravelCalendarHandoff(reference: reference, target: record.targetAreaID, request: pin, state: state)
             guard draft.source == source else { throw ComponentAdapterError.denied }
             self.init(departure: draft.event, revision: source.version)
             return

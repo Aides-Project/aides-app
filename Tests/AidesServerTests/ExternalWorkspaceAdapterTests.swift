@@ -160,7 +160,7 @@ struct ExternalWorkspaceAdapterTests {
         #expect(throws: (any Error).self) { try changed.validateWorkspaceSource(hit.source) }
     }
 
-    @Test func localModelCannotBorrowAnInboxOrClaimHostHandoffIntent() async throws {
+    @Test func localModelCannotBorrowAnInboxOrReuseARevokedDevice() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let fixture = try await Fixture(root)
@@ -184,8 +184,9 @@ struct ExternalWorkspaceAdapterTests {
                                            query: "Agenda", area: fixture.f.area.id, kind: .external)
         let result = try await fixture.gateway.searchWorkspace(search, caller: .run(pin), in: state)
         #expect(result.total == 0 && result.issues.first?.reason == .unauthorized)
+        state.app.devices.removeAll { $0.id == fixture.f.remote.id }
         await #expect(throws: (any Error).self) {
-            try await fixture.gateway.searchWorkspace(search, caller: .handoff(pin), in: state)
+            try await fixture.gateway.searchWorkspace(search, caller: .run(pin), in: state)
         }
     }
 

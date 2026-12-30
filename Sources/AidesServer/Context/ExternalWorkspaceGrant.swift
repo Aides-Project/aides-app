@@ -138,22 +138,13 @@ struct ExternalWorkspaceGrant: Sendable {
         guard workspace == access.scope.workspaceID, access.includes(.external, area: binding.area),
               try Self(binding.id, in: state).stamp == stamp else { throw denied }
         try state.requirePairedDevice(access.device)
-        guard let request = access.request else {
-            guard !access.handoff else { throw denied }
-            return
-        }
+        guard let request = access.request else { return }
         let principal = try access.gateway.policy.scope(for: request, in: state)
         guard principal.device == access.device, request.scope == access.scope,
               access.frozen?[binding.id.uuidString] == stamp,
               request.deviceTurn?.clarify != true, request.handoffDigest == nil,
               request.deviceTurn?.target == nil || request.deviceTurn?.target == device,
               state.context.mail[request.taskID] == nil else { throw denied }
-        if access.handoff {
-            let intent = try state.workspaceHandoffIntent(request)
-            guard access.local, case .markRead = intent.action, profile.mail, profile != .gmail,
-                  access.area == binding.area, principal.area != binding.area else { throw denied }
-            return
-        }
         // A View-only mail/Drive list never becomes a model tool. Agent
         // reads of those services use their own one-turn approval workflow.
         guard profile.apple, let basis = request.basis, access.local == basis.target.provider.isLocal,

@@ -495,7 +495,7 @@ extension MemoryWorkspaceAdapter {
     func probeMessageAddresses(_ id: UUID, access: WorkspaceReadAccess) throws -> [WorkspaceSource] {
         let state = access.state
         guard !access.local, let pin = access.request, pin.selection?.lookup == true,
-              !access.handoff, access.research == nil, access.kind == .message,
+              access.research == nil, access.kind == .message,
               access.frozen?["chat/\(id)"] != nil, pin.scope.chatID != id,
               let chat = state.app.chats.first(where: { $0.id == id && $0.archivedAt == nil }),
               !chat.messages.isEmpty, chat.messages.count.isMultiple(of:2),
@@ -557,7 +557,7 @@ extension MemoryWorkspaceAdapter {
         let state = access.state
         let id = chosen.chat
         guard !access.local, let pin = access.request, pin.selection?.chatBrowse?.chats.contains(chosen) == true,
-              !access.handoff, access.research == nil, access.kind == .message,
+              access.research == nil, access.kind == .message,
               access.frozen?["chat/\(id)"] != nil,
               let chat = state.app.chats.first(where: { $0.id == id && $0.archivedAt == nil }),
               let low = chat.messages.firstIndex(where: { $0.id == chosen.firstUser }),

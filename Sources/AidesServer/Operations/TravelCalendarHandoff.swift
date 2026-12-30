@@ -24,14 +24,13 @@ struct TravelCalendarHandoff {
                   let package = state.installed?[grant.component] else { return false }
             return authorized(package, id: component)
         }
-        guard matches.count == 1, let selected = matches.first else { throw AreaHandoffIntent.Issue.ambiguous }
+        guard matches.count == 1, let selected = matches.first else { throw ComponentAdapterError.denied }
         return try state.activeBinding(selected.id)
     }
 
-    init(intent: AreaHandoffIntent, request: ContextRequest, state: ServerState) throws {
-        let denied = AreaHandoffIntent.Issue.unavailable
-        guard case .addTravelEvent(let reference) = intent.action,
-              let area = request.scope.areaID, let target = intent.area, target != area,
+    init(reference: String, target: UUID, request: ContextRequest, state: ServerState) throws {
+        let denied = ComponentAdapterError.denied
+        guard let area = request.scope.areaID, target != area,
               let workspace = state.workspaceID, request.scope.workspaceID == workspace,
               request.scope.projectID == nil, request.selection?.workspaceSources?.isEmpty != false,
               request.basis?.target.provider.isLocal == true, request.handoffDigest == nil,
@@ -40,7 +39,7 @@ struct TravelCalendarHandoff {
         let travel = try Self.owner("travel", entry: "itinerary", area: area, in: state)
         guard request.basis?.epoch(for: travel) == state.componentEpoch(travel) else { throw denied }
         let (event, proofs) = try Self.confirmed(travel, in:state) { candidate in
-            candidate.reference == reference && candidate.description == intent.query
+            candidate.reference == reference
         }
         let calendar = try Self.owner("calendar", entry: "calendar", area: target, in: state)
         guard let definition = state.installed?[calendar.component]?.definition(calendar),
@@ -65,7 +64,7 @@ struct TravelCalendarHandoff {
 
     private static func confirmed(_ travel:ComponentBinding, in state:ServerState,
                                   accept:(TravelEvent) -> Bool) throws -> (TravelEvent, [String]) {
-        let denied = AreaHandoffIntent.Issue.unavailable
+        let denied = ComponentAdapterError.denied
         guard let package = state.installed?[travel.component],
               let operations = package.definition(travel)?["operations"]?.list else { throw denied }
         var proofs = [String]()

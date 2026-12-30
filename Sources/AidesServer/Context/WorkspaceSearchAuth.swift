@@ -44,7 +44,7 @@ struct WorkspaceSourceAuth {
 }
 
 extension ContextRequest {
-    /// The handoff grammar authenticates only the original instruction.
+    /// The stored transfer only covers its originally approved parameters.
     /// An old host may have closed the source and marked its amendments
     /// unapplied while the destination was still waiting for approval.
     var permitsOriginalHandoff: Bool {
@@ -81,37 +81,55 @@ extension ServerState {
         try WorkspaceAdapters.adapter(for: source).validate(source, in: self)
     }
 
-    func workspaceHandoffIntent(_ request: ContextRequest) throws -> AreaHandoffIntent {
-        guard context.requests[request.taskID]?.permitsOriginalHandoff == true,
-              request.basis?.blocksDiscovery != true, request.handoffDigest == nil, request.projectWork == nil, request.sensitiveReply == nil,
-              request.scope.workspaceID == workspaceID, request.basis?.workspaceRead != nil,
-              let work = runs.first(where: { $0.id == request.taskID && $0.handoffID == nil }),
+    /// Only a persisted typed transfer may be resumed. Verify the original
+    /// attempt and the object's frozen grant without interpreting its prose.
+    func validateHandoffSource(_ proposal: AreaHandoffProposal, for request: ContextRequest) throws {
+        let source = proposal.source
+        guard let pin = context.requests[proposal.taskID], pin.taskID == request.taskID,
+              pin.attemptID == proposal.attemptID, request.attemptID == proposal.attemptID,
+              pin.deviceID == proposal.device, pin.permitsOriginalHandoff,
+              pin.basis?.blocksDiscovery != true, pin.handoffDigest == nil,
+              pin.projectWork == nil, pin.sensitiveReply == nil,
+              pin.scope.workspaceID == workspaceID, pin.basis?.workspaceRead != nil,
+              pin.selection?.handoffChatID == proposal.targetChatID,
+              pin.selection?.workspaceSources?.isEmpty != false || pin.selection?.workspaceSources == [source],
+              source.kind == proposal.action.kind, source.area == proposal.targetAreaID,
+              source.area != pin.scope.areaID, source.project == proposal.projectID,
+              let work = runs.first(where: { $0.id == pin.taskID && $0.handoffID == nil }),
+              work.inputMessageID == proposal.origin,
               let chat = app.chats.first(where: { $0.id == work.chatID && $0.archivedAt == nil }),
-              request.accepts(try resolve(chat)),
-              let intent = try AreaHandoffIntent.parse(work.acceptedInput(in: chat, request: request).message.text,
-                                                       areas: app.areas),
-              request.basis?.target.provider.isLocal == true || [.record, .rule].contains(intent.action.kind)
+              pin.accepts(try resolve(chat)),
+              pin.basis?.target.provider.isLocal == true || [.record, .rule].contains(source.kind)
         else { throw OperationGateway.Denied() }
-        return intent
-    }
-
-    /// Host-only uniqueness checks may include local records even when the
-    /// model is remote. They never grant a read through the model gateway.
-    func validateHandoffSource(_ source: WorkspaceSource, for request: ContextRequest) throws {
-        let intent = try workspaceHandoffIntent(request)
-        if case .addTravelEvent = intent.action {
+        try requirePairedDevice(proposal.device)
+        _ = try work.acceptedInput(in: chat, request: pin)
+        if case .addTravelEvent(let reference) = proposal.action {
             // A create pin represents an empty slot, never a readable row.
             try WorkspaceSourceAuth(self).verify(source)
             try validateWorkspaceOwner(source)
-            guard try TravelCalendarHandoff(intent: intent, request: request, state: self).source == source else {
+            guard try TravelCalendarHandoff(reference: reference, target: proposal.targetAreaID, request: pin, state: self).source == source else {
                 throw OperationGateway.Denied()
             }
             return
         }
         try validateWorkspaceSource(source)
         let adapter = try WorkspaceAdapters.adapter(for: source)
-        guard intent.action.kind == source.kind, intent.area == nil || intent.area == source.area,
-              let frozen = request.basis?.workspaceRead?.frozen(for: adapter),
+        switch proposal.action {
+        case .markRead:
+            guard ExternalWorkspaceAdapter.isMail(source) else { throw OperationGateway.Denied() }
+        case .shiftEvent(let minutes):
+            guard (-720...720).contains(minutes), minutes != 0, source.binding != nil,
+                  source.generation != nil else { throw OperationGateway.Denied() }
+            _ = try RecordWorkspaceAdapter.calendarEvent(source, in: self)
+        case .rename:
+            let file = try WorkspaceFileGrant.resolve(source, in: self)
+            guard file.provider == .host,
+                  pin.deviceTurn?.target == nil || pin.deviceTurn?.target == file.target
+            else { throw OperationGateway.Denied() }
+        case .pauseRule: break
+        case .addTravelEvent: throw OperationGateway.Denied()
+        }
+        guard let frozen = pin.basis?.workspaceRead?.frozen(for: adapter),
               adapter.allows(source, frozen: frozen, in: self) else { throw OperationGateway.Denied() }
     }
 

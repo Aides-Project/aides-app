@@ -200,9 +200,7 @@ struct FileHandoff: Sendable {
             guard let old = pin.name, old == row["name"]?.stringValue, CloudBoundary.classify(old) != .credential,
                   let source = state.context.requests[record.sourceTaskID]
             else { throw ComponentAdapterError.denied }
-            let intent = try state.workspaceHandoffIntent(source)
-            guard intent.deictic ? source.selection?.workspaceSources == [record.proposal.source]
-                    : old.caseInsensitiveCompare(intent.query) == .orderedSame else { throw ComponentAdapterError.denied }
+            try state.validateHandoffSource(record.proposal, for: source)
             let context = FilePlanning.Scope(binding: binding.id, version: binding.version, resource: resource)
             var planning = FilePlanning()
             let page = try planning.project(.object(["items": .array([row]), "directory": directory]),

@@ -38,7 +38,7 @@ extension ExternalWorkspaceGrant {
         } else {
             // No source-Area user, task or device is manufactured. The
             // authenticated device may list its own registered data sources.
-            guard access.request == nil || access.handoff else { throw ComponentAdapterError.denied }
+            guard access.request == nil else { throw ComponentAdapterError.denied }
             let id = UUID()
             var fields: [String:CJ] = [
                 "workspaceID": .id(workspace), "requestID": .id(id), "action": .string("invoke"),
