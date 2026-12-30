@@ -167,7 +167,7 @@ struct RecallDirections {
             let namedFacts = direct.contains(/记忆|(?:已?保存(?:的|过的?)?|存储的|存下来?的|长期)(?:项目)?(?:偏好|事实|资料)|\b(?:memor(?:y|ies)|(?:saved|stored) (?:project )?(?:preferences?|facts?|notes?)|(?:facts?|preferences?|notes?) (?:saved|stored) (?:in|for) (?:the |our |my )?project)\b/)
             let exposure = direct.contains(/模型|输入|请求里|接收方|\b(?:model|input|prompt|recipient)\b/)
             let access = direct.contains(/(?:参考|查|读|看|使用|依据|交给|转给|展示|对外|传给)|\b(?:consult|show|pass|access|read|use|see|send|available|rely)\b/)
-            let refusal = boundary.objectsToAccess || direct.contains(/(?:不要|别|勿|不许|不能|不得|不用|不可)(?:再)?(?:让|给|转|传|交|发|展|读|查|看|用)|\b(?:may not|should not|cannot|must not|neither|do not|never|don['’]t|leave out)\b/)
+            let refusal = boundary.objectsToAccess || direct.contains(/(?:不要|别|勿|不许|不能|不得|不用|不可)(?:再)?(?:拿来|拿去|拿)?(?:让|给|转|传|交|发|展|读|查|看|用)|\b(?:may not|should not|cannot|must not|neither|do not|never|don['’]t|leave out)\b/)
             // A fronted source can be followed by a recipient-only clause
             // with an omitted direct object. Never carry a positive grant
             // across that boundary, or resolve through quoted content.
@@ -177,7 +177,7 @@ struct RecallDirections {
             // transmit a *grant* to another clause.
             let coordinated = namedChat && namedFacts
             let both = previous?.chat == true && previous?.facts == true &&
-                direct.contains(/(?:两个|两者|这两(?:个|类|项|种)|二者)都?|\b(?:both|either|neither)\b/)
+                direct.contains(/(?:两个|两者|这两(?:个|类|项|种)|二者|哪一?(?:种|样|项))都?|\b(?:both|either|neither)\b/)
             let deniedInput = direct.contains(/\b(?:do not|don['’]t|never|must not|cannot) (?:want (?:you|the model|the assistant) (?:to )?)?(?:pull|draw|use|read|consult|open|fetch|retrieve|access|see|using|reading|seeing|accessing|consulting|retrieving)\b/)
             if deniedInput && !namedChat && !namedFacts && !clause.contains("\u{fffc}"),
                direct.contains(/\b(?:either|both|neither)(?: of)? (?:these|those|the)(?: two)? (?:sources|places|inputs|collections)\b/) {
@@ -195,7 +195,14 @@ struct RecallDirections {
             // Until a reviewed selection can establish that interval, stop.
             let subset = direct.contains(/(?:最近|之前|前面|最后)[零一二两三四五六七八九十0-9]+轮|\b(?:last|latest|most recent) (?:one|two|three|four|five|six|\d+) (?:rounds?|turns?|messages?|exchanges?)\b/)
             let sole = direct.contains(/(?:只|仅)(?:把|从|能用|能看|可用|用|允许)|\b(?:only|solely|exclusively)\b/)
-            if boundary.limitedExchanges || (subset && sole && (access || exposure) && !refusal) {
+            // The quantity can qualify the material given to a model
+            // even when the user puts the receiver after the object.
+            // This is a veto on the default tail, never an instruction
+            // to select turns by count or to approve a conversation.
+            let delivery = direct.contains(/\b(?:share|show|give|pass|provide|forward|send|include|supply|feed)\b|(?:给|交给|转给|发给|传给)(?:它|模型|助手)/)
+            let bound = sole || direct.contains(/\b(?:just|exactly|at most|no more than)\b|(?:仅限|最多|不超过)/)
+            let scopedInput = bound && (access || exposure || delivery) || (delivery && exposure)
+            if boundary.limitedExchanges || (subset && scopedInput && !refusal) {
                 requiresRange = true
                 excludeSaved = true
                 excludePreferences = true
@@ -223,7 +230,7 @@ struct RecallDirections {
             // release with a direction about the layout of a result.
             let staysHere = direct.contains(/(?:禁止|不能|不许|不可|不得)(?:离开|离机|外发|出境)|(?:只能|只许|必须)?留在(?:这|本)|\b(?:off[- ]limits|must (?:remain|stay)|(?:may|must|can) not leave|cannot leave|keep .+ on this|none of .+ (?:may|can|should) leave)\b/)
             let noRead = direct.contains(/(?:禁(?:止|用)|不能|不许|不准|不可以|不可|不要|不得|请勿|别|一律不)(?:再)?(?:参考|查|读|看|使用|用|取|调取|翻|检索|传|交|发|带|将|把)|(?:排除|忽略)(?:在|掉)?|(?:这次|本次|本轮|这轮|暂时|先|都|一律)?不(?:再)?(?:读|查|取用|参考|翻看|看|使用)|\b(?:exclude|skip|disregard|without|ignore|no (?:conversation|chat|earlier|prior|past|previous)|(?:keep|leave) .+ out of|(?:do not|don['’]t|never) (?:look|read|search|retrieve|check|consult|include|send|forward|pass|share|use|rely|access))\b/)
-            let withheld = direct.contains(/(?:请)?(?:先)?放一边|不用(?:再)?(?:读|查|看|使用)|\b(?:leaving|keeping) .+ out of\b|^not (?:our |the |my )?/)
+            let withheld = direct.contains(/(?:请)?(?:先)?(?:放|搁)(?:到|在)?一边|不用(?:再)?(?:读|查|看|使用)|\b(?:leaving|keeping) .+ out of\b|^not (?:our |the |my )?/)
             // Correlative negation governs both objects of the same
             // input operation. It does not require a separate recipient.
             // A quote, a ban on saving, or an output-only omission does
