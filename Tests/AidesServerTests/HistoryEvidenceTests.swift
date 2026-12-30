@@ -73,7 +73,7 @@ struct HistoryEvidenceTests {
         let distractor = String(repeating: "普通包裹在干燥处存放，限温 18°C。\n", count: 90)
         var paragraphs = [distractor, distractor]
         paragraphs.insert(sentence, at: position)
-        let source = paragraphs.joined(separator: "\n")
+        let source = paragraphs.joined(separator: "\n").trimmingCharacters(in: .newlines)
         let seed = try await chat.reply(source, answer: "Seen.")
         try await shift(chat, 0)
         let (claim, base, plan) = try await search(chat, "LH-341 返程温度是多少？", queries: ["LH-341"])
