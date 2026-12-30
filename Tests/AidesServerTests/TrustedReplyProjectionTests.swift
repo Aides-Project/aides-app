@@ -101,17 +101,24 @@ struct TrustedReplyProjectionTests {
 }
 
 extension TrustedReplyProjectionTests {
-    @Test func actualStorageLookupCarriesItsOwnRevisionAndOperationIdentity() async throws {
+    enum StorageRead: CaseIterable, Sendable { case unselected, column, totals }
+
+    @Test(arguments: StorageRead.allCases)
+    func actualStorageLookupCarriesItsOwnRevisionAndOperationIdentity(_ scenario: StorageRead) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let library = root.appending(path: "fixture")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         try FileManager.default.copyItem(at: ComponentTests.library, to: library)
         let connector = #"""
-        {"datasets":[{"id":"counts","name":"Counts","version":1,"collections":[{"id":"rows","schema":{"type":"object"}}]}],
+        {"datasets":[{"id":"counts","name":"Counts","version":1,"collections":[{"id":"rows","schema":{
+           "type":"object","properties":{"day":{"type":"string"},"count":{"type":"integer"}}}}]}],
          "operations":[
            {"id":"list","name":"Check counts","input":{"type":"object"},"output":{"type":"object"},
             "execution":{"adapter":"storage","action":"list","collection":"rows"},
+            "effects":["read"],"availability":["agent","view"]},
+           {"id":"totals","name":"Daily totals","input":{"type":"object","properties":{"groupBy":{"type":"string"}}},
+            "output":{"type":"object"},"execution":{"adapter":"storage","action":"summary","collection":"rows","field":"count"},
             "effects":["read"],"availability":["agent","view"]}
          ]}
         """#
@@ -127,8 +134,9 @@ extension TrustedReplyProjectionTests {
         data.records["rows"] = [.object(["id":.string("private-id"), "day":.string("Monday"), "count":.number(17)])]
         state.components.datasets[data.id] = data
         state.components.settings[binding.id] = .object(["dataset": .id(data.id), "name": .string("Local fixture"),
-                                                          "operations": .array([.string("list")])])
+                                                          "operations": .array([.string("list"),.string("totals")])])
         var request = fixture.pin
+        if scenario != .unselected { request.selection?.approved = [binding.id] }
         request.basis = nil
         request.basisVersion = nil
         try request.freeze(work: fixture.work, model: fixture.model, in: state)
@@ -138,15 +146,38 @@ extension TrustedReplyProjectionTests {
         let base = try ChatContextPreparation.prepare(work: fixture.work, model: fixture.model, snapshot: state)
         var turn = try await TurnSession(request, latest: latest, work: fixture.work, model: fixture.model,
                                          registry: fixture.registry, base: base, componentStore: store)
-        _ = try turn.plan(.lookup, model: fixture.model)
-        let read = #"{"requests":[{"op":"read_operation","handle":"o1","input":{}}]}"#
-        _ = try await turn.evaluate(read, latest: latest)
+        if turn.needsLookup { _ = try turn.plan(.lookup, model: fixture.model) }
+        let offered = turn.offers.filter { $0.op == "read_operation" }
+        if scenario == .unselected {
+            #expect(offered.isEmpty)
+            let forged = #"{"requests":[{"op":"read_operation","handle":"o1","input":{}}]}"#
+            await #expect(throws: LookupFailure.self) { try await turn.evaluate(forged, latest: latest) }
+            #expect((await latest()).agentReceipts(request.taskID).isEmpty)
+            return
+        }
+        let title = scenario == .column ? "Check counts" : "Daily totals"
+        let handle = try #require(offered.first { $0.name.contains(title) }?.handle)
+        let read = scenario == .column
+            ? #"{"requests":[{"op":"read_operation","handle":"\#(handle)","column":"count","input":{}}]}"#
+            : #"{"requests":[{"op":"read_operation","handle":"\#(handle)","input":{"groupBy":"day"}}]}"#
+        let observed = try await turn.evaluate(read, latest: latest)
+        #expect(observed.gained && observed.verified == 1)
         var plan = try turn.plan(.reply, model: fixture.model)
         plan.selectPresentation(for: fixture.model)
         let key = try #require(plan.trace.sources.first { $0.location.id == binding.id }?.id)
         let projection = TrustedReplyProjection(claim: claim, plan: plan, state: await latest())
         let block = PresentationProposal.Block(id: "b1", kind: "chart", fallback: "Wrong title",
             payload: .object(["kind":.string("bar"), "title":.string("Wrong title")]), source: key)
+        let evidence = try #require(plan.input.blocks.first { $0.citation == key }?.text)
+        #expect(!evidence.contains("private-id"))
+        if scenario == .column {
+            // A single column remains citable but cannot supply a second axis.
+            let page = try ComponentJSONDocument.decode(Data(evidence.utf8), path: "column")
+            #expect(page["items"] == .array([.object(["count": .int(17)])]))
+            #expect(projection.resolve(.init(id:"b3", kind:"citation", fallback:"Counts", source:key)) != nil)
+            #expect(projection.attachment(block) == nil)
+            return
+        }
         let attachment = try #require(projection.attachment(block))
         #expect(try ChatChart.decode(attachment.data).points.first?.y == 17)
         #expect(!String(decoding: attachment.data, as: UTF8.self).contains("private-id"))

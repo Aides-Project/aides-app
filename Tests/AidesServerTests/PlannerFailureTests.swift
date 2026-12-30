@@ -22,12 +22,14 @@ struct PlannerFailureTests {
         let host = f.service.host
         let store = f.service.store
         let local = try await ReviewTestLibrary(root: f.root, store: store)
-        try await AgentScaleTests().install(1, enabled: 1, perPackage: 1, on: f, paged: true)
+        try await AgentScaleTests().install(1, enabled: 1, perPackage: 1, on: f, paged: true, titled: true)
         let registry = ComponentRegistry(workspace: host.directory)
         let docs = try await store.update { state -> [UUID] in
             if failure.afterRead {
                 let dataset = try #require(state.components.datasets.keys.first)
-                state.components.datasets[dataset]?.records["rows"] = (1...3).map { .object(["id": .string("water-\($0)")]) }
+                state.components.datasets[dataset]?.records["rows"] = (1...3).map {
+                    .object(["id": .string("private-row-\($0)"), "title": .string("water-\($0)")])
+                }
                 state.revise()
             }
             guard selected else { return [] }
@@ -60,17 +62,17 @@ struct PlannerFailureTests {
         _ = try await f.service.message(in: f.chat.id, input: input, deviceID: f.peer)
         let owner = try #require(try await store.claimQueuedReply())
         let wires = Mutex<[String]>([])
-        // A complete and exclusive first page should not need a second
-        // decision. A separate comparison still gets that opportunity.
-        let secondPlan = failure.afterRead && selected
+        // A page alone cannot establish that the requested work is complete.
+        // Test both malformed and duplicate follow-ups with and without documents.
+        let secondPlan = failure.afterRead
         let client = ModelClient(exchange: { _ in throw ModelExecutionError.unavailable },
             exchangeLines: { _, _ in throw ModelExecutionError.unavailable }, localGenerate: { request, _, _ in
                 let wire = try request.context.reviewableText()
                 let n = wires.withLock { $0.append(wire); return $0.count }
-                #expect(!wire.contains("Unselected-72"))
+                #expect(!wire.contains("Unselected-72") && !wire.contains("private-row-"))
                 func proposal() throws -> ModelOutput {
                     let offer = try #require(request.context.blocks.flatMap { $0.offers ?? [] }.first { $0.op == "read_operation" })
-                    let output = #"{"requests":[{"op":"read_operation","handle":"\#(offer.handle)","input":{"limit":2}}]}"#
+                    let output = #"{"requests":[{"op":"read_operation","handle":"\#(offer.handle)","column":"title","input":{"limit":2}}]}"#
                     return ModelOutput(text: output, inputTokens: 32, outputTokens: 8)
                 }
                 if n == 1 {
@@ -101,7 +103,11 @@ struct PlannerFailureTests {
                     #expect(row["binding"]?.uuid == book.id)
                     #expect(row["status"] == .string("excerpt"))
                     let preview = try #require(row["preview"]?.text)
-                    #expect(preview.contains("water-1") && preview.contains("water-2") && !preview.contains("water-3"))
+                    let page = try ComponentJSONDocument.decode(Data(preview.utf8), path: "receipt")
+                    #expect(page["items"] == .array([.object(["title": .string("water-1")]),
+                                                     .object(["title": .string("water-2")])]))
+                    #expect(page["total"] == .int(3) && page["partial"] == .bool(true))
+                    #expect(!preview.contains("private-row-") && !preview.contains("water-3"))
                     #expect(row["resultDigest"] == .string(LocalImport.digest(Data(preview.utf8))))
                 }
                 if n == 2, secondPlan {
@@ -114,8 +120,13 @@ struct PlannerFailureTests {
                 #expect(n == (secondPlan ? 3 : 2))
                 #expect(!wire.contains("untrusted-finish-837"))
                 #expect(request.context.blocks.allSatisfy { $0.offers == nil })
-                if !failure.afterRead || (secondPlan && failure == .malformedAfterRead) {
-                    #expect(request.context.blocks.contains { $0.kind == .progress && $0.label == "Lookup status" })
+                let gaps = request.context.blocks.filter { $0.kind == .progress && $0.label == "Lookup status" }
+                if failure == .stop {
+                    // An explicit stop before any read is neither an error nor an empty result.
+                    #expect(gaps.isEmpty && receipts.isEmpty)
+                    #expect(request.context.blocks.filter { $0.kind == .reference }.count == (selected ? 2 : 0))
+                } else if !failure.afterRead || failure == .malformedAfterRead {
+                    #expect(gaps.count == 1 && gaps.first?.text.contains("Lookup incomplete.") == true)
                 }
                 #expect(wire.contains("water-1") == failure.afterRead && wire.contains("water-2") == failure.afterRead)
                 #expect(!wire.contains("water-3"))
