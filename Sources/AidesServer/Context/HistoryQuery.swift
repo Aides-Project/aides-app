@@ -9,8 +9,6 @@ struct HistoryQuery: Sendable {
         literal = query.utf8.count <= 4096 ? query.trimmingCharacters(in: .whitespacesAndNewlines) : ""
     }
 
-    var searchTerms: [String] { literal.isEmpty ? [] : [literal] }
-
     func score(_ text: String) -> Int {
         guard !literal.isEmpty else { return 0 }
         return text.range(of: literal, options: [.literal, .caseInsensitive]) == nil ? 0 : 1
