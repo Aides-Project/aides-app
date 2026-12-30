@@ -10,7 +10,7 @@ import Vapor
 /// Never turn the fixture's free-form responses into network or shell requests.
 struct AgentToolReplayTests {
     enum Route: String, Codable, Sendable { case subscription, api, local }
-    enum Event: String, Codable, Sendable { case peerProof, spentProof, revokeFirst, cancelSecond }
+    enum Event: String, Codable, Sendable { case peerProof, spentProof, revokeFirst, cancelSecond, approve, deny }
     private enum Invalid: Error { case fixture, route, grant, transport, script, ledger }
     private struct Story: Codable, Sendable {
         let route: Route
@@ -19,6 +19,13 @@ struct AgentToolReplayTests {
         let terminal: Bool
         let scripts: [String]?
         var event: Event? = nil
+    }
+
+    private struct Review: Encodable, Sendable {
+        let action: String
+        let valueSHA256: String
+        let offset: Int?
+        let allow: Bool
     }
 
     private struct Report: Encodable {
@@ -30,6 +37,7 @@ struct AgentToolReplayTests {
         var answer: String?
         var peerAnswer: String?
         var phases = [String]()
+        var reviews = [Review]()
         var frames = [String]()
         var calls = [String]()
         var received = 0
@@ -107,7 +115,7 @@ struct AgentToolReplayTests {
 
         func next(_ body: Data) async throws -> ProbeExchange.Proposal {
             let step = frames.count
-            guard step < 4 else { throw Invalid.transport }
+            guard step < 7 else { throw Invalid.transport }
             frames.append(LocalImport.digest(body))
             if let scripts = io.scripts, !scripts.indices.contains(step) { throw Invalid.script }
             let proposal = try await ProbeExchange.exchange(data: body, request: io.file(step, "request"),
@@ -161,6 +169,37 @@ struct AgentToolReplayTests {
             }
             return profile
         }
+    }
+
+    // No model-supplied proof. Drive the same pending action and one-shot
+    // host decision as the desktop. Record only the action and value digest.
+    private static func review(_ story: Story, service: AidesService, task: UUID, owner: UUID,
+                               offer: AgentToolOffer, model: UUID) async throws -> [Review] {
+        guard story.web && story.terminal else { return [] }
+        var decisions = [Review]()
+        var seen = Set<UUID>()
+        let allow = story.event == .approve
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(80))
+            guard !Task.isCancelled else { break }
+            do {
+                let state = try await service.reviewToolAction(task: task, device: owner, decision: nil)
+                guard let pending = state.pending else { continue }
+                guard pending.task == task, pending.offer == offer, pending.modelID == model,
+                      seen.insert(pending.id).inserted else { throw Invalid.grant }
+                let proof = try service.host.createDesktopProof(workspace: offer.workspace, device: owner)
+                _ = try await service.reviewToolAction(task: task, device: owner,
+                    decision: .init(id: pending.id, allow: allow, proof: proof))
+                decisions.append(Review(action: pending.action,
+                    valueSHA256: LocalImport.digest(Data(pending.value.utf8)), offset: pending.offset, allow: allow))
+            } catch {
+                let status = await service.store.snapshot().runs.first { $0.id == task }?.status
+                if status?.isTerminal == true || Task.isCancelled { break }
+                _ = try? await service.cancelTask(task, deviceID: owner)
+                throw error
+            }
+        }
+        return decisions
     }
 
     private func run(_ story: Story, folder: URL) async throws -> Report {
@@ -232,11 +271,16 @@ struct AgentToolReplayTests {
                                    localModels: service.localModels, client: client)
         let runtime = AgentRuntime(claim, gateway: gateway, notifications: ReplyNotifications(),
             registry: .init(workspace: host.directory), useLoop: true, web: tools, terminal: tools)
+        let review = Task {
+            try await Self.review(story, service: service, task: task, owner: owner, offer: offer, model: profile.id)
+        }
         let status = await ModelClient.$stubReceiver.withValue({ request in
             guard story.route == .local else { throw Invalid.transport }
             return try await receiver.local(request)
         }) { await runtime.run() }
+        review.cancel()
         await receiver.onProposal(nil)
+        report.reviews = try await review.value
         let state = await service.store.snapshot()
         let progress = try await service.taskProgress(task, after: 0, deviceID: peer)
         let calls = state.context.calls.values.filter { $0.taskID == task && $0.dispatchedAt != nil }
@@ -364,6 +408,41 @@ struct AgentToolReplayTests {
             #expect(bodies[0].contains("search_web") == web)
             #expect(bodies[0].contains("terminal_start") != web)
             #expect(result.actions.isEmpty)
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func webThenTerminalRequiresApprovalForEachAction(_ allow: Bool) async throws {
+        var steps = [#"{"action":"search_web","query":"palette"}"#,
+                     #"{"action":"terminal_start","command":"read colour"}"#]
+        if allow { steps.append(#"{"action":"terminal_write","session":"T1","input":"blue\n"}"#) }
+        steps.append("Done.")
+        let story = Story(route: .subscription, ask: "Search for a palette and enter the colour in the terminal.",
+            web: true, terminal: true, scripts: steps, event: allow ? .approve : .deny)
+        try await check(story) { result, _ in
+            let reviewed = allow ? ["terminal_start", "terminal_write"] : ["terminal_start"]
+            #expect(result.reviews.map(\.action) == reviewed)
+            #expect(result.reviews.allSatisfy { $0.allow == allow })
+            #expect(result.actions == (allow ? ["search_web"] + reviewed : ["search_web"]))
+            if allow { #expect(result.stage == "complete") }
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func terminalThenWebRequiresApprovalForEachAction(_ allow: Bool) async throws {
+        var steps = [#"{"action":"terminal_start","command":"read colour"}"#,
+                     #"{"action":"terminal_stop","session":"T1"}"#,
+                     #"{"action":"search_web","query":"palette"}"#]
+        if allow { steps.append(#"{"action":"open_url","url":"https://example.org/synthetic","offset":0}"#) }
+        steps.append("Done.")
+        let story = Story(route: .api, ask: "Check the terminal first and then find the palette online.",
+            web: true, terminal: true, scripts: steps, event: allow ? .approve : .deny)
+        try await check(story) { result, _ in
+            let reviewed = allow ? ["search_web", "open_url"] : ["search_web"]
+            #expect(result.reviews.map(\.action) == reviewed)
+            #expect(result.reviews.allSatisfy { $0.allow == allow })
+            #expect(result.actions == ["terminal_start", "terminal_stop"] + (allow ? reviewed : []))
+            if allow { #expect(result.stage == "complete") }
         }
     }
 

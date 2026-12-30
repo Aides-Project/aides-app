@@ -58,10 +58,14 @@ One optional `event` can be added to a synthetic case.
 
 | Event | Intervention | Expected result |
 | --- | --- | --- |
+| `approve` | The synthetic host owner approves each pending cross-tool action using a fresh proof | Each approved call can reach its fake provider |
+| `deny` | The owner declines each pending cross-tool action | No declined action reaches a provider |
 | `spentProof` | Reuse the proof consumed by host registration | No task or request |
 | `peerProof` | Bind the proof to a different paired device | No task or request |
 | `revokeFirst` | The peer revokes the host device while the first proposal is in flight | No action or later frame |
 | `cancelSecond` | The owner cancels the task while its second proposal is in flight | The first action may have run. No second action or later frame |
+
+With both grants selected, approval applies to an individual requested action. For example, follow the search with a terminal start and then a terminal write. `event:"approve"` simulates two decisions, each with its own host-issued ID. With `event:"deny"`, supply a direct reply after the declined action. Omitting the event also declines any pending cross-tool action. Compare `reviews` with `actions` in the report. Each review records the action, the SHA-256 of the proposed value, any offset and the owner's decision.
 
 The in-flight controls use the real service methods. Compare `committedStatus` in the paired task ledger with `status` from the runner. The two proof controls apply to turns with a tool selection. The cancellation control needs two dispatched frames. The terminal example supplies both.
 
@@ -76,6 +80,6 @@ python3 -B "$T" respond --out "$D/live" --step 0 --request-sha256 "$REQUEST_HASH
   --text-file "$D/proposal.txt" --input-tokens 20 --output-tokens 8
 ```
 
-Repeat for each new request. Steps start at zero. Each accepts one raw assistant string bound to its request digest. Only the injected assistant's response text should be provided. Scripted usage is 11 input and 7 output tokens per frame. Hand-entered usage is supplied by the reviewer.
+Repeat for each new request. Steps start at zero. Each accepts one raw assistant string bound to its request digest. The ceiling is six actions followed by one answer. Only the injected assistant's response text should be provided. Scripted usage is 11 input and 7 output tokens per frame. Hand-entered usage is supplied by the reviewer.
 
 The script verifies all captured request and proposal digests. A successful process can record an intentional rejection. In `result.json`, check `stage`, `status`, `rejection`, `tasks`, ordered provider calls and received counts. `actions` records calls reaching the provider fixtures, including denied or failed attempts. Verify actual passages in the following request and final `answer` and `peerAnswer` separately. The fake actions establish plumbing and authorization behavior only.

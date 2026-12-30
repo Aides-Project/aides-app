@@ -16,17 +16,19 @@ def load_case(path):
     data = read(path, 256 * 1024)
     case = json.loads(data, object_pairs_hook=unique_keys)
     if (not isinstance(case, dict) or set(case) - {"ask", "route", "web", "terminal", "scripts", "event"}
-            or ("event" in case and case["event"] not in ("peerProof", "spentProof", "revokeFirst", "cancelSecond"))
+            or ("event" in case and case["event"] not in ("peerProof", "spentProof", "revokeFirst", "cancelSecond", "approve", "deny"))
             or case.get("route") not in ("local", "api", "subscription")
             or type(case.get("web")) is not bool or type(case.get("terminal")) is not bool
             or not isinstance(case.get("ask"), str) or not case["ask"].strip()
             or len(case["ask"].encode()) > 20_000):
         raise SystemExit("Expected a synthetic question, route, web and terminal flags.")
+    if case.get("event") in ("approve", "deny") and not (case["web"] and case["terminal"]):
+        raise SystemExit("A cross-tool review needs both synthetic grants.")
     if "scripts" in case:
         scripts = case["scripts"]
-        if (not isinstance(scripts, list) or not 1 <= len(scripts) <= 4
+        if (not isinstance(scripts, list) or not 1 <= len(scripts) <= 7
                 or not all(isinstance(t, str) and t.strip() and len(t.encode()) <= 32768 for t in scripts)):
-            raise SystemExit("Provide one to four raw assistant strings, or omit scripts to pause.")
+            raise SystemExit("Provide one to seven raw assistant strings, or omit scripts to pause.")
     return data
 
 
@@ -62,7 +64,7 @@ def launch(args):
         if expected != sha256(actual).hexdigest() or response["requestSHA256"] != expected:
             raise SystemExit("A request or corresponding proposal changed.")
     print(json.dumps(dict(stage=result["stage"], status=result.get("status"), rejection=result.get("rejection"),
-                          actions=result["actions"], frames=len(result["frames"]), received=result["received"],
+                          actions=result["actions"], reviews=len(result["reviews"]), frames=len(result["frames"]), received=result["received"],
                           tasks=result["tasks"]), sort_keys=True))
 
 
@@ -79,7 +81,7 @@ def main():
     reply = modes.add_parser("respond", help="Submit one file of assistant text to this exact paused request.")
     reply.set_defaults(action=respond)
     reply.add_argument("--out", required=True, type=Path)
-    reply.add_argument("--step", required=True, choices=["0", "1", "2", "3"])
+    reply.add_argument("--step", required=True, choices=list("0123456"))
     reply.add_argument("--request-sha256", required=True)
     reply.add_argument("--text-file", required=True, type=Path)
     reply.add_argument("--input-tokens", type=int, default=0)
