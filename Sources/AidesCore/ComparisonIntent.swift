@@ -5,6 +5,11 @@ import Foundation
 package enum ComparisonIntent {
     package enum Decision { case clear, decline, clarify }
 
+    // Reuse only the two constant patterns. Each scope and dispatch
+    // still checks the current text from scratch, in the original order.
+    private static let refusalPattern = try? NSRegularExpression(pattern: refusal)
+    private static let ambiguousPattern = try? NSRegularExpression(pattern: ambiguous)
+
     package static func declined(_ raw: String) -> Bool { decision(raw) != .clear }
 
     package static func decision(_ raw: String, directText: ((String) -> String)? = nil, extraVeto: ((String) -> Bool)? = nil) -> Decision {
@@ -15,6 +20,9 @@ package enum ComparisonIntent {
             .replacingOccurrences(of: #"[‐‑–]"#, with: "-", options: .regularExpression)
         let direct = directText?(text) ?? text.replacingOccurrences(
             of: CloudDeliveryRestriction.quotedMaterialPattern, with: " \u{fffc} ", options: .regularExpression)
+        guard let refusalPattern, let ambiguousPattern else { return .clarify }
+        let assignment = /\b(?:ask|have|use|assign|let|give|delegate)\b.{0,90}\b(?:assistants?|helpers?|sub[- ]?agents?)\b/
+        let additional = /(?:no need to|do not|don't|never) delegate (?:anything else|any other (?:tasks?|work)|more work)/
         var previousAssignment = false
         var decision: Decision = .clear
         for part in direct.split(whereSeparator: { $0.isNewline || ",。.!?;".contains($0) }) {
@@ -23,16 +31,16 @@ package enum ComparisonIntent {
             if extraVeto?(clause) == true { return .decline }
             // An instruction about additional work only qualifies an
             // earlier assignment. It can never supply permission.
-            if previousAssignment && clause.wholeMatch(of:
-                /(?:no need to|do not|don't|never) delegate (?:anything else|any other (?:tasks?|work)|more work)/) != nil {
+            if previousAssignment && clause.wholeMatch(of: additional) != nil {
                 continue
             }
             // An assistant can be the subject of a prohibited external act.
             // Mask only that predicate, then check the rest for a separate veto.
             let remaining = clause.replacingOccurrences(of: actionBan, with: " ", options: .regularExpression)
-            if remaining.range(of: refusal, options: .regularExpression) != nil { return .decline }
-            if remaining.range(of: ambiguous, options: .regularExpression) != nil { decision = .clarify }
-            if clause.contains(/\b(?:ask|have|use|assign|let|give|delegate)\b.{0,90}\b(?:assistants?|helpers?|sub[- ]?agents?)\b/) {
+            let range = NSRange(remaining.startIndex..., in: remaining)
+            if refusalPattern.firstMatch(in: remaining, range: range) != nil { return .decline }
+            if ambiguousPattern.firstMatch(in: remaining, range: range) != nil { decision = .clarify }
+            if clause.contains(assignment) {
                 previousAssignment = true
             }
         }
