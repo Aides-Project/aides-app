@@ -205,10 +205,10 @@ struct SubagentRaceRegressionTests {
                     try #require(sent.count == (duringCoordination ? 3 : 2))
                     do {
                         try await f.sendFollowUp(to: claim, mode: .steer,
-                            "Before the writer gets the draft, redact this note. PrivateMemoQ9.")
-                        Issue.record("A paired device introduced a restricted update.")
+                            "PrivateMemoQ9" + String(repeating: "x", count: 70_000))
+                        Issue.record("A paired device introduced an oversized update.")
                     } catch let denied as Abort {
-                        try #require(denied.status == .badRequest && denied.reason == TurnOmission.audienceNotice)
+                        try #require((400..<500).contains(denied.status.code))
                     }
                     let current = await store.snapshot()
                     #expect(current.context.requests[claim.run.id]?.steering.sequence == 0)

@@ -162,7 +162,7 @@ struct SubagentGrantTests {
 }
 
 extension SubagentGrantTests {
-    @Test func recipientLimitsApplyToEligibleTeamsOnBothRoutes() throws {
+    @Test func onlyCurrentExplicitReviewAllowsSharingOnBothRoutes() throws {
         for cloud in [false, true] {
             var fixture = GrantFixture(cloud: cloud)
             let team = fixture.selection()
@@ -171,12 +171,12 @@ extension SubagentGrantTests {
                 "助手拿到的输入不能含这串标记。", "Blank out my memo in the planning prompt."
             ] {
                 var fresh = fixture
-                do {
-                    _ = try fresh.admit(team, text: text)
-                    Issue.record("A restricted question obtained a team grant.")
-                } catch let denial as Abort {
-                    #expect(denial.status == .badRequest && denial.reason == TurnOmission.audienceNotice)
-                }
+                let pin = try fresh.admit(team, text: text)
+                #expect(pin.permitsSubagents)
+                var revoked = pin
+                revoked.needsNewApproval = true
+                #expect(!revoked.permitsSubagents)
+                #expect(throws: (any Error).self) { try pin.checkTeamInput(text + "!", local: !cloud) }
                 #expect(fresh.state.context.calls.isEmpty)
             }
             let shared = try fixture.admit(team, text: "One checker only checks price and the other checks delivery.")
@@ -230,13 +230,7 @@ extension SubagentGrantTests {
                 pin.selection = choice
             }
             old.runs.append(run)
-            // freeze constructs the complete immutable basis before its final
-            // audience gate. Recreate exactly the marker a previous host wrote.
-            do { try pin.freeze(work: run, model: model, in: old) }
-            catch let refusal as Abort {
-                try #require(example == .oldTeam || example == .missingVersion)
-                try #require(refusal.status == .badRequest && refusal.reason == TurnOmission.audienceNotice)
-            }
+            try pin.freeze(work: run, model: model, in: old)
             if example == .oldTeam { pin.basis?.subagentVersion = SubagentGrant.version }
             if example == .missingVersion { pin.basis?.subagentVersion = nil }
             try #require(pin.basis != nil)
@@ -273,17 +267,8 @@ extension SubagentGrantTests {
                                         attemptID: claim.owner.attemptID)).incorporating(restored.steering, model: model)
                 #expect(plan.input.userUpdates.count == (updating ? 1 : 0))
                 var policy = DispatchPolicy(claim: claim, model: model, plan: plan, registry: ComponentRegistry(workspace: root))
-                if example == .oldTeam || example == .restrictedUpdate {
-                    do {
-                        try policy.validate(state)
-                        Issue.record("A restricted local team input reached dispatch.")
-                    } catch let denied as ApprovalExpired {
-                        #expect(denied.errorDescription == TurnOmission.audienceNotice)
-                    }
-                } else {
-                    try policy.validate(state)
-                }
-                if !marked && purpose == .lookup {
+                try policy.validate(state)
+                if purpose == .lookup {
                     policy.lookupDeadline = .now + .seconds(10)
                     policy.subagentSource = "message"
                     policy.subagent = .init(id: UUID(), round: 1, digest: String(repeating: "a", count: 64))

@@ -9,14 +9,13 @@ import Testing
 struct ComparisonGuidanceTests {
     @Test func sourceWordsCannotTurnAnOrdinaryDraftIntoAComparison() {
         let evidence = "\n方案甲：比较配送时间，送货费 80 元。\n方案乙：Which option costs less? 60 元。"
-        #expect(ComparisonGuidance.requested(in: "比较两份报价，哪家符合要求？" + evidence))
-        #expect(ComparisonGuidance.requested(in: "Which offer will work?" + evidence))
-        for other in ["", "请照录这两段。", "原样引用以下两份，不要比较。", "翻译「比较两种方案」。",
+        for other in ["比较两份报价，哪家符合要求？", "Which offer will work?", "", "请照录这两段。", "原样引用以下两份，不要比较。", "翻译「比较两种方案」。",
                       "Translate the two offers.", "Copy the comparison verbatim.",
                       "请按条列出两个价格。", "Do not compare. Return both titles."] {
-            #expect(!ComparisonGuidance.requested(in: other + evidence))
+            #expect(ComparisonLayout.permitsWholeReview(other + evidence))
+            #expect(ComparisonDraft.inline(other + evidence) == nil)
         }
-        #expect(!ComparisonGuidance.requested(in: "Which option costs less?"))
+        #expect(ComparisonLayout.permitsWholeReview("Which option costs less?"))
     }
 
     enum Request: CaseIterable, Sendable {
@@ -46,7 +45,7 @@ struct ComparisonGuidanceTests {
             billing: .openai, noLookup: true) { data, _ in
             let fields = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
             let rules = try #require(fields["instructions"] as? String)
-            #expect(rules.contains(ComparisonGuidance.answer) == (request == .decide))
+            #expect(!rules.contains(ComparisonGuidance.answer) && !rules.contains(ComparisonGuidance.briefAnswer))
             #expect(!rules.contains("Read-only subagent"))
             #expect(fields["max_output_tokens"] as? Int == ContextPurpose.reply.outputLimit)
             let input = try #require(fields["input"] as? [[String: Any]])
@@ -71,7 +70,7 @@ struct ComparisonGuidanceTests {
             clock: .init(), noLookup: true, subscriptionWindow: 4096, messageOnly: messageOnly) { data, _ in
             let fields = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
             let rules = try #require(fields["instructions"] as? String)
-            #expect(rules.contains(last.isEmpty ? ComparisonGuidance.answer : ComparisonGuidance.briefAnswer))
+            #expect(!rules.contains(ComparisonGuidance.answer) && !rules.contains(ComparisonGuidance.briefAnswer))
             let input = try #require(fields["input"] as? [[String: Any]])
             try #require(input.count == 1 && input[0]["role"] as? String == "user")
             if messageOnly {

@@ -24,7 +24,7 @@ struct SubagentLocalTests {
             let closing = "Compare the proportions sold and identify which branch performed better. Show the original fractions and percentages rounded to the nearest whole percent."
             if self == .documents { return [opening, closing].joined(separator: "\n") }
             return ([opening, closing, "Use BaseA.", "Use BaseB.", "Use FormatQ.", "WithheldZ."]
-                + SubagentLocalTests.records).joined(separator: "\n")
+                + ["I1: " + SubagentLocalTests.records[0], "I2: " + SubagentLocalTests.records[1]]).joined(separator: "\n")
         }
 
         func reviewed() throws -> ComparisonDelivery? {
@@ -249,7 +249,7 @@ struct SubagentLocalTests {
         let delivery = try scenario.reviewed()
         choice.delivery = delivery
         if scenario == .documents {
-            try #require(ComparisonDraft.inline(scenario.question) == nil)
+            try #require(ComparisonLayout.permitsWholeReview(scenario.question))
             choice.documents = documents
             choice.approved = documents
             choice.sharedSubagentInput = SharedSubagentInput(scenario.question)
@@ -278,7 +278,6 @@ struct SubagentLocalTests {
         }
         let text = delivery?.question(for: .answer) ?? scenario.question
         if scenario != .greeting { try #require(text.utf8.count > 240) }
-        if scenario == .localDestination || scenario == .documents { #expect(CloudDeliveryRestriction.applies(to: text)) }
         let input = message(text, selection: scenario.approved || scenario == .lookupOnly ? choice : nil)
         if delivery != nil {
             #expect(!String(decoding: try AppJSON.encoder().encode(input), as: UTF8.self).contains("WithheldZ"))

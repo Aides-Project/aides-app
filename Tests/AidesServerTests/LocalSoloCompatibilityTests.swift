@@ -88,7 +88,6 @@ struct LocalSoloCompatibilityTests {
             let file = ChatFileAttachment(name: "hours.txt", text: "Doors open at 6 pm. OpeningX73.")
             let prompt = "Write a brief invitation to our exhibition including the gallery and entrance."
             let text = scenario == .onDevice ? "只在本机处理。" + prompt : prompt
-            if scenario == .onDevice { #expect(CloudDeliveryRestriction.applies(to: text)) }
             var input = message(text, file: scenario == .attachment ? file : nil)
             var selection = TurnSelection(revision: try #require(ready.contextRevision))
             selection.modelID = model.id
