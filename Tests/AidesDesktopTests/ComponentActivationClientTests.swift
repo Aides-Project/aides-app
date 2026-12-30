@@ -21,6 +21,7 @@ struct ComponentActivationClientTests {
         var dropped = false
         var receiptOffline = false
         var membershipOnly = false
+        var retired = false
         var areaEnabled = true
         var restrictions: JSON?
         var receiptGeneration: UUID?
@@ -42,6 +43,8 @@ struct ComponentActivationClientTests {
                 "manifest": .object(["version": .string("1.3.0"), "name": .string("Calendar"),
                     "connectors": .array(membershipOnly ? [] : [.object(["id": .string("calendar")])])])
             ]).updating("pausedComponentAreas", restrictions)
+                .updating("ownerID", retired ? .number(368857922) : nil)
+                .updating("repositoryID", retired ? .number(1499018457) : nil)
         }
         var target: ComponentSetupTarget { ComponentSetupTarget(item, device: device, reset: 1)! }
         var connector: JSON {
@@ -173,6 +176,56 @@ struct ComponentActivationClientTests {
         }
         #expect(host.calls.filter { $0 == "activate" } == ["activate"])
         #expect(!host.calls.contains("join"))
+    }
+
+    @Test func retiredReceiptReopensReadOnlyAndNeverRecreatesRevokedAccess() async throws {
+        for revoked in [false, true] {
+            let host = Host()
+            host.retired = true
+            let (workspace, area) = joining(host)
+            // The older desktop already submitted this request. Nothing in
+            // the current desktop is allowed to recreate or resubmit it.
+            let fields: ComponentClient.Payload = [
+                "workspaceID": .string(host.workspace.uuidString), "area": .string(host.area.uuidString),
+                "installation": .string(host.installation.uuidString), "generation": .string(host.generation.uuidString),
+                "version": .string("1.3.0"), "digest": .string(String(repeating: "d", count: 64)),
+                "activationVersion": .number(1), "requestID": .string(UUID().uuidString), "revision": .number(36)
+            ]
+            host.committed = .object(fields)
+            host.receipt = JSON.object(fields).updating("revision", .number(37))
+                .updating("bindings", .array([host.connector.updating("change", .string("created"))]))
+                .updating("datasets", .array([.string(host.dataset.uuidString)])).updating("pending", .array([]))
+            let suite = "AidesRetiredReceipt." + UUID().uuidString
+            let store = try #require(UserDefaults(suiteName: suite))
+            defer { store.removePersistentDomain(forName: suite) }
+            let initial = host.makeClient()
+            await initial.refresh()
+            let original = try #require(AreaComponentActivation(workspace: workspace, area: area, client: initial,
+                                                               item: host.item, store: store))
+            try original.journal.save(fields)
+            initial.invalidate()
+            if revoked {
+                host.mismatched = true
+                host.revision += 1
+            }
+            let client = host.makeClient()
+            await client.refresh()
+            #expect(!client.permitsActivation(host.item, intent: .object([:])))
+            let action = try #require(AreaComponentActivation(workspace: workspace, area: area, client: client,
+                                                            item: host.item, store: store))
+            #expect(action.journal.hasPending && action.current != nil)
+            if revoked {
+                await #expect(throws: ComponentActivationError.self) { try await action.reconcile() }
+                #expect(client.bindings.isEmpty)
+            } else {
+                let checked = try await action.reconcile()
+                #expect(checked && client.bindings == [host.connector])
+            }
+            #expect(!action.journal.hasPending)
+            let repeated = try await action.reconcile()
+            #expect(!repeated)
+            #expect(host.calls == ["catalog", "catalog", "activationReceipt", "catalog"])
+        }
     }
 
     @Test func areaJoinRecoversOnlyTheOriginalReceiptEvenAfterCatalogShowsMembership() async throws {
