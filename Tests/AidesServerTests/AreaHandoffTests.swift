@@ -2,6 +2,7 @@
 import AidesCore
 import Foundation
 import Testing
+import Vapor
 @testable import AidesServer
 
 private final class HandoffRunnerBundle: NSObject {}
@@ -188,7 +189,15 @@ struct AreaHandoffTests {
         try #require(await resumed.run() == .completed)
         // Lost response: replay the original submission and decision. Neither
         // is permission to enqueue a new operation or reuse a stale source.
-        _ = try await service.message(in: chat.id, input: input, deviceID: sender)
+        // The receipt is bound to the explicit change endpoint. A bare
+        // message must not reinterpret it as a general-purpose reference.
+        do {
+            _ = try await service.message(in: chat.id, input: input, deviceID: sender)
+            Issue.record("An ordinary message accepted a signed Area change")
+        } catch let rejection as Abort {
+            #expect(rejection.status == .badRequest)
+        }
+        _ = try await service.message(in: chat.id, input: input, deviceID: sender, areaChangeRoute: true)
         await #expect(throws: (any Error).self) { _ = try await service.decide(task, input: vote, device: third) }
         let changes = try await service.changes(after: cursor, deviceID: sender, timeout: .zero)
         #expect(changes.commits.last?.invalidate == true)
