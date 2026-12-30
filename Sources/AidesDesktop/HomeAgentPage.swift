@@ -307,7 +307,7 @@ struct HomeAgentPage: View {
     @ViewBuilder private func overview(_ snapshot: HomeAgentSnapshot) -> some View {
         if let end = snapshot.settings.pausedUntil {
             SettingsActions {
-                Text(L10n.text("Paused until \(HomeAgentCopy.date(end))"))
+                Text(L10n.text("Suggestions paused until \(HomeAgentCopy.date(end))"))
                 Button(L10n.text("Resume now")) { pause(snapshot, until: nil) }
             }
         }
@@ -606,10 +606,18 @@ struct HomeAgentPage: View {
         }
     }
 
+    /// A previous task list is a conversation, not an item binding. The
+    /// status menu and scope controls issue separate structured requests.
+    private func canAsk(_ snapshot: HomeAgentSnapshot) -> Bool {
+        !checking && workspace.acceptsCurrentInput && snapshot.settings.enabled &&
+            reading.valid(in: snapshot) && reading.conversation(in: snapshot)?.archived != true &&
+            (snapshot.modelAvailable || reading.item(in: snapshot) != nil)
+    }
+
     private func composer(_ snapshot: HomeAgentSnapshot, hasItems: Bool) -> some View {
         let destination = reading.target
         let current = reading.valid(in: snapshot)
-        let allowed = !checking && current && workspace.acceptsCurrentInput && !sending && !reading.draft.trimmed.isEmpty
+        let allowed = canAsk(snapshot) && !sending && !reading.draft.trimmed.isEmpty
         return ChatComposerCard(focused: focus.isFocused) {
             if selected {
                 HStack {
@@ -656,8 +664,9 @@ struct HomeAgentPage: View {
                     } icon: { Image(systemName: "desktopcomputer") }
                     .desktopUIFont(.callout)
                     .foregroundStyle(palette.secondary.color)
-                    if !snapshot.modelAvailable {
+                    if !checking && !snapshot.modelAvailable {
                         Button(L10n.text("Choose model"), action: settings).desktopLink()
+                            .accessibilityIdentifier("home-agent-choose-model")
                     }
                     Spacer(minLength: 2)
                     sendControl(destination, allowed: allowed)
@@ -667,6 +676,7 @@ struct HomeAgentPage: View {
     }
 
     private func modelHint(_ snapshot: HomeAgentSnapshot, hasItems: Bool, current: Bool) -> String {
+        if checking { return L10n.text("Checking the workspace…") }
         guard current, workspace.acceptsCurrentInput else { return L10n.text("Model unavailable") }
         if reading.item(in: snapshot) != nil {
             return L10n.text("Without a model, Home can only show this item’s status.")
@@ -678,7 +688,7 @@ struct HomeAgentPage: View {
     }
 
     private func prompt(_ snapshot: HomeAgentSnapshot, current: Bool) -> String {
-        guard current, workspace.acceptsCurrentInput else { return L10n.text("Keep writing your draft…") }
+        guard !checking, current, workspace.acceptsCurrentInput else { return L10n.text("Keep writing your draft…") }
         if reading.item(in: snapshot) != nil {
             return snapshot.modelAvailable ? L10n.text("Ask a follow-up…") : L10n.text("Check this item’s status…")
         }
@@ -840,9 +850,10 @@ private extension HomeAgentPage {
     }
 
     func submit(_ destination: HomeAgentReading.Target) {
-        guard mounted, !covered, !checking, !sending, !reading.research.presented, reading.target == destination,
-              workspace.acceptsCurrentInput, focus.field?.hasMarkedText() != true,
-              let snapshot = workspace.home.snapshot, let action = reading.question(in: snapshot) else { return }
+        guard mounted, !covered, !sending, !reading.research.presented, reading.target == destination,
+              focus.field?.hasMarkedText() != true, let snapshot = workspace.home.snapshot, canAsk(snapshot),
+              let action = reading.question(in: snapshot), action.itemID == destination.source?.id,
+              action.version == destination.source?.version else { return }
         guard (action.question?.count ?? 0) <= 4096 else {
             reading.failure = L10n.text("Use 4,096 characters or fewer.")
             return
@@ -853,7 +864,8 @@ private extension HomeAgentPage {
         reading.failure = nil
         Task {
             defer { reading.sending = false }
-            guard session == lease, workspace.acceptsCurrentInput else { return }
+            guard session == lease, reading.target == destination, let live = workspace.home.snapshot,
+                  live.workspaceID == action.workspaceID, canAsk(live) else { return }
             do {
                 let result = try await workspace.home.perform(action)
                 guard session == lease, let conversation = result.conversations.first(where: {

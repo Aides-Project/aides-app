@@ -35,6 +35,7 @@
   "Pause for one hour": "暂停一小时",
   "Resume now": "立即恢复",
   "Paused until [[1]]": "已暂停至 [[1]]",
+  "Suggestions paused until [[1]]": "主动建议已暂停至 [[1]]",
   "No local model": "不使用本地模型",
   "Model unavailable": "模型不可用",
   "Manage models": "管理模型",
