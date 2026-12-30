@@ -45,6 +45,7 @@ struct WorkspaceNavigator: Sendable {
         var items = [Item]()
         var parts = [Piece]()
         var matches: [String]?
+        var searched: String?
         var next: Bool = false
         var covered: [String] = []
         var gaps: [String] = []
@@ -287,6 +288,11 @@ struct WorkspaceNavigator: Sendable {
                                  store: StateStore<ServerState>) async throws -> (Int, Int)? {
         let (hits, next) = try locate(page, needle: needle, pin: pin, state: state)
         result.matches = hits.map { "\(page.owner).\($0.index + 1)" }
+        // A search inspects a span, but only the delivered bytes count
+        // toward coverage. Native search always follows a catalog receipt.
+        if !functionReplay.isEmpty, let entry = snapshot.entries.first(where: { $0.handle == page.owner }) {
+            result.searched = "\(page.owner).[\(page.first + 1)-\(next ?? entry.sources.count)]"
+        }
         // A match position is not a delivered message. Reopen only the first
         // match through the live reader, and derive the actual excerpt from it.
         if let hit = hits.first {
@@ -488,6 +494,13 @@ extension WorkspaceNavigator {
                     available)
                 add("find_message", "Find a literal substring (1-256 UTF-8 bytes, ignoring case) in one listed chat. Return up to 8 matching message positions and an excerpt of the first. Next continues the search, not the excerpt. Use read for full originals.",
                     ["chat": options(listed), "text": .object(["type": .string("string")])])
+                let capacity = min(available, listed.count, LookupLimits.batchSize.upperBound)
+                if capacity >= 2 {
+                    let chats: JSON = .object(["type": .string("array"), "items": options(listed),
+                        "minItems": .number(2), "maxItems": .number(Double(capacity))])
+                    add("find_message_pages", "Find the same literal text (1-256 UTF-8 bytes, ignoring case) in 2-\(capacity) distinct listed chats. Each chat costs one page even without hits. Each page shows the span searched, up to 8 matching positions and only the first excerpt. Use next to continue searching or read for originals. Unsearched chats and other wordings remain unchecked.",
+                        ["chats": chats, "text": .object(["type": .string("string")])])
+                }
             }
             if !continued.isEmpty {
                 let steps = continued.keys.sorted().map { JSON.number(Double($0)) }
@@ -526,7 +539,14 @@ extension WorkspaceNavigator {
               !functionReplay.values.contains(where: { $0.id == call.id }) else { throw Failure.proposal }
         let args = try Self.object(call.arguments)
         let rows: [ComponentJSON], action: String
-        if call.name == "read_pages" || call.name == "next_pages" {
+        if call.name == "find_message_pages" {
+            guard args.count == 2, let chats = args["chats"]?.arrayValue, let text = args["text"],
+                  chats.count >= 2, LookupLimits.batchSize.contains(chats.count) else { throw Failure.proposal }
+            // Reuse the single literal validator, the batch's distinct-owner
+            // check and atomic commit. No query expansion or inferred chat.
+            rows = chats.map { .object(["chat": $0, "text": text]) }
+            action = "find_message"
+        } else if call.name == "read_pages" || call.name == "next_pages" {
             guard args.count == 1, let pages = args["pages"]?.arrayValue,
                   pages.count >= 2, LookupLimits.batchSize.contains(pages.count) else { throw Failure.proposal }
             rows = pages

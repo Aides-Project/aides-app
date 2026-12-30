@@ -12,11 +12,17 @@ struct ChatBrowseReplayTests {
     enum Scenario: Sendable {
         case browse, wide, tooWide, constrained, reopen, locate, direct, noGrant, noLookup, noProof, spentProof, peerProof, ordinaryRoute, messageOnly
         case editQuestion, editSource, revoke, disableSource, excludeSource
+        case searchBatch, searchDuplicate, searchUnknown, searchOverBudget, searchRevoked
+
+        var batch: Bool {
+            [.searchBatch, .searchDuplicate, .searchUnknown, .searchOverBudget, .searchRevoked].contains(self)
+        }
     }
 
     private enum Invalid: Error { case transport, source }
     private struct Replay {
         var frames: [String]
+        var reads = 0
         var rejected = false
         var changed = false
         var status: WorkStatus?
@@ -50,6 +56,13 @@ struct ChatBrowseReplayTests {
                 output = #"[{"type":"function_call","status":"completed","call_id":"find_02","name":"find_message","arguments":"{\"chat\":\"C1\",\"text\":\"CoralMark\"}"}]"#
             case (0, false):
                 output = #"[{"type":"function_call","status":"completed","call_id":"list_01","name":"catalog","arguments":"{\"limit\":10}"}]"#
+            case (1, false) where scenario.batch, (2, false) where scenario == .searchOverBudget:
+                let last = scenario == .searchUnknown ? "C9" : (scenario == .searchDuplicate ? "C1" : "C3")
+                output = #"[{"type":"function_call","status":"completed","call_id":"search_\#(step)","name":"find_message_pages","arguments":"{\"chats\":[\"C1\",\"C2\",\"\#(last)\"],\"text\":\"palette\"}"}]"#
+            case (2, false) where scenario == .searchBatch:
+                output = #"[{"type":"function_call","status":"completed","call_id":"continue_03","name":"next","arguments":"{\"owner\":\"C1\",\"after\":2}"}]"#
+            case (3, false) where scenario == .searchBatch:
+                output = #"[{"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"Reviewed."}]}]"#
             case (1, false) where scenario == .constrained:
                 output = #"[{"type":"function_call","status":"completed","call_id":"read_02","name":"read_pages","arguments":"{\"pages\":[{\"chat\":\"C1\",\"at\":\"C1.1\",\"bytes\":20000,\"limit\":2},{\"chat\":\"C1\",\"at\":\"C1.3\",\"bytes\":20000,\"limit\":2},{\"chat\":\"C1\",\"at\":\"C1.5\",\"bytes\":20000,\"limit\":2}]}"}]"#
             case (2, false) where scenario == .constrained:
@@ -119,6 +132,18 @@ struct ChatBrowseReplayTests {
             for n in 2...8 { pairs.append(["Earlier prompt \(n)", "OK."]) }
             pairs.append(["StartMark " + String(repeating: "花", count: 1550) + " CoralMark", "Noted."])
         }
+        var extra = [UUID]()
+        if scenario.batch {
+            pairs = (1...9).map { ["Palette north \($0)", "Response north \($0)"] }
+            for pair in [["Ceramic detail", "Unsigned"], ["A palette south", "Other answer"],
+                         ["Unrequested Palette east", "Not consulted"]] {
+                let id = UUID()
+                _ = try await original.createChat(.init(title: "Workshop", role: .task, projectID: nil,
+                                                        areaID: nil, id: id), deviceID: owner)
+                try await SubscriptionHistoryReplayTests.seed([pair], in: original, chat: id, owner: owner, route: route, model: model)
+                extra.append(id)
+            }
+        }
         let end = pairs.count * 2 - 1
         pairs.append(["UnselectedTurn CoralMark", "UnselectedReply"])
         try await SubscriptionHistoryReplayTests.seed(pairs, in: original, chat: source, owner: owner, route: route, model: model)
@@ -136,7 +161,13 @@ struct ChatBrowseReplayTests {
         selection.connectionID = route.connectionID
         selection.credentialRevision = route.credentialRevision
         selection.lookup = scenario != .noLookup
-        if scenario != .noGrant { selection.chatBrowse = ChatBrowseGrant(offer: offer, chats: [interval]) }
+        var approved = [interval]
+        for id in extra {
+            let record = try #require(snapshot.app.chats.first { $0.id == id })
+            approved.append(try #require(ChatBrowseSelection(chat: record, firstUser: record.messages[0].id,
+                                                           lastReply: record.messages[1].id, in: snapshot.app)))
+        }
+        if scenario != .noGrant { selection.chatBrowse = ChatBrowseGrant(offer: offer, chats: approved) }
         if scenario == .messageOnly { selection.messageOnly = true }
         var input = NewMessage(text: question, modelID: route.modelID,
             approveCloud: true, cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
@@ -172,7 +203,7 @@ struct ChatBrowseReplayTests {
         #expect(pin.selection?.chatBrowse?.id == selection.chatBrowse?.id)
         #expect(pin.deviceID == owner && pin.modelID == model.id && pin.selection?.lookup == true)
         switch scenario {
-        case .revoke:
+        case .revoke, .searchRevoked:
             await receiver.beforeRead { _ = try await service.revoke(owner, deviceID: peer) }
         case .disableSource, .excludeSource:
             await receiver.beforeRead {
@@ -201,8 +232,9 @@ struct ChatBrowseReplayTests {
         }
         let gateway = ModelGateway(host: host, store: service.store, chatGPT: service.chatGPT,
                                    localModels: service.localModels, client: client)
+        let audit = ReadAudit(.init(workspace: host.directory))
         let runtime = AgentRuntime(claim, gateway: gateway, notifications: ReplyNotifications(),
-                                   registry: .init(workspace: host.directory), useLoop: true)
+                                   registry: audit.registry, useLoop: true)
         let status = await runtime.run()
         await receiver.beforeRead(nil)
         let state = await service.store.snapshot()
@@ -243,7 +275,8 @@ struct ChatBrowseReplayTests {
         if let proof = input.agentToolProof {
             #expect(!frames.contains { $0.contains(proof) })
         }
-        return Replay(frames: frames, changed: await receiver.changed, status: status, answer: answer, error: run.error)
+        let reads = audit.recorded.filter { $0.action == "read_workspace" && $0.outcome == .completed }
+        return Replay(frames: frames, reads: reads.count, changed: await receiver.changed, status: status, answer: answer, error: run.error)
     }
 
     private static func receipt(_ frame: ComponentJSON, id: String, name: String) throws -> String {
@@ -318,6 +351,50 @@ struct ChatBrowseReplayTests {
         #expect(navigation["allVisibleRead"] == .bool(false))
         #expect(navigation["directoryComplete"] == .bool(false))
         #expect(body.contains("CoralMark") && !body.contains("StartMark") && !body.contains("AmberMark"))
+    }
+
+    @Test(arguments: [16384, 32768])
+    func groupedLiteralSearchKeepsChatAndContinuationOwnership(_ window: Int) async throws {
+        let result = try await Self.run(.searchBatch, window: window)
+        try #require(result.status == .completed && result.frames.count == 4)
+        #expect(result.reads == 3)
+        let frames = try result.frames.map { try ComponentJSONDocument.decode(Data($0.utf8), path: "batch") }
+        let name = "find_message_pages"
+        #expect(!result.frames[0].contains(name))
+        for (i, max) in [(1,3), (2,2)] {
+            let fn = frames[i]["tools"]?.arrayValue?.first { $0["name"]?.stringValue == name }
+            let chats = try #require(fn?["parameters"]?["properties"]?["chats"])
+            #expect(chats["maxItems"]?.intValue == max)
+            #expect(chats["items"]?["enum"]?.arrayValue?.count == 4)
+        }
+        let body = try Self.receipt(frames[2], id: "search_1", name: name)
+        let previous = try Self.receipt(frames[3], id: "search_1", name: name)
+        #expect(body == previous)
+        let rows = try #require(ComponentJSONDocument.decode(Data(body.utf8), path: "pages")["pages"]?.arrayValue)
+        try #require(rows.count == 3)
+        #expect(rows[0]["navigation"]?["matches"]?.arrayValue?.count == 8)
+        #expect(rows[0]["navigation"]?["next"] == .bool(true))
+        #expect(rows[0]["navigation"]?["searched"] == .string("C1.[1-15]"))
+        #expect(rows[1]["navigation"]?["matches"] == .array([]))
+        #expect(rows[1]["originals"] == .array([]))
+        #expect(rows[2]["navigation"]?["matches"] == .array([.string("C3.1")]))
+        #expect(rows[2]["navigation"]?["allVisibleRead"] == .bool(false))
+        #expect(body.contains("Palette north 1") && body.contains("A palette south"))
+        #expect(!body.contains("Palette north 2") && !body.contains("Ceramic detail"))
+        let next = try Self.receipt(frames[3], id: "continue_03", name: "next")
+        #expect(next.contains("C1.[16-18]") && next.contains("Palette north 9"))
+        #expect(!result.frames.contains { $0.contains("Unrequested Palette") || $0.contains("Other answer") })
+    }
+
+    @Test(arguments: [Scenario.searchDuplicate, .searchUnknown, .searchRevoked, .searchOverBudget])
+    func invalidSearchBatchNeverReturnsAPrefix(_ scenario: Scenario) async throws {
+        let result = try await Self.run(scenario)
+        #expect(result.status != .completed && result.answer == nil)
+        let alreadyRead = scenario == .searchOverBudget
+        #expect(result.frames.count == (alreadyRead ? 3 : 2))
+        #expect(result.reads == (alreadyRead ? 2 : 0))
+        #expect(!result.frames.prefix(2).contains { $0.contains("Palette north") })
+        if scenario == .searchRevoked { #expect(result.changed) }
     }
 
     @Test func restartingEndsTheSingleUseGrant() async throws {
