@@ -36,19 +36,21 @@ enum ReadingVariant: String {
         let points = try await ChatChart.decode(read("chart", .display)).points
         let report = String(decoding: try await read("file", .export), as: UTF8.self)
         let math = blocks.filter { $0.kind == "math" }.compactMap(\.text)
-        #expect(reply.text.contains("235") && report.contains(reply.text))
+        let checked = try #require(blocks.first?.text)
+        #expect(reply.text == "Reading summary from the selected documents.")
+        #expect(checked.contains("235") && report.contains(checked))
         #expect(!reply.text.contains("280") && !report.contains("280"))
         if self == .zero {
             #expect(points.map(\.y) == [25, 40, 55, 20, 30, 65, 0])
             #expect(table.rows.last == ["2026-12-27", "读书笔记", "0"])
-            #expect(reply.text.contains("33.57") && reply.text.contains("65"))
+            #expect(checked.contains("33.57") && checked.contains("65"))
             #expect(report.contains("20.3"))
-            #expect(math.count == 2 && math.first?.contains("33.57") == true && math.last?.contains("20.3") == true)
+            #expect(math.isEmpty)
             #expect(blocks.contains { $0.kind == "canvas" })
         } else {
             #expect(points.map(\.y) == [25, 40, 55, 20, 30, 65])
             #expect(table.rows.count == 6 && table.rows.last?.first == "2026-12-26")
-            #expect(reply.text.contains("6 of 7") && reply.text.contains("2026-12-27"))
+            #expect(checked.contains("6 of 7") && checked.contains("2026-12-27"))
             #expect(!report.contains("33.57") && report.contains("Missing"))
             #expect(math.isEmpty && !blocks.contains { $0.kind == "canvas" })
         }

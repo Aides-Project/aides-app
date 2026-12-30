@@ -5,10 +5,10 @@ import Foundation
 import Testing
 
 extension ReadingIntegratedTests {
-    /// A new question from the paired reader should observe the earlier
+    /// Reopening a historical inquiry must observe the earlier
     /// verified results without repeating the report, checks or edits.
     static func verifyInquiry(_ f: OperationFixture, turn: ChatTurnIdentity, model: UUID, device: UUID,
-                              chinese: Bool, gateway: ModelGateway, registry: ComponentRegistry,
+                              chinese: Bool,
                               changes: [Change]) async throws -> UUID {
         let service = f.service
         func modificationTimes() throws -> [Date] {
@@ -26,9 +26,7 @@ extension ReadingIntegratedTests {
         _ = try await service.message(in: f.chat.id, input: request, deviceID: device)
         let claim = try #require(try await service.store.claimQueuedReply())
         let inquiry = claim.run.id
-        let status = await AgentRuntime(claim, gateway: gateway, notifications: ReplyNotifications(),
-                                        registry: registry, useLoop: true).run()
-        try #require(status == .completed)
+        try await f.restoreHistoricalInquiry(claim)
         let state = await service.store.snapshot()
         let pin = try #require(state.context.requests[inquiry])
         #expect(pin.projectWork == nil && pin.editIntent == nil)

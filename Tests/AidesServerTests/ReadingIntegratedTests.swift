@@ -6,8 +6,8 @@ import Foundation
 import Testing
 
 /// Real paired service, task queue, runner, in-scope files, check and journal.
-/// The local model is deterministic. It only proposes text replacements and
-/// emits prose; it never sees the widget or provides blocks or receipts.
+/// The synthetic model can propose replacements and display types. It does
+/// not choose file paths, provide chart values or issue operation receipts.
 @Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["AIDES_READING_BOOKS"] != nil))
 struct ReadingIntegratedTests {
     struct Change: Decodable, Sendable {
@@ -151,7 +151,17 @@ struct ReadingIntegratedTests {
         #expect(wire.contains("Verified project operations") && wire.contains("verified=\(changes.count)"))
         let hint = try #require(input.blocks.first { $0.label == "Document review · possible matches" })
         #expect(hint.text.components(separatedBy: " line ").count == 3)
-        return "Reading summary from the selected documents."
+        let header = try #require(input.applicationInstructions.split(separator: "\n").first {
+            $0.hasPrefix("AIDES-PRESENTATION/1 ")
+        })
+        let key = try #require(input.blocks.first { $0.kind == .reference && $0.text.contains("2026-12-21") }?.citation)
+        return String(header) + "\n" + #"""
+        {"summary":"Reading summary from the selected documents.","blocks":[
+          {"kind":"weeklyReport","source":"\#(key)","fallback":"Report"},
+          {"kind":"table","source":"\#(key)","fallback":"Rows"},
+          {"kind":"chart","source":"\#(key)","payload":{"kind":"line","xLabel":"day","yLabel":"minutes"},"fallback":"Minutes"}
+        ]}
+        """#
     }
 
     @Test(.timeLimit(.minutes(2)), arguments: ["zh", "en", "failedCheck", "zero", "missing"])
@@ -204,6 +214,8 @@ struct ReadingIntegratedTests {
             computerObservation: nil, attachments: photos, toolkitResourceID: nil, toolkitMailAccountID: nil,
             selection: selection, operation: project, componentLocale: scenario == "zh" ? "zh-Hans" : "en", requestID: UUID())
         _ = try await service.message(in: f.chat.id, input: input, deviceID: sender)
+        // Restore the previously signed edit independently of the request text.
+        try await f.restoreSealedEdit(.readingBaseline)
         let claim = try #require(try await service.store.claimQueuedReply())
         let task = claim.run.id
         let pin = try #require(await service.store.snapshot().context.requests[task])
@@ -236,10 +248,11 @@ struct ReadingIntegratedTests {
         }
         let blocks = try #require(reply.presentation?.blocks)
         let kinds = Set(blocks.map(\.kind))
-        let expected = Set(["markdown", "code", "math", "gallery", "table", "mermaid", "file", "citation",
-                            "chart", "component", "canvas"])
+        let expected = Set(["markdown", "gallery", "table", "file", "citation", "chart", "component", "canvas"])
         try #require(kinds == expected)
-        #expect(reply.text.contains("280") && reply.text.contains("110") && reply.text.contains("40"))
+        #expect(reply.text == "Reading summary from the selected documents.")
+        let checked = try #require(blocks.first?.text)
+        #expect(checked.contains("280") && checked.contains("110") && checked.contains("40"))
         #expect(blocks.filter { $0.kind == "gallery" }.count == 3)
         try output.write(bootstrap, "bootstrap")
         if output.folder != nil {
@@ -257,7 +270,7 @@ struct ReadingIntegratedTests {
         _ = try await service.message(in: f.chat.id, input: input, deviceID: sender)
         try #require(try await service.store.claimQueuedReply() == nil)
         let inquiry = try await verifyInquiry(f, turn: turn, model: model.id, device: viewer, chinese: scenario == "zh",
-                                              gateway: gateway, registry: registry, changes: changes)
+                                              changes: changes)
         let reopened = try await AidesService(host: service.host)
         let history = try await reopened.bootstrap(deviceID: sender)
         let original = try #require(history.state.chats.first?.messages.first { $0.id == task })
