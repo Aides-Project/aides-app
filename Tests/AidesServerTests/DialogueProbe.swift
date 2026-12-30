@@ -16,6 +16,9 @@ struct ProbeStory: Decodable, Sendable {
         let version: String
         let first, last: Int
         let lastPairs, fromDay, throughDay: Int?
+        // Separate affirmative trial scope. Never inferred from regular
+        // lookup, a prior trial, or an unrecognized version.
+        var capacity: Bool { version == "synthetic-chat-v2" }
     }
     let turns: [[String]]
     let ask: String
@@ -29,7 +32,7 @@ struct ProbeStory: Decodable, Sendable {
     // Days are synthetic selection metadata, never read from message content
     // or inferred by the model. Missing chronology cannot satisfy a time pin.
     func range() throws -> Range<Int> {
-        guard grant.version == "synthetic-chat-v1", (1...1024).contains(turns.count),
+        guard grant.version == "synthetic-chat-v1" || grant.capacity, (1...1024).contains(turns.count),
               (1...turns.count).contains(grant.first), (grant.first...turns.count).contains(grant.last),
               !ask.isEmpty, turns.allSatisfy({ $0.count == 2 }) else { throw ProbeFailure.approval }
         var lo = grant.first - 1, hi = grant.last
@@ -54,6 +57,7 @@ struct ProbeDialogue: Sendable {
         let messages: [ModelMessage]
         let sources: [WorkspaceSource]
     }
+    let capacity: Bool
     let pairs: [Pair]
     let binding: String
     let grant: Range<Int>
@@ -61,6 +65,7 @@ struct ProbeDialogue: Sendable {
 
     init(story: ProbeStory, pin: ContextRequest, state: ServerState) throws {
         grant = try story.range()
+        capacity = story.grant.capacity
         guard let attemptID = pin.attemptID, let selection = pin.selection, selection.lookup == true,
               pin.basisVersion == 1, pin.authorizationVersion == 1, pin.basis?.approvedCloud == true,
               pin.basis?.target.provider == .chatGPT, pin.basis?.blocksDiscovery == false,
@@ -117,7 +122,7 @@ struct ProbeDialogue: Sendable {
 
 struct ProbeAction: Decodable {
     let action: String
-    let start, count, after, offset: Int?
+    let start, end, count, after, offset: Int?
     let terms: [String]?
 
     struct Result: Codable, Sendable {
@@ -125,6 +130,30 @@ struct ProbeAction: Decodable {
         let positions: [Int]
         let moreMatches: Bool
         let nextOffset: Int?
+        var requiredUnits: Int? = nil
+
+        // Only host-checked actions and numbers can enter instructions.
+        // No historical text, proposed commands or free-form search terms.
+        var description: String {
+            if let requiredUnits {
+                return "\(action) needs \(requiredUnits) input units. Too large. No new positions. Choose a smaller slice or answer."
+            }
+            var note = "\(action) -> \(ProbeAction.spans(positions))"
+            if let nextOffset { note += " more matches, nextOffset=\(nextOffset)" }
+            return note
+        }
+    }
+
+    static func spans(_ positions: [Int]) -> String {
+        var spans = [String](), i = 0
+        while i < positions.count {
+            let first = positions[i]
+            while i+1 < positions.count && positions[i+1] == positions[i]+1 { i += 1 }
+            let last = positions[i]
+            spans.append(first == last ? "\(first)" : "\(first)-\(last)")
+            i += 1
+        }
+        return "[" + spans.joined(separator:",") + "]"
     }
 
     static func interpret(_ text:String, in dialogue:ProbeDialogue) throws -> Result? {
@@ -136,6 +165,13 @@ struct ProbeAction: Decodable {
         let command = try JSONDecoder().decode(Self.self,from:Data(raw.utf8))
         let n = dialogue.pairs.count
         switch command.action {
+        case "all" where dialogue.capacity:
+            guard keys == ["action"] else { throw ProbeFailure.proposal }
+            return Result(action:"all",positions:Array(1...n),moreMatches:false,nextOffset:nil)
+        case "range" where dialogue.capacity:
+            guard keys == ["action","start","end"], let start = command.start, let end = command.end,
+                  (1...n).contains(start), (start...n).contains(end) else { throw ProbeFailure.proposal }
+            return Result(action:"range",positions:Array(start...end),moreMatches:false,nextOffset:nil)
         case "read":
             guard keys == ["action","start","count"], let start = command.start,
                   let count = command.count, (1...4).contains(count), (1...n).contains(start),

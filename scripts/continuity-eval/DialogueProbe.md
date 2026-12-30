@@ -41,3 +41,14 @@ A plain-text answer completes the task. A leading brace is reserved for a strict
 This isolated driver runs a continuation loop around real ModelGateway reply dispatch. The existing lookup role forbids carrying prior chat messages. Each frame therefore uses reply encoding, normal model admission, immutable dependency verification, a call record and the normal receiver. Successful answers use the ordinary reply commit. The test separately limits proposals to three plus the final reply, with no retry after a rejected proposal. The ten-minute offline pause is for manual testing only. Scripted token counts (11 in, 7 out) are accounting controls. Manual values are provided by the reviewer. Neither is an independent token estimate. File receipts are diagnostic evidence, not new reusable business grants. No production quota or time limit is changed.
 
 For the unchanged comparison path use `SubscriptionHistoryReplayTests/batch` with the same turns and question, peer enabled and no lookup or with ordinary lookup only. That input uses a JSON array of stories with id, turns, ask and peer. Do not send the synthetic grant as an ordinary selection. The baseline and experiment have different instructions and must be compared using both answer quality and total cost.
+
+## Capacity experiment
+
+Use the same driver with a fresh "synthetic-chat-v2" grant to enable these additional commands. The version is part of the local binding. A v1 grant cannot issue either command.
+
+* `{"action":"range","start":1,"end":12}` asks for an inclusive interval of any length inside the grant.
+* `{"action":"all"}` asks for all eligible pairs in the approved slice.
+
+The v2 fixture models explicit consent to disclose the number and approximate combined size of approved pairs. It shows relative positions and a host estimate of the cost of the current frame and the entire approved slice. The full-size estimate uses the current prompt, before new receipts. A local fit check against the actual next input includes ordered original messages, the new receipt, role overhead, device facts and the original question, with output space reserved by ContextBudget. This uses the production estimator, not a live provider tokenizer. Cost is per request. Each continuation resends the union, which may cost more than a single full-context answer.
+
+A proposal that does not fit gets an empty receipt with requiredUnits. No newly requested messages enter the next request. A shorter range or plain text answer is available if steps remain. If even the refusal notice with the previous evidence does not fit, stop. No earlier material is silently discarded. The first, before-proposal recent frame can still be shortened in whole pairs. To test the fallback, use an 8192 window and a 16 kB ASCII pair outside the recent six. Try a small read, all, then a range excluding the oversized pair.
