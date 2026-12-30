@@ -7,12 +7,15 @@ import Testing
 /// every tool invocation, including the exact preflight and the post-write read.
 private actor RoomReplay {
     enum Fault { case lostReceipt, lostRead, extraSuccess, failed, wrongID, changedAlias, duplicate, withdrawn }
+    enum Binding { case legacy, declared, confirmed }
+    let binding: Binding
     let mapping: String
     let start, finish: Int
     let fault: Fault?
     var calls = [HomeTool]()
 
-    init(_ mapping: String = "", start: Int = 20, finish: Int = 40, fault: Fault? = nil) {
+    init(_ binding: Binding, _ mapping: String = "", start: Int = 20, finish: Int = 40, fault: Fault? = nil) {
+        self.binding = binding
         self.mapping = mapping
         self.start = start
         self.finish = finish
@@ -22,9 +25,11 @@ private actor RoomReplay {
     nonisolated func adapter(lease: String = "A", controls: Set<String> = ["light", "scene"]) throws -> HomeAssist {
         let tag = mapping.isEmpty ? "" : "@" + mapping
         let preset = mapping.isEmpty || mapping.hasSuffix(".dim") ? "|preset.focus=Focus>light.desk@40" : ""
-        let resource = "Study|light.desk=Desk" + tag + preset
-        return try HomeAssist(room: HomeRoom(resource), resource: resource, instance: "Home", lease: lease,
-                              controls: controls) { try await self.call($0, $1) }
+        let single = binding == .legacy ? "" : "@single.v1"
+        let resource = "Study|light.desk=Desk" + tag + single + preset
+        let room = try HomeRoom(resource, confirmedSingles: binding == .confirmed ? ["light.desk"] : [])
+        return HomeAssist(room: room, resource: resource, instance: "Home", lease: lease,
+                          controls: controls) { try await self.call($0, $1) }
     }
 
     /// Use test-only descriptor pins and the real transport parser. Never alter
@@ -94,7 +99,8 @@ private actor RoomReplay {
         let payload: CJ
         if tool == .live {
             if after && fault == .lostRead { throw ComponentAdapterError.unavailable }
-            let tag = mapping.isEmpty ? "" : ", aides." + mapping
+            let vendor = mapping.isEmpty ? "" : ", aides." + mapping
+            let tag = binding == .legacy ? vendor : vendor + ", aides.single.v1"
             let alias = after && fault == .changedAlias ? "light.other" : "light.desk"
             let value = after ? finish : start
             let state = value == -1 ? "unavailable" : value == 0 ? "off" : "on"
@@ -140,7 +146,7 @@ struct GroupHueReadbackTests {
 
     @Test func observedPercentageSurvivesRounding() async throws {
         for value in [39, 40, 41] {
-            let replay = RoomReplay(finish: value)
+            let replay = RoomReplay(.confirmed, finish: value)
             let api = try replay.adapter()
             let result = try await change(api, version: api.live().version)
             #expect(result["status"] == .string("verified"))
@@ -151,7 +157,7 @@ struct GroupHueReadbackTests {
 
     @Test func staleNearbyValueAndOutagesNeverConfirmOrRetry() async throws {
         for (start, finish) in [(39, 39), (41, 41), (20, 38), (20, 42), (20, -1), (20, 0)] {
-            let replay = RoomReplay(start: start, finish: finish)
+            let replay = RoomReplay(.confirmed, start: start, finish: finish)
             let api = try replay.adapter()
             let version = try await api.live().version
             await #expect(throws: ComponentAdapterError.unknown) { try await change(api, version: version) }
@@ -161,7 +167,7 @@ struct GroupHueReadbackTests {
 
     @Test func ambiguousReceiptsAndLostReadsStayUnknown() async throws {
         for fault: RoomReplay.Fault in [.lostRead, .extraSuccess, .failed, .wrongID, .changedAlias] {
-            let replay = RoomReplay(fault: fault)
+            let replay = RoomReplay(.confirmed, fault: fault)
             let api = try replay.adapter()
             let version = try await api.live().version
             await #expect(throws: ComponentAdapterError.unknown) { try await change(api, version: version) }
@@ -181,7 +187,7 @@ struct GroupHueReadbackTests {
     @Test func mappedDimmersAndPresetsConfirmActualLevel() async throws {
         for tag in ["hue.dim", "smartthings.dim"] {
             for command in ["brightness", "preset"] {
-                let replay = RoomReplay(tag, finish: 41)
+                let replay = RoomReplay(.confirmed, tag, finish: 41)
                 let api = try replay.adapter()
                 let room = try await api.perform(operation: "devices", input: .object([:]))
                 let rows = try #require(room["items"]?.arrayValue)
@@ -199,7 +205,7 @@ struct GroupHueReadbackTests {
 
     @Test func mappedPowerAndUnconfirmedChanges() async throws {
         for tag in ["hue.power", "smartthings.power"] {
-            let replay = RoomReplay(tag, finish: 0)
+            let replay = RoomReplay(.confirmed, tag, finish: 0)
             let api = try replay.adapter()
             let room = try await api.perform(operation: "devices", input: .object([:]))
             #expect(room["items"]?.arrayValue?.first?["canLight"] == .bool(true))
@@ -210,7 +216,7 @@ struct GroupHueReadbackTests {
             #expect(result["items"]?.arrayValue?.first?["state"] == .string("off"))
             #expect(await replay.calls == [.live, .live, .live, .live, .off, .live])
 
-            let delayed = RoomReplay(tag, start: 0, finish: 0)
+            let delayed = RoomReplay(.confirmed, tag, start: 0, finish: 0)
             let cloud = try delayed.adapter()
             let lease = try await cloud.live().version
             await #expect(throws: ComponentAdapterError.unknown) {
@@ -220,10 +226,40 @@ struct GroupHueReadbackTests {
         }
     }
 
+    @Test func oldAndUnconfirmedMappingsStayReadOnlyAndCannotReuseApproval() async throws {
+        for tag in ["", "hue.dim", "smartthings.dim"] {
+            let confirmed = RoomReplay(.confirmed, tag)
+            let enabled = try confirmed.adapter()
+            let approved = try await enabled.live().version
+            for binding in [RoomReplay.Binding.legacy, .declared] {
+                let replay = RoomReplay(binding, tag)
+                let api = try replay.adapter()
+                let room = try await api.perform(operation: "devices", input: .object([:]))
+                let rows = try #require(room["items"]?.arrayValue)
+                #expect(rows.first?["id"] == .string("light.desk"))
+                #expect(rows.first?["canLight"] == .bool(false))
+                #expect(rows.last?["canScene"] == .bool(false))
+                let version = try #require(room["version"]?.stringValue)
+                #expect(version != approved)
+                for command in ["brightness", "preset"] {
+                    await #expect(throws: ComponentAdapterError.conflict) {
+                        try await change(api, version: version, command: command)
+                    }
+                    await #expect(throws: ComponentAdapterError.conflict) {
+                        try await change(enabled, version: version, command: command)
+                    }
+                }
+                #expect(await replay.calls.allSatisfy { $0 == .live })
+            }
+            #expect(await confirmed.calls.allSatisfy { $0 == .live })
+        }
+        #expect(throws: ComponentAdapterError.denied) { try RoomReplay(.confirmed, "hue.group").adapter() }
+    }
+
     @Test func staleInstancesWithdrawalsDuplicateAliasesAndGroupsPreventDispatch() async throws {
         for tag in ["hue.dim", "smartthings.dim"] {
-            for replay in [RoomReplay(tag, fault: .duplicate), RoomReplay(tag, fault: .withdrawn),
-                           RoomReplay(tag, start: -1), RoomReplay(tag, start: 0)] {
+            for replay in [RoomReplay(.confirmed, tag, fault: .duplicate), RoomReplay(.confirmed, tag, fault: .withdrawn),
+                           RoomReplay(.confirmed, tag, start: -1), RoomReplay(.confirmed, tag, start: 0)] {
                 let api = try replay.adapter()
                 let version = try await api.live().version
                 for command in ["brightness", "preset"] {
@@ -233,13 +269,13 @@ struct GroupHueReadbackTests {
                 }
                 #expect(await replay.calls.allSatisfy { $0 == .live })
             }
-            let replay = RoomReplay(tag)
+            let replay = RoomReplay(.confirmed, tag)
             let version = try await replay.adapter().live().version
             let other = try replay.adapter(lease: "B")
             await #expect(throws: ComponentAdapterError.conflict) { try await change(other, version: version) }
             #expect(await replay.calls == [.live, .live])
         }
-        let replay = RoomReplay("hue.group")
+        let replay = RoomReplay(.legacy, "hue.group")
         let api = try replay.adapter()
         let room = try await api.perform(operation: "devices", input: .object([:]))
         #expect(room["items"]?.arrayValue?.first?["canLight"] == .bool(false))
@@ -250,7 +286,7 @@ struct GroupHueReadbackTests {
 
     @Test func readOnlyAndOfflineRoomsHideActions() async throws {
         for tag in ["hue.dim", "smartthings.dim"] {
-            for api in [try RoomReplay(tag, start: -1).adapter(), try RoomReplay(tag).adapter(controls: [])] {
+            for api in [try RoomReplay(.confirmed, tag, start: -1).adapter(), try RoomReplay(.confirmed, tag).adapter(controls: [])] {
                 let room = try await api.perform(operation: "devices", input: .object([:]))
                 let rows = try #require(room["items"]?.arrayValue)
                 #expect(rows.first?["canLight"] == .bool(false))
@@ -262,13 +298,13 @@ struct GroupHueReadbackTests {
 
     @Test func deviceControlFramesNeverReplayALostMutation() async throws {
         for tag in ["hue.dim", "smartthings.dim"] {
-            let ok = RoomReplay(tag, finish: 39)
+            let ok = RoomReplay(.confirmed, tag, finish: 39)
             let api = try ok.wireAdapter()
             let result = try await change(api, version: api.live().version)
             #expect(result["items"]?.arrayValue?.first?["level"] == .string("39"))
             #expect(await ok.calls == [.live, .live, .live, .level, .live])
 
-            let lost = RoomReplay(tag, fault: .lostReceipt)
+            let lost = RoomReplay(.confirmed, tag, fault: .lostReceipt)
             let uncertain = try lost.wireAdapter()
             let version = try await uncertain.live().version
             await #expect(throws: ComponentAdapterError.unknown) {
