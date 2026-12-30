@@ -94,10 +94,15 @@ def task_records(server, task):
 def check_calls(server, task, trace):
     records, checkpoint = task_records(server, task)
     require(checkpoint is None, "A completed turn retained its private checkpoint")
-    calls = sorted(records.values(), key=lambda c: c["dispatchedAt"])
+    # Persisted timestamps have second precision. Multiple calls can tie,
+    # and SQLite does not promise an order for those rows.
+    calls = records.values()
     require(len(calls) == trace["calls"] and all(c.get("receivedAt") and c.get("dispatchedAt") for c in calls)
-            and [c["purpose"] for c in calls] == ["lookup"] * (len(calls) - 1) + ["reply"],
+            and sorted(c["purpose"] for c in calls) == ["lookup"] * (len(calls) - 1) + ["reply"],
             "Trace and independently recorded model deliveries disagree")
+    answer = next(c for c in calls if c["purpose"] == "reply")
+    require(all(c["receivedAt"] <= answer["dispatchedAt"] for c in calls if c["purpose"] == "lookup"),
+            "The reply was dispatched before a lookup completed")
 
 
 def check_delivery(peer, task, chat):
