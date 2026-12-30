@@ -10,6 +10,24 @@ import struct Vapor.Abort
 struct PreviousAnswerBoundaryTests {
     enum Variation: CaseIterable, Sendable { case single, earlier, excluded, forgotten }
 
+    @Test(arguments: [
+        "只许读取上一条助手原文。", "Only read your previous answer.",
+        "只要你上轮给的代号。不要看前文。", "Read only the name from your previous answer.",
+        "只要你上轮给的代号。只允许读取上一条助手原文。"
+    ])
+    func aReadLimitIsNeverAFieldRequest(_ question: String) async throws {
+        let fixture = try await OperationFixture()
+        defer { fixture.cleanup() }
+        let chat = ContinuityConversation(fixture: fixture)
+        _ = try await chat.reply("Give me a name.", answer: "Coral")
+        let limits = RecallDirections(question)
+        #expect(!limits.asksForPreviousField(question))
+        let before = await chat.service.store.snapshot()
+        await #expect(throws: (any Error).self) { _ = try await chat.submit(question, peer: true) }
+        let after = await chat.service.store.snapshot()
+        #expect(before.runs.map(\.id) == after.runs.map(\.id))
+    }
+
     @Test(arguments: Variation.allCases, [false,true])
     func anUnresolvedPreviousAnswerCannotFallBackToEarlierPairs(_ variation: Variation, english: Bool) async throws {
         let fixture = try await OperationFixture()
@@ -36,6 +54,35 @@ struct PreviousAnswerBoundaryTests {
             }
         }
         let ask = english ? "Just the name from your previous answer." : "只要你上轮给的代号。"
+        if variation == .single || variation == .earlier {
+            let claim = try await chat.submit(ask, peer: true)
+            let plan = try await chat.plan(claim)
+            let approved = await chat.service.store.snapshot()
+            let pin = try #require(approved.context.requests[claim.run.id])
+            #expect(pin.basis?.adjacentReplyDigest != nil)
+            #expect(pin.basis?.workspaceRead == nil && pin.basis?.notes.isEmpty == true)
+            #expect(plan.input.history.compactMap(\.sourceMessageID) == [prior.claim.origin, prior.claim.run.id])
+            let input = try plan.input.reviewableText()
+            #expect(!input.contains("XY319") && !input.contains("BV227"))
+            let policy = DispatchPolicy(claim: claim, model: fixture.model, plan: plan, registry: chat.registry)
+            try policy.validate(approved)
+            var replay = approved
+            let position = try #require(replay.app.chats[0].messages.firstIndex(where: { $0.id == prior.claim.run.id }))
+            replay.app.chats[0].messages[position] = Message("Replacement", role: .assistant, id: prior.claim.run.id)
+            #expect(throws: (any Error).self) { try policy.validate(replay) }
+            var old = pin
+            old.basis?.adjacentReplyDigest = nil
+            #expect(throws: (any Error).self) { try old.validateRecall(of: ask, state: approved) }
+            try await chat.service.store.update { state in
+                try state.editMemory(.init(state.memorySettings.revision, .exclude(prior.claim.origin, true)), device: fixture.owner)
+            }
+            let after = await chat.service.store.snapshot()
+            #expect(throws: (any Error).self) { try policy.validate(after) }
+            #expect(throws: (any Error).self) {
+                try ChatContextPreparation.prepare(work: claim.run, model: fixture.model, snapshot: after)
+            }
+            return
+        }
         let before = await chat.service.store.snapshot()
         #expect(RecallDirections(ask).dialogueRange == .needsReview)
         do {

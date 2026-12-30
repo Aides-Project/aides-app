@@ -334,7 +334,14 @@ struct ChatHistory {
         let omittedTurns = denied ?? []
         self.omittedTurns = omittedTurns
         unresolvedOmission = omission != nil && denied == nil
-        let messages = request?.basis?.blocksEarlierChat == true || unresolvedOmission ? prior.prefix(0) : prior
+        // Check the physical boundary before filtering. Never slide back
+        // over an unavailable last pair or expose an older search pool.
+        let adjacent = request?.basis?.adjacentReplyDigest
+        let bounded = local && adjacent != nil && omission == nil && index >= 2 &&
+            chat.messages.indices.contains(index) && chat.messages[index].id == request?.origin &&
+            request?.adjacentDigest(in: chat, state: state) == adjacent
+        let messages = bounded || (request?.basis?.blocksEarlierChat != true && !unresolvedOmission)
+            ? prior : prior.prefix(0)
         let replies = state.runs.filter { $0.chatID == chat.id }
         var byUser: [UUID: Run] = [:]
         for task in replies {
@@ -376,7 +383,8 @@ struct ChatHistory {
         var withheldPositions = Set<Int>()
         var ordinal = 0
         // Validate copies from their parents even when fitting kept only a suffix.
-        let offset = omission == nil ? Self.validationStart(validatingRecent, in: messages, state: state) : 0
+        let offset = bounded ? index - 2 :
+            (omission == nil ? Self.validationStart(validatingRecent, in: messages, state: state) : 0)
         for i in messages.indices.dropFirst(offset) where messages[i].role == .user {
             let user = messages[i]
             if !omittedTurns.isEmpty {

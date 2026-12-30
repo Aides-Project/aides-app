@@ -30,6 +30,17 @@ struct RecallDirections {
     private(set) var readClauses = [String]()
     private(set) var hasOutputScope = false
 
+    // Only a standalone request for a field of the previous response.
+    // No reading verb, second directive, quotation, subject switch or
+    // recipient restriction can be consumed as part of the field name.
+    func asksForPreviousField(_ text: String) -> Bool {
+        guard dialogueRange == .needsReview, !rejectsChat, !currentOnly, !exclusiveRecall,
+              !prohibitSave, text.utf8.count <= 192 else { return false }
+        let line = text.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        return line.wholeMatch(of: /请?只(?:要|写|说|给(?:出)?|列出|回答)你上(?:一)?轮(?:回复里|回答中)?(?:给出?|说|提到|建议|推荐)的(?:那个)?(?:名字|名称|代号|别名|标题|编号|数值|金额|日期|时间|颜色)[。！？]?/) != nil ||
+            line.wholeMatch(of: /(?:please )?(?:just|only|give me only|repeat only) the (?:name|title|alias|code|number|amount|date|time|colou?r) (?:from|in) your (?:previous|last) (?:answer|reply|response)[.!?]?/) != nil
+    }
+
     var excludesRecall: Bool { currentOnly || excludeChat || excludeSaved }
 
     var requestsIndependentSource: Bool {
@@ -315,10 +326,13 @@ struct RecallDirections {
         let closed = !windows.isEmpty && readClauses.contains {
             $0.wholeMatch(of: /(?:and )?nothing else|不(?:参考|用|看)其他(?:内容|材料|来源)/) != nil
         }
-        if bounded || closed || (!windows.isEmpty && consultHistory) {
+        // A request for just the assistant's message is not a request
+        // for its paired user message. The range picker only signs pairs.
+        let assistantOnly = plain.contains(/[仅只](?:允许|许|能|准|可)?(?:你|模型)?(?:查阅|查看|参考|读(?:取)?|看|用)(?:你|助手)?的?上(?:一)?条(?:助手|助理|你)?的?(?:回答|回复|原文|答复|消息)/)
+        if assistantOnly || bounded || closed || (!windows.isEmpty && consultHistory) {
             excludeSaved = true
             excludePreferences = true
-            dialogueRange = reviewedCount(windows).map(DialogueRange.tail) ?? .needsReview
+            dialogueRange = assistantOnly ? .needsReview : reviewedCount(windows).map(DialogueRange.tail) ?? .needsReview
         }
     }
 
@@ -617,6 +631,35 @@ extension TaskBasis {
 }
 
 extension ContextRequest {
+    static let localRangeNotice = "Review the exact turns to use, or use only this message."
+
+    // Reuse the real ordinary local pair checks. Never search backwards
+    // for an alternative if the immediate predecessor is ineligible.
+    func adjacentDigest(in chat: Chat, state: ServerState) -> String? {
+        guard let basis, basisVersion == 1, basis.target.provider.isLocal, !basis.approvedCloud,
+              basis.lookupScope == .noToolsOrMethods, basis.recall == .excluded,
+              let limits = basis.sourceLimits, !limits.chat, !limits.facts, !limits.instructions,
+              basis.workspaceRead == nil, basis.reference == nil, basis.attachmentDigest == nil,
+              basis.notes.isEmpty, basis.documents.isEmpty, basis.bindings.isEmpty, basis.packages.isEmpty,
+              selection == nil, homeResearch == nil, projectWork == nil, handoffDigest == nil,
+              editIntent == nil, sensitiveReply == nil, queuedAfter == nil, !permitsSubagents,
+              steering.sequence == 0, deviceTurn?.action == nil, deviceTurn?.target == nil,
+              deviceTurn?.clarify != true, chat.id == scope.chatID, chat.archivedAt == nil,
+              let end = chat.messages.firstIndex(where: { $0.id == origin }), end >= 2 else { return nil }
+        let user = chat.messages[end - 2], reply = chat.messages[end - 1]
+        guard user.role == .user, reply.role == .assistant, user.attachments?.isEmpty != false,
+              HistoryClassification.level(user.text) == .ordinary,
+              HistoryClassification.level(reply.text) == .ordinary,
+              let prior = state.runs.first(where: { $0.id == reply.id }), prior.matches(user),
+              prior.inputMessageID == user.id, state.context.traces[reply.id]?.restricted == false,
+              let pair = ChatHistory.LocalPair(prior, user: user, answer: reply, state: state, request: self, slot: 0),
+              !pair.derived, pair.updatedUserText == nil, pair.updatedAssistantText == nil,
+              state.canReplay(prior, for: self, local: true, candidate: pair),
+              state.permitsEcho(reply.id, replayed: [:], legacy: state.excludedLegacyCopies(in: chat))
+        else { return nil }
+        return try? TaskBasis.fingerprint([user, reply])
+    }
+
     /// A separately reviewed message never authorizes the adapter's
     /// saved facts. A count requires a true interval immediately before
     /// this message. Additive citations may still have recent context.
@@ -683,8 +726,14 @@ extension ContextRequest {
                 throw StorageError("The approved sources changed. Review the message before sending.")
             }
         }
-        guard limit.excludesRecall else { return }
         let changed = StorageError("Review the message and its sources again before sending.")
+        if let digest = basis?.adjacentReplyDigest {
+            guard limit.asksForPreviousField(original), TurnOmission(original) == nil,
+                  let chat = state.app.chats.first(where: { $0.id == scope.chatID }),
+                  adjacentDigest(in: chat, state: state) == digest else { throw changed }
+            return
+        }
+        guard limit.excludesRecall else { return }
         if selection?.workspaceSources?.contains(where: { $0.kind == .message }) == true {
             guard let bound = try reviewedChatGrant(limit, state:state), let basis, basis.approvedCloud,
                   basis.lookupScope == .noDiscovery, basis.recall == .excluded,

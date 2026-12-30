@@ -136,6 +136,9 @@ struct TaskBasis: Codable, Sendable {
     var recall: RecallPolicy?
     var scopedRecall: Bool?
     var sourceLimits: RecallSources?
+    // A separate, non-discoverable local projection. Absence on older pins
+    // never confers access, even if the wording would qualify today.
+    var adjacentReplyDigest: String?
     var lookupScope: LookupScope?
     var suppressAutomaticDocuments: Bool?
     var namedFile: NamedFile?
@@ -411,9 +414,13 @@ extension ContextRequest {
         }
         if restrictions.currentOnly { lookup = .messageOnly }
         let reviewedMessages = try reviewedChatGrant(restrictions, state: state)
+        let adjacent = localOnly && !omitTurns && lookup == .standard && requestedRecall == .excluded &&
+            restrictions.asksForPreviousField(message.text)
         if restrictions.requiresRange && lookup != .messageOnly && reviewedMessages == nil {
-            throw Abort(.badRequest, reason: local ? "Review the exact turns to use, or use only this message." :
-                        TurnOmission.boundedRangeNotice)
+            guard adjacent else {
+                throw Abort(.badRequest, reason: local ? Self.localRangeNotice : TurnOmission.boundedRangeNotice)
+            }
+            lookup = .noToolsOrMethods
         }
         if reviewedMessages != nil {
             guard !local, !omitTurns, !lookup.named, lookup != .messageOnly,
@@ -503,7 +510,7 @@ extension ContextRequest {
         }
         // Greetings never enter lookup. Do not hash the full installation set
         // to grant capabilities this turn cannot use.
-        let skipCatalog = reviewedMessages != nil || comparison || lookup == .messageOnly || (selection == nil && TurnSession.isGreeting(message.text))
+        let skipCatalog = adjacent || reviewedMessages != nil || comparison || lookup == .messageOnly || (selection == nil && TurnSession.isGreeting(message.text))
         for binding in skipCatalog ? [] : state.bindings ?? [] where binding.enabled && state.componentsAllowed(binding) && state.bindingInTime(binding.id) && binding.area == scope.areaID &&
             (binding.projects.isEmpty || binding.projects.contains(where: { $0 == scope.projectID })) {
             // A contrast can only narrow one explicit grant. Check exact
@@ -656,6 +663,12 @@ extension ContextRequest {
             }
         }
         try freezeSubagents(message: message)
+        if adjacent {
+            guard let digest = adjacentDigest(in: chat, state: state) else {
+                throw Abort(.badRequest, reason: Self.localRangeNotice)
+            }
+            basis?.adjacentReplyDigest = digest
+        }
     }
 
     func validateFormat() throws {
