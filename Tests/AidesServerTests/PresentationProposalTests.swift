@@ -86,6 +86,8 @@ struct PresentationProposalTests {
                 #"{"summary":"ignored","blocks":[]}"#,
                 #"{"summary":"ignored","blocks":"#,
                 #"{"payload":[{"\u0073cript":"private"}]}"#,
+                #"[{"\u0073cript":"private"}]"#,
+                #"{"value":"{\"script\":\"private\"}"}"#,
                 "```json\n{\"payload\":{\"initialState\":{},\"script\":\"private\"}}\n```"
             ] {
                 let result = PresentationProposal.parse(raw, offer: mode)
