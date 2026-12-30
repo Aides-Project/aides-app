@@ -42,6 +42,22 @@ enum ReviewedPair {
 }
 
 struct SubagentMessageTests {
+    @Test func listCheckCanSelectOnlyOneColumn() throws {
+        let target = #"{"spawn":[{"goal":"Verify date","handle":"T1","input":{"limit":1},"column":"dueDate"}]}"#
+        let job = try #require(try SubagentProtocol.spawn(target, local: false)?.first)
+        #expect(job.read?.column == "dueDate" && job.source == nil)
+        for malformed in [
+            target.replacingOccurrences(of: #""dueDate""#, with: #"["dueDate","title"]"#),
+            target.replacingOccurrences(of: #""limit":1"#, with: #""fields":["title"],"limit":1"#),
+            target.replacingOccurrences(of: "dueDate", with: ""),
+            target.replacingOccurrences(of: "dueDate", with: String(repeating: "a", count: 65)),
+            target.replacingOccurrences(of: #""column""#, with: #""other""#),
+            #"{"spawn":[{"source":"message","goal":"Verify date","column":"dueDate"}]}"#
+        ] {
+            #expect(throws: (any Error).self) { _ = try SubagentProtocol.spawn(malformed, local: false) }
+        }
+    }
+
     @Test func cannotCopyOtherSourceOrReportThroughGoal() {
         let source = ["Lake, Юпитер, 青岛, 456", "NoteFinding"]
         for goal in ["Check L-ake", "Check Юпитер", "Check 青 岛", "Check ４５６", "Read NoteFinding"] {

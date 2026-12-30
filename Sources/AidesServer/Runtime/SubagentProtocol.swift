@@ -49,10 +49,16 @@ enum SubagentProtocol {
                 guard source == "message" || source.wholeMatch(of: /D[1-9][0-9]*/) != nil else { throw Invalid() }
                 return Assignment(goal: goal, read: nil, source: source)
             }
-            guard fields.count == 3, let input = fields["input"] else { throw Invalid() }
+            guard fields.count == (fields["column"] == nil ? 3 : 4),
+                  let input = fields["input"] else { throw Invalid() }
             let handle = try text(fields["handle"], bytes: 16, local: local)
             if !local { try CloudBoundary.validate(json(input)) }
-            let request = CJ.object(["op": .string("read_operation"), "handle": .string(handle), "input": input])
+            var parameters: [String: CJ] = ["op": .string("read_operation"), "handle": .string(handle), "input": input]
+            if let column = fields["column"] {
+                guard input["fields"] == nil else { throw Invalid() }
+                parameters["column"] = .string(try text(column, bytes: 64, local: local))
+            }
+            let request = CJ.object(parameters)
             let data = try JSONEncoder.sortedComponent(CJ.object(["requests": .array([request])]))
             let read = try Lookup.parse(String(decoding: data, as: UTF8.self))
             guard let first = read.first else { throw Invalid() }
