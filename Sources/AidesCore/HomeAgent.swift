@@ -189,6 +189,7 @@ package enum HomeScopeQuery: Codable, Equatable, Sendable {
 }
 
 package struct HomeAgentAction: Codable, Sendable {
+    package var inputPolicyVersion: Int? = AppState.currentInputPolicy
     package enum Action: String, Codable, Sendable {
         case read, openTask, snooze, resume, follow, unfollow, dismiss, open, claim, delivered, failed, ask, archive, delete, settings, clear
     }
