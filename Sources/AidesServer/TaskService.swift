@@ -84,6 +84,9 @@ extension AidesService {
                   state.app.chats.contains(where: { $0.id == reply.chatID && $0.archivedAt == nil }) else {
                 throw Abort(.conflict, reason: "Only interrupted replies in active chats can be retried.")
             }
+            guard !reply.requiresFreshSelection else {
+                throw Abort(.conflict, reason: RunSummary.reselectModelAndSources)
+            }
             guard let model = state.replyProfile(for: reply),
                   state.app.canUse(model, interactively: true) else {
                 if state.app.models.contains(where: { $0.id == reply.modelID && $0.needsMLXReplacement }) {
@@ -121,7 +124,8 @@ extension AidesService {
             }
             state.runs[index].modelID = modelID
             state.runs[index].approvedCloud = false
-            state.runs[index].error = "The replacement model is ready. Retry to continue."
+            state.runs[index].error = reply.requiresFreshSelection
+                ? RunSummary.reselectModelAndSources : "The replacement model is ready. Retry to continue."
             state.runs[index].updatedAt = .now
         }
     }
