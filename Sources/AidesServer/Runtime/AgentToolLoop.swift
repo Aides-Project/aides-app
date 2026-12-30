@@ -194,6 +194,9 @@ extension AgentToolSession {
             if access.extended && remaining > 0 {
                 instructions += "\nA start creates a fresh process in the host account’s home directory. To keep a working directory or variables across commands, start one interactive shell and use terminal_write on that live session. Read buffered output with terminal_read, including after exit. Each requested wait costs one step, regardless of duration. Preserve room to verify the result. Terminal command and input limits are 16384 UTF-8 bytes each; use shorter lines for interactive input."
             }
+            if access.extended && !live.isEmpty {
+                instructions += "\nNo new output does not establish success or whether input is needed. Use the command and previous output to decide between sending the user's requested input, waiting for a slow process, or stopping. Avoid repeatedly polling an unchanged session. Never invent input."
+            }
             if !live.isEmpty {
                 instructions += "\nFor a quiet running session, terminal_read can wait for output or exit. waitSeconds may be 1, 5, 15, 30 or null (short poll). Waiting does not extend the session. Never relaunch to check a result."
             }

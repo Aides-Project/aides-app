@@ -116,6 +116,11 @@ struct AgentToolReceipt: Encodable, Sendable {
     var endOfPage: Bool?
     var session: String?
     var waitSeconds: Int?
+    var elapsedMilliseconds: Int?
+    var newOutputBytes: Int?
+    var awaitingInput: String?
+    var unchangedReads: Int?
+    var remainingSteps: Int?
     var running: Bool?
     var exitCode: Int32?
     var truncated: Bool?
@@ -217,6 +222,7 @@ struct AgentToolSession: Sendable {
                 receipt.truncated = page.nextOffset != nil
             case .start, .read, .write, .stop:
                 touchedTerminal = true
+                let began = ContinuousClock.now
                 let frame: TerminalFrame
                 let name: String
                 if action.kind == .start {
@@ -253,6 +259,17 @@ struct AgentToolSession: Sendable {
                 receipt.running = frame.running
                 receipt.exitCode = frame.exitCode
                 receipt.truncated = frame.truncated
+                if access.extended {
+                    let elapsed = began.duration(to: .now).components
+                    receipt.elapsedMilliseconds = Int(elapsed.seconds * 1000 + elapsed.attoseconds / 1_000_000_000_000_000)
+                    receipt.newOutputBytes = frame.text.utf8.count
+                    receipt.awaitingInput = frame.running ? "unknown" : nil
+                    receipt.remainingSteps = max(0, access.stepLimit - receipts.count - 1)
+                    if action.kind == .read && frame.running && frame.text.isEmpty {
+                        let preceding = receipts.last { $0.session == name }
+                        receipt.unchangedReads = (preceding?.unchangedReads ?? 0) + 1
+                    }
+                }
             }
             try Task.checkCancellation()
             // Check the whole visible receipt before projecting or shortening it.
