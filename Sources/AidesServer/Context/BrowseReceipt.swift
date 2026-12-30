@@ -14,7 +14,7 @@ enum BrowseReceipt {
         let unavailable = OperationGateway.Denied()
         guard let key = citation.id.wholeMatch(of: /W([1-9][0-9]*)-([1-9][0-9]*)/),
               let step = Int(key.1), LookupLimits.permitsRead(after: step - 1), Int(key.2) == index,
-              let range = citation.label.firstMatch(of: / UTF-8 \[([0-9]+),([0-9]+)\)$/),
+              let range = citation.label.firstMatch(of: /UTF-8 \[([0-9]+),([0-9]+)\)$/),
               let start = Int(range.1), let end = Int(range.2),
               start < end, end <= original.utf8.count,
               citation.label.utf8.elementsEqual(label(position, role: role, bounds: start..<end).utf8),
