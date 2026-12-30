@@ -16,7 +16,8 @@ struct AboutMeHistoryTests {
         try await store.update { state in
             try state.seedLegacyDetail(.init(workspace: id, field: .preferredName, revision: 0, action: .set("Fern")), device: f.owner)
         }
-        _ = try await chat.reply("Here is an old draft.", answer: "Older alternative QNX")
+        let ordinary = try await chat.reply("Here is an old draft.", answer: "Older alternative QNX")
+        var restricted = Set<UUID>()
         for index in [1, 2] {
             let selection = try await store.update { state in
                 let preview = try state.seedLegacyChoice(.init(workspace: id, draft: .init(f.chat), model: route), device: f.peer)
@@ -31,6 +32,7 @@ struct AboutMeHistoryTests {
                 toolkitMailAccountID: nil, selection: selection, expectedRoute: route, requestID: UUID())
             try await f.service.seedAcceptedName(in: f.chat.id, input: input, deviceID: f.peer)
             let claim = try #require(try await store.claimQueuedReply())
+            restricted.formUnion([claim.origin, claim.run.id])
             let current = await store.snapshot()
             #expect(current.context.traces[claim.run.id]?.restricted == true)
             #expect(current.context.traces[claim.run.id]?.calls == 0)
@@ -44,12 +46,22 @@ struct AboutMeHistoryTests {
             #expect(!MemoryWorkspaceAdapter.canReference(claim.run.id, in: done))
             #expect(done.context.nameChoices.isEmpty)
         }
-        let next = try await chat.reply("Make it shorter.")
-        let body = next.plan.input
+        let claim = try await chat.submit("Make it shorter.")
+        let window = try await chat.verifyWindow(claim, forbidden: restricted)
+        // An ordinary draft is eligible in isolation, but the restricted turns break automatic replay.
+        #expect(window.recent.map(\.id) == [ordinary.claim.origin, ordinary.claim.run.id])
+        #expect(window.previousUnavailable && window.automaticRecent.isEmpty)
+        let plan = try await chat.plan(claim)
+        let body = plan.input
+        #expect(body.history.isEmpty && plan.dependencies.history.isEmpty)
         let context = body.applicationInstructions + (body.preference?.text ?? "") +
             body.history.map(\.text).joined() + body.blocks.map(\.text).joined()
         for marker in ["Fern", "Zephyr", "LILAC", "QNX"] { #expect(!context.contains(marker)) }
-        #expect(body.applicationInstructions.contains("preceding exchange is unavailable"))
+        try await chat.complete(claim, plan)
+        let final = await store.snapshot()
+        let trace = try #require(final.context.traces[claim.run.id])
+        #expect(trace.omissions.contains { $0.contains("previous exchange was withheld") })
+        #expect(trace.preferredNameRevision == nil && trace.calls == 1)
     }
 
     @Test func firstRestrictedTurnDisablesTitleAtAdmissionEvenIfGenerationNeverRuns() async throws {
