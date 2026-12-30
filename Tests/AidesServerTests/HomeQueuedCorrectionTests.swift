@@ -33,12 +33,13 @@ struct HomeQueuedCorrectionTests {
             original: "All shelves must pass inspection.\n" + rows,
             queued: "Correction: reduce the cap on shelf 182 to 39 boxes.")
         #expect(item.evidence.count == 2 && item.evidence[0].contains(item.original))
-        #expect(item.evidence[0].hasSuffix("Shelf 182: cap 194 boxes"))
+        #expect(item.evidence[0].hasSuffix(item.original))
         #expect(item.verify("Shelf 182|194|39", citations: ["E1", "E2"]).reason == .conflict)
         #expect(item.verify("Shelf 182|195|39", citations: ["E1", "E2"]).reason == .insufficientEvidence)
         let multiple = HomeQueuedCorrection(version: "", original: rows,
             queued: "Correction: review Shelf 111 and Shelf 182 together.")
         #expect(multiple.evidence[0].hasSuffix(rows))
+        #expect(multiple.evidence[1].hasSuffix(multiple.queued))
         let long = HomeQueuedCorrection(version: "", original: rows,
             queued: "Correction: reduce Shelf 111 to 35 boxes. Apply this check to the attached list.\n" +
                 (500...650).map { "Location \($0) requires inspection." }.joined(separator: "\n"))
