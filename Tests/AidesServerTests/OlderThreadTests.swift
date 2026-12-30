@@ -55,10 +55,15 @@ struct OlderThreadTests {
         var small = model
         small.contextLength = 4096
         let budget = ContextBudget(model: small, purpose: .reply)
-        let compact = try session.plan(.reply, model: small)
+        var compact = try session.plan(.reply, model: small)
+        while !budget.accommodates(compact.input) { try #require(try compact.trimOptional()) }
         var retried = normal
         while !budget.accommodates(retried.input) { try #require(try retried.trimOptional()) }
         #expect(budget.accommodates(compact.input))
+        for candidate in [normal, compact, retried] {
+            #expect(Set(candidate.input.history.compactMap(\.sourceMessageID)).isDisjoint(with: old))
+            #expect(!candidate.input.blocks.contains { $0.kind == .history })
+        }
         return (claim, [normal, compact, retried])
     }
 
@@ -99,23 +104,13 @@ struct OlderThreadTests {
         try await advance(chat, distance)
         let (claim, variants) = try await plans(chat, question: story.seed.question, old: ids)
         let state = await chat.service.store.snapshot()
-        let expected = story == .adoption ? [0, 1, 2, 4] : [0, 2, 4]
-        for (label, plan) in zip(["ordinary", "4096", "trim"], variants) {
-            let matches = plan.trace.sources.filter { ids.contains($0.location.id) }
-            let slots = matches.compactMap { ids.firstIndex(of: $0.location.id) }
-            #expect(slots.filter(expected.contains) == expected, "\(label) selected \(slots)")
-            for (slot, item) in zip(slots, matches) {
-                #expect(item.label.contains(slot.isMultiple(of: 2) ? "user" : "unverified"))
-                #expect(plan.input.blocks.contains { $0.citation == item.id && $0.text == texts[slot] })
-            }
+        let window = try await chat.verifyOriginals(claim, ordered: ids, retiring: ids[2])
+        #expect(window.earlier.filter { ids.contains($0.id) }.map(\.text) == texts)
+        for plan in variants {
+            #expect(plan.trace.sources.isEmpty && !plan.input.blocks.contains { $0.kind == .history })
             #expect(plan.verifiedIDs.isEmpty && plan.dependencies.lookup.isEmpty && plan.trace.calls == 1)
             let policy = DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry)
             try policy.validate(state)
-            if slots.contains(2) {
-                var revoked = state
-                try revoked.editMemory(.init(revoked.contextRevision ?? 0, .exclude(ids[2], true)), device: f.peer)
-                #expect(throws: ApprovalExpired.self) { try policy.validate(revoked) }
-            }
         }
     }
 
@@ -152,8 +147,7 @@ struct OlderThreadTests {
             let text = try plan.input.reviewableText()
             #expect(!text.contains("private elm") && !text.contains("private oak"))
             #expect(!plan.trace.sources.contains { $0.label.contains("adoption") || $0.location.id == third.claim.origin })
-            #expect(plan.trace.omissions.contains { $0.contains("unavailable") })
-            #expect(plan.input.applicationInstructions.contains("unavailable"))
+            #expect(plan.input.attachments.isEmpty && plan.dependencies.lookup.isEmpty)
         }
     }
 }
@@ -172,11 +166,8 @@ extension OlderThreadTests {
                                             old: [opening.claim.origin, response.claim.origin, separate.claim.origin])
         for plan in variants {
             let sources = plan.trace.sources.map(\.location.id)
-            #expect(sources.contains(opening.claim.origin))
-            #expect(!sources.contains(separate.claim.origin))
+            #expect(sources.isEmpty)
             #expect(try !plan.input.reviewableText().contains("375 monthly"))
-            if next.hasPrefix("We") { #expect(!sources.contains(response.claim.origin)) }
-            else { #expect(sources.contains(response.claim.origin)) }
         }
     }
 }
@@ -200,17 +191,24 @@ extension OlderThreadTests {
         try await advance(chat, distance, varied: true)
         let ids = [start.claim.origin, update.claim.origin, example.claim.origin]
         let (claim, variants) = try await plans(chat, question: ask, old: ids)
+        let history = try await chat.verifyOriginals(claim, ordered: ids)
+        #expect(history.search(change).map(\.id) == [update.claim.origin])
+        #expect(history.search(quote).map(\.id) == [example.claim.origin])
         for plan in variants {
-            let sources = plan.trace.sources.filter { ids.contains($0.location.id) }
-            #expect(sources.map(\.location.id) == Array(ids.prefix(2)))
-            #expect(plan.input.blocks.contains { $0.text == change && $0.label.contains("user") })
+            #expect(plan.trace.sources.isEmpty)
             #expect(plan.verifiedIDs.isEmpty && plan.dependencies.lookup.isEmpty)
         }
         let final = try #require(variants.last)
         try await chat.complete(claim, final)
+        // Reopen by an explicit one-turn source choice, not a topic match.
+        var selection = TurnSelection(revision: await chat.service.store.snapshot().contextRevision ?? 0)
+        selection.modelID = f.model.id
+        selection.reference = update.claim.origin
+        let chosen = try await chat.reply(ask, peer: true, selection: selection)
         let state = await chat.service.store.snapshot()
-        let ref = try #require(final.trace.sources.first { $0.location.id == update.claim.origin })
-        guard case let .text(original) = try state.citation(claim.run.id, key: ref.id) else {
+        let ref = try #require(chosen.plan.trace.sources.first { $0.location.id == update.claim.origin })
+        #expect(ref.kind == .reference)
+        guard case let .text(original) = try state.citation(chosen.claim.run.id, key: ref.id) else {
             Issue.record("Expected the original replacement to reopen")
             return
         }

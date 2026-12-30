@@ -90,5 +90,8 @@ struct TaskContextTests {
         #expect(history.previousUnavailable)
         #expect(history.recent.map(\.id) == [ordinary.claim.origin, ordinary.claim.run.id])
         #expect(history.planningTurns.isEmpty)
+        #expect(history.recentSinceGap == 0)
+        let plain = try await chat.plan(follow)
+        #expect(plain.input.history.isEmpty && !plain.trace.omissions.isEmpty)
     }
 }

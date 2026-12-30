@@ -46,9 +46,19 @@ extension ServerState {
         let edges = CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters)
         let tail = answer.trimmingCharacters(in: edges)
         guard tail.utf8.count >= 3 else { return false }
-        func boundary(before count: Int, in text: String) -> Bool {
-            guard let last = text.dropLast(count).last else { return true }
-            return !last.isLetter || last.unicodeScalars.first?.properties.isIdeographic == true
+        func boundary(_ c: Character?) -> Bool {
+            guard let c else { return true }
+            return c.unicodeScalars.first?.properties.isIdeographic == true ||
+                !(c.isLetter || c.isNumber || c == "_" || c == "-")
+        }
+        func supplied(_ token: Substring) -> Bool {
+            var start = question.startIndex
+            while let hit = question.range(of: token, options: .literal, range: start..<question.endIndex) {
+                // Test both edges in the original, including later occurrences.
+                if boundary(question[..<hit.lowerBound].last), boundary(question[hit.upperBound...].first) { return true }
+                start = hit.upperBound
+            }
+            return false
         }
         for source in [user, reply] where source.utf8.count <= 1024 {
             for part in source.split(whereSeparator: { $0.isNewline || ".,!?;:，。！？；：".contains($0) }) {
@@ -58,11 +68,11 @@ extension ServerState {
                 guard shared.count >= 2, shared.utf8.count >= 3 else { continue }
                 // An ASCII or Latin-script suffix inside another word is not a copy.
                 let ideographic = shared.first?.unicodeScalars.first?.properties.isIdeographic == true
-                let word = shared.reversed().prefix { $0.isLetter || $0.isNumber }
+                let word = shared.reversed().prefix { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" }
                 let token = ideographic ? shared : shared.suffix(word.count)
                 guard token.count >= 2, token.utf8.count >= 3,
-                      ideographic || (boundary(before: token.count, in: tail) && boundary(before: token.count, in: clause)),
-                      !question.contains(String(token)) else { continue }
+                      ideographic || (boundary(tail.dropLast(token.count).last) && boundary(clause.dropLast(token.count).last)),
+                      !supplied(token) else { continue }
                 return true
             }
         }
