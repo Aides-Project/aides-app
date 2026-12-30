@@ -12,7 +12,7 @@ import Vapor
 struct SubscriptionQueuePairTests {
     private enum FixtureError: Error { case unexpectedWire }
     private struct Observation: Sendable {
-        let hasParent, hasReply, hasBothValues, hasNewText, gap: Bool
+        let hasParent, hasReply, hasBothValues, hasNewText, emptyHistory: Bool
     }
 
     @Test(arguments: [false, true], [
@@ -58,7 +58,12 @@ struct SubscriptionQueuePairTests {
                 hasReply: prior.contains { $0["role"] as? String == "assistant" && $0["content"] as? String == receipt },
                 hasBothValues: text.contains(measurements),
                 hasNewText: current.contains("Birch92") && current.contains(measurements),
-                gap: rules.contains("The preceding exchange is unavailable."))
+                emptyHistory: prior.isEmpty)
+            // A local omission must not disclose the presence of a withheld
+            // exchange or its identifiers in the provider instructions.
+            guard !rules.contains("The preceding exchange is unavailable."),
+                  !rules.contains("The previous exchange was withheld."),
+                  !rules.contains("Fjord73"), !rules.contains("Fern64") else { throw FixtureError.unexpectedWire }
             let step = observed.withLock { $0.append(facts); return $0.count }
             let answer: String
             switch step {
@@ -135,7 +140,14 @@ struct SubscriptionQueuePairTests {
         let pin = try #require(snapshot.context.requests[queued])
         #expect(pin.queuedAfter == parent.run.id && pin.queueHistoryRevision != nil)
         #expect(pin.selection == nil && pin.basis?.attachmentDigest == nil)
+        let room = try #require(snapshot.app.chats.first { $0.id == chat })
+        let index = try #require(room.messages.firstIndex { $0.id == child.origin })
+        let history = ChatHistory(snapshot, chat: room, before: index, work: child.run, local: false)
+        #expect(history.previousUnavailable == excludeParent)
         try await run(child, expecting: excludeParent ? missing : comparison)
+        let trace = try #require(await store.snapshot().context.traces[queued])
+        #expect(trace.omissions.contains { $0.hasPrefix("The previous exchange was withheld.") } == excludeParent)
+        #expect(trace.sources.isEmpty)
 
         // This route cannot upload local files. The user supplies the values
         // again as new text, explicitly limited to the current message.
@@ -166,7 +178,7 @@ struct SubscriptionQueuePairTests {
         try #require(records.count == 3)
         #expect(records[1].hasParent == !excludeParent && records[1].hasReply == !excludeParent)
         #expect(records[1].hasBothValues == !excludeParent)
-        #expect(records[1].gap == excludeParent)
+        #expect(records[1].emptyHistory == excludeParent)
         #expect(records[2].hasNewText)
         let final = await store.snapshot()
         #expect(final.runs.count == 3 && final.chatState(for: peer).chatFollowUps.count == 1)

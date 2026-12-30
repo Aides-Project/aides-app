@@ -6,7 +6,7 @@ import Testing
 
 struct TaskCheckpointResumeTests {
     enum Change: CaseIterable, Sendable {
-        case appendCorrection, replaceReceipt, forgetVerifiedStep, loseRestriction, expireConsent, changeHost
+        case unchanged, appendCorrection, replaceReceipt, forgetVerifiedStep, loseRestriction, expireConsent, changeHost
     }
 
     // Commit through the app. Simulate a crash after claiming an approved
@@ -25,7 +25,6 @@ struct TaskCheckpointResumeTests {
         _ = try await f.service.message(in: f.chat.id, input: input, deviceID: f.owner)
         let first = try #require(try await store.claimQueuedReply())
         let id = first.run.id
-        try await f.sendFollowUp(to: first, mode: .steer, "Leave the private label NIGHT-FERRY out of the reply.")
         let gateway = ModelGateway(host: f.service.host, store: store, chatGPT: f.service.chatGPT,
                                    localModels: f.service.localModels, client: ModelClient())
         let runtime = AgentRuntime(first, gateway: gateway, notifications: ReplyNotifications(),
@@ -39,12 +38,49 @@ struct TaskCheckpointResumeTests {
         _ = try await f.service.decide(id, input: decision, device: f.peer)
         let owner = try #require(try await store.claimQueuedReply())
         try #require(owner.run.id == id && owner.owner != first.owner)
+        let approved = try await store.operationBook(owner)
+        try #require(approved.completed == 1 && approved.entries.first?.operation.action == .inspect)
+        try #require(approved.current?.status == .approved && approved.current?.operation.action == .validate)
+        // Any steer makes this plan read-only. Establish the real approval
+        // first, then checkpoint a correction before the interrupted launch.
+        let restricted = change == .appendCorrection || change == .loseRestriction
+        if restricted {
+            try await f.sendFollowUp(to: owner, mode: .steer, "Leave the private label NIGHT-FERRY out of the reply.")
+            let previous = try await store.inspect { state, tx in
+                try TaskLedger(tx).resumeCheckpoint(owner, in: state)
+            }
+            let saved = try #require(previous)
+            var point = TaskCheckpoint(claim: owner, step: 1)
+            point.evidence = saved.evidence
+            point.decision = saved.decision
+            point.accounted = saved.accounted
+            point.device = saved.device
+            _ = try await store.recordProgress(owner, stepID: UUID(), expectedStep: 0, phase: .adjusted,
+                verified: approved.completed, missing: 3, checkpoint: point)
+        }
         let server = try await AidesService(host: f.service.host)
         let page = try await server.taskProgress(id, after: 0, deviceID: f.peer)
         let wait = try #require(page.summary)
         try #require(wait.status == .waiting && wait.attemptID == owner.owner.attemptID)
 
+        let continuation = try await server.store.inspect { state, tx in
+            try TaskLedger(tx).resumeCheckpoint(owner, in: state)?.continuation
+        }
+        let cursor = try #require(continuation)
+        #expect(cursor.goalSequence == (restricted ? 1 : 0))
+        #expect(cursor.verified == [approved.entries[0].operation.id])
+        #expect(cursor.remaining.first == pending.id)
+        #expect(!FileManager.default.fileExists(atPath: f.folder.appending(path: "test.md").path))
+
         switch change {
+        case .unchanged:
+            _ = try await server.resumeTask(id, after: wait.sequence, deviceID: f.peer)
+            let resumed = try #require(try await server.store.claimQueuedReply())
+            let book = try await server.store.operationBook(resumed)
+            #expect(book.completed == 1 && book.current?.status == .approved)
+            #expect(book.current?.fingerprint == pending.fingerprint && book.current?.goalSequence == nil)
+            #expect(book.entries.first?.outputDigest == approved.entries.first?.outputDigest)
+            return
         case .appendCorrection:
             let state = await server.store.snapshot()
             let route = try #require(ChatModelRoute(f.model, in: state.chatState))
@@ -57,6 +93,11 @@ struct TaskCheckpointResumeTests {
             #expect(resumed.run.id == id && resumed.owner != owner.owner)
             let latest = await server.store.snapshot()
             #expect(latest.context.requests[id]?.steering.sequence == 2)
+            let book = try await server.store.operationBook(resumed)
+            #expect(book.completed == 1 && book.current?.status == .denied)
+            #expect(book.current?.reason == "steeredBeforeLaunch" && book.current?.goalSequence == nil)
+            #expect(book.entries.first?.outputDigest == approved.entries.first?.outputDigest)
+            #expect(!FileManager.default.fileExists(atPath: f.folder.appending(path: "test.md").path))
             return
         case .replaceReceipt, .forgetVerifiedStep:
             try await server.store.auxiliary { state, tx in
@@ -95,6 +136,13 @@ struct TaskCheckpointResumeTests {
             try await server.store.update { state in
                 state.context.requests[id]?.followUps = nil
                 state.revise()
+            }
+        }
+        if change != .expireConsent {
+            await #expect(throws: CheckpointError.self) {
+                try await server.store.inspect { state, tx in
+                    try TaskLedger(tx).resumeCheckpoint(owner, in: state)
+                }
             }
         }
         await #expect(throws: (any Error).self) {
