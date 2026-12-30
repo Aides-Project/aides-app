@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Drive a single, offline, synthetic, host-encoded conversation. No provider client."""
 import argparse
+from collections import Counter
 from hashlib import sha256
 import importlib.util
 import json
@@ -74,6 +75,118 @@ def respond(args):
         os.link(stream.name, args.out / (prefix + ".proposal.json"))
 
 
+def unique_keys(items):
+    result = dict(items)
+    if len(result) != len(items):
+        raise SystemExit("Duplicate key in input. Inject the original model response as a string.")
+    return result
+
+
+def indexed(path, keys):
+    rows = json.loads(read(path, 16 * 1024 * 1024), object_pairs_hook=unique_keys)
+    if not isinstance(rows, list) or not rows:
+        raise SystemExit("Expected a nonempty array.")
+    by_id = {}
+    for row in rows:
+        if (not isinstance(row, dict) or set(row) - keys or type(row.get("id")) not in (int, str)
+                or row["id"] == "" or row["id"] in by_id):
+            raise SystemExit("Use unique ids and only the documented synthetic fields.")
+        by_id[row["id"]] = row
+    return by_id
+
+
+def manifest(args):
+    stories = indexed(args.cases, {"id", "ask", "turns", "peer"})
+    rows = []
+    for uid, row in stories.items():
+        turns = row.get("turns")
+        if (row.get("peer", True) is not True or not isinstance(row.get("ask"), str) or not row["ask"].strip()
+                or not isinstance(turns, list) or not 1 <= len(turns) <= 1024
+                or any(not isinstance(pair, list) or len(pair) != 2
+                       or any(not isinstance(s, str) or not s.strip() for s in pair) for pair in turns)):
+            raise SystemExit("Use synthetic paired turns and an original question.")
+        snapshot = sha256(f"peer/subscription/{args.window}/".encode())
+        for text in [row["ask"]] + [s for pair in turns for s in pair]:
+            data = text.encode()
+            snapshot.update(str(len(data)).encode() + b":" + data)
+        rows.append({"id": uid, "questionSHA256": sha256(row["ask"].encode()).hexdigest(),
+                     "snapshot": snapshot.hexdigest()})
+    return list(stories.values()), rows
+
+
+def prepare_ranges(args):
+    _, rows = manifest(args)
+    with args.out.open("x") as dst:
+        json.dump(rows, dst, indent=2, ensure_ascii=False)
+
+
+def outcome(row, arm):
+    if arm not in row:
+        return row.get("stage", "absent")
+    entry = row[arm]
+    stage = entry["stage"]
+    failure = entry.get("failure", entry.get("diagnostics", {}).get("failure"))
+    if stage == "scope":
+        flags = entry["diagnostics"]
+        blocked = [key for key, value in (("blocksDiscovery", "yes"), ("chat", "no"),
+                   ("excludesHistory", "yes"), ("turnOmission", "yes")) if flags[key] == value]
+        if blocked:
+            return "scope/" + "+".join(blocked)
+    if failure == "boundedRange":
+        rules = row["directions"]
+        if rules["range"] == "needsReview":
+            detail = "combined" if rules["isolatedCounts"] else "unresolved"
+        elif arm in ("v4", "ordinary"):
+            detail = "noSignedInterval"
+        else:
+            detail = "signedTailRejected"
+        return stage + "/" + failure + "/" + detail
+    return stage + ("/" + failure if failure else "")
+
+
+def compare_ranges(args):
+    cases, _ = manifest(args)
+    reviews = indexed(args.reviews, {"id", "snapshot", "questionSHA256", "model", "proposal",
+                                     "confirm", "decline", "manual", "event"})
+    if set(reviews) != {r["id"] for r in cases}:
+        raise SystemExit("Case ids and review ids must agree exactly.")
+    for review in reviews.values():
+        if (not isinstance(review.get("snapshot"), str)
+                or type(review.get("decline", False)) is not bool
+                or review.get("decline") and "confirm" in review
+                or "proposal" in review and (not isinstance(review["proposal"], str)
+                                              or not isinstance(review.get("questionSHA256"), str))
+                or review.get("event", "normal") not in ("normal", "reopen", "revokeAfterReview", "revokeQueued")):
+            raise SystemExit("Check the review snapshot, raw proposal and explicit choices.")
+        for key in ("manual", "confirm"):
+            if key in review:
+                choice = review[key]
+                if not isinstance(choice, list) or len(choice) != 2 or any(type(i) is not int for i in choice):
+                    raise SystemExit("Every selected interval needs two integer endpoints.")
+    if os.path.lexists(args.out):
+        raise SystemExit("Use a new output file.")
+    batch = {"cases": cases, "reviews": [reviews[row["id"]] for row in cases], "window": args.window,
+             "controlV4": args.control_v4, "ordinary": args.ordinary}
+    cpu = cpu_runner()
+    command = cpu.command(cpu.verified_binary(args.bundle, args.sha256))
+    command[command.index("--filter") + 1] = "SubscriptionHistoryReplayTests/rangeComparison"
+    env = {k: os.environ[k] for k in ("PATH", "HOME", "TMPDIR", "LANG", "USER", "LOGNAME") if k in os.environ}
+    with tempfile.TemporaryDirectory(dir=args.out.parent.resolve(strict=True)) as root:
+        src, dst = Path(root) / "batch.json", Path(root) / "report.jsonl"
+        src.write_bytes(json.dumps(batch, ensure_ascii=False, allow_nan=False).encode())
+        env.update(AIDES_ENABLE_MLX="0", GIT_ALLOW_PROTOCOL="file", AIDES_SYNTHETIC_RANGES=str(src),
+                   AIDES_SYNTHETIC_RANGES_OUTPUT=str(dst))
+        subprocess.run(command, check=True, env=env, cwd=cpu.REPO)
+        rows = [json.loads(line) for line in read(dst, 32 * 1024 * 1024).splitlines()]
+        if [r["id"] for r in rows] != [r["id"] for r in cases]:
+            raise SystemExit("Incomplete replay.")
+        os.link(dst, args.out)
+    arms = ["v4", "confirmed", "manual"] + (["ordinary"] if args.ordinary else [])
+    counts = Counter(tuple(outcome(row, arm) for arm in arms) for row in rows)
+    print(json.dumps({"cases": len(rows), "byStage": [dict(zip(arms, key), count=n)
+                                                     for key, n in sorted(counts.items())]}, sort_keys=True))
+
+
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
@@ -84,6 +197,17 @@ def main():
     run.add_argument("--sha256", required=True)
     run.add_argument("--case", required=True, type=Path)
     run.add_argument("--out", required=True, type=Path)
+    for name, action in (("range-index", prepare_ranges), ("ranges", compare_ranges)):
+        sub = modes.add_parser(name)
+        sub.set_defaults(action=action)
+        sub.add_argument("--cases", required=True, type=Path)
+        sub.add_argument("--out", required=True, type=Path)
+        sub.add_argument("--window", type=int, default=32768, choices=(32768, 65536, 131072))
+    sub.add_argument("--reviews", required=True, type=Path)
+    sub.add_argument("--bundle", required=True, type=Path)
+    sub.add_argument("--sha256", required=True)
+    sub.add_argument("--control-v4", action="store_true", help="Also run the separately approved old lookup experiment.")
+    sub.add_argument("--ordinary", action="store_true", help="Also run a separate ordinary request without a selection or search.")
     reply = modes.add_parser("respond")
     reply.set_defaults(action=respond)
     reply.add_argument("--out", required=True, type=Path)

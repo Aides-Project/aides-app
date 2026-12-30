@@ -131,7 +131,7 @@ struct SubscriptionHistoryReplayTests {
         }
     }
 
-    struct Reviewed: Decodable {
+    private struct Reviewed: Decodable {
         let position: Int
         let query: String
     }
@@ -221,9 +221,20 @@ struct SubscriptionHistoryReplayTests {
         }
     }
 
-    func replay(_ row: Story, window: Int, text: Bool, lookup: Bool = false, interval: Range<Int>? = nil, testSkippedPreview: Bool = false, messageOnly: Bool = false, picks: [Reviewed]? = nil,
+    enum RangeEvent: String, Decodable, Sendable {
+        case normal, reopen, revokeAfterReview, revokeQueued
+    }
+
+    #if DEBUG
+    func compareRange(_ row: Story, window: Int, interval: Range<Int>?, event: RangeEvent) async throws -> Data {
+        guard row.peer == true, event == .normal || interval != nil else { throw Invalid.input }
+        return try await replay(row, window: window, text: false, interval: interval, rangeTrial: event)
+    }
+    #endif
+
+    private func replay(_ row: Story, window: Int, text: Bool, lookup: Bool = false, interval: Range<Int>? = nil, testSkippedPreview: Bool = false, messageOnly: Bool = false, picks: [Reviewed]? = nil,
                         refusedDraft: String? = nil, auditEdits: Bool = false, referenceTurns: Range<Int>? = nil,
-                        confirmStart: Bool = false, rangeTrial: String? = nil) async throws -> Data {
+                        confirmStart: Bool = false, rangeTrial: RangeEvent? = nil) async throws -> Data {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let start = ContinuousClock.now
@@ -328,7 +339,7 @@ struct SubscriptionHistoryReplayTests {
                     result["signedPositions"] = (selection.workspaceSources ?? []).compactMap { address in
                         chat.messages.firstIndex { $0.id == address.id }
                     }
-                    if rangeTrial == "revokeAfterReview" {
+                    if rangeTrial == .revokeAfterReview {
                         stage = "revokeAfterReview"
                         _ = try await service.revoke(peer,deviceID:owner)
                         result["peerRevoked"] = true
@@ -381,7 +392,7 @@ struct SubscriptionHistoryReplayTests {
             #if DEBUG
             if let rangeTrial {
                 result["admitted"] = true
-                if rangeTrial == "reopen" || rangeTrial == "revokeQueued" {
+                if rangeTrial == .reopen || rangeTrial == .revokeQueued {
                     stage = "reopen"
                     let queued = await service.store.snapshot()
                     guard let task = queued.runs.last(where: { $0.status == .queued }),
@@ -398,7 +409,7 @@ struct SubscriptionHistoryReplayTests {
                           saved.selection?.workspaceSources == frozen.selection?.workspaceSources,
                           saved.deviceID == peer else { throw Invalid.route }
                     result["reopened"] = true
-                    if rangeTrial == "revokeQueued" {
+                    if rangeTrial == .revokeQueued {
                         stage = "revokeQueued"
                         _ = try await service.revoke(peer,deviceID:owner)
                         let cancelled = await service.store.snapshot()
@@ -407,7 +418,8 @@ struct SubscriptionHistoryReplayTests {
                         result["cancelled"] = cancelled.runs.contains { $0.id == task.id && $0.status == .cancelled }
                         guard try await service.store.claimQueuedReply() == nil else { throw Invalid.route }
                         result["unclaimable"] = true
-                        throw Invalid.route
+                        result["errorStage"] = stage
+                        return try JSONSerialization.data(withJSONObject: result, options: [.sortedKeys])
                     }
                 }
                 stage = "claim"
@@ -455,6 +467,11 @@ struct SubscriptionHistoryReplayTests {
             #endif
             var session = try await TurnSession(pin, latest: fixedState(state), work: claim.run,
                                                 model: model, registry: registry, base: base)
+            #if DEBUG
+            if rangeTrial != nil {
+                result["frozen"] = ScopeComparison.scopeFacts(pin,question:row.ask)
+            }
+            #endif
             result["lookupAuthorized"] = pin.selection?.lookup == true
             result["lookupNeeded"] = session.needsLookup
             result["excludedHistory"] = pin.basis?.recall?.excludesHistory == true

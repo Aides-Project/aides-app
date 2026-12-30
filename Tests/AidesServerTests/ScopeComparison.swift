@@ -11,9 +11,7 @@ import Vapor
 /// from a model can set a choice, a source ticket, or the lookup flag.
 enum ScopeComparison {
     typealias Story = SubscriptionHistoryReplayTests.Story
-    enum Event: String, Decodable, Sendable {
-        case normal, reopen, revokeAfterReview, revokeQueued
-    }
+    typealias Event = SubscriptionHistoryReplayTests.RangeEvent
     struct Review: Decodable, Sendable {
         let id: Story.ID
         let snapshot: String
@@ -29,7 +27,7 @@ enum ScopeComparison {
         let cases: [Story]
         let reviews: [Review]
         let window: Int
-        let controlV4: Bool
+        let controlV4, ordinary: Bool
     }
 
     // A local fixture consistency check, NOT a substitute for the host
@@ -93,7 +91,7 @@ enum ScopeComparison {
         return facts
     }
 
-    static func trial(_ row: Story, review: Review, window: Int, control: Bool) async throws -> Data {
+    static func trial(_ row: Story, review: Review, window: Int, control: Bool, ordinary: Bool = false) async throws -> Data {
         guard row.id == review.id, [32768,65536,131072].contains(window), row.peer != false,
               (1...1024).contains(row.turns.count), !row.ask.isEmpty,
               row.turns.allSatisfy({ $0.count == 2 && !$0[0].isEmpty && !$0[1].isEmpty })
@@ -113,10 +111,10 @@ enum ScopeComparison {
             guard choice.count == 2, choice[0] >= 0, choice[1] > choice[0], choice[1] <= row.turns.count
             else { return ["stage":"invalidSelection","calls":0] }
             let bounds = choice[0]..<choice[1]
-            let data = try await SubscriptionHistoryReplayTests().replay(
-                paired,window:window,text:false,interval:bounds,rangeTrial:(review.event ?? .normal).rawValue)
+            let data = try await SubscriptionHistoryReplayTests().compareRange(
+                paired,window:window,interval:bounds,event:review.event ?? .normal)
             guard let meta = try JSONSerialization.jsonObject(with:data) as? [String:Any] else { throw ProbeFailure.payload }
-            let keys: Set<String> = ["signedPositions","selectedReferenceOrder","reviewedOriginalsMatch","admitted",
+            let keys: Set<String> = ["frozen","signedPositions","selectedReferenceOrder","reviewedOriginalsMatch","admitted",
                 "noPendingTask","historyUnchanged","requiresRangeReview","previewLimit","failure","inputLimit",
                 "lookups","calls","lookupAuthorized","lookupNeeded","wireHistoryCount","questionBytesMatch",
                 "orderedReferenceBytesMatch","executionWireMatches","intervalChecks","peerRevoked",
@@ -141,6 +139,17 @@ enum ScopeComparison {
             return report
         }
 
+        if ordinary {
+            // Independent baseline, no lookup and no selections or edits.
+            let raw = try await SubscriptionHistoryReplayTests().compareRange(
+                paired,window:window,interval:nil,event:.normal)
+            guard let meta = try JSONSerialization.jsonObject(with:raw) as? [String:Any] else { throw ProbeFailure.payload }
+            let keys: Set<String> = ["calls","sent","executionWireMatches","questionBytesMatch","historyUnchanged",
+                                     "noPendingTask","failure","lookups","lookupAuthorized","frozen","wireHistoryCount"]
+            var baseline = meta.filter { keys.contains($0.key) }
+            baseline["stage"] = meta["errorStage"] as? String ?? "complete"
+            result["ordinary"] = baseline
+        }
         // This optional arm has its own human-specified choice, independent
         // even of a broken proposal. No arm authorizes another arm.
         if let manual = review.manual { result["manual"] = try await signed(manual) }
@@ -201,7 +210,7 @@ extension SubscriptionHistoryReplayTests {
         defer { try? handle.close() }
         for (story,review) in zip(batch.cases,batch.reviews) {
             try Task.checkCancellation()
-            let data = try await ScopeComparison.trial(story,review:review,window:batch.window,control:batch.controlV4)
+            let data = try await ScopeComparison.trial(story,review:review,window:batch.window,control:batch.controlV4,ordinary:batch.ordinary)
             try handle.write(contentsOf:data)
             try handle.write(contentsOf:Data([10]))
         }
