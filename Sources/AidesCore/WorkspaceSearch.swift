@@ -103,6 +103,8 @@ public struct WorkspaceSearchHit: Codable, Hashable, Identifiable, Sendable {
     public let source: WorkspaceSource
     public let title: String
     public let excerpt: String
+    /// An offer for this source version. Execution still requires the receiving Area's approval.
+    package var areaChangeAction: HandoffNotice.Action?
 
     public init(source: WorkspaceSource, title: String, excerpt: String) {
         self.source = source
