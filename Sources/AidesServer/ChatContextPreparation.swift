@@ -42,7 +42,7 @@ enum ChatContextPreparation {
             ? ModelPreference(text: String(settings.preference.prefix(2_000)), revision: settings.preferenceRevision)
             : nil
         let history = ChatHistory(snapshot, chat: chat, before: cutoff, work: work, local: model.kind.isLocal)
-        let selectedHistory = snapshot.context.requests[work.id]?.sensitiveReply == nil ? history.recent : []
+        let selectedHistory = snapshot.context.requests[work.id]?.sensitiveReply == nil ? history.automaticRecent : []
 
         if let attachmentState, let basis = snapshot.context.requests[work.id]?.basis,
            basis.attachmentDigest != (try attachmentState.pendingChatAttachments?[work.id].map { try TaskBasis.fingerprint($0) }) {
