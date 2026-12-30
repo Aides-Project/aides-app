@@ -272,6 +272,12 @@ struct PlanDependencies: Sendable {
             }
         let access = try TurnAccess(request, state: state, registry: registry, local: local,
                                     validating: needed, validatingRecent: direct ? Set(history.keys) : nil)
+        // Automatic model history has a narrower ceiling than explicit
+        // lookup blocks, which revalidate against their own source grants.
+        if !history.isEmpty, let live = access.history, live.recentSinceGap != nil,
+           !Set(history.keys).isSubset(of: live.automaticRecent.map(\.id)) {
+            throw StorageError("The earlier conversation changed. Review the sources and try again.")
+        }
         if !decisionGroup.isEmpty {
             throw StorageError("The earlier conversation changed. Review the sources and try again.")
         }

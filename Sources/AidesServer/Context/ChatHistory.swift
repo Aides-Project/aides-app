@@ -37,18 +37,10 @@ struct ChatHistory {
     private let planningTail: [(Int, [Message])]
     var planningTurns: [[Message]] { planningTail.map(\.1) }
 
-    /// A withheld exchange is a structural break. Ordinary replies may use
-    /// only the subsequent pairs, even if the prompt asks for older messages.
-    /// Explicit sources and reviewed intervals have separate validation.
-    func automaticTail(for request: ContextRequest, local: Bool) -> Int? {
-        guard let recentSinceGap, request.sensitiveReply == nil,
-              request.projectWork == nil, request.handoffDigest == nil else { return nil }
-        if local {
-            guard request.selection == nil, request.editIntent == nil, request.basisVersion == 1,
-                  request.basis?.target.provider.isLocal == true, request.basis?.attachmentDigest == nil
-            else { return nil }
-        } else if request.selection?.reference != nil { return nil }
-        return recentSinceGap
+    /// A completed but unavailable turn ends automatic replay. Keep the
+    /// original pools intact for independently authorized reads and citations.
+    var automaticRecent: ArraySlice<Message> {
+        recent.suffix(recentSinceGap ?? recent.count)
     }
 
     /// Only final-reply history can use the verified additions. Keep them
@@ -261,9 +253,8 @@ struct ChatHistory {
                 if turns.count == before || pairs[user.id] == nil {
                     start = turns.count
                 }
-                if turns.count == before, localRequest != nil || !local, let next, next.role == .assistant,
-                   let trace = state.context.traces[next.id], trace.restricted || !included,
-                   let end = trace.completedAtRevision, end <= (request?.historyEnd ?? -1) {
+                if turns.count == before, let request, let next, next.role == .assistant,
+                   let end = state.context.traces[next.id]?.completedAtRevision, end <= request.historyEnd {
                     lastGap = turns.count
                 }
             }
