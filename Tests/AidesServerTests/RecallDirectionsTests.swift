@@ -273,6 +273,10 @@ struct RecallDirectionsTests {
             ("请只参考最后一问一答。代号是什么？",1),
             ("Only let the model see our last two messages. What time?",0),
             ("The latest reply only. Which day?",0),
+            ("The latest question and answer only. What’s the code name?",1),
+            ("Limit the model to two turns immediately before this question. What time?",2),
+            ("Use only the latest first exchange. What time?",0),
+            ("Use only two three exchanges. What time?",0),
             ("Use only the two latest exchanges. What was the route?",2),
             ("Use only the last two exchanges. What was the route?",2),
             ("Stick to our three most recent full turns. What time?",3),
@@ -288,6 +292,7 @@ struct RecallDirectionsTests {
             #expect(window.exactTail == (count > 0 ? count : nil), "unit or direction \(direction)")
         }
         for control in ["只看最近三天的销售额。", "买三个，分两次送。", "再答两遍。",
+                        "请只回答两个问题。", "Only answer two questions.", "Ask just three questions.",
                         "Use only the latest two examples in the file.", "Buy only the last two pairs of shoes.",
                         "Translate “The last two questions and answers only.”"] {
             #expect(!RecallDirections(control).requiresRange, "control \(control)")

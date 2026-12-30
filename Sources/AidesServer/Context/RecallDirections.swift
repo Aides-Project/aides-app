@@ -52,7 +52,7 @@ struct RecallDirections {
                 if consultHistory, clause.wholeMatch(of: /(?:(?:you|the model) (?:may|can) (?:read|consult|see|use) (?:the |our )?(?:previous conversation|chat history|earlier chat)|(?:允许|可以|可)(?:模型)?(?:参考|查阅|查看|读取?|使用)(?:我们)?(?:之前的|以前的|过去的)?(?:对话|聊天记录))/) != nil { continue }
                 if clause.wholeMatch(of: /(?:please )?leave (?:the |my |our |all )?(?:stored |saved |confirmed )?project (?:memory|memories|facts) out/) != nil { continue }
                 if clause.wholeMatch(of: /(?:please )?(?:(?:do not|don['’]t|never) (?:send|read|check|consult|use|include|pass(?: along)?)|(?:omit|exclude|leave out)(?: anything earlier and)?)(?: (?:any|all|the|our|my))? (?:saved )?project (?:memories|memory|facts)|(?:这(?:一)?[轮次回]|本次|本轮)?(?:请)?(?:不要|不许|别|禁止)(?:查|查看|读|读取|用|使用|发送|带上)(?:已保存的)?项目(?:记忆|事实)/) != nil { continue }
-                guard !question, clause.contains(/^(?:remind me |(?:can|could|would) you tell me )?(?:what|which|who|when|where|how|did|is|was)\b|(?:哪|什么|多少|何时|谁|吗)/),
+                guard !question, clause.contains(/^(?:remind me |(?:can|could|would) you tell me )?(?:(?:what|who|when|where|how)(?:['’]s)?|which|did|is|was)\b|(?:哪|什么|多少|何时|谁|吗)/),
                       !clause.contains(/(?:问答|聊天|对话|消息|历史|上文|前文|轮|除了|否则|除外|例外|别|不|先|只|模型|如果|不要)|\b(?:chat|conversation|messages?|turns?|exchanges?|rounds?|transcript|except|unless|instead|if|model|before|after|without|not|no|never|only|exclude|omit|ignore|send|share)\b|\u{fffc}/) else { return nil }
                 question = true
                 continue
@@ -315,8 +315,15 @@ struct RecallDirections {
                 guard let match = english else { return nil }
                 let noun = String(match.output)
                 let paired = noun.contains(/\b(?:turns?|rounds?|exchanges?|questions?[ -]and[ -](?:answers?|replies)|q\s*&\s*a)(?: pairs?)?$/)
-                let suffix = noun.contains(/\b(?:most recent|latest|last|final)\b/)
-                let number = noun.firstMatch(of: /\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|\d+)\b/).map { String($0.output) }
+                let directions = noun.matches(of: /\b(?:most recent|latest|last|final|past|previous|preceding|earliest|first)\b/)
+                let suffix = directions.count == 1 && noun.contains(/\b(?:most recent|latest|last|final)\b/)
+                let amounts = noun.matches(of: /\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|\d+)\b/)
+                // Repeated quantities can indicate a correction or a
+                // different unit. Never use the first one as authority.
+                if amounts.count > 1 || directions.count > 1 {
+                    return Operand(range:match.range, amount:nil, suffix:false, unit:paired ? .pair : .message)
+                }
+                let number = amounts.first.map { String($0.output) }
                 let implicit = noun.contains(/\b(?:turn|round|exchange|question[ -]and[ -]answer|q\s*&\s*a)(?: pair)?$/)
                 return Operand(range:match.range, amount:number ?? (implicit ? "1" : nil),
                                suffix:suffix, unit:paired ? .pair : .message)
@@ -331,7 +338,7 @@ struct RecallDirections {
             let before = String(clause[..<operand.range.lowerBound]).trimmingCharacters(in:.whitespaces)
             let after = String(clause[operand.range.upperBound...]).trimmingCharacters(in:.whitespaces)
             if !operand.suffix {
-                guard before.wholeMatch(of: /(?:please )?(?:limit|restrict) the model to (?:the|our)/) != nil,
+                guard before.wholeMatch(of: /(?:please )?(?:limit|restrict) the model to(?: the| our)?/) != nil,
                       after.wholeMatch(of: /(?:immediately )?(?:before|preceding) (?:this question|this message)/) != nil,
                       clause[operand.range].wholeMatch(of: /[a-z0-9]+ (?:rounds?|turns?|exchanges?)/) != nil else { return nil }
                 return count
@@ -351,6 +358,17 @@ struct RecallDirections {
 
         init(_ clause: String) {
             let operand = Operand.parse(clause)
+            // A quantity immediately governed by an output verb can
+            // count new questions. Exempt only a complete instruction
+            // with no temporal qualifier, source, recipient or remainder.
+            if let operand, operand.range.upperBound == clause.endIndex,
+               clause[..<operand.range.lowerBound].wholeMatch(of: /(?:please )?(?:(?:only|just) (?:ask|answer)|(?:ask|answer) (?:only|just)) |(?:请)?(?:只|仅)(?:问|回答)/) != nil,
+               clause[operand.range].wholeMatch(of: /(?:[零一二两三四五六七八九十百0-9]+个问题|(?:one|two|three|four|five|six|seven|eight|nine|ten|[0-9]+) questions?)/) != nil {
+                hasCount = false
+                restrictsInput = false
+                hasDeliveryLimit = false
+                return
+            }
             hasCount = operand != nil
             guard let operand else {
                 restrictsInput = false
