@@ -151,4 +151,29 @@ extension HostTerminalTests {
             }
         }
     }
+
+    @Test func changingSizeNotifiesForegroundProgramDuringLongRead() async throws {
+        try await isolated { terminal, _ in
+            let job = try await terminal.start(command: """
+                exec /usr/bin/python3 -I -B -S -c 'import os, signal, sys
+                def resized(*args):
+                    print(*os.get_terminal_size(), flush=True)
+                    sys.exit(0)
+                signal.signal(signal.SIGWINCH, resized)
+                print("ready", flush=True)
+                signal.pause()'
+                """)
+            _ = try await collect(terminal, job, until: "ready\n")
+            let reader = Task { try await terminal.read(id: job.id, waitSeconds: 5) }
+            try await Task.sleep(for: .milliseconds(100))
+            let page = try await terminal.scrollback(id: job.id, offset: nil)
+            #expect(page.text == "ready\n")
+            let start = ContinuousClock.now
+            try await terminal.resize(id: job.id, columns: 119, rows: 47)
+            let frame = try await reader.value
+            #expect(start.duration(to: .now) < .seconds(2))
+            let (report, status) = try await collect(terminal, frame)
+            #expect(report == "119 47\n" && status == 0)
+        }
+    }
 }
