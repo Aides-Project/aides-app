@@ -6,7 +6,7 @@ import Vapor
 /// preview text or credentials. Only a later plan can make an item necessary.
 struct TaskBasis: Codable, Sendable {
     // Absent when an older host derived the scope from a conversation.
-    var selectionPolicy: Int? = 1
+    var selectionPolicy: Int? = AppState.currentInputPolicy
     struct Model: Codable, Equatable, Sendable {
         let id: UUID
         let provider: ProviderKind

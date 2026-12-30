@@ -87,7 +87,7 @@ extension ServerState {
         let source = proposal.source
         guard let pin = context.requests[proposal.taskID], pin.taskID == request.taskID,
               pin.attemptID == proposal.attemptID, request.attemptID == proposal.attemptID,
-              pin.deviceID == proposal.device, pin.permitsOriginalHandoff, pin.basis?.selectionPolicy == 1,
+              pin.deviceID == proposal.device, pin.permitsOriginalHandoff, pin.basis?.selectionPolicy == AppState.currentInputPolicy,
               pin.basis?.blocksDiscovery != true, pin.handoffDigest == nil,
               pin.projectWork == nil, pin.sensitiveReply == nil,
               pin.scope.workspaceID == workspaceID, pin.basis?.workspaceRead != nil,

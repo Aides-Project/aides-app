@@ -100,7 +100,7 @@ extension OperationGateway {
             try Task.checkCancellation()
             let index = try claim.index(in: state)
             try claim.validate(in: state, model: model)
-            guard let pin = state.context.requests[claim.run.id], pin.basis?.selectionPolicy == 1,
+            guard let pin = state.context.requests[claim.run.id], pin.basis?.selectionPolicy == AppState.currentInputPolicy,
                   pin.permitsOriginalHandoff, claim.run.submissionID != nil, !claim.isHomeResearch,
                   pin.pendingQuestion == nil, pin.handoffDigest == nil, claim.run.handoffID == nil,
                   pin.projectWork == nil, pin.deviceTurn?.clarify != true, pin.deviceTurn?.target == nil,

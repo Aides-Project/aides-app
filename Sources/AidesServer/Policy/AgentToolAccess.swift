@@ -92,7 +92,7 @@ extension ContextRequest {
         // Persisted grants are readable even if they predate explicit input.
         // Only a current offer and live host proof authorize new work.
         guard selection.permitsAgentTools, grant.web || grant.terminal, grant.validToolVersion,
-              grant.offer.version == 1 || grant.offer.version == AgentToolOffer.currentVersion,
+              (1...AgentToolOffer.currentVersion).contains(grant.offer.version),
               grant.offer.workspace == scope.workspaceID, grant.offer.host == deviceID,
               selection.revision == scope.revision, selection.modelID == modelID,
               selection.connectionID == connectionID, selection.credentialRevision == credentialRevision,

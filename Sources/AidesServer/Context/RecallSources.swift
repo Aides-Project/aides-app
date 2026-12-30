@@ -35,7 +35,7 @@ extension ContextRequest {
     /// text-scoped operation under a different interpretation of its grant.
     func validateRecall(of _: String, state: ServerState) throws {
         let changed = StorageError("Review the message and its sources again before sending.")
-        guard let basis, basis.selectionPolicy == 1, basis.adjacentReplyDigest == nil else { throw changed }
+        guard let basis, basis.selectionPolicy == AppState.currentInputPolicy, basis.adjacentReplyDigest == nil else { throw changed }
         if let range = selection?.reviewedInterval {
             guard basis.approvedCloud, range.chat == scope.chatID,
                   selection?.validIntervalPicks == true,

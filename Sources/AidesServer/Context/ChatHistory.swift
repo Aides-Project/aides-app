@@ -444,8 +444,8 @@ extension ServerState {
             // An old local fact or a follow-up derived from it did not bind
             // the current input policy. Its saved receipt remains visible,
             // but it cannot become a fresh grant to replay either side.
-            guard trace?.restricted == true, prior?.basis?.selectionPolicy == 1,
-                  request.basis?.selectionPolicy == 1 else { return false }
+            guard trace?.restricted == true, prior?.basis?.selectionPolicy == AppState.currentInputPolicy,
+                  request.basis?.selectionPolicy == AppState.currentInputPolicy else { return false }
         }
         guard let trace, trace.restricted else { return true }
         guard local, let prior else { return false }

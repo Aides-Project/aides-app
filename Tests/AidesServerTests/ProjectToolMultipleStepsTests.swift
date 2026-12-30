@@ -139,7 +139,7 @@ struct ProjectToolMultipleStepsTests {
         let state = await store.snapshot()
         let pin = try #require(state.context.requests[turn.task])
         let model = try #require(state.app.models.first { $0.id == pin.modelID })
-        try #require(pin.basis?.selectionPolicy == 1 && pin.editIntent != nil)
+        try #require(pin.basis?.selectionPolicy == AppState.currentInputPolicy && pin.editIntent != nil)
         #expect(!pin.explicitLookup(local: true))
         let registry = ComponentRegistry(workspace: f.service.host.directory)
         let offer = try await OperationGateway(registry: registry)

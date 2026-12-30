@@ -138,7 +138,7 @@ private extension ServerState {
         guard let index = runs.firstIndex(where: { $0.chatID == input.chatID && !$0.status.isTerminal }),
               runs[index].id == task, runs[index].inputMessageID == input.originMessageID,
               let pin = context.requests[task], pin.followUpTarget == input.attemptID,
-              input.inputPolicyVersion == AppState.currentInputPolicy, pin.basis?.selectionPolicy == 1,
+              input.inputPolicyVersion == AppState.currentInputPolicy, pin.basis?.selectionPolicy == AppState.currentInputPolicy,
               pin.queuedAfter == nil || pin.queueHistoryRevision != nil,
               let progress, progress.workspaceID == input.workspaceID, progress.chatID == input.chatID,
               progress.taskID == task, progress.originMessageID == input.originMessageID,

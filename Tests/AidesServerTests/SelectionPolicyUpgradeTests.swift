@@ -7,7 +7,7 @@ import struct Vapor.Abort
 @testable import AidesServer
 
 /// All admissions and attempt transitions use a temporary host. No provider,
-/// tool, or child is started. Only the policy marker is absent on disk.
+/// tool, or child is started. Exercise both a missing marker and the previous text-screening policy.
 struct SelectionPolicyUpgradeTests {
     enum Mode: CaseIterable, Sendable { case local, cloud, tools, team }
 
@@ -100,7 +100,7 @@ struct SelectionPolicyUpgradeTests {
             try #require(run.status == .queued)
             try queued.validateRequest(run, model: model)
             let pin = try #require(queued.context.requests[run.id])
-            try #require(pin.basis?.selectionPolicy == 1)
+            try #require(pin.basis?.selectionPolicy == AppState.currentInputPolicy)
             if mode == .tools { try #require(pin.selection?.agentTools == choice.agentTools) }
             if mode == .team { try #require(pin.permitsSubagents) }
             self.host = host
@@ -110,7 +110,7 @@ struct SelectionPolicyUpgradeTests {
             task = run.id
         }
 
-        func writePreviousFormat() async throws {
+        func writePreviousFormat(policyVersion: Int? = nil) async throws {
             let task = self.task
             try await service.store.update { state in
                 let current = try #require(state.context.requests[task])
@@ -118,11 +118,12 @@ struct SelectionPolicyUpgradeTests {
                 var fields = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
                 var basis = try #require(fields["basis"] as? [String: Any])
                 let policy = basis.removeValue(forKey: "selectionPolicy") as? Int
-                try #require(policy == 1)
+                try #require(policy == AppState.currentInputPolicy)
+                if let policyVersion { basis["selectionPolicy"] = policyVersion }
                 fields["basis"] = basis
                 let bytes = try JSONSerialization.data(withJSONObject: fields)
                 let previous = try AppJSON.decoder().decode(ContextRequest.self, from: bytes)
-                try #require(previous.basis?.selectionPolicy == nil)
+                try #require(previous.basis?.selectionPolicy == policyVersion)
                 try previous.validateFormat()
                 var roundTrip = previous
                 roundTrip.basis?.selectionPolicy = policy
@@ -132,27 +133,27 @@ struct SelectionPolicyUpgradeTests {
             }
         }
 
-        func readBack() throws -> ServerState {
+        func readBack(policyVersion: Int? = nil) throws -> ServerState {
             let saved = try #require(try StateStore<ServerState>.readExisting(directory: host.directory))
             let pin = try #require(saved.context.requests[task])
             let work = try #require(saved.runs.first(where: { $0.id == task }))
             let chat = try #require(saved.app.chats.first(where: { $0.id == work.chatID }))
-            try #require(pin.basis != nil && pin.basis?.selectionPolicy == nil)
+            try #require(pin.basis != nil && pin.basis?.selectionPolicy == policyVersion)
             let accepted = try work.acceptedInput(in: chat, request: pin)
             #expect(accepted.message.text == text)
             return saved
         }
     }
 
-    @Test(arguments: Mode.allCases)
-    func queuedGrantCannotDispatchUnderNewPolicy(_ mode: Mode) async throws {
+    @Test(arguments: Mode.allCases, [nil, 1] as [Int?])
+    func queuedGrantCannotDispatchUnderNewPolicy(_ mode: Mode, policyVersion: Int?) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let f = try await Fixture(root, mode: mode)
         let fresh = await f.service.store.snapshot()
         let approved = try #require(fresh.context.requests[f.task]?.basis)
-        try await f.writePreviousFormat()
-        var saved = try f.readBack()
+        try await f.writePreviousFormat(policyVersion: policyVersion)
+        var saved = try f.readBack(policyVersion: policyVersion)
         #expect(saved.runs.first?.status == .queued)
         var recovered = saved
         recovered.recoverChatQueue()
@@ -202,7 +203,7 @@ struct SelectionPolicyUpgradeTests {
         }
         #expect(throws: ApprovalExpired.self) { try policy.validate(saved) }
         #expect(saved.context.calls.isEmpty)
-        #expect(try f.readBack().context.calls.isEmpty)
+        #expect(try f.readBack(policyVersion: policyVersion).context.calls.isEmpty)
     }
 
     @Test(arguments: [Mode.local, .cloud], [true, false])
@@ -235,8 +236,8 @@ struct SelectionPolicyUpgradeTests {
         }
     }
 
-    @Test(arguments: [Mode.local, .cloud])
-    func completedReplyAndReceiptRemainReadable(_ mode: Mode) async throws {
+    @Test(arguments: [Mode.local, .cloud], [nil, 1] as [Int?])
+    func completedReplyAndReceiptRemainReadable(_ mode: Mode, policyVersion: Int?) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let f = try await Fixture(root, mode: mode)
@@ -252,8 +253,8 @@ struct SelectionPolicyUpgradeTests {
             trace.calls = 1
             try state.completeReply(claim, model: model, result: result, trace: trace, history: [])
         }
-        try await f.writePreviousFormat()
-        var old = try f.readBack()
+        try await f.writePreviousFormat(policyVersion: policyVersion)
+        var old = try f.readBack(policyVersion: policyVersion)
         old.recoverChatQueue()
         let displayed = old.chatState(for: f.owner)
         #expect(displayed.chats.first?.messages.map(\.text) == [f.text, "Saved answer"])

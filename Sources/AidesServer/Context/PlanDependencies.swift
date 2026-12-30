@@ -335,7 +335,7 @@ struct TurnAccess {
               let chat = state.app.chats.first(where: { $0.id == work.chatID }) else {
             throw StorageError("The operation does not belong to this chat or model.")
         }
-        guard request.basis?.selectionPolicy == 1 else {
+        guard request.basis?.selectionPolicy == AppState.currentInputPolicy else {
             throw StorageError("The source selection changed. Review the request and send it again.")
         }
         self.local = local

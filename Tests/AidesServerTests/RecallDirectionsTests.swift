@@ -68,7 +68,7 @@ struct RecallDirectionsTests {
         let ordinary = mode == .ordinary
         #expect(pin.deviceID == f.peer && pin.modelID == f.model.id)
         #expect(basis.isolated == !ordinary)
-        #expect(basis.selectionPolicy == 1)
+        #expect(basis.selectionPolicy == AppState.currentInputPolicy)
         var unversioned = pin
         unversioned.basis?.selectionPolicy = nil
         #expect(throws: (any Error).self) { try unversioned.validateRecall(of: question, state: restored) }

@@ -2,7 +2,7 @@ import Foundation
 
 /// Display identity and protocol version. This value never authorizes execution.
 package struct AgentToolOffer: Codable, Sendable, Equatable {
-    package static let currentVersion = 2
+    package static let currentVersion = 3
     package let version: Int
     package let host: UUID
     package let account: String
