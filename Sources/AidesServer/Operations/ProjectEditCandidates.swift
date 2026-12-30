@@ -2,6 +2,17 @@ import AidesCore
 import Foundation
 
 enum ProjectEditCandidates {
+    /// Optional display format on the already approved reply. The provider
+    /// gets no folder metadata, file contents, paths or operation capability.
+    static func allowsDrafts(for plan: ContextPlan) -> Bool {
+        plan.projectDraftsAllowed && plan.purpose == .reply && plan.input.currentMessage.role == .user &&
+            !plan.trace.restricted && plan.trace.sources.isEmpty && plan.trace.attachmentLabels == nil &&
+            plan.input.attachments.isEmpty && plan.input.excerpts.isEmpty && plan.coverage.missing == 0 &&
+            plan.canvasInput == nil && plan.dependencies.canvasRevision == nil &&
+            plan.dependencies.lookup.isEmpty && plan.dependencies.projectTool == nil &&
+            !plan.dependencies.mail && !plan.dependencies.deviceOperation
+    }
+
     /// Called only after the gateway verifies the user-selected ticket and
     /// its authority. Never accept a client projection or inspect other turns.
     static func resolve(run: UUID, items: [ProjectEditInput], state: ServerState) throws -> [UUID: String] {
@@ -19,7 +30,7 @@ enum ProjectEditCandidates {
               request.accepts(try state.resolve(chat)), state.context.mail[run] == nil,
               let trace = state.context.traces[run], !trace.restricted, trace.completedAtRevision != nil,
               trace.sources.isEmpty, trace.attachmentLabels == nil,
-              state.context.forgotten[work.inputMessageID] == nil,
+              state.context.forgotten[work.inputMessageID] == nil, state.context.forgotten[run] == nil,
               state.context.calls.values.contains(where: {
                   $0.taskID == run && $0.attemptID == attempt && $0.purpose == .reply &&
                       $0.modelID == request.modelID && $0.dispatchedAt != nil && $0.receivedAt != nil
@@ -28,7 +39,7 @@ enum ProjectEditCandidates {
         let origin = try work.acceptedInput(in: chat, request: request)
         guard origin.message.attachments == nil, chat.messages.indices.contains(origin.index + 1),
               chat.messages[origin.index + 1].id == run else { throw unavailable }
-        let drafts = ProjectEditDrafts.texts(question: origin.message.text, reply: chat.messages[origin.index + 1])
+        let drafts = ProjectEditDrafts.texts(reply: chat.messages[origin.index + 1])
         guard drafts.count == selected.count else { throw unavailable }
 
         var bytes = items.reduce(0) { $0 + ($1.text?.utf8.count ?? 0) }

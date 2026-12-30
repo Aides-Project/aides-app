@@ -5,10 +5,12 @@ import Testing
 @testable import AidesServer
 
 struct ProjectEditCandidateTests {
-    private static let question = "建议文件修改：按顺序给我两份欢迎词草稿。"
+    private static let question = "按顺序给我两份欢迎词草稿。"
     private static let body = #"{"summary":"Two drafts.","blocks":[{"kind":"code","text":"Hello!\r\n"},{"kind":"code","text":"欢迎！\n"}]}"#
 
-    @Test func onlyExplicitUnrestrictedProjectTurnsNegotiateDrafts() throws {
+    private static let fileBody = #"{"fileDrafts":true,"summary":"Two drafts.","blocks":[{"kind":"code","text":"Hello!\r\n"},{"kind":"code","text":"欢迎！\n"}]}"#
+
+    @Test func optionalDraftFormatDependsOnScopeNotWording() throws {
         let model = ModelProfile(name: "Test", kind: .openAI, endpoint: "", model: "fixture")
         func offer(_ text: String, project: Bool = true, restricted: Bool = false) -> PresentationOffer? {
             let context = ModelContext(applicationInstructions: "Answer.",
@@ -20,17 +22,29 @@ struct ProjectEditCandidateTests {
             plan.selectPresentation(for: model)
             return plan.presentationOffer
         }
-        #expect(offer("Hello") == nil)
-        #expect(offer("> " + Self.question) == nil)
-        #expect(offer(ProjectEditDrafts.englishPrefix) == nil)
-        #expect(offer(Self.question, project: false) == nil)
-        #expect(offer(Self.question, restricted: true) == nil)
-        let english = try #require(offer(ProjectEditDrafts.englishPrefix + "Two greetings."))
-        let chinese = try #require(offer(Self.question))
-        #expect(chinese.chinese && !english.chinese)
-        #expect(chinese.kinds == ["code"] && chinese.sources.isEmpty)
-        #expect(chinese.header != english.header)
-        #expect(!chinese.instruction.contains(Self.question))
+        for prompt in ["Hello", "> " + Self.question, "Suggest file changes: Two greetings.",
+                       "建议文件修改：" + Self.question, Self.question] {
+            #expect(offer(prompt, project: false)?.projectDrafts != true)
+            #expect(offer(prompt, restricted: true)?.projectDrafts != true)
+            let negotiated = try #require(offer(prompt))
+            #expect(negotiated.projectDrafts && negotiated.sources.isEmpty)
+            #expect(negotiated.instruction.contains("fileDrafts"))
+            let plain = PresentationProposal.parse("Normal reply", offer: negotiated)
+            #expect(plain.isPlainAnswer && plain.materialize() == nil)
+            let ordinary = PresentationProposal.parse(negotiated.header + "\n" + Self.body, offer: negotiated)
+            let ordinaryMessage = Message(ordinary.text, role: .assistant, presentation: ordinary.materialize())
+            #expect(ProjectEditDrafts.texts(reply: ordinaryMessage).isEmpty)
+            let proposal = PresentationProposal.parse(negotiated.header + "\n" + Self.fileBody, offer: negotiated)
+            let draft = Message(proposal.text, role: .assistant, presentation: proposal.materialize())
+            #expect(ProjectEditDrafts.texts(reply: draft) == ["Hello!\r\n", "欢迎！\n"])
+            for body in [Self.fileBody.replacingOccurrences(of: "true", with: "false"),
+                         Self.fileBody.replacingOccurrences(of: "true", with: "true,\"path\":\"a.txt\""),
+                         Self.fileBody.replacingOccurrences(of: "\"kind\":\"code\"", with: "\"kind\":\"markdown\"")] {
+                let invalid = PresentationProposal.parse(negotiated.header + "\n" + body, offer: negotiated)
+                let message = Message(invalid.text, role: .assistant, presentation: invalid.materialize())
+                #expect(ProjectEditDrafts.texts(reply: message).isEmpty)
+            }
+        }
     }
 
     @Test func noMarkdownHistoryOrPartiallyRejectedProposals() throws {
@@ -38,7 +52,7 @@ struct ProjectEditCandidateTests {
         func drafts(_ output: String, for negotiated: PresentationOffer) -> [String] {
             let parsed = PresentationProposal.parse(output, offer: negotiated)
             let reply = Message(parsed.text, role: .assistant, presentation: parsed.materialize())
-            return ProjectEditDrafts.texts(question: Self.question, reply: reply)
+            return ProjectEditDrafts.texts(reply: reply)
         }
         let answer = offer.header + "\n" + Self.body
         #expect(drafts(answer, for: offer) == ["Hello!\r\n", "欢迎！\n"])
@@ -99,7 +113,7 @@ struct ProjectEditCandidateTests {
             #expect(body["tools"] == nil)
             let instructions = try #require(body["instructions"] as? String)
             let header = try #require(instructions.split(separator: "\n").first { $0.hasPrefix("AIDES-PRESENTATION/1 ") })
-            let output = String(header) + "\n" + Self.body
+            let output = String(header) + "\n" + Self.fileBody
             let response: [String: Any] = ["status": "completed", "output": [
                 ["type": "message", "role": "assistant", "content": [["type": "output_text", "text": output]]]
             ], "usage": ["input_tokens": 100, "output_tokens": 12]]
@@ -114,7 +128,7 @@ struct ProjectEditCandidateTests {
                 #expect(!prompt.contains(original.path))
                 let header = try #require(context.applicationInstructions.split(separator: "\n")
                     .first { $0.hasPrefix("AIDES-PRESENTATION/1 ") })
-                let output = String(header) + "\n" + Self.body
+                let output = String(header) + "\n" + Self.fileBody
                 await onText(output)
                 return ModelOutput(text: output, inputTokens: 100, outputTokens: 12)
             })
@@ -126,6 +140,8 @@ struct ProjectEditCandidateTests {
         let state = await service.store.snapshot()
         try #require(status == .completed)
         #expect(state.app.metrics.requests == 1)
+        #expect(claim.run.editSeal == nil && claim.run.operationSeal == nil)
+        #expect(state.context.requests[claim.run.id]?.editIntent == nil)
         let run = claim.run.id
         let items: [ProjectEditInput] = [
             .init(kind: .create, name: "welcome.txt", model: true),
@@ -159,6 +175,9 @@ struct ProjectEditCandidateTests {
         #expect(rejected(changed, items))
         changed = state
         changed.context.forgotten[claim.origin] = true
+        #expect(rejected(changed, items))
+        changed = state
+        changed.context.forgotten[run] = true
         #expect(rejected(changed, items))
         changed = state
         changed.app.chats[0].archivedAt = .now
