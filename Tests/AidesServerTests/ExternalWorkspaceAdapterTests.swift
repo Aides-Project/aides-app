@@ -160,33 +160,52 @@ struct ExternalWorkspaceAdapterTests {
         #expect(throws: (any Error).self) { try changed.validateWorkspaceSource(hit.source) }
     }
 
-    @Test func localModelCannotBorrowAnInboxOrReuseARevokedDevice() async throws {
+    @Test(arguments: [false, true])
+    func localModelCannotBorrowAnInboxOrReuseARevokedDevice(_ lookup: Bool) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let fixture = try await Fixture(root)
-        var state = await fixture.f.service.store.snapshot()
+        let store = fixture.f.service.store
         let model = ModelProfile(name: "Local fixture", kind: .mock, endpoint: "", model: "test")
-        let message = Message("Find Agenda", role: .user)
-        var chat = fixture.chat
-        chat.messages.append(message)
-        state.app.chats = [chat]
-        state.app.models = [model]
-        var work = Run(chatID: chat.id, input: message, modelID: model.id, authority: .frozen(cutoff: 0))
-        work.status = .running
-        state.runs = [work]
-        var pin = ContextRequest(scope: try state.resolve(chat), deviceID: fixture.f.remote.id, taskID: work.id,
-            origin: message.id, modelID: model.id, connectionID: nil, credentialRevision: nil,
-            preferenceRevision: state.app.settings.preferenceRevision, cutoff: 0)
-        pin.attemptID = UUID()
-        try pin.freeze(work: work, model: model, in: state)
-        state.context.requests[work.id] = pin
-        let search = WorkspaceSearchRequest(workspace: fixture.account.workspace, draft: OptionsRequest(chat),
+        try await store.update { state in
+            state.app.chats = [fixture.chat]
+            state.app.models = [model]
+            state.revise()
+        }
+        let initial = await store.snapshot()
+        var choice = TurnSelection(revision: try #require(initial.contextRevision))
+        choice.modelID = model.id
+        choice.lookup = lookup
+        let input = NewMessage(text: "Find Agenda", modelID: model.id, approveCloud: false,
+            cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
+            toolkitResourceID: nil, toolkitMailAccountID: nil, selection: lookup ? choice : nil)
+        let device = fixture.f.remote.id
+        _ = try await fixture.f.service.message(in: fixture.chat.id, input: input, deviceID: device)
+        let claim = try #require(try await store.claimQueuedReply())
+        let state = await store.snapshot()
+        let pin = try #require(state.context.requests[claim.run.id])
+        #expect((pin.basis?.workspaceRead != nil) == lookup)
+        let search = WorkspaceSearchRequest(workspace: fixture.account.workspace, draft: OptionsRequest(fixture.chat),
                                            query: "Agenda", area: fixture.f.area.id, kind: .external)
-        let result = try await fixture.gateway.searchWorkspace(search, caller: .run(pin), in: state)
-        #expect(result.total == 0 && result.issues.first?.reason == .unauthorized)
-        state.app.devices.removeAll { $0.id == fixture.f.remote.id }
-        await #expect(throws: (any Error).self) {
-            try await fixture.gateway.searchWorkspace(search, caller: .run(pin), in: state)
+        func searchInbox() async throws -> WorkspaceSearchPage {
+            try await fixture.gateway.searchWorkspace(search, caller: .run(pin), in: await store.snapshot(),
+                                                       host: fixture.f.service.host, store: store)
+        }
+        try await ExternalWorkspaceAdapter.$testService.withValue({ _ in
+            Issue.record("A workspace query cannot spend the view's inbox permission.")
+            throw ServiceTransportError.connection
+        }) {
+            if lookup {
+                let result = try await searchInbox()
+                #expect(result.total == 0 && result.hits.isEmpty && result.issues.first?.reason == .unauthorized)
+            } else {
+                await #expect(throws: OperationGateway.Denied.self) { try await searchInbox() }
+            }
+            try await store.update { state in
+                state.app.devices.removeAll { $0.id == device }
+                state.revise()
+            }
+            await #expect(throws: (any Error).self) { try await searchInbox() }
         }
     }
 
