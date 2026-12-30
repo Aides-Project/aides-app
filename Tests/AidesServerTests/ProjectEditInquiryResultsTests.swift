@@ -13,8 +13,11 @@ extension ProjectEditInquiryTests {
         let tool = try await ProjectEditToolGatewayTests.Tool(f, directive: .files(.create, ["daily.md"]))
         _ = try await tool.execute([tool.edit("daily.md", "raw-secret-body", new: true)])
         _ = try await f.service.cancelTask(tool.claim.run.id, deviceID: f.owner)
-        let query = try await Self.ask(f, text: "Which files did you just change?")
+        let text = "Which files did you just change?"
+        let restricted = try await Self.ask(f, text: text, allowLookup: false)
+        let query = try await Self.ask(f, text: text)
         let source = try #require(query.projectEditHistory)
+        #expect(restricted.projectEditHistory == source)
         let device = try await f.service.pair(code: f.service.host.createInvite(), name: "Third")
         let revision = await store.snapshot().app.revision
         let saved = try await tool.batch()
@@ -39,6 +42,7 @@ extension ProjectEditInquiryTests {
         }
         do {
             #expect(try await get(source).status == .notFound)
+            #expect(try await get(restricted.id).status == .notFound)
             #expect(try await get(query.id, negotiate: false).status == .upgradeRequired)
             let response = try await get(query.id)
             try #require(response.status == .ok)

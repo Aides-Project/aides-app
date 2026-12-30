@@ -13,10 +13,17 @@ struct ProjectEditInquiryTests {
                      "Translate 'Which files did you just change?'", "修改哪些文件比较好？"])
     }
 
-    static func ask(_ f: OperationFixture, text: String, chat: UUID? = nil) async throws -> Run {
+    static func ask(_ f: OperationFixture, text: String, chat: UUID? = nil,
+                    allowLookup: Bool = true) async throws -> Run {
+        // Only a lookup-enabled request can stand in for a readable archived
+        // inquiry. A stored source ID alone is insufficient for readback.
+        var selection = TurnSelection(revision: await f.service.store.snapshot().contextRevision ?? 0)
+        selection.modelID = f.model.id
+        selection.lookup = true
         let input = NewMessage(text: text, modelID: f.model.id, approveCloud: false,
                                cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
-                               toolkitResourceID: nil, toolkitMailAccountID: nil, requestID: UUID())
+                               toolkitResourceID: nil, toolkitMailAccountID: nil,
+                               selection: allowLookup ? selection : nil, requestID: UUID())
         _ = try await ChatProjection.$projectEditEnabled.withValue(true) {
             try await f.service.message(in: chat ?? f.chat.id, input: input, deviceID: f.owner)
         }
@@ -27,6 +34,7 @@ struct ProjectEditInquiryTests {
         let run = try #require(state.runs.last)
         #expect(run.editSeal == nil && run.operationSeal == nil)
         #expect(run.editInquiry != nil)
+        #expect(state.context.requests[run.id]?.basis?.blocksDiscovery == !allowLookup)
         #expect(state.context.traces[run.id]?.calls == 0)
         #expect(state.context.traces[run.id]?.restricted == true)
         #expect(!state.context.calls.values.contains { $0.taskID == run.id })

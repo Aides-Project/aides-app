@@ -8,6 +8,42 @@ import enum MLXLMCommon.Generation
 #endif
 
 struct ProjectFinalReplyTests {
+    @Test func projectCheckpointDoesNotAuthorizeLookup() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let store = f.service.store
+        let binding = try #require(await store.snapshot().chatState.projects.first?.checkBinding)
+        let intent = ProjectIntent(binding: binding.id, policy: nil, runCheck: true)
+        let input = NewMessage(text: "Check the project.", modelID: f.model.id, approveCloud: false,
+            cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil, toolkitResourceID: nil,
+            toolkitMailAccountID: nil, operation: intent)
+        _ = try await f.service.message(in: f.chat.id, input: input, deviceID: f.owner)
+        let claim = try #require(try await store.claimQueuedReply())
+        let state = await store.snapshot()
+        let pin = try #require(state.context.requests[claim.run.id])
+        try #require(pin.projectWork != nil && !pin.explicitLookup(local: true) && !pin.permitsSubagents)
+        let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
+        let latest = fixedState(state)
+        var turn = try await TurnSession(pin, latest: latest, work: claim.run, model: f.model,
+            registry: .init(workspace: f.service.host.directory), base: base, recovering: true)
+        let empty = try turn.evidence()
+        try await turn.restore(empty, latest: latest)
+        #expect(!turn.needsLookup && turn.consulted.isEmpty)
+
+        let dependency = try VerifiedEvidence(pin, consulted: [.historyAvailable], operations: [])
+        await #expect(throws: StorageError.self) {
+            try await turn.restore(dependency, latest: latest)
+        }
+        let read = VerifiedEvidence.Read(operation: .search_history, target: nil,
+            fingerprint: "unapproved", outcome: .noMatch, points: [])
+        let attempted = try VerifiedEvidence(pin, consulted: [], operations: [read])
+        await #expect(throws: CheckpointError.self) {
+            try await turn.restore(attempted, latest: latest)
+        }
+        #expect(!turn.needsLookup && turn.consulted.isEmpty)
+        #expect(await store.snapshot().context.calls.isEmpty)
+    }
+
     @Test func aLiteralEchoIsNotAnInstructionToGuessAShortAnswer() throws {
         func make(_ text: String, _ purpose: ContextPurpose = .reply) -> ContextPlan {
             .init(purpose: purpose, input: .init(applicationInstructions: "Test",
