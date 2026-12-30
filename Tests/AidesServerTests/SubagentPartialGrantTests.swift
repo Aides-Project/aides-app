@@ -132,13 +132,14 @@ struct SubagentPartialGrantTests {
                 let key = mode.delegate ? "spawn" : "requests"
                 return String(decoding: try JSONSerialization.data(withJSONObject: [key: jobs]), as: UTF8.self)
             }
+            // The coordinator also accepts "answer", but has no read menu.
+            if rules.contains("Subagent coordinator") {
+                #expect(mode.delegate && !mode.refused && refs.isEmpty && frame.offers.isEmpty)
+                return #"{"action":"wait"}"#
+            }
             if Flagship.Frame.isLookup(rules) {
                 #expect(!mode.delegate && refs.isEmpty)
                 return #"{"action":"answer"}"#
-            }
-            if rules.contains("Subagent coordinator") {
-                #expect(mode.delegate && !mode.refused && refs.isEmpty)
-                return #"{"action":"wait"}"#
             }
             if rules.contains("Read-only subagent") {
                 try #require(mode.delegate && !mode.refused && child == nil && refs.count == 1)

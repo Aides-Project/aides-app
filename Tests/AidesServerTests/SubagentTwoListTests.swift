@@ -36,7 +36,7 @@ struct SubagentTwoListTests {
 
         init(solo: Bool) { self.solo = solo }
 
-        private func plan(_ frame: Flagship.Frame, wire: String) throws -> String {
+        private func plan(_ frame: Flagship.Frame) throws -> String {
             if planned == 2 { return #"{"action":"answer"}"# }
             if planned == 1 { try #require(solo) }
             let jobs = try Flagship.Package.allCases.map { table -> [String: Any] in
@@ -69,13 +69,14 @@ struct SubagentTwoListTests {
                          #""priority":"high""#, #""priority":"normal""#, #""source":{}"#] {
                 #expect(!unescaped.contains(pair))
             }
+            // A coordinator can stop the team but cannot propose another read.
+            if rules.contains("Subagent coordinator") {
+                #expect(!solo && planned == 1 && refs.isEmpty && frame.offers.isEmpty)
+                return #"{"action":"wait"}"#
+            }
             if !frame.reads.isEmpty || Flagship.Frame.isLookup(rules) {
                 #expect(refs.isEmpty)
-                return try plan(frame, wire: wire)
-            }
-            if rules.contains("Subagent coordinator") {
-                #expect(!solo && refs.isEmpty && frame.offers.isEmpty)
-                return #"{"action":"wait"}"#
+                return try plan(frame)
             }
 
             let child = rules.contains("Read-only subagent")
@@ -85,6 +86,7 @@ struct SubagentTwoListTests {
                 let table = try #require(Flagship.Package.allCases.first { ref.label.lowercased().hasPrefix($0.rawValue) })
                 let page = try JSONDecoder().decode(CJ.self, from: Data(ref.text.utf8))
                 let values = try #require(page["items"]?.arrayValue)
+                #expect(values.allSatisfy { $0.objectValue?.count == 1 && $0["title"]?.stringValue != nil })
                 let titles = values.compactMap { $0["title"]?.stringValue }
                 #expect(page["total"] == .int(3) && page["partial"] == .bool(true))
                 #expect(titles == Array(table.titles.prefix(2)) || titles == [table.titles[2]])
@@ -143,6 +145,7 @@ struct SubagentTwoListTests {
         }
         #expect(report.status == .completed)
         #expect(report.answer == "Kite / Cedar, Pine / Lake, Orchid")
+        #expect(await receiver.planned == (solo ? 2 : 1))
         #expect(report.receipts.map(\.package).sorted() == ["notes", "notes", "tasks", "tasks"])
         #expect(Set(report.receipts.map(\.id)).count == 4)
         let calls = report.calls.compactMap { $0.subagent?.id }

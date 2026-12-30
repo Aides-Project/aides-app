@@ -29,6 +29,26 @@ actor ColumnChecks {
         self.split = split
     }
 
+    // Only the key fixture supplies a record ID. Its one occurrence must
+    // be in the original user message, never a menu, report or projection.
+    static func allowedIDsOnly(_ payload: [String:Any], key: String?) throws -> Bool {
+        if let key {
+            let last = (payload["input"] as? [[String:Any]])?.last
+            let content = last?["content"]
+            let parts = content as? [[String:String]]
+            let text = content as? String ?? parts?.last?["text"]
+            let question = ListDeliveryTests.Example.key.question
+            guard last?["role"] as? String == "user", text == question, question.contains(key),
+                  parts == nil || parts?.last?["type"] == "input_text" else { return false }
+        }
+        let wire = String(decoding: try JSONSerialization.data(withJSONObject: payload), as: UTF8.self)
+        for id in Table.allCases.flatMap(\.ids) {
+            let count = wire.components(separatedBy: id).count - 1
+            guard count == (id == key ? 1 : 0) else { return false }
+        }
+        return true
+    }
+
     func receive(_ body: Data, stream: Bool = true) throws -> String {
         var request = URLRequest(url:URL(fileURLWithPath:"/"))
         request.httpBody = body
@@ -36,8 +56,8 @@ actor ColumnChecks {
         let obj = try #require(JSONSerialization.jsonObject(with:body) as? [String:Any])
         let rules = try #require(obj["instructions"] as? String)
         #expect(!rules.contains("titleReads") && !rules.contains("exactTitleFilter"))
-        let wire = String(decoding:body,as:UTF8.self)
-        #expect(!Table.allCases.flatMap(\.ids).contains(where:wire.contains))
+        let key = columns == [.tasks:"title"] && grants == [.tasks] && names[.tasks] != nil ? "T42" : nil
+        try #require(try Self.allowedIDsOnly(obj, key: key))
         if rules.contains("Subagent coordinator") { return #"{"action":"wait"}"# }
         if !frame.reads.isEmpty {
             let offers = try frame.reads.map { offer in
@@ -50,9 +70,14 @@ actor ColumnChecks {
             var jobs = [CJ]()
             for (table,op) in offers where !proposed.contains(table) {
                 guard let column = columns[table] else { continue }
+                // Query by the key supplied in the question. The expected
+                // title is used only to verify the returned cell.
+                var input: [String:CJ] = ["limit":.int(1)]
+                if let key { input["ids"] = .array([.string(key)]) }
+                else { input["filter"] = .object(["title":.string(names[table] ?? "Kite")]) }
                 var fields: [String:CJ] = [
                     "handle":.string(op.handle),
-                    "input":.object(["filter":.object(["title":.string(names[table] ?? "Kite")]),"limit":.int(1)]),
+                    "input":.object(input),
                     "column":.string(column)
                 ]
                 fields[solo ? "op" : "goal"] = .string(solo ? "read_operation" : "Verify " + table.label)
@@ -101,6 +126,23 @@ actor ColumnChecks {
 
 @Suite(.serialized, .enabled(if: RealComponentFixture.enabled))
 struct SubagentSelectorTests {
+    @Test func aRecordKeyInTheQuestionDoesNotAuthorizeADuplicateOrAnotherKey() throws {
+        let text = ListDeliveryTests.Example.key.question
+        func body(_ content: Any, rules: String = "", role: String = "user") -> [String:Any] {
+            ["instructions":rules, "input":[["role":role, "content":content]]]
+        }
+        let last = ["type":"input_text", "text":text]
+        #expect(try ColumnChecks.allowedIDsOnly(body(text), key: "T42"))
+        #expect(try ColumnChecks.allowedIDsOnly(body([last]), key: "T42"))
+        for payload in [
+            body(text, rules: "T42"), body(text, rules: "N42"), body(text, role: "assistant"),
+            body([["type":"input_text", "text":"T42"], last]), body("Other question", rules: "T42")
+        ] {
+            #expect(try !ColumnChecks.allowedIDsOnly(payload, key: "T42"))
+        }
+        #expect(try !ColumnChecks.allowedIDsOnly(body(text), key: nil))
+    }
+
     @Test(arguments:[false,true],["handle","field","revision","page"])
     func invalidSecondSelectorFailsBeforeBothReads(_ solo: Bool, _ fault: String) async throws {
         for route in [SubagentFixture.Route.subscription,.openai] {
