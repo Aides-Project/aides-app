@@ -111,10 +111,13 @@ struct GitChatTests {
         let nfc = "Caf\u{E9}.txt", nfd = "Cafe\u{301}.txt"
         #expect(nfc == nfd && !nfc.utf8.elementsEqual(nfd.utf8))
         for (name, other) in [(nfc, nfd), (nfd, nfc)] {
-            let question = "Check the diff for \(name)."
-            let hint = try #require(LookupIntent(question).filenames.first)
-            let file = try #require(TaskBasis.NamedFile(hint, in: question))
-            let encoded = try JSONEncoder().encode(file)
+            // Reopen an existing persisted file grant. The chat no longer
+            // constructs a grant by guessing a file path from the question.
+            let encoded = try JSONEncoder().encode(CJ.object([
+                "digest": .string(LocalImport.digest(Data(name.precomposedStringWithCanonicalMapping.utf8))),
+                "gitPathDigest": .string(LocalImport.digest(Data(name.utf8))),
+                "repositoryStatus": .bool(false)
+            ]))
             let reopened = try JSONDecoder().decode(TaskBasis.NamedFile.self, from: encoded)
             let query = try GitQuery(action: "diff", input: .object(["path": .string(other)]))
             #expect(reopened.matchesGitPath(name))
