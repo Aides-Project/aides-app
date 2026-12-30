@@ -200,7 +200,10 @@ extension TurnSession {
             debugSelection?["beforeReferenceFit"] = Set(selected.filter { $0.kind == .history }.map(\.source.id))
         }
         #endif
-        let chosen = try budget.fit(input, blocks: blocks, scores: Dictionary(uniqueKeysWithValues: optional))
+        // Only fitted reply candidates have a claim on the local evidence budget.
+        // Keep one checked excerpt per document when they fit, regardless of wording.
+        let chosen = try budget.fit(input, blocks: blocks, scores: Dictionary(uniqueKeysWithValues: optional),
+                                    comparisonSources: local && !lookup ? dependencies.blocks : [:])
         let fitted = dependencies.compactTask(in: chosen, trace: &trace, budget: budget)
         for message in fitted.history {
             guard let id = message.sourceMessageID else { throw StorageError("History lost its original message.") }
