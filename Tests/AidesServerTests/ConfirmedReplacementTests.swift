@@ -29,30 +29,37 @@ struct ConfirmedReplacementTests {
         defer { f.cleanup() }
         let first = try await fresh("Remember the archive wax is GK42.", in: f, device: f.owner)
         let later = try await fresh("请记住，archive wax 改为 ST75。", in: f, device: f.peer)
-        let old = first.claim.run.id
-        let new = later.claim.run.id
-        func confirm(_ id: UUID, by device: UUID) async throws {
+        let old = UUID(), new = UUID()
+        func confirm(_ source: UUID, as id: UUID, by device: UUID) async throws {
             try await f.service.store.update { state in
-                var item = try #require(state.memorySettings.notes.first { $0.id == id })
-                try #require(item.automatic && item.status == .candidate)
-                item.scope = .project(f.project.id)
-                item.topic = "Archive wax"
-                item.status = .confirmed
-                try state.editMemory(.init(state.memorySettings.revision, .save(item)), device: device)
+                let original = try #require(state.app.chats.flatMap(\.messages).first { $0.id == source })
+                #expect(!state.context.notes.values.contains { $0.source == source })
+                var item = ContextNote(scope:.project(f.project.id),type:.decision,topic:"Archive wax",
+                                       value:original.text,source:source)
+                item.id = id
+                try state.editMemory(.init(state.memorySettings.revision, .save(item)), device:device)
             }
         }
-        try await confirm(old, by: f.peer)
+        func matches(_ task: UUID) async throws -> [UUID] {
+            let state = await f.service.store.snapshot()
+            let pin = try #require(state.context.requests[task])
+            let search = NoteSource(notes:Array(state.context.notes.values),query:"Archive wax",cutoff:pin.cutoff,excluded:[])
+            return try search.items(in: pin.scope,purpose:.reply,budget:1024).map(\.source.id)
+        }
+        try await confirm(first.claim.origin, as: old, by:f.peer)
         let ask = "Which archive wax do we use?"
         let before = try await fresh(ask, in: f, device: f.owner)
-        #expect(before.plan.trace.sources.filter { $0.kind == .memory }.map(\.location.id) == [old])
+        #expect(!before.plan.trace.sources.contains { $0.kind == .memory })
+        #expect(try await matches(before.claim.run.id) == [old])
         #expect(try !before.plan.input.reviewableText().contains("ST75"))
-        try await confirm(new, by: f.owner)
+        try await confirm(later.claim.origin, as:new, by:f.owner)
         let exception = try await fresh("For this sample only use archive wax LU93.", in: f, device: f.peer)
         #expect(exception.plan.input.currentMessage.text.contains("LU93"))
         let after = try await fresh(ask, in: f, device: f.peer)
-        #expect(after.plan.trace.sources.filter { $0.kind == .memory }.map(\.location.id) == [new])
+        #expect(!after.plan.trace.sources.contains { $0.kind == .memory })
+        #expect(try await matches(after.claim.run.id) == [new])
         let text = try after.plan.input.reviewableText()
-        #expect(text.contains("ST75") && !text.contains("GK42") && !text.contains("LU93"))
+        #expect(!text.contains("ST75") && !text.contains("GK42") && !text.contains("LU93"))
         try await f.service.store.update { state in
             #expect(state.context.notes[new]?.source == later.claim.origin)
             #expect(state.context.notes[old]?.source == first.claim.origin)
@@ -63,6 +70,7 @@ struct ConfirmedReplacementTests {
         }
         let revoked = try await fresh(ask, in: f, device: f.owner)
         #expect(!revoked.plan.trace.sources.contains { $0.kind == .memory })
+        #expect(try await matches(revoked.claim.run.id).isEmpty)
         let empty = try revoked.plan.input.reviewableText()
         #expect(!empty.contains("GK42") && !empty.contains("ST75") && !empty.contains("LU93"))
         let saved = await f.service.store.snapshot()

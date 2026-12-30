@@ -41,7 +41,7 @@ struct MemoryLifecycleTests {
             try current.editMemory(.init(current.contextRevision ?? 0, .exclude(user,true)), device: f.owner)
         }
         let replacement = try await chat.plan(pending)
-        #expect(replacement.input.history.isEmpty && replacement.input.applicationInstructions.contains("preceding exchange"))
+        #expect(replacement.input.history.isEmpty && replacement.trace.localHistory == nil)
         try await chat.complete(pending, replacement, answer: "请重新选择。")
         var selection = TurnSelection(revision: await f.service.store.snapshot().contextRevision ?? 0)
         selection.reference = user
@@ -90,10 +90,14 @@ struct MemoryLifecycleTests {
         let first = try await chat.reply(text, answer: "OK.")
         let long = try await chat.reply("Remember " + String(repeating: "sample ", count: 330) + "except Q72.", answer: "OK.")
         for i in 1...8 { try await chat.reply("普通对话 \(i)", answer: "OK.") }
-        let state = await f.service.store.snapshot()
-        let suggestion = try #require(state.context.notes[first.claim.run.id])
-        #expect(suggestion.status == .candidate && suggestion.source == first.claim.origin)
-        #expect(suggestion.value == text)
+        var state = await f.service.store.snapshot()
+        #expect(state.context.notes.isEmpty && state.context.summaries.isEmpty)
+        var suggestion = ContextNote(scope:.chat(f.chat.id),type:.decision,value:text,source:first.claim.origin)
+        suggestion.id = first.claim.run.id
+        suggestion.version = 1
+        suggestion.status = .candidate
+        suggestion.automatic = true
+        state.context.notes[suggestion.id] = suggestion
         #expect(state.context.notes[long.claim.run.id] == nil)
         #expect(!state.context.notes.values.contains { $0.automatic && $0.type == .goal })
         #expect(!state.context.summaries.values.contains { $0.excerpt.contains("普通对话") })
@@ -117,7 +121,7 @@ struct MemoryLifecycleTests {
     }
 
     @Test(arguments: ["本项目的纸张代号是什么？","What is the project paper code?","按第二项继续。","Choose the second paper code."])
-    func independentCurrentFactCanAnswerTheFirstDirectQuestion(_ question: String) async throws {
+    func onlyALiteralSearchReturnsTheUpdatedFact(_ question: String) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let chat = ContinuityConversation(fixture: f)
@@ -125,7 +129,8 @@ struct MemoryLifecycleTests {
         try await f.service.store.update { state in
             try state.editMemory(.init(state.contextRevision ?? 0, .save(note)), device: f.owner)
         }
-        let old = try await chat.reply("What is the project paper code?", answer:"HY14")
+        let old = try await chat.reply("What is the project paper code?", answer:"Please select a source.")
+        #expect(!old.plan.trace.sources.contains { $0.kind == .memory })
         try await f.service.store.update { state in
             var updated = try #require(state.context.notes[note.id])
             updated.value = "本项目的纸张代号 paper code WX18"
@@ -133,9 +138,15 @@ struct MemoryLifecycleTests {
         }
         let next = try await chat.reply(question)
         let text = try next.plan.input.reviewableText()
-        #expect(!text.contains("HY14"))
-        #expect(!next.plan.input.history.contains { $0.sourceMessageID == old.claim.run.id })
-        #expect(text.contains("WX18") == (question.hasSuffix("？") || question.hasSuffix("?")))
+        #expect(!text.contains("HY14") && !text.contains("WX18"))
+        #expect(next.plan.input.history.contains { $0.sourceMessageID == old.claim.run.id })
+        let state = await f.service.store.snapshot()
+        let pin = try #require(state.context.requests[next.claim.run.id])
+        let rows = NoteSource(notes: Array(state.context.notes.values), query: "Paper code",
+                              cutoff: pin.cutoff, excluded: [])
+        let result = try rows.items(in: pin.scope,purpose:.reply,budget:1024)
+        #expect(result.map(\.source.id) == [note.id])
+        #expect(result.first?.text.contains("WX18") == true)
     }
 
     @Test(arguments: [true, false])
@@ -150,8 +161,20 @@ struct MemoryLifecycleTests {
             try state.editMemory(.init(state.contextRevision ?? 0, .save(note)), device: f.owner)
         }
         let menu = try await chat.reply("Harbor samples", answer: "A. S28. B. C93.")
-        #expect(menu.plan.trace.sources.contains { $0.kind == .memory && $0.location.id == note.id })
-        #expect(menu.plan.trace.restricted)
+        #expect(!menu.plan.trace.sources.contains { $0.kind == .memory })
+        // Reopen a completion from a host that injected an eligible fact.
+        // Its pre-existing restriction must continue to bind all descendants.
+        try await f.service.store.update { state in
+            let task = menu.claim.run.id
+            let saved = try #require(state.context.notes[note.id])
+            let pin = try #require(state.context.requests[task])
+            var trace = try #require(state.context.traces[task])
+            trace.restricted = true
+            trace.localReplayRevision = pin.scope.revision
+            trace.localMemory = [saved.id]
+            trace.sources = [.init(id:"R1",kind:.memory,location:.init(saved.id,version:saved.version),label:"Harbor")]
+            state.context.traces[task] = trace
+        }
         let follow = try await chat.reply("按第二个。", peer: true, answer: "C93.")
         #expect(follow.plan.input.history.contains { $0.sourceMessageID == menu.claim.run.id } == !sourced)
         #expect(!follow.plan.input.blocks.contains { $0.kind == .memory })
