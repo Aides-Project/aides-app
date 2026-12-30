@@ -43,8 +43,7 @@ struct ChatHistory {
         guard let pair = localPairs[message.id] else { return message.text }
         switch message.role {
         case .user: return pair.updatedUserText ?? message.text
-        case .assistant: return pair.updatedAssistantText ?? message.text
-        case .system: return message.text
+        case .assistant, .system: return message.text
         }
     }
 
@@ -64,7 +63,7 @@ struct ChatHistory {
         guard user.id == location.id else { return nil }
         if location.position == "task" { return (user, nil) }
         if location.position == "task/origin" {
-            guard !pair.derived, !restrictedIDs.contains(reply.id), pair.updatedAssistantText == nil,
+            guard !pair.derived, !restrictedIDs.contains(reply.id),
                   reply.text.utf8.count <= 768, user.text.utf8.count <= 512 else { return nil }
             return (user, reply.id)
         }
@@ -85,7 +84,6 @@ struct ChatHistory {
         let parents: [UUID: String]?
         let usesMemory: Bool
         let updatedUserText: String?
-        let updatedAssistantText: String?
         var derived: Bool { parents != nil || usesMemory }
 
         init?(_ task: Run, user: Message, answer: Message, state: ServerState, request: ContextRequest, slot: Int) {
@@ -109,7 +107,6 @@ struct ChatHistory {
                   let trace = state.context.traces[task.id], !trace.approved,
                   trace.calls == 1 || (trace.calls > 1 && pin.steeredReplyID != nil && trace.localHistory != nil),
                   let end = trace.completedAtRevision, end > pin.cutoff else { return nil }
-            var questionStamp = ""
             if let final = pin.steeredReplyID {
                 guard trace.restricted, trace.localHistory != nil, trace.localMemory == nil,
                       trace.sources.allSatisfy({ $0.kind == .history }),
@@ -119,79 +116,25 @@ struct ChatHistory {
                       let items = pin.followUps else { return nil }
                 let changes = items.filter { $0.display.mode == .steer && !$0.hostProgressOnly }
                 guard !changes.isEmpty, changes.allSatisfy({ item in
-                    (item.display.status == .applied ||
-                        (item.independentQuestion == true && item.display.status == .unapplied &&
-                         item.display.answer == nil && item.sideReplyDigest == nil)) &&
-                    (item.independentQuestion == true || (item.sideReplyID == nil &&
-                         item.sideDispatchID == nil && item.sideReplyDigest == nil)) &&
-                    (item.repeatsOriginal != true || (item.independentQuestion == true &&
-                         item.repeatsRequirement(user, in: pin))) &&
+                    item.display.status == .applied && item.independentQuestion == nil &&
+                    item.repeatsOriginal != true && item.display.answer == nil &&
+                    item.sideReplyID == nil && item.sideDispatchID == nil && item.sideReplyDigest == nil &&
+                    state.context.forgotten[item.display.id] == nil &&
+                    state.includesOriginal(item.display.id, through: request.cutoff) &&
                     item.cloudModel == nil &&
                     item.display.taskID == task.id && item.display.originMessageID == user.id &&
                     item.display.chatID == task.chatID &&
                     state.app.devices.contains(where: { $0.id == item.deviceID }) &&
                     CloudBoundary.classify(item.display.text) == .ordinary
                 }) else { return nil }
-                // A rejected side answer has no place in either role. Its
-                // separate main-task clause may still have reached the reply.
-                let applied = changes.filter { $0.display.status == .applied || $0.steeringText != nil }
-                var updates = applied.map(\.display.text)
-                var index = applied.firstIndex { $0.independentQuestion == true }
-                if let combined = applied.first(where: { $0.questionDelivery == .combined }) {
-                    guard index == nil, call.allowsCombinedQuestion == true,
-                          pin.needsNewApproval != true, request.needsNewApproval != true,
-                          combined.display.answer == nil, state.context.forgotten[combined.display.id] == nil,
-                          state.includesOriginal(combined.display.id, through: request.cutoff)
-                    else { return nil }
-                }
-                if let position = index {
-                    let item = applied[position]
-                    guard !applied.dropFirst(position + 1).contains(where: { $0.independentQuestion == true }),
-                          pin.needsNewApproval != true, request.needsNewApproval != true,
-                          let side = item.sideReplyID, side != final, item.sideDispatchID == side,
-                          let record = state.context.calls[side], record.taskID == task.id,
-                          record.modelID == pin.modelID, record.purpose == .reply,
-                          record.dispatchedAt != nil, record.receivedAt != nil,
-                          state.context.forgotten[side] == nil, state.context.forgotten[item.display.id] == nil,
-                          state.includesOriginal(item.display.id, through: request.cutoff) else { return nil }
-                    if item.display.status == .unapplied {
-                        // Only the main request delivered after the rejected
-                        // answer could use this amendment. Recheck the exact
-                        // submission rather than trusting a parsed fragment.
-                        guard item.display.continued == true, item.questionText != nil,
-                              let change = item.steeringText, record.attemptID == call.attemptID,
-                              let received = record.receivedAt, let dispatched = call.dispatchedAt,
-                              received <= dispatched, let profile = state.app.models.first(where: { $0.id == pin.modelID }),
-                              let route = ChatModelRoute(profile, in: state.app) else { return nil }
-                        let submission = ChatFollowUpRequest(workspaceID: pin.scope.workspaceID,
-                            chatID: pin.scope.chatID, taskID: task.id, originMessageID: user.id,
-                            attemptID: item.display.attemptID, requestID: item.requestID,
-                            mode: .steer, text: item.display.text, expectedRoute: route, approveCloud: false)
-                        guard (try? TaskBasis.fingerprint(submission)) == item.digest else { return nil }
-                        updates[position] = change
-                        index = nil
-                        updatedAssistantText = nil
-                    } else {
-                        guard let digest = item.sideReplyDigest, (try? item.verifiedSideDigest()) == digest,
-                              let response = item.display.answer, !response.isEmpty,
-                              CloudBoundary.classify(response) == .ordinary,
-                              let rendered = try? ModelContext.priorAssistantText(answer.text, sideAnswer: response)
-                        else { return nil }
-                        questionStamp = ":" + digest
-                        updatedAssistantText = rendered
-                    }
-                } else {
-                    updatedAssistantText = nil
-                }
-                // Preserve the full mixed message only with its verified answer.
-                let change = index.map { applied[$0].steeringText != nil } ?? false
-                guard let text = try? ModelContext.priorUserText(user.text,
-                    updates: updates, sideQuestion: index, includesChange: change) else { return nil }
+                // Only complete, applied amendments are replayable. Legacy
+                // split questions and private side receipts stay out of history.
+                guard let text = try? ModelContext.priorUserText(user.text, updates: changes.map(\.display.text))
+                else { return nil }
                 updatedUserText = text
             } else {
                 guard pin.followUps?.contains(where: { $0.display.mode == .steer && !$0.hostProgressOnly }) != true else { return nil }
                 updatedUserText = nil
-                updatedAssistantText = nil
             }
             reply = task.id
             revision = end
@@ -201,7 +144,7 @@ struct ChatHistory {
             // for pairs that have never been excluded.
             let floor = state.contextVisibility?[user.id].map { ":\($0)" } ?? ""
             let additions = updatedUserText.map { ":" + LocalImport.digest(Data($0.utf8)) } ?? ""
-            stamp = LocalImport.digest(Data("\(pin.deviceID):\(user.id):\(task.inputDigest):\(end):\(answer.text)\(floor)\(additions)\(questionStamp)".utf8))
+            stamp = LocalImport.digest(Data("\(pin.deviceID):\(user.id):\(task.inputDigest):\(end):\(answer.text)\(floor)\(additions)".utf8))
         }
 
         /// Bind the whole set to its child. If one edge goes missing, the
