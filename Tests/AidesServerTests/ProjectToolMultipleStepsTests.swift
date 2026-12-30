@@ -144,7 +144,9 @@ struct ProjectToolMultipleStepsTests {
         let registry = ComponentRegistry(workspace: f.service.host.directory)
         let offer = try await OperationGateway(registry: registry)
             .projectToolOffer(claim: claim, model: model, store: store)
-        let plan = try offer.planning(.init(role: .user, text: Self.question), pin: pin, model: model, state: state)
+        let base = try ChatContextPreparation.prepare(work: claim.run, model: model, snapshot: state)
+        try #require(base.currentMessage.sourceMessageID == claim.origin)
+        let plan = try offer.planning(base.currentMessage, pin: pin, model: model, state: state)
         let checked = DispatchPolicy(claim: claim, model: model, plan: plan, registry: registry)
         try checked.validate(state)
         var dependencies = plan.dependencies
