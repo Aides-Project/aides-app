@@ -1,3 +1,4 @@
+import AidesCore
 @testable import AidesServer
 import Foundation
 import Testing
@@ -6,13 +7,13 @@ import Testing
 /// and exceptions, must stay together even when they contain many sentences.
 struct SubagentSectionTests {
     private func checkPair(_ text: String, shared: [String], first: [String], second: [String]) throws {
-        let input = SubagentMessage(text)
-        try #require(input.canProject)
-        let entries = try JSONDecoder().decode([[String: String]].self, from: Data(input.menu.utf8))
-        #expect(entries.compactMap { $0["source"] } == ["I1", "I2"])
-        let common = try input.project(source: nil)
-        let left = try input.project(source: "I1")
-        let right = try input.project(source: "I2")
+        try ReviewedPair.whole(text)
+        let a = try #require(text.range(of: first[0]))
+        let b = try #require(text.range(of: second[0], range: a.upperBound..<text.endIndex))
+        let common = String(text[..<a.lowerBound])
+        let pair = try ReviewedPair.make(common, String(text[a.lowerBound..<b.lowerBound]), String(text[b.lowerBound...]))
+        let left = pair.question(for: .first)
+        let right = pair.question(for: .second)
         for line in shared {
             #expect(common.contains(line) && left.contains(line) && right.contains(line))
         }
@@ -24,8 +25,6 @@ struct SubagentSectionTests {
                 #expect(!common.contains(line) && !other.contains(line))
             }
         }
-        #expect(throws: SubagentProtocol.Invalid.self) { _ = try input.project(source: "message") }
-        #expect(throws: SubagentProtocol.Invalid.self) { _ = try input.project(source: "I3") }
     }
 
     @Test func chineseQuotesKeepTheirRevisionTaxAndExceptions() throws {
@@ -119,7 +118,6 @@ struct SubagentSectionTests {
             "先阅读资料。把不一致的地方列出来。最后告诉我还缺什么。不要写入。"
         ] {
             let input = SubagentMessage(text)
-            #expect(input.menu.isEmpty)
             #expect(try input.project(source: "message").utf8.elementsEqual(text.utf8))
             #expect(try input.project(source: nil).utf8.elementsEqual(text.utf8))
             #expect(throws: SubagentProtocol.Invalid.self) { _ = try input.project(source: "I1") }

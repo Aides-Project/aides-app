@@ -30,7 +30,7 @@ struct SubagentLocalTests {
         func reviewed() throws -> ComparisonDelivery? {
             guard scoped else { return nil }
             var draft = try #require(ComparisonDraft.inline(question))
-            try #require(draft.originals == SubagentLocalTests.records)
+            try #require(draft.originals == ["I1: " + SubagentLocalTests.records[0], "I2: " + SubagentLocalTests.records[1]])
             draft.choices = draft.slots.map { slot in
                 switch slot {
                 case "Use BaseA.": .firstAndMain
