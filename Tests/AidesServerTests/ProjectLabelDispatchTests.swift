@@ -6,9 +6,10 @@ import Synchronization
 import Testing
 
 struct ProjectLabelDispatchTests {
-    // Exercise both real approvals and the actual local-generation boundary.
-    // The two synthetic replies supply no evidence of model compliance.
-    @Test func revisedLabelReachesTheReportReplyWithoutRelabellingTheArtifact() async throws {
+    // A supplemental message is a whole amendment. It cannot carry over
+    // pending process or report approval, regardless of its wording.
+    @Test(arguments: [false, true])
+    func amendmentInvalidatesPendingActionAndPreservesVerifiedReceipts(checkCompleted: Bool) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let store = f.service.store
@@ -32,8 +33,8 @@ struct ProjectLabelDispatchTests {
         let client = ModelClient(exchange: { _ in throw ModelExecutionError.unavailable },
             exchangeLines: { _, _ in throw ModelExecutionError.unavailable },
             localGenerate: { request, _, _ in
-                let count = calls.withLock { $0.append(request.context); return $0.count }
-                return ModelOutput(text: count == 1 ? "60" : "Recorded.", inputTokens: 11, outputTokens: 2)
+                calls.withLock { $0.append(request.context) }
+                return ModelOutput(text: "Recorded.", inputTokens: 11, outputTokens: 2)
             })
         let gateway = ModelGateway(host: f.service.host, store: store, chatGPT: f.service.chatGPT,
                                    localModels: library.library, client: client)
@@ -52,50 +53,49 @@ struct ProjectLabelDispatchTests {
         try #require(await run(first) == .waiting)
         let check = try await review(.validate)
         try await f.sendFollowUp(to: first, mode: .queue, queued)
-        let status = try await f.sendFollowUp(to: first, mode: .steer, progress, by: f.owner)
-        #expect(status.status == .applied && status.answer != nil)
-        let change = try await f.sendFollowUp(to: first, mode: .steer, update)
-        try #require(change.sequence == 3)
-        _ = try await f.service.decide(first.run.id, input: check, device: f.peer)
-        let next = try #require(try await store.claimQueuedReply())
-        try #require(next.run.id == first.run.id)
-        try #require(await run(next) == .waiting)
-        let write = try await review(.createReport)
-        let side = try await f.sendFollowUp(to: next, mode: .steer, "插问：" + question)
-        _ = try await f.service.decide(first.run.id, input: write, device: f.owner)
+        let active: ClaimedReply
+        let pending: OperationDecision
+        if checkCompleted {
+            _ = try await f.service.decide(first.run.id, input: check, device: f.peer)
+            active = try #require(try await store.claimQueuedReply())
+            try #require(active.run.id == first.run.id)
+            try #require(await run(active) == .waiting)
+            pending = try await review(.createReport)
+        } else {
+            active = first
+            pending = check
+        }
+
+        let amendment = (checkCompleted ? "插问：" + question : progress) + "\n" + update
+        let receipt = try await f.sendFollowUp(to: active, mode: .steer, amendment, by: f.owner)
+        #expect(receipt.answer == nil && receipt.status == .received)
+        try #require(receipt.sequence == 2)
+        await #expect(throws: (any Error).self) {
+            try await f.service.decide(first.run.id, input: pending, device: f.peer)
+        }
         let last = try #require(try await store.claimQueuedReply())
         try #require(last.run.id == first.run.id)
         try #require(await run(last) == .completed)
-
         let sent = calls.withLock { $0 }
-        try #require(sent.count == 2)
-        #expect(sent[0].currentMessage.sourceMessageID == side.id)
-        #expect(sent[0].currentMessage.text == question && sent[0].userUpdates.isEmpty)
-        #expect(sent[0].history.isEmpty && sent[0].blocks.isEmpty)
-        let final = sent[1]
+        try #require(sent.count == 1)
+        let final = sent[0]
         #expect(final.currentMessage.role == .user && final.currentMessage.text == original)
-        #expect(final.userUpdates == [update])
+        #expect(final.userUpdates == [amendment])
         let text = try final.currentTextWithReferences()
         let before = try #require(text.range(of: original))
         let after = try #require(text.range(of: update))
         #expect(before.upperBound < after.lowerBound)
         #expect(text.components(separatedBy: update).count == 2)
-        for other in [queued, question, progress, f.folder.path] {
-            #expect(!text.contains(other))
+        #expect(!text.contains(queued) && !text.contains(f.folder.path))
+        let book = try await store.inspect { state, tx in
+            try TaskLedger(tx).operations(last.run, in: state)
         }
-        let observation = try #require(final.blocks.first { $0.kind == .progress && $0.text.contains(file) })
-        #expect(observation.text.contains("verified its identity"))
-        for label in ["BX87", "HY64"] {
-            #expect(!observation.text.contains(label))
-            #expect(!final.applicationInstructions.contains(label))
-        }
-        let book = try await store.inspect { state, tx in try TaskLedger(tx).operations(last.run, in: state) }
-        #expect(book.entries.map(\.goalSequence) == [0, 3, 3, 3])
-        #expect(book.entries.allSatisfy { $0.status == .verified })
-        let actual = try String(contentsOf: f.folder.appending(path: file), encoding: .utf8)
-        #expect(actual.contains(write.id.uuidString) && !actual.contains("BX87") && !actual.contains("HY64"))
+        let facts = book.entries.filter { $0.status == .verified }.map(\.operation.action)
+        #expect(facts == (checkCompleted ? [.inspect, .validate] : [.inspect]))
+        #expect(book.entries.allSatisfy { $0.goalSequence == 0 || $0.goalSequence == nil })
+        #expect(!FileManager.default.fileExists(atPath: f.folder.appending(path: file).path))
         let receipts = await store.snapshot().chatState(for: f.peer).chatFollowUps
-        #expect(receipts.first { $0.id == change.id }?.status == .applied)
-        #expect(receipts.first { $0.id == side.id }?.answer == "60")
+        let saved = try #require(receipts.first { $0.id == receipt.id })
+        #expect(saved.status == .applied && saved.answer == nil)
     }
 }

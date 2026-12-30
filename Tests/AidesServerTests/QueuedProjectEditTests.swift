@@ -66,6 +66,11 @@ struct QueuedProjectEditTests {
             }
         }
 
+        let ordinary = await store.snapshot()
+        let child = try #require(ordinary.runs.first { $0.submissionID == submission })
+        #expect(ordinary.context.requests[child.id]?.editIntent == nil && child.editSeal == nil)
+        // The rest exercises a persisted approval, not a grant from the prompt.
+        try await f.restoreSealedEdit(.directory("reading/weekly"), task: child.id)
         let claim = try #require(try await store.claimQueuedReply())
         let state = await store.snapshot()
         let pin = try #require(state.context.requests[claim.run.id])
@@ -95,20 +100,19 @@ struct QueuedProjectEditTests {
         #expect(FileManager.default.fileExists(atPath: f.folder.appending(path: "reading/weekly").path))
     }
 
-    @Test func readOnlyQueueReportsMissingAccessWithoutOfferingADeviceWrite() async throws {
+    @Test func readOnlyQueueDoesNotOfferOrTriggerADeviceWrite() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         try await bind(f, mode: .readOnly)
         let parent = try await ContinuityConversation(fixture: f).submit("Write a poem.")
-        // This form also matches the generic device folder action.
         let command = try await queue(f, after: parent, text: "Create folder reading/weekly.")
         let accepted = try await submit(command, in: f)
         let child = try #require(accepted.chatFollowUps.first?.queuedTaskID)
         let state = await f.service.store.snapshot()
         let request = try #require(state.context.requests[child])
-        #expect(request.editBlock == .authorization && request.editIntent == nil)
-        #expect(request.deviceTurn?.action == nil && request.deviceTurn?.target == f.owner)
-        #expect(accepted.tasks.first { $0.id == child }?.projectEditAccessNeeded == true)
+        #expect(request.editBlock == nil && request.editIntent == nil)
+        #expect(request.deviceTurn?.action == nil && request.deviceTurn?.target == nil)
+        #expect(accepted.tasks.first { $0.id == child }?.projectEditAccessNeeded != true)
         #expect(!FileManager.default.fileExists(atPath: f.folder.appending(path: "reading").path))
     }
 
@@ -120,21 +124,21 @@ struct QueuedProjectEditTests {
         let request = try await queue(f, after: parent)
         _ = try await f.service.setApproval(f.chat.id, change: .init(mode: .full, previous: nil, confirmed: true),
                                             device: f.owner)
-        do {
-            _ = try await submit(request, in: f)
-            Issue.record("Accepted the previous approval version.")
-        } catch let error as Abort {
-            #expect(error.status == .conflict)
-        }
+        let previous = try await submit(request, in: f)
+        let staleID = try #require(previous.chatFollowUps.first?.queuedTaskID)
         let state = await f.service.store.snapshot()
-        #expect(state.runs.count == 1 && state.app.chats.first?.messages.count == 1)
-        #expect(state.chatState(for: f.peer).chatFollowUps.isEmpty)
+        #expect(state.context.requests[staleID]?.editIntent == nil)
+        #expect(state.runs.last?.editSeal == nil)
+        _ = try await f.service.cancelTask(staleID, deviceID: f.owner)
 
         let fresh = try await queue(f, after: parent)
         let wire = try AppJSON.encoder().encode(fresh)
         let accepted = try await submit(AppJSON.decoder().decode(ChatFollowUpRequest.self, from: wire), in: f)
-        let child = try #require(accepted.chatFollowUps.first?.queuedTaskID)
+        let child = try #require(accepted.chatFollowUps.last?.queuedTaskID)
         let version = try #require(fresh.expectedApproval)
+        let queued = await f.service.store.snapshot()
+        #expect(queued.context.requests[child]?.editIntent == nil)
+        try await f.restoreSealedEdit(.directory("reading/weekly"), task: child)
         let pending = await f.service.store.snapshot()
         let intent = try #require(pending.context.requests[child]?.editIntent)
         #expect(intent.setting?.version == version && intent.requiresReview)
@@ -160,21 +164,19 @@ struct QueuedProjectEditTests {
         try await bind(f)
         let parent = try await ContinuityConversation(fixture: f).submit("Suggest a title.")
         let request = try await queue(f, after: parent, text: "Create folder reading/weekly.")
-        do {
-            _ = try await f.service.followUp(in: f.chat.id, input: request, deviceID: f.peer)
-            Issue.record("Queued an edit without review support.")
-        } catch let error as Abort {
-            #expect(error.status == .upgradeRequired)
-        }
+        let accepted = try await f.service.followUp(in: f.chat.id, input: request, deviceID: f.peer)
+        let child = try #require(accepted.chatFollowUps.first?.queuedTaskID)
         let state = await f.service.store.snapshot()
-        #expect(state.runs.count == 1 && state.app.chats.first?.messages.count == 1)
-        #expect(state.chatState(for: f.peer).chatFollowUps.isEmpty)
+        let pin = try #require(state.context.requests[child])
+        #expect(pin.editIntent == nil && pin.editBlock == nil && pin.deviceTurn?.action == nil)
+        #expect(state.runs.last?.editSeal == nil)
+        #expect(!FileManager.default.fileExists(atPath: f.folder.appending(path: "reading").path))
     }
 
     @Test(arguments: ["改为创建 reading/monthly", "Create folder reading/monthly instead.",
                       "改为创建 reading/private", "改为创建 outside/monthly", "改为只读。不要创建目录。",
                       "The note says “Create folder reading/monthly instead.”"])
-    func steeringAWaitingDirectoryRequiresANewReviewBeforeAnyWrite(_ change: String) async throws {
+    func steeringCannotChooseANewDirectoryOrReuseAnOldApproval(_ change: String) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         try await bind(f)
@@ -184,6 +186,7 @@ struct QueuedProjectEditTests {
         let queued = try await submit(queue(f, after: parent), in: f)
         let id = try #require(queued.chatFollowUps.first?.queuedTaskID)
         try await chat.complete(parent, chat.plan(parent), answer: "Summer")
+        try await f.restoreSealedEdit(.directory("reading/weekly"), task: id)
         let gateway = ModelGateway(host: f.service.host, store: store, chatGPT: f.service.chatGPT,
                                    localModels: f.service.localModels, client: ModelClient())
         func advance(review: Bool = true) async throws -> ClaimedReply {
@@ -211,8 +214,8 @@ struct QueuedProjectEditTests {
         }
         let first = try await advance()
         let stale = try await approval("weekly")
-        let progress = try await f.sendFollowUp(to: first, mode: .steer, "到哪一步了？")
-        #expect(progress.answer?.contains("等待批准") == true)
+        let progress = try await f.service.taskProgress(id, after: 0, deviceID: f.peer)
+        #expect(progress.summary?.phase == .waiting)
         #expect(try await approval("weekly").fingerprint == stale.fingerprint)
         let note = try await ChatProjection.$projectEditEnabled.withValue(true) {
             try await f.sendFollowUp(to: first, mode: .steer, change, by: f.owner)
@@ -223,23 +226,16 @@ struct QueuedProjectEditTests {
         }
         let root = f.folder.appending(path: "reading")
         #expect(!FileManager.default.fileExists(atPath: root.path))
-        let allowed = ["改为创建 reading/monthly", "Create folder reading/monthly instead."].contains(change)
-        _ = try await advance(review: allowed)
+        _ = try await advance(review: false)
         #expect(!FileManager.default.fileExists(atPath: root.path))
         #expect(!FileManager.default.fileExists(atPath: f.folder.appending(path: "outside").path))
-        guard allowed else { return }
-        let fresh = try await approval("monthly")
-        #expect(fresh.id != stale.id && fresh.fingerprint != stale.fingerprint)
         let reopened = try await AidesService(host: f.service.host)
         let restored = try await reopened.store.routedEditResult(id, device: f.owner).summary
-        #expect(restored.reviews.map(\.id) == [fresh.id])
-        #expect(restored.files.first { $0.operation == stale.id }?.status == .unavailable)
+        #expect(restored.reviews.isEmpty)
+        #expect(restored.files.allSatisfy { $0.status != .verified })
         await #expect(throws: (any Error).self) {
             try await reopened.store.routedEditResult(id, device: f.peer, command: .decide(stale))
         }
         #expect(!FileManager.default.fileExists(atPath: root.path))
-        let result = try await reopened.store.routedEditResult(id, device: f.peer, command: .decide(fresh)).summary
-        #expect(result.files.filter { $0.status == .verified }.map(\.name) == ["reading/monthly"])
-        #expect(try FileManager.default.contentsOfDirectory(atPath: root.path) == ["monthly"])
     }
 }
