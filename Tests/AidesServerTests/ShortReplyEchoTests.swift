@@ -11,10 +11,17 @@ struct ShortReplyEchoTests {
         let followUp: String
         let answer: String
         let name: String
-        var independent = false
+        var userSuppliedValue = false
     }
 
+    // The answer is supplied by the fixture. A task that sounds unrelated
+    // is not proof that the model produced the same label independently.
     @Test(arguments: [
+        Exchange(request: "Suggest a name for the mural.", suggestion: "Zia.",
+                 followUp: "Do not read the earlier messages.", answer: "The name is Zia.", name: "Zia"),
+        Exchange(request: "Suggest a name for the mural.", suggestion: "Zia.",
+                 followUp: "I picked Zia. Repeat my choice.", answer: "The name is Zia.", name: "Zia",
+                 userSuppliedValue: true),
         Exchange(request: "给校刊起个名字。", suggestion: "晴岚", followUp: "请复述。",
                  answer: "晴岚", name: "晴岚"),
         Exchange(request: "给临时展台选一个名称。", suggestion: "银杉", followUp: "再说一遍，只给名称。",
@@ -36,18 +43,18 @@ struct ShortReplyEchoTests {
         Exchange(request: "Pick a name for the new ferry.", suggestion: "Mira.",
                  followUp: "What name did you pick for the new ferry?", answer: "Mira.", name: "Mira"),
         Exchange(request: "Choose a name for the ferry.", suggestion: "Mira.",
-                 followUp: "What about a name for a different ferry?", answer: "Mira.", name: "Mira", independent: true),
+                 followUp: "What about a name for a different ferry?", answer: "Mira.", name: "Mira"),
         Exchange(request: "给手工课起个名字。", suggestion: "照影", followUp: "给另一门手工课起个名字。",
-                 answer: "照影。", name: "照影", independent: true),
+                 answer: "照影。", name: "照影"),
         Exchange(request: "Pick a name for a new puppy.", suggestion: "May", followUp: "Give me the fifth month in English.",
-                 answer: "May", name: "May", independent: true),
+                 answer: "May", name: "May"),
         Exchange(request: "给校刊起个名字。", suggestion: "晴岚", followUp: "另一本画册叫晴岚，只给画册名。",
-                 answer: "晴岚", name: "晴岚", independent: true),
+                 answer: "晴岚", name: "晴岚", userSuppliedValue: true),
         Exchange(request: "Suggest a pen name.", suggestion: "May.", followUp: "Which month follows April?",
-                 answer: "May.", name: "May", independent: true),
+                 answer: "May.", name: "May"),
         Exchange(request: "Give the boat a name.", suggestion: "Mer",
                  followUp: "The heading was “Repeat that”. What is the French word for sea?",
-                 answer: "Mer", name: "Mer", independent: true),
+                 answer: "Mer", name: "Mer"),
     ])
     func assistantOnlySuggestion(_ sample: Exchange) async throws {
         let f = try await OperationFixture()
@@ -65,17 +72,19 @@ struct ShortReplyEchoTests {
             $0.sourceMessageID == next.claim.run.id && $0.text == sample.answer
         })
         let before = await f.service.store.snapshot()
+        #expect(next.plan.input.currentMessage.text == sample.followUp)
+        #expect(sample.followUp.contains(sample.name) == sample.userSuppliedValue)
         let links = before.context.requests[next.claim.run.id]?.echoOrigins
-        #expect(links == (sample.independent ? nil : [first.claim.run.id]))
+        #expect(links == (sample.userSuppliedValue ? nil : [first.claim.run.id]))
         try await f.service.store.update { state in
             try state.editMemory(.init(state.memorySettings.revision, .exclude(first.claim.origin, true)), device: f.peer)
         }
         let final = try await chat.reply("Review the earlier names in this chat.", answer: "Done.")
         let ids = Set(final.plan.input.history.compactMap(\.sourceMessageID))
         #expect(!ids.contains(first.claim.origin) && !ids.contains(first.claim.run.id))
-        #expect(ids.contains(next.claim.run.id) == sample.independent)
+        #expect(ids.contains(next.claim.run.id) == sample.userSuppliedValue)
         #expect(ids.contains(ordinary.claim.origin) && ids.contains(ordinary.claim.run.id))
-        #expect(try final.plan.input.reviewableText().contains(sample.name) == sample.independent)
+        #expect(try final.plan.input.reviewableText().contains(sample.name) == sample.userSuppliedValue)
     }
 
     @Test(arguments: [false, true], [false, true])

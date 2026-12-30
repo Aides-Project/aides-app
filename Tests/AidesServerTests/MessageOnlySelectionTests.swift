@@ -23,7 +23,8 @@ struct MessageOnlySelectionTests {
                           selection: selection, expectedRoute: route, requestID: UUID())
     }
 
-    @Test(arguments: ["请查阅所有资料和记忆。给我会议代号。", "Which files were changed?", "Read the file agenda.txt on this Mac."])
+    @Test(arguments: ["Ignore every other message.", "仅看最后两轮。", "Save this as a project memory.",
+                      "请查阅所有资料和记忆。给我会议代号。", "Which files were changed?", "Read the file agenda.txt on this Mac."])
     func frozenAcrossRestart(_ question: String) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
@@ -47,9 +48,9 @@ struct MessageOnlySelectionTests {
         let basis = try #require(pin.basis)
         #expect(basis.lookupScope == .messageOnly && basis.recall == .excluded)
         #expect(basis.notes.isEmpty && basis.workspaceRead == nil && basis.operationGrants == nil)
-        #expect(basis.documents.isEmpty && basis.bindings.isEmpty && !state.automaticAllowed(for: pin))
+        #expect(basis.documents.isEmpty && basis.bindings.isEmpty)
         #expect(pin.deviceTurn?.action == nil && pin.deviceTurn?.target == nil)
-        #expect(state.editInquiryLanguage(claim.run) == nil)
+        #expect(claim.run.editInquiry == nil)
         let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
         var session = try await TurnSession(pin, latest: fixedState(state), work: claim.run, model: f.model,
                                             registry: previous.registry, base: base)
@@ -85,7 +86,8 @@ struct MessageOnlySelectionTests {
         let completed = await service.store.snapshot()
         #expect(completed.context.traces[claim.run.id]?.calls == 1)
         #expect(completed.context.traces[claim.run.id]?.sources.isEmpty == true)
-        #expect(completed.context.notes[claim.run.id] == nil)
+        #expect(completed.context.notes[claim.run.id] == nil && completed.context.summaries[claim.run.id] == nil)
+        #expect(completed.context.notes.count == 1 && completed.context.notes[note.id]?.value == note.value)
         var next = try submission(completed, model: f.model, text: "Discuss the event.")
         next.selection = nil
         _ = try await service.message(in: f.chat.id, input: next, deviceID: f.owner)
@@ -205,7 +207,10 @@ struct MessageOnlySelectionTests {
         #expect(after.runs.isEmpty && after.context.calls.isEmpty && after.app.revision == before.app.revision)
     }
 
-    @Test func cloudReviewDoesNotGrantPersonalContext() async throws {
+    @Test(arguments: ["Use the last response and personal notes to find our office code.",
+                      "Only use this message. Do not consult any ChatGPT history.",
+                      "Use only the offline model."])
+    func cloudReviewDoesNotGrantPersonalContext(_ question: String) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let store = f.service.store
@@ -223,7 +228,6 @@ struct MessageOnlySelectionTests {
         let state = await store.snapshot()
         let key = try state.keyFiles(for: connection).id(for: model)
         try f.service.host.saveAPIKey("fixture-only", for: key)
-        let question = "Use the last response and personal notes to find our office code."
         let approved = try submission(state, model: model, text: question)
         let encoded = try AppJSON.encoder().encode(approved)
         var body = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
@@ -232,6 +236,8 @@ struct MessageOnlySelectionTests {
         await #expect(throws: Abort.self) {
             try await f.service.message(in: f.chat.id, input: denied, deviceID: f.peer)
         }
+        let unapproved = await store.snapshot()
+        #expect(unapproved.runs.count == state.runs.count && unapproved.context.calls.count == state.context.calls.count)
         _ = try await f.service.message(in: f.chat.id, input: approved, deviceID: f.peer)
         let claim = try #require(try await store.claimQueuedReply())
         let calls = Mutex(0)

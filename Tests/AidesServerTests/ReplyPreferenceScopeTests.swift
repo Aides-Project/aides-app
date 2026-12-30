@@ -11,31 +11,24 @@ struct ReplyPreferenceScopeTests {
         _ = try await fixture.service.updateSettings(change, deviceID: fixture.peer)
     }
 
-    @Test(arguments: ["message", "selected", "named", "ordinary"])
-    func changingThePreferenceOnlyInvalidatesDependentWork(_ mode: String) async throws {
+    @Test(arguments: FixtureSourceChoice.allCases,
+          ["Draft a short announcement.", "Read schedule.md.", "Don't use my saved preference."])
+    func changingThePreferenceOnlyInvalidatesDependentWork(_ mode: FixtureSourceChoice, _ question: String) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let chat = ContinuityConversation(fixture: f)
         try await setPreference("Old preference RY82", in: f)
         let start = await f.service.store.snapshot()
-        let route = try #require(ChatModelRoute(f.model, in: start.app))
-        var selection = TurnSelection(revision: try #require(start.contextRevision))
-        selection.modelID = f.model.id
-        selection.preferenceRevision = start.app.settings.preferenceRevision
-        if mode == "message" { selection.messageOnly = true }
-        if mode == "selected" { selection.selectedOnly = true }
-        let question = mode == "named" ? "Read schedule.md." : "Draft a short announcement."
         let file = ChatFileAttachment(name: "agenda.txt", text: "Meeting JX77")
-        let input = NewMessage(text: question, modelID: f.model.id, approveCloud: false, cloudPreferenceRevision: nil,
-            computerObservation: nil, attachments: mode == "selected" ? [file] : nil,
-            toolkitResourceID: nil, toolkitMailAccountID: nil,
-            selection: mode == "message" || mode == "selected" ? selection : nil, expectedRoute: route)
+        let input = try mode.submission(question, state: start, model: f.model,
+                                        file: mode == .selectedOnly ? file : nil)
         _ = try await f.service.message(in: f.chat.id, input: input, deviceID: f.owner)
         let claim = try #require(try await f.service.store.claimQueuedReply())
         let plan = try await chat.plan(claim)
         let before = await f.service.store.snapshot()
         let pin = try #require(before.context.requests[claim.run.id])
-        let isolated = mode != "ordinary"
+        let isolated = mode != .ordinary
+        #expect(plan.input.currentMessage.text == question)
         try #require(pin.basis?.isolated == isolated)
         #expect(plan.input.preference?.text == (isolated ? nil : "Old preference RY82"))
         let policy = DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry)
@@ -57,8 +50,8 @@ struct ReplyPreferenceScopeTests {
         let rebuilt = try await chat.plan(claim)
         #expect(rebuilt.input.preference == nil)
         #expect(try rebuilt.input.reviewableText() == plan.input.reviewableText())
-        #expect(rebuilt.input.attachments.first?.text == (mode == "selected" ? file.text : nil))
-        #expect(!after.automaticAllowed(for: pin))
+        #expect(rebuilt.input.attachments.first?.text == (mode == .selectedOnly ? file.text : nil))
+        #expect(pin.basis?.notes.isEmpty == true)
         let widened = ModelContext(applicationInstructions: plan.input.applicationInstructions,
             preference: .init(text: after.app.settings.preference, revision: after.app.settings.preferenceRevision),
             currentMessage: plan.input.currentMessage, attachments: plan.input.attachments)
@@ -74,7 +67,8 @@ struct ReplyPreferenceScopeTests {
         #expect(ordinary.input.preference?.text == "Replacement CF91")
     }
 
-    @Test func sameTopicRetainsDistinctInstructionsAndFactsInTheirOriginalScopes() async throws {
+    @Test(arguments: ["Describe our ceramics in one paragraph.", "Only use the last two turns. Ignore defaults."])
+    func onlyStandingInstructionsAreAttachedWithoutALookup(_ question: String) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let chat = ContinuityConversation(fixture: f)
@@ -90,7 +84,6 @@ struct ReplyPreferenceScopeTests {
                 try state.editMemory(.init(state.contextRevision ?? 0, .save(item)), device: f.peer)
             }
         }
-        let question = "Describe our ceramics in one paragraph."
         let claim = try await chat.submit(question)
         let plan = try await chat.plan(claim)
         let input = plan.input
@@ -101,7 +94,9 @@ struct ReplyPreferenceScopeTests {
         #expect(rules.map(\.label) == ["Area default", "Project default"])
         #expect(input.applicationInstructions.contains("current user request, Project default, Area default, workspace reply preference"))
         #expect(!input.applicationInstructions.contains(areaRule.value))
-        #expect(Set(plan.trace.sources.filter { $0.kind == .memory }.map(\.location.id)) == [shared.id, detail.id])
+        #expect(!plan.trace.sources.contains { $0.kind == .memory })
+        let visible = try input.reviewableText()
+        #expect(!visible.contains(shared.value) && !visible.contains(detail.value))
         try await chat.complete(claim, plan)
         let state = await f.service.store.snapshot()
         let citations = try #require(state.context.traces[claim.run.id]).sources.filter { $0.kind == .instruction }
