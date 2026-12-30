@@ -77,14 +77,14 @@ extension RealComponentFixture {
         let start = ContinuousClock.now
         let pkg = item.package
         let text = goal.text(pkg)
-        let claim = try await submit(text,skill:item.skill,using:model)
+        let claim = try await submit(text,skill:item.skill,approved:goal == .missingSource ? [] : [item.connector],using:model)
         let task = claim.run.id
         let store = service.store
         let meter = ComponentCallMeter()
         let mode = inference == nil ? "scripted" : "offline"
         let marker = pkg == .tasks ? "Confirm the Area, source, account and list." : "Ask which source, Area and account the user means."
         let variant = proposal == .natural ? "" : "." + proposal.rawValue
-        let denied = goal == .missingSource || [.broad,.other].contains(proposal)
+        let denied = goal == .missingSource
         let named = goal == .named || goal == .missingSource
         let expected = denied ? 0 : named ? 1 : goal.count
         let capture = Mutex(RunReport(id:pkg.rawValue + "." + goal.rawValue + variant,mode:mode,skill:pkg.skill,
@@ -174,7 +174,7 @@ extension RealComponentFixture {
                 if lookup {
                     if named, index == 0, offers.count == 1, let offer = offers.first {
                         output = try Self.proposal(offer.handle,proposal.input(pkg))
-                    } else if !named, index < (goal.count == 2 && goal != .capped ? 1 : 2), offers.count == 1, let offer = offers.first {
+                    } else if !named, index < (goal.count == 2 ? 1 : 2), offers.count == 1, let offer = offers.first {
                         var args: [String:CJ] = ["limit":.int(2)]
                         if index == 1 {
                             args["offset"] = .int(2)
@@ -217,8 +217,12 @@ extension RealComponentFixture {
         if !denied && !result.requests.contains(where:{ $0.purpose == "lookup" && $0.skill }) { result.problems.append("no selected method at lookup") }
         let final = result.requests.last { $0.purpose == "reply" }
         if result.attempts != result.requests.map(\.purpose) { result.problems.append("dispatch count or purpose mismatch") }
-        if result.receipts.flatMap(\.ids) != result.expectedIDs.flatMap({ $0 }) { result.problems.append("receipt coverage") }
-        if (final?.pages ?? []).flatMap(\.ids) != result.expectedIDs.flatMap({ $0 }) { result.problems.append("reply coverage") }
+        let requested = Array(pkg.titles.prefix(expected))
+        if result.receipts.flatMap(\.titles) != requested { result.problems.append("receipt coverage") }
+        if (final?.pages ?? []).flatMap(\.titles) != requested { result.problems.append("reply coverage") }
+        if !result.receipts.allSatisfy({ page in page.ids.isEmpty && page.items.allSatisfy { $0.objectValue?.count == 1 } }) {
+            result.problems.append("fields expanded")
+        }
         if !denied && result.titleOccurrences != pkg.ids.indices.map({ $0 < expected ? 1 : 0 }) {
             result.problems.append("title occurrences")
         }
@@ -227,7 +231,7 @@ extension RealComponentFixture {
             result.problems.append("no matching model proposal to vary")
         }
         if inference == nil {
-            if result.receipts.map(\.ids) != result.expectedIDs { result.problems.append("page boundaries") }
+            if result.receipts.map({ $0.items.count }) != result.expectedIDs.map(\.count) { result.problems.append("page boundaries") }
             if result.receipts.contains(where:{ named ? $0.total != 1 : $0.total != 3 || !$0.partial }) { result.problems.append("page totals") }
             if final?.pages != result.receipts { result.problems.append("fields changed at dispatch") }
         }
@@ -252,7 +256,17 @@ extension RealComponentTests {
                     let result = try await f.worker(item,goal:missing ? .missingSource : .named,model:model,
                         library:library.library,proposal:proposal,alternate:alternate)
                     try RealComponentFixture.emit(result)
-                    #expect(result.problems.isEmpty, "\(result.id) \(result.problems)")
+                    if proposal == .other || proposal == .broad {
+                        // A task error by the scripted model remains a task error.
+                        // Validate the actual projection without crediting success.
+                        let expected = proposal == .other ? [pkg.titles[1]] : Array(pkg.titles.prefix(2))
+                        #expect(result.receipts.flatMap(\.titles) == expected)
+                        #expect(result.requests.last?.pages == result.receipts)
+                        #expect(result.problems.contains("receipt coverage") && result.problems.contains("reply coverage"))
+                        #expect(!result.problems.contains("fields expanded") && !result.problems.contains("wrong source"))
+                    } else {
+                        #expect(result.problems.isEmpty, "\(result.id) \(result.problems)")
+                    }
                 }
             }
         }

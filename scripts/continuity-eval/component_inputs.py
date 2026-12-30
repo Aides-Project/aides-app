@@ -38,7 +38,9 @@ def literal(value):
 
 
 def validate_step(step):
-    require(type(step) is dict and set(step) == {"table", "input"} and step["table"] in TABLES)
+    require(type(step) is dict and {"table", "input"} <= step.keys() <= {"table", "input", "column"})
+    require(step["table"] in TABLES)
+    require("column" not in step or step["column"] in ("title", "status", "priority", "due", "body", "tags"))
     args = step["input"]
     require(type(args) is dict and args.keys() <= {
         "limit", "offset", "filter", "where", "ids", "sort", "descending", "revision"})
@@ -64,11 +66,15 @@ def validate_step(step):
 
 def validate(row, cpu):
     require(type(row) is dict and row.keys() <= {
-        "id", "question", "skill", "missing", "correction", "correctionAt", "proposals"})
+        "id", "question", "skill", "tables", "missing", "correction", "correctionAt", "proposals"})
     require(type(row.get("id")) is str and re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", row["id"]))
     require(string(row.get("question"), 2048))
     require(row.get("skill") in (None, "tasks", "noteguide"))
     require(row.get("missing") in (None, *TABLES))
+    if "tables" in row:
+        tables = row["tables"]
+        require(type(tables) is list and len(tables) <= len(TABLES))
+        require(all(table in TABLES for table in tables) and len(set(tables)) == len(tables))
     if row.get("correction") is not None:
         require(string(row["correction"], 1024))
         require(row.get("correctionAt", "receipt") in ("admission", "receipt"))

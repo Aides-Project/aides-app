@@ -36,6 +36,18 @@ extension RealComponentFixture {
         var titles: [String] { items.compactMap { $0["title"]?.stringValue } }
         var ids: [String] { items.compactMap { $0["id"]?.text } }
 
+        // Keep page shape and counts in the CLI. Source cells are checked
+        // against the live projection in memory, never written to reports.
+        private enum ReportKey: CodingKey { case items, total, revision, partial }
+        func encode(to encoder: Encoder) throws {
+            var out = encoder.container(keyedBy:ReportKey.self)
+            let shapes: [CJ] = items.map { .object(($0.objectValue ?? [:]).mapValues { _ in .null }) }
+            try out.encode(shapes,forKey:.items)
+            try out.encode(total,forKey:.total)
+            try out.encode(revision,forKey:.revision)
+            try out.encode(partial,forKey:.partial)
+        }
+
         static func from(_ blocks: [ContextBlock]) -> [Page] {
             blocks.filter { $0.kind == .reference }.compactMap {
                 try? AppJSON.decoder().decode(Self.self,from:Data($0.text.utf8))
@@ -49,6 +61,8 @@ extension RealComponentFixture {
         let rows: [[Int]]
         let total: Int
         var selected = true
+        // Independent task goal for deliberately mismatched proposals.
+        var requested: [[Int]]?
     }
     struct Trace: Codable {
         let id: String
@@ -59,6 +73,7 @@ extension RealComponentFixture {
         var menus = [[String]]()
         var rejected = [Int]()
         var lookupAgain = [Bool]()
+        var matchesRequestedRows: Bool?
         var receipts = [Page]()
         var answer = [Page]()
         var restored = [Page]()
@@ -153,6 +168,9 @@ extension RealComponentFixture {
         try await resumed.restore(evidence,latest:latest)
         trace.restored = Page.from(try resumed.plan(.reply,model:model).input.blocks)
         if trace.receipts.map(\.titles) != trace.expected { trace.issues.append("unexpected receipt titles") }
+        if let requested = t.requested {
+            trace.matchesRequestedRows = trace.answer.map(\.titles) == requested.map { $0.map { pkg.titles[$0] } }
+        }
         if trace.answer != trace.receipts { trace.issues.append("main answer differs from receipts") }
         if trace.restored != trace.answer { trace.issues.append("restored answer differs") }
         #expect((await latest()).agentReceipts(claim.run.id).count == receipts.count)

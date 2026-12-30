@@ -6,7 +6,8 @@ import Testing
 struct RecordBindingTests {
     // Independent installations intentionally reuse the operation, collection,
     // record ids and titles. Only the receipt and note distinguish the source.
-    func prepare(_ f: OperationFixture, _ question: String, only: String? = nil, lookup: Bool = true) async throws
+    func prepare(_ f: OperationFixture, _ question: String, only: String? = nil, lookup: Bool = true,
+                 paged: Bool = true) async throws
         -> (TurnSession, ClaimedReply) {
         let chat = ContinuityConversation(fixture: f)
         let store = f.service.store
@@ -18,13 +19,15 @@ struct RecordBindingTests {
                 {"id":"\(label.lowercased())","name":"\(label) Index","schemaVersion":1,"minAidesVersion":"0.7.0","version":"1.0.0",
                  "connectors":[{"id":"desk","name":"\(label) Index","entry":"connector/desk.json"}]}
                 """
+                let pagination = paged ? #""limit":{"type":"integer"},"# : ""
+                let required = paged ? #""limit""# : ""
                 let connector = """
                 {"datasets":[{"id":"badges","version":1,"collections":[{"id":"cards","schema":{"type":"object",
                  "properties":{"title":{"type":"string"},"note":{"type":"string"},"hue":{"type":"string"}}}}]}],
                  "operations":[{"id":"browse","name":"Browse","description":"List cards",
-                 "input":{"type":"object","properties":{"limit":{"type":"integer"},"filter":{"type":"object"},
+                 "input":{"type":"object","properties":{\(pagination)"filter":{"type":"object"},
                  "fields":{"type":"array","items":{"type":"string"}},"where":{"type":"array","items":{"type":"object"}},"ids":{"type":"array","items":{"type":"string"}}},
-                 "required":["limit"]},"output":{"type":"object"},"availability":["agent"],"effects":["read"],
+                 "required":[\(required)]},"output":{"type":"object"},"availability":["agent"],"effects":["read"],
                  "execution":{"adapter":"storage","collection":"cards","action":"list"}}]}
                 """
                 let files = ["component.json": Data(manifest.utf8), "connector/desk.json": Data(connector.utf8)]
@@ -99,6 +102,37 @@ struct RecordBindingTests {
         }
         let rows = await live().agentReceipts(claim.run.id)
         #expect(rows.count == 1 && rows.first?.1["binding"]?.uuid == target.binding.id)
+    }
+
+    @Test(arguments: [false, true])
+    func emptyInputKeepsTheProjectedReceipt(_ selectNote: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let (seed, claim) = try await prepare(f, "Show the cards.", only:"Harbor", lookup:false, paged:false)
+        let store = f.service.store
+        let live: @Sendable () async -> ServerState = { await store.snapshot() }
+        var turn = seed
+        _ = try turn.prepareLookup(model:f.model)
+        let handle = try #require(turn.offers.first { $0.op == "read_operation" }?.handle)
+        _ = try await turn.evaluate(read(handle, "{}", column:selectNote ? "note" : nil), latest:live)
+        let proof = try turn.evidence()
+        var snapshot = await live()
+        let rows = snapshot.agentReceipts(claim.run.id)
+        try #require(rows.count == 1)
+        let preview = try #require(rows.first?.1["preview"]?.stringValue)
+        #expect(preview.contains(selectNote ? "Harbor-new" : "North"))
+        #expect(!preview.contains(selectNote ? "North" : "Harbor-new"))
+        #expect(!preview.contains("green"))
+        var resumed = seed
+        try await resumed.restore(proof, latest:live)
+        let reply = try resumed.plan(.reply, model:f.model)
+        #expect(reply.input.blocks.filter { $0.kind == .reference }.map(\.text) == [preview])
+        // The surviving binding is not permission to silently reissue even
+        // an argument-free list after the temporary receipt disappears.
+        snapshot.components.receipts.removeValue(forKey:rows[0].0)
+        let missing = fixedState(snapshot)
+        var blocked = seed
+        await #expect(throws:(any Error).self) { try await blocked.restore(proof, latest:missing) }
     }
 
     @Test(arguments: ["Read Studio Index.", "只看 Harbor Index。", "Do not open the example ‘Studio Index’.", "Hola"])

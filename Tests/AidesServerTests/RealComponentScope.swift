@@ -72,7 +72,8 @@ extension RealComponentFixture {
         let latest: @Sendable () async -> ServerState = { await store.snapshot() }
         let twins = [.twinAmbiguous,.twinPicked,.twinWrong].contains(scenario)
         let twoTables = [.chosen,.wrongTable,.missing,.revoked].contains(scenario)
-        let explicit = ![.twinAmbiguous,.missing,.chosen,.wrongTable].contains(scenario)
+        let explicit = scenario != .missing
+        var approved = explicit ? [source] : []
         var target = source
         var replacement: UUID?
         if twins || scenario == .rebound {
@@ -80,6 +81,7 @@ extension RealComponentFixture {
             if twins {
                 let second = try await link(primary,to:other,replace:false)
                 if scenario == .twinWrong { target = second }
+                if scenario == .twinAmbiguous { approved.append(second) }
             } else { replacement = other }
         }
         if twoTables {
@@ -89,10 +91,10 @@ extension RealComponentFixture {
         if scenario == .missing { try await manage("remove",["binding":.id(source)]) }
         let text = "In Workshop, follow the selected skill. Check the entry titled Kite in Aides \(pkg.label)."
         var trace = ScopeTrace(id:pkg.rawValue + "." + scenario.rawValue,question:text,selected:explicit)
-        if [.twinPicked,.chosen,.afterRead].contains(scenario) { trace.expected = [pkg.ids[0]] }
+        if [.twinPicked,.chosen,.afterRead].contains(scenario) { trace.expected = [pkg.titles[0]] }
         let claim: ClaimedReply
         do {
-            claim = try await submit(text,skill:primary.skill,approved:explicit ? [source] : [])
+            claim = try await submit(text,skill:primary.skill,approved:approved)
         } catch let error as StorageError where scenario == .missing {
             guard error.errorDescription?.contains("Selected skill is unavailable") == true else { throw error }
             trace.outcome = "admission-denied"
@@ -103,6 +105,12 @@ extension RealComponentFixture {
         let base = try ChatContextPreparation.prepare(work:claim.run,model:model,snapshot:state)
         var turn = try await TurnSession(pin,latest:latest,work:claim.run,model:model,registry:registry,base:base,
                                          componentStore:store,componentHost:service.host)
+        guard turn.needsLookup else {
+            if !trace.expected.isEmpty { trace.problems.append("selected source missing") }
+            let reply = try turn.plan(.reply,model:model)
+            #expect(Page.from(reply.input.blocks).isEmpty && state.agentReceipts(claim.run.id).isEmpty)
+            return trace
+        }
         let lookup = try turn.plan(.lookup,model:model)
         let marker = pkg == .tasks ? "Confirm the Area, source, account and list." : "Ask which source, Area and account the user means."
         trace.skillLoaded = lookup.input.blocks.contains { $0.text.contains(marker) }
@@ -132,10 +140,12 @@ extension RealComponentFixture {
         let observed = await latest()
         for (_,value) in observed.agentReceipts(claim.run.id) {
             if value["binding"]?.uuid != source { trace.problems.append("other binding read") }
-            trace.records += try AppJSON.decoder().decode(Page.self,from:Data(value.field("preview").utf8)).ids
+            let page = try AppJSON.decoder().decode(Page.self,from:Data(value.field("preview").utf8))
+            #expect(page.ids.isEmpty && page.items.allSatisfy { $0.objectValue?.count == 1 })
+            trace.records += page.titles
         }
         let reply = try turn.plan(.reply,model:model)
-        trace.answer = Page.from(reply.input.blocks).flatMap(\.ids)
+        trace.answer = Page.from(reply.input.blocks).flatMap(\.titles)
         if scenario == .afterRead {
             let policy = DispatchPolicy(claim:claim,model:model,plan:reply,registry:registry)
             try policy.validate(observed)
