@@ -291,42 +291,47 @@ struct RecallDirections {
         /// a particular reading verb. A message is never a complete pair.
         /// Unknown size or direction may veto, but cannot approve a range.
         private struct Operand {
-            enum Unit { case pair, message }
+            enum Unit { case pair, unpaired }
+            enum Direction { case tail, other, unspecified }
             let range: Range<String.Index>
             let amount: String?
-            let suffix: Bool
+            let direction: Direction
             let unit: Unit
 
             static func parse(_ text: String) -> Operand? {
                 // Resolve quantity on either side of the direction. The
                 // preceding and following words remain available for the
                 // independent instruction and recipient checks.
-                let english = text.firstMatch(of: /\b(?:(?:most recent|latest|last|final|past|previous|preceding|earliest|first) |(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|\d+) )(?:(?:most recent|latest|last|final|past|previous|preceding|earliest|first|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|\d+) )?(?:(?:full|whole|complete|conversation|chat|dialogue|entire|consecutive) ){0,3}(?:(?:rounds?|pairs?) of )?(?:questions?[ -]and[ -](?:answers?|replies)|q\s*&\s*a|turns?|rounds?|messages?|exchanges?|questions?|replies|reply|responses?|answers?|prompts?)(?: pairs?)?\b/)
+                let english = text.firstMatch(of: /\b(?:(?:most recent|latest|last|final|past|previous|preceding|earliest|first) |(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|\d+) )(?:(?:most recent|latest|last|final|past|previous|preceding|earliest|first|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|\d+) )?(?:(?:full|whole|complete|conversation|chat|dialogue|entire|consecutive) ){0,3}(?:(?:rounds?|pairs?) of )?(?:questions?[ -]and[ -](?:answers?|replies)|q\s*&\s*a|turns?|rounds?|messages?|exchanges?|questions?|replies|reply|responses?|answers?|prompts?|pairs?(?! of\b))(?: pairs?)?\b/)
                 let chinese = text.firstMatch(of: /(?:(?:最近|最新|刚才|之前|前面|最后|上|最早|开头|往回|向前|往前)(?:的|看|查|读|翻)?\s*(?:[零一二两三四五六七八九十百0-9]+\s*)?|[零一二两三四五六七八九十百0-9]+\s*(?:个?最近的?)?)(?:一问一答|(?:轮|回合)(?:完整的?)?(?:问答|对话|聊天)?|次提问(?:和|及)(?:你)?对应的?(?:回答|答复)|(?:次|组|条|对|个)(?:的)?\s*(?:完整的?)?(?:问答|提问|发问|聊天|对话|消息|交谈|问话|问题|答复|回答))/)
                 if let match = chinese, english.map({ match.range.lowerBound < $0.range.lowerBound }) ?? true {
                     let noun = String(match.output).replacing(" ",with:"")
-                    let paired = noun.contains(/(?:轮|回合|问答|一问一答|对应的?(?:回答|答复))$/)
+                    let paired = noun.contains(/(?:(?:轮|回合)(?:完整的?)?(?:聊天|对话)?|问答|一问一答|对应的?(?:回答|答复))$/)
                     let suffix = noun.contains(/最近|最新|刚才|最后|^上|往回|往前|向前/)
                     let number = noun.firstMatch(of: /[零一二两三四五六七八九十百0-9]+/).map { String($0.output) }
                     let implicit = noun.hasSuffix("一问一答") || noun == "上轮" || noun == "上回合"
                     return Operand(range:match.range, amount:number ?? (implicit ? "1" : nil),
-                                   suffix:suffix, unit:paired ? .pair : .message)
+                                   direction:suffix ? .tail : .other, unit:paired ? .pair : .unpaired)
                 }
                 guard let match = english else { return nil }
                 let noun = String(match.output)
-                let paired = noun.contains(/\b(?:turns?|rounds?|exchanges?|questions?[ -]and[ -](?:answers?|replies)|q\s*&\s*a)(?: pairs?)?$/)
+                // A pair of question-answer messages is one round. A
+                // pair of turns or exchanges has no such unique reading.
+                let paired = !noun.contains(/\b(?:pairs?|rounds?) of (?:turns?|exchanges?|rounds?)\b/) &&
+                    noun.contains(/\b(?:turns?|rounds?|exchanges?|questions?[ -]and[ -](?:answers?|replies)|q\s*&\s*a)(?: pairs?)?$/)
                 let directions = noun.matches(of: /\b(?:most recent|latest|last|final|past|previous|preceding|earliest|first)\b/)
                 let suffix = directions.count == 1 && noun.contains(/\b(?:most recent|latest|last|final)\b/)
                 let amounts = noun.matches(of: /\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|\d+)\b/)
                 // Repeated quantities can indicate a correction or a
                 // different unit. Never use the first one as authority.
                 if amounts.count > 1 || directions.count > 1 {
-                    return Operand(range:match.range, amount:nil, suffix:false, unit:paired ? .pair : .message)
+                    return Operand(range:match.range, amount:nil, direction:.other, unit:paired ? .pair : .unpaired)
                 }
                 let number = amounts.first.map { String($0.output) }
                 let implicit = noun.contains(/\b(?:turn|round|exchange|question[ -]and[ -]answer|q\s*&\s*a)(?: pair)?$/)
                 return Operand(range:match.range, amount:number ?? (implicit ? "1" : nil),
-                               suffix:suffix, unit:paired ? .pair : .message)
+                               direction:directions.isEmpty ? .unspecified : (suffix ? .tail : .other),
+                               unit:paired ? .pair : .unpaired)
             }
         }
 
@@ -337,22 +342,32 @@ struct RecallDirections {
                   let count = operand.amount else { return nil }
             let before = String(clause[..<operand.range.lowerBound]).trimmingCharacters(in:.whitespaces)
             let after = String(clause[operand.range.upperBound...]).trimmingCharacters(in:.whitespaces)
-            if !operand.suffix {
+            let tail = after.isEmpty || after.wholeMatch(of: /(?:in|of) (?:this|our) (?:chat|conversation)/) != nil
+            switch operand.direction {
+            case .other: return nil
+            case .unspecified:
+                // A backward distance is relative to the current request
+                // only when neither end specifies a different anchor.
+                if tail, before.wholeMatch(of: /(?:please )?(?:go|look) back (?:only|just|at most|no more than|up to)/) != nil {
+                    return count
+                }
                 guard before.wholeMatch(of: /(?:please )?(?:limit|restrict) the model to(?: the| our)?/) != nil,
-                      after.wholeMatch(of: /(?:immediately )?(?:before|preceding) (?:this question|this message)/) != nil,
+                      after.wholeMatch(of: /immediately (?:before|preceding) (?:this question|this message)/) != nil,
                       clause[operand.range].wholeMatch(of: /[a-z0-9]+ (?:rounds?|turns?|exchanges?)/) != nil else { return nil }
                 return count
+            case .tail: break
             }
-            let tail = after.isEmpty || after.wholeMatch(of: /(?:in|of) (?:this|our) (?:chat|conversation)/) != nil
-            if tail, before.wholeMatch(of: /(?:please )?(?:(?:give|show|send) the model only|(?:let the model (?:see|use|read)|use|using|include) (?:only|just)|(?:limit|restrict) the model to|stick to|(?:base|ground) (?:your |the )?(?:answer|reply|response) (?:solely|only|exclusively) on)(?: our| the)?/) != nil { return count }
+            if tail, before.wholeMatch(of: /(?:please )?(?:(?:(?:give|show|send) the model|let the model (?:see|use|read)|use|using|read|consult|include) (?:only|just|at most|no more than|up to)|(?:limit|restrict) the model to|stick to|(?:base|ground) (?:your |the )?(?:answer|reply|response) (?:solely|only|exclusively) on)(?: our| the)?/) != nil { return count }
             if ["","the","our"].contains(before), ["only","alone"].contains(after) { return count }
             if before.wholeMatch(of: /(?:please )?(?:share|show|send|give|pass|provide|forward) (?:only|just|exactly)(?: the| our)?/) != nil,
                after.wholeMatch(of: /(?:with|to) (?:the )?(?:model|assistant)/) != nil { return count }
             let prefix = before.replacing(" ",with:"")
-            if prefix.wholeMatch(of: /(?:请)?(?:这次|本次)?(?:我)?(?:(?:只|仅)(?:准|许|能|可|允许)?(?:把|用|看|参考|读取?|(?:让|给)?模型(?:读|看|参考))|(?:把|将)?(?:参考|查阅|读取)?范围(?:限定|限制)在)(?:我|我们)?/) != nil,
+            if prefix.wholeMatch(of: /(?:请)?(?:这次|本次)?(?:我)?(?:(?:只|仅)(?:准|许|能|可|允许)?(?:把|用|看|参考|读取?|(?:让|给)?模型(?:读|看|参考))|(?:把|将)?(?:参考|查阅|读取)?范围(?:(?:限定|限制)在|限于))(?:我|我们)?/) != nil,
                ["","交给模型","发给模型","给模型看","里","中"].contains(after) { return count }
-            if clause[operand.range].hasPrefix("往回"), ["","请"].contains(prefix),
-               ["就好","即可","就够了","为限"].contains(after) { return count }
+            if clause[operand.range].hasPrefix("往回") {
+                if ["","请"].contains(prefix), ["就好","即可","就够了","为限"].contains(after) { return count }
+                if after.isEmpty, prefix.wholeMatch(of: /(?:请)?(?:只|仅|最多|至多)/) != nil { return count }
+            }
             return nil
         }
 
@@ -379,7 +394,7 @@ struct RecallDirections {
             // A limiting operator must govern the input. A trailing
             // "in just one sentence" governs the output instead.
             let before = clause[..<start]
-            let exclusive = before.contains(/只|仅|限定|限制|限于|最多|不超过|\b(?:only|just|solely|exclusively|exactly|at most|no more than|limit(?:ed|ing)?|restrict(?:ed|ing)?|confine(?:d)?|stick to)\b/)
+            let exclusive = before.contains(/只|仅|限定|限制|限于|最多|至多|不超过|\b(?:only|just|solely|exclusively|exactly|at most|up to|no more than|limit(?:ed|ing)?|restrict(?:ed|ing)?|confine(?:d)?|stick to)\b/)
             let trailing = clause[operand.range.upperBound...].contains(/(?:为限|以内|就好|即可|就够|以外.*(?:不用|别用|不许))|\b(?:only|alone|at most)\s*$/)
             restrictsInput = exclusive || trailing
             let exposure = clause.contains(/模型|助手|输入|请求里|接收方|\b(?:model|assistant|input|prompt|recipient)\b/)

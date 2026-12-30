@@ -299,6 +299,36 @@ struct RecallDirectionsTests {
         }
     }
 
+    @Test func consentDoesNotDetermineTheUnitOrAnchor() {
+        let allow = "Do not check project memory. You may read our previous conversation. "
+        for (limit, suffix) in [
+            ("Go back no more than two question-and-answer pairs.",true),
+            ("Look back at most two exchanges.",true),
+            ("Read only our two most recent complete exchanges.",true),
+            ("Use at most the last 2 turns.",true),
+            ("Go back no more than two messages.",false),
+            ("Go back no more than the first two rounds.",false),
+            ("Go back no more than two exchanges from the invoice.",false),
+            ("Use only the last two pairs about lodging.",false),
+            ("Use only the last two pairs of turns.",false)
+        ] {
+            for prefix in ["",allow] {
+                let rule = RecallDirections(prefix + limit + " Which colour did I choose?")
+                #expect(rule.requiresRange, "veto \(limit)")
+                #expect(rule.exactTail == (suffix ? 2 : nil), "proof \(limit)")
+            }
+        }
+        for (limit, suffix) in [
+            ("最多往回看两轮。",true), ("参考范围限于最近两轮。",true),
+            ("请只读最后两轮对话。",true), ("只许看最近两条消息。",false),
+            ("请只读最早两轮对话。",false), ("往回看两轮就好，但不要看上一轮。",false)
+        ] {
+            let rule = RecallDirections("这轮不要查项目记忆，可以读我们之前的对话。" + limit + "我选了哪种颜色？")
+            #expect(rule.requiresRange, "veto \(limit)")
+            #expect(rule.exactTail == (suffix ? 2 : nil), "proof \(limit)")
+        }
+    }
+
     @Test func aQuantityAppliesToTheEvidenceUnit() {
         for limit in ["只看最近三轮完整问答", "请把参考范围限定在我最近 2 次提问和你对应的回答里",
                       "Using only the last three complete question-and-answer pairs",
