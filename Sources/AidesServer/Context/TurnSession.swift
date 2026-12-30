@@ -1106,7 +1106,8 @@ struct TurnSession: Sendable {
         if operation.privateTurn {
             throw ComponentAdapterError.denied // Only approved, resumed receipts may supply private excerpts.
         }
-        if !operation.mutatingAction, invocation.gitCapture == nil, projection != nil || input != .object([:]) || operation.effects.contains("outbound") {
+        if !operation.mutatingAction, invocation.gitCapture == nil,
+           page != nil || projection != nil || input != .object([:]) || operation.effects.contains("outbound") {
             let pin = request
             let id = try OperationGateway.operationID(TaskBasis.fingerprint([pin.taskID.uuidString, key, "preview"]))
             let preview = String(decoding: bytes.prefix(8192),as:UTF8.self)
@@ -1430,7 +1431,10 @@ extension TurnSession {
                     // Checkpoints retain no raw query. Only reconstruct a known
                     // argument-free invocation, never guess a filter or a binding.
                     let op = Lookup(op:.read_operation,handle:nil,query:nil,filter:nil,input:.object([:]))
-                    guard let target = read.target, try Read.key(op,target:target) == read.fingerprint else {
+                    // Even an empty list input may have selected a specific
+                    // column. Only its original projected receipt is replayable.
+                    guard let target = read.target, !ReadConditions.list(try current.catalog.operation(target)),
+                          try Read.key(op,target:target) == read.fingerprint else {
                         throw StorageError("Review the original component query before continuing.")
                     }
                     guard !restored.request.steering.noLookup else { throw CheckpointError() }
