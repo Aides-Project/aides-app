@@ -29,6 +29,7 @@ extension MessageLocationTests {
         peer.state.chats[0].modelID = peer.model.id
         peer.state.chats[0].messages = []
         peer.state.tasks = []
+        peer.state.inputPolicyVersion = AppState.currentInputPolicy
         let offer = AgentToolOffer(host: peer.device, account: NSUserName(), searchProvider: "Mwmbl",
                                    workspace: peer.cursor.workspaceID)
         var options = ContextOptions(revision: 42, items: [])
@@ -205,7 +206,55 @@ extension MessageLocationTests {
         }
     }
 
-    enum ToolChange: CaseIterable { case text, choice, route, chatModel, revision, unsupported, malformedProof, revokeDuringProof }
+    @Test(arguments: [1, 3], [true, false])
+    func agentToolOfferChangesCannotAuthorizeAnOldSelection(_ version: Int, browse: Bool) async throws {
+        try await withToolHost { workspace, peer, target, initial, offer, proofs in
+            let id = peer.chat.id
+            let text = "Check the example."
+            let current: ContextOptions
+            var selection = target.initialSelection(initial.revision)
+            if browse {
+                (current, selection) = try browseFixture(workspace, peer, target, initial, offer)
+            } else {
+                current = initial
+                selection.chooseAgentTools(offer, web: true, terminal: false)
+                workspace.turnSelections[id] = selection
+            }
+            let approved = try reviewed(text, in: workspace, peer: peer, target: target, options: current)
+            let data = try AppJSON.encoder().encode(offer)
+            var fields = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            fields["version"] = version
+            let other = try AppJSON.decoder().decode(AgentToolOffer.self,
+                from: JSONSerialization.data(withJSONObject: fields))
+            var options = current
+            var old = selection
+            if let grant = selection.chatBrowse {
+                options.chatBrowse = other
+                old.chatBrowse = ChatBrowseGrant(offer: other, chats: grant.chats, reviewer: grant.reviewer)
+                if version == 1 { #expect(old.chatBrowse?.valid == true) }
+            } else {
+                options.agentTools = other
+                old.agentTools = AgentToolGrant(offer: other, web: true, terminal: false)
+            }
+            let restored = try AppJSON.decoder().decode(TurnSelection.self, from: AppJSON.encoder().encode(old))
+            #expect(ChatReviewBaseline(old).matches(restored))
+            #expect(!target.verifiesAgentToolOffer(other, in: workspace))
+            #expect(!target.accepts(restored, in: options))
+            #expect(!restored.validHostToolScope(for: target, in: workspace.state))
+            #expect(restored.approvedHostOffer(for: target, in: workspace, options: options) == nil)
+
+            // A previously reviewed, current grant must also stop if the host
+            // changes its offer just before the proof would be issued.
+            peer.contextOptions = options
+            let sent = await workspace.send(text, in: id, modelID: peer.model.id, approveCloud: true, approval: approved)
+            #expect(!sent && peer.contextRequests == 1 && peer.initialBodies.isEmpty && proofs.calls.isEmpty)
+            #expect(ChatReviewBaseline(selection).matches(workspace.turnSelections[id]))
+        }
+    }
+
+    enum ToolChange: CaseIterable {
+        case text, choice, route, chatModel, revision, unsupported, malformedProof, revokeDuringProof, policyDuringProof
+    }
     @Test(arguments: ToolChange.allCases)
     func agentToolRevalidatesBeforeSubmission(_ change: ToolChange) async throws {
         try await withToolHost { workspace, peer, target, options, offer, proofs in
@@ -227,10 +276,11 @@ extension MessageLocationTests {
             case .unsupported: peer.contextOptions?.agentTools = nil
             case .malformedProof: proofs.value = String(repeating: "x", count: 64)
             case .revokeDuringProof: proofs.beforeReply = { workspace.clearSources(in: id) }
+            case .policyDuringProof: proofs.beforeReply = { workspace.state.inputPolicyVersion = nil }
             }
             let sent = await workspace.send(message, in: id, modelID: peer.model.id, approveCloud: true, approval: approval)
             #expect(!sent && peer.initialBodies.isEmpty && workspace.pendingSubmission(in: id) == nil)
-            let expected = change == .malformedProof || change == .revokeDuringProof ? 1 : 0
+            let expected = [ToolChange.malformedProof, .revokeDuringProof, .policyDuringProof].contains(change) ? 1 : 0
             #expect(proofs.calls.count == expected)
         }
     }
