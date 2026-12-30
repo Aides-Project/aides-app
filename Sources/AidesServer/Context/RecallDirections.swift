@@ -719,7 +719,11 @@ extension ContextRequest {
     /// matching digest proves identity, not that its old source ceiling
     /// respects this instruction. Never silently refit a wider frozen plan.
     func validateRecall(of original: String, state: ServerState) throws {
-        let limit = RecallDirections(original)
+        // An independently signed browse is revalidated against the original
+        // at admission and on dispatch. Use the same scope of directives
+        // when checking the frozen recall here, including after reopen.
+        let signedBrowse = basisVersion == 13 && selection?.permitsChatBrowse == true
+        let limit = RecallDirections(signedBrowse ? ChatBrowseAccess.sourceInstructions(in: original) : original)
         if let basis, let frozen = basis.sourceLimits, let recall = basis.recall {
             let current = RecallSources(limit, recall: recall, isolated: basis.isolated)
             guard frozen == current else {

@@ -355,7 +355,10 @@ struct ChatBrowseReplayTests {
             let barrier = ChatBrowseAccess.barrier(text)
             #expect(barrier == nil, "\(text)")
             let result = try await Self.run(.browse, question: text)
-            #expect(result.status == .completed, "\(text)")
+            #expect(result.status == .completed, "\(text), \(result.error ?? "no error"), \(result.frames.count) frames")
+            if let first = result.frames.first {
+                #expect(first.contains(text))
+            }
         }
     }
 

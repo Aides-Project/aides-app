@@ -63,7 +63,7 @@ enum ChatBrowseAccess {
     // to consult the records now. Never consume the actual instruction, a
     // named target, arbitrary quoted text, or a condition. Approval, delivery,
     // storage and the model always see the full original bytes.
-    private static func sourceInstructions(in text: String) -> String {
+    static func sourceInstructions(in text: String) -> String {
         guard let mark = text.firstIndex(where: { $0 == "？" || $0 == "?" }) else { return text }
         let question = text[..<mark].trimmingCharacters(in: .whitespacesAndNewlines)
         guard question.wholeMatch(of: /我(?:们)?(?:之前|以前|上次|当时|先前)(?:是不是|有没有)(?:曾经)?(?:让|叫|要求|嘱咐|告诉)过?你(?:不要|请勿|不得|不[许准能可]|禁止|别)(?:查(?:看|阅|找|询)?|阅读|读取?|翻阅?|访问|打开|检索|参考|使用|看)(?:另|那|这|其[他它]|别的)?[一两二]?(?:份|个|条|段)?(?:聊天|对话|消息|记录)/) != nil else { return text }
