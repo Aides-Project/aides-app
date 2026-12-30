@@ -51,9 +51,15 @@ struct OperationGatewayTests {
     @Test func selectionPrefetchFallbackAndPairedPreviewCannotBorrowAnotherPrincipal() async throws {
         defer { try? FileManager.default.removeItem(at: root) }
         let f = try LookupFixture(root.appending(path: "manual"), question: "Hello", chooseBoth: true)
-        let session = try await f.session()
-        #expect(!session.needsLookup && session.reads == 0)
+        var session = try await f.session()
+        // A short greeting does not change the granted menu. The model can
+        // still answer without requesting any further source.
+        #expect(session.needsLookup && session.reads == 0)
         #expect(f.audit.recorded.map(\.action).filter { $0.hasPrefix("selected_") } == ["selected_skill", "selected_document"])
+        _ = try session.plan(.lookup, model: f.model)
+        let direct = try await session.evaluate(#"{"action":"answer"}"#, latest: fixedState(f.state))
+        #expect(direct.answer && session.reads == 0)
+        #expect(!f.audit.recorded.contains { Lookup.Operation(rawValue: $0.action) != nil })
         let gateway = OperationGateway(registry: f.registry)
         let draft = OptionsRequest(f.state.app.chats[0])
         let text = try gateway.preview(draft, target: f.first.id, revision: "0", device: f.pin.deviceID, in: f.state)
@@ -72,10 +78,27 @@ struct OperationGatewayTests {
         let auto = try LookupFixture(root.appending(path: "auto"), question: "Review Standard", manual: false)
         var turn = try await auto.session()
         _ = try turn.plan(.lookup, model: auto.model)
-        try await turn.fallback(latest: fixedState(auto.state))
-        let actions = auto.audit.recorded.filter { Lookup.Operation(rawValue: $0.action) != nil }.map(\.action)
-        #expect(actions == ["search_resources", "load_skill"])
-        #expect(turn.reads == actions.count)
+        let latest = fixedState(auto.state)
+        let prior = auto.audit.physicalReads
+        try await turn.fallback(after: .invalidResponse, latest: latest)
+        #expect(turn.planningIncomplete && turn.missingCount > 0)
+        #expect(turn.reads == 0 && auto.audit.physicalReads == prior)
+        #expect(!auto.audit.recorded.contains { Lookup.Operation(rawValue: $0.action) != nil })
+
+        // Only a proposal on the actual menu can trigger those reads.
+        var requested = try await auto.session()
+        _ = try requested.plan(.lookup, model: auto.model)
+        let source = try #require(requested.catalog.resources.first { $0.document.id == auto.first.id })
+        let document = try #require(requested.offers.first { $0.op == "search_resources" && $0.handle == source.handle })
+        let skill = try #require(requested.offers.first { $0.op == "load_skill" })
+        let request = #"{"requests":[{"op":"search_resources","handle":"\#(document.handle)","query":"Offline"},{"op":"load_skill","handle":"\#(skill.handle)"}]}"#
+        _ = try await requested.evaluate(request, latest: latest)
+        let reads = auto.audit.recorded.filter { Lookup.Operation(rawValue: $0.action) != nil }
+        #expect(reads.map(\.action) == ["search_resources", "load_skill"])
+        #expect(requested.reads == reads.count && reads.allSatisfy {
+            $0.scope.run == auto.work.id && $0.scope.device == auto.pin.deviceID &&
+                $0.scope.attempt == auto.pin.attemptID && $0.outcome == .completed
+        })
     }
 
     @Test func swappedDocumentAndForgedFrozenSelectionFailBeforeConsumption() async throws {

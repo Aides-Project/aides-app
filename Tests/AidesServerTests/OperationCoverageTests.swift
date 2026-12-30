@@ -39,7 +39,7 @@ extension AgentScaleTests {
         for index in 0..<2 {
             _ = try turn.plan(.lookup, model: f.model)
             let title = "Catalog \(accounts == 2 ? index : 0) ·"
-            let handle = try #require(turn.offers.first { $0.name.hasPrefix(title) }?.handle)
+            let handle = try #require(turn.offers.first { $0.op == "read_operation" && $0.name.hasPrefix(title) }?.handle)
             let size = index == 0 ? 2 : pair == .equalResults ? 3 : different ? 1 : 2
             let cmd = #"{"requests":[{"op":"read_operation","handle":"\#(handle)","input":{"limit":\#(size)}}]}"#
             let facts = try await turn.evaluate(cmd, latest: latest)
@@ -67,6 +67,7 @@ extension AgentScaleTests {
         #expect(plan.coverage.verified == expected && plan.coverage.missing == 0)
         let wire = try plan.input.reviewableText()
         #expect(!keys.contains { wire.contains($0) })
+        #expect(!wire.contains("entry-G42") && !wire.contains("entry-F35"))
         try plan.dependencies.validate(pin, state: live, registry: chat.registry)
 
         // Restoration uses both original receipts, never a replacement read.
@@ -142,8 +143,20 @@ extension AgentScaleTests {
             let fitted = try turn.plan(.reply, model: narrow)
             #expect(sources(fitted).count == 1)
             #expect(fitted.coverage.verified == 1 && fitted.coverage.missing == 1)
-            #expect(try fitted.input.reviewableText().contains("entry-G42"))
-            #expect(try !fitted.input.reviewableText().contains("entry-F35"))
+            // The smaller page must survive intact. Row IDs are host-only,
+            // so identify it by its projected cells and its exact receipt.
+            let source = try #require(fitted.trace.sources.first { $0.location.position.hasPrefix("operation/") })
+            let block = try #require(fitted.input.blocks.first { $0.citation == source.id })
+            let page = try JSONDecoder().decode(CJ.self, from: Data(block.text.utf8))
+            #expect(page["items"] == .array([.object(["title": .string("first")])]))
+            #expect(page["total"] == .int(2) && page["partial"] == .bool(true))
+            #expect(page["applied"] == .object(["filtered": .bool(false), "offset": .int(0), "limit": .int(1)]))
+            let firstPage = try reads.first { try $0.isFirstPage(limit: 1) }
+            let read = try #require(firstPage)
+            #expect(read.points == [VerifiedEvidence.Point(source.location, block.text)])
+            let narrowWire = try fitted.input.reviewableText()
+            #expect(!narrowWire.contains("entry-G42") && !narrowWire.contains("entry-F35"))
+            #expect(!narrowWire.contains(String(repeating: "sample ", count: 16)))
         }
         if pair == .equalResults {
             // Both citations can reopen the same title and digest, but

@@ -86,7 +86,9 @@ struct DictionaryChatTests {
         let context = try ChatContextPreparation.prepare(work: claim.run, model: model, snapshot: initial)
         let marker = "SYNTHETIC-VERBATIM-DEFINITION"
         let definition = marker + String(repeating: "中", count: 2500)
+        let deliveries = Mutex(0)
         let delivery = ComponentDelivery(testHostHandler: { request in
+            deliveries.withLock { $0 += 1 }
             #expect(!remote)
             #expect(request.target == f.owner && request.device == f.owner && request.caller == "agent")
             return .object(["source": .string("system"), "term": .string("apple"), "found": .bool(true),
@@ -94,22 +96,31 @@ struct DictionaryChatTests {
         })
         var turn = try await TurnSession(pin, latest: latest, work: claim.run, model: model, registry: registry,
             base: context, componentStore: store, componentHost: f.service.host, delivery: delivery)
-        let prompt = try turn.plan(.lookup, model: model).input.reviewableText()
+        let prompt = try turn.plan(.lookup, model: model).input
         let op = try #require(turn.catalog.operations.first { $0.binding.id == binding.id && $0.id == "lookup" })
-        let range = try #require(prompt.range(of: op.handle + "-[0-9A-Fa-f]{8}", options: .regularExpression))
-        let command = #"{"requests":[{"op":"invoke_operation","handle":"\#(prompt[range])","input":{"text":"apple"}}]}"#
+        let offers = prompt.blocks.flatMap { $0.offers ?? [] }.filter { $0.handle.hasPrefix(op.handle + "-") }
+        try #require(offers.count == 1)
+        let offer = try #require(offers.first)
+        try #require(offer.op == "read_operation")
+        let wrong = #"{"requests":[{"op":"invoke_operation","handle":"\#(offer.handle)","input":{"text":"apple"}}]}"#
+        await #expect(throws: LookupFailure.self) { try await turn.evaluate(wrong, latest: latest) }
+        #expect(turn.reads == 0)
+        #expect(deliveries.withLock { $0 } == 0)
+        let command = #"{"requests":[{"op":"\#(offer.op)","handle":"\#(offer.handle)","input":{"text":"apple"}}]}"#
         let observation = try await turn.evaluate(command, latest: latest)
         let pending = await latest()
+        #expect(deliveries.withLock { $0 } == (remote ? 0 : 1))
         #expect(pending.agentReceipts(task).isEmpty)
         #expect(pending.context.appleReviews.isEmpty)
+        #expect(try turn.evidence().checked(for: pin).operations.isEmpty)
         #expect(!String(decoding: try pending.workspaceSnapshot(), as: UTF8.self).contains(marker))
         #expect(try pending.workspaceRows().values.allSatisfy { !String(decoding: $0, as: UTF8.self).contains(marker) })
         if remote {
+            #expect(observation.verified == 0 && observation.missing == 1)
             #expect(pending.context.pendingChatCards[task] == nil)
             return
         }
         #expect(observation.verified == 1)
-        #expect(try turn.evidence().checked(for: pin).operations.isEmpty)
         // Simulate an interrupted older host's excerpt and action in memory.
         // The legacy preview even has an internally consistent checkpoint.
         let oldRead = VerifiedEvidence.Read(operation: .read_operation, target: op.location,
