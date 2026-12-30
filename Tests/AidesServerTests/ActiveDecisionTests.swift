@@ -94,52 +94,12 @@ struct ActiveDecisionTests {
 
     private func verify(_ chat: ContinuityConversation, _ ask: String, required: [UUID],
                         unrelated: [UUID], revoke: UUID) async throws {
-        let f = chat.fixture
         for day in 0..<14 {
             let note = String(repeating: "The valley was quiet. A marmot emerged from a burrow, then vanished between the rocks. ", count: 11)
             try await chat.reply("Valley survey \(day)\n" + note, answer: "OK.")
         }
         let claim = try await chat.submit(ask, peer: true)
-        let state = await f.service.store.snapshot()
-        let thread = try #require(state.app.chats.first { $0.id == f.chat.id })
-        let pin = try #require(state.context.requests[claim.run.id])
-        let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
-        var session = try await TurnSession(pin, latest: fixedState(state), work: claim.run, model: f.model,
-                                            registry: chat.registry, base: base)
-        var profile = f.model
-        profile.contextLength = 8192
-        let regular = try session.plan(.reply, model: profile)
-        profile.contextLength = 4096
-        let small = try session.plan(.reply, model: profile)
-        var retry = regular
-        while !ContextBudget(model: profile, purpose: .reply).accommodates(retry.input) {
-            try #require(try retry.trimOptional())
-        }
-        for (stage, plan) in [("8192",regular), ("4096",small), ("refit",retry)] {
-            let archived = plan.trace.sources.filter { $0.kind == .history }
-            let sent = archived.map(\.location.id) + plan.input.history.compactMap(\.sourceMessageID)
-            for id in required {
-                let message = try #require(thread.messages.first { $0.id == id })
-                if let source = archived.first(where: { $0.location.id == id }) {
-                    #expect(source.location.version > 0 && source.label.contains(message.role.rawValue))
-                    #expect(plan.input.blocks.contains { $0.citation == source.id && $0.text == message.text })
-                } else {
-                    let native = plan.input.history.first { $0.sourceMessageID == id }
-                    #expect(native?.text == message.text && native?.role.rawValue == message.role.rawValue,
-                            "\(stage) lost \(message.text)")
-                }
-            }
-            #expect(sent.filter(required.contains) == required, "\(stage) wrong order or duplicate")
-            #expect(Set(sent).isDisjoint(with: unrelated), "\(stage) retained unrelated change")
-            #expect(plan.trace.calls == 1 && plan.verifiedIDs.isEmpty && plan.dependencies.lookup.isEmpty)
-            let policy = DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry)
-            try policy.validate(state)
-            if sent.contains(revoke) {
-                var hidden = state
-                try hidden.editMemory(.init(hidden.contextRevision ?? 0, .exclude(revoke, true)), device: f.owner)
-                #expect(throws: ApprovalExpired.self) { try policy.validate(hidden) }
-            }
-        }
+        try await chat.verifyOriginals(claim, ordered: required, others: unrelated, retiring: revoke)
     }
 }
 
