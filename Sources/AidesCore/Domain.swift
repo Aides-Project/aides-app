@@ -343,7 +343,7 @@ public struct AppState: Codable, Sendable {
     package var supportsLocalSolo = false
     /// Live capability. Missing on a client or host that relied on wording
     /// to derive the recipients or automatic sources of a turn.
-    package static let currentInputPolicy = 1
+    package static let currentInputPolicy = 2
     package var inputPolicyVersion: Int?
     package var supportsChatFollowUps = false
     package var chatFollowUps: [ChatFollowUp] = []

@@ -41,13 +41,10 @@ public enum ModelContent {
         #"(?:passport|national[ _-]?id|identity[ _-]?card|ssn|social security|credit card|card number)(?:[ _-]?(?:number|no\.?))?[\s:="']+(?:is\s+)?[a-z0-9-]*\d{3,}"#
     ])
 
-    private static let sensitive = expressions([
-        #"(?:身份证|证件|护照|社保|银行卡|信用卡)(?:件)?(?:号(?:码)?|号码)?[\s:="']*(?:是|为)?\s*[a-z0-9-]{4,}"#,
-        #"(?:病历|病史|病情|医嘱|诊断|确诊|处方明细|检查报告|化验结果|住院记录)"#,
-        #"medical[ _-]?(?:record|history)"#,
-        #"diagnos(?:is|ed)"#,
-        #"patient[ _-]?(?:record|history)"#,
-        #"prescription details"#
+    // A sensitive field is supplied by a structured source. Free text does not
+    // acquire a field classification from its topic or punctuation.
+    private static let identities = expressions([
+        #"(?:身份证|证件|护照|社保|银行卡|信用卡)(?:件)?(?:号(?:码)?|号码)?[\s:="']*(?:是|为)?\s*[a-z0-9-]{4,}"#
     ])
 
     // Only existence matters. Keeping alternatives separate lets ICU use
@@ -80,7 +77,7 @@ public enum ModelContent {
         if credentials.contains(where: matches) || assignment.allSatisfy(matches) { return .credential }
         let hasDigits = matches(threeDigits)
         if hasDigits && numericCredentials.contains(where: matches) { return .credential }
-        if level == .ordinary && (sensitive.contains(where: matches) ||
+        if level == .ordinary && (identities.contains(where: matches) ||
             (hasDigits && numericIdentities.contains(where: matches))) { return .sensitive }
         return level
     }
