@@ -7,15 +7,15 @@ import Testing
 /// Share the serialized URLProtocol fixture with the other delivery tests.
 /// Both proof generation and HTTP stay inside the process.
 extension MessageLocationTests {
-    @MainActor private final class Proofs {
+    @MainActor final class Proofs {
         var calls: [[String]] = []
         var value = String(repeating: "d", count: 64)
         var beforeReply: (() -> Void)?
     }
 
-    private func withToolHost(_ kind: ProviderKind = .openAI, local: Bool = true, loopback: Bool = true,
-                              check: @MainActor (Workspace, FollowWindowPeer, ChatTurnTarget,
-                                                 ContextOptions, AgentToolOffer, Proofs) async throws -> Void) async throws {
+    func withToolHost(_ kind: ProviderKind = .openAI, local: Bool = true, loopback: Bool = true,
+                      check: @MainActor (Workspace, FollowWindowPeer, ChatTurnTarget,
+                                         ContextOptions, AgentToolOffer, Proofs) async throws -> Void) async throws {
         let peer = try FollowWindowPeer()
         defer { peer.close() }
         if kind == .mlx {
