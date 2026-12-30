@@ -4,6 +4,49 @@ import Testing
 @testable import AidesDesktop
 
 struct AgentActionReviewTests {
+    @Test func hostReviewFlagTakesPrecedenceOverLegacyToolFlags() throws {
+        var task = RunSummary(title: "Fixture", chatID: UUID(), modelID: UUID(), inputMessageID: UUID())
+        task.status = .running
+        let flags: [Bool?] = [nil, false, true]
+        for web in flags {
+            for terminal in flags {
+                task.agentWeb = web
+                task.agentTerminal = terminal
+                for review in flags {
+                    task.agentActionReview = review
+                    let data = try JSONEncoder().encode(task)
+                    let fields = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+                    #expect(fields.keys.contains("agentActionReview") == (review != nil))
+                    let restored = try JSONDecoder().decode(RunSummary.self, from: data)
+                    #expect(restored.agentActionReview == review)
+                    if let review {
+                        #expect(restored.shouldMonitorAgentActions == review)
+                    } else {
+                        #expect(restored.shouldMonitorAgentActions == (web == true && terminal == true))
+                    }
+                }
+            }
+        }
+    }
+
+    @Test func reviewStopsOnWithdrawalOrWhenTaskIsNoLongerRunning() {
+        var task = RunSummary(title: "Fixture", chatID: UUID(), modelID: UUID(), inputMessageID: UUID())
+        task.agentWeb = true
+        task.agentTerminal = true
+        task.status = .running
+        task.agentActionReview = true
+        #expect(task.shouldMonitorAgentActions)
+        task.agentActionReview = false
+        #expect(!task.shouldMonitorAgentActions)
+        for status: WorkStatus in [.queued, .scheduled, .waiting, .waitingApproval, .completed, .failed, .cancelled] {
+            task.status = status
+            task.agentActionReview = true
+            #expect(!task.shouldMonitorAgentActions)
+            task.agentActionReview = nil
+            #expect(!task.shouldMonitorAgentActions)
+        }
+    }
+
     private func prompt(_ action: String, value: String = "sample", session: String? = nil,
                         offset: Int? = nil) -> AgentActionPrompt {
         let offer = AgentToolOffer(host: UUID(), account: "fixture", searchProvider: "test", workspace: UUID())

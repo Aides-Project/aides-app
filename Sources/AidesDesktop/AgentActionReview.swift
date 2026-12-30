@@ -1,6 +1,14 @@
 import AidesCore
 import SwiftUI
 
+extension RunSummary {
+    /// Older hosts only asked for step review on combined web and terminal runs.
+    /// An explicit false stops polling even if both legacy flags are still set.
+    var shouldMonitorAgentActions: Bool {
+        status == .running && (agentActionReview ?? (agentWeb == true && agentTerminal == true))
+    }
+}
+
 /// Poll only the active conversation on the owner's Mac. Progress metadata
 /// enables polling but cannot supply an action or approve one.
 private struct ActionReviewTarget: Equatable {
@@ -12,7 +20,7 @@ private struct ActionReviewTarget: Equatable {
 
     @MainActor init?(_ workspace: Workspace, chatID: UUID) {
         guard let run = ChatFollowUpTarget.active(in: chatID, state: workspace.state),
-              run.status == .running, run.agentWeb == true, run.agentTerminal == true,
+              run.shouldMonitorAgentActions,
               let input = run.inputMessageID, let model = run.modelID,
               workspace.isLocalMode, !workspace.isPreview,
               let client = try? workspace.authenticated(), client.endpoint.isLoopback,
