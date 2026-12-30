@@ -120,11 +120,45 @@ struct ExcludedEchoTests {
         try await f.service.store.update { state in
             try state.editMemory(.init(state.contextRevision ?? 0, .save(note)), device: f.peer)
         }
-        let saved = try await chat.reply(Self.turns[3].0, answer: "Received.")
-        #expect(saved.plan.trace.sources.contains { $0.kind == .memory && $0.location.id == note.id })
-        let after = try saved.plan.input.reviewableText()
+        let ordinary = try await chat.reply(Self.turns[3].0, answer: "Please select a source.")
+        #expect(ordinary.plan.trace.sources.isEmpty)
+        #expect(try !ordinary.plan.input.reviewableText().contains("BL78"))
+
+        // Only the explicit local proposal supplies search text. It can
+        // read the independent note, never the file behind the old turn.
+        var selection = TurnSelection(revision: await f.service.store.snapshot().contextRevision ?? 0)
+        selection.modelID = f.model.id
+        selection.lookup = true
+        let claim = try await chat.submit(Self.turns[3].0, selection: selection)
+        let state = await f.service.store.snapshot()
+        let pin = try #require(state.context.requests[claim.run.id])
+        let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
+        var session = try await TurnSession(pin, latest: fixedState(state), work: claim.run, model: f.model,
+                                            registry: chat.registry, base: base)
+        let menu = try session.plan(.lookup, model: f.model)
+        #expect(try menu.input.reviewableText().contains("search_memory"))
+        let read = #"{"requests":[{"op":"search_memory","query":"canal map wash"}]}"#
+        let result = try await session.evaluate(read, latest: fixedState(state))
+        try #require(result.gained && result.verified == 1)
+        let plan = try session.plan(.reply, model: f.model)
+        let citation = try #require(plan.trace.sources.first { $0.kind == .memory && $0.location.id == note.id })
+        let after = try plan.input.reviewableText()
         #expect(after.contains("RH41") && after.contains("BL78") && !after.contains("DG32"))
-        #expect(!saved.plan.input.history.contains { $0.sourceMessageID == source.claim.run.id })
+        #expect(plan.input.attachments.isEmpty && plan.verifiedIDs == [note.id])
+        #expect(!plan.input.history.contains { $0.sourceMessageID == source.claim.run.id })
+        try await chat.complete(claim, plan, answer: "Received.")
+        let reopened = try await AidesService(host: f.service.host)
+        let saved = await reopened.store.snapshot()
+        guard case let .text(text) = try saved.citation(claim.run.id, key: citation.id) else {
+            Issue.record("Expected the independent note")
+            return
+        }
+        #expect(text == note.value)
+        try await reopened.store.update {
+            try $0.editMemory(.init($0.contextRevision ?? 0, .forget(note.id)), device: f.peer)
+        }
+        let retired = await reopened.store.snapshot()
+        #expect(throws: (any Error).self) { try retired.citation(claim.run.id, key: citation.id) }
     }
 
     @Test func repeatedRepliesDoNotReviveWithARestoredSource() async throws {
@@ -157,12 +191,31 @@ struct ExcludedEchoTests {
         }
         let plan = try await chat.plan(pending)
         try await chat.complete(pending, plan, answer: "Please clarify.")
-        // The withheld copies form genuine gaps. Only an explicit request
-        // to review the first record should reach across those gaps.
-        let fresh = try await chat.reply("回看最初的泳池原话。", answer: "OK.")
-        let restored = Set(fresh.plan.input.history.compactMap(\.sourceMessageID))
-        #expect(restored.contains(original.claim.origin))
-        #expect(restored.isDisjoint(with: old))
+        // Restoring a source cannot heal the two intervening copy gaps.
+        // Even an exact request in prose is not a one-turn source selection.
+        let question = "回看最初的泳池原话。"
+        let fresh = try await chat.reply(question, answer: "OK.")
+        let automatic = Set(fresh.plan.input.history.compactMap(\.sourceMessageID))
+        #expect(automatic.isDisjoint(with: old + [original.claim.origin, original.claim.run.id]))
+        #expect(fresh.plan.trace.sources.isEmpty)
+        #expect(automatic.contains(independent.claim.origin))
+
+        var selection = TurnSelection(revision: await f.service.store.snapshot().contextRevision ?? 0)
+        selection.modelID = f.model.id
+        selection.reference = original.claim.origin
+        let picked = try await chat.reply(question, peer: true, selection: selection, answer: "OK.")
+        let ref = try #require(picked.plan.trace.sources.first { $0.kind == .reference })
+        #expect(ref.location.id == original.claim.origin && picked.plan.trace.restricted)
+        #expect(picked.plan.input.blocks.contains { $0.citation == ref.id && $0.text == original.plan.input.currentMessage.text })
+        #expect(Set(picked.plan.input.history.compactMap(\.sourceMessageID)).isDisjoint(with: old))
+        let reopened = try await AidesService(host: f.service.host)
+        let restored = await reopened.store.snapshot()
+        guard case let .text(text) = try restored.citation(picked.claim.run.id, key: ref.id) else {
+            Issue.record("Expected the one explicitly selected original")
+            return
+        }
+        #expect(text == original.plan.input.currentMessage.text)
+        #expect(old.allSatisfy { !restored.permitsEcho($0) })
     }
 
     @Test(arguments: ["午间紫色珊瑚展区", "Copper Meadow Gallery"])
