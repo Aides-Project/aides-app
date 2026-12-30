@@ -350,7 +350,7 @@ extension HistoryEvidenceTests {
         try DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry).validate(state)
     }
 
-    @Test func organizationIsNotNecessarilyADeviceRequest() throws {
+    @Test func organizationNeverSelectsADeviceOrFileOperation() throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let f = try LookupFixture(root, question: "Organize these ideas")
@@ -359,11 +359,11 @@ extension HistoryEvidenceTests {
         }
         for q in ["Organize these ideas", "整理工作思路"] {
             #expect(try resolve(q).action == nil)
-            #expect(try resolve(q, target: f.pin.deviceID).action == .organize)
-            #expect(try resolve(q, cloud: true).action == .organize)
+            #expect(try resolve(q, target: f.pin.deviceID).target == f.pin.deviceID)
+            #expect(try resolve(q, cloud: true).action == nil)
         }
         for q in ["Organize this folder", "整理下载目录", "整理照片文件", "Organize report.pdf", "整理后保存", "整理这台电脑上的照片"] {
-            #expect(try resolve(q).action == .organize)
+            #expect(try resolve(q).action == nil)
         }
     }
 
@@ -384,7 +384,7 @@ extension HistoryEvidenceTests {
                   "I organize conferences. Find the approved schedule."] {
             let turn = try resolve(q)
             #expect(turn.action == nil && turn.target == nil && !turn.clarify)
-            #expect(try resolve(q, target: pin.deviceID).action == .organize)
+            #expect(try resolve(q, target: pin.deviceID).target == pin.deviceID)
         }
         for q in ["请整理资料。查一下活动安排。", "我在整理资料。请你也整理一下。",
                   "我在整理资料，请下载文件。", "我在整理材料。另请保存到桌面。",
@@ -392,22 +392,22 @@ extension HistoryEvidenceTests {
                   "我在整理 /tmp/x。查一下活动安排。", "我在整理资料。列出文件。",
                   "I organize conferences. Rename it.", "Organize conferences. Check the plan.",
                   "I organize conferences. Check report.pdf.", "I organize files. Check the plan."] {
-            #expect(try resolve(q).action == .organize)
+            #expect(try resolve(q).action == nil)
         }
         let base = "Check the status of the task called Lotus."
         for q in ["Wait for my OK before you save the record. " + base,
                   base + " Let me know before you save anything."] {
             let turn = try resolve(q)
             #expect(turn.action == nil && !turn.clarify)
-            #expect(try resolve(q, target:pin.deviceID).action == .save)
+            #expect(try resolve(q, target:pin.deviceID).target == pin.deviceID)
         }
         for q in [base + " Save a copy.", base + " Wait for me before you read and save anything.",
                   "Save the report. " + base, "Check my folder. Wait for my OK before you save anything."] {
-            #expect(try resolve(q).action == .save)
+            #expect(try resolve(q).action == nil)
         }
         pin.selection = nil
-        #expect(try resolve(base + " Let me know before you save anything.").action == .save)
-        #expect(try resolve("我在整理资料。检查下一项。").action == .organize)
+        #expect(try resolve(base + " Let me know before you save anything.").action == nil)
+        #expect(try resolve("我在整理资料。检查下一项。").action == nil)
     }
 
     @Test func suffixOverridesGeneralDefaultAfterRepeatedInstructions() async throws {

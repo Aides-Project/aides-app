@@ -41,7 +41,7 @@ struct DeviceAliasTests {
         await #expect(throws: Abort.self) { try await service.deviceCall(heartbeat, device: editor) }
         let input = NewMessage(text: "列出文件 书房", modelID: f.model.id, approveCloud: false,
                                cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
-                               toolkitResourceID: nil, toolkitMailAccountID: nil)
+                               toolkitResourceID: nil, toolkitMailAccountID: nil, targetDevice: target)
         _ = try await service.message(in: f.chat.id, input: input, deviceID: editor)
         let snapshot = await service.store.snapshot()
         let run = try #require(snapshot.runs.last?.id)
@@ -67,7 +67,7 @@ struct DeviceAliasTests {
         #expect(latest.context.requests[run]?.deviceTurn == pin.deviceTurn)
         let policy = Policy()
         let ambiguity = try policy.resolveTurn(pin, text: "List files on Desk", selected: nil, cloud: false, in: latest)
-        #expect(ambiguity.clarify && ambiguity.target == nil)
+        #expect(!ambiguity.clarify && ambiguity.target == nil && ambiguity.action == nil)
         let selected = try policy.resolveTurn(pin, text: "List files on Desk", selected: editor, cloud: false, in: latest)
         #expect(!selected.clarify && selected.target == editor)
         let reopened = try await AidesService(host: service.host)

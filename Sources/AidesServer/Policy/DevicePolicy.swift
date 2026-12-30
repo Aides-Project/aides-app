@@ -67,161 +67,25 @@ extension Policy {
         board.storeAlias(DeviceAlias(target, value: value, editor: device))
     }
 
-    // A complete first-person statement can precede an independent
-    // request. Only discard that one occurrence for device routing.
-    // All source, method and operation checks still see the original.
-    private static func reportsOwnActivity(_ text: String) -> Bool {
-        guard let end = text.firstIndex(where: { "。.\n，,".contains($0) }) else { return false }
-        let first = text[..<end].trimmingCharacters(in: .whitespaces)
-        let rest = text[text.index(after: end)...].trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !rest.isEmpty, FileAction.intent(rest) == nil else { return false }
-        // A comma can also join the object to a request for action.
-        // Only a separate read can follow it in this interpretation.
-        if "，,".contains(text[end]),
-           !rest.contains(/^(?:请|帮我|帮忙|麻烦)?(?:查|核对|找出|确认|看)|^(?:please )?(?:find|check|look up)\b/) { return false }
-        let subject = first.prefixMatch(of: /(?:我(?:们)?正?在整理|(?:i|we) organize\s+)/)
-        guard let subject else { return false }
-        let object = first[subject.range.upperBound...].trimmingCharacters(in: .whitespaces)
-        return object.wholeMatch(of: /[\p{L}\p{N} _-]{1,96}/) != nil &&
-            !object.contains(/[请你您]|\b(?:you|please)\b/) && FileAction.intent(object) == nil
-    }
-
-    // A condition against a future save is not an instruction to save.
-    // The same ordering check used by the list gateway must account for
-    // the complete policy; the remaining question must stand on its own.
-    private static func constrainsSave(_ text: String) -> Bool {
-        guard let read = ReadOrder.independentRead(text),
-              FileAction.intent(read) == nil, !ReadOrder.pending(RecallPolicy.direct(text)),
-              case let .bound(intent)? = TitleReadIntent.scalar(read, lists: []),
-              intent.presence || intent.column != nil, !intent.recordAction else { return false }
-        switch intent.source {
-        case .collection: return true
-        case let .named(names,_): return names.count == 1
-        default: return false
-        }
-    }
-
-    func resolveTurn(_ request:ContextRequest,text:String,selected:UUID?,cloud:Bool,
-                     sender:DeviceDescription? = nil, hostInfo:DeviceDescription = .current,
-                     in state:ServerState) throws -> DeviceTurn {
+    /// A device reference describes the selected participant. Only an
+    /// independently validated DeviceCall can plan a file operation. Do not
+    /// resolve aliases, infer a command, or override the picker from chat.
+    func resolveTurn(_ request: ContextRequest, text _: String, selected: UUID?, cloud: Bool,
+                     sender: DeviceDescription? = nil, hostInfo: DeviceDescription = .current,
+                     in state: ServerState) throws -> DeviceTurn {
         let board = state.devices ?? DeviceBoard()
-        var action = FileAction.intent(text)
         if let selected { try state.requireDeviceParticipant(selected) }
-        var matches = Set<UUID>()
-        if let selected { matches.insert(selected) }
         let initiator = board.profiles.first { $0.id == request.deviceID }
-        // A previous proof does not appoint the sender as the current host.
         let hostID = board.host
         let local = hostID == request.deviceID
-        // A mention of the host in ordinary conversation is not a file request.
-        let q = action != nil || selected != nil || request.projectWork != nil ? text.lowercased() : ""
-        let here = ["这台电脑","我现在的电脑","本机","这台 mac","this mac","this computer","my current computer"].contains(where:q.contains)
-        let bound = request.projectWork != nil && action != .save
-        let host = ["主机","workspace host","the host"].contains(where:q.contains) || bound
-        if here { matches.insert(request.deviceID) }
-        if host, let hostID { matches.insert(hostID) }
-        if action != nil {
-            // Registered names alone never nominate a device. If the same label
-            // is visible twice, require an explicit stable choice within that group.
-            var labels = [String: Set<UUID>]()
-            var mentioned = Set<String>()
-            for device in state.app.devices {
-                let alias = board.aliases?.first { $0.id == device.id }?.value ??
-                    board.profiles.first { $0.id == device.id }?.alias ?? ""
-                let label = (alias.isEmpty ? device.name.trimmingCharacters(in: .whitespacesAndNewlines) : alias)
-                    .lowercased()
-                labels[label, default: []].insert(device.id)
-                if !alias.isEmpty, q.contains(label) { mentioned.insert(label) }
-            }
-            for label in mentioned {
-                let candidates = labels[label] ?? []
-                if let selected, candidates.contains(selected) { continue }
-                matches.formUnion(candidates)
-            }
-        }
-        // Only unbound text before freezing the device scope.
-        // Explicit targets, paths, aliases and mixed requests retain their checks.
-        if action == .organize || action == .save, matches.isEmpty, !host, !here,
-           request.projectWork == nil, request.handoffDigest == nil,
-           request.sensitiveReply == nil, state.pendingChatAttachments?[request.taskID] == nil,
-           q.range(of: #"桌面|磁盘|硬盘|下载|电脑|设备|路径|[/\\]|\.[a-z0-9]{1,12}\b|\b(?:desktop|downloads?|drive|disk|device|computer|mac|pc)\b"#,
-                   options: .regularExpression) == nil {
-            let document = #"文件|文档|目录|\b(?:files?|folders?|director(?:y|ies)|documents?)\b"#
-            let mentionsDocument = q.range(of: document, options: .regularExpression) != nil
-            let localChat = !cloud && request.selection == nil
-            if let choice = request.selection, choice.lookup, !choice.limitedToMessage,
-               !mentionsDocument,
-               (action == .organize && Self.reportsOwnActivity(q)) ||
-                (cloud && action == .save && Self.constrainsSave(text)),
-               state.bindings?.contains(where: {
-                   $0.kind == .connector && $0.area == request.scope.areaID && choice.approved.contains($0.id)
-               }) == true {
-                action = nil
-            } else if localChat, action == .organize, !mentionsDocument {
-                let other = q.replacingOccurrences(of: "整理", with: " ").replacingOccurrences(of: "organize", with: " ")
-                if FileAction.intent(other) == nil { action = nil }
-            } else if localChat, action == .save, FileAction.onlyReportsCompletedSave(q) {
-                // A catalog in a separate completed statement need not be
-                // the object of the save. Require a full sentence boundary
-                // and no action in that statement. Paths stay global above.
-                let done = #"^\s*(?:[\p{Han}&&[^请你您]]{1,24}已[\p{Han}&&[^请你您]]{1,16}|(?:the|my|our) [a-z ]{1,40} (?:was|were|has been|have been) [a-z]+ed)\s*$"#
-                if !mentionsDocument || q.split(whereSeparator: { "。.\n".contains($0) }).allSatisfy({ sentence in
-                    let s = String(sentence)
-                    return s.range(of: document, options: .regularExpression) == nil ||
-                        (FileAction.intent(s) == nil && s.range(of: done, options: .regularExpression) != nil)
-                }) {
-                    action = nil
-                }
-            } else if localChat, !mentionsDocument {
-                // A single attributed quotation at the end can describe
-                // a notice. Never remove an action outside the quotation
-                // or infer that the described operation actually happened.
-                let marker = "\u{FFFC}"
-                let direct = RecallPolicy.direct(q, quoteMarker: marker)
-                if direct != q, FileAction.intent(direct) == nil {
-                    let attribution = #"[\p{Han}&&[^请你您]]{1,20}(?:写着|显示)|(?:the|this|my) [a-z ]{1,32} reads"#
-                    let notice = #"(?:^|[。.\n])\s*(?:\#(attribution))\s*[:：]?\s*\#(marker)\s*[。.]?\s*$"#
-                    if LookupScope(q) == .messageOnly ||
-                        (!q.contains(marker) && direct.components(separatedBy: marker).count == 2 &&
-                         direct.range(of: notice, options: .regularExpression) != nil) {
-                        action = nil
-                    }
-                }
-            }
-        }
-        // For a named owner Area or selected original, the host must first
-        // resolve a unique signed file. No device permission is inferred here.
-        // Explicit targets and ambiguous aliases keep their ordinary meaning.
-        var ownerLookup = false
-        if action == .rename, matches.isEmpty, !host, request.handoffDigest == nil,
-           let intent = try? AreaHandoffIntent.parse(text, areas: state.app.areas),
-           case .rename = intent.action {
-            let selected = request.selection?.workspaceSources ?? []
-            let owner = selected.count == 1 && selected.first?.kind == .file ? selected.first?.area : intent.area
-            ownerLookup = owner != nil && owner != request.scope.areaID
-        }
-        // "Create folder" also names a general device action. An exact,
-        // standalone project-directory directive uses its existing binding
-        // instead. Add that target to the candidates (never replace a user
-        // choice or an ambiguous alias), and do not offer a second writer.
-        let projectDirectory: Bool
-        if action == .folder, ChatProjection.projectEditEnabled,
-           request.handoffDigest == nil, request.sensitiveReply == nil,
-           request.selection?.canvasRevision == nil, request.projectWork == nil,
-           let project = request.scope.projectID, let grant = state.editFolders?[project],
-           grant.project == project, grant.workspace == request.scope.workspaceID, grant.area == request.scope.areaID,
-           ProjectEditDirective.parse(text)?.directoryPath != nil {
-            matches.insert(grant.grantor)
-            projectDirectory = true
-        } else {
-            projectDirectory = false
-        }
-        // A bound project can run on the server without a registered desktop.
-        let clarify = matches.count > 1 || (host && hostID == nil && (!bound || !matches.isEmpty)) ||
-            (action != nil && !bound && matches.isEmpty && !ownerLookup)
-        var turn = DeviceTurn(id:request.taskID,chat:request.scope.chatID,origin:request.deviceID,host:hostID,
-                              target:clarify ? nil : matches.first,action:projectDirectory ? nil : action,
-                              clarify:clarify,cloud:cloud)
+        // A bound project check always runs on its authorized host. A
+        // headless host need not have a registered desktop participant.
+        let bound = request.projectWork != nil
+        let conflict = bound && selected != nil && selected != hostID
+        let target = bound ? hostID : selected
+        var turn = DeviceTurn(id: request.taskID, chat: request.scope.chatID,
+                              origin: request.deviceID, host: hostID, target: conflict ? nil : target,
+                              action: nil, clarify: conflict, cloud: cloud)
         turn.initiatorInfo = local ? hostInfo : sender ?? initiator?.description
         turn.hostInfo = hostInfo
         if let profile = board.profiles.first(where: { $0.id == turn.target }) {

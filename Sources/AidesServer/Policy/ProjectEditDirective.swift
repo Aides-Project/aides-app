@@ -1,8 +1,7 @@
 import AidesCore
 import Foundation
 
-/// Private, bounded arguments taken from the direct objects of a user's
-/// imperatives. This describes neither the folder grant nor disk identities.
+/// Sealed targets of an existing request. Folder grants and disk identities are checked separately.
 struct ProjectEditDirective: Codable, Sendable, Equatable {
     struct Change: Codable, Sendable, Equatable {
         let kind: ProjectEditKind

@@ -10,7 +10,7 @@ extension ServerState {
         guard let index = runs.firstIndex(where: { $0.id == id }),
               let source = runs[index].projectEditHistory,
               context.traces[id]?.completedAtRevision != nil,
-              editInquiryLanguage(runs[index]) != nil, priorEdit(for: index) == source,
+              hasRecordedEditInquiry(runs[index]), priorEdit(for: index) == source,
               let chat = app.chats.first(where: { $0.id == runs[index].chatID }),
               let scope = try? resolve(chat), context.requests[id]?.accepts(scope) == true,
               chat.messages.contains(where: { $0.id == id && $0.role == .assistant && $0.privateReplyExpiry == nil })

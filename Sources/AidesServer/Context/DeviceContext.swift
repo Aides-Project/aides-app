@@ -30,9 +30,8 @@ extension DeviceTurn {
             facts.append("Physical relationship unknown. Pairing references alone do not prove different computers")
         }
         facts.append("Inference: " + (cloud ? "cloud" : "workspace host"))
-        if let action { facts.append("File intent: " + action.rawValue) }
         if clarify {
-            facts.append("Target: ask for clarification before any action")
+            facts.append("Target: no confirmed device")
         } else if let target {
             if target == origin { facts.append("Target: initiator D1") }
             else if target == host { facts.append("Target: workspace host D2") }

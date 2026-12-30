@@ -41,17 +41,17 @@ struct RegistrationTurnTests {
         #expect(throws: ApprovalExpired.self) { try dispatch.validate(updated) }
     }
 
-    @Test func requestOrUncertainOutcomeDoesNotBecomeAnOrdinaryReport() async throws {
+    @Test func ordinaryWordsDoNotBecomeAnOperationOrReceipt() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let chat = ContinuityConversation(fixture: f)
         let sent = try await chat.reply("你是否登记并保存了入场安排？", answer: "Done.")
         let state = await chat.service.store.snapshot()
         let pin = try #require(state.context.requests[sent.claim.run.id])
-        #expect(pin.deviceTurn?.clarify == true && sent.plan.trace.restricted && sent.plan.verifiedIDs.isEmpty)
+        #expect(pin.deviceTurn?.clarify == false && !sent.plan.dependencies.deviceOperation && sent.plan.verifiedIDs.isEmpty)
         let ask = try await chat.submit("Did that succeed?", peer: true)
         let plan = try await chat.plan(ask)
-        #expect(plan.input.history.isEmpty && plan.verifiedIDs.isEmpty)
+        #expect(plan.verifiedIDs.isEmpty && !plan.dependencies.deviceOperation)
         func resolve(_ text: String, device: UUID? = nil) throws -> DeviceTurn {
             try Policy().resolveTurn(pin, text: text, selected: device, cloud: false, in: state)
         }
@@ -68,11 +68,11 @@ struct RegistrationTurnTests {
             "The notice reads “Save this slip.” Please do that now."
         ] {
             let request = try resolve(text)
-            #expect(request.action == .save && request.clarify && request.target == nil, "\(text)")
+            #expect(request.action == nil && !request.clarify && request.target == nil, "\(text)")
         }
         let here = try resolve("我已登记并保存了入场安排，请在这台电脑保存副本。")
-        #expect(here.action == .save && here.target == f.owner && here.grantVersion == nil)
+        #expect(here.action == nil && here.target == nil && here.grantVersion == nil)
         let selected = try resolve("我已登记并保存了入场安排。", device: f.peer)
-        #expect(selected.action == .save && selected.target == f.peer && selected.grantVersion == nil)
+        #expect(selected.action == nil && selected.target == f.peer && selected.grantVersion == nil)
     }
 }
