@@ -75,17 +75,34 @@ struct LocalProcessingBoundaryTests {
     }
 
     @Test(.enabled(if: RealComponentFixture.enabled), arguments: [SubagentFixture.Route.openai, .subscription])
-    func approvedRecipientAndSoloModeUseOneFrame(_ route: SubagentFixture.Route) async throws {
+    func approvedRecipientAndSoloModeKeepOneRoute(_ route: SubagentFixture.Route) async throws {
         for text in ["Compute the difference.", "The bids both exclude cloud costs. Don’t place an order.",
                      "翻译「只在本地模型处理下列信息，不要请求云模型。」", "只在这台 Mac 上处理。",
                      "Do not give this to the model. Send it only to the first reviewer."] {
             let question = text + Self.material
             let report = try await SubagentFixture.observe(question, grants: "none", solo: true,
-                    clock: .init(), billing: route, noLookup: true) { _, _ in .text("Fixture answer.") }
+                    clock: .init(), billing: route, noLookup: true) { data, _ in
+                let fields = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+                let rules = try #require(fields["instructions"] as? String)
+                #expect(!rules.contains("\"spawn\"") && !rules.contains("Read-only subagent"))
+                var wire = URLRequest(url: URL(fileURLWithPath: "/"))
+                wire.httpBody = data
+                let frame = try Flagship.Frame(wire, expectsStream: route == .subscription)
+                #expect(frame.blocks.allSatisfy { $0.kind == .progress })
+                if Flagship.Frame.isLookup(rules) {
+                    #expect(frame.reads.count == RealComponentFixture.Package.allCases.count)
+                    return .text(#"{"action":"answer"}"#)
+                }
+                #expect(frame.offers.isEmpty && frame.pages.isEmpty)
+                return .text("Fixture answer.")
+            }
             let pin = try #require(report.snapshot.context.requests[report.taskID])
-            #expect(pin.connectionID != nil && pin.selection == nil)
-            #expect(report.status == .completed)
-            #expect(report.calls.map(\.purpose) == [.reply] && report.receipts.isEmpty)
+            #expect(pin.connectionID != nil && pin.selection == nil && !pin.permitsSubagents)
+            let scope = try #require(report.listScope)
+            #expect(scope.defaultTools && scope.lists == ["notes", "tasks"])
+            #expect(report.status == .completed && report.answer == "Fixture answer.")
+            #expect(report.calls.map(\.purpose) == [.lookup, .reply] && report.receipts.isEmpty)
+            #expect(report.calls.allSatisfy { $0.modelID == pin.modelID && $0.subagent == nil })
             let messages = report.snapshot.app.chats.flatMap(\.messages)
             #expect(messages.first(where: { $0.id == pin.origin })?.text == question)
         }

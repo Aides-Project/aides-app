@@ -215,8 +215,13 @@ extension SubagentGrantTests {
 extension SubagentGrantTests {
     @Test func aTeamMarkerContradictsTheCurrentLocalNoDiscoveryGrant() throws {
         var fixture = GrantFixture(cloud: false)
+        // Only ordinary task chats get the default Area tool directory.
+        let area = Area(name: "Fixture", icon: .book, sortOrder: 0)
+        fixture.state.app.areas = [area]
+        fixture.state.app.chats[0] = Chat(title: "Scoped", role: .area, areaID: area.id)
         var pin = try fixture.admit()
         try #require(pin.basis?.lookupScope == .noDiscovery && pin.basis?.subagentVersion == nil)
+        #expect(pin.basis?.defaultTools == false && !pin.explicitLookup(local: true))
         pin.basis?.subagentVersion = SubagentGrant.version
         #expect(!pin.permitsSubagents)
         #expect(throws: StorageError.self) { try pin.validateFormat() }
@@ -255,7 +260,7 @@ extension SubagentGrantTests {
     // Persist only the queued request. Inject the pending amendment on the
     // claimed attempt to exercise dispatch separately from its admission.
     @Test func reopenedLocalTeamRechecksOriginalAndPendingAmendment() throws {
-        enum Case: CaseIterable { case plain, disabled, lookupOnly, reviewed, restrictedUpdate, ordinaryUpdate }
+        enum Case: CaseIterable { case plain, lookupFlagOff, lookupOnly, messageOnly, reviewed, restrictedUpdate, ordinaryUpdate }
         let restricted = "Blank out my memo in the planning prompt."
         for example in Case.allCases {
             let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
@@ -264,11 +269,12 @@ extension SubagentGrantTests {
             let model = fixture.model
             let updating = example == .restrictedUpdate || example == .ordinaryUpdate
             let reviewed = example == .reviewed || updating
-            let lookup = reviewed || example == .lookupOnly
+            let isolated = example == .messageOnly
             let original = updating ? "Compare the milestones." : restricted
             var choice = fixture.selection()
-            choice.lookup = lookup
+            choice.lookup = reviewed || example == .lookupOnly
             choice.subagents = reviewed
+            if isolated { choice.messageOnly = true }
             let pin = try fixture.admit(example == .plain ? nil : choice, text: original)
             fixture.state.revise()
             _ = try StateStore(directory: root, defaultState: fixture.state)
@@ -282,6 +288,8 @@ extension SubagentGrantTests {
             try #require(queued.basisVersion == (reviewed ? 11 : 1))
             try #require(queued.basis?.selectionDigest == pin.basis?.selectionDigest)
             try #require(queued.permitsSubagents == reviewed)
+            #expect(queued.basis?.defaultTools == (!reviewed && !isolated))
+            #expect(queued.explicitLookup(local: true) == !isolated)
             if reviewed {
                 try queued.checkTeamInput(original, local: true)
                 #expect(throws: Abort.self) { try queued.checkTeamInput(original + "!", local: true) }
@@ -302,18 +310,20 @@ extension SubagentGrantTests {
             }
             let restored = try #require(state.context.requests[run.id])
             let base = try ChatContextPreparation.prepare(work: claim.run, model: model, snapshot: state)
-            let turn = try #require(restored.deviceTurn)
-            let device = ContextBlock(.progress, citation: DeviceTurn.citation, label: "Device scope",
-                                      text: turn.modelFacts(available: false))
+            #expect((restored.deviceTurn == nil) == isolated)
+            let blocks = restored.deviceTurn.map { turn in
+                [ContextBlock(.progress, citation: DeviceTurn.citation, label: "Device scope",
+                              text: turn.modelFacts(available: false))]
+            } ?? []
             let registry = ComponentRegistry(workspace: root)
             let dependencies = PlanDependencies(local: true, scopeRevision: restored.scope.revision,
                                                 taskID: run.id, attemptID: claim.owner.attemptID)
             for purpose in [ContextPurpose.lookup, .reply] {
-                let plan = try ContextPlan(purpose: purpose, input: base.including([device], localOnly: true, removalOrder: []),
+                let plan = try ContextPlan(purpose: purpose, input: base.including(blocks, localOnly: true, removalOrder: []),
                     trace: .init(), dependencies: dependencies).incorporating(restored.steering, model: model)
                 #expect(plan.input.userUpdates == (updating ? [amendment] : []))
                 let policy = DispatchPolicy(claim: claim, model: model, plan: plan, registry: registry)
-                if purpose == .lookup && !lookup {
+                if purpose == .lookup && isolated {
                     #expect(throws: ApprovalExpired.self) { try policy.validate(state) }
                 } else {
                     try policy.validate(state)
