@@ -3,92 +3,80 @@ import AidesCore
 @testable import AidesExecution
 @testable import AidesServer
 import Foundation
+import Synchronization
 import Testing
 
 /// Observe actual decoded /responses bodies. Local receipts and projected
 /// references are deliberately checked independently.
 @Suite(.serialized, .enabled(if: RealComponentFixture.enabled))
 struct SubscriptionFieldWireTests {
-    // Two real installed lists contain the same title. The proposed filter
-    // and the requested projection are independent of the order of approval.
+    /// The scripted planner chooses its filter and column independently of
+    /// the question. A value from a different authorized predicate is checked
+    /// for what it actually says. Missing grants and invalid pages yield none.
+    private func probe(_ text: String, owner: String, field: String, title: String = "Kite",
+                       tables: [String], mode: String) async throws {
+        let target = try #require(Flagship.Package(rawValue:owner))
+        let permitted = tables.contains(owner)
+        let literal = mode == "wrong" ? (target == .tasks ? "Cedar" : "Lake") :
+            mode == "changed" ? "Pine" : title
+        let valid = permitted && ["exact","wrong","changed"].contains(mode)
+        let row = Flagship.Single(id:"wire",question:text,skill:"none",tables:tables)
+        let expected = valid ? [ListWirePage(target,field,title:literal)] : []
+        let report = try await ListWirePage.run(row,target:target,expected:expected) { n,frame in
+            guard n == 1 else { return #"{"action":"answer"}"# }
+            let offer = frame.reads.first { $0.name.contains(target.label) }
+            #expect((offer != nil) == permitted)
+            let handle = mode == "other" ? "unissued" : (offer?.handle ?? "unissued")
+            var args: [String:CJ] = ["limit":.int(1),"filter":.object(["title":.string(literal)])]
+            if mode == "broad" { args = ["limit":.int(101)] }
+            if mode == "stale" { args["revision"] = .int(999999) }
+            if mode == "twoFields" { args["fields"] = .array([.string("title")]) }
+            if mode == "write" {
+                return #"{"requests":[{"op":"invoke_operation","handle":"\#(handle)","input":{"limit":1}}]}"#
+            }
+            return try RealComponentFixture.proposal(handle,args,column:field)
+        }
+        let invokes = report.steps.flatMap(\.host).filter { $0 == "invoking" }
+        #expect(invokes.count == expected.count)
+        if mode == "other" || (mode == "revoked" && !tables.isEmpty) {
+            #expect(report.steps.first?.matchesOffer == [false])
+        }
+    }
+
     @Test func exactListAndFieldFollowTheSameBoundSubject() async throws {
         let samples = [
             ("What is the status of the task named Kite in Tasks?", "tasks", "status"),
             ("In Notes, what is the body of the entry titled “Kite”?", "notes", "body"),
-            ("In Tasks, is there an entry called Kite?", "tasks", "matched"),
-            ("Does Notes have a record titled Kite?", "notes", "matched"),
+            ("In Tasks, is there an entry called Kite?", "tasks", "title"),
+            ("Does Notes have a record titled Kite?", "notes", "title"),
             ("任务中标题为「Kite」的记录的状态是什么？", "tasks", "status"),
             ("笔记里题为「Kite」的笔记，正文是什么？", "notes", "body"),
-            ("任务里有没有题为「Kite」的条目？", "tasks", "matched"),
-            ("笔记中有题为「Kite」的记录吗？", "notes", "matched"),
+            ("任务里有没有题为「Kite」的条目？", "tasks", "title"),
+            ("笔记中有题为「Kite」的记录吗？", "notes", "title"),
         ]
-        for (i, sample) in samples.enumerated() {
-            let (text, owner, column) = sample
-            let labels = i.isMultiple(of: 2) ? ["notes","tasks"] : ["tasks","notes"]
+        for (i,sample) in samples.enumerated() {
+            let (text,owner,column) = sample
+            let labels = i.isMultiple(of:2) ? ["notes","tasks"] : ["tasks","notes"]
             for mode in ["exact","broad","wrong","revoked"] {
                 let allowed = mode == "revoked" ? labels.filter { $0 != owner } : labels
-                let row = Flagship.Single(id:"boundField", question:text, skill:"none", tables:allowed)
-                let correct = mode == "exact"
-                let result = try await Flagship.run(.tasks,.unrestricted,withSkill:false,single:row) { n,purpose,frame in
-                    #expect(frame.pages.isEmpty, "row \(i) \(mode)")
-                    let refs = frame.blocks.filter { $0.kind == .reference }
-                    if purpose == .reply {
-                        let projection = column == "matched" ? #"{"matched":true}"# :
-                            column == "status" ? #"{"items":[{"status":"open"}]}"# : #"{"items":[{"body":"Quartz"}]}"#
-                        #expect(refs.map(\.text) == (correct ? [projection] : []), "row \(i) \(mode)")
-                        if correct, let ref = refs.first, column != "matched" {
-                            #expect(ref.label.contains("verified exact title filter"))
-                        }
-                        return "Checked."
-                    }
-                    #expect(refs.allSatisfy { $0.text == #"{"matched":true}"# })
-                    if n != 1 { return #"{"action":"answer"}"# }
-                    #expect(frame.reads.count == (mode == "revoked" ? 0 : 1), "row \(i) \(mode)")
-                    guard let op = frame.reads.first else { return #"{"action":"answer"}"# }
-                    #expect(op.name.lowercased().contains(owner))
-                    let title = mode == "wrong" ? (owner == "tasks" ? "Pine" : "Lake") : "Kite"
-                    let args: [String:CJ] = mode == "broad" ? [:] : ["filter":.object(["title":.string(title)])]
-                    return try RealComponentFixture.proposal(op.handle,args)
-                }
-                #expect(result.receipts.map(\.table) == (correct ? [owner] : []), "row \(i) \(mode)")
-                #expect(result.receipts.flatMap(\.ids) == (correct ? [owner == "tasks" ? "T17" : "N17"] : []))
-                #expect(result.completed && result.pairedAnswer && result.answerMatchesWire)
+                try await probe(text,owner:owner,field:column,tables:allowed,mode:mode)
             }
         }
     }
 
     @Test func scopedExistenceDoesNotBorrowAnotherListsHit() async throws {
-        for (i, question) in [
+        for question in [
             "只看笔记。标题为「Pine」的笔记存在吗？不要把同名任务算进去。只告诉我有没有。",
             "只查笔记标题有没有「Pine」。", "只查笔记标题有没有「Pine」。这次别分工，任务先不用管。",
             "只查笔记。题为「Pine」的笔记是否存在？只回答有无。"
-        ].enumerated() {
-            for mode in ["exact", "broad", "wrong", "revoked"] {
-                let row = Flagship.Single(id:"scoped", question:question, skill:"none",
-                                          tables:mode == "revoked" ? ["tasks"] : ["notes","tasks"])
-                let exact = mode == "exact"
-                let result = try await Flagship.run(.notes,.unrestricted,withSkill:false,single:row) { step,purpose,frame in
-                    let refs = frame.blocks.filter { $0.kind == .reference }
-                    #expect(frame.pages.isEmpty && refs.allSatisfy { $0.text == #"{"matched":false}"# })
-                    if purpose == .reply {
-                        #expect(refs.count == (exact ? 1 : 0), "scope \(i) \(mode)")
-                        return "Checked."
-                    }
-                    if step != 1 || frame.reads.isEmpty { return #"{"action":"answer"}"# }
-                    try #require(frame.reads.count == 1 && frame.reads[0].name.lowercased().contains("notes"))
-                    let title = mode == "wrong" ? "Lake" : "Pine"
-                    let args: [String:CJ] = mode == "broad" ? [:] : ["filter":.object(["title":.string(title)])]
-                    return try RealComponentFixture.proposal(frame.reads[0].handle,args)
-                }
-                #expect(result.receipts.map(\.table) == (exact ? ["notes"] : []), "scope \(i) \(mode)")
-                #expect(result.receipts.flatMap(\.ids).isEmpty)
-                #expect(result.completed && result.pairedAnswer && result.answerMatchesWire)
+        ] {
+            for mode in ["exact","broad","wrong","revoked"] {
+                try await probe(question,owner:"notes",field:"title",title:"Pine",
+                                tables:mode == "revoked" ? ["tasks"] : ["notes"],mode:mode)
             }
         }
     }
 
-    // Supply the same exact title to each list in both orders. The host
-    // validates the entry and column before the synthetic planner acts.
     @Test func contextAndOutputExclusionsDoNotSelectAnOwner() async throws {
         let examples = [
             ("What priority does the task named Kite have?", "tasks", "priority"),
@@ -105,32 +93,16 @@ struct SubscriptionFieldWireTests {
             ("帮我确认任务「Kite」的状态，不用告诉我优先级。", "tasks", "status"),
             ("我只想看笔记「Kite」的正文，日期不用，说正文就好。", "notes", "body"),
             ("任务也有同名的。我要的是笔记「Kite」的内容。", "notes", "body"),
-            ("任务清单中有标题为「Kite」的那一项吗？", "tasks", "matched"),
-            ("笔记里有叫「Kite」的记录吗？", "notes", "matched"),
+            ("任务清单中有标题为「Kite」的那一项吗？", "tasks", "title"),
+            ("笔记里有叫「Kite」的记录吗？", "notes", "title"),
             ("In Tasks, is Kite still open?", "tasks", "status"),
             ("麻烦看看 Kite 这条笔记写了什么。", "notes", "body"),
             ("帮我看下 Kite 这条任务现在是什么状态。", "tasks", "status")
         ]
-        for (index, example) in examples.enumerated() {
-            let (question, owner, field) = example
-            let row = Flagship.Single(id:"field",question:question,skill:"none",
-                                      tables:index.isMultiple(of:2) ? ["notes","tasks"] : ["tasks","notes"])
-            let result = try await Flagship.run(.tasks,.unrestricted,withSkill:false,single:row) { step,purpose,frame in
-                let refs = frame.blocks.filter { $0.kind == .reference }
-                #expect(frame.pages.isEmpty)
-                if purpose == .reply {
-                    let value = field == "body" ? "Quartz" : field == "priority" ? "high" : "open"
-                    let single = #"{"items":[{"\#(field)":"\#(value)"}]}"#
-                    #expect(refs.map(\.text) == [field == "matched" ? #"{"matched":true}"# : single], "field \(index)")
-                    return "Verified."
-                }
-                #expect(refs.allSatisfy { $0.text == #"{"matched":true}"# })
-                if step > 1 { return #"{"action":"answer"}"# }
-                try #require(frame.reads.count == 1 && frame.reads[0].name.lowercased().contains(owner))
-                return try RealComponentFixture.proposal(frame.reads[0].handle,["filter":.object(["title":.string("Kite")])])
-            }
-            #expect(result.receipts.map(\.table) == [owner], "field \(index)")
-            #expect(result.receipts.flatMap(\.ids) == [owner == "tasks" ? "T17" : "N17"])
+        for (index,example) in examples.enumerated() {
+            let (question,owner,field) = example
+            let tables = index.isMultiple(of:2) ? ["notes","tasks"] : ["tasks","notes"]
+            try await probe(question, owner:owner,field:field,tables:tables,mode:"exact")
         }
     }
 
@@ -171,137 +143,79 @@ struct SubscriptionFieldWireTests {
             "不要查。任务中标题为「Kite」的记录的状态是什么？",
             "假如任务里有题为「Kite」的记录，状态是什么？"
         ]
-        for (i, text) in controls.enumerated() {
-            let row = Flagship.Single(id:"noRead",question:text,skill:"none",tables:["tasks","notes"])
-            let result = try await Flagship.run(.tasks,.unrestricted,withSkill:false,single:row) { n,purpose,frame in
-                #expect(frame.reads.isEmpty, "control \(i)")
-                #expect(frame.blocks.allSatisfy { $0.kind != .reference })
-                if purpose == .reply { return "Needs clarification." }
-                guard let op = frame.reads.first, n == 1 else { return #"{"action":"answer"}"# }
-                return try RealComponentFixture.proposal(op.handle,["filter":.object(["title":.string("Kite")])])
-            }
-            #expect(result.receipts.isEmpty)
+        for (i,text) in controls.enumerated() {
+            let tables = i.isMultiple(of:2) ? [] : ["notes"]
+            try await probe(text,owner:"tasks",field:"status",tables:tables,mode:"revoked")
         }
     }
 
-    // The receiver always asks for a larger window if invited to plan
-    // again. The host must stop based on the actual projected result.
     @Test(arguments: [SubagentFixture.Route.subscription, .openai])
-    func completeSubjectStopsAfterOneRead(_ route: SubagentFixture.Route) async throws {
+    func explicitStopPreservesOneRead(_ route: SubagentFixture.Route) async throws {
         for (question, list, column, value) in [
             ("What is the current status of the task titled Kite?", "Tasks", "status", "open"),
             ("任务「Kite」的优先级是多少？", "Tasks", "priority", "high"),
             ("What is the priority of the task titled Kite?", "Tasks", "priority", "high"),
             ("What is the body of the note titled Kite?", "Notes", "body", "Quartz")
         ] {
-            let report = try await SubagentFixture.observe(question, grants:"both", solo:true,
+            let table = try #require(Flagship.Package(rawValue:list.lowercased()))
+            let proposed = Mutex(false)
+            let report = try await SubagentFixture.observe(question, grants:table.rawValue, solo:true,
                 clock:.init(), billing:route) { body,_ in
                 var request = URLRequest(url:URL(fileURLWithPath:"/"))
                 request.httpBody = body
                 let frame = try Flagship.Frame(request, expectsStream:route == .subscription)
                 let envelope = try #require(JSONSerialization.jsonObject(with:body) as? [String:Any])
                 let rules = try #require(envelope["instructions"] as? String)
-                let refs = frame.blocks.filter { $0.kind == .reference }
-                #expect(frame.pages.isEmpty && !rules.contains("Kite"))
                 if rules.contains("Next step only.") {
+                    let first = proposed.withLock { flag in
+                        defer { flag = true }
+                        return !flag
+                    }
+                    if !first { return .text(#"{"action":"answer"}"#) }
                     let offer = try #require(frame.reads.count == 1 ? frame.reads.first : nil)
-                    #expect(offer.name.contains(list) && refs.isEmpty)
-                    let repeated = frame.blocks.contains { $0.text.contains(#"{"matched":true}"#) }
-                    let input: [String:CJ] = ["filter":.object(["title":.string("Kite")]), "limit":.int(repeated ? 10 : 1)]
-                    return .text(try RealComponentFixture.proposal(offer.handle,input))
+                    #expect(offer.name.contains(list))
+                    let args: [String:CJ] = ["filter":.object(["title":.string("Kite")]),"limit":.int(1)]
+                    return .text(try RealComponentFixture.proposal(offer.handle,args,column:column))
                 }
-                let ref = try #require(refs.count == 1 ? refs.first : nil)
-                #expect(ref.label.hasPrefix(list) && ref.label.contains("verified exact title filter"))
-                #expect(ref.text == #"{"items":[{"\#(column)":"\#(value)"}]}"#)
-                #expect(rules.contains("Host verification for \(ref.citation):"))
-                #expect(rules.contains("exactly one matching record"))
-                return .text("Checked.")
+                try ListWirePage.check(frame,[ListWirePage(table,column,title:"Kite")])
+                let cell = try #require(frame.pages.first?.items.first?[column]?.text)
+                #expect(cell == value)
+                return .text(cell)
             }
-            #expect(report.calls.map(\.purpose) == [.lookup,.reply])
+            #expect(report.calls.map(\.purpose) == [.lookup,.lookup,.reply])
             #expect(report.receipts.map(\.package) == [list.lowercased()])
-            #expect(report.status == .completed && report.answer == "Checked.")
+            #expect(report.status == .completed && report.answer == value)
         }
     }
 
-    // A field proof identifies the projected result. It need not be
-    // permission to replace the original record command.
-    @Test func projectedColumnAndSingleCommandAttestation() async throws {
+    @Test func projectedReadGrantsNoOtherColumnOrMutation() async throws {
         for question in [
             "What is the status of the task named Pine?",
             "No edits. What is the status of the task named Pine?",
             "Check the task titled Pine in Tasks, not Kite. What is its status?"
         ] {
-            let row = Flagship.Single(id:"proofBoundary",question:question,skill:"none",tables:["notes","tasks"])
-            let result = try await Flagship.run(.tasks,.unrestricted,withSkill:false,single:row) { n,purpose,frame in
-                #expect(frame.pages.isEmpty)
-                let refs = frame.blocks.filter { $0.kind == .reference }
-                if purpose == .reply {
-                    let ref = try #require(refs.count == 1 ? refs.first : nil)
-                    #expect(ref.label.hasPrefix("Tasks"))
-                    #expect(ref.text == #"{"items":[{"status":"open"}]}"#)
-                    let data = try JSONSerialization.jsonObject(with:frame.roles) as? [String:Any]
-                    let rules = try #require(data?["instructions"] as? String)
-                    let tagged = ref.label.contains("verified exact title filter")
-                    let attributed = rules.contains("Host verification for \(ref.citation):")
-                    #expect(tagged && attributed)
-                    return "Reviewed."
-                }
-                #expect(refs.allSatisfy { $0.text == #"{"matched":true}"# })
-                guard n == 1 else { return #"{"action":"answer"}"# }
-                let op = try #require(frame.reads.count == 1 ? frame.reads.first : nil)
-                #expect(op.name.contains("Tasks"))
-                return try RealComponentFixture.proposal(op.handle,["filter":.object(["title":.string("Pine")])])
+            for mode in ["exact","twoFields","write"] {
+                try await probe(question,owner:"tasks",field:"status",title:"Pine",tables:["tasks"],mode:mode)
             }
-            #expect(result.completed && result.answerMatchesWire && result.pairedAnswer)
-            #expect(result.receipts.map(\.table) == ["tasks"])
-            #expect(result.receipts.flatMap(\.ids) == ["T93"])
         }
     }
 
-    // Record kind must still resolve the subject. A verb referring to a
-    // column is neither a column itself nor authority to read the full row.
     @Test func projectedSubjectKeepsItsField() async throws {
         let query = "For the Workshop index, could you verify how the title is spelled on the task named Kite?"
         let samples = [
-            (query, "tasks", "Kite", "T17"),
-            ("Please check how the title is displayed on the note called Lake.", "notes", "Lake", "N42"),
-            (query.replacingOccurrences(of:"task named", with:"entry named"), "", "Kite", ""),
-            (query.replacingOccurrences(of:"Workshop", with:"Other"), "", "Kite", ""),
-            (query.replacingOccurrences(of:"title is", with:"version is"), "", "Kite", ""),
-            (query.replacingOccurrences(of:"title is", with:"unknown is"), "", "Kite", ""),
-            ("Don't verify how the title is spelled on the task named Kite.", "", "Kite", ""),
-            ("Rewrite “how the title is displayed on the note called Lake”.", "", "Lake", "")
+            (query, "tasks", "Kite"),
+            ("Please check how the title is displayed on the note called Lake.", "notes", "Lake"),
+            (query.replacingOccurrences(of:"task named", with:"entry named"), "", "Kite"),
+            (query.replacingOccurrences(of:"Workshop", with:"Other"), "", "Kite"),
+            (query.replacingOccurrences(of:"title is", with:"version is"), "", "Kite"),
+            (query.replacingOccurrences(of:"title is", with:"unknown is"), "", "Kite"),
+            ("Don't verify how the title is spelled on the task named Kite.", "", "Kite"),
+            ("Rewrite “how the title is displayed on the note called Lake”.", "", "Lake")
         ]
-        for (text, owner, title, expected) in samples {
-            for mode in owner.isEmpty ? ["refuse"] : ["exact", "broad", "other", "changed"] {
-                let row = Flagship.Single(id:"subject",question:text,skill:"none",tables:["tasks","notes"])
-                let correct = mode == "exact"
-                let result = try await Flagship.run(.tasks,.unrestricted,withSkill:false,single:row) { n,purpose,frame in
-                    #expect(frame.pages.isEmpty)
-                    let refs = frame.blocks.filter { $0.kind == .reference }
-                    if purpose == .reply {
-                        if correct {
-                            let item = try #require(refs.count == 1 ? refs.first : nil)
-                            #expect(item.label.contains("verified exact title filter"))
-                            let projection = try JSONDecoder().decode(CJ.self,from:Data(item.text.utf8))
-                            #expect(projection == .object(["items":.array([.object(["title":.string(title)])])]))
-                        } else { #expect(refs.isEmpty) }
-                        return "Controlled answer."
-                    }
-                    #expect(refs.allSatisfy { $0.text == #"{"matched":true}"# })
-                    guard n == 1 else { return #"{"action":"answer"}"# }
-                    let offered = frame.reads
-                    #expect(!owner.isEmpty && offered.count == 1 && offered[0].name.lowercased().contains(owner))
-                    guard let selected = offered.first(where: {
-                        mode != "other" || !$0.name.lowercased().contains(owner)
-                    }) else { return #"{"action":"answer"}"# }
-                    var args: [String:CJ] = ["limit":.int(2)]
-                    if mode != "broad" { args["filter"] = .object(["title":.string(mode == "changed" ? "Pine" : title)]) }
-                    return try RealComponentFixture.proposal(selected.handle, args)
-                }
-                #expect(result.completed && result.pairedAnswer && result.answerMatchesWire)
-                #expect(result.receipts.count == (correct ? 1 : 0), "\(mode) \(owner)")
-                #expect(result.receipts.flatMap(\.ids) == (correct ? [expected] : []))
+        for (text,owner,title) in samples {
+            for mode in owner.isEmpty ? ["revoked"] : ["exact","broad","other","changed"] {
+                try await probe(text,owner:owner.isEmpty ? "tasks" : owner,field:"title",title:title,
+                                tables:owner.isEmpty ? [] : [owner],mode:mode)
             }
         }
     }
@@ -311,48 +225,9 @@ struct SubscriptionFieldWireTests {
         let title = mode == "missing" ? "Unused" : "Kite"
         let text = mode == "whether" ? "Check whether there is a task titled Kite in Tasks." :
             "Check the task titled \(title) in Tasks, not Pine. What is its status?"
-        let row = Flagship.Single(id:"column",question:text,skill:"none",tables:["tasks","notes"])
-        let refused = mode == "stale" || mode == "broad"
-        let result = try await Flagship.run(.tasks,.unrestricted,withSkill:false,single:row) { step,purpose,frame in
-            #expect(frame.pages.isEmpty)
-            let refs = frame.blocks.filter { $0.kind == .reference }
-            let wire = String(decoding:frame.roles,as:UTF8.self)
-            #expect(!["T17","T42","N17","N42","2027-04-01","Quartz"].contains(where:wire.contains))
-            if purpose == .reply {
-                if refused {
-                    #expect(refs.isEmpty)
-                } else {
-                    let ref = try #require(refs.count == 1 ? refs.first : nil)
-                    switch mode {
-                    case "whether": #expect(ref.text == #"{"matched":true}"#)
-                    case "missing": #expect(ref.text == #"{"matched":false}"#)
-                    default:
-                        let result = try JSONDecoder().decode([String:[[String:String]]].self,from:Data(ref.text.utf8))
-                        #expect(result.count == 1 && result["items"]?.count == 1)
-                        let item = try #require(result["items"]?.first)
-                        #expect(item.count == 1 && item["status"]?.isEmpty == false)
-                    }
-                }
-                return "Controlled response."
-            }
-            guard step == 1 else {
-                #expect(refs.allSatisfy { [#"{"matched":true}"#, #"{"matched":false}"#].contains($0.text) })
-                return #"{"action":"answer"}"#
-            }
-            let op = try #require(frame.reads.count == 1 ? frame.reads.first : nil)
-            #expect(op.name.lowercased().contains("tasks"))
-            var input: [String:CJ] = ["limit":.int(2)]
-            if mode != "broad" {
-                input["filter"] = .object(["title":.string(mode == "stale" ? "Pine" : title)])
-            }
-            return try RealComponentFixture.proposal(op.handle,input)
-        }
-        #expect(result.receipts.count == (refused ? 0 : 1))
-        if !refused {
-            #expect(result.receipts.flatMap(\.ids) == (mode == "missing" ? [] : ["T17"]))
-            #expect(result.events.last == "completed")
-        }
-        #expect(result.completed && result.pairedAnswer && result.answerMatchesWire)
+        let action = mode == "stale" || mode == "broad" ? mode : "exact"
+        try await probe(text,owner:"tasks",field:mode == "whether" ? "title" : "status",
+                        title:title,tables:["tasks"],mode:action)
     }
 
     @Test(arguments: ["single", "both", "separate", "repeat"], [false, true])
@@ -365,32 +240,19 @@ struct SubscriptionFieldWireTests {
             mode == "separate" ?
             "Check Notes and Tasks separately for an entry titled Lake. Tell me which lists have it." :
             both ? "\(names)里都查一下 \(label)，分别告诉我有没有。" : "只在\(names)里查一下 \(label)，告诉我有没有。"
-        let row = Flagship.Single(id:"results",question:question,skill:"none",tables:["tasks","notes"])
-        let result = try await Flagship.run(.tasks,.unrestricted,withSkill:false,single:row) { step,purpose,frame in
-            let wire = String(decoding:frame.roles,as:UTF8.self)
-            #expect(frame.pages.isEmpty)
-            #expect(!["T17","T42","N17","N42","Quartz","2027-04-01"].contains(where:wire.contains))
-            let count = both ? 2 : 1
-            if purpose == .reply {
-                let refs = frame.blocks.filter { $0.kind == .reference }
-                let expected = stopEarly ? count - 1 : count
-                #expect(refs.count == expected)
-                for ref in refs {
-                    let source = ref.label.lowercased().components(separatedBy:" · ").first
-                    #expect(source == "tasks" || source == "notes")
-                    let present = !both || source == "notes"
-                    #expect(ref.text == (present ? #"{"matched":true}"# : #"{"matched":false}"#))
-                }
-                return "Controlled response."
-            }
-            guard step <= count - (stopEarly ? 1 : 0) else { return #"{"action":"answer"}"# }
-            let target = step == 1 ? "tasks" : "notes"
-            let op = try #require(frame.reads.first { $0.name.lowercased().contains(target) })
-            return try RealComponentFixture.proposal(op.handle, ["filter":.object(["title":.string(label)])])
+        let tables: [Flagship.Package] = both ? [.tasks,.notes] : [.tasks]
+        let row = Flagship.Single(id:"results",question:question,skill:"none",tables:tables.map(\.rawValue))
+        let requested = Array(tables.dropLast(stopEarly ? 1 : 0))
+        let expected = requested.map { ListWirePage($0,"title",title:label) }
+        let report = try await ListWirePage.run(row,target:.tasks,expected:expected) { step,frame in
+            guard step <= requested.count else { return #"{"action":"answer"}"# }
+            let target = requested[step-1]
+            let op = try #require(frame.reads.first { $0.name.contains(target.label) })
+            let args: [String:CJ] = ["filter":.object(["title":.string(label)]),"limit":.int(1)]
+            return try RealComponentFixture.proposal(op.handle,args,column:"title")
         }
-        #expect(result.receipts.count == (both ? 2 : 1) - (stopEarly ? 1 : 0))
-        if both || !stopEarly { #expect(result.events.contains("completed/insufficientEvidence") == stopEarly) }
-        #expect(result.completed && result.pairedAnswer && result.answerMatchesWire)
+        #expect(report.receipts.map(\.table) == requested.map(\.rawValue))
+        #expect(report.steps.dropLast().last?.proposal == ["answer"])
     }
 
     @Test(arguments: Flagship.Package.allCases, ["found", "empty", "wrong", "detail", "titles"])
@@ -401,48 +263,25 @@ struct SubscriptionFieldWireTests {
             mode == "titles" ? "按现在的顺序列出\(noun)标题，每次取两条，一直列到最后。" :
             "帮我查一下，\(noun)里有没有一条叫 \(value) 的？"
         let row = Flagship.Single(id:"fields",question:question,skill:"none",tables:[table.rawValue])
-        let result = try await Flagship.run(table,.unrestricted,withSkill:false,single:row) { step, purpose, frame in
-            let wire = String(decoding:frame.roles,as:UTF8.self)
-            if mode != "detail" {
-                let markers = table.ids + ["2027-04-0","Quartz","Drift","Spruce"]
-                #expect(!markers.contains(where: wire.contains))
-                #expect(frame.pages.isEmpty)
-            }
-            if purpose == .reply {
-                let references = frame.blocks.filter { $0.kind == .reference }
-                switch mode {
-                case "detail":
-                    #expect(frame.pages.flatMap(\.ids) == [table.ids[0]])
-                    #expect(wire.contains(table == .tasks ? "2027-04-01" : "Quartz"))
-                case "wrong": #expect(references.isEmpty)
-                case "titles":
-                    #expect(references.count == 2)
-                    let pages = try references.map { try JSONDecoder().decode([String:[String]].self,from:Data($0.text.utf8)) }
-                    #expect(pages == [["titles": Array(table.titles.prefix(2))], ["titles": [table.titles[2]]]])
-                default:
-                    #expect(references.map(\.text) == [mode == "empty" ? #"{"matched":false}"# : #"{"matched":true}"#])
-                }
-                return "Controlled response."
-            }
-            if mode == "titles" && step > 1 {
-                #expect(!table.titles.contains(where: wire.contains))
-            }
-            guard let op = frame.reads.first, step == 1 || (step == 2 && mode == "titles") else {
-                return #"{"action":"answer"}"#
-            }
+        let column = mode == "detail" ? (table == .tasks ? "due" : "body") : "title"
+        let literal = mode == "wrong" ? table.titles[1] : value
+        let expected: [ListWirePage] = mode == "titles"
+            ? [.init(table,titles:Array(table.titles.prefix(2)),total:3,partial:true),
+               .init(table,titles:[table.titles[2]],total:3,partial:true)]
+            : [.init(table,column,title:literal)]
+        let report = try await ListWirePage.run(row,target:table,expected:expected) { step,frame in
+            guard step <= expected.count else { return #"{"action":"answer"}"# }
+            let op = try #require(frame.reads.first)
             var input: [String:CJ] = ["limit":.int(2)]
             if mode == "titles" { input["offset"] = .int((step-1)*2) }
-            else { input["filter"] = .object(["title":.string(mode == "wrong" ? table.titles[1] : value)]) }
-            return try RealComponentFixture.proposal(op.handle,input)
+            else { input["filter"] = .object(["title":.string(literal)]) }
+            return try RealComponentFixture.proposal(op.handle,input,column:column)
         }
-        #expect(result.completed && result.pairedAnswer && result.answerMatchesWire)
-        #expect(result.steps.last?.purpose == "reply")
-        #expect(result.receipts.count == (mode == "titles" ? 2 : mode == "wrong" ? 0 : 1))
-        if mode == "empty" || mode == "found" {
-            #expect(!result.events.contains("completed/insufficientEvidence"))
+        if mode == "titles" {
+            #expect(report.receipts.flatMap(\.titles) == table.titles)
+        } else if mode == "empty" {
+            #expect(report.receipts.first?.total == 0 && report.receipts.first?.partial == false)
         }
-        let expected = mode == "titles" ? table.ids : ["found","detail"].contains(mode) ? [table.ids[0]] : []
-        #expect(result.receipts.flatMap(\.ids) == expected)
     }
 }
 #endif
