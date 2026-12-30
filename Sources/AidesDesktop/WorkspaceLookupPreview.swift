@@ -162,10 +162,17 @@ struct WorkspaceLookupReference: View {
 extension WorkspaceLookup {
     static func destinationTitle(_ item: Chat, in chats: [Chat]) -> String {
         let title = chatTitle(item)
-        guard chats.contains(where: {
+        let others = chats.filter {
             $0.id != item.id && chatTitle($0).caseInsensitiveCompare(title) == .orderedSame
-        }) else { return title }
-        return "\(title) (\(item.id.uuidString.prefix(8)))"
+        }
+        guard !others.isEmpty else { return title }
+        let prefix = item.id.uuidString.prefix(8)
+        let code = others.contains { $0.id.uuidString.hasPrefix(prefix) } ? item.id.uuidString : String(prefix)
+        if let last = item.messages.last?.createdAt {
+            let stamp = last.formatted(date: .abbreviated, time: .shortened)
+            return ccText("\(title), last message \(stamp) (\(code))", "\(title)，最后一条消息 \(stamp)（\(code)）")
+        }
+        return "\(title) (\(code))"
     }
 }
 

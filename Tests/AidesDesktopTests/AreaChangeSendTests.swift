@@ -108,6 +108,24 @@ struct AreaChangeSendTests {
         }
     }
 
+    @Test func droppedChangeFieldsDoNotReleaseAReferenceOrAnOldSendButton() async throws {
+        try await isolated { peer, target in
+            let id = peer.chat.id
+            let workspace = peer.workspace
+            try #require(peer.stageRule(target))
+            let first = workspace.submissionApproval(for: peer.chat)
+            workspace.turnSelections[id]?.areaChange = nil
+            workspace.turnSelections[id]?.handoffChatID = nil
+            #expect(workspace.currentChange(in: id) == nil && workspace.hasChange(in: id))
+            #expect(await !peer.send(first))
+            workspace.removeChange(in: id)
+            #expect(workspace.turnSelections[id] == nil && !workspace.hasChange(in: id))
+            try #require(peer.stageRule(target))
+            #expect(await !peer.send(first))
+            #expect(workspace.hasChange(in: id) && peer.probes.isEmpty && peer.posts.isEmpty)
+        }
+    }
+
     enum Invalidated: CaseIterable {
         case missingApproval, earlyApproval, emptyText, lostVersion, newRevision, removedChat, otherSource, otherChat
     }

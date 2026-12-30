@@ -50,7 +50,8 @@ struct AreaChangeWindowTests {
         let here = Area(name: zh ? "筹备" : "Planning", icon: .folder, sortOrder: 0)
         let owner = Area(name: zh ? "场地" : "Venue", icon: .briefcase, sortOrder: 1)
         let first = Chat(title: zh ? "协调" : "Coordination", role: .task, areaID: owner.id)
-        let second = Chat(title: first.title, role: .task, areaID: owner.id)
+        var second = Chat(title: first.title, role: .task, areaID: owner.id)
+        second.messages = [Message("Not part of the request", role: .user, now: Date(timeIntervalSince1970: 1_760_765_400))]
         var state = AppState()
         state.inputPolicyVersion = AppState.currentInputPolicy
         let connection = CloudPreviewData.save(.openAIKey, to: &state)

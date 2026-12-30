@@ -80,9 +80,15 @@ extension Workspace {
     }
 
     func removeChange(in id: UUID) {
-        changeDraftIDs[id] = nil
+        let staged = changeDraftIDs.removeValue(forKey: id) != nil
         changeDrafts[id] = nil
-        guard var choice = turnSelections[id], choice.requestsChange else { return }
+        guard var choice = turnSelections[id] else { return }
+        if staged {
+            // Another editor may have dropped the typed fields. Never
+            // release the signed source as an ordinary reference.
+            choice.workspaceSources = nil
+            choice.reviewedInterval = nil
+        }
         choice.removeLegacyHandoff()
         turnSelections[id] = choice.hasChoices ? choice : nil
     }
