@@ -51,6 +51,28 @@ struct ContinuityConversation {
     }
 }
 
+extension ContinuityConversation {
+    /// Restore only the persisted parent links from a legacy local reply.
+    /// Compute the same seal over real completed parents at the original
+    /// cutoff. No new request should infer these links from a question.
+    func restoreLegacyParents(_ parents: Set<UUID>, for child: ClaimedReply) async throws {
+        try await service.store.update { state in
+            let chat = try #require(state.app.chats.first { $0.id == child.run.chatID })
+            let index = try #require(chat.messages.firstIndex { $0.id == child.origin })
+            let history = ChatHistory(state, chat: chat, before: index, work: child.run, local: true)
+            let pin = try #require(state.context.requests[child.run.id])
+            let links = try #require(ChatHistory.LocalPair.links(parents, to: child.run.id, in: history.localPairs,
+                                                                 cutoff: pin.historyEnd))
+            var trace = try #require(state.context.traces[child.run.id])
+            try #require(trace.localHistory == nil)
+            trace.restricted = true
+            trace.localReplayRevision = nil
+            trace.localHistory = links
+            state.context.traces[child.run.id] = trace
+        }
+    }
+}
+
 struct ChatContinuityTests {
     @Test func recurringHeadingCannotSelectUnrelatedOlderReports() async throws {
         let f = try await OperationFixture()
@@ -67,15 +89,16 @@ struct ChatContinuityTests {
         }
         let claim = try await chat.submit(header + "停放位置是什么？")
         let plan = try await chat.plan(claim)
-        #expect(try plan.input.reviewableText().contains("RU54"))
+        #expect(try !plan.input.reviewableText().contains("RU54"))
         let state = await chat.service.store.snapshot()
         let thread = try #require(state.app.chats.first { $0.id == claim.run.chatID })
         let index = try #require(thread.messages.firstIndex { $0.id == claim.origin })
         let history = ChatHistory(state,chat:thread,before:index,work:claim.run,local:true)
         #expect(!history.search(header).isEmpty)
+        #expect(history.search("RU54").contains { $0.role == .user })
     }
 
-    @Test(arguments:[false,true]) func refittingShortHistoryKeepsTheQuestionAndCorrection(_ initial: Bool) async throws {
+    @Test(arguments:[false,true]) func refittingShortHistoryDoesNotPromoteAnOriginalOrCorrection(_ initial: Bool) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let chat = ContinuityConversation(fixture:f)
@@ -96,8 +119,9 @@ struct ChatContinuityTests {
         #expect(!budget.accommodates(plan.input))
         while !budget.accommodates(plan.input) { try #require(try plan.trimOptional()) }
         let sent = plan.input.history.filter { $0.role == .user }.map(\.text)
-        #expect(sent.contains { $0.contains(initial ? "RY75" : "DA59") })
-        #expect(!sent.contains { $0.contains("SD82") })
+        let view = try await chat.verifyWindow(claim)
+        #expect(sent == view.recent.filter { $0.role == .user }.map(\.text).suffix(sent.count).map { $0 })
+        #expect(plan.input.currentMessage.text == question)
         #expect(plan.input.history.count % 2 == 0)
         try await chat.complete(claim,plan)
     }
@@ -105,7 +129,6 @@ struct ChatContinuityTests {
 
     enum Scenario: String, CaseIterable {
         case match, english, goal, control
-        var matches: Bool { self == .match || self == .english }
         var indexed: Bool { self == .goal || self == .english }
 
         var opening: String {
@@ -177,14 +200,8 @@ struct ChatContinuityTests {
             if n >= 7 {
                 #expect(goals == 0, "Unrelated goal at turn \(n)")
                 #expect(recent == pairs.dropFirst().flatMap { $0 }, "Missing recent pair at turn \(n)")
-                // The English correction also matches "Limit" past character 360.
-                if (n == 7 && scenario.matches) || (n == 10 && scenario == .english) {
-                    #expect(extra.contains(pairs[0][0]))
-                    #expect(trace.restricted)
-                    #expect(!MemoryWorkspaceAdapter.canReference(pair[1], in: state))
-                } else {
-                    #expect(extra.isEmpty)
-                }
+                #expect(extra.isEmpty && !late)
+                #expect(trace.localHistory == nil && trace.localMemory == nil)
             }
             pairs.append(pair)
         }
@@ -201,10 +218,9 @@ struct ChatContinuityTests {
         let claim = try await chat.submit(seed[6])
         var plan = try await chat.plan(claim)
         let removed = Set([first.claim.origin, first.claim.run.id])
-        #expect(plan.trace.sources.contains { removed.contains($0.location.id) })
-        while plan.input.blocks.contains(where: { $0.kind == .history }) {
-            try #require(try plan.trimOptional())
-        }
+        #expect(!plan.trace.sources.contains { removed.contains($0.location.id) })
+        try #require(!plan.input.history.isEmpty)
+        try #require(try plan.trimOptional())
         #expect(!plan.trace.restricted && plan.trace.sources.isEmpty)
         #expect(!plan.dependencies.uses.contains { use in
             if case let .history(id, _, _) = use { return removed.contains(id) }
@@ -234,11 +250,11 @@ struct ChatContinuityTests {
         #expect(prepared.history.compactMap(\.sourceMessageID) == [first.claim.origin, first.claim.run.id])
         let plan = try await chat.plan(claim)
         try await chat.complete(claim, plan)
-        #expect(plan.input.history.isEmpty)
-        #expect(plan.input.applicationInstructions.contains("preceding exchange is unavailable"))
+        let onlyAllowed = Set([first.claim.origin,first.claim.run.id])
+        #expect(Set(plan.input.history.compactMap(\.sourceMessageID)).isSubset(of: onlyAllowed))
+        #expect(!plan.input.blocks.contains { $0.kind == .history })
         #expect(once.plan.trace.restricted && file.plan.trace.restricted)
         #expect(plan.input.attachments.isEmpty)
-        #expect(!plan.trace.omissions.isEmpty, "Show how to supply the missing material again")
         _ = try await chat.service.archive(id: f.chat.id, report: nil, deviceID: f.owner)
         await #expect(throws: (any Error).self) { try await chat.submit("New message") }
     }
@@ -262,8 +278,8 @@ extension ChatContinuityTests {
             if offset >= 6 {
                 let state = await chat.service.store.snapshot()
                 var trace = try #require(state.context.traces[sent.claim.run.id])
-                let links = try #require(trace.localHistory)
-                #expect(trace.restricted && trace.localReplayRevision == nil)
+                let links = trace.localHistory ?? [:]
+                #expect(!trace.restricted && trace.localReplayRevision == nil)
                 #expect(state.context.summaries[sent.claim.run.id] == nil && state.context.notes[sent.claim.run.id] == nil)
                 #expect(sent.plan.input.history.suffix(2).compactMap(\.sourceMessageID) == previous)
                 width = max(width, links.count)
@@ -284,14 +300,14 @@ extension ChatContinuityTests {
             previous = [sent.claim.origin, sent.claim.run.id]
         }
         print("rolling width=\(width) total=\(sizes.reduce(0, +)) elapsed=\(start.duration(to: .now))")
-        #expect(width == 1)
+        #expect(width == 0 && sizes.allSatisfy { $0 == 0 })
         let claim = try await chat.submit("继续")
         var state = try #require(try StateStore<ServerState>.readExisting(directory: f.service.host.directory))
         let live = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
         #expect(live.history.last?.sourceMessageID == previous.last)
         state.context.traces[try #require(root)] = nil
         let revoked = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
-        #expect(!revoked.history.contains { $0.sourceMessageID == previous.last })
+        #expect(revoked.history.last?.sourceMessageID == previous.last)
     }
 }
 
@@ -317,6 +333,7 @@ extension ChatContinuityTests {
         }
         for text in questions[2...5] { try await chat.reply(text) }
         let cited = try await chat.reply(questions[6])
+        try await chat.restoreLegacyParents([first.claim.run.id], for: cited.claim)
         let inherited = try await chat.reply(questions[7])
         let next = try await chat.submit(questions[8])
         let state = await chat.service.store.snapshot()
@@ -373,9 +390,11 @@ extension ChatContinuityTests {
         defer { f.cleanup() }
         let chat = ContinuityConversation(fixture: f)
         let questions = Scenario.english.questions
-        for text in questions.prefix(8) { try await chat.reply(text) }
+        let seed = try await chat.reply(questions[0])
+        for text in questions[1..<8] { try await chat.reply(text) }
         let previous = try await chat.reply(questions[8])
         let correction = try await chat.reply(questions[9])
+        try await chat.restoreLegacyParents([seed.claim.run.id,previous.claim.run.id], for: correction.claim)
         let next = try await chat.submit(questions[10])
         var state = await chat.service.store.snapshot()
         let id = correction.claim.run.id
@@ -396,8 +415,10 @@ extension ChatContinuityTests {
             try state.editMemory(.init(state.contextRevision ?? 0, .save(rule)), device: f.owner)
         }
         let questions = Scenario.match.questions
-        for text in questions.prefix(6) { try await chat.reply(text) }
+        let seed = try await chat.reply(questions[0])
+        for text in questions[1..<6] { try await chat.reply(text) }
         let cited = try await chat.reply(questions[6])
+        try await chat.restoreLegacyParents([seed.claim.run.id], for: cited.claim)
         let follow = try await chat.reply(questions[7], peer: true)
         let next = try await chat.submit(questions[8])
         let plan = try await chat.plan(next)
@@ -423,7 +444,10 @@ extension ChatContinuityTests {
         defer { f.cleanup() }
         let chat = ContinuityConversation(fixture: f)
         for text in Scenario.match.questions.prefix(6) { try await chat.reply(text) }
-        let claim = try await chat.submit("Recall 蓝杉")
+        var selected = TurnSelection(revision: await chat.service.store.snapshot().contextRevision ?? 0)
+        selected.modelID = f.model.id
+        selected.lookup = true
+        let claim = try await chat.submit("Recall 蓝杉", selection:selected)
         let state = await chat.service.store.snapshot()
         let request = try #require(state.context.requests[claim.run.id])
         let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
