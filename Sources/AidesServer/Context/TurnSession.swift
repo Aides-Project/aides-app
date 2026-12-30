@@ -1263,8 +1263,11 @@ struct TurnSession: Sendable {
                   LookupLimits.permitsRead(after: reads + 1),
                   let read = batch.firstIndex(where: { $0.op == .read_operation }),
                   batch[1 - read].op == .read_workspace,
-                  let hit = targets[1 - read]?.workspaceSource, hit.kind != .external, hit.account == nil,
-                  consulted.contains(.workspace(hit)),
+                  let hit = targets[1 - read]?.workspaceSource, consulted.contains(.workspace(hit)),
+                  // Live device files and external providers require their
+                  // own dispatch-time checks and stay in separate batches.
+                  [.message, .memory, .record, .rule, .run, .document].contains(hit.kind),
+                  hit.account == nil, hit.device == nil,
                   let location = targets[read], let input = batch[read].input else {
                 throw LookupFailure.invalidResponse
             }
