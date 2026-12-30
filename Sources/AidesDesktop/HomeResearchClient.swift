@@ -516,7 +516,7 @@ final class HomeResearchDraft {
     }
 
     func canPrepare(in workspace: Workspace) -> Bool {
-        presented && !busy && pending == nil && current(in: workspace) && page == .compose &&
+        presented && !busy && pending == nil && current(in: workspace) && workspace.acceptsCurrentInput && page == .compose &&
             review == nil && !needsSharingChoice && !delegationConflict && !localDeliveryConflict && !audienceConflict &&
             (1...20_000).contains(question.trimmed.count) &&
             (!comparing || selection(in: workspace).count == 2) &&
@@ -526,7 +526,8 @@ final class HomeResearchDraft {
 
     private func matches(_ value: HomeResearchReview, in workspace: Workspace) -> Bool {
         let proposal = value.proposal
-        guard current(in: workspace), proposal.workspaceID == lease?.workspaceID,
+        guard current(in: workspace), workspace.acceptsCurrentInput, proposal.inputPolicyVersion == AppState.currentInputPolicy,
+              proposal.workspaceID == lease?.workspaceID,
               proposal.chatID == chatID, proposal.modelID == modelID,
               !needsSharingChoice, proposal.subagents == subagents, matchesDelivery(proposal.delivery, in: workspace),
               proposal.question.utf8.elementsEqual((proposal.delivery?.question(for: .answer) ?? question.trimmed).utf8),
@@ -634,6 +635,10 @@ final class HomeResearchDraft {
             expires = expiry
         } catch {
             if self.lease == lease && presented && previewID == input.requestID {
+                guard workspace.acceptsCurrentInput else {
+                    edit(keepingSubagents: true)
+                    return
+                }
                 if delivery != nil, case ServerError.response(let status, _) = error, status == 404 || status == 405 {
                     if delivery?.separateChecks == true { requireCheckChoice() }
                     else { requireScopedHost() }
@@ -682,6 +687,9 @@ final class HomeResearchDraft {
     /// Only the device-bound request identity can release the unsent draft.
     /// Neither a matching title nor free text from a model proves acceptance.
     func recover(in workspace: Workspace) {
+        if !workspace.acceptsCurrentInput, previewID != nil || review != nil {
+            edit(keepingSubagents: true)
+        }
         if let scope, scope != searchScope(in: workspace) {
             let hadSelection = !chosen.isEmpty
             clearSources()

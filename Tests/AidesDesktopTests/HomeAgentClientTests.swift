@@ -9,6 +9,7 @@ import UserNotifications
 @MainActor
 private final class HomePeer {
     var state = HomeAgentSnapshot(workspaceID: UUID(), revision: 1)
+    var app = AppState()
     let device = UUID()
     let applicationEvents = NotificationCenter()
     let workspaceEvents = NotificationCenter()
@@ -33,6 +34,7 @@ private final class HomePeer {
     var posts = [String]()
 
     init() {
+        app.inputPolicyVersion = AppState.currentInputPolicy
         var item = HomeAgentItem(id: "private-source", version: "private-version", kind: .meeting)
         item.eligible = true
         item.expiresAt = now.addingTimeInterval(600)
@@ -65,7 +67,7 @@ private final class HomePeer {
             self.state.items[0].notificationClaimedHere = self.grant
             self.onClaim?()
             return HomeAgentClaim(granted: self.grant)
-        })
+        }, inputCurrent: { self.app.inputPolicyVersion == AppState.currentInputPolicy })
         let notices = HomeAgentNotices(permission: { self.permission }, authorize: {
             self.prompts += 1
             self.permission = "authorized"

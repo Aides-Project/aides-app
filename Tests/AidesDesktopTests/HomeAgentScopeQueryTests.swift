@@ -9,6 +9,7 @@ private final class TaskListPeer {
     let home = HomeAgentClient(events: NotificationCenter())
     let thread = UUID()
     var state = HomeAgentSnapshot(workspaceID: UUID(), revision: 7)
+    var app = AppState()
     var requests = [HomeAgentAction]()
     var reads = 0
     var hold = false
@@ -26,7 +27,8 @@ private final class TaskListPeer {
             let query = try #require(action.scopeQuery)
             self.append(query)
             return self.state
-        }, claim: { _ in throw ServerError.invalidResponse })
+        }, claim: { _ in throw ServerError.invalidResponse },
+           inputCurrent: { self.app.inputPolicyVersion == AppState.currentInputPolicy })
         home.connect(workspaceID: state.workspaceID, deviceID: UUID(), revision: state.revision,
                      api: api, notices: .disabled)
         try await wait { self.home.snapshot != nil }
@@ -61,6 +63,30 @@ private final class TaskListPeer {
 
 @MainActor
 struct HomeAgentScopeQueryTests {
+    @Test(arguments: [0, 2])
+    func olderInputSemanticsDoNotPreventExplicitTaskLists(_ version: Int) async throws {
+        let peer = TaskListPeer()
+        defer { peer.home.disconnect() }
+        peer.app.inputPolicyVersion = AppState.currentInputPolicy
+        try await peer.connect()
+        let reading = HomeAgentReading()
+        reading.draft = "List completed tasks"
+        var ask = try #require(reading.question(in: peer.state))
+        #expect(ask.inputPolicyVersion == AppState.currentInputPolicy)
+        let other = version == 0 ? nil : version
+        peer.app.inputPolicyVersion = other
+        await #expect(throws: CancellationError.self) { try await peer.home.perform(ask) }
+        try await peer.submit(.start(status: .completed, revision: 7))
+        try await peer.submit(.more(turn: 0, revision: 8))
+        peer.app.inputPolicyVersion = AppState.currentInputPolicy
+        ask.inputPolicyVersion = other
+        let decoded = try AppJSON.decoder().decode(HomeAgentAction.self, from: AppJSON.encoder().encode(ask))
+        #expect(decoded.inputPolicyVersion == other)
+        await #expect(throws: CancellationError.self) { try await peer.home.perform(decoded) }
+        #expect(peer.requests.count == 2 && peer.requests.allSatisfy { $0.question == nil })
+        #expect(reading.draft == ask.question)
+    }
+
     @Test(arguments: [WorkStatus.queued, .completed, .failed], ["zh", "en"])
     func onlyTheSelectedCommandAndLiveCursorTravel(status: WorkStatus, language: String) async throws {
         let peer = TaskListPeer()
@@ -80,7 +106,8 @@ struct HomeAgentScopeQueryTests {
             let action = try #require(peer.requests.last)
             let bytes = try AppJSON.encoder().encode(action)
             let object = try #require(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
-            #expect(Set(object.keys) == ["workspaceID", "action", "conversationID", "scopeQuery", "language"])
+            #expect(Set(object.keys) == ["workspaceID", "action", "conversationID", "scopeQuery", "language", "inputPolicyVersion"])
+            #expect(action.inputPolicyVersion == AppState.currentInputPolicy)
             #expect(action.action == .ask && action.conversationID == peer.thread && action.language == language)
             #expect(action.scopeQuery == query && action.workspaceID == current.workspaceID)
             let thread = try #require(current.conversations.first)
@@ -209,6 +236,7 @@ struct HomeAgentScopeQueryTests {
     @Test(arguments: [false, true])
     func aListWithTheSameCaptionCannotAcknowledgeAnOrdinaryDraft(_ structured: Bool) async throws {
         let peer = TaskListPeer()
+        peer.app.inputPolicyVersion = AppState.currentInputPolicy
         defer { peer.home.disconnect() }
         peer.append(.start(status: .completed, revision: 7))
         try await peer.connect()

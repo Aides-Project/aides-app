@@ -117,6 +117,7 @@ private final class LeaseServer {
 
     func baseline(_ revision: Int, generation: UUID? = nil, workspace: UUID? = nil) -> SyncBootstrap {
         var state = AppState()
+        state.inputPolicyVersion = AppState.currentInputPolicy
         state.revision = revision
         let cursor = SyncCursor(workspaceID: workspace ?? self.workspace, generation: generation ?? self.generation,
                                 position: Int64(revision))

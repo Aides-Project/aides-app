@@ -607,7 +607,7 @@ struct HomeAgentPage: View {
     private func composer(_ snapshot: HomeAgentSnapshot) -> some View {
         let destination = reading.target
         let current = reading.valid(in: snapshot)
-        let allowed = !checking && current && !sending && !reading.draft.trimmed.isEmpty
+        let allowed = !checking && current && workspace.acceptsCurrentInput && !sending && !reading.draft.trimmed.isEmpty
         return ChatComposerCard(focused: focus.isFocused) {
             if selected {
                 HStack {
@@ -620,6 +620,14 @@ struct HomeAgentPage: View {
                     Button(L10n.text("Exit reply")) { reading.overview() }.desktopLink().fixedSize()
                 }
                 .desktopUIFont(.callout)
+            }
+            if !checking, current, !workspace.acceptsCurrentInput {
+                Text(verbatim: Workspace.inputPolicyNotice)
+                    .desktopUIFont(.callout)
+                    .foregroundStyle(palette.warning)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityIdentifier("home-agent-input-policy")
             }
             let local = L10n.text("Processed locally on the workspace host")
             let singleRow = shortWindow && snapshot.modelAvailable
@@ -821,7 +829,7 @@ private extension HomeAgentPage {
 
     func submit(_ destination: HomeAgentReading.Target) {
         guard mounted, !covered, !checking, !sending, !reading.research.presented, reading.target == destination,
-              focus.field?.hasMarkedText() != true,
+              workspace.acceptsCurrentInput, focus.field?.hasMarkedText() != true,
               let snapshot = workspace.home.snapshot, let action = reading.question(in: snapshot) else { return }
         guard (action.question?.count ?? 0) <= 4096 else {
             reading.failure = L10n.text("Use 4,096 characters or fewer.")
@@ -833,7 +841,7 @@ private extension HomeAgentPage {
         reading.failure = nil
         Task {
             defer { reading.sending = false }
-            guard session == lease else { return }
+            guard session == lease, workspace.acceptsCurrentInput else { return }
             do {
                 let result = try await workspace.home.perform(action)
                 guard session == lease, let conversation = result.conversations.first(where: {

@@ -201,6 +201,7 @@ struct HomeResearchSheet: View {
             if !active { draft.close() }
         }
         .onChange(of: draft.projection(in: workspace)) { draft.recover(in: workspace) }
+        .onChange(of: workspace.acceptsCurrentInput) { draft.recover(in: workspace) }
         .onChange(of: draft.separateChecksAvailable(in: workspace)) { draft.recover(in: workspace) }
         .task(id: draft.review?.token) { await draft.expireReview() }
         .task(id: draft.detailKey(in: workspace)) {
@@ -553,6 +554,13 @@ struct HomeResearchSheet: View {
 
     private var footer: some View {
         VStack(alignment: .leading, spacing: 10) {
+            if current, draft.page == .compose, draft.pending == nil, !workspace.acceptsCurrentInput {
+                Text(verbatim: Workspace.inputPolicyNotice)
+                    .desktopUIFont(.callout)
+                    .foregroundStyle(palette.warning)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("home-research-input-policy")
+            }
             if current, draft.page == .compose, draft.review == nil, draft.pending == nil, draft.comparing,
                let scope = draft.comparisonDraft, scope.requiresCopyReview, !scope.copiesApproved,
                !showCheckChoice, !draft.localDeliveryConflict, !draft.audienceConflict, scope.previewDelivery != nil {

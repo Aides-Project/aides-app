@@ -46,6 +46,7 @@ private final class ResearchPeer {
     init(workspaceID: UUID = UUID()) throws {
         state = HomeAgentSnapshot(workspaceID: workspaceID, revision: 1)
         var app = AppState()
+        app.inputPolicyVersion = AppState.currentInputPolicy
         let connection = CloudPreviewData.save(.chatGPTSubscription, to: &app)
         _ = app.enableCloudConnection(connection)
         model = try #require(app.chatModels.first)
@@ -239,6 +240,76 @@ private final class ResearchPeer {
 
 @MainActor
 struct HomeResearchClientTests {
+    @Test(arguments: ["question", "comparison", "checks"], [0, 2])
+    func unsupportedInputKeepsTheDraftWithoutPreviewOrConfirmation(_ mode: String, _ version: Int) async throws {
+        let peer = try ResearchPeer()
+        let draft = peer.draft, workspace = peer.workspace
+        defer { workspace.home.disconnect() }
+        if mode != "question" { peer.enableComparison() }
+        if mode == "checks" { peer.state.researchSubagentVersion = ComparisonDelivery.reviewVersion }
+        try await peer.start()
+        if mode == "question" { peer.fill() }
+        else {
+            try await peer.choosePair()
+            if mode == "checks" { try peer.allowChecks() }
+        }
+        let selected = draft.selection(in: workspace)
+        let other = version == 0 ? nil : version
+        workspace.state.inputPolicyVersion = other
+        #expect(!draft.canPrepare(in: workspace))
+        await draft.prepare(in: workspace)
+        #expect(peer.previews.isEmpty && peer.comparisonInputs.isEmpty && peer.subagentInputs.isEmpty)
+        workspace.state.inputPolicyVersion = AppState.currentInputPolicy
+        await draft.prepare(in: workspace)
+        let review = try #require(draft.review)
+        #expect(review.proposal.inputPolicyVersion == AppState.currentInputPolicy)
+        workspace.state.inputPolicyVersion = other
+        #expect(!draft.canConfirm(review, in: workspace))
+        await draft.confirm(review, in: workspace)
+        draft.recover(in: workspace)
+        #expect(draft.review == nil && draft.question == peer.question && draft.pending == nil)
+        #expect(draft.selection(in: workspace) == selected && peer.reader.draft == "Private Home draft D7")
+        workspace.state.inputPolicyVersion = AppState.currentInputPolicy
+        await draft.confirm(review, in: workspace)
+        #expect(peer.confirmations.isEmpty && peer.comparisonReceipts.isEmpty && peer.subagentReceipts.isEmpty)
+        #expect(draft.canPrepare(in: workspace))
+    }
+
+    @Test func losingInputSupportCannotHideAReceiptOrBlockCancellation() async throws {
+        let peer = try ResearchPeer()
+        let draft = peer.draft, workspace = peer.workspace
+        defer { workspace.home.disconnect() }
+        try await peer.start()
+        let review = try await peer.prepare()
+        await draft.confirm(review, in: workspace)
+        workspace.state.inputPolicyVersion = nil
+        await draft.check(in: workspace)
+        let job = try #require(draft.selected(in: workspace))
+        await draft.loadDetail(in: workspace)
+        #expect(draft.report(in: workspace)?.summary == job)
+        await draft.cancel(job.reference, in: workspace)
+        #expect(draft.selected(in: workspace)?.status == .cancelled)
+        #expect(peer.confirmations == [review] && peer.cancellations == [job.reference])
+    }
+
+    @Test func latePreviewCannotReopenAfterPolicyWithdrawal() async throws {
+        let peer = try ResearchPeer()
+        let draft = peer.draft, workspace = peer.workspace
+        defer { workspace.home.disconnect() }
+        try await peer.start()
+        peer.fill()
+        peer.pausePreview = true
+        let pending = Task { await draft.prepare(in: workspace) }
+        try await peer.waitFor { peer.delayedPreview != nil }
+        workspace.state.inputPolicyVersion = nil
+        draft.recover(in: workspace)
+        workspace.state.inputPolicyVersion = AppState.currentInputPolicy
+        peer.delayedPreview?.resume()
+        await pending.value
+        #expect(draft.review == nil && draft.question == peer.question && draft.canPrepare(in: workspace))
+        #expect(peer.previews.count == 1 && peer.confirmations.isEmpty)
+    }
+
     @Test(arguments: ["password: synthetic-only", "synthetic medical record", "虚构病历"])
     func protectedTextNeverEntersAResearchPreview(_ question: String) async throws {
         let peer = try ResearchPeer()

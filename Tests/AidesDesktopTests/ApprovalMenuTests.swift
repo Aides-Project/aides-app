@@ -170,6 +170,7 @@ extension ApprovalMenuTests {
         let model = ModelProfile(name: "Synthetic", kind: .mock, endpoint: "", model: "context-fixture")
         var state = AppState()
         state.models = [model]
+        state.inputPolicyVersion = AppState.currentInputPolicy
         state.chats = [chat]
         let peer = ApprovalPeer(state: state, reject: scenario == .draftConflict)
         ApprovalTransport.peers[device] = peer

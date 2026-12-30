@@ -897,6 +897,14 @@ struct WorkspaceView: View {
     ) async {
         let revision = workspace.workspaceResetRevision
         let selection = workspace.turnSelections[pendingChat.id]
+        guard workspace.acceptsInput(approval.whole?.choice ?? selection) else {
+            workspace.error = Workspace.inputPolicyNotice
+            return
+        }
+        guard !workspace.hasChange(in: pendingChat.id), approval.changeChoice == nil else {
+            workspace.error = WorkspaceLookup.unavailableRequest
+            return
+        }
         let baseline = ChatReviewBaseline(selection)
         let protection = comparisonGuards[pendingChat.id] ?? ComparisonDraftGuard()
         let reviewed = protection.active || approval.shared != nil || approval.agentTools != nil

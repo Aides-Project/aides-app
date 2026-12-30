@@ -90,7 +90,8 @@ struct HomeScopeCorrectionClientTests {
         let request = try #require(peer.requests.first)
         let payload = try JSONSerialization.jsonObject(with: AppJSON.encoder().encode(request))
         let keys = try #require(payload as? [String: Any]).keys
-        #expect(Set(keys) == ["action", "workspaceID", "conversationID", "language", "scopeEdit"])
+        #expect(Set(keys) == ["action", "workspaceID", "conversationID", "language", "scopeEdit", "inputPolicyVersion"])
+        #expect(request.inputPolicyVersion == AppState.currentInputPolicy)
         #expect(request.action == .ask && request.conversationID == peer.thread && request.workspaceID == id)
         #expect(request.scopeEdit == edit && request.language == language)
         peer.reply?.resume(returning: peer.result(revision: 6, question: expected))

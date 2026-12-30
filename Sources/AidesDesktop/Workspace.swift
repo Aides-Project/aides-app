@@ -20,6 +20,26 @@ struct ChatSubmissionApproval: Equatable {
 @Observable
 final class Workspace {
     var state = AppState()
+    var acceptsCurrentInput: Bool { state.inputPolicyVersion == AppState.currentInputPolicy }
+
+    static var inputPolicyNotice: String {
+        ccText("Not sent. Your draft is saved. This host version can’t verify your choices. Update the host before sending.",
+               "未发送，草稿已保留。当前主机版本不支持核对本次选择。请更新主机后再发送。")
+    }
+
+    /// The only legacy exception is the dedicated, fail-closed route that
+    /// excludes history, other sources and operations. Never infer it.
+    func acceptsInput(_ selection: TurnSelection?) -> Bool {
+        if acceptsCurrentInput { return true }
+        return state.inputPolicyVersion == nil && selection?.messageOnly == true &&
+            selection?.compatibleWithMessageOnly == true
+    }
+
+    private func checkInput(_ selection: TurnSelection?) throws {
+        guard acceptsInput(selection) else {
+            throw ServerError.response(status: 409, message: Self.inputPolicyNotice)
+        }
+    }
     let home = HomeAgentClient()
     @ObservationIgnored private var hostSupportsHome = false
     let sourceRevocations = ChatSourceRevocations()
@@ -709,7 +729,7 @@ final class Workspace {
         #endif
         if systemNotices { notices = .system }
         home.connect(workspaceID: workspaceID, deviceID: deviceID, revision: state.revision,
-                     api: .server(client), notices: notices)
+                     api: .server(client, inputCurrent: { [weak self] in self?.acceptsCurrentInput == true }), notices: notices)
         if systemNotices { RecordNotifications.shared.homeConnected(self) }
     }
 
@@ -1486,6 +1506,9 @@ final class Workspace {
                 throw ServerError.response(status: 409, message: WorkspaceLookup.unavailableRequest)
             }
         }
+        // Options, grant proof and previous receipt checks may all suspend.
+        // Re-read the live snapshot immediately before handing off the body.
+        try checkInput(body.selection)
         let needsReceipt = comparison != nil || whole != nil || shared != nil || agentTools != nil || changeChoice != nil
         pendingSends[id] = PendingSend(attempt: attempt, comparison: needsReceipt,
             retainedDraftDigest: comparison?.hasWithheld == true ? comparison?.originalDigest : nil,
@@ -1662,6 +1685,7 @@ final class Workspace {
             let id = target.chatID
             let message = text.trimmed
             let changed = ServerError.response(status:409, message:L10n.text("Review the active task and send again."))
+            try checkInput(nil)
             guard target.allows(mode), pendingSubmission(in: id) == nil, pendingFollowUps[id]?.id == retryID,
                   !message.isEmpty, let device = session.credential?.deviceID,
                   let chat = state.chats.first(where: { $0.id == id }),
@@ -1701,6 +1725,7 @@ final class Workspace {
                 homeDraft?.pending = attempt.id
             }
             try checkProcessing(route: target.route, thisMacOnly: thisMacOnly)
+            try checkInput(nil)
             let body = target.request(attempt.id, mode:mode, text:message, review:review)
             pendingFollowUps[id] = attempt
             do {
@@ -1755,6 +1780,7 @@ final class Workspace {
             let thisMacOnly = approval?.thisMacOnly == true
             try checkProcessing(route: route, thisMacOnly: thisMacOnly)
             let staged = turnSelections[source]
+            try checkInput(approval?.whole?.choice ?? staged)
             if try checkChange(in: chatID, from: source, choice: approval?.changeChoice,
                                selection: staged, route: route) != nil {
                 guard !message.trimmed.isEmpty, attachments.isEmpty, approval?.draft == nil,
@@ -1856,6 +1882,7 @@ final class Workspace {
             if selection?.limitedToMessage == true, files.targets[source] != nil {
                 throw ChatModelProblem.changed
             }
+            try checkInput(sending)
             try await submitMessage(in: chatID, from: source,
                 MessageRequest(
                     // A legacy server ignores sensitiveReply. It must see no
@@ -2083,6 +2110,7 @@ private struct ChatModelSelection: Encodable {
 }
 
 private struct MessageRequest: Encodable {
+    let inputPolicyVersion = AppState.currentInputPolicy
     var requestID: UUID? = nil
     let text: String
     let modelID: UUID

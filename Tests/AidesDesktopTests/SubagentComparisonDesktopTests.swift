@@ -444,6 +444,7 @@ struct SubagentComparisonDesktopTests {
 
     init(newChat: Bool, local: Bool) throws {
         var initial = AppState()
+        initial.inputPolicyVersion = AppState.currentInputPolicy
         let profile: ModelProfile
         if local {
             profile = ModelProfile(name: "Synthetic local", kind: .mlx, endpoint: "", model: "fixture", downloadAvailable: true)

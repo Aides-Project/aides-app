@@ -99,7 +99,7 @@ extension Workspace {
 
     func offersChange(hit: WorkspaceSearchHit, target: ChatTurnTarget, options: ContextOptions) -> Bool {
         let source = hit.source
-        return options.areaChangeVersion == 1 && options.supportsWorkspaceSearch == true &&
+        return acceptsCurrentInput && options.areaChangeVersion == 1 && options.supportsWorkspaceSearch == true &&
             hit.areaChangeAction?.supports(source.kind) == true && source.workspace == target.workspaceID &&
             (target.route.kind.isLocal || !source.localOnly) && source.intervalOnly == nil &&
             source.confirmedChatStart == nil && WorkspaceLookup.wellFormed(source) &&
