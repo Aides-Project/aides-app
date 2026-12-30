@@ -12,6 +12,8 @@ private final class HomeEnvelopeTransport: URLProtocol, @unchecked Sendable {
         let status: Int
         let response: Data
         var posts: [(path: String, body: Data)] = []
+        var acceptedPolicy: Int?
+        var declined = 0
     }
 
     static let exchange = Mutex(Exchange(status: 500, response: Data()))
@@ -28,6 +30,18 @@ private final class HomeEnvelopeTransport: URLProtocol, @unchecked Sendable {
         }
         let (status, data) = Self.exchange.withLock { state in
             state.posts.append((url.path, body))
+            // Both versions understand the envelope. The simulated v1 peer
+            // must check the proposal even when nested in a confirmation.
+            if let version = state.acceptedPolicy {
+                guard let root = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+                      let input = root["explicitInput"] as? [String: Any] else { return (400, Data()) }
+                let proposal = input["proposal"] as? [String: Any] ?? input
+                guard let sent = proposal["inputPolicyVersion"] as? Int else { return (400, Data()) }
+                if sent != version {
+                    state.declined += 1
+                    return (409, Data())
+                }
+            }
             return (state.status, state.response)
         }
         guard let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil,
@@ -63,7 +77,8 @@ struct HomeExplicitEnvelopeTests {
     private let workspace = UUID()
     private let device = UUID()
 
-    private func withServer(_ run: @MainActor (HomeAgentAPI) async throws -> Void) async throws {
+    private func withServer(attaching desktop: Workspace? = nil,
+                            _ run: @MainActor (HomeAgentAPI) async throws -> Void) async throws {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [HomeEnvelopeTransport.self]
         config.urlCredentialStorage = nil
@@ -73,6 +88,11 @@ struct HomeExplicitEnvelopeTests {
         try await ServerClient.$testSession.withValue(session) {
             let client = try ServerClient(endpoint: ServerEndpoint("http://127.0.0.1:53127"),
                                           credential: .init(token: "synthetic", deviceID: device))
+            if let desktop {
+                var lease = client
+                lease.requests = ConnectionRequests(revoked: {})
+                desktop.previewPeer(lease, cursor: .init(workspaceID: workspace, generation: UUID(), position: 0))
+            }
             try await run(.server(client, inputCurrent: { true }))
         }
     }
@@ -116,7 +136,7 @@ struct HomeExplicitEnvelopeTests {
             var ask = HomeAgentAction(workspaceID: workspace, action: .ask)
             ask.conversationID = UUID()
             ask.language = "zh"
-            ask.question = "仅本机。\nDo not delegate. Cafe\u{301}."
+            ask.question = "仅本机。\nDo not delegate. Cafe\u{301}.\n诊断构建失败。"
             #expect(ask.inputPolicyVersion == AppState.currentInputPolicy)
             try await check("action", ask, reply: snapshot, send: api.action)
 
@@ -142,6 +162,70 @@ struct HomeExplicitEnvelopeTests {
         }
     }
 
+    @Test(arguments: [false, true])
+    func versionOneRefusalAtTheSameAddressKeepsTheQuestion(_ atConfirmation: Bool) async throws {
+        let desktop = Workspace(preview: true)
+        defer { desktop.home.disconnect() }
+        var state = AppState()
+        state.inputPolicyVersion = AppState.currentInputPolicy
+        let connection = CloudPreviewData.save(.chatGPTSubscription, to: &state)
+        _ = state.enableCloudConnection(connection)
+        let model = try #require(state.chatModels.first)
+        let route = try #require(state.researchRoute(model.id))
+        let chat = Chat(title: "Harbor", role: .task)
+        state.chats = [chat]
+        desktop.state = state
+        let text = "诊断 Cafe\u{301} 为什么无法启动。"
+        try await withServer(attaching: desktop) { server in
+            let api = try #require(server.research)
+            var snapshot = HomeAgentSnapshot(workspaceID: workspace, revision: 1)
+            snapshot.research = []
+            let research = HomeResearchAPI(preview: { proposal in
+                let review = HomeResearchReview(proposal: proposal, token: UUID(), chatTitle: chat.title,
+                    route: route, contextRevision: 8, preferenceRevision: state.settings.preferenceRevision)
+                let bytes = try AppJSON.encoder().encode(review)
+                HomeEnvelopeTransport.exchange.withLock {
+                    $0 = .init(status: 200, response: bytes, acceptedPolicy: atConfirmation ? AppState.currentInputPolicy : 1)
+                }
+                return try await api.preview(proposal)
+            }, confirm: api.confirm, detail: api.detail, cancel: api.cancel)
+            desktop.home.connect(workspaceID: workspace, deviceID: device, revision: snapshot.revision,
+                api: .init(fetch: { snapshot }, action: server.action, claim: server.claim, research: research),
+                notices: .disabled)
+            for _ in 0..<200 where desktop.home.snapshot == nil { try await Task.sleep(for: .milliseconds(5)) }
+            let draft = HomeResearchDraft()
+            draft.show(in: desktop)
+            draft.chatID = chat.id
+            draft.modelID = model.id
+            draft.question = text
+            try #require(draft.canPrepare(in: desktop))
+            await draft.prepare(in: desktop)
+            if atConfirmation {
+                let review = try #require(draft.review)
+                try #require(draft.canConfirm(review, in: desktop))
+                HomeEnvelopeTransport.exchange.withLock { $0.acceptedPolicy = 1 }
+                await draft.confirm(review, in: desktop)
+                await draft.confirm(review, in: desktop)
+            }
+            let exchange = HomeEnvelopeTransport.exchange.withLock { $0 }
+            let expected = atConfirmation ? ["preview", "confirm"] : ["preview"]
+            #expect(exchange.posts.map(\.path) == expected.map { "/api/v1/home/research/" + $0 })
+            #expect(exchange.declined == 1)
+            for post in exchange.posts {
+                let root = try #require(try JSONSerialization.jsonObject(with: post.body) as? [String: Any])
+                try #require(Set(root.keys) == ["explicitInput"])
+                let input = try #require(root["explicitInput"] as? [String: Any])
+                let proposal = input["proposal"] as? [String: Any] ?? input
+                #expect(proposal["inputPolicyVersion"] as? Int == AppState.currentInputPolicy)
+                let sent = try #require(proposal["question"] as? String)
+                #expect(sent.utf8.elementsEqual(text.utf8))
+            }
+            #expect(draft.failure != nil && draft.review == nil && draft.pending == nil)
+            #expect(draft.question.utf8.elementsEqual(text.utf8) && draft.canPrepare(in: desktop))
+            #expect(desktop.home.snapshot?.research?.isEmpty == true)
+        }
+    }
+
     @Test func researchPreviewAndConfirmationUseTheSameExplicitBoundary() async throws {
         var app = AppState()
         let connection = CloudPreviewData.save(.chatGPTSubscription, to: &app)
@@ -164,7 +248,7 @@ struct HomeExplicitEnvelopeTests {
 
             for mode in ["question", "compare", "automatic", "separate"] {
                 let materials = mode == "question" ? nil : sources
-                let question = "Compare the amounts.\n只给主答。"
+                let question = "Compare the amounts in the medical records.\n只给主答。"
                 let path: String
                 let preview: @MainActor (HomeResearchProposal) async throws -> HomeResearchReview
                 let confirm: @MainActor (HomeResearchReview) async throws -> HomeResearchSummary

@@ -7,7 +7,7 @@ import Testing
 struct ChatRoutesTests {
     private let home = ChatRequest(id: UUID(), title: "Review", projectID: nil, areaID: nil)
 
-    @Test(arguments: ["ordinary", "message", "selection", "upload", "sensitive", "credential"])
+    @Test(arguments: ["ordinary", "literal", "message", "selection", "upload", "sensitive", "credential"])
     func creationNeverCarriesAnUnsubmittedDraft(_ source: String) async throws {
         let draft = Chat(title: "", role: .task, projectID: UUID(), areaID: UUID())
         var selection: TurnSelection?
@@ -20,7 +20,8 @@ struct ChatRoutesTests {
             selection = TurnSelection(revision: 2)
             selection?.selectedOnly = true
             selection?.documents = [UUID()]
-        case "sensitive": text += "\nMedical record"
+        case "literal": text += "\nMedical record\n诊断：测试"
+        case "sensitive": text += "\n身份证号 123456789012345678"
         case "credential": text += "\npassword: EXAMPLE-CODE"
         default: break
         }
@@ -29,7 +30,8 @@ struct ChatRoutesTests {
         let encoded = try AppJSON.encoder().encode(request)
         let body = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
         #expect(!String(decoding: encoded, as: UTF8.self).contains("DRIFT48"))
-        #expect(body["automaticallyTitle"] as? Bool == (source == "ordinary"))
+        #expect(body["automaticallyTitle"] as? Bool == (source == "ordinary" || source == "literal"))
+        #expect(!String(decoding: encoded, as: UTF8.self).contains("123456789012345678"))
         let title = try #require(body["title"] as? String)
         // Creating a chat and submitting its first turn are two writes.
         // This is the entire remote object if submission fails or is cancelled.

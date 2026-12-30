@@ -240,7 +240,7 @@ private final class ResearchPeer {
 
 @MainActor
 struct HomeResearchClientTests {
-    @Test(arguments: ["question", "comparison", "checks"], [0, 2])
+    @Test(arguments: ["question", "comparison", "checks"], [0, 1, AppState.currentInputPolicy + 1])
     func unsupportedInputKeepsTheDraftWithoutPreviewOrConfirmation(_ mode: String, _ version: Int) async throws {
         let peer = try ResearchPeer()
         let draft = peer.draft, workspace = peer.workspace
@@ -310,7 +310,7 @@ struct HomeResearchClientTests {
         #expect(peer.previews.count == 1 && peer.confirmations.isEmpty)
     }
 
-    @Test(arguments: ["password: synthetic-only", "synthetic medical record", "虚构病历"])
+    @Test(arguments: ["password: synthetic-only", "passport number: AA1234567", "护照号：AB1234567"])
     func protectedTextNeverEntersAResearchPreview(_ question: String) async throws {
         let peer = try ResearchPeer()
         defer { peer.workspace.home.disconnect() }
@@ -320,6 +320,93 @@ struct HomeResearchClientTests {
         await peer.draft.prepare(in: peer.workspace)
         #expect(peer.draft.failure != nil && peer.draft.review == nil && peer.draft.question == question)
         #expect(peer.previews.isEmpty && peer.confirmations.isEmpty)
+    }
+
+    @Test(arguments: ["synthetic medical record", "虚构病历", "诊断 Xcode 启动失败，核对检查报告", "诊断：构建失败"])
+    func freeTextKeepsTheChosenRouteAndRequiresASeparateConfirmation(_ text: String) async throws {
+        let peer = try ResearchPeer()
+        let draft = peer.draft, workspace = peer.workspace
+        defer { workspace.home.disconnect() }
+        peer.enableComparison(first: text)
+        try await peer.start()
+        peer.fill()
+        draft.question = text
+        await draft.prepare(in: workspace)
+        let first = try #require(draft.review)
+        #expect(first.proposal.question.utf8.elementsEqual(text.utf8))
+        #expect(first.proposal.inputPolicyVersion == AppState.currentInputPolicy)
+        #expect(first.materials == nil && peer.previews == [first.proposal] && peer.confirmations.isEmpty)
+        draft.edit()
+        draft.setComparing(true, in: workspace)
+        draft.query = text
+        await draft.search(in: workspace)
+        #expect(peer.searches.map(\.query) == [text])
+        try #require(draft.candidates(in: workspace) == peer.materials)
+        let selected = Array(peer.materials.prefix(2))
+        for material in selected { draft.toggle(material, in: workspace) }
+        await draft.prepare(in: workspace)
+        let comparison = try #require(draft.review)
+        #expect(comparison.proposal.question.utf8.elementsEqual(text.utf8))
+        #expect(comparison.materials == selected && comparison.proposal.sources == selected.map(\.source))
+        #expect(comparison.route == first.route && peer.comparisonInputs == [comparison.proposal])
+        await draft.confirm(first, in: workspace)
+        #expect(peer.confirmations.isEmpty && peer.comparisonReceipts.isEmpty)
+        await draft.confirm(comparison, in: workspace)
+        #expect(peer.comparisonReceipts == [comparison] && peer.subagentReceipts.isEmpty)
+        #expect(draft.selected(in: workspace)?.reference.requestID == comparison.proposal.requestID)
+    }
+
+    @Test(arguments: ["password: synthetic-only", "passport number: AA1234567", "诊断时发现验证码 456789"])
+    func protectedSearchTermsAndReturnedOriginalsStayOutOfReviews(_ text: String) async throws {
+        let peer = try ResearchPeer()
+        let draft = peer.draft, workspace = peer.workspace
+        defer { workspace.home.disconnect() }
+        peer.enableComparison(first: text)
+        try await peer.start()
+        peer.fill()
+        draft.setComparing(true, in: workspace)
+        draft.query = text
+        await draft.search(in: workspace)
+        #expect(peer.searches.isEmpty && draft.failure != nil)
+        draft.query = "tide"
+        await draft.search(in: workspace)
+        #expect(peer.searches.map(\.query) == ["tide"])
+        #expect(draft.candidates(in: workspace).isEmpty && draft.failure != nil)
+        for material in peer.materials.prefix(2) { draft.toggle(material, in: workspace) }
+        await draft.prepare(in: workspace)
+        #expect(!draft.canPrepare(in: workspace) && draft.review == nil && draft.selection(in: workspace).isEmpty)
+        #expect(peer.previews.isEmpty && peer.comparisonInputs.isEmpty && peer.subagentInputs.isEmpty)
+    }
+
+    @Test(arguments: ["password", "passport number"], [ComparisonDelivery.Role.first, .second, .answer])
+    func joiningSelectedPartsNeverCreatesAnUncheckedField(_ field: String, _ role: ComparisonDelivery.Role) async throws {
+        let peer = try ResearchPeer()
+        let draft = peer.draft, workspace = peer.workspace
+        defer { workspace.home.disconnect() }
+        peer.enableComparison()
+        peer.state.researchSubagentVersion = ComparisonDelivery.reviewVersion
+        try await peer.start()
+        try await peer.choosePair()
+        draft.question = "\(field)\n分隔行\n: AB1234567"
+        draft.setSubagents(true, in: workspace)
+        var scope = try #require(draft.comparisonDraft)
+        switch role {
+        case .first: scope.choices = [.firstAndMain, .main, .firstAndMain]
+        case .second: scope.choices = [.secondAndMain, .main, .secondAndMain]
+        case .answer: scope.choices = [.main, .withheld, .main]
+        case .planning:
+            Issue.record("Planning never receives a question segment")
+            return
+        }
+        let delivery = try #require(scope.delivery)
+        try #require(ModelContent.classify(draft.question) == .ordinary)
+        try #require(delivery.conditions.allSatisfy { ModelContent.classify($0.text) == .ordinary })
+        try #require(ModelContent.classify(delivery.question(for: role)) != .ordinary)
+        draft.updateComparisonDraft(scope, id: draft.sharingID, in: workspace)
+        try #require(draft.canPrepare(in: workspace))
+        await draft.prepare(in: workspace)
+        #expect(draft.failure != nil && draft.review == nil && draft.question == scope.question)
+        #expect(peer.previews.isEmpty && peer.comparisonInputs.isEmpty && peer.subagentInputs.isEmpty)
     }
 
     @Test(arguments: [false, true])
@@ -587,7 +674,8 @@ struct HomeResearchClientTests {
 
     @Test(arguments: ["standalone", "direct", "team"], [
         "补充只给第一位助手看。", "This note is for the first reviewer only.",
-        "只在本地模型处理下列信息，不要请求云模型。", "Do not use subtasks.", "Compare the two tides."
+        "只在本地模型处理下列信息，不要请求云模型。", "Do not use subtasks.", "Compare the two tides.",
+        "比较两份检查报告。", "Explain the diagnosis in English."
     ])
     func previewFollowsTheSelectedRouteAndRecipients(_ mode: String, _ note: String) async throws {
         let peer = try ResearchPeer()
@@ -635,12 +723,12 @@ struct HomeResearchClientTests {
         #expect(peer.confirmations.isEmpty && peer.comparisonReceipts.isEmpty && peer.subagentReceipts.isEmpty)
     }
 
-    @Test(arguments: [false, true])
-    func sourceLocalOnlyComesFromTheVerifiedSource(_ localOnly: Bool) async throws {
+    @Test(arguments: [false, true], ["Only use a local model for this request.", "诊断构建失败"])
+    func sourceLocalOnlyComesFromTheVerifiedSource(_ localOnly: Bool, _ text: String) async throws {
         let peer = try ResearchPeer()
         let draft = peer.draft, workspace = peer.workspace
         defer { workspace.home.disconnect() }
-        peer.enableComparison(first: "Only use a local model for this request.", localOnly: localOnly)
+        peer.enableComparison(first: text, localOnly: localOnly)
         try await peer.start()
         peer.fill()
         draft.setComparing(true, in: workspace)

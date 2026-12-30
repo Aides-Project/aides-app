@@ -11,7 +11,7 @@ extension MessageLocationTests {
         case untouched, lookup, noTeamSupport, disableTeam, disableLookup, messageOnly, leaveMessageOnly
     }
 
-    @Test(arguments: LocalLookupChoice.allCases, ["请查找资料，再请两位助手核对。", "不要查找，也不用助手。"])
+    @Test(arguments: LocalLookupChoice.allCases, ["请查找资料，再请两位助手核对。", "不要查找，也不用助手。", "诊断编译失败，说明检查报告。"])
     func localLookupSubmission(_ choice: LocalLookupChoice, text: String) async throws {
         let peer = try FollowWindowPeer()
         defer { peer.close() }
@@ -70,7 +70,7 @@ extension MessageLocationTests {
             if choice == .lookup {
                 // Losing input-policy support never substitutes plain text
                 // or silently clears an explicitly staged lookup.
-                for version in [nil, 0, 2] as [Int?] {
+                for version in Self.incompatibleInputPolicies {
                     workspace.state.inputPolicyVersion = version
                     peer.state.inputPolicyVersion = version
                     #expect(await !workspace.send(text, in: id, modelID: peer.model.id, approveCloud: false))
@@ -94,7 +94,7 @@ extension MessageLocationTests {
                 let selection: TurnSelection?
             }
             let body = try AppJSON.decoder().decode(Body.self, from: data)
-            #expect(body.inputPolicyVersion == 1 && body.text.utf8.elementsEqual(text.utf8))
+            #expect(body.inputPolicyVersion == AppState.currentInputPolicy && body.text.utf8.elementsEqual(text.utf8))
             #expect(body.expectedRoute == target.route && !body.approveCloud)
             if lookup {
                 var expected = base

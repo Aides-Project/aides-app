@@ -206,7 +206,7 @@ extension MessageLocationTests {
         }
     }
 
-    @Test(arguments: [1, 3], [true, false])
+    @Test(arguments: [1, 2, AgentToolOffer.currentVersion + 1], [true, false])
     func agentToolOfferChangesCannotAuthorizeAnOldSelection(_ version: Int, browse: Bool) async throws {
         try await withToolHost { workspace, peer, target, initial, offer, proofs in
             let id = peer.chat.id
@@ -231,7 +231,7 @@ extension MessageLocationTests {
             if let grant = selection.chatBrowse {
                 options.chatBrowse = other
                 old.chatBrowse = ChatBrowseGrant(offer: other, chats: grant.chats, reviewer: grant.reviewer)
-                if version == 1 { #expect(old.chatBrowse?.valid == true) }
+                if version < AgentToolOffer.currentVersion { #expect(old.chatBrowse?.valid == true) }
             } else {
                 options.agentTools = other
                 old.agentTools = AgentToolGrant(offer: other, web: true, terminal: false)

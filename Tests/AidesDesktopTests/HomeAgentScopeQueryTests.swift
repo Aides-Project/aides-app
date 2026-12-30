@@ -63,7 +63,7 @@ private final class TaskListPeer {
 
 @MainActor
 struct HomeAgentScopeQueryTests {
-    @Test(arguments: [0, 2])
+    @Test(arguments: [0, 1, AppState.currentInputPolicy + 1])
     func olderInputSemanticsDoNotPreventExplicitTaskLists(_ version: Int) async throws {
         let peer = TaskListPeer()
         defer { peer.home.disconnect() }
