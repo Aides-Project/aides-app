@@ -612,6 +612,21 @@ struct AgentToolReplayTests {
         }
     }
 
+    @Test func failedNativeOpenKeepsTheApprovedCallAndNoPageData() async throws {
+        let attempt = #"{"action":"open_url","url":"https://example.org/unavailable","offset":0}"#
+        let story = Story(route: .api, ask: "Read the sample.", web: true, terminal: false,
+                          scripts: [attempt, "Could not verify."])
+        try await check(story) { report, bodies in
+            try #require(report.stage == "complete" && bodies.count == 2)
+            #expect(report.actions == ["open_url"])
+            let frame = try Self.wire(bodies[1])
+            try Self.verifyPair(frame, id: "call_000", name: "open_url",
+                                arguments: .object(["url": .string("https://example.org/unavailable"), "offset": .number(0)]),
+                                marker: "URL denied")
+            #expect(!bodies[1].contains("indigo") && !bodies[1].contains("endOfPage"))
+        }
+    }
+
     @Test func nativeReplayCannotReuseCallOrChooseAnUnissuedCursor() async throws {
         let search = #"[{"type":"function_call","call_id":"call_first","status":"completed","name":"search_web","arguments":"{\"query\":\"palette\"}"}]"#
         let wrong = #"[{"type":"function_call","call_id":"call_next","status":"completed","name":"open_url","arguments":"{\"url\":\"https://example.org/synthetic\",\"offset\":15}"}]"#

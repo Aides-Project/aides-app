@@ -75,7 +75,10 @@ extension AgentToolSession {
         case .write: return false
         case .start: return receipt.command == action.value
         case .search: return receipt.query == action.value
-        case .open: return receipt.url != nil
+        case .open:
+            // The approved public target belongs to this call even on a
+            // transport failure. Never replay an undisclosed response.
+            return receipt.url != nil || receipt.error != nil
         case .read, .stop, .result: return true
         }
     }

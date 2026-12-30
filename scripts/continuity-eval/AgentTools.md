@@ -114,7 +114,7 @@ The script verifies all captured request and proposal digests. A successful proc
 
 ## Explicit integration controls
 
-These two Swift tests are independent of `run`, require separate opt-ins and use fixed simulated subscription replies. Neither accepts a case file, model text, custom commands or a URL from the reviewer. Run from the matching isolated package root. The terminal helper requires the matching `AidesServer` executable alongside the build's test bundle.
+These Swift checks are independent of `run`, require separate opt-ins and use fixed simulated model responses. The terminal controls exercise both the native API and the subscription message route. None accepts a case file, model text, custom commands or a URL from the reviewer. Run from the matching isolated package root. The terminal helper requires the matching `AidesServer` executable alongside the build's test bundle.
 
 The **terminal control** starts a real session in a fresh temporary directory. Only a fixed shell string using `printf` and `read` is accepted. The input is fixed to `teal` and a newline. The test checks for the returned marker in the next model requests and stops the session.
 
