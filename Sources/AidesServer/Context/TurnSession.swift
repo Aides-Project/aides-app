@@ -1332,7 +1332,7 @@ struct TurnSession: Sendable {
         }
         self = updated
         return .init(answer: batch.isEmpty, duplicateOnly: duplicateOnly, gained: gained, adjusted: adjusted,
-                     verified: verifiedCount, missing: missingCount, methodHasOtherTargets: false)
+                     verified: verifiedCount, missing: missingCount, openDiscovery: request.basis?.defaultTools == true)
     }
 
     mutating func fallback(after failure: LookupFailure? = nil, latest: @Sendable () async -> ServerState) async throws {

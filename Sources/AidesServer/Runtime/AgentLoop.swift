@@ -9,7 +9,7 @@ struct BatchObservation: Sendable {
     let adjusted: Bool
     let verified: Int
     let missing: Int
-    var methodHasOtherTargets = false
+    var openDiscovery = false
 }
 
 struct LookupClock: Sendable {
@@ -65,10 +65,11 @@ struct AgentLoop: Codable, Sendable {
             return missing > 0 ? .gap : .ready
         }
         misses = facts.gained ? 0 : misses + 1
-        // A method prerequisite contributes no business evidence. The
-        // first successful read after it need not cover every requested target.
+        // A directory or locator is not evidence. Resolving that gap says
+        // nothing about other targets in an open directory. Let the model
+        // stop or use its remaining calls. Closed plans keep their old stop.
         finished = facts.duplicateOnly || misses >= 2 ||
-            (hadGap && facts.gained && missing == 0 && !facts.methodHasOtherTargets)
+            (hadGap && facts.gained && missing == 0 && !facts.openDiscovery)
         if facts.adjusted { return .adjusted }
         return missing > 0 || !facts.gained ? .gap : .verified
     }

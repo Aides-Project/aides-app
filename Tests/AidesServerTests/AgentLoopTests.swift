@@ -45,6 +45,23 @@ struct AgentLoopTests {
         #expect(next(4) == .answer)
     }
 
+    @Test func openingOneResultDoesNotCompleteAnOpenDirectorySearch() throws {
+        var loop = AgentLoop()
+        _ = loop.observe(.init(answer: false, duplicateOnly: false, gained: true,
+                               adjusted: false, verified: 0, missing: 1, openDiscovery: true))
+        loop = try AppJSON.decoder().decode(AgentLoop.self, from: AppJSON.encoder().encode(loop))
+        _ = loop.observe(.init(answer: false, duplicateOnly: false, gained: true,
+                               adjusted: false, verified: 1, missing: 0, openDiscovery: true))
+        #expect(!loop.finished)
+        let now = ContinuousClock.now
+        #expect(loop.next(eligible: true, consumed: 2, reads: 2, now: now, deadline: now + .seconds(1)) ==
+                .lookup(until: now + .seconds(1)))
+        #expect(loop.next(eligible: true, consumed: 3, reads: 2, now: now, deadline: now + .seconds(1)) == .answer)
+        _ = loop.observe(.init(answer: true, duplicateOnly: false, gained: false,
+                               adjusted: false, verified: 1, missing: 0, openDiscovery: true))
+        #expect(loop.finished)
+    }
+
     @Test func absenceIsNotEvidenceAndFallbackCannotResetTheLoop() {
         var loop = AgentLoop()
         let gap = BatchObservation(answer: false, duplicateOnly: false, gained: false, adjusted: false,
