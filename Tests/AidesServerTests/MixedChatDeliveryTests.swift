@@ -13,8 +13,11 @@ struct MixedChatDeliveryTests {
         case local, cloud, text, forged, truncatedHeader, truncatedBody, bareChart, conflict, plainConflict
         case noSum, noSumForged, noSumHeader, noSumBody
         case localChinese, localRephrased, localTruncated
+        case localSelectedOnly, cloudSelectedOnly, oversizedSelection
 
-        var usesMLX: Bool { [.local, .localChinese, .localRephrased, .localTruncated].contains(self) }
+        var selectedOnly: Bool { [.localSelectedOnly, .cloudSelectedOnly, .oversizedSelection].contains(self) }
+
+        var usesMLX: Bool { [.local, .localChinese, .localRephrased, .localTruncated, .localSelectedOnly].contains(self) }
 
         var requestsSum: Bool {
             switch self {
@@ -48,7 +51,8 @@ struct MixedChatDeliveryTests {
         }
         let area = Area(name: "Practice", icon: .book, sortOrder: 0)
         let chat = Chat(title: "Practice", role: .task, areaID: area.id)
-        let csv = "day,minutes\nMonday,20\nTuesday,30"
+        let csv = "day,minutes\nMonday,20\nTuesday,30" +
+            (route == .oversizedSelection ? String(repeating: "\nWednesday,40", count: 5500) : "")
         let question: String = switch route {
         case .localChinese: "给我折线图，并导出 CSV。用一句话回答两天共练习几分钟。"
         case .localRephrased: "Show a line chart and export CSV. Reply in a single sentence with the total number of minutes."
@@ -82,16 +86,23 @@ struct MixedChatDeliveryTests {
         selection.credentialRevision = initial.app.cloudConnection(for: model)?.credentialRevision
         selection.approved = [option.id]
         selection.documents = [option.id]
+        if route.selectedOnly { selection.selectedOnly = true }
         let message = NewMessage(text: question, modelID: model.id, approveCloud: !route.usesMLX,
                                  cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
                                  toolkitResourceID: nil, toolkitMailAccountID: nil, selection: selection)
         _ = try await service.message(in: chat.id, input: message, deviceID: device)
         let claim = try #require(try await service.store.claimQueuedReply())
         let notifications = ReplyNotifications()
-        let calls = Mutex(0)
+        let calls = Mutex<[ContextPurpose]>([])
+        @Sendable func plan(_ instructions: String, menu: String) -> String {
+            calls.withLock { $0.append(.lookup) }
+            #expect(!instructions.contains("AIDES-PRESENTATION"))
+            #expect(menu.contains("search_resources(handle,query)") && menu.contains("Practice.csv"))
+            return #"{"action":"answer"}"#
+        }
         let summary = "Practice increased by 10 minutes. Total time was 50 minutes."
         @Sendable func answer(_ instructions: String) throws -> String {
-            calls.withLock { $0 += 1 }
+            calls.withLock { $0.append(.reply) }
             let lines = instructions.split(separator: "\n")
             let header = try #require(lines.first { $0.hasPrefix("AIDES-PRESENTATION/1 ") })
             let line = try #require(lines.first { $0.hasPrefix("Allowed source tokens: ") })
@@ -137,18 +148,23 @@ struct MixedChatDeliveryTests {
             #expect(wire.contains(question) && wire.contains("Monday,20") && wire.contains("Tuesday,30"))
             let body = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
             #expect(body["tools"] == nil)
-            let text = try answer(try #require(body["instructions"] as? String))
+            let instructions = try #require(body["instructions"] as? String)
+            let lookup = instructions.hasPrefix(Lookup.rules)
+            let purpose: ContextPurpose = lookup ? .lookup : .reply
+            #expect(body["max_output_tokens"] as? Int == purpose.outputLimit)
+            let text = lookup ? plan(instructions, menu: wire) : try answer(instructions)
             let response: [String: Any] = ["status": "completed", "output": [
                 ["type": "message", "role": "assistant", "content": [["type": "output_text", "text": text]]]
-            ], "usage": ["input_tokens": 101, "output_tokens": 42]]
+            ], "usage": ["input_tokens": lookup ? 17 : 101, "output_tokens": lookup ? 3 : 42]]
             return HTTPPayload(statusCode: 200, body: try JSONSerialization.data(withJSONObject: response))
         }, exchangeLines: { _, _ in throw ModelExecutionError.unavailable }, localGenerate: { request, _, emit in
             #expect(route.usesMLX && request.provider == .mlx)
             #expect(request.context.currentMessage.text == question)
             if request.context.applicationInstructions.hasPrefix(Lookup.rules) {
                 #expect(request.requiresCompleteOutput && !request.prefersDirectLocalResponse)
-                #expect(!request.context.applicationInstructions.contains("AIDES-PRESENTATION"))
-                return ModelOutput(text: #"{"action":"answer"}"#, inputTokens: 17, outputTokens: 3)
+                #expect(request.maxOutputTokens == ContextPurpose.lookup.outputLimit)
+                let text = plan(request.context.applicationInstructions, menu: try request.context.reviewableText())
+                return ModelOutput(text: text, inputTokens: 17, outputTokens: 3)
             }
             #expect(request.context.applicationInstructions.contains("Allowed source tokens"))
             #expect(request.prefersDirectLocalResponse)
@@ -167,13 +183,21 @@ struct MixedChatDeliveryTests {
                                    localModels: library, client: client)
         let status = await AgentRuntime(claim, gateway: gateway, notifications: notifications, registry: registry).run()
         let saved = try #require(try StateStore<ServerState>.readExisting(directory: host.directory))
-        try #require(status == .completed, "\(saved.runs.first?.error ?? "no reply")")
         #expect(reads.withLock { !$0.isEmpty && Set($0) == [document.id] })
-        #expect(calls.withLock { $0 } == 1)
-        // A picked document is already available. Neither provider should
-        // plan a discovery call without a separate lookup grant.
         #expect(!selection.lookup)
-        let plans = 0
+        if route == .oversizedSelection {
+            #expect(status == .failed)
+            #expect(saved.runs.first?.error == ModelExecutionError.inputLimit.errorDescription)
+            #expect(calls.withLock { $0.isEmpty })
+            #expect(saved.context.calls.isEmpty && saved.app.metrics.requests == 0)
+            #expect(saved.artifacts.isEmpty && saved.app.chats.first?.messages.map(\.id) == [claim.origin])
+            return
+        }
+        try #require(status == .completed, "\(saved.runs.first?.error ?? "no reply")")
+        // The ordinary menu offers discovery. Selecting only this file
+        // suppresses that menu, independently of the question and provider.
+        let plans = route.selectedOnly ? 0 : 1
+        #expect(calls.withLock { $0 } == (route.selectedOnly ? [.reply] : [.lookup, .reply]))
         #expect(saved.context.calls.values.filter { $0.purpose == .reply }.count == 1)
         #expect(saved.context.calls.values.filter { $0.purpose == .lookup }.count == plans)
         #expect(saved.context.traces[claim.run.id]?.calls == plans + 1)
