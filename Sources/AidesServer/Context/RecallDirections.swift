@@ -41,8 +41,12 @@ struct RecallDirections {
                 // Another directive, a condition, or an ambiguous pronoun
                 // cannot be satisfied by choosing a tail. Allow a separate
                 // veto naming only saved facts, and one content question.
+                // Independently stated general chat consent cannot add
+                // material to a signed suffix. Only a complete, unqualified
+                // consent clause is compatible with a narrower selection.
+                if consultHistory, clause.wholeMatch(of: /(?:(?:you|the model) (?:may|can) (?:read|consult|see|use) (?:the |our )?(?:previous conversation|chat history|earlier chat)|(?:允许|可以|可)(?:模型)?(?:参考|查阅|查看|读取?|使用)(?:我们)?(?:之前的|以前的|过去的)?(?:对话|聊天记录))/) != nil { continue }
                 if clause.wholeMatch(of: /(?:please )?leave (?:the |my |our |all )?(?:stored |saved |confirmed )?project (?:memory|memories|facts) out/) != nil { continue }
-                if clause.wholeMatch(of: /(?:please )?(?:(?:do not|don['’]t|never) (?:send|read|use|include|pass(?: along)?)|(?:omit|exclude|leave out)(?: anything earlier and)?)(?: (?:any|all|the|our|my))? (?:saved )?project (?:memories|memory|facts)|(?:请)?(?:不要|不许|别|禁止)(?:读|读取|用|使用|发送|带上)(?:已保存的)?项目(?:记忆|事实)/) != nil { continue }
+                if clause.wholeMatch(of: /(?:please )?(?:(?:do not|don['’]t|never) (?:send|read|check|consult|use|include|pass(?: along)?)|(?:omit|exclude|leave out)(?: anything earlier and)?)(?: (?:any|all|the|our|my))? (?:saved )?project (?:memories|memory|facts)|(?:这(?:一)?[轮次回]|本次|本轮)?(?:请)?(?:不要|不许|别|禁止)(?:查|查看|读|读取|用|使用|发送|带上)(?:已保存的)?项目(?:记忆|事实)/) != nil { continue }
                 guard !question, clause.contains(/^(?:remind me )?(?:what|which|who|when|where|how|did|is|was)\b|(?:哪|什么|多少|何时|谁|吗)/),
                       !clause.contains(/(?:问答|聊天|对话|消息|历史|上文|前文|轮|除了|否则|除外|例外|别|不|先|只|模型|如果|不要)|\b(?:chat|conversation|messages?|turns?|exchanges?|rounds?|transcript|except|unless|instead|if|model|before|after|without|not|no|never|only|exclude|omit|ignore|send|share)\b|\u{fffc}/) else { return nil }
                 question = true
@@ -208,8 +212,11 @@ struct RecallDirections {
             // Until a reviewed selection can establish that interval, stop.
             let window = HistoryWindow(direct)
             let subset = window.hasCount
+            // A later counted operand can narrow an earlier general
+            // permission even when its verb is omitted. The reverse order
+            // cannot cancel a previously established upper bound, either.
             if window.restrictsInput || boundary.limitedExchanges ||
-                (subset && window.hasDeliveryLimit && !refusal) {
+                (subset && (consultHistory || (window.hasDeliveryLimit && !refusal))) {
                 requiresRange = true
                 excludeSaved = true
                 excludePreferences = true
@@ -293,7 +300,7 @@ struct RecallDirections {
                 return String(range.1)
             }
             let chinese = clause.replacing(" ", with:"")
-            if let range = chinese.wholeMatch(of: /(?:请)?(?:这次|本次)?(?:(?:只|仅)(?:把|用|看|参考|能读|允许模型读)|(?:把|将)?(?:参考|查阅|读取)?范围(?:限定|限制)在)(?:我|我们)?(?:刚才的?|最近的?|最后的?)([一二两三四五六七八九十0-9]+)(?:轮(?:完整的?)?(?:问答|聊天|对话)|次提问(?:和|及)(?:你)?对应的?(?:回答|答复))(?:交给模型|发给模型|给模型看|里|中)?/) {
+            if let range = chinese.wholeMatch(of: /(?:请)?(?:这次|本次)?(?:我)?(?:(?:只|仅)(?:准|许|能|可|允许)?(?:把|用|看|参考|读取?|模型读)|(?:把|将)?(?:参考|查阅|读取)?范围(?:限定|限制)在)(?:我|我们)?(?:刚才的?|最近的?|最后的?)([一二两三四五六七八九十0-9]+)(?:轮(?:完整的?)?(?:问答|聊天|对话)|次提问(?:和|及)(?:你)?对应的?(?:回答|答复))(?:交给模型|发给模型|给模型看|里|中)?/) {
                 return String(range.1)
             }
             return nil
@@ -313,7 +320,7 @@ struct RecallDirections {
             // A limiting operator must govern the input. A trailing
             // "in just one sentence" governs the output instead.
             let before = clause[..<start]
-            let exclusive = before.contains(/(?:只|仅)(?:能|可|需|许|允许)?(?:把|从|参考|读|看|用|查|依|根据|选|取|限|基于)|限定|限制|限于|最多|不超过|\b(?:only|just|solely|exclusively|exactly|at most|no more than|limit(?:ed|ing)?|restrict(?:ed|ing)?|confine(?:d)?|stick to)\b/)
+            let exclusive = before.contains(/只|仅|限定|限制|限于|最多|不超过|\b(?:only|just|solely|exclusively|exactly|at most|no more than|limit(?:ed|ing)?|restrict(?:ed|ing)?|confine(?:d)?|stick to)\b/)
             let trailing = clause[start...].contains(/(?:为限|以内|以外.*(?:不用|别用|不许))|\b(?:only|alone|at most)\s*$/)
             restrictsInput = exclusive || trailing
             let exposure = clause.contains(/模型|助手|输入|请求里|接收方|\b(?:model|assistant|input|prompt|recipient)\b/)

@@ -833,6 +833,8 @@ struct SubscriptionHistoryReplayTests {
     @Test func countedDialogueRequiresTheExactReviewedPairs() async throws {
         let pairs = (1...7).map { ["Sample " + String($0), "Reply " + String($0)] }
         for (ask, count) in [
+            ("这轮不要查项目记忆，可以读我们之前的对话。我只准参考最近两轮完整的问答。代号是什么？", 2),
+            ("Do not check project memory. You may read our previous conversation. Stick to the final two rounds of Q&A. Which city?", 2),
             ("只看最近三轮完整问答，邀请函的系带是什么颜色？", 3),
             ("请把参考范围限定在我最近 2 次提问和你对应的回答里。邀请函配的是什么颜色的系带？", 2),
             ("Using only the last three complete question-and-answer pairs, what color is the invitation ribbon?", 3),
