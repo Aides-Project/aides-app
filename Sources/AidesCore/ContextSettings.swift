@@ -78,6 +78,15 @@ public struct CanvasSummarySelection: Codable, Sendable, Equatable {
     }
 }
 
+/// A request for the owner Area to review a change, never an execution
+/// approval. Send only to the dedicated versioned change endpoint.
+package enum AreaChange: Codable, Equatable, Sendable {
+    case shiftEvent(minutes: Int)
+    case markRead
+    case pauseRule
+    case rename(name: String)
+}
+
 public struct TurnSelection: Codable, Sendable {
     public var revision: Int
     public var skill: UUID?
@@ -86,6 +95,7 @@ public struct TurnSelection: Codable, Sendable {
     /// Explicit, complete interval. Never infer it from normal individual picks.
     package var reviewedInterval: ReviewedInterval?
     public var handoffChatID: UUID?
+    package var areaChange: AreaChange?
     public var record: UUID?
     public var approveRecord: Bool?
     public var canvasSummary: CanvasSummarySelection?
@@ -137,12 +147,12 @@ extension TurnSelection {
     private var noOtherSources: Bool {
         chatBrowse == nil && delivery == nil && sharedSubagentInput == nil && !lookup && subagents != true && approved.isEmpty && documents.isEmpty && selectedOnly != true &&
             approvePreference != true && skill == nil && reference == nil && workspaceSources == nil && reviewedInterval == nil &&
-            handoffChatID == nil && record == nil && approveRecord != true && canvasSummary == nil &&
+            areaChange == nil && handoffChatID == nil && record == nil && approveRecord != true && canvasSummary == nil &&
             canvasRevision == nil && reportCanvas == nil && analysisConnector == nil && analysisDocuments == nil
     }
 
     public var compatibleWithSelectedOnly: Bool {
-        chatBrowse == nil && agentTools == nil && !limitedToMessage && subagents != true && reference == nil && record == nil && approveRecord != true && handoffChatID == nil &&
+        chatBrowse == nil && agentTools == nil && !limitedToMessage && subagents != true && reference == nil && record == nil && approveRecord != true && areaChange == nil && handoffChatID == nil &&
             analysisDocuments == nil && analysisConnector == nil && canvasRevision == nil &&
             canvasSummary == nil && reportCanvas == nil &&
             (workspaceSources ?? []).allSatisfy { $0.kind == .document || $0.kind == .file }
@@ -154,7 +164,7 @@ extension TurnSelection {
         chatBrowse == nil && agentTools == nil && (local || lookup) && !limitedToMessage && selectedOnly != true &&
             analysisDocuments == nil && analysisConnector == nil && canvasRevision == nil &&
             canvasSummary == nil && reportCanvas == nil && workspaceSources == nil &&
-            reviewedInterval == nil && reference == nil && handoffChatID == nil &&
+            reviewedInterval == nil && reference == nil && areaChange == nil && handoffChatID == nil &&
             record == nil && approveRecord != true
     }
 
@@ -168,7 +178,7 @@ extension TurnSelection {
               documents.count <= 2, Set(documents).count == documents.count,
               approved.count == documents.count, Set(approved) == Set(documents),
               canvasRevision == nil, canvasSummary == nil, reference == nil,
-              workspaceSources == nil, handoffChatID == nil, skill == nil,
+              workspaceSources == nil, areaChange == nil, handoffChatID == nil, skill == nil,
               record == nil, approveRecord != true else { return false }
         if let analysisConnector, documents.contains(analysisConnector) { return false }
         guard let reportCanvas else { return true }
@@ -180,7 +190,7 @@ extension TurnSelection {
         subagents != true && acceptsReport(local: local) && AnalysisWorkerProgress.supportedCounts.contains(documents.count) &&
             Set(documents).count == documents.count && approved.count == documents.count &&
             Set(approved) == Set(documents) && (local || lookup) &&
-            canvasRevision == nil && canvasSummary == nil && reference == nil && workspaceSources == nil && handoffChatID == nil &&
+            canvasRevision == nil && canvasSummary == nil && reference == nil && workspaceSources == nil && areaChange == nil && handoffChatID == nil &&
             skill == nil && record == nil && approveRecord != true
     }
 
@@ -192,7 +202,7 @@ extension TurnSelection {
         guard analysisDocuments == nil, canvasRevision == nil, reportCanvas == nil, analysisConnector == nil,
               let choice = canvasSummary, choice.version >= 0,
               documents == [choice.documentID], approved == [choice.documentID],
-              !lookup, reference == nil, workspaceSources == nil, handoffChatID == nil, skill == nil, record == nil, approveRecord != true else { return nil }
+              !lookup, reference == nil, workspaceSources == nil, areaChange == nil, handoffChatID == nil, skill == nil, record == nil, approveRecord != true else { return nil }
         return choice
     }
 }
