@@ -371,13 +371,17 @@ extension AgentOperationTests {
         #expect(await f.latest().components.receipts[decision.id]?["status"]?.text == "unknown")
     }
 
-    @Test func cloudRequiresExplicitConnectorSelection() async throws {
+    @Test func cloudOffersOnlyGrantedOperationsAndRequiresARealHandleAndLiveBinding() async throws {
         let f = try await ActionFixture(cloud:true,selected:false)
         defer { f.base.cleanup() }
         var turn = try await f.turn()
-        #expect(turn.catalog.operations.isEmpty && turn.request.selection?.lookup == true)
+        let operations = turn.catalog.operations
+        try #require(!operations.isEmpty && turn.request.selection?.lookup == true)
+        #expect(operations.allSatisfy { $0.binding.id == f.binding.id && $0.binding.eligible && !$0.explicit })
+        #expect(!operations.contains { $0.id == "list" }) // no bounded page in this fixture
         _ = try turn.plan(.lookup, model: f.model)
-        #expect(!turn.offers.contains { ["read_operation", "invoke_operation"].contains($0.op) })
+        #expect(turn.offers.contains { $0.op == "read_operation" })
+        #expect(turn.offers.contains { $0.op == "invoke_operation" })
         let forged = #"{"requests":[{"op":"read_operation","handle":"o1-12345678","input":{}}]}"#
         await #expect(throws: LookupFailure.self) { try await turn.evaluate(forged, latest: f.latest) }
         #expect(await f.latest().agentReceipts(f.request.taskID).isEmpty)
@@ -385,6 +389,16 @@ extension AgentOperationTests {
             try await OperationGateway(registry:f.registry).invokeAgent(store:f.service.store, request:f.request,
                 binding:f.binding, operation:"list",input:.object([:]))
         }
+        try await f.service.store.update { state in
+            var revoked = f.binding
+            revoked.eligible = false
+            try state.bind(revoked)
+        }
+        let current = await f.latest()
+        let pin = try #require(current.context.requests[f.claim.run.id])
+        let catalog = try OperationGateway(registry:f.registry).runCatalog(for:pin, in:current, local:false, checking:nil).1
+        #expect(!catalog.operations.contains { $0.binding.id == f.binding.id })
+        #expect(current.agentReceipts(f.claim.run.id).isEmpty)
     }
 
     @Test func terminalArchive() async throws {

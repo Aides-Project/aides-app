@@ -34,7 +34,7 @@ struct WorkspaceDispatchAreaReadTests {
                 text = "Submitted [R1]"
             }
             let answer: [String: Any] = ["status": "completed", "output": [
-                ["type": "message", "role": "assistant", "content": [["type": "output_text", "text": text]]]
+                ["type": "message", "status": "completed", "role": "assistant", "content": [["type": "output_text", "text": text]]]
             ], "usage": ["input_tokens": 18, "output_tokens": 3]]
             return (payloads.count, HTTPPayload(statusCode: 200, body: try JSONSerialization.data(withJSONObject: answer)))
         }
@@ -181,6 +181,12 @@ struct WorkspaceDispatchAreaReadTests {
             return
         }
         try #require(outcome == .completed)
+        let finalBody = try #require(bodies.last)
+        if mode == "desktop" {
+            #expect(finalBody.contains("search_web") && finalBody.contains("terminal_start"))
+        } else {
+            #expect(!finalBody.contains("terminal_start"))
+        }
         if isolated {
             #expect(bodies.count == 1 && bodies.first?.contains("search_workspace") == false)
             return
