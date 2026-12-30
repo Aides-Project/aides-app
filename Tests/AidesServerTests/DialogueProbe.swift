@@ -19,8 +19,8 @@ struct ProbeStory: Decodable, Sendable {
         // Separate affirmative trial scope. Never inferred from regular
         // lookup, a prior trial, or an unrecognized version.
         var capacity: Bool { version == "synthetic-chat-v2" || localFirst || positioned }
-        var positioned: Bool { version == "synthetic-chat-v4" }
-        var localFirst: Bool { version == "synthetic-chat-v3" }
+        var positioned: Bool { version == "synthetic-chat-v4" || version == "synthetic-chat-v4-local" }
+        var localFirst: Bool { version == "synthetic-chat-v3" || version == "synthetic-chat-v4-local" }
     }
     let turns: [[String]]
     let ask: String

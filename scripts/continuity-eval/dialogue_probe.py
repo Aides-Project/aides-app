@@ -38,7 +38,7 @@ def drive(args):
     command[command.index("--filter") + 1] = "DialogueProbeTests/replay"
     data = read(args.case, 16 * 1024 * 1024)
     story = json.loads(data)
-    if story.get("grant", {}).get("version") not in {"synthetic-chat-v1","synthetic-chat-v2","synthetic-chat-v3","synthetic-chat-v4"}:
+    if story.get("grant", {}).get("version") not in {"synthetic-chat-v1","synthetic-chat-v2","synthetic-chat-v3","synthetic-chat-v4","synthetic-chat-v4-local"}:
         raise SystemExit("Explicit versioned synthetic chat scope required.")
     args.out.mkdir(mode=0o700)
     with (args.out / "story.json").open("xb") as stream:

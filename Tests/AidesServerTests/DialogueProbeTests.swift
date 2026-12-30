@@ -387,7 +387,7 @@ struct DialogueProbeTests {
         var report = await Self.run(story,in:folder)
         // For a stopped sender trial, prove the original offline draft has
         // not changed. No second model, release, or automatic resend.
-        if story.grant.localFirst, report.stopped != nil, report.frames.isEmpty {
+        if story.grant.localFirst || story.senderReview != nil, report.stopped != nil, report.frames.isEmpty {
             report.draftRetained = try Data(contentsOf:input) == draft
         }
         try JSONEncoder().encode(report).write(to:folder.appending(path:"result.json"),options:.withoutOverwriting)
@@ -531,10 +531,10 @@ struct DialogueProbeTests {
 
     @Test func scopeIsAppliedBeforeEvenAnEmptySearch() async throws {
         let question = "Which option did I choose?"
-        let grant = ProbeStory.Grant(version:"synthetic-chat-v3",first:1,last:12,
+        let grant = ProbeStory.Grant(version:"synthetic-chat-v4-local",first:1,last:12,
                                      lastPairs:11,fromDay:2,throughDay:11)
-        let scripts = [#"{"action":"search","terms":["Restricted"],"after":2}"#,
-                       #"{"action":"search","terms":["Confirmed"],"after":1}"#,"done"]
+        let scripts = [#"{"action":"search","terms":["Restricted"],"followingPairs":2}"#,
+                       #"{"action":"search","terms":["Confirmed"],"followingPairs":1}"#,"done"]
         let folder = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
         try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:false)
         defer { try? FileManager.default.removeItem(at:folder) }

@@ -55,7 +55,7 @@ A proposal that does not fit gets an empty receipt with requiredUnits. No newly 
 
 ## Optional sender-side restriction trial
 
-Only `synthetic-chat-v3` uses this separate test stage. It requires a fresh `senderReview` permission for a specific local test profile on the input device and the exact UTF-8 bytes of the current question. A missing, mismatched or unavailable reviewer stops the trial. Do not send the local review request to a cloud service or a paired computer. Use synthetic data throughout.
+Use `synthetic-chat-v3` or `synthetic-chat-v4-local` for this separate test stage. It requires a fresh `senderReview` permission for a specific local test profile on the input device and the exact UTF-8 bytes of the current question. A missing, mismatched or unavailable reviewer stops the trial. Do not send the local review request to a cloud service or a paired computer. Use synthetic data throughout.
 
 Take the example above and generate a v3 input. Keep the existing versioned explicit chat bounds. The two script streams are independent.
 
@@ -82,3 +82,23 @@ This injects a deliberately narrow ceiling to check enforcement. To pause locall
 Use exactly the three keys in the example proposal. For `last`, count is a positive number of complete pairs. It intersects the signed bounds, including dates, **before** searching. Other modes require a null count. `ordinary` leaves existing limits in place. `none` stops this chat-only trial with noChat. `review` stops with reviewRequired. An invalid response stops at sender. Project memory is never available, regardless of excludeProjectMemory. An independently rejected host request stays rejected. A proposed ceiling can only narrow existing structured permissions and cannot prove that the reviewer understood an unrestricted question. Missing or ambiguous user choices need local review.
 
 Compare `result.json` local usage separately from the subscription frames. The local advice is optional research overhead. V1 and v2 have no such step. This fixture does not establish natural-language accuracy, a production authorization protocol, or the behavior of a live model.
+
+## Position-based search and correction
+
+Choose `synthetic-chat-v4` to test the new search interface without sender review. Choose `synthetic-chat-v4-local` to require the v3 sender check first. These versions keep v2 answer, read, range and all. The provider sees only relative positions inside the approved intersection. There is no extra classification request in v4. To compare the evidence guidance independently of the command vocabulary, set the optional top-level `guide` on v2 or v4.
+
+| Grant | Default guide | Search | Local scope stage |
+| --- | --- | --- | --- |
+| synthetic-chat-v1 | original | after and offset | none |
+| synthetic-chat-v2 | original | after and offset | none |
+| synthetic-chat-v3 | original | after and offset | required |
+| synthetic-chat-v4 | checkGaps | startAt and followingPairs | none |
+| synthetic-chat-v4-local | checkGaps | startAt and followingPairs | required |
+
+Use `guide:"original"` for the previous guidance or `guide:"checkGaps"` to encourage looking for missing evidence while there are unread positions and budget. With sufficient evidence or no need for history, a plain answer still ends the task immediately. Compare four arms by running both guides on v2 and v4 with the same question and explicit bounds. Changes in guidance affect input cost and can affect capacity. No result is inferred from a model failing to search.
+
+For v4, a valid example command is `{"action":"search","terms":["route","fare"],"startAt":5,"followingPairs":2}`. Search begins at position 5 inclusive. Each hit can include 0–3 subsequent pairs. With no optional arguments it searches from 1 and includes no successors. To continue use the same terms with the startAt of the local receipt, stored as nextStartAt. It advances past the last consumed hit. A successor can itself be another hit. Duplicate positions are sent once per frame. Use range to read a contiguous interval without matching a term.
+
+Legacy paging fields or an excessive followingPairs count can produce one invalidSearch receipt while there is still a search attempt left. This consumes a step within the original three. The invalid command does not run. No search term, additional pair or match count is returned by the diagnostic. The next frame keeps previous evidence. The model can correct its own command, change strategy or answer. A second mistake, a bad position, duplicate keys, unknown arguments, malformed JSON, changed authorization or no room for correction stops this trial. The host does not infer an intended value.
+
+A stopped sender trial with no provider frame reports draftRetained by comparing the original synthetic input against the file on disk. This is an offline draft check only. To adjust bounds create a new trial with a fresh explicit scope. Nothing resends automatically.
