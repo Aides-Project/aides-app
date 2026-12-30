@@ -5,7 +5,8 @@ import Vapor
 extension ServerState {
     /// A retry can only observe its accepted turn. Never recover by selecting
     /// the latest task, re-running an intent or reauthorizing old attachments.
-    func acceptedSubmission(_ id: UUID?, digest: String?, chatID: UUID, deviceID: UUID) throws -> Bool {
+    func acceptedSubmission(_ id: UUID?, digest: String?, chatID: UUID, deviceID: UUID,
+                            legacyOrdinaryReceipt: Bool = false) throws -> Bool {
         try requirePairedDevice(deviceID)
         guard let id else { return false }
         if context.followUpOwners[FollowUpKey(device: deviceID, request: id)] != nil {
@@ -17,6 +18,13 @@ extension ServerState {
         guard let digest, run.submissionDigest == digest, context.requests[run.id]?.scope.workspaceID == workspaceID,
               let chat = app.chats.first(where: { $0.id == chatID }), chat.messages.contains(where: run.matches) else {
             throw Abort(.conflict, reason: "This message request has already been used. Review the original message.")
+        }
+        if legacyOrdinaryReceipt {
+            guard let pin = context.requests[run.id], let basis = pin.basis,
+                  basis.selectionPolicy == nil, pin.taskID == run.id,
+                  pin.origin == run.inputMessageID, pin.scope.chatID == chatID,
+                  pin.homeResearch == nil, pin.handoffDigest == nil,
+                  pin.projectWork == nil, pin.queuedAfter == nil else { return false }
         }
         return true
     }

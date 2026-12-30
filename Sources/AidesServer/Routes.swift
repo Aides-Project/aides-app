@@ -322,6 +322,11 @@ private func registerChatRoutes(_ api: RoutesBuilder, service: AidesService) {
         guard input.attachments?.isEmpty != false else {
             throw Abort(.badRequest, reason: "Use the attachment endpoint to send images or files.")
         }
+        if input.inputPolicyVersion == nil {
+            // Never pass a previous client's retry back to the admission path.
+            let state = await service.store.snapshot()
+            return try legacyMessageReceipt(request, input: input, device: device, state: state)
+        }
         let result = try await service.message(in: id(request), input: input, deviceID: device)
         #if DEBUG
         if let model = result.models.first(where:{ $0.id == input.modelID }), model.kind == .mock {
@@ -343,6 +348,28 @@ private func registerChatRoutes(_ api: RoutesBuilder, service: AidesService) {
         let device = try await service.authenticatedDevice(request)
         return try await json(service.archive(id: id(request), report: decode(ArchiveChat.self, request).report, deviceID: device))
     }
+}
+
+/// An old submission digest did not cover the endpoint. Only acknowledge
+/// shapes unique to /messages. In particular a local request without a
+/// selection could have used /local-reply, so it must refresh instead.
+private func legacyMessageReceipt(_ request: Request, input: NewMessage, device: UUID,
+                                  state: ServerState) throws -> Response {
+    let review = Abort(.conflict, reason: "Update the sending app and review this message and its sources again.")
+    let selection = input.selection
+    guard let key = input.requestID, let route = input.expectedRoute, route.modelID == input.modelID,
+          !route.kind.isLocal || selection != nil,
+          input.operation == nil, input.expectedApproval == nil, input.sensitiveReply == nil,
+          input.targetDevice == nil, input.agentToolProof == nil,
+          selection?.agentTools == nil, selection?.chatBrowse == nil, selection?.preferredName == nil,
+          selection?.messageOnly != true, selection?.selectedOnly != true,
+          selection?.handoffChatID == nil, selection?.areaChange == nil, selection?.subagents != true,
+          let raw = request.body.data,
+          let original = try JSONSerialization.jsonObject(with: Data(raw.readableBytesView)) as? NSDictionary,
+          original.isEqual(try JSONSerialization.jsonObject(with: AppJSON.encoder().encode(input))),
+          try state.acceptedSubmission(key, digest: TaskBasis.fingerprint(input), chatID: id(request),
+                                       deviceID: device, legacyOrdinaryReceipt: true) else { throw review }
+    return try json(state.chatState(for: device))
 }
 
 private enum ChatSubmissionRoute { case ordinary, comparison, shared }
