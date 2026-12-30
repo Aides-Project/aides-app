@@ -14,13 +14,19 @@ struct CurrentChatBatchTests {
         let analysis = ChatBrowseAccess.CheckedText(question)
         #expect(analysis.matches(question))
         #expect(!analysis.matches(question.decomposedStringWithCanonicalMapping))
+        let restricted = "Use only this message. " + question
+        let veto = "Do not read previous chats. " + question
+        // Explicit message-only belongs to the submission barrier. The
+        // narrower reader predicate must also match its own uncached value.
+        let uncached = ChatBrowseAccess.CheckedText.permitsReading(restricted)
+        #expect(!ChatBrowseAccess.allows(restricted))
         ChatBrowseAccess.CheckedText.$current.withValue(analysis) {
             #expect(ChatBrowseAccess.allows(question))
             #expect(ChatBrowseAccess.CheckedText.permitsReading(question))
-            let restricted = "Use only this message. " + question
             #expect(!ChatBrowseAccess.allows(restricted))
-            #expect(!ChatBrowseAccess.CheckedText.permitsReading(restricted))
-            #expect(!ChatBrowseAccess.allows("Do not read previous chats. " + question))
+            #expect(ChatBrowseAccess.CheckedText.permitsReading(restricted) == uncached)
+            #expect(!ChatBrowseAccess.allows(veto))
+            #expect(!ChatBrowseAccess.CheckedText.permitsReading("只在本机处理，不允许发给云模型。"))
         }
         #expect(ChatBrowseAccess.CheckedText.current == nil)
     }
