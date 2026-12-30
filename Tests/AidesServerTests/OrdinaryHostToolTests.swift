@@ -1,0 +1,309 @@
+#if DEBUG
+import AidesCore
+@testable import AidesExecution
+@testable import AidesServer
+import Foundation
+import Testing
+
+/// Fixed provider frames exercise the ordinary message route, including
+/// pending reviews and the actual ledger. Neither adapter can do real I/O.
+struct OrdinaryHostToolTests {
+    enum Route: Sendable { case api, subscription, local }
+    enum Scope: Sendable { case plain, emptySelection, messageOnly }
+    enum End: Sendable { case approve, declineLast, revoke }
+    enum Action: String, Sendable {
+        case search = "search_web", open = "open_url", start = "terminal_start", write = "terminal_write"
+
+        var field: (key: String, value: String) {
+            switch self {
+            case .search: ("query", "blue swatches")
+            case .open: ("url", "https://example.org/swatches")
+            case .start: ("command", "FIXTURE-PALETTE")
+            case .write: ("input", "浅蓝  AX83\n")
+            }
+        }
+
+        func arguments(textProtocol: Bool) throws -> String {
+            var fields: [String: Any] = [field.key: field.value]
+            if textProtocol { fields["action"] = rawValue }
+            if self == .open { fields["offset"] = 0 }
+            if self == .write { fields["session"] = "T1" }
+            return String(decoding: try JSONSerialization.data(withJSONObject: fields), as: UTF8.self)
+        }
+    }
+
+    private actor Probe: WebAccess, TerminalAccess {
+        let script: [Action]
+        let session = UUID()
+        private(set) var effects = [Action]()
+        private(set) var frames = 0
+        private(set) var initialMenu = Set<String>()
+        private(set) var closed = false
+
+        init(_ script: [Action]) { self.script = script }
+
+        private func record(_ action: Action, _ value: String) {
+            effects.append(action)
+            #expect(value.utf8.elementsEqual(action.field.value.utf8))
+            #expect(!closed)
+        }
+
+        func search(query: String) -> [WebHit] {
+            record(.search, query)
+            return [.init(title: "Palette", url: Action.open.field.value, snippet: "HIT67")]
+        }
+
+        func open(url: String, offset: Int) -> WebPage {
+            record(.open, url)
+            #expect(offset == 0)
+            return .init(title: "Palette", url: url, text: "PAGE38", nextOffset: nil)
+        }
+
+        func start(command: String) -> TerminalFrame {
+            record(.start, command)
+            return .init(id: session, text: "READY41", running: true, exitCode: nil, truncated: false)
+        }
+
+        func write(id: UUID, input: String) -> TerminalFrame {
+            record(.write, input)
+            #expect(id == session)
+            return .init(id: session, text: "SAVED52", running: false, exitCode: 0, truncated: false)
+        }
+
+        func read(id: UUID) throws -> TerminalFrame { throw TerminalAccessError.invalid }
+        func read(id: UUID, waitSeconds: Int) throws -> TerminalFrame { throw TerminalAccessError.invalid }
+        func stop(id: UUID) throws -> TerminalFrame { throw TerminalAccessError.invalid }
+        func close() { closed = true }
+
+        private func next(_ text: String, nativeMenu: Set<String>? = nil) throws -> Action? {
+            let step = frames
+            frames += 1
+            guard step <= script.count else { throw ModelExecutionError.unexpectedResponse }
+            let menu = nativeMenu ?? Set([Action.search, .open, .start, .write].map(\.rawValue).filter { text.contains($0) })
+            if step == 0 { initialMenu = menu }
+            if let previous = effects.last {
+                let marker = switch previous {
+                case .search: "HIT67"
+                case .open: "PAGE38"
+                case .start: "READY41"
+                case .write: "SAVED52"
+                }
+                #expect(text.contains(marker))
+            }
+            guard step < script.count else { return nil }
+            try #require(menu.contains(script[step].rawValue))
+            return script[step]
+        }
+
+        func local(_ request: ModelRequest) throws -> ModelOutput {
+            try #require(request.provider == .stub && request.apiKey == nil)
+            let action = try next(request.context.reviewableText())
+            return ModelOutput(text: try action?.arguments(textProtocol: true) ?? "FINAL74", inputTokens: 22, outputTokens: 8)
+        }
+
+        func reply(_ request: URLRequest, stream: Bool) throws -> Data {
+            let data = try #require(request.httpBody)
+            let body = try ComponentJSONDocument.decode(data, path: "request")
+            let functions = body["tools"]?.arrayValue?.compactMap { $0["name"]?.stringValue } ?? []
+            let action = try next(String(decoding: data, as: UTF8.self), nativeMenu: stream ? nil : Set(functions))
+            let item: [String: Any]
+            if let action, !stream {
+                item = ["type": "function_call", "status": "completed", "name": action.rawValue,
+                        "id": "fc_fixture_\(frames)", "call_id": "call_fixture_\(frames)",
+                        "arguments": try action.arguments(textProtocol: false)]
+            } else {
+                let text = try action?.arguments(textProtocol: true) ?? "FINAL74"
+                item = ["type": "message", "role": "assistant", "status": "completed",
+                        "content": [["type": "output_text", "text": text]]]
+            }
+            let response: [String: Any] = ["status": "completed", "output": [item],
+                "usage": ["input_tokens": 22, "output_tokens": 8]]
+            if !stream { return try JSONSerialization.data(withJSONObject: response) }
+            let event: [String: Any] = ["type": "response.completed", "response": response]
+            return Data("data: ".utf8) + (try JSONSerialization.data(withJSONObject: event))
+        }
+    }
+
+    private func install(_ route: Route, service: AidesService, owner: UUID) async throws -> ModelProfile {
+        switch route {
+        case .local:
+            let model = ModelProfile(name: "Local", kind: .mock, endpoint: "", model: "context-fixture")
+            try await service.store.update { $0.app.models.append(model); $0.revise() }
+            return model
+        case .subscription:
+            let plan = try await SubscriptionBudgetTests.authorize(service, device: owner)
+            let id = try #require(plan.connectionID)
+            _ = try await service.enableCloudConnection(id, deviceID: owner)
+            return plan
+        case .api:
+            let app = try await service.saveCloudKey(.init(apiKey: "demo-key", replace: false),
+                                                     method: .openAIKey, deviceID: owner)
+            let id = try #require(app.cloudConnections?.first { $0.method == .openAIKey }?.id)
+            let enabled = try await service.enableCloudConnection(id, deviceID: owner)
+            return try #require(enabled.chatModels.first { $0.kind == .openAI })
+        }
+    }
+
+    private func pending(_ service: AidesService, task: UUID, owner: UUID) async throws -> AgentActionPrompt {
+        let deadline = ContinuousClock.now + .seconds(8)
+        repeat {
+            if let prompt = try await service.reviewToolAction(task: task, device: owner, decision: nil).pending {
+                return prompt
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        } while ContinuousClock.now < deadline
+        throw ModelExecutionError.unexpectedResponse
+    }
+
+    private func check(_ route: Route, _ scope: Scope, _ actions: [Action], end: End = .approve) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let host = try AidesServer.Host(environment: ["AIDES_DATA_DIR": root.appending(path: "workspace").path,
+            "AIDES_MODEL_CACHE_DIR": root.appending(path: "cache").path], deviceDescription: .init(family: .mini))
+        let probe = Probe(actions)
+        let client = ModelClient(exchange: { request in
+            try #require(route == .api)
+            return HTTPPayload(statusCode: 200, body: try await probe.reply(request, stream: false))
+        }, exchangeLines: { request, receive in
+            try #require(route == .subscription)
+            let event = try await probe.reply(request, stream: true)
+            try await receive(event)
+            return event.count
+        })
+        let service = try await SubscriptionBudgetTests.subscriptionHost(host, jobClient: client) {
+            #","context_window":32768"#
+        }
+        let owner = try await service.pair(code: host.createInvite(), name: "Fixture").deviceID
+        let peer = try await service.pair(code: host.createInvite(), name: "Peer").deviceID
+        let workspace = try #require(await service.store.snapshot().workspaceID)
+        var registration = DeviceCall(.register, workspace: workspace)
+        registration.profile = .init(owner, alias: "Studio", enabled: false, description: host.deviceDescription)
+        registration.localProof = try host.createDesktopProof(workspace: workspace, device: owner)
+        _ = try await service.deviceCall(registration, device: owner)
+        let model = try await install(route, service: service, owner: owner)
+        let app = try await service.createChat(
+            .init(title: "Synthetic", role: .task, projectID: nil, areaID: nil, id: nil), deviceID: owner)
+        let chat = try #require(app.chats.first?.id)
+        let state = await service.store.snapshot()
+        let offer = try #require(state.agentToolOffer(for: owner))
+        let target = try #require(ChatModelRoute(model, in: state.app))
+        var selection = TurnSelection(revision: state.contextRevision ?? 0)
+        selection.modelID = model.id
+        selection.connectionID = target.connectionID
+        selection.credentialRevision = target.credentialRevision
+        selection.preferenceRevision = state.app.settings.preferenceRevision
+        if scope == .messageOnly { selection.messageOnly = true }
+        let request = NewMessage(text: "Pick a colour.", modelID: model.id, approveCloud: !model.kind.isLocal,
+            cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil, toolkitResourceID: nil,
+            toolkitMailAccountID: nil, selection: scope == .plain ? nil : selection, expectedRoute: target, requestID: UUID())
+        try #require(request.inputPolicyVersion == 3 && request.selection?.agentTools == nil && request.agentToolProof == nil)
+        let queued = try await service.message(in: chat, input: request, deviceID: owner)
+        let claim = try #require(try await service.store.claimQueuedReply())
+        let task = claim.run.id
+        let queuedSummary = try #require(queued.tasks.first { $0.id == task })
+        #expect(queuedSummary.status == .queued && queuedSummary.agentActionReview != true)
+        let live = await service.store.snapshot().chatState(for: owner)
+        let running = try #require(live.tasks.first { $0.id == task })
+        let ordinary = scope != .messageOnly
+        #expect(running.status == .running && (running.agentActionReview == true) == ordinary)
+        if ordinary {
+            #expect(try await service.reviewToolAction(task: task, device: owner, decision: nil).pending == nil)
+        }
+        let gateway = ModelGateway(host: host, store: service.store, chatGPT: service.chatGPT,
+                                   localModels: service.localModels, client: client)
+        let runtime = AgentRuntime(claim, gateway: gateway, notifications: ReplyNotifications(),
+            registry: .init(workspace: host.directory), useLoop: true, web: probe, terminal: probe)
+        let job = Task {
+            await ModelClient.$stubReceiver.withValue({ try await probe.local($0) }) { await runtime.run() }
+        }
+        var accepted = [Action]()
+        var previousProof: String?
+        var seen = Set<UUID>()
+        do {
+            for (i, action) in actions.enumerated() {
+                let prompt = try await pending(service, task: task, owner: owner)
+                let isNew = seen.insert(prompt.id).inserted
+                try #require(isNew)
+                try #require(prompt.task == task && prompt.modelID == model.id && prompt.offer == offer)
+                try #require(prompt.action == action.rawValue && prompt.value.utf8.elementsEqual(action.field.value.utf8))
+                try #require(prompt.offset == (action == .open ? 0 : nil))
+                try #require(prompt.session == (action == .write ? "T1" : nil))
+                try #require(await probe.effects == accepted)
+                await #expect(throws: (any Error).self) {
+                    try await service.reviewToolAction(task: task, device: peer, decision: nil)
+                }
+                let stale = try previousProof ?? host.createDesktopProof(workspace: workspace, device: peer)
+                await #expect(throws: (any Error).self) {
+                    try await service.reviewToolAction(task: task, device: owner,
+                        decision: .init(id: prompt.id, allow: true, proof: stale))
+                }
+                // Even a fresh local proof cannot be spent on another prompt.
+                let wrong = try host.createDesktopProof(workspace: workspace, device: owner)
+                await #expect(throws: (any Error).self) {
+                    try await service.reviewToolAction(task: task, device: owner,
+                        decision: .init(id: UUID(), allow: true, proof: wrong))
+                }
+                let proof = try host.createDesktopProof(workspace: workspace, device: owner)
+                if end == .revoke {
+                    _ = try await service.revoke(owner, deviceID: peer)
+                    await #expect(throws: (any Error).self) {
+                        try await service.reviewToolAction(task: task, device: owner,
+                            decision: .init(id: prompt.id, allow: true, proof: proof))
+                    }
+                    break
+                }
+                let allow = end != .declineLast || i + 1 < actions.count
+                try #require(await probe.effects == accepted)
+                _ = try await service.reviewToolAction(task: task, device: owner,
+                    decision: .init(id: prompt.id, allow: allow, proof: proof))
+                if allow { accepted.append(action) }
+                previousProof = proof
+            }
+        } catch {
+            job.cancel()
+            _ = await job.value
+            throw error
+        }
+        let status = await job.value
+        let final = await service.store.snapshot()
+        let calls = final.context.calls.values.filter { $0.taskID == task && $0.dispatchedAt != nil }
+        let menu = await probe.initialMenu
+        for action in [Action.search, .open, .start] { #expect(menu.contains(action.rawValue) == ordinary) }
+        #expect(await probe.effects == accepted)
+        #expect(await probe.frames == calls.count)
+        if end == .revoke {
+            #expect(status != .completed && calls.count == 1)
+            return
+        }
+        #expect(status == .completed && calls.count == actions.count + 1)
+        #expect(calls.allSatisfy { $0.purpose == .reply && $0.receivedAt != nil && $0.modelID == model.id })
+        let view = final.chatState(for: owner)
+        #expect(view.tasks.first { $0.id == task }?.agentActionReview != true)
+        let messages = try #require(view.chats.first { $0.id == chat }?.messages)
+        let text = try #require(messages.first { $0.role == .assistant && $0.id == task }?.text)
+        #expect(text.contains("FINAL74"))
+        if actions.contains(.start) { #expect(await probe.closed) }
+    }
+
+    @Test(arguments: [Route.api, .subscription, .local], [Scope.plain, .emptySelection, .messageOnly])
+    func directReplyUsesOneFrame(_ route: Route, _ scope: Scope) async throws {
+        try await check(route, scope, [])
+    }
+
+    @Test(arguments: [Route.api, .subscription, .local])
+    func confirmsEachExactAction(_ route: Route) async throws {
+        try await check(route, route == .subscription ? .emptySelection : .plain,
+                        [.search, .open, .start, .write])
+    }
+
+    @Test(arguments: [Action.search, .open, .start, .write])
+    func refusalNeverDispatchesTheDeclinedAction(_ action: Action) async throws {
+        try await check(.api, .emptySelection, action == .write ? [.start, .write] : [action], end: .declineLast)
+    }
+
+    @Test(arguments: [Action.search, .start])
+    func revokingOwnerVoidsPendingReview(_ action: Action) async throws {
+        try await check(.local, .plain, [action], end: .revoke)
+    }
+}
+#endif
