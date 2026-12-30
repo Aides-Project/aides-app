@@ -190,10 +190,14 @@ struct DialogueProbeTests {
                 })
                 let gateway = ModelGateway(host:host,store:service.store,chatGPT:service.chatGPT,
                                            localModels:service.localModels,client:client)
-                report.stage = "dispatch"
+                report.stage = "snapshot"
                 let live = await service.store.snapshot()
                 try dialogue.revalidate(story,state:live)
+                report.stage = "dependencies"
+                try plan.dependencies.validate(pin,state:live,registry:registry)
+                report.stage = "policy"
                 try policy.validate(live)
+                report.stage = "dispatch"
                 let call = try await gateway.invoke(policy)
                 let text = call.output.text
                 report.stage = "account"
@@ -257,7 +261,12 @@ struct DialogueProbeTests {
             }
             throw ProbeFailure.limit
         } catch {
-            report.stopped = (error as? ProbeFailure)?.rawValue ?? "refused"
+            report.stopped = (error as? ProbeFailure)?.rawValue ?? String(describing:type(of:error))
+            #if DEBUG
+            if story.scripts != nil, ProcessInfo.processInfo.environment["AIDES_DIALOGUE_PROBE"] == nil {
+                print("Offline probe stopped",report.stage,error)
+            }
+            #endif
             return report
         }
     }
