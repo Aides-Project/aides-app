@@ -16,7 +16,7 @@ struct HistoryQuestionFrameTests {
         let text = RecallPolicy.direct(question).trimmingCharacters(in:.whitespacesAndNewlines)
         guard !lookedUp, ReadOrder.asksAboutSpeech(text), text.last == "?" || text.last == "？",
               !text.dropLast().contains(where:{ ".!?;。！？；，,".contains($0) }),
-              frame.blocks.allSatisfy({ $0.kind == .progress && ($0.label == "Lookup status" || ($0.label == "Device scope" && $0.citation == "device")) }),
+              frame.blocks.allSatisfy({ $0.kind == .progress && ($0.label == "Lookup status" || $0.label == "Chat evidence" || ($0.label == "Device scope" && $0.citation == "device")) }),
               roles.last == "user" else { return .unknown }
         if roles.count == 1 { return .absent }
         guard roles.count % 2 == 1, roles.indices.allSatisfy({
@@ -57,6 +57,12 @@ struct HistoryQuestionFrameTests {
                     let question = ReadOrder.asksAboutSpeech(RecallPolicy.direct(text))
                     print("evidence-frame n=\(n) blocks=\(shape) speech=\(question) sample=\(index) prior=\(prior.count) lookup=\(lookup) guidance=\(guide) scope=\(scope.rawValue)")
                     #expect(scope == expected)
+                    #expect(instructions.contains("No earlier messages were supplied.") == (expected == .absent))
+                    #expect(instructions.contains("This chat excerpt may be incomplete.") == (expected == .excerpt))
+                    if expected != .unknown {
+                        #expect(!lookup)
+                        #expect(!guide)
+                    }
                     seen.withLock { $0 = true }
                     return "Synthetic reply."
                 }

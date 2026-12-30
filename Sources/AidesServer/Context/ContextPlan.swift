@@ -248,6 +248,36 @@ struct ContextPlan: Sendable {
             } && VerifiedCSVSum.request(input.currentMessage.text) != nil
     }
 
+    /// Only required device/status blocks may reach this point. Preserve
+    /// citations and any presentation suffix exactly. Keep the original
+    /// plan if the coverage sentence would put other content at risk.
+    mutating func describeChatEvidence(header: String, budget: ContextBudget,
+                                       messages: Set<UUID>, lowerPriority: Set<UUID>) {
+        let original = plainInput ?? input
+        guard input.userUpdates.isEmpty, input.excerpts.isEmpty, input.attachments.isEmpty,
+              input.blocks == original.blocks, input.applicationInstructions.hasPrefix(original.applicationInstructions),
+              input.blocks.allSatisfy({ $0.kind == .progress && $0.offers == nil &&
+                  ($0.citation == DeviceTurn.citation || $0.label == "Lookup status") }) else { return }
+        let note = input.history.isEmpty
+            ? "No earlier messages were supplied. This does not establish whether any exist."
+            : "This chat excerpt may be incomplete. Missing text cannot establish first mention or absence."
+        let suffix = input.applicationInstructions.dropFirst(original.applicationInstructions.count)
+        let blocks = input.blocks.map { block in
+            block.label == "Lookup status"
+                ? ContextBlock(.progress, citation:block.citation, label:"Chat evidence",
+                               text:"Use supplied dialogue for past statements. A current list value cannot establish them.")
+                : block
+        }
+        let revised = ModelContext(applicationInstructions:header + "\n" + note + suffix,
+                                   preference:input.preference, history:input.history, currentMessage:input.currentMessage)
+            .including(blocks,localOnly:input.localOnly,removalOrder:[])
+            .prioritizing(citations:[],messages:messages,lowerPriority:lowerPriority)
+        guard budget.accommodates(revised), let size = try? revised.inputBytes(),
+              size <= ModelRequest.maximumInputBytes else { return }
+        input = revised
+        trace.estimatedBytes = size
+    }
+
     /// This is the same already approved, fitted context on every transport.
     /// Guidance is strictly optional, and never exposed to the lookup loop.
     mutating func selectPresentation(for model: ModelProfile) {

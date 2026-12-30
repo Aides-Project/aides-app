@@ -2410,6 +2410,26 @@ struct TurnSession: Sendable {
         return "For the next page of the same unfiltered list use offset \(nextPage.offset) and limit at most \(nextPage.limit)."
     }
 
+    /// Presentation only. Do not use this predicate to admit or veto a read.
+    var unattemptedSpeechQuestion: Bool {
+        guard calls == 0, reads == 0, checked.isEmpty, !pendingPage,
+              request.lookupCount ?? 0 == 0, !request.permitsSubagents,
+              conditions?.pendingChoice != true, conditions?.unresolvedComparison != true,
+              conditions?.recordRestriction == nil, question.utf8.count <= 768 else { return false }
+        let text = RecallPolicy.direct(question).lowercased().trimmingCharacters(in:.whitespacesAndNewlines)
+        guard text.last == "?" || text.last == "？",
+              !text.dropLast().contains(where: { ".!?;。！？；，,\n".contains($0) }),
+              !text.contains(/\b(?:and|then|until|unless|if|wait|translate|rewrite)\b|翻译|改写|然后|等我|如果|再查/) else { return false }
+        if missingCount > 0 || readConstraint != nil {
+            guard planningIncomplete, case .denied = readBarrier,
+                  conditions?.forbidden == true, ReadOrder.asksAboutSpeech(text) else { return false }
+        }
+        return ReadOrder.asksAboutSpeech(text) ||
+            text.contains(/(?:我(?:们)?|你)(?:本人|亲口|自己|之前|以前|曾经)*(?:说|写|提|提到|讲)过/) ||
+            (text.contains(/(?:谁|哪一方)(?:最早|最先|先)(?:提|说|讲|写)|\bwho (?:first (?:mentioned|said|suggested)|(?:mentioned|said|suggested) .{1,100} first)\b/) &&
+             text.contains(/(?:这次|这场|我们|本次|这段)(?:的)?(?:聊天|对话)|\b(?:our|this) (?:chat|conversation)\b/))
+    }
+
     var readConstraint: String? {
         if conditions?.pendingChoice == true {
             return "User input is a prerequisite. Ask the user for the pending choice before any lookup. No result has been verified for this request."

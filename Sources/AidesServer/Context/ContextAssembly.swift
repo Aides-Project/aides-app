@@ -428,6 +428,7 @@ extension TurnSession {
         if !lookup && (!base.attachments.isEmpty || selected.contains(where: { $0.source.position.hasPrefix("p. ") })) {
             instructions += "\nIf the user asks for just a value, give only the value. Otherwise cite relevant pages, lines or times. Use locations as references unless asked for them. Use only included evidence. OCR and transcripts can be wrong. Never infer visual properties without matching images."
         }
+        let beforeReadGuidance = instructions
         if let constraint = lookup ? planningConstraint : readConstraint { instructions += "\n" + constraint }
         for (block,proof) in titleReferences {
             instructions += "\nHost verification for \(block.citation): " + proof.statement
@@ -605,6 +606,19 @@ extension TurnSession {
                     request.projectWork == nil && request.basis != nil
                 plan.selectPresentation(for: model)
             }
+        }
+        // Only describe the already fitted frame. Never feed the hint back
+        // into selection, ranking or pricing of the original evidence.
+        if !lookup, !privateTurn, model.kind == .chatGPT, !guide, !allowsDelegation,
+           request.steering.sequence == 0, request.homeResearch == nil,
+           request.queuedAfter == nil, request.projectWork == nil, interval == nil,
+           !dependencies.deviceOperation, !usedWorkspace, titleReferences.isEmpty,
+           optional.isEmpty, base.attachments.isEmpty, items.isEmpty,
+           selected.allSatisfy({ $0.kind == .progress && $0.required && $0.source.id == request.taskID &&
+               ($0.source.position == "device" || $0.label == "Lookup status") }),
+           unattemptedSpeechQuestion {
+            plan.describeChatEvidence(header:beforeReadGuidance + instructions, budget:budget,
+                                      messages:retained, lowerPriority:lowerPriority)
         }
         return plan
     }
