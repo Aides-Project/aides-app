@@ -76,7 +76,6 @@ enum HomeInferenceBenchmark {
         let history: [Turn]?
         let historyIndices: [Int]?
         let includeReply: Bool?
-        let drafting: Bool?
 
         var policy: String {
             if let mode { return mode.rawValue }
@@ -87,17 +86,16 @@ enum HomeInferenceBenchmark {
         var hasValidCoverage: Bool {
             if mode == .reply {
                 if let indices = historyIndices {
-                    guard window == nil, drafting != true, indices.count == history?.count,
+                    guard window == nil, indices.count == history?.count,
                           indices.allSatisfy({ $0 >= 0 }), indices == Set(indices).sorted() else { return false }
                 }
                 guard candidate == nil, requiredEvidence == nil,
                       let question, !question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                      (language?.utf8.count ?? 0) <= 32, (history?.count ?? 0) <= (drafting == true ? 1 : 6),
+                      (language?.utf8.count ?? 0) <= 32, (history?.count ?? 0) <= HomeReplyHistory.limit,
                       evidence.count <= HomeInferencePurpose.conversation.evidenceLimit else { return false }
                 return (history ?? []).allSatisfy { !$0.question.isEmpty && !$0.answer.isEmpty }
             }
-            guard question == nil, history == nil, historyIndices == nil, language == nil, includeReply == nil,
-                  drafting == nil else { return false }
+            guard question == nil, history == nil, historyIndices == nil, language == nil, includeReply == nil else { return false }
             if mode == .queuedCorrection {
                 return window != nil && foreground == nil && candidate == nil && requiredEvidence == nil && evidence.count == 2
             }

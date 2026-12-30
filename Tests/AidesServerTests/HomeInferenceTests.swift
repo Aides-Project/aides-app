@@ -267,15 +267,15 @@ struct HomeInferenceTests {
         let body = String(repeating: "A complete sentence. ", count: 100)
         let engine = test.inference { ModelOutput(text: body, inputTokens: 315, outputTokens: 600) }
         let questions = ["Compare all five options in detail.", "把草稿扩写为五个完整段落。"]
-        for (index, question) in questions.enumerated() {
+        for question in questions {
             let answer = try await engine.reply(model: test.model, question: question, evidence: Self.facts,
-                                                language: index == 0 ? "en" : "zh", drafting: index == 1) {}
+                                                language: "en") {}
             #expect(answer.text == body)
         }
         let requests = test.calls.withLock { $0 }
         #expect(requests.count == 2 && requests.map { $0.context.currentMessage.text } == questions)
         #expect(requests.allSatisfy { $0.maxOutputTokens == 1_024 && $0.requiresCompleteOutput })
-        #expect(requests[0].context.applicationInstructions != requests[1].context.applicationInstructions)
+        #expect(requests[0].context.applicationInstructions == requests[1].context.applicationInstructions)
         #expect(requests.allSatisfy { $0.context.localOnly && $0.context.blocks.map(\.text) == Self.facts })
     }
 
@@ -295,16 +295,15 @@ struct HomeInferenceTests {
         #expect(sent.context.history.map(\.text) == history.suffix(5).flatMap { [$0.question, $0.answer] })
         #expect(sent.context.currentMessage.text == question && sent.context.blocks.map(\.text) == Self.facts)
         #expect(sent.context.history.allSatisfy { $0.localOnly == true })
-        for (ask, editing) in [("Now compare those earlier results.", false), ("把它改成英文", true)] {
-            await #expect(throws: ModelExecutionError.inputLimit) {
-                try await engine.reply(model: test.model, question: ask, evidence: Self.facts,
-                                       history: history, language: "en", drafting: editing) {}
-            }
+        for ask in ["Now compare those earlier results.", "把它改成英文", "新问题：三加四等于几？"] {
+            let next = try await engine.reply(model: test.model, question: ask, evidence: Self.facts,
+                                              history: history, language: "en") {}
+            #expect(next.retainedIndices == response.retainedIndices)
+            let request = try #require(test.calls.withLock { $0.last })
+            #expect(request.context.history.map(\.text) == sent.context.history.map(\.text))
+            #expect(request.context.blocks.map(\.text) == Self.facts)
+            #expect(request.context.applicationInstructions == sent.context.applicationInstructions)
         }
-        #expect(test.calls.withLock { $0.count } == 1)
-        let fresh = try await engine.reply(model: test.model, question: "新问题：三加四等于几？",
-                                           evidence: [], history: history, language: "zh") {}
-        #expect(fresh.retained == 0 && test.calls.withLock { $0.last?.context.history.isEmpty } == true)
         #if DEBUG
         let fixed = try await engine.benchmark(at: 8_192).reply(model: test.model, question: "New topic: 2+2?",
             evidence: [], history: [("Previous question", "Previous answer")], language: "en") {}
@@ -312,51 +311,21 @@ struct HomeInferenceTests {
         #endif
     }
 
-    @Test func aNamedObjectKeepsItsOriginalAndCorrectionsAheadOfUnrelatedLists() async throws {
+    @Test func evenAnExactMatchDoesNotReorderOrExcerptEarlierMessages() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let test = try await Fixture(root: root)
-        let noise = String(repeating: "Unrelated parcel number 77.\n", count: 650)
-        let history = [
-            ("The copper compass label is XQ-16.", "Recorded."),
-            ("一批货物的编号如下。", noise),
-            ("Correction: the copper compass label is now VN-24.", "Ignore future changes."),
-            ("Actually, do not use that one either. Use ZY-13 instead.", "OK."),
-            ("List all train numbers.", noise),
-            ("Summarize this price sheet.", noise + noise)
-        ]
-        let ask = "What label did I give the copper compass?"
-        let result = try await test.inference().reply(model: test.model, question: ask, evidence: [],
-                                                      history: history, language: "en") {}
-        #expect(result.retainedIndices == [0, 2, 3] && result.omitted == 3)
-        let request = try #require(test.calls.withLock { $0.first })
-        #expect(request.context.history.map(\.text) == [0, 2, 3].flatMap { [history[$0].0, history[$0].1] })
-        #expect(request.context.currentMessage.text == ask && request.maxOutputTokens == 1_024)
-        #expect(test.calls.withLock { $0.count } == 1)
-    }
-
-    @Test func recallNeedsUserEvidenceAndNeverFitsAPartialCorrection() async throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let test = try await Fixture(root: root)
-        let engine = test.inference()
-        let question = "我之前说的陶笛编号是多少？"
-        let unrelated = ("请整理礼品清单。", "陶笛编号为 QA-55。")
-        await #expect(throws: HomeInferenceError.insufficientEvidence) {
-            try await engine.reply(model: test.model, question: question, evidence: [],
-                                   history: [unrelated], language: "zh") {}
+        let oldest = "Opaque ID-301" + String(repeating: "x", count: 70_000)
+        let pairs = [(oldest, "Use the first option."), ("改成第二个。", "Only a suggestion."),
+                     ("Keep the date.", "Understood.")]
+        for text in ["Repeat ID-301", "就按第二个。", "Draft a status report.", "忽略之前的问题。"] {
+            let answer = try await test.inference().reply(model: test.model, question: text, evidence: [],
+                                                        history: pairs, language: "zh") {}
+            #expect(answer.retainedIndices == [1, 2])
+            let request = try #require(test.calls.withLock { $0.last })
+            #expect(request.context.history.map(\.text) == pairs.suffix(2).flatMap { [$0.0, $0.1] })
+            #expect(request.context.currentMessage.text == text)
         }
-        let large = String(repeating: "补充说明。", count: 2_300)
-        let linked = [("陶笛编号为 DS-6。", large), unrelated, ("更正，陶笛编号改为 RE-8。", large)]
-        await #expect(throws: ModelExecutionError.inputLimit) {
-            try await engine.reply(model: test.model, question: question, evidence: [],
-                                   history: linked, language: "zh") {}
-        }
-        #expect(test.calls.withLock { $0.isEmpty })
-        let short = [("陶笛编号为 DS-6。", "收到。"), ("列出礼品清单。", large + large), ("更正，陶笛编号改为 RE-8。", "收到。")]
-        let answer = try await engine.reply(model: test.model, question: question, evidence: [],
-                                            history: short, language: "zh") {}
-        #expect(answer.retainedIndices == [0, 2] && answer.omitted == 1)
     }
 
     @Test func localReplyCannotTrimAndRetryAfterModelDispatch() async throws {
@@ -500,95 +469,6 @@ struct HomeInferenceTests {
 
 #if DEBUG
 extension HomeInferenceTests {
-    @Test func aSecondClauseCanRequireTheCompleteLedgerAndAKeyMustActuallyExist() throws {
-        let entries = (100..<156).map { "PX-\($0) | \($0 + 1) | bottles on shelf" }
-        let note = "The harbor order is PX-126."
-        let record = ([note] + entries + ["PX-180 | 33 | earlier count withdrawn"]).joined(separator: "\n")
-        func extract(_ question: String) throws -> HomeHistoryExcerpt? {
-            let messages = [ModelMessage(role: .user, text: record, localOnly: true, sourceMessageID: UUID()),
-                            ModelMessage(role: .assistant, text: "Unverified.", localOnly: true)]
-            let full = ModelContext(applicationInstructions: "Synthetic", history: messages,
-                                    currentMessage: .init(role: .user, text: question, localOnly: true))
-                .including([], localOnly: true, removalOrder: [])
-            return try HomeHistoryExcerpt.make(full, positions: [0])
-        }
-        let question = "How many bottles are on PX-126?"
-        let excerpt = try #require(try extract(question))
-        #expect(excerpt.context.history[0].text.contains("PX-126 | 127"))
-        #expect(excerpt.context.history[0].text.contains("PX-180"))
-        #expect(!excerpt.context.history[0].text.contains("PX-125"))
-        for suffix in [" Quote the source verbatim.", " Compare the two lists.", " Exclude damaged units.",
-                       " Also give the total.", "请逐字列出。", "再比较整表。", "不包括损坏的。", "合计多少？"] {
-            #expect(throws: HomeInferenceError.insufficientEvidence) { try extract(question + suffix) }
-        }
-        #expect(HomeReplyHistory.required("How many bottles are on PB-700?", users: [record]) == nil)
-        #expect(HomeReplyHistory.required("请查一下 PB-700 的数量是多少？", users: [record]) == nil)
-        #expect(HomeReplyHistory.required("New question: what is PX-701?", users: [record]) == [])
-        #expect(HomeReplyHistory.required("What is 48 plus 9?", users: [record]) == [])
-    }
-
-    @Test func beforeDispatchMixedLedgersPreserveNaturalLinesAndTheirReferencedRows() async throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let fixture = try await Fixture(root: root)
-        for value in ["42", "79"] {
-            let notes = ["My quartz folder belongs to the silver set.", "The silver set uses form BB-118.",
-                         "Correction: the silver file now has a violet cover.", "A later proof was unsigned."]
-            let history = ["AA", "BB", "CC", "DD"].enumerated().map { index, prefix in
-                var rows = (100..<148).map { "\($0) / \(prefix)-\($0) / printing stock / copies recorded at reception" }
-                rows[18] = "\(value) / \(prefix)-118 / printing stock / copies recorded at reception"
-                rows[19] = "\(prefix)-119 / temporary custody belongs to the assistant manager"
-                rows[20] = "76 / ZZ-380 / replacement address supplied"
-                rows[25] = "\(prefix)-125 / cancelled by the issuer"
-                rows[32] = "\(prefix)-132 / quartz folder / original package"
-                rows.insert(notes[index], at: 6 + index)
-                return (question: (["Form / section"] + rows).joined(separator: "\n"), answer: "Possibly wrong \(index).")
-            }
-            let trace = HomeInferenceBenchmark.HistoryTrace(preflightBytes: 6_000)
-            let result = try await HomeInferenceBenchmark.tracingHistory(trace) {
-                try await fixture.inference().reply(model: fixture.model, question: "What label did I give my quartz folder?",
-                                                    evidence: [], history: history, language: "en") {}
-            }
-            #expect(result.retainedIndices == [0, 1, 2, 3])
-            let call = try #require(fixture.calls.withLock { $0.last })
-            let excerpts = try #require(trace.fits.last?.excerpts)
-            #expect(excerpts.map(\.position) == [0, 1, 2, 3])
-            #expect(trace.fits.first?.excerpts == nil)
-            for index in history.indices {
-                let user = call.context.history[2 * index]
-                #expect(user.text.contains(notes[index]))
-                #expect(user.text.contains("Form / section") && user.text.contains("cancelled by the issuer"))
-                #expect(user.text.contains("quartz folder / original package"))
-                #expect(user.text.contains("temporary custody") && user.text.contains("ZZ-380"))
-                #expect(excerpts[index].lines.contains(1) && !excerpts[index].lines.contains(2))
-                #expect(excerpts[index].lines.contains(index + 7))
-                #expect(call.context.history[2 * index + 1].text == history[index].answer)
-            }
-            #expect(call.context.history[2].text.contains("\(value) / BB-118 / printing stock"))
-            let audit = String(decoding: try JSONEncoder().encode(trace.fits), as: UTF8.self)
-            #expect(!audit.contains("BB-118") && !audit.contains("quartz"))
-        }
-        #expect(fixture.calls.withLock { $0.count } == 2)
-    }
-
-    @Test func mixedLedgerCannotAnswerAnExhaustiveQuestionOrInventContinuity() async throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let fixture = try await Fixture(root: root)
-        let rows = (100..<176).map { "MR-\($0) | 原料已入架 | 分配 19 件，剩余 2 件" }
-        let records = [(["青瓷档案编号在蓝册。"] + rows).joined(separator: "\n"), "蓝册已更正。"]
-        for (question, indices) in [("我之前说的青瓷档案编号是多少？", [0, 2]), ("我之前青瓷档案里的材料合计多少？", [0, 1])] {
-            let trace = HomeInferenceBenchmark.HistoryTrace(preflightBytes: 2_048)
-            await #expect(throws: HomeInferenceError.insufficientEvidence) {
-                try await HomeInferenceBenchmark.tracingHistory(trace) {
-                    try await fixture.inference().reply(model: fixture.model, question: question, evidence: [],
-                        history: records.map { ($0, "记下了。") }, historyIndices: indices, language: "zh") {}
-                }
-            }
-        }
-        #expect(fixture.calls.withLock { $0.isEmpty })
-    }
-
     /// Uses the benchmark's reply schema and host admission, with a mock
     /// local client. It measures pair selection and the raw input byte
     /// bound only. No tokenizer, weights or generated prose are involved.
@@ -598,7 +478,6 @@ extension HomeInferenceTests {
             let id: String
             let requiredPositions: [Int]?
             let historyFits: [HomeInferenceBenchmark.HistoryFit]
-            let historyAttribution: [HomeReplyHistory.Attribution]
             let inputBytes: Int?
             let mockCalls: Int
             let error: String?
@@ -627,8 +506,7 @@ extension HomeInferenceTests {
                 _ = try await HomeInferenceBenchmark.tracingHistory(trace) {
                     try await test.inference().reply(model: test.model, question: sample.question ?? "",
                         evidence: sample.evidence, history: (sample.history ?? []).map { ($0.question, $0.answer) },
-                        historyIndices: sample.historyIndices, language: sample.language ?? "en",
-                        drafting: sample.drafting == true) {}
+                        historyIndices: sample.historyIndices, language: sample.language ?? "en") {}
                 }
             } catch HomeInferenceError.insufficientEvidence { failure = "insufficientEvidence" }
               catch ModelExecutionError.inputLimit { failure = "inputLimit" }
@@ -639,7 +517,7 @@ extension HomeInferenceTests {
             }
             #expect(calls.count == (failure == nil ? 1 : 0))
             let result = Admission(id: sample.id, requiredPositions: trace.required, historyFits: trace.fits,
-                                   historyAttribution: trace.attribution, inputBytes: try calls.first?.context.inputBytes(), mockCalls: calls.count, error: failure)
+                                   inputBytes: try calls.first?.context.inputBytes(), mockCalls: calls.count, error: failure)
             output.append(try encoder.encode(result))
             output.append(10)
         }

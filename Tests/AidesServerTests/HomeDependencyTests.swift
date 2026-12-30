@@ -32,11 +32,13 @@ struct HomeDependencyTests {
                                    localModels: service.localModels, client: .init())
         let input = NewMessage(text: "暂停Test领域的自动化规则每日提醒", modelID: model.id, approveCloud: false,
                                cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
-                               toolkitResourceID: nil, toolkitMailAccountID: nil)
+                               toolkitResourceID: nil, toolkitMailAccountID: nil,
+                               selection: .legacyLookup(model, in: await store.snapshot()))
         _ = try await service.message(in: chat.id, input: input, deviceID: f.creator.id)
         let origin = try #require(try await store.claimQueuedReply())
-        let agent = AgentRuntime(origin, gateway: gateway, notifications: ReplyNotifications(), registry: registry)
-        try #require(await agent.run() == .completed)
+        let operations = OperationGateway(registry: registry)
+        let proposal = try await operations.ruleHandoff(claim: origin, in: store.snapshot(), rule: rule)
+        _ = try await operations.deliverHandoff(proposal, claim: origin, store: store)
         let target = try #require(try await store.claimQueuedReply())
         try #require(await AreaHandoffExecution.run(target, gateway: gateway, registry: registry) == .waiting)
         let waiting = await store.snapshot()

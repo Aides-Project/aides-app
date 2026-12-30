@@ -17,7 +17,7 @@ struct HomeAncestorPauseTests {
         var question = HomeAgentAction(workspaceID: workspace, action: .ask)
         question.conversationID = id
         question.question = text
-        let result = try await service.homeAction(question, device: device)
+        let result = try await service.fixtureHomeHistory(question, device: device, tasks: [task])
         let thread = try #require(result.conversations.first { $0.id == id })
         try #require(thread.turns.first?.tasks?.map(\.taskID) == [task])
         return thread

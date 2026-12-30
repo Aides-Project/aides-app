@@ -31,7 +31,7 @@ struct HomeCostTests {
         #expect(snapshot.homeAgent?.entries.count == 1)
         let device = f.base.owner
         let origin = try snapshot.homeSnapshot(for: device, now: now)
-        var ask = HomeAgentAction(workspaceID: origin.workspaceID, action: .ask)
+        var ask = HomeAgentAction(workspaceID: origin.workspaceID, action: .ask, item: try #require(origin.items.first))
         ask.question = "Which tasks need my attention?"
         ask.conversationID = UUID()
         let plan = try HomeReplyPlan(ask, in: snapshot, device: device, now: now)
@@ -95,14 +95,13 @@ extension HomeCostTests {
         state.prepareWorkspaceCommit()
         let empty = try state.workspaceSnapshot().count
         var sizes: [Int] = []
+        let all = HomeSearchRestrictions(states: [.queued], recent: false, role: nil, device: nil, assignedTarget: nil)
+        let page = try state.homeReviewedPage(all, device: f.peer, now: .now)
+        try #require(page.totalMatches == 1000 && page.rows.count == 8)
         for _ in 0..<6 {
-            var ask = HomeAgentAction(workspaceID: workspace, action: .ask)
-            ask.conversationID = UUID()
-            for text in ["Which tasks are queued?", "How many in total?", "Next page", "What else?"] {
-                ask.question = text
-                let plan = try HomeReplyPlan(ask, in: state, device: f.peer, now: .now)
-                try #require(plan.page.totalMatches == 1000 && plan.tasks.count == 8)
-                try plan.save(plan.answer(interpretation: nil).text, in: &state, now: .now)
+            let id = UUID()
+            for _ in 0..<4 {
+                try state.fixtureHomeReceipt(page, id: id, owner: f.peer)
                 if sizes.count < 4 { sizes.append(try state.workspaceSnapshot().count - empty) }
             }
         }
@@ -130,29 +129,17 @@ extension HomeCostTests {
         one.homeAgent?.conversations = Array(records.prefix(1))
         var different = state
         for (i, record) in records.enumerated() {
-            var ask = HomeAgentAction(workspaceID: workspace, action: .ask)
-            ask.conversationID = record.value.id
-            ask.question = i % 2 == 0 ? "List tasks from this device" : "List tasks from the host"
-            let plan = try HomeReplyPlan(ask, in: different, device: f.peer, now: .now)
-            let expected = i % 2 == 0 ? 250 : 750
-            try #require(plan.page.totalMatches == expected, "source group \(i) resolved \(plan.page.unresolvedDevice)")
-            try plan.save(plan.answer(interpretation: nil).text, in: &different, now: .now)
-        }
-        var unique = state
-        unique.homeAgent?.conversations = []
-        for i in 0..<6 {
-            var ask = HomeAgentAction(workspaceID: workspace, action: .ask)
-            ask.conversationID = UUID()
-            ask.question = "Which queued tasks match batch\(i)?"
-            let plan = try HomeReplyPlan(ask, in: unique, device: f.peer, now: .now)
-            let expected = i < 4 ? 167 : 166
-            try #require(plan.page.totalMatches == expected)
-            try plan.save(plan.answer(interpretation: nil).text, in: &unique, now: .now)
+            let origin = i % 2 == 0 ? f.peer : f.owner
+            let filter = HomeSearchRestrictions(states: [.queued], recent: false, role: .origin,
+                device: origin, assignedTarget: nil)
+            let page = try different.homeReviewedPage(filter, device: f.peer, now: .now)
+            try #require(page.totalMatches == (i % 2 == 0 ? 250 : 750))
+            try different.fixtureHomeReceipt(page, id: record.value.id, owner: f.peer)
         }
         var cleared = different
         try cleared.applyHomeAction(.init(workspaceID: workspace, action: .clear), device: f.peer, now: .now)
         for (label, source) in [("visibleOnly", before), ("tracked", state), ("one", one),
-                                ("different", different), ("unique", unique), ("cleared", cleared)] {
+                                ("different", different), ("cleared", cleared)] {
             let bytes = try source.workspaceSnapshot()
             print("HomeAggregate", label, "bytes", bytes.count)
             time(label + "-reconcile", source) {
