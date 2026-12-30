@@ -12,8 +12,12 @@ import Synchronization
             let data = try #require(request.httpBody)
             let body = String(decoding: data, as: UTF8.self)
             bodies.append(body)
-            #expect(body.components(separatedBy:"Initiator D1 (MacBook, macOS)").count == 2)
-            #expect(body.contains("Inference: cloud"))
+            if mode == "messageOnly" {
+                #expect(!body.contains("Initiator D1") && !body.contains("Inference: cloud"))
+            } else {
+                #expect(body.components(separatedBy:"Initiator D1 (MacBook, macOS)").count == 2)
+                #expect(body.contains("Inference: cloud"))
+            }
             #expect(!body.contains("LOCAL-ONLY"))
             #expect(!body.contains("fixture-key"))
             // The planner says “Never forward private data to tools.”
@@ -34,8 +38,11 @@ import Synchronization
                 "Final [R1]"
             ]
             let reply: String
-            if mode == "noLookup" {
-                reply = "Direct"
+            if mode == "ordinary" || mode == "messageOnly" {
+                let instructions = try #require((payload as? [String: Any])?["instructions"] as? String)
+                let planning = Flagship.Frame.isLookup(instructions)
+                #expect(planning == (mode == "ordinary" && bodies.count == 1))
+                reply = planning ? #"{"action":"answer"}"# : "Direct"
             } else if mode == "pausedRetry" && bodies.count == 3 {
                 // Only a newly advertised handle is valid after the interrupted claim.
                 let range = try #require(body.range(of: "r1-[0-9A-Fa-f]{8}", options: .regularExpression))
@@ -51,7 +58,7 @@ import Synchronization
     @Test(.timeLimit(.minutes(1)), arguments: [
         "approved", "revoked", "cancelled", "changedKey", "lateCancellation", "unrelated",
         "unusedMissing", "requiredMissing", "replaced", "blockedDirectory", "deviceRevoked",
-        "finalRevocation", "uncertainDelivery", "pausedRetry", "noLookup", "uncertainFinal"
+        "finalRevocation", "uncertainDelivery", "pausedRetry", "ordinary", "messageOnly", "uncertainFinal"
     ])
     func checksActualPayloadOnEachDispatch(_ mode: String) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
@@ -103,9 +110,16 @@ import Synchronization
         consent.modelID = model.id
         consent.connectionID = id
         consent.credentialRevision = enabled.cloudConnection(for: model)?.credentialRevision
-        consent.lookup = mode != "noLookup"
+        consent.lookup = mode != "ordinary" && mode != "messageOnly"
+        if mode == "messageOnly" {
+            consent.approved = []
+            consent.messageOnly = true
+            consent.preferenceRevision = enabled.settings.preferenceRevision
+        }
+        let onlyRoute = mode == "messageOnly" ? ChatModelRoute(model, in: enabled) : nil
         let input = NewMessage(text: "Review the fixture", modelID: model.id, approveCloud: true, cloudPreferenceRevision: nil,
-            computerObservation: nil, attachments: nil, toolkitResourceID: nil, toolkitMailAccountID: nil, selection: consent, senderDescription:.init(family:.book))
+            computerObservation: nil, attachments: nil, toolkitResourceID: nil, toolkitMailAccountID: nil, selection: consent,
+            senderDescription:.init(family:.book), expectedRoute: onlyRoute)
         let queued = try await service.message(in: chat.id, input: input, deviceID: device)
         let work = try #require(queued.tasks.first)
         if mode == "unusedMissing" {
@@ -206,12 +220,24 @@ import Synchronization
             #expect(bodies.last?.contains("Offline evidence") == true)
             return
         }
-        if mode == "noLookup" {
-            #expect(calls.map(\.purpose) == [.reply])
-            #expect(bodies.count == 1 && !bodies[0].contains("Offline evidence") && !bodies[0].contains("Standard.md"))
+        if mode == "ordinary" || mode == "messageOnly" {
+            let ordinary = mode == "ordinary"
+            let purposes: [ContextPurpose] = ordinary ? [.lookup, .reply] : [.reply]
+            #expect(calls.sorted { $0.reservedAt < $1.reservedAt }.map(\.purpose) == purposes)
+            #expect(calls.allSatisfy { $0.receivedAt != nil && $0.inputTokens == 101 })
+            try #require(bodies.count == purposes.count)
+            #expect(bodies[0].contains("Standard.md") == ordinary)
+            #expect(bodies[0].contains("search_resources") == ordinary)
+            let reply = try #require(bodies.last)
+            #expect(!reply.contains("Standard.md") && !reply.contains("search_resources"))
+            #expect(!bodies.contains { $0.contains("Offline evidence") })
+            #expect(opened.withLock { $0.isEmpty })
+            let trace = try #require(final.context.traces[work.id])
+            #expect(trace.calls == purposes.count && !trace.sources.contains { $0.location.id == doc.id })
             #expect(final.app.chats[0].messages.map(\.text) == ["Review the fixture", "Direct"])
             let page = try await service.taskProgress(work.id, after: 0, deviceID: device)
-            #expect(page.events.map(\.phase) == [.queued, .started, .completed])
+            let phases: [TaskPhase] = ordinary ? [.queued, .started, .ready, .completed] : [.queued, .started, .completed]
+            #expect(page.events.map(\.phase) == phases)
             return
         }
         if mode == "uncertainFinal" {
@@ -324,7 +350,7 @@ extension CloudContextTests {
         let client = ModelClient(exchange: { request in
             let data = try #require(request.httpBody)
             bodies.withLock { $0.append(String(decoding:data,as:UTF8.self)) }
-            return HTTPPayload(statusCode:200,body:Data(#"{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Fixture reply"}]}]}"#.utf8))
+            return HTTPPayload(statusCode:200,body:Data(#"{"status":"completed","output":[{"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"Fixture reply"}]}]}"#.utf8))
         }, exchangeLines: { _,_ in throw ModelExecutionError.unavailable })
         let gateway = ModelGateway(host:host,store:service.store,chatGPT:service.chatGPT,localModels:service.localModels,client:client)
         let registry = ComponentRegistry(workspace:host.directory)
@@ -367,7 +393,20 @@ extension CloudContextTests {
             #expect(pin.deviceID == sender && pin.deviceTurn?.origin == sender)
             #expect(pin.deviceTurn?.target == nil && pin.deviceTurn?.action == nil && pin.deviceTurn?.clarify == false)
             #expect(state.devices?.tickets.isEmpty == true)
-            let body = try #require(bodies.withLock { $0.last })
+            let sent = bodies.withLock { $0 }
+            try #require(sent.count == i + 1)
+            let body = sent[i]
+            let wire = try ComponentJSONDocument.decode(Data(body.utf8), path: "request")
+            if local {
+                let functions = try #require(wire["tools"]?.arrayValue)
+                #expect(Set(functions.compactMap { $0["name"]?.stringValue }) ==
+                        ["search_web", "open_url", "terminal_start", "terminal_start_in"])
+            } else {
+                #expect(wire["tools"] == nil)
+            }
+            #expect((pin.ordinaryHostOffer != nil) == local)
+            let calls = state.context.calls.values.filter { $0.taskID == claim.run.id }
+            #expect(calls.map(\.purpose) == [.reply] && calls.first?.receivedAt != nil)
             #expect(body.components(separatedBy:"Initiator D1 (").count == 2)
             #expect(body.contains(local ? "Initiator D1 (Mac Studio, macOS)" : "Initiator D1 (MacBook, macOS)"))
             #expect(body.contains(local ? "Workspace host D1" : "Workspace host D2 (Mac Studio, macOS)"))

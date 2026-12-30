@@ -62,26 +62,31 @@ struct CloudProjectionBoundaryTests {
             let bytes = try #require(request.httpBody)
             let wire = String(decoding: bytes, as: UTF8.self)
             let n = bodies.withLock { $0.append(wire); return $0.count }
-            #expect(try JSONSerialization.jsonObject(with: bytes) is [String: Any])
+            let frame = try ComponentJSONDocument.decode(bytes, path: "request")
+            let instructions = try #require(frame["instructions"]?.stringValue)
+            let planning = Flagship.Frame.isLookup(instructions)
+            #expect(frame["tools"] == nil)
             let hidden = ["isolated-provider-key", "SECRET-FIELD", "LOCAL-ONLY", "Use the original catalog.",
                           f.owner.uuidString, f.peer.uuidString, f.chat.id.uuidString, f.root.path]
             #expect(!hidden.contains { wire.contains($0) })
             let text: String
-            if destination != nil {
+            if !planning {
+                text = destination == nil ? "Public response GW76." : "Checked [R1]"
+            } else if destination != nil {
                 if n == 1 {
                     text = #"{"requests":[{"op":"search_workspace","query":"Citrine"}]}"#
                 } else if n == 2 {
                     let handle = try #require(wire.firstMatch(of: /w[0-9a-f]{12}/)?.output)
                     text = #"{"requests":[{"op":"read_workspace","handle":"\#(handle)"}]}"#
-                } else if wire.contains("search_workspace(query)") {
-                    text = #"{"action":"answer"}"#
-                } else { text = "Checked [R1]" }
+                } else { text = #"{"action":"answer"}"# }
             } else if lookup && n == 1 {
                 let handle = try #require(wire.firstMatch(of: /o1-[0-9a-fA-F]{8}/)?.output)
                 text = #"{"requests":[{"op":"read_operation","handle":"\#(handle)","input":{"limit":1},"column":"title"}]}"#
-            } else if lookup && n == 2 {
+            } else {
+                // Default discovery offers do not require a read. Return the
+                // planner's stop action, not a malformed answer or a retry.
                 text = #"{"action":"answer"}"#
-            } else { text = "Public response GW76." }
+            }
             let stub: [String: Any] = ["status": "completed", "output": [
                 ["type": "message", "role": "assistant", "content": [["type": "output_text", "text": text]]]
             ], "usage": ["input_tokens": 27, "output_tokens": 4]]
@@ -95,7 +100,16 @@ struct CloudProjectionBoundaryTests {
         let sent = bodies.withLock { $0 }
         let finish = await service.store.snapshot()
         let calls = finish.context.calls.values.filter { $0.taskID == claim.run.id && $0.dispatchedAt != nil }
-        #expect(calls.count == sent.count && calls.allSatisfy { $0.receivedAt != nil })
+        let ordered = calls.sorted { $0.reservedAt < $1.reservedAt }
+        try #require(ordered.count == sent.count)
+        for (index, call) in ordered.enumerated() {
+            let purpose: ContextPurpose = index == sent.count - 1 ? .reply : .lookup
+            let frame = try ComponentJSONDocument.decode(Data(sent[index].utf8), path: "request")
+            let rules = try #require(frame["instructions"]?.stringValue)
+            #expect(Flagship.Frame.isLookup(rules) == (purpose == .lookup))
+            #expect(call.purpose == purpose && call.receivedAt != nil && call.modelID == route.modelID)
+            #expect(call.inputTokens == 27 && call.outputTokens == 4 && call.attemptID == claim.owner.attemptID)
+        }
         #expect(status == (revoke == nil && withdrawNote == nil ? .completed : .waiting))
         return sent
     }
@@ -123,11 +137,12 @@ struct CloudProjectionBoundaryTests {
         }
         let route = try await switchToCloud(f)
         let first = try await send("What was the mosaic trim? Draft PJ34.", from: f, to: route)
-        try #require(first.count == 1)
-        #expect(first[0].contains("PJ34") && !first[0].contains("PUBLIC-Slate"))
+        try #require(first.count == 2)
+        #expect(first.allSatisfy { $0.contains("PJ34") && !$0.contains("PUBLIC-Slate") })
         let next = try await send("Summarize the mosaic draft with a heading.", from: f, to: route, approved: [rule])
-        try #require(next.count == 1)
-        #expect(next[0].contains("PUBLIC-Slate") && next[0].contains("PJ34") && next[0].contains("GW76"))
+        try #require(next.count == 2)
+        #expect(!next[0].contains("PUBLIC-Slate"))
+        #expect(next[1].contains("PUBLIC-Slate") && next[1].contains("PJ34") && next[1].contains("GW76"))
     }
 
     @Test(arguments: ["method", "data", "withdraw"])
@@ -149,8 +164,8 @@ struct CloudProjectionBoundaryTests {
         let route = try await switchToCloud(f)
         if mode == "method" {
             let sent = try await send("Explain the Reading guide.", from: f, to: route, approved: [skill], method: skill)
-            try #require(sent.count == 1)
-            #expect(sent[0].contains("METHOD-JUNIPER") && !sent[0].contains("ROW-HAZEL"))
+            try #require(sent.count == 2)
+            #expect(sent.allSatisfy { $0.contains("METHOD-JUNIPER") && !$0.contains("ROW-HAZEL") })
             return
         }
         let sent = try await send("Check Catalog 0. Read the first row.", from: f, to: route,
@@ -211,13 +226,15 @@ struct CloudProjectionBoundaryTests {
         #expect(hit.excerpt.contains("OakLantern") && !hit.source.localOnly)
         let sent = try await send("Find my Citrine invitation in the workspace.", from: f, to: route,
                                   lookup: true, destination: destination)
-        try #require(sent.count == 3)
+        // Search, open, choose to stop, then answer. The search itself
+        // discloses neither the message body nor the other chat's title.
+        try #require(sent.count == 4)
         for (step, body) in (approved + sent).enumerated() {
             #expect(!["QuartzAroma", "MapleShadow", "LocalSketchOnly"].contains { body.contains($0) },
                     "Unexpected local metadata on dispatch \(step)")
         }
         #expect(!sent[0].contains("OakLantern") && !sent[1].contains("OakLantern"))
-        #expect(sent[2].contains("OakLantern"))
+        #expect(sent[2].contains("OakLantern") && sent[3].contains("OakLantern"))
         let result = await service.store.snapshot()
         let task = try #require(result.runs.first { $0.chatID == destination.id }?.id)
         let trace = try gateway.trace(task, device: f.owner, in: result)
@@ -319,9 +336,11 @@ extension CloudProjectionBoundaryTests {
             return (chosen.id, defaultRule.id)
         }
         let first = try await send("Draft an invitation.", from: f, to: route, approved: [id])
-        try #require(first.count == 1)
-        #expect(first[0].components(separatedBy: "Frame is Juniper HX28.").count == 2)
-        #expect(!first[0].contains("JW64") && !first[0].contains("JF19") && !first[0].contains("search_memory"))
+        try #require(first.count == 2)
+        #expect(!first[0].contains("HX28"))
+        #expect(first[1].components(separatedBy: "Frame is Juniper HX28.").count == 2)
+        #expect(first.allSatisfy { !$0.contains("JW64") && !$0.contains("JF19") })
+        #expect(!first[1].contains("search_memory"))
         let snapshot = await store.snapshot()
         let task = try #require(snapshot.runs.first { $0.chatID == f.chat.id && $0.status == .completed }?.id)
         let trace = try #require(snapshot.context.traces[task])
@@ -333,8 +352,9 @@ extension CloudProjectionBoundaryTests {
         #expect(original == "Frame is Juniper HX28.")
 
         let next = try await send("继续，找一下记忆中的 Frame 和 Glass。", from: f, to: route, approved: [rule])
-        try #require(next.count == 1)
-        #expect(next[0].contains("JF19") && !next[0].contains("HX28") && !next[0].contains("JW64"))
+        try #require(next.count == 2)
+        #expect(next[1].contains("JF19"))
+        #expect(next.allSatisfy { !$0.contains("HX28") && !$0.contains("JW64") })
         try await store.update { state in
             var note = try #require(state.context.notes[id])
             note.value = "Frame is Birch QT81."
@@ -343,9 +363,9 @@ extension CloudProjectionBoundaryTests {
         let changed = await store.snapshot()
         #expect(throws: (any Error).self) { try changed.citation(task, key: source.id) }
         let fresh = try await send("Continue.", from: f, to: route, approved: [id, rule])
-        try #require(fresh.count == 1)
-        #expect(fresh[0].contains("QT81") && fresh[0].contains("JF19"))
-        #expect(!fresh[0].contains("HX28") && !fresh[0].contains("JW64"))
+        try #require(fresh.count == 2)
+        #expect(fresh[1].contains("QT81") && fresh[1].contains("JF19"))
+        #expect(fresh.allSatisfy { !$0.contains("HX28") && !$0.contains("JW64") })
         let before = await store.snapshot()
         let updated = try #require(before.context.traces.first {
             $0.value.sources.contains { $0.location.id == id && $0.location.version == 2 }
@@ -414,9 +434,9 @@ extension CloudProjectionBoundaryTests {
         let source = try #require(page.hits.first { $0.source.id == one }?.source)
         let sent = try await send("Compare with Rain.", from: f, to: route,
                                   approved: includeOther ? [two] : [], workspace: source)
-        try #require(sent.count == 1)
-        #expect(sent[0].components(separatedBy: "VL38").count == 2)
-        #expect(sent[0].contains("NB62") == includeOther)
+        try #require(sent.count == 2)
+        #expect(sent.allSatisfy { $0.components(separatedBy: "VL38").count == 2 })
+        #expect(!sent[0].contains("NB62") && sent[1].contains("NB62") == includeOther)
         let finish = await f.service.store.snapshot()
         let task = try #require(finish.runs.first { $0.chatID == f.chat.id && $0.status == .completed }?.id)
         let trace = try #require(finish.context.traces[task])
