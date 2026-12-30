@@ -101,7 +101,7 @@ enum ChatReadAccess {
                 selection.chatBrowse = nil
             }
             selection.lookup = false
-            guard selection.compatibleWithMessageOnly, ChatBrowseAccess.CheckedText.permitsReading(original.text)
+            guard selection.compatibleWithMessageOnly, ChatBrowseAccess.CheckedText.permitsReading(original.text, signedChats: pin.selection?.chatBrowse != nil)
             else { throw Failure.unavailable }
             try state.requirePairedDevice(pin.deviceID)
             _ = try Policy().scope(for: pin, in: state)

@@ -28,7 +28,11 @@ enum ChatBrowseAccess {
 
         func matches(_ text: String) -> Bool { question.utf8.elementsEqual(text.utf8) }
 
-        static func permitsReading(_ text: String) -> Bool {
+        static func permitsReading(_ text: String, signedChats: Bool) -> Bool {
+            guard signedChats else {
+                return TurnOmission(text) == nil && !RecallDirections(text).excludeChat &&
+                    CloudBoundary.classify(text) == .ordinary && HistoryClassification.mayReuseUserInput(text)
+            }
             if let current, current.matches(text) { return current.readable }
             return checkReader(text)
         }
@@ -36,7 +40,8 @@ enum ChatBrowseAccess {
         private static func checkReader(_ text: String) -> Bool {
             let directions = ChatBrowseAccess.sourceInstructions(in: text)
             return TurnOmission(directions) == nil && !RecallDirections(directions).excludeChat &&
-                CloudBoundary.classify(text) == .ordinary && HistoryClassification.mayReuseUserInput(text)
+                CloudBoundary.classify(text) == .ordinary && !CloudDeliveryRestriction.applies(to: text) &&
+                HistoryClassification.mayReuseUserInput(directions)
         }
     }
 
@@ -61,7 +66,7 @@ enum ChatBrowseAccess {
     private static func sourceInstructions(in text: String) -> String {
         guard let mark = text.firstIndex(where: { $0 == "？" || $0 == "?" }) else { return text }
         let question = text[..<mark].trimmingCharacters(in: .whitespacesAndNewlines)
-        guard question.wholeMatch(of: /我(?:们)?(?:之前|以前|上次|当时|先前)(?:是不是|有没有)(?:曾经)?(?:让|叫|要求|嘱咐|告诉)过?(?:你|模型|助手)(?:不要|请勿|不得|不[许准能可]|禁止|别)(?:查(?:看|阅|找|询)?|阅读|读取?|翻阅?|访问|打开|检索|参考|使用|看)(?:另|那|这|其[他它]|别的)?[一两二]?(?:份|个|条|段)?(?:聊天|对话|消息|记录)/) != nil else { return text }
+        guard question.wholeMatch(of: /我(?:们)?(?:之前|以前|上次|当时|先前)(?:是不是|有没有)(?:曾经)?(?:让|叫|要求|嘱咐|告诉)过?你(?:不要|请勿|不得|不[许准能可]|禁止|别)(?:查(?:看|阅|找|询)?|阅读|读取?|翻阅?|访问|打开|检索|参考|使用|看)(?:另|那|这|其[他它]|别的)?[一两二]?(?:份|个|条|段)?(?:聊天|对话|消息|记录)/) != nil else { return text }
         let rest = text[text.index(after: mark)...]
         let instruction = rest.prefix { !"，。！？；,.;!?\n".contains($0) }.trimmingCharacters(in: .whitespaces)
         guard instruction.wholeMatch(of: /(?:本次|这次|现在|这回)(?:可以|请|允许)(?:你|模型|助手)?(?:核对|阅读|查看|查阅|打开|读取)(?:这|已选|选中的?)?(?:两|二|所有|全部)(?:个|份|段|条)?(?:记录|聊天|对话|消息)/) != nil else { return text }
@@ -125,6 +130,20 @@ enum ChatBrowseAccess {
         return nil
     }
 
+    // The comparison audience check also treats a prohibition on
+    // consulting a second record as a recipient restriction. Only for an
+    // independently approved chat selection, re-evaluate this one question
+    // against the active clauses. Keep delivery, transfer and omission
+    // checks over the original, including the entire first sentence.
+    static func cloudIssue(_ text: String, prior: ArraySlice<Message>) -> String? {
+        let directions = sourceInstructions(in: text)
+        if directions.utf8.elementsEqual(text.utf8) {
+            return TurnOmission.cloudIssue(text, prior: prior, audience: .ordinary)
+        }
+        return TurnOmission.cloudIssue(text, prior: prior, audience: .separatelyReviewed)
+            ?? TurnOmission.cloudIssue(directions, prior: prior, audience: .ordinary)
+    }
+
     static func barrier(_ text: String) -> Barrier? {
         let directions = sourceInstructions(in: text)
         if selectionConflict(directions) != nil { return .boundedRange }
@@ -136,7 +155,7 @@ enum ChatBrowseAccess {
         if RecallPolicy(directions).excludesHistory { return .recall }
         let scope = LookupScope(directions, reviewedChat: true)
         if !scope.canDiscover { return .discovery(scope) }
-        if TurnOmission.cloudIssue(text, prior: [], audience: .ordinary) != nil { return .audience }
+        if cloudIssue(text, prior: []) != nil { return .audience }
         return nil
     }
 }

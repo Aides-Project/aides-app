@@ -170,7 +170,9 @@ struct DispatchPolicy: Sendable {
             if !model.kind.isLocal, let pin = state.context.requests[claim.run.id],
                let chat = state.app.chats.first(where: { $0.id == pin.scope.chatID }),
                let index = chat.messages.firstIndex(where: { $0.id == pin.origin }),
-               let issue = TurnOmission.cloudIssue(chat.messages[index].text, prior: chat.messages[..<index],
+               let issue = browsing
+                    ? ChatBrowseAccess.cloudIssue(chat.messages[index].text, prior: chat.messages[..<index])
+                    : TurnOmission.cloudIssue(chat.messages[index].text, prior: chat.messages[..<index],
                                                    messageOnly: pin.basis?.lookupScope == .messageOnly,
                                                    audience: inputAudience(pin),
                                                    reviewedMessageOnly: pin.selection?.limitedToMessage == true) {

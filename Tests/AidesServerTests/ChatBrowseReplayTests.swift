@@ -338,6 +338,8 @@ struct ChatBrowseReplayTests {
             chinese + " 先别打开，等我确认。",
             chinese + " 本次可以核对两份记录。现在先别打开。",
             chinese + " 本次可以核对两份记录。只读其中一条消息。",
+            chinese + " 本次可以核对两份记录。不要调用云模型。",
+            chinese + " 本次可以核对两份记录。但不允许主模型查看补充说明。",
             "Please keep those chats unopened. Did I ask you to leave them unread?",
             "我之前是不是让你不要读另一份聊天，先不要看这两份聊天。"
         ] {
