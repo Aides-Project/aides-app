@@ -323,7 +323,7 @@ extension ServerState {
         for binding in bindings ?? [] where binding.kind == .connector && approved.contains(binding.id) {
             guard binding.area == scope.areaID, binding.enabled, componentsAllowed(binding), bindingInTime(binding.id),
                   binding.projects.isEmpty || binding.projects.contains(where: { $0 == chat.projectID }),
-                  model.kind.isLocal || (selection.lookup && binding.eligible),
+                  model.kind.isLocal || binding.eligible,
                   components.settings[binding.id]?["connection"]?.uuid.map(accountState) ?? .active == .active
             else { throw Abort(.conflict, reason: "Context changed. Review this selection again.") }
         }

@@ -380,7 +380,6 @@ extension ContextRequest {
         selection?.delivery == nil && selection?.sharedSubagentInput == nil &&
         selection?.canvasRevision == nil && selection?.canvasSummary == nil && selection?.reportCanvas == nil &&
         selection?.analysisConnector == nil && selection?.analysisDocuments == nil &&
-        selection?.record == nil && selection?.approveRecord != true &&
         selection?.areaChange == nil && selection?.handoffChatID == nil
     }
 

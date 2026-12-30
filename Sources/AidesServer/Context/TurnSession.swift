@@ -81,7 +81,7 @@ struct TurnSession: Sendable {
     private var workspaceAvailable: Bool {
         request.permitsWorkspaceDiscovery && request.basis?.workspaceRead?.hasSearchTargets == true &&
             mailSources.isEmpty &&
-            selection?.record == nil && request.projectWork == nil && request.handoffDigest == nil &&
+            (selection?.record == nil || request.basis?.defaultTools == true) && request.projectWork == nil && request.handoffDigest == nil &&
             request.sensitiveReply == nil
     }
 
@@ -354,7 +354,7 @@ struct TurnSession: Sendable {
               LookupLimits.permitsRead(after: reads), now() < deadline else { return false }
         if allowsDelegation, request.permitsSubagents, calls == 0, request.steering.sequence == 0 { return true }
         guard lookupEnabled else { return false }
-        if componentStore != nil, !usedWorkspace, catalog.operations.contains(where: permitted) { return true }
+        if componentStore != nil, catalog.operations.contains(where: permitted) { return true }
         if local, supplements.contains(where: { !consulted.contains($0.value.0.use(.supplement($0.value.1))) }) { return true }
         guard canDiscover else { return false }
         if catalog.skills.contains(where: { catalog.canLoad($0) && !loaded.contains($0.binding.id) }) { return true }
@@ -363,13 +363,17 @@ struct TurnSession: Sendable {
     }
 
     private func permitted(_ action: ComponentContextRead) -> Bool {
+        // A workspace hit may inform a second read against the host's
+        // own bounded table. It cannot become input to a script, a remote
+        // connector, a private account, or any operation with side effects.
+        if usedWorkspace && !action.workspaceSafeList { return false }
         guard conditions.permits(action), canDiscover || (local && action.explicit &&
             conditions.selected.contains(action.binding.id)) else { return false }
         return !ReadConditions.list(action) || local || approvedCloudList(action)
     }
 
     private mutating func exposeOperations() {
-        guard componentStore != nil, !usedWorkspace else { return }
+        guard componentStore != nil else { return }
         let ranked = catalog.ranked("*", all: true).filter(permitted)
         // Preserve the dedicated entry point for selected local file lists.
         if local {
@@ -462,7 +466,20 @@ struct TurnSession: Sendable {
                 if let target = entry.target, entry.operation == .load_skill && loaded.contains(target) { return false }
                 if let (skill,name) = supplements[entry.handle], presented.contains(skill.use(.supplement(name))) { return false }
                 if !mailSources.isEmpty { return entry.target.map(mailSources.contains) == true }
-                if usedWorkspace && [.read_operation,.invoke_operation,.search_operations].contains(entry.operation) { return false }
+                if usedWorkspace {
+                    switch entry.operation {
+                    case .invoke_operation: return false
+                    case .read_operation:
+                        guard catalog.operations.contains(where: {
+                            $0.handle + actionSuffix == entry.handle && permitted($0)
+                        }) else { return false }
+                    case .search_operations:
+                        guard catalog.operations.contains(where: {
+                            $0.binding.id == entry.target && permitted($0)
+                        }) else { return false }
+                    default: break
+                    }
+                }
                 if conditions.readOnly && entry.operation == .invoke_operation { return false }
                 return true
             }
@@ -542,7 +559,7 @@ struct TurnSession: Sendable {
         if workspaceAvailable {
             ops.append("search_workspace(query) for other workspace evidence. Prefer the current area. Open hits with read_workspace(handle). Never forward hits or propose changes from them.")
         }
-        if !usedWorkspace && componentStore != nil && catalog.operations.contains(where: permitted) {
+        if componentStore != nil && catalog.operations.contains(where: permitted) {
             ops += ["Find unlisted tools with search_components(query) or search_operations(query). Optional offset, binding handle for operations, * for all.",
                     "Use describe_operation(handle) for a schema. Ask the user to select a binding if ambiguous."]
         }
@@ -1223,10 +1240,9 @@ struct TurnSession: Sendable {
         }
         let access = try beforeLookup(await latest())
         // No action may guess a handle created by an earlier action in this batch.
-        // Once a workspace hit is exposed, an untrusted result must not
-        // influence any component call, including another read with outbound
-        // parameters. A mixed batch cannot defer the check until after a write.
-        if usedWorkspace || batch.contains(where: { $0.op.workspace }) {
+        // Separate workspace and component batches so the next request
+        // resolves each handle against the reduced set in permitted(_:).
+        if batch.contains(where: { $0.op.workspace }) {
             guard !batch.contains(where: { [.read_operation, .invoke_operation, .describe_operation,
                                              .search_components, .search_operations].contains($0.op) })
             else { throw LookupFailure.invalidResponse }

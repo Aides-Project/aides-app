@@ -49,6 +49,7 @@ struct ComponentContextRead: Sendable {
     // Schema names only. Never infer a field or title from stored rows.
     var listFieldNames = Set<String>()
     var localAreaList = false
+    var workspaceSafeList = false
     var managedUse: Bool {
         privateDataset || descriptor["execution"].map(DataPurposePolicy.managed) == true
     }
@@ -234,7 +235,11 @@ struct ComponentContextRead: Sendable {
                 effects: (op["effects"]?.strings ?? []).joined(separator: ","), descriptor: op, explicit: explicit, privateDataset: privateDataset,
                 connectorName: connector?.name, listFieldNames: fieldNames,
                 localAreaList: local && basis?.permitsAreaTool(binding.id) == true && account == nil &&
-                    !privateDataset && execution["adapter"] == .string("storage") && execution["action"] == .string("list")))
+                    !privateDataset && execution["adapter"] == .string("storage") && execution["action"] == .string("list"),
+                workspaceSafeList: basis?.permitsAreaTool(binding.id) == true && account == nil &&
+                    !privateDataset && op["effects"]?.strings == ["read"] && execution["adapter"] == .string("storage") &&
+                    execution["action"] == .string("list") && !ContentUse.privateTurn(execution) &&
+                    !DataPurposePolicy.managed(execution)))
         }
         return result
     }

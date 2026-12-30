@@ -174,7 +174,9 @@ AIDES_AGENT_TOOL_PUBLIC=example.org /Users/yijiang/Desktop/aides/with-aides-lock
 
 ## Receipt and context checks
 
-In the ordinary desktop chat, open **Context for next message** on the workspace host. Enable web, full terminal, or both, then choose **Use once**. Review the receiving model, Mac, account and current message at send time. The host never adds older messages, skill guides, attachments or workspace sources to this route. Selecting full terminal allows shell commands to use the account's file and network privileges, even with web off. Stopping ends the live grant and closes owned sessions. It cannot reverse prior effects or guarantee termination of processes that have already detached from the session and live process tree.
+On the workspace host, send an ordinary message to the chosen chat model. The model can answer directly or propose a public search, a URL, or an interactive terminal action. Review the exact outbound terms or URL, command, working directory, input or window change before allowing that step. Declining ends further tool use for this reply. A shell command can access the account's files and network. Stopping closes owned sessions. It cannot reverse prior effects or guarantee termination of detached processes.
+
+The dedicated single-message grants used by the compatibility CLI below retain their original source and step limits. They do not describe the ordinary desktop flow.
 
 The host opens public HTTPS pages only, using anonymous requests. Mwmbl receives search terms. Search hits are snippets. A page receipt uses UTF-8 offsets into the extracted text. Search coverage varies by language. Further requests consume the chosen model's allowance. Service terms and deployment-specific quotas still need review before distribution.
 
