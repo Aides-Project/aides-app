@@ -45,8 +45,8 @@ struct ComponentContextReadTests {
         var request = fixture.pin
         request.basis = nil
         request.basisVersion = nil
-        // A fresh ordinary turn may offer the enabled list, never the
-        // remote operation, delete, or any row before a model request.
+        // The initial binding explicitly enables both list and remove.
+        // An operation descriptor is neither a read nor write approval.
         for mode in ["ordinary", "lookupOff", "lookupOn", "messageOnly", "disabled"] {
             var noPick = state
             if mode == "disabled" {
@@ -68,8 +68,10 @@ struct ComponentContextReadTests {
             if mode == "messageOnly" || mode == "disabled" {
                 #expect(catalog.operations.isEmpty && unselected.basis?.operationGrants == nil)
             } else {
-                #expect(catalog.operations.map(\.id) == ["list"])
-                #expect(catalog.operations.map(\.binding.id) == [binding.id])
+                #expect(catalog.operations.filter { !$0.mutatingAction }.map(\.id) == ["list"])
+                #expect(catalog.operations.filter(\.mutatingAction).map(\.id) == ["remove"])
+                #expect(Set(catalog.operations.map(\.binding.id)) == [binding.id])
+                #expect(noPick.components.datasets[data.id]?.records == data.records)
             }
             #expect(noPick.agentReceipts(request.taskID).isEmpty)
         }

@@ -204,8 +204,16 @@ extension LookupTests {
         let answer = try await turn.evaluate(#"{"action":"answer"}"#, latest: fixedState(greeting.state))
         #expect(answer.answer && turn.reads == 0)
         let reply = try turn.plan(.reply, model: greeting.model)
-        #expect(reply.dependencies.uses.isEmpty && !reply.trace.restricted)
-        #expect(greeting.audit.opened.isEmpty)
+        let menu = Set(turn.catalog.skills.map { $0.use(.directory) } +
+                       turn.catalog.resources.map { $0.use(.directory) })
+        #expect(!menu.isEmpty && reply.dependencies.uses == menu)
+        #expect(reply.trace.restricted && reply.trace.sources.isEmpty)
+        #expect(greeting.audit.opened.isEmpty && greeting.audit.physicalReads.isEmpty)
+        let isolated = try LookupFixture(root.appending(path: "d"), question: "Hello", messageOnly: true)
+        var direct = try await isolated.session()
+        #expect(!direct.needsLookup)
+        let plain = try direct.plan(.reply, model: isolated.model)
+        #expect(plain.dependencies.uses.isEmpty && plain.trace.sources.isEmpty)
     }
 
     @Test func selectedRecentMessageIsNotRepeatedPlannedOrSilentlyTrimmed() async throws {
