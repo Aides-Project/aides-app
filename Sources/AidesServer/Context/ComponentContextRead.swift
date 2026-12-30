@@ -160,6 +160,8 @@ struct ComponentContextRead: Sendable {
                     return permissions.allSatisfy { permission in
                         (try? state.grantedDocuments(binding, slot: exec["slot"]?.stringValue, permission: permission)) != nil
                     }
+                case "list" where !child && !local && basis?.defaultTools == true:
+                    return permittedBinding && effects == ["read"] && ReadConditions.acceptsPageSize(op)
                 case "list","get","summary": return permittedBinding && effects == ["read"]
                 case "commit": return !child && current && !Set(effects).isDisjoint(with: ["create", "update"])
                 case "delete": return !child && current && permittedBinding && effects.contains("delete")
@@ -222,6 +224,11 @@ struct ComponentContextRead: Sendable {
                               ["string","integer","number","boolean"].contains(shape["type"]?.text ?? ""),
                               key.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) }),
                               local || (try? CloudBoundary.validate(key)) != nil else { return nil }
+                        if !local, basis?.defaultTools == true {
+                            // Do not offer a column or predicate that cannot leave the host.
+                            let sample = CJ.object([key: .null])
+                            guard (try? AgentProjection.publicResult(sample)) == sample else { return nil }
+                        }
                         return key
                     })
                 }

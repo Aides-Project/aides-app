@@ -45,6 +45,22 @@ extension ServerState {
     }
 }
 
+private extension RecordRestriction {
+    // The same live operation is resolved at each policy check. The optional
+    // host-side column is never forwarded as a component input.
+    static func cloudList(_ request: ContextRequest, action: ComponentContextRead,
+                          input: CJ, column: String? = nil) throws -> Self? {
+        guard let basis = request.basis, basis.defaultTools, !basis.target.provider.isLocal,
+              ReadConditions.list(action) else { return nil }
+        guard basis.approvedCloud, basis.permitsAreaTool(action.binding.id),
+              action.binding.eligible, !action.privateTurn, !request.steering.noLookup,
+              ReadConditions(request).permits(action),
+              let page = try? Self(action, input: input, column: column, local: false)
+        else { throw ComponentAdapterError.denied }
+        return page
+    }
+}
+
 extension Policy {
     func agentAction(_ request: ContextRequest, binding: ComponentBinding, payload: CJ,
                      id: UUID, in state: ServerState) throws -> CJ {
@@ -57,6 +73,7 @@ extension Policy {
               let item = try ComponentContextRead.available(binding, package: package, state: state, basis: basis, offset: 0)
                 .first(where: { $0.id == payload["operation"]?.text }) else { throw denied }
         guard request.deviceTurn?.clarify != true else { throw denied }
+        _ = try RecordRestriction.cloudList(request, action: item, input: payload["input"] ?? .null)
         if request.handoffDigest != nil || state.handoff(forTargetTask: request.taskID) != nil {
             try AreaHandoffExecution.check(request, binding: binding, payload: payload, id: id, in: state)
         } else if item.mutatingAction {
@@ -187,7 +204,8 @@ extension ComponentInvocation {
 extension OperationGateway {
     func invokeAgent(store: StateStore<ServerState>, request: ContextRequest, binding: ComponentBinding,
                      operation: String, input: CJ, host: Host? = nil, delivery: ComponentDelivery = .init(),
-                     requestKey: String? = nil, proposed: Bool = false) async throws -> CJ {
+                     requestKey: String? = nil, projecting expected: RecordRestriction? = nil,
+                     proposed: Bool = false) async throws -> CJ {
         let state = await store.snapshot()
         let local = request.basis?.target.provider.isLocal == true
         let (_, catalog) = try runCatalog(for: request, in: state, local: local, checking: nil)
@@ -201,6 +219,13 @@ extension OperationGateway {
             try AreaHandoffProposal.checkLocalAction(request, in: state)
         }
         try ComponentSchema.check(input, schema)
+        let page = try RecordRestriction.cloudList(request, action: item, input: input,
+                                                   column: expected?.requestedColumn)
+        if let page, let expected {
+            guard page == expected, let requestKey, page.cloudKey == requestKey else {
+                throw ComponentAdapterError.denied
+            }
+        }
         let outbound = item.descriptor["effects"]?.strings.contains("outbound") == true
         if let turn = state.context.mail[request.taskID] {
             guard turn.active(request.taskID,in:state),
@@ -243,6 +268,11 @@ extension OperationGateway {
             payload: payload, settings: settings, id: id, store: store, gateway: self, host: host,
             areaEpoch: request.basis?.epoch(for: binding), delivery: delivery)
         let value = try await call.executeAgent()
+        if let page {
+            // A request key alone is not a projection. Only the matched
+            // session page needs host row identity for continuation.
+            return try AgentProjection.publicResult(page.project(value, keepingRowIDs: expected != nil))
+        }
         if let target = execution["proposes"]?.stringValue {
             guard !proposed, let proposal = value["proposal"], proposal["operation"] == .string(target),
                   let args = proposal["input"], args.objectValue != nil else { throw ComponentAdapterError.invalid }

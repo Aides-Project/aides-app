@@ -71,7 +71,7 @@ private struct DatasetStatistics {
 }
 
 extension ComponentDataset {
-    func query(_ execution:CJ, input:CJ, projection:Set<String>? = nil) throws -> CJ {
+    func query(_ execution:CJ, input:CJ, projection:Set<String>? = nil, cloudAgent:Bool = false) throws -> CJ {
         let collection = try execution.field("collection")
         guard let shape = definition["collections"]?.list.first(where:{ $0["id"] == .string(collection) }),
               let schema = shape["schema"] else { throw ComponentAdapterError.denied }
@@ -199,7 +199,13 @@ extension ComponentDataset {
                     return reverse ? a.0 > b.0 : a.0 < b.0
                 }.map(\.1)
             }
-            let page = rows.dropFirst(offset).prefix(limit).map(project)
+            let selected = rows.dropFirst(offset).prefix(limit)
+            // A column selection must not discard a row's local-only flag
+            // before it has been checked. Never substitute a different row.
+            guard !cloudAgent || selected.allSatisfy(AgentProjection.allowsCloud) else {
+                throw ComponentAdapterError.denied
+            }
+            let page = selected.map(project)
             if legacy { return .object(["items":.array(page),"total":.int(rows.count),"revision":.int(revision)]) }
             return .object(["items":.array(page),"total":.int(rows.count),"revision":.int(revision),
                             "partial":.bool(offset > 0 || page.count < rows.count)])

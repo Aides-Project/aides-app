@@ -475,7 +475,10 @@ struct ComponentInvocation: Sendable {
                     return .object(["items": .array([]), "revision": .int(0), "total": .int(0), "partial": .bool(false)])
                 }
                 let access = try current.storageAccess(binding,execution:execution)
-                return try access.dataset.query(execution,input:input,projection:access.projection)
+                let cloud: Bool
+                if case .agent(let request) = source { cloud = request.basis?.target.provider.isLocal != true }
+                else { cloud = false }
+                return try access.dataset.query(execution,input:input,projection:access.projection,cloudAgent:cloud)
             }
             return try await store.update { current in
                 _ = try resolve(current,name:name,child:child)

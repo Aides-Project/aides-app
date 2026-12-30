@@ -19,8 +19,12 @@ struct ReadConditions: Sendable {
         return execution?["adapter"] == .string("storage") && execution?["action"] == .string("list")
     }
 
+    static func acceptsPageSize(_ descriptor: CJ) -> Bool {
+        descriptor["input"]?["properties"]?["limit"]?["type"] == .string("integer")
+    }
+
     static func pagedList(_ action: ComponentContextRead) -> Bool {
-        list(action) && action.descriptor["input"]?["properties"]?["limit"]?["type"] == .string("integer")
+        list(action) && acceptsPageSize(action.descriptor)
     }
 
     func permits(_ action: ComponentContextRead) -> Bool {
@@ -36,13 +40,15 @@ struct ReadConditions: Sendable {
 
 /// One validated storage page. The adapter still validates its declared
 /// schema and dataset access. Only a bounded scalar column leaves this step.
-struct RecordRestriction {
+struct RecordRestriction: Sendable, Equatable {
     static let maximumRows = 100
     let target: SourceLocation
     let revision: Int
     let field: String?
     let offset: Int
     let limit: Int
+    let requestedColumn: String?
+    let cloudKey: String?
     private let filtered: Bool
     private let exactTitle: String?
 
@@ -57,6 +63,9 @@ struct RecordRestriction {
               (try? ComponentSchema.check(input, schema)) != nil else { throw invalid }
         target = action.location
         revision = stamp
+        requestedColumn = column
+        cloudKey = try local ? nil : Lookup(op: .read_operation, handle: nil, query: nil, filter: nil,
+                                            input: input, column: column).key(for: action.location)
         if ReadConditions.pagedList(action) {
             guard let count = input["limit"]?.intValue, (1...Self.maximumRows).contains(count) else { throw invalid }
             limit = count
@@ -125,7 +134,7 @@ struct RecordRestriction {
         return String(decoding:bytes[range],as:UTF8.self)
     }
 
-    func project(_ result: CJ, question: String? = nil) throws -> CJ {
+    func project(_ result: CJ, question: String? = nil, keepingRowIDs: Bool = false) throws -> CJ {
         guard result["revision"]?.intValue == revision,
               let total = result["total"]?.intValue, total >= 0,
               let rows = result["items"]?.arrayValue,
@@ -141,11 +150,17 @@ struct RecordRestriction {
             if let title = titleLiteral(in:question) { applied["titleEquals"] = .string(title) }
             output["applied"] = .object(applied)
         }
-        if let field {
+        if field != nil || keepingRowIDs {
             let cells = try rows.map { row -> CJ in
-                guard let value = row[field], value.arrayValue == nil, value.objectValue == nil
-                else { throw CheckpointError() }
-                return .object([field:value])
+                var cell = [String:CJ]()
+                if let field {
+                    guard let value = row[field], value.arrayValue == nil, value.objectValue == nil
+                    else { throw CheckpointError() }
+                    cell[field] = value
+                }
+                // Only the host's verified continuation path needs row identity.
+                if keepingRowIDs { cell["id"] = row["id"] }
+                return .object(cell)
             }
             output["items"] = .array(cells)
         } else {
