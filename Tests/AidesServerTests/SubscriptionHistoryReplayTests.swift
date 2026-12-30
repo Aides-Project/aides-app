@@ -833,6 +833,10 @@ struct SubscriptionHistoryReplayTests {
     @Test func countedDialogueRequiresTheExactReviewedPairs() async throws {
         let pairs = (1...7).map { ["Sample " + String($0), "Reply " + String($0)] }
         for (ask, count) in [
+            ("只让模型看最近两轮。代号是什么？", 2),
+            ("往回看两轮就好，一问一答算一轮，更早的都别用。咱们定的系带是什么颜色？", 2),
+            ("The latest question and answer only, please. What's the code name?", 1),
+            ("Can you tell me what the invitation pattern was? Base your answer solely on the two most recent pairs of questions and answers.", 2),
             ("这轮不要查项目记忆，可以读我们之前的对话。我只准参考最近两轮完整的问答。代号是什么？", 2),
             ("Do not check project memory. You may read our previous conversation. Stick to the final two rounds of Q&A. Which city?", 2),
             ("只看最近三轮完整问答，邀请函的系带是什么颜色？", 3),

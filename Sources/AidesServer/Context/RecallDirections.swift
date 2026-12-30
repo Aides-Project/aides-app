@@ -38,6 +38,11 @@ struct RecallDirections {
         for clause in readClauses {
             guard clause.utf8.count <= 512 else { return nil }
             guard let number = HistoryWindow.exactPairCount(in: clause) else {
+                if clause == "please" || clause == "请" { continue }
+                if clause.wholeMatch(of: /一问一答(?:算|为|是)一轮|(?:更早|再早|之前)的(?:都|一律)?(?:别|不用再|不要)(?:用|看|读)/) != nil {
+                    guard count != nil else { return nil }
+                    continue
+                }
                 // Another directive, a condition, or an ambiguous pronoun
                 // cannot be satisfied by choosing a tail. Allow a separate
                 // veto naming only saved facts, and one content question.
@@ -47,7 +52,7 @@ struct RecallDirections {
                 if consultHistory, clause.wholeMatch(of: /(?:(?:you|the model) (?:may|can) (?:read|consult|see|use) (?:the |our )?(?:previous conversation|chat history|earlier chat)|(?:允许|可以|可)(?:模型)?(?:参考|查阅|查看|读取?|使用)(?:我们)?(?:之前的|以前的|过去的)?(?:对话|聊天记录))/) != nil { continue }
                 if clause.wholeMatch(of: /(?:please )?leave (?:the |my |our |all )?(?:stored |saved |confirmed )?project (?:memory|memories|facts) out/) != nil { continue }
                 if clause.wholeMatch(of: /(?:please )?(?:(?:do not|don['’]t|never) (?:send|read|check|consult|use|include|pass(?: along)?)|(?:omit|exclude|leave out)(?: anything earlier and)?)(?: (?:any|all|the|our|my))? (?:saved )?project (?:memories|memory|facts)|(?:这(?:一)?[轮次回]|本次|本轮)?(?:请)?(?:不要|不许|别|禁止)(?:查|查看|读|读取|用|使用|发送|带上)(?:已保存的)?项目(?:记忆|事实)/) != nil { continue }
-                guard !question, clause.contains(/^(?:remind me )?(?:what|which|who|when|where|how|did|is|was)\b|(?:哪|什么|多少|何时|谁|吗)/),
+                guard !question, clause.contains(/^(?:remind me |(?:can|could|would) you tell me )?(?:what|which|who|when|where|how|did|is|was)\b|(?:哪|什么|多少|何时|谁|吗)/),
                       !clause.contains(/(?:问答|聊天|对话|消息|历史|上文|前文|轮|除了|否则|除外|例外|别|不|先|只|模型|如果|不要)|\b(?:chat|conversation|messages?|turns?|exchanges?|rounds?|transcript|except|unless|instead|if|model|before|after|without|not|no|never|only|exclude|omit|ignore|send|share)\b|\u{fffc}/) else { return nil }
                 question = true
                 continue
@@ -282,46 +287,82 @@ struct RecallDirections {
     private struct HistoryWindow {
         let hasCount, restrictsInput, hasDeliveryLimit: Bool
 
-        /// A verified interval can satisfy only a complete tail of pairs.
-        /// Consume the entire instruction, without dropping qualifiers,
-        /// extra sources, omissions or the identity of the recipient.
+        /// The unit, extent and direction belong to the operand, not to
+        /// a particular reading verb. A message is never a complete pair.
+        /// Unknown size or direction may veto, but cannot approve a range.
+        private struct Operand {
+            enum Unit { case pair, message }
+            let range: Range<String.Index>
+            let amount: String?
+            let suffix: Bool
+            let unit: Unit
+
+            static func parse(_ text: String) -> Operand? {
+                // Resolve quantity on either side of the direction. The
+                // preceding and following words remain available for the
+                // independent instruction and recipient checks.
+                let english = text.firstMatch(of: /\b(?:(?:most recent|latest|last|final|past|previous|preceding|earliest|first) |(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|\d+) )(?:(?:most recent|latest|last|final|past|previous|preceding|earliest|first|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|\d+) )?(?:(?:full|whole|complete|conversation|chat|dialogue|entire|consecutive) ){0,3}(?:(?:rounds?|pairs?) of )?(?:questions?[ -]and[ -](?:answers?|replies)|q\s*&\s*a|turns?|rounds?|messages?|exchanges?|questions?|replies|reply|responses?|answers?|prompts?)(?: pairs?)?\b/)
+                let chinese = text.firstMatch(of: /(?:(?:最近|最新|刚才|之前|前面|最后|上|最早|开头|往回|向前|往前)(?:的|看|查|读|翻)?\s*(?:[零一二两三四五六七八九十百0-9]+\s*)?|[零一二两三四五六七八九十百0-9]+\s*(?:个?最近的?)?)(?:一问一答|(?:轮|回合)(?:完整的?)?(?:问答|对话|聊天)?|次提问(?:和|及)(?:你)?对应的?(?:回答|答复)|(?:次|组|条|对|个)(?:的)?\s*(?:完整的?)?(?:问答|提问|发问|聊天|对话|消息|交谈|问话|问题|答复|回答))/)
+                if let match = chinese, english.map({ match.range.lowerBound < $0.range.lowerBound }) ?? true {
+                    let noun = String(match.output).replacing(" ",with:"")
+                    let paired = noun.contains(/(?:轮|回合|问答|一问一答|对应的?(?:回答|答复))$/)
+                    let suffix = noun.contains(/最近|最新|刚才|最后|^上|往回|往前|向前/)
+                    let number = noun.firstMatch(of: /[零一二两三四五六七八九十百0-9]+/).map { String($0.output) }
+                    let implicit = noun.hasSuffix("一问一答") || noun == "上轮" || noun == "上回合"
+                    return Operand(range:match.range, amount:number ?? (implicit ? "1" : nil),
+                                   suffix:suffix, unit:paired ? .pair : .message)
+                }
+                guard let match = english else { return nil }
+                let noun = String(match.output)
+                let paired = noun.contains(/\b(?:turns?|rounds?|exchanges?|questions?[ -]and[ -](?:answers?|replies)|q\s*&\s*a)(?: pairs?)?$/)
+                let suffix = noun.contains(/\b(?:most recent|latest|last|final)\b/)
+                let number = noun.firstMatch(of: /\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|\d+)\b/).map { String($0.output) }
+                let implicit = noun.contains(/\b(?:turn|round|exchange|question[ -]and[ -]answer|q\s*&\s*a)(?: pair)?$/)
+                return Operand(range:match.range, amount:number ?? (implicit ? "1" : nil),
+                               suffix:suffix, unit:paired ? .pair : .message)
+            }
+        }
+
+        /// Both sides of the operand must be fully accounted for. Keep
+        /// only the original request on the wire, never these forms.
         static func exactPairCount(in clause: String) -> String? {
-            let english = clause
-                .replacing(/\s(?:in|of) (?:this|our) (?:chat|conversation)$/, with:"")
-                .replacing(/\b(?:rounds? of )?(?:question[ -]and[ -]answer|q\s*&\s*a)(?: pairs?)?$/, with:"exchanges")
-                .replacing(/\b(?:complete|full|whole) (?=turns?\b|rounds?\b|exchanges?\b)/, with:"")
-            if let range = english.wholeMatch(of: /(?:please )?(?:(?:give|show|send) the model only |(?:let the model (?:see|use|read)|use|using|include) (?:only|just) |(?:limit|restrict) the model to |stick to )(?:our |the )?(?:last|latest|final|most recent) ([a-z0-9]+) (?:rounds?|exchanges?|turns?)/) {
-                return String(range.1)
+            guard let operand = Operand.parse(clause), operand.unit == .pair,
+                  let count = operand.amount else { return nil }
+            let before = String(clause[..<operand.range.lowerBound]).trimmingCharacters(in:.whitespaces)
+            let after = String(clause[operand.range.upperBound...]).trimmingCharacters(in:.whitespaces)
+            if !operand.suffix {
+                guard before.wholeMatch(of: /(?:please )?(?:limit|restrict) the model to (?:the|our)/) != nil,
+                      after.wholeMatch(of: /(?:immediately )?(?:before|preceding) (?:this question|this message)/) != nil,
+                      clause[operand.range].wholeMatch(of: /[a-z0-9]+ (?:rounds?|turns?|exchanges?)/) != nil else { return nil }
+                return count
             }
-            if let range = english.wholeMatch(of: /(?:please )?(?:share|show|send|give|pass|provide|forward) (?:only|just|exactly) (?:the |our )?(?:last|latest|most recent) ([a-z0-9]+) (?:rounds?|exchanges?|turns?) (?:with|to) (?:the )?(?:model|assistant)/) {
-                return String(range.1)
-            }
-            if let range = clause.wholeMatch(of: /(?:please )?(?:limit|restrict) the model to (?:the )?([a-z0-9]+) (?:rounds?|exchanges?|turns?) immediately (?:before|preceding) (?:this question|this message)/) {
-                return String(range.1)
-            }
-            let chinese = clause.replacing(" ", with:"")
-            if let range = chinese.wholeMatch(of: /(?:请)?(?:这次|本次)?(?:我)?(?:(?:只|仅)(?:准|许|能|可|允许)?(?:把|用|看|参考|读取?|模型读)|(?:把|将)?(?:参考|查阅|读取)?范围(?:限定|限制)在)(?:我|我们)?(?:刚才的?|最近的?|最后的?)([一二两三四五六七八九十0-9]+)(?:轮(?:完整的?)?(?:问答|聊天|对话)|次提问(?:和|及)(?:你)?对应的?(?:回答|答复))(?:交给模型|发给模型|给模型看|里|中)?/) {
-                return String(range.1)
-            }
+            let tail = after.isEmpty || after.wholeMatch(of: /(?:in|of) (?:this|our) (?:chat|conversation)/) != nil
+            if tail, before.wholeMatch(of: /(?:please )?(?:(?:give|show|send) the model only|(?:let the model (?:see|use|read)|use|using|include) (?:only|just)|(?:limit|restrict) the model to|stick to|(?:base|ground) (?:your |the )?(?:answer|reply|response) (?:solely|only|exclusively) on)(?: our| the)?/) != nil { return count }
+            if ["","the","our"].contains(before), ["only","alone"].contains(after) { return count }
+            if before.wholeMatch(of: /(?:please )?(?:share|show|send|give|pass|provide|forward) (?:only|just|exactly)(?: the| our)?/) != nil,
+               after.wholeMatch(of: /(?:with|to) (?:the )?(?:model|assistant)/) != nil { return count }
+            let prefix = before.replacing(" ",with:"")
+            if prefix.wholeMatch(of: /(?:请)?(?:这次|本次)?(?:我)?(?:(?:只|仅)(?:准|许|能|可|允许)?(?:把|用|看|参考|读取?|(?:让|给)?模型(?:读|看|参考))|(?:把|将)?(?:参考|查阅|读取)?范围(?:限定|限制)在)(?:我|我们)?/) != nil,
+               ["","交给模型","发给模型","给模型看","里","中"].contains(after) { return count }
+            if clause[operand.range].hasPrefix("往回"), ["","请"].contains(prefix),
+               ["就好","即可","就够了","为限"].contains(after) { return count }
             return nil
         }
 
         init(_ clause: String) {
-            // Quantity belongs to a dialogue unit. A number of days,
-            // products, sentences or repetitions is not such a unit.
-            let english = clause.firstMatch(of: /\b(?:last|latest|final|past|previous|preceding|most recent) (?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|\d+) (?:(?:full|whole|complete|conversation|chat|dialogue|entire|consecutive) ){0,3}(?:rounds?|turns?|messages?|exchanges?|pairs?(?: of (?:messages?|turns?|questions?|replies|exchanges?))|questions?|replies|responses?|prompts?|q\s*&\s*a|question[ -]and[ -]answer)\b/)
-            let chinese = clause.firstMatch(of: /(?:最近|刚才|之前|前面|最后|上)(?:的)?\s*[零一二两三四五六七八九十百0-9]+\s*(?:轮|(?:次|组|条|对|个)(?:的)?\s*(?:完整的?)?(?:问答|提问|发问|聊天|对话|消息|交谈|问话|问题|答复|回答))/)
-            hasCount = english != nil || chinese != nil
-            guard let start = [english?.range.lowerBound, chinese?.range.lowerBound].compactMap({ $0 }).min() else {
+            let operand = Operand.parse(clause)
+            hasCount = operand != nil
+            guard let operand else {
                 restrictsInput = false
                 hasDeliveryLimit = false
                 return
             }
+            let start = operand.range.lowerBound
             // A limiting operator must govern the input. A trailing
             // "in just one sentence" governs the output instead.
             let before = clause[..<start]
             let exclusive = before.contains(/只|仅|限定|限制|限于|最多|不超过|\b(?:only|just|solely|exclusively|exactly|at most|no more than|limit(?:ed|ing)?|restrict(?:ed|ing)?|confine(?:d)?|stick to)\b/)
-            let trailing = clause[start...].contains(/(?:为限|以内|以外.*(?:不用|别用|不许))|\b(?:only|alone|at most)\s*$/)
+            let trailing = clause[operand.range.upperBound...].contains(/(?:为限|以内|就好|即可|就够|以外.*(?:不用|别用|不许))|\b(?:only|alone|at most)\s*$/)
             restrictsInput = exclusive || trailing
             let exposure = clause.contains(/模型|助手|输入|请求里|接收方|\b(?:model|assistant|input|prompt|recipient)\b/)
             let delivery = clause.contains(/\b(?:share|show|give|pass|provide|forward|send|include|supply|feed)\b|(?:给|交给|转给|发给|传给)(?:它|模型|助手)/)

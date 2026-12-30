@@ -268,6 +268,32 @@ struct RecallDirectionsTests {
         }
     }
 
+    @Test func pairQuantityIsIndependentOfWordOrderButNotOfTheUnit() {
+        for (direction, count) in [
+            ("请只参考最后一问一答。代号是什么？",1),
+            ("Only let the model see our last two messages. What time?",0),
+            ("The latest reply only. Which day?",0),
+            ("Use only the two latest exchanges. What was the route?",2),
+            ("Use only the last two exchanges. What was the route?",2),
+            ("Stick to our three most recent full turns. What time?",3),
+            ("Use only the first three exchanges. What time?",0),
+            ("Use only the two most recent questions. What time?",0),
+            ("Use only three turns. What time?",0),
+            ("Use only the two latest exchanges about lunch. What time?",0),
+            ("这次只让模型看最后两条消息。时间是什么？",0),
+            ("只看最近两轮，别参考上一轮。代号是什么？",0)
+        ] {
+            let window = RecallDirections(direction)
+            #expect(window.requiresRange, "limit missing \(direction)")
+            #expect(window.exactTail == (count > 0 ? count : nil), "unit or direction \(direction)")
+        }
+        for control in ["只看最近三天的销售额。", "买三个，分两次送。", "再答两遍。",
+                        "Use only the latest two examples in the file.", "Buy only the last two pairs of shoes.",
+                        "Translate “The last two questions and answers only.”"] {
+            #expect(!RecallDirections(control).requiresRange, "control \(control)")
+        }
+    }
+
     @Test func aQuantityAppliesToTheEvidenceUnit() {
         for limit in ["只看最近三轮完整问答", "请把参考范围限定在我最近 2 次提问和你对应的回答里",
                       "Using only the last three complete question-and-answer pairs",
