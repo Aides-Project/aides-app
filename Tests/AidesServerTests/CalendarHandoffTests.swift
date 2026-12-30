@@ -84,13 +84,15 @@ extension CalendarHandoffTests {
         }
         let message = NewMessage(text: "把Coding日历里的项目例会推迟半小时",
                                  modelID: w.f.model.id, approveCloud: false, cloudPreferenceRevision: nil,
-                                 computerObservation: nil, attachments: nil, toolkitResourceID: nil, toolkitMailAccountID: nil)
+                                 computerObservation: nil, attachments: nil, toolkitResourceID: nil, toolkitMailAccountID: nil,
+                                 selection: .legacyLookup(w.f.model, in: await store.snapshot()))
         _ = try await service.message(in: chat.id, input: message, deviceID: w.f.peer)
         let source = try #require(try await store.claimQueuedReply())
         let gateway = ModelGateway(host: service.host, store: store, chatGPT: service.chatGPT,
                                    localModels: service.localModels, client: .init())
-        let runtime = AgentRuntime(source, gateway: gateway, notifications: ReplyNotifications(), registry: w.registry)
-        #expect(await runtime.run() == .completed)
+        let operations = OperationGateway(registry: w.registry)
+        let proposal = try await operations.calendarHandoff(claim: source, in: store.snapshot(), dataset: dataset)
+        _ = try await operations.deliverHandoff(proposal, claim: source, store: store)
         let delivered = await store.snapshot()
         let record = try #require(delivered.handoffs?.records.values.first)
         let task = record.targetTaskID

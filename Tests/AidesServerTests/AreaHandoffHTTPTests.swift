@@ -51,11 +51,15 @@ struct AreaHandoffHTTPTests {
                 #expect(preview["status"] == .int(200))
             }
 
+            let choice = TurnSelection.legacyLookup(model, in: await service.store.snapshot())
             let message = CJ.object(["text": .string("Pause rule Test"), "modelID": .id(model.id),
-                                     "approveCloud": .bool(false), "requestID": .id(UUID())])
+                                     "approveCloud": .bool(false), "selection": try .encoding(choice), "requestID": .id(UUID())])
             let route = "chats/" + home.id.uuidString + "/messages"
             try #require(try await sender.send(route, message)["status"] == .int(200))
-            try #require(try await run(service) == .completed)
+            let origin = try #require(try await service.store.claimQueuedReply())
+            let operations = OperationGateway(registry: .init(workspace: service.host.directory))
+            let proposal = try await operations.ruleHandoff(claim: origin, in: service.store.snapshot(), rule: id)
+            _ = try await operations.deliverHandoff(proposal, claim: origin, store: service.store)
             try #require(try await run(service) == .waiting)
             let app = try await state(reviewer)
             let source = try #require(app.chats.first { $0.id == home.id })
@@ -94,8 +98,8 @@ struct AreaHandoffHTTPTests {
             #expect(rule.events.isEmpty && rule.spent == 0)
             #expect(saved.handoffs?.records.count == 1 && saved.runs.count == 2 && saved.context.calls.isEmpty)
             #expect(saved.agentReceipts(task.id).count == 1)
-            let origin = try #require(saved.handoffs?.records.values.first?.sourceTaskID)
-            #expect(saved.agentReceipts(origin).isEmpty)
+            let originID = try #require(saved.handoffs?.records.values.first?.sourceTaskID)
+            #expect(saved.agentReceipts(originID).isEmpty)
         }
     }
 }

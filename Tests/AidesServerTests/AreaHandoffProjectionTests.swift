@@ -19,11 +19,12 @@ struct AreaHandoffProjectionTests {
         }
         let input = NewMessage(text: "Pause rule Test", modelID: model.id, approveCloud: false,
                                cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
-                               toolkitResourceID: nil, toolkitMailAccountID: nil)
+                               toolkitResourceID: nil, toolkitMailAccountID: nil,
+                               selection: .legacyLookup(model, in: await service.store.snapshot()))
         _ = try await service.message(in: chat.id, input: input, deviceID: f.manager.id)
         let claim = try #require(try await service.store.claimQueuedReply())
         let gateway = OperationGateway(registry: ComponentRegistry(workspace: service.host.directory))
-        let proposal = try #require(try await gateway.proposeHandoff(claim: claim, in: service.store.snapshot()))
+        let proposal = try await gateway.ruleHandoff(claim: claim, in: service.store.snapshot())
         let id = try await gateway.deliverHandoff(proposal, claim: claim, store: service.store)
         let state = await service.store.snapshot()
         return try #require(state.handoffs?.records[id])

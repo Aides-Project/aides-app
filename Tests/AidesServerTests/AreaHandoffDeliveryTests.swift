@@ -135,12 +135,13 @@ struct AreaHandoffDeliveryTests {
         }
         let input = NewMessage(text: "Pause rule Test", modelID: cloud.id, approveCloud: true,
                                cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
-                               toolkitResourceID: nil, toolkitMailAccountID: nil, requestID: UUID())
+                               toolkitResourceID: nil, toolkitMailAccountID: nil,
+                               selection: .legacyLookup(cloud, in: await store.snapshot()), requestID: UUID())
         _ = try await f.service.message(in: chat.id, input: input, deviceID: device)
         let claim = try #require(try await store.claimQueuedReply())
         let before = await store.snapshot()
         let cursor = try await f.service.bootstrap(deviceID: f.creator.id).cursor
-        let proposal = try #require(try await gateway.proposeHandoff(claim: claim, in: before))
+        let proposal = try await gateway.ruleHandoff(claim: claim, in: before)
         async let first = gateway.deliverHandoff(proposal, claim: claim, store: store)
         async let retry = gateway.deliverHandoff(proposal, claim: claim, store: store)
         let (id, another) = try await (first, retry)
@@ -199,7 +200,7 @@ struct AreaHandoffDeliveryTests {
         var verified = await store.snapshot()
         #expect(try verified.checkedHandoff(for: next).id == id)
         await #expect(throws: (any Error).self) {
-            _ = try await gateway.proposeHandoff(claim: next, in: queued)
+            _ = try await gateway.ruleHandoff(claim: next, in: queued)
         }
         #expect(throws: (any Error).self) { try verified.updateHandoff(for: next.run.id, status: .completed) }
         var changed = verified

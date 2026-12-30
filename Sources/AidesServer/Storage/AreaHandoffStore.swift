@@ -132,6 +132,7 @@ extension ServerState {
         record.receipt = receipt ?? record.receipt
         record.updatedAt = .now
         handoffs?.records[id] = record
+        if !status.mayExecute { handoffs?.renameArguments[record.sourceTaskID] = nil }
         if status == .completed, record.proposal.action == .pauseRule {
             context.homeDependencyIDs?.insert(id)
         }

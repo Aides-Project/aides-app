@@ -48,7 +48,7 @@ extension ContextRequest {
     /// An old host may have closed the source and marked its amendments
     /// unapplied while the destination was still waiting for approval.
     var permitsOriginalHandoff: Bool {
-        followUps?.contains { $0.display.mode == .steer && $0.steeringText != nil } != true
+        followUps?.contains { $0.display.mode == .steer } != true
     }
 }
 

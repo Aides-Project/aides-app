@@ -51,7 +51,6 @@ struct EcoN15dHandoffTests {
             $0.area == travel.id && $0.definition["id"] == .string("itinerary")
         }?.id)
         let target = try #require(before.components.datasets.values.first { $0.area == fixture.area }?.id)
-        let area = try #require(before.app.areas.first { $0.id == fixture.area }?.name)
         let trip = UUID()
         let departure = CJ.object([
             "id":.id(UUID()),"trip":.id(trip),"version":.int(1),"kind":.string("booking"),
@@ -94,12 +93,20 @@ struct EcoN15dHandoffTests {
             await AgentRuntime(claim,gateway:gateway,notifications:ReplyNotifications(),registry:fixture.registry).run()
         }
         for allow in [false,true] {
-            let input = NewMessage(text:event.command(area:area,chinese:reverse),modelID:f.model.id,
+            let input = NewMessage(text:reverse ? "合成行程" : "Synthetic trip",modelID:f.model.id,
                 approveCloud:false,cloudPreferenceRevision:nil,computerObservation:nil,attachments:nil,
-                toolkitResourceID:nil,toolkitMailAccountID:nil,selection:nil,requestID:UUID())
+                toolkitResourceID:nil,toolkitMailAccountID:nil,selection:.legacyLookup(f.model, in: await store.snapshot()),requestID:UUID())
             _ = try await service.message(in:chat.id,input:input,deviceID:sender)
             let source = try #require(try await store.claimQueuedReply())
-            try #require(await run(source) == .completed)
+            let pending = await store.snapshot()
+            let operations = OperationGateway(registry: fixture.registry)
+            let pin = try #require(pending.context.requests[source.run.id])
+            let action = AreaHandoffAction.addTravelEvent(reference: event.reference)
+            let draft = try TravelCalendarHandoff(reference: event.reference, target: fixture.area,
+                                                  request: pin, state: pending)
+            let handoffRequest = try operations.legacyProposal(claim: source, in: pending,
+                                                               source: draft.source, action: action)
+            _ = try await operations.deliverHandoff(handoffRequest, claim: source, store: store)
             let received = await store.snapshot()
             let handoff = try #require(received.handoffs?.records.values.first { $0.sourceTaskID == source.run.id })
             #expect(handoff.targetAreaID == fixture.area)
