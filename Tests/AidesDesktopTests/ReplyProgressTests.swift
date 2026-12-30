@@ -26,6 +26,23 @@ struct ReplyProgressTests {
                      missing: phase == .gap ? 1 : 0, reason: reason, date: start)
     }
 
+    @Test(arguments: [nil, false, true] as [Bool?])
+    func missingPermissionUsesOnlyTheExplicitOriginWithoutAJournal(_ hint: Bool?) throws {
+        var task = RunSummary(title: "Old", chatID: chat.id, inputMessageID: user.id)
+        task.status = .waiting
+        task.error = RunSummary.reselectModelAndSources
+        task.reselectForNewMessage = hint
+        var restored = try AppJSON.decoder().decode(RunSummary.self, from: AppJSON.encoder().encode(task))
+        #expect(restored.needsFreshMessage == (hint == true))
+        let rows = ChatReplyRows(chat: chat, tasks: [restored], origins: [:])
+        #expect(rows.byOrigin[user.id]?.id == (hint == true ? task.id : nil))
+        #expect(rows.byOrigin[second.id] == nil)
+        let unrelated = ChatReplyRows(chat: Chat(title: "Unrelated", role: .task), tasks: [restored], origins: [:])
+        #expect(unrelated.byOrigin.isEmpty && unrelated.legacyErrors.isEmpty)
+        restored.status = .completed
+        #expect(!restored.needsFreshMessage)
+    }
+
     @Test func progressAndAssistantHaveDistinctScrollTargets() {
         let taskID = UUID()
         let step = ReplyProgressView.Identity(taskID: taskID)

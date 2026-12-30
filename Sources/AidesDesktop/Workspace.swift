@@ -1991,7 +1991,7 @@ final class Workspace {
     }
 
     func resume(_ id: UUID, after sequence: Int? = nil) async {
-        guard let task = state.tasks.first(where: { $0.id == id }),
+        guard let task = state.tasks.first(where: { $0.id == id }), !task.needsFreshMessage,
               taskProgress?[id]?.operation == nil else { return }
         if task.hasOperations == true {
             guard let origin = task.inputMessageID, let chat = state.chats.first(where: { $0.id == task.chatID }),
@@ -2009,6 +2009,7 @@ final class Workspace {
     }
 
     func rebindReplyModel(_ id: UUID, to modelID: UUID) async {
+        guard let task = state.tasks.first(where: { $0.id == id }), !task.needsFreshMessage else { return }
         await perform {
             try await update(["tasks", id.uuidString, "model"], ChatModelSelection(modelID: modelID))
         }
