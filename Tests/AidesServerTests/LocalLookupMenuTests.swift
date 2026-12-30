@@ -30,6 +30,7 @@ struct LocalLookupMenuTests {
             let route = try #require(ChatModelRoute(model, in: initial.app))
             var selection = TurnSelection(revision: initial.contextRevision ?? 0)
             selection.modelID = model.id
+            selection.preferenceRevision = initial.app.settings.preferenceRevision
             selection.lookup = mode == .lookup
             if mode == .messageOnly { selection.messageOnly = true }
             let input = NewMessage(text: question, modelID: model.id, approveCloud: false, cloudPreferenceRevision: nil,
