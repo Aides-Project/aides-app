@@ -86,6 +86,7 @@ struct ComposerWithoutPickerTests {
                 checkNoPicker(view.window)
                 try await checkOptions(view, folder: folder)
                 #expect(peer.contextRequests == 0)
+                #expect(!elements(view.window).contains { $0.accessibilityIdentifier?() == "chat-local-lookup-review" })
 
                 // Restoring old tool permissions is a local clear-only state,
                 // even when the fixture still advertises the same offer.
@@ -103,6 +104,18 @@ struct ComposerWithoutPickerTests {
                 checkNoPicker(view.window)
                 try view.capture(to: folder.appending(path: "restored.png"))
                 try await clear(view, workspace: workspace, id: chat.id)
+                // A prior explicit lookup may still be staged. Its summary
+                // discloses that grant but cannot create one for a new turn.
+                var priorLookup = target.initialSelection(options.revision)
+                priorLookup.lookup = true
+                workspace.turnSelections[chat.id] = priorLookup
+                try await view.waitForElement { $0.accessibilityIdentifier?() == "chat-local-lookup-review" }
+                try view.capture(to: folder.appending(path: "restored-lookup.png"))
+                checkNoPicker(view.window)
+                try await clear(view, workspace: workspace, id: chat.id)
+                try await view.settle {
+                    !elements(view.window).contains { $0.accessibilityIdentifier?() == "chat-local-lookup-review" }
+                }
                 try await checkReference(view, workspace: workspace, id: chat.id, message: message, folder: folder)
                 try await clear(view, workspace: workspace, id: chat.id)
                 try await checkWorkspacePicks(view, workspace: workspace, target: target, editor: editor, folder: folder)

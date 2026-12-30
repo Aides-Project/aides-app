@@ -128,37 +128,6 @@ struct WorkspaceLookupPreview<Actions: View>: View {
     }
 }
 
-struct WorkspaceLookupReference: View {
-    let workspace: Workspace
-    let source: WorkspaceSource
-    let chat: Chat
-    let chronological: [WorkspaceSource]?
-    let remove: () -> Void
-    @ViewState private var expanded = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if source.kind == .message {
-                Text(verbatim: source.lookupLabel(in: workspace.state, chronological: chronological)).desktopUIFont(.callout)
-            } else {
-                WorkspaceSourceCaption(details: .init(source, in: workspace.state), readOnly: true)
-            }
-            ViewThatFits(in: .horizontal) {
-                HStack { referenceActions }.fixedSize(horizontal: true, vertical: false)
-                VStack(alignment: .leading) { referenceActions }
-            }
-            if expanded {
-                WorkspaceLookupPreview(workspace: workspace, source: source, chat: chat) { EmptyView() }
-            }
-        }.buttonStyle(.desktopFlat)
-    }
-
-    @ViewBuilder private var referenceActions: some View {
-        Button(L10n.text(expanded ? "Hide content" : "Review content")) { expanded.toggle() }
-        Button(L10n.text("Remove workspace reference"), action: remove)
-    }
-}
-
 extension WorkspaceLookup {
     static func destinationTitle(_ item: Chat, in chats: [Chat]) -> String {
         let title = chatTitle(item)
