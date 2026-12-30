@@ -82,17 +82,19 @@ struct ChatAgentToolReview: Identifiable {
 
 /// Copies (including the new-chat path) share one consumable confirmation.
 /// Never encoded, stored in pendingSends or restored by a retry.
-final class ChatAgentToolApproval: Equatable {
+final class ChatAgentToolApproval: Equatable, Sendable {
     private let original, message: Data
     private let version: UUID?
     private let recipient: String
     private let baseline: ChatReviewBaseline
     private let target: ChatTurnTarget
-    @MainActor private var unused = true
+    @MainActor private final class Usage { var unused = true }
+    private let usage: Usage
 
     static func == (lhs: ChatAgentToolApproval, rhs: ChatAgentToolApproval) -> Bool { lhs === rhs }
 
-    init(_ review: ChatAgentToolReview) {
+    @MainActor init(_ review: ChatAgentToolReview) {
+        usage = Usage()
         original = ChatComparisonReview.digest(review.original)
         message = ChatComparisonReview.digest(review.original.trimmed)
         version = review.approval.version
@@ -107,8 +109,8 @@ final class ChatAgentToolApproval: Equatable {
     }
 
     @MainActor func take(_ approval: ChatSubmissionApproval) -> Bool {
-        guard unused else { return false }
-        unused = false
+        guard usage.unused else { return false }
+        usage.unused = false
         return approval.draft == nil && approval.version == version && approval.comparison == nil &&
             approval.shared == nil && approval.whole == nil
     }
