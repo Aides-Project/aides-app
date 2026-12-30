@@ -41,6 +41,10 @@ import Testing
     }
 
     private func node(_ identifier: String) -> AnyObject? {
+        find { $0.accessibilityIdentifier?() == identifier }
+    }
+
+    private func find(_ matches: (AnyObject) -> Bool) -> AnyObject? {
         guard var sheet = view.window.attachedSheet else { return nil }
         while let nested = sheet.attachedSheet { sheet = nested }
         guard let content = sheet.contentView else { return nil }
@@ -50,7 +54,7 @@ import Testing
         var seen = Set<ObjectIdentifier>()
         while let item = pending.popLast(), seen.count < 1800 {
             guard seen.insert(ObjectIdentifier(item)).inserted else { continue }
-            if item.accessibilityIdentifier?() == identifier { return item }
+            if matches(item) { return item }
             pending += (item.accessibilityChildren?() ?? []).map { $0 as AnyObject }
         }
         return nil
@@ -183,6 +187,107 @@ extension MessageLocationTests {
             let route = terminal ? "agent-terminal-v2" : "agent-tools-v1"
             let sent = try await ui.send(text, offer: offer, path: route)
             #expect(sent.agentTools == grant && sent.permitsAgentTools && sent.chatBrowse == nil)
+        }
+    }
+}
+
+private extension HostToolClicks {
+    func pick(_ id: String, label: String, excluding: String? = nil) async throws {
+        let item = try await control(id, enabled: true)
+        let trigger = try #require(item as? DesktopPickerTrigger)
+        try #require(trigger.accessibilityPerformPress())
+        let popup = trigger.window?.childWindows?.first { $0 is DesktopPickerPanel }
+        let panel = try #require(popup as? DesktopPickerPanel)
+        let rows = try #require(panel.contentView?.accessibilityChildren() as? [DesktopPickerButton])
+        if let excluding {
+            #expect(!rows.contains { $0.accessibilityLabel() == excluding })
+        }
+        let row = try #require(rows.first { $0.accessibilityLabel() == label })
+        try #require(row.accessibilityPerformPress())
+        try await view.settle { trigger.accessibilityValue() as? String == label }
+    }
+
+    func addChat(title: String, first: String, last: String? = nil, excluding: String? = nil) async throws {
+        try await press("chat-browse-add")
+        try await control("chat-browse-use", enabled: false)
+        try await pick("chat-browse-chat", label: title, excluding: excluding)
+        try await control("chat-browse-use", enabled: false)
+        try await pick("chat-browse-first", label: first)
+        let end = try await control("chat-browse-last")
+        let trigger = try #require(end as? DesktopPickerTrigger)
+        #expect(trigger.accessibilityValue() as? String == first)
+        if let last { try await pick("chat-browse-last", label: last) }
+        try await press("chat-browse-use")
+        try await control("chat-browse-add")
+        try #require(workspace.turnSelections[peer.chat.id] == nil)
+    }
+
+    func expectSummary(_ labels: [String]) async throws {
+        for text in labels {
+            try await view.settle {
+                self.find {
+                    $0.accessibilityLabel?() == text || $0.accessibilityTitle?() == text ||
+                        ($0.accessibilityRole?() == .staticText && ($0.accessibilityValue?() as String?) == text)
+                } != nil
+            }
+        }
+    }
+}
+
+extension MessageLocationTests {
+    @Test(arguments: [false, true])
+    func hostBrowseClicks(stale: Bool) async throws {
+        try await withToolHost(.chatGPT) { workspace, peer, _, _, offer, proofs in
+            peer.contextOptions?.chatBrowse = offer
+            peer.state.chats[0].messages = [
+                Message("Unselected opening", role: .user), Message("Friday", role: .assistant),
+                Message("First date", role: .user), Message("Monday", role: .assistant),
+                Message("Revised date", role: .user), Message("Tuesday", role: .assistant)
+            ]
+            let area = Area(name: "Planning", icon: .folder, sortOrder: 0)
+            var other = Chat(title: peer.chat.title, role: .task, areaID: area.id)
+            other.messages = [
+                Message("Backup date", role: .user), Message("Wednesday", role: .assistant),
+                Message("Unselected ending", role: .user), Message("Thursday", role: .assistant)
+            ]
+            peer.state.areas = [area]
+            peer.state.chats.append(other)
+            workspace.state = peer.state
+            let source = peer.chat
+            let names = ChatReferenceNames(peer.state)
+            let here = ccText("This chat · ", "本聊天 · ") + names.title(source)
+            let elsewhere = names.title(other)
+            try #require(names.title(source) != elsewhere)
+            let ui = try HostToolClicks(workspace, peer: peer, proofs: proofs)
+            defer { ui.view.window.close() }
+            let original = "Which date did I choose?"
+            try await ui.type(original)
+            try await ui.openSources()
+            try await ui.addChat(title: here, first: "2. First date", last: "3. Revised date")
+            try await ui.addChat(title: elsewhere, first: "1. Backup date", excluding: here)
+            try await ui.stage("chat-browse-review", text: original)
+            let grant = try #require(workspace.turnSelections[source.id]?.chatBrowse)
+            let ranges = try #require(grant.ranges(in: peer.state))
+            try #require(ranges.count == 2)
+            #expect(ranges[0].messages.map(\.id) == source.messages.dropFirst(2).map(\.id))
+            #expect(ranges[1].messages.map(\.id) == other.messages.prefix(2).map(\.id))
+            try await ui.review(original)
+            try await ui.expectSummary([here, elsewhere, ranges[0].label, ranges[1].label])
+            try await ui.back(original)
+            let edited = "Which dates were the final and backup choices?"
+            try await ui.type(edited)
+            try await ui.review(edited)
+            try await ui.expectSummary([here, elsewhere])
+            if stale {
+                // Same ID and length but different text invalidates the whole grant.
+                workspace.state.chats[1].messages[1] = Message("Different", role: .assistant, id: other.messages[1].id)
+                workspace.state.revision += 1
+                try await ui.control("chat-agent-tool-confirm", enabled: false)
+                try await ui.back(edited)
+                return
+            }
+            let sent = try await ui.send(edited, offer: offer, path: "browse-reply")
+            #expect(sent.chatBrowse == grant && sent.permitsChatBrowse && sent.lookup && sent.agentTools == nil)
         }
     }
 }
