@@ -105,12 +105,12 @@ extension LookupTests {
         #expect(!audit.recorded.contains { $0.action == "load_skill" })
 
         // The same real handles cannot escape an explicit attachment-only turn.
-        var limited = TurnSelection(revision: pin.scope.revision)
-        limited.modelID = model.id
-        limited.preferenceRevision = state.app.settings.preferenceRevision
-        limited.selectedOnly = true
+        var onlySelected = TurnSelection(revision: pin.scope.revision)
+        onlySelected.modelID = model.id
+        onlySelected.preferenceRevision = state.app.settings.preferenceRevision
+        onlySelected.selectedOnly = true
         var isolated = pin
-        isolated.selection = limited
+        isolated.selection = onlySelected
         try isolated.freeze(work: reply, model: model, in: state)
         var closed = state
         closed.context.requests[reply.id] = isolated
