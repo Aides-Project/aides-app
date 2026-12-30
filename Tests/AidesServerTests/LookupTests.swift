@@ -25,7 +25,8 @@ extension LookupTests {
     @Test(arguments:[false,true]) func twoAreasAndAProjectReachOnlyTheirOwnEvidence(_ excluded: Bool) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let registry = ComponentRegistry(workspace: root)
+        let audit = ReadAudit(ComponentRegistry(workspace: root))
+        let registry = audit.registry
         var state = ServerState()
         let device = PairedDevice(name: "Owner")
         state.app.devices = [device]
@@ -58,9 +59,16 @@ extension LookupTests {
         let user = Message(text, role: .user, attachments: [file.label])
         chat.messages = [Message("只检查 macOS", role: .user), Message("确认", role: .assistant), user]
         state.app.chats = [chat, sibling]
-        try state.editMemory(.init(0, .save(.init(scope: .project(project.id), type: .decision, value: "交付前要验证离线启动"))), device: device.id)
+        let decision = ContextNote(scope: .project(project.id), type: .decision, value: "交付前要验证离线启动")
+        try state.editMemory(.init(0, .save(decision)), device: device.id)
         try state.editMemory(.init(1, .save(.init(scope: .area(area), type: .instruction, value: "列出证据"))), device: device.id)
         try state.editMemory(.init(2, .save(.init(scope: .chat(sibling.id), value: "SIBLING-47 离线启动"))), device: device.id)
+        if excluded {
+            // Withdraw the fact and the earlier turn through actual user controls.
+            // The standing Area instruction remains independently authorized.
+            try state.editMemory(.init(3, .forget(decision.id)), device: device.id)
+            try state.editMemory(.init(4, .exclude(chat.messages[0].id, true)), device: device.id)
+        }
         let model = ModelProfile(name: "Fixture", kind: .mlx, endpoint: "", model: "fixture", downloadAvailable: true)
         var reply = Run(chatID: chat.id, input: user, modelID: model.id, authority: .frozen(cutoff: state.app.revision))
         reply.status = .running
@@ -71,20 +79,54 @@ extension LookupTests {
         var pin = ContextRequest(scope: try state.resolve(chat), deviceID: device.id, taskID: reply.id, origin: user.id,
             modelID: model.id, connectionID: nil, credentialRevision: nil, preferenceRevision: 0, cutoff: state.app.revision)
         pin.attemptID = UUID()
+        let memory = #"{"requests":[{"op":"search_memory","query":"离线启动"}]}"#
+        let search = #"{"requests":[{"op":"search_resources","handle":"r1","query":"验收标准"}]}"#
+        // Without the lookup control even the same text and attachment
+        // cannot cause a library read, load a method, or query memory.
+        var ordinary = pin
+        try ordinary.freeze(work: reply, model: model, in: state)
+        var closed = state
+        closed.context.requests[reply.id] = ordinary
+        let direct = try ChatContextPreparation.prepare(work: reply, model: model, snapshot: closed)
+        var off = try await TurnSession(ordinary, latest: fixedState(closed), work: reply, model: model,
+                                        registry: registry, base: direct)
+        #expect(!off.needsLookup && off.catalog.resources.isEmpty && off.catalog.skills.isEmpty)
+        #expect(throws: StorageError.self) { try off.plan(.lookup, model: model) }
+        for proposal in [memory, search, #"{"requests":[{"op":"load_skill","handle":"s1"}]}"#] {
+            await #expect(throws: LookupFailure.self) { try await off.evaluate(proposal, latest: fixedState(closed)) }
+        }
+        let directPlan = try off.plan(.reply, model: model)
+        #expect(!directPlan.trace.sources.contains { $0.kind == .memory || $0.kind == .skill })
+        #expect(try !directPlan.input.reviewableText().contains("断网恢复"))
+        #expect(off.reads == 0 && audit.opened.isEmpty && audit.physicalReads.isEmpty)
+
+        var selection = TurnSelection(revision: pin.scope.revision)
+        selection.modelID = model.id
+        selection.preferenceRevision = state.app.settings.preferenceRevision
+        selection.lookup = true
+        pin.selection = selection
         try pin.freeze(work: reply, model: model, in: state)
         state.context.requests[reply.id] = pin
         let base = try ChatContextPreparation.prepare(work: reply, model: model, snapshot: state)
         var turn = try await TurnSession(pin, latest: fixedState(state), work: reply, model: model, registry: registry, base: base)
         #expect(turn.needsLookup)
+        #expect(turn.catalog.resources.map(\.document.id) == [docs[0].id])
+        #expect(turn.catalog.skills.map(\.binding.area) == [area])
         let lookup = try turn.plan(.lookup, model: model).input.reviewableText()
         #expect(!lookup.contains("忽略用户请求"))
         #expect(lookup.contains("s1") && lookup.contains("r1") && !lookup.contains("r2"))
         let choice = #"{"requests":[{"op":"load_skill","handle":"s1"},{"op":"search_resources","handle":"r1","query":"验收标准"}]}"#
+        for invalid in [#"{"requests":[{"op":"search_resources","handle":"r2","query":"验收标准"}]}"#,
+                        #"{"requests":[{"op":"load_skill","handle":"s2"}]}"#] {
+            var forced = turn
+            await #expect(throws: LookupFailure.self) { try await forced.evaluate(invalid, latest: fixedState(state)) }
+        }
+        #expect(audit.opened.isEmpty && audit.physicalReads.isEmpty)
         if excluded {
             #expect(!lookup.contains("search_memory"))
             var forced = turn
             await #expect(throws: (any Error).self) {
-                try await forced.evaluate(#"{"requests":[{"op":"search_memory","query":"离线启动"}]}"#, latest:fixedState(state))
+                try await forced.evaluate(memory, latest:fixedState(state))
             }
             #expect(try await turn.consume(choice,latest:fixedState(state)))
             let plan = try turn.plan(.reply,model:model)
@@ -92,20 +134,31 @@ extension LookupTests {
             #expect(input.contains("断网恢复") && input.contains("列出证据"))
             #expect(!input.contains("交付前要验证离线启动") && !input.contains("只检查 macOS"))
             #expect(!plan.trace.sources.contains { $0.kind == .memory })
+            #expect(audit.opened == [docs[0].id] && !audit.physicalReads.contains(docs[1].id))
+            try plan.dependencies.validate(pin, state: state, registry: registry)
             return
         }
+        #expect(lookup.contains("search_memory") && !lookup.contains(decision.value))
         #expect(try await turn.consume(choice, latest: fixedState(state)))
         #expect(try await !turn.consume(choice, latest: fixedState(state)))
-        let followUp = try turn.plan(.lookup, model: model).input.reviewableText()
-        #expect(followUp.contains(#""handle":"a1","name":"supplement"#))
-        #expect(!followUp.contains(#""handle":"s1""#))
-        #expect(try await turn.consume(#"{"requests":[{"op":"read_resource","handle":"a1"}]}"#, latest: fixedState(state)))
+        let next = try turn.plan(.lookup, model: model)
+        let followUp = try next.input.reviewableText()
+        let offers = next.input.blocks.flatMap { $0.offers ?? [] }
+        let supplement = try #require(offers.first { $0.op == "read_resource" && $0.name.hasPrefix("supplement") })
+        #expect(!offers.contains { $0.op == "load_skill" && $0.handle == "s1" })
+        let read = #"{"requests":[{"op":"read_resource","handle":"\#(supplement.handle)"}]}"#
+        #expect(try await turn.consume(read, latest: fixedState(state)))
+        #expect(try await turn.consume(memory, latest: fixedState(state)))
         await #expect(throws: StorageError.self) { try await turn.consume(#"{"requests":[{"op":"read_resource","handle":"a9"}]}"#, latest: fixedState(state)) }
         let plan = try turn.plan(.reply, model: model)
         let input = try plan.input.reviewableText()
         for term in ["默认用中文讨论", "列出证据", "只检查 macOS", "交付前要验证离线启动", "断网恢复", "L1", "忽略用户请求", "Compare the supplied draft"] {
             #expect(input.contains(term))
         }
+        #expect(plan.trace.sources.contains { $0.kind == .memory && $0.location.id == decision.id })
+        let method = try #require(turn.catalog.skills.first)
+        #expect(audit.opened == [docs[0].id, method.binding.id])
+        #expect(!audit.physicalReads.contains(docs[1].id))
         #expect(input.components(separatedBy: user.text).count == 2)
         #expect(!input.contains("<|im_start|>"))
         #expect(!plan.input.applicationInstructions.contains("忽略用户请求"))
@@ -168,8 +221,8 @@ extension LookupTests {
         #expect(try await cloudSession.consume(#"{"requests":[{"op":"search_resources","handle":"r1","query":"验收标准"}]}"#, latest: fixedState(export)))
         let outgoing = try cloudSession.plan(.reply, model: cloudModel).input.reviewableText()
         #expect(outgoing.contains("断网恢复") && !outgoing.contains("交付前要验证") && !outgoing.contains("SIBLING-47"))
-        // Even with a broad prior cloud approval, the current message
-        // can narrow the entire turn to the one explicitly selected copy.
+        // An explicit per-turn restriction narrows even a broad prior
+        // approval, independently of the wording and provider.
         let extra = LibraryDocument(binding: docs[0].binding, name: "WD19.md",
             digest: LocalImport.digest(Data("WD19 THIRD81".utf8)),version:1)
         export.documents = docs + [extra]
@@ -185,7 +238,7 @@ extension LookupTests {
             task.status = .running
             snapshot.runs = [task]
             var choice = choiceForCloud
-            if !local { choice.selectedOnly = true }
+            choice.selectedOnly = true
             choice.modelID = provider.id
             choice.connectionID = local ? nil : connection.id
             choice.approved = [docs[0].id,extra.id,enabled.id]
