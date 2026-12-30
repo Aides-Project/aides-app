@@ -4,6 +4,19 @@ import Testing
 @testable import AidesServer
 
 struct AreaHandoffIntentTests {
+    @Test func structuredArgumentsMustBeCompleteAndBounded() throws {
+        for minutes in [-721, 0, 721] {
+            #expect(throws: OperationGateway.Denied.self) { try AreaChange.shiftEvent(minutes: minutes).handoffAction() }
+        }
+        for name in ["", ".hidden", " ../note", "a/b", "a:b", "a\\b", "x\ny", String(repeating: "字", count: 86)] {
+            #expect(throws: OperationGateway.Denied.self) { try AreaChange.rename(name: name).handoffAction() }
+        }
+        #expect(try AreaChange.shiftEvent(minutes: -720).handoffAction() == .shiftEvent(minutes: -720))
+        #expect(try AreaChange.shiftEvent(minutes: 720).handoffAction() == .shiftEvent(minutes: 720))
+        let digest = try TaskBasis.fingerprint("Visible.txt")
+        #expect(try AreaChange.rename(name: "Visible.txt").handoffAction() == .rename(nameDigest: digest))
+    }
+
     @Test func typedActionsKeepPrivateRenameOutOfPersistentValues() throws {
         let name = "私有文件.pdf"
         let actions: [AreaHandoffAction] = [.pauseRule, .markRead, .rename(nameDigest: try TaskBasis.fingerprint(name)),
