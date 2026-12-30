@@ -6,16 +6,57 @@ import json
 import os
 from pathlib import Path
 import signal
+import stat
 import subprocess
 import tempfile
 
 from dialogue_probe import cpu_runner, read, respond, unique_keys
 
 
+def validate_response(text):
+    def invalid_number(token):
+        raise ValueError("Non-finite number in response")
+
+    value = json.loads(text, object_pairs_hook=unique_keys, parse_constant=invalid_number)
+    if isinstance(value, dict):
+        if not isinstance(value.get("status"), str):
+            raise SystemExit("A full response must include its original status.")
+        value = value.get("output")
+    if not isinstance(value, list) or not all(isinstance(item, dict) for item in value):
+        raise SystemExit("Supply a complete Responses output array or response body.")
+
+
+def handoff(args):
+    if args.response_file is None:
+        return respond(args)
+    cpu_runner().check_private(args.out.lstat(), stat.S_IFDIR | 0o700)
+    if (args.out / "result.json").exists():
+        raise SystemExit("This trial has ended.")
+    case = json.loads(load_case(args.out / "story.json"))
+    if case["route"] == "local" or case.get("event") in ("refusal", "mixedRefusal") or "scripts" in case:
+        raise SystemExit("Use a paused cloud case without an injected refusal.")
+    prefix = f"{int(args.step):02d}"
+    request = read(args.out / (prefix + ".request.json"), 2 * 1024 * 1024)
+    json.loads(request)
+    digest = sha256(request).hexdigest()
+    if digest != args.request_sha256:
+        raise SystemExit("Request changed.")
+    if not all(0 <= n <= 1_000_000 for n in (args.input_tokens, args.output_tokens)):
+        raise SystemExit("Usage is outside the receiver limits.")
+    text = read(args.response_file, 32768).decode("utf-8")
+    validate_response(text)
+    envelope = dict(responseFormat="responses-v1", requestSHA256=digest, text=text,
+                    inputTokens=args.input_tokens, outputTokens=args.output_tokens)
+    with tempfile.NamedTemporaryFile(dir=args.out) as stream:
+        stream.write(json.dumps(envelope, ensure_ascii=False).encode())
+        stream.flush()
+        os.link(stream.name, args.out / (prefix + ".proposal.json"))
+
+
 def load_case(path):
     data = read(path, 256 * 1024)
     case = json.loads(data, object_pairs_hook=unique_keys)
-    if (not isinstance(case, dict) or set(case) - {"ask", "route", "web", "terminal", "scripts", "event", "pageWindow"}
+    if (not isinstance(case, dict) or set(case) - {"ask", "route", "web", "terminal", "scripts", "event", "pageWindow", "responseScripts"}
             or ("event" in case and case["event"] not in ("peerProof", "spentProof", "revokeFirst", "cancelSecond", "approve", "deny", "refusal", "mixedRefusal"))
             or case.get("route") not in ("local", "api", "subscription")
             or type(case.get("web")) is not bool or type(case.get("terminal")) is not bool
@@ -35,6 +76,12 @@ def load_case(path):
         if (not isinstance(scripts, list) or not 1 <= len(scripts) <= 7
                 or not all(isinstance(t, str) and t.strip() and len(t.encode()) <= 32768 for t in scripts)):
             raise SystemExit("Provide one to seven raw assistant strings, or omit scripts to pause.")
+    if "responseScripts" in case:
+        if (case["responseScripts"] is not True or "scripts" not in case or case["route"] == "local"
+                or case.get("event") in ("refusal", "mixedRefusal")):
+            raise SystemExit("responseScripts requires cloud scripts without an injected refusal.")
+        for item in case["scripts"]:
+            validate_response(item)
     return data
 
 
@@ -84,12 +131,14 @@ def main():
     run.add_argument("--sha256", required=True)
     run.add_argument("--case", required=True, type=Path)
     run.add_argument("--out", required=True, type=Path)
-    reply = modes.add_parser("respond", help="Submit one file of assistant text to this exact paused request.")
-    reply.set_defaults(action=respond)
+    reply = modes.add_parser("respond", help="Submit assistant text or a Responses payload bound to a paused request.")
+    reply.set_defaults(action=handoff)
     reply.add_argument("--out", required=True, type=Path)
     reply.add_argument("--step", required=True, choices=list("0123456"))
     reply.add_argument("--request-sha256", required=True)
-    reply.add_argument("--text-file", required=True, type=Path)
+    source = reply.add_mutually_exclusive_group(required=True)
+    source.add_argument("--text-file", type=Path)
+    source.add_argument("--response-file", type=Path)
     reply.add_argument("--input-tokens", type=int, default=0)
     reply.add_argument("--output-tokens", type=int, default=0)
     args = cli.parse_args()

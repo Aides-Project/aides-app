@@ -20,6 +20,7 @@ struct AgentToolReplayTests {
         let scripts: [String]?
         var event: Event? = nil
         var pageWindow: Int? = nil
+        var responseScripts: Bool? = nil
     }
 
     private struct Review: Encodable, Sendable {
@@ -167,7 +168,12 @@ struct AgentToolReplayTests {
         private(set) var frames = [String]()
         private var interrupt: (@Sendable (Int) async throws -> Void)?
         let event: Event?
-        init(_ io: ProbeExchange, event: Event?) { self.io = io; self.event = event }
+        let responseScripts: Bool
+        init(_ io: ProbeExchange, story: Story) {
+            self.io = io
+            event = story.event
+            responseScripts = story.responseScripts == true
+        }
 
         func onProposal(_ callback: (@Sendable (Int) async throws -> Void)?) {
             interrupt = callback
@@ -185,17 +191,81 @@ struct AgentToolReplayTests {
             return proposal
         }
 
+        // The CLI opts in using a field outside the text, so neither a quoted
+        // example nor a model-generated prefix can impersonate a provider frame.
+        private struct Envelope: Decodable {
+            let requestSHA256, text: String
+            let responseFormat: String?
+        }
+
+        private func isResponse(_ proposal: ProbeExchange.Proposal, step: Int) throws -> Bool {
+            if io.scripts != nil { return responseScripts }
+            let bytes = try Data(contentsOf: io.file(step, "proposal"))
+            let envelope = try JSONDecoder().decode(Envelope.self, from: bytes)
+            guard envelope.requestSHA256 == proposal.requestSHA256,
+                  envelope.text.utf8.elementsEqual(proposal.text.utf8) else { throw Invalid.transport }
+            guard let format = envelope.responseFormat else { return false }
+            guard format == "responses-v1" else { throw Invalid.transport }
+            return true
+        }
+
+        static func payload(_ proposal: ProbeExchange.Proposal, step: Int, tools: Bool, event: Event?,
+                            raw: Bool) throws -> Data {
+            let usage = ["input_tokens": proposal.inputTokens, "output_tokens": proposal.outputTokens]
+            if raw {
+                guard event != .refusal && event != .mixedRefusal else { throw Invalid.fixture }
+                let bytes = Data(proposal.text.utf8)
+                // Validate one entire document, including duplicate member names.
+                // Keep every item, completion state and argument string intact.
+                let wrapped = Data(#"{"payload":"#.utf8) + bytes + Data("}".utf8)
+                let root = try ComponentJSONDocument.decode(wrapped, path: "response")
+                guard root.objectValue?.count == 1 else { throw Invalid.transport }
+                let object = root["payload"]
+                if object?.arrayValue != nil {
+                    let tokens = try JSONEncoder().encode(usage)
+                    return Data(#"{"status":"completed","output":"#.utf8) + bytes
+                        + Data(#","usage":"#.utf8) + tokens + Data("}".utf8)
+                }
+                guard object?["status"]?.stringValue != nil, object?["output"]?.arrayValue != nil
+                else { throw Invalid.transport }
+                return bytes
+            }
+
+            let item: [String: Any]
+            if tools, event != .refusal, event != .mixedRefusal,
+               var fields = try? SubagentProtocol.object(proposal.text, unsignedIntegersOnly: true),
+               let name = fields.removeValue(forKey: "action")?.stringValue,
+               AgentHostAction.Kind(rawValue: name) != nil {
+                // Convert only the scripted transport. The host still checks
+                // the currently offered tool and every supplied argument.
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+                let arguments = String(decoding: try encoder.encode(fields), as: UTF8.self)
+                let suffix = String(format: "%03d", step)
+                item = ["type": "function_call", "id": "fc_" + suffix, "status": "completed",
+                        "name": name, "call_id": "call_" + suffix, "arguments": arguments]
+            } else {
+                var parts = [["type": "output_text", "text": proposal.text]]
+                if event == .refusal { parts = [["type": "refusal", "refusal": proposal.text]] }
+                if event == .mixedRefusal { parts.insert(["type": "refusal", "refusal": ""], at: 0) }
+                item = ["type": "message", "role": "assistant", "status": "completed", "content": parts]
+            }
+            return try JSONSerialization.data(withJSONObject: ["status": "completed", "output": [item], "usage": usage])
+        }
+
         func reply(_ request: URLRequest, streaming: Bool) async throws -> Data {
-            guard let data = request.httpBody else { throw Invalid.transport }
+            guard let data = request.httpBody,
+                  let body = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+            else { throw Invalid.transport }
+            let step = frames.count
             let proposal = try await next(data)
-            var parts = [["type": "output_text", "text": proposal.text]]
-            if event == .refusal { parts = [["type": "refusal", "refusal": proposal.text]] }
-            if event == .mixedRefusal { parts.insert(["type": "refusal", "refusal": ""], at: 0) }
-            let item: [String: Any] = ["type": "message", "role": "assistant", "content": parts]
-            let output: [String: Any] = ["status": "completed", "output": [item],
-                "usage": ["input_tokens": proposal.inputTokens, "output_tokens": proposal.outputTokens]]
-            if !streaming { return try JSONSerialization.data(withJSONObject: output) }
-            let event: [String: Any] = ["type": "response.completed", "response": output]
+            let bytes = try Self.payload(proposal, step: step, tools: body["tools"] != nil,
+                                         event: event, raw: isResponse(proposal, step: step))
+            try bytes.write(to: io.file(step, "response"), options: .withoutOverwriting)
+            if !streaming { return bytes }
+            guard let response = try JSONSerialization.jsonObject(with: bytes) as? [String: Any],
+                  let status = response["status"] as? String else { throw Invalid.transport }
+            let event: [String: Any] = ["type": "response." + status, "response": response]
             return Data("data: ".utf8) + (try JSONSerialization.data(withJSONObject: event))
         }
 
@@ -268,7 +338,7 @@ struct AgentToolReplayTests {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let io = ProbeExchange(folder: folder, scripts: story.scripts)
-        let receiver = Receiver(io, event: story.event)
+        let receiver = Receiver(io, story: story)
         let tools = try Tools(fixed: fixed, directory: root.appending(path: "shell"), longOutput: story.pageWindow != nil)
         var report = Report()
         let host = try AidesServer.Host(environment: ["AIDES_DATA_DIR": root.appending(path: "workspace").path,
