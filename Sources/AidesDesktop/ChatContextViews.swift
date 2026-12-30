@@ -329,9 +329,15 @@ struct ChatContextPicker: View {
         let items = limited ? options.items.filter { $0.kind == .reference || $0.kind == .skill } : options.items
         let visible = ChatReviewOptions.visible(items, search: search, requested: requested?.id, approved: selection.approved)
         return Section {
-            if !limited && items.contains(where: { $0.kind == .memory || $0.kind == .instruction }) {
-                Text(ccText("These are available sources. Memories depend on relevance and space. On the same issue, your message comes first, then project instructions, then area instructions.",
-                            "这里列出可用来源。记忆按相关性和可用空间选取。同一事项以本条消息为先，其次是项目指令，再是领域指令。"))
+            if items.contains(where: { $0.kind == .memory && (model.kind.isLocal || $0.eligible) }) {
+                Text(model.kind.isLocal ? ReplyMemoryNotice.local : ReplyMemoryNotice.cloud)
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("chat-saved-memory-scope")
+            }
+            if items.contains(where: { $0.kind == .instruction }) {
+                Text(ccText("Standing instructions don’t require lookups. For the same issue, your message comes first, then project instructions, then area instructions.",
+                            "常驻指令无需额外检索。同一事项以本条消息为先，其次是项目指令，再是领域指令。"))
                     .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -695,7 +701,9 @@ struct ChatContextPicker: View {
             }
             if let owner = item.displayScope {
                 let version = item.version.map { ccText(" · Version \($0)", " · 第 \($0) 版") } ?? ""
-                Text(verbatim: owner.scopeTitle(in: workspace.state) + version)
+                Text(verbatim: item.kind == .memory
+                     ? ReplyMemoryNotice.source(owner, version: item.version, in: workspace.state)
+                     : owner.scopeTitle(in: workspace.state) + version)
                     .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                     .fixedSize(horizontal: false, vertical: true)
             }

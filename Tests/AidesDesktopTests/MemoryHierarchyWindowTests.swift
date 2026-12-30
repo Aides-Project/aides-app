@@ -12,7 +12,7 @@ private final class MemoryWindowTransport: URLProtocol, @unchecked Sendable {
     static let coding = Area(name: "Coding", icon: .book, sortOrder: 0)
     static let area = Area(name: "Atlas", icon: .book, sortOrder: 1)
     static let project = Project(name: "Atlas", areaID: area.id)
-    static let brief = UUID(), style = UUID(), caption = UUID()
+    static let brief = UUID(), style = UUID(), caption = UUID(), fact = UUID()
     static let pin = "src1:R1:pin:summary"
     static let withdrawn = Mutex(false)
 
@@ -59,7 +59,10 @@ private final class MemoryWindowTransport: URLProtocol, @unchecked Sendable {
         let encoder = AppJSON.encoder()
         let project = ContextScope.project(Self.project.id)
         let area = ContextScope.area(Self.area.id)
-        let global = ContextNote(scope: .global, topic: "Atlas", value: "A5")
+        var global = ContextNote(scope: .global, topic: "Atlas", value: "A5")
+        global.id = Self.fact
+        global.eligible = true
+        global.version = 1
         var broad = ContextNote(scope: area, type: .instruction,
                                 value: zh ? "每段不超过三句话。" : "Keep paragraphs under three sentences.")
         broad.id = Self.style
@@ -70,16 +73,22 @@ private final class MemoryWindowTransport: URLProtocol, @unchecked Sendable {
         local.version = 2
         let file = TurnOption(Self.brief, .reference, "Guide.pdf", "", eligible: true, version: 1, displayScope: area)
         if request.httpMethod == "GET", url.path == "/api/v1/context/memory" {
-            return try encoder.encode(MemorySettings(revision: 6, notes: [global, broad, local], disabled: [.global]))
+            var settings = MemorySettings(revision: 6, notes: [global, broad, local], disabled: [.global])
+            settings.excluded = []
+            return try encoder.encode(settings)
         }
         if request.httpMethod == "POST", url.path == "/api/v1/context/options" {
             if Self.withdrawn.withLock({ $0 }) {
                 return try encoder.encode(ContextOptions(revision: 7, items: [], supportsSelectedOnly: true, supportsMessageOnly: true))
             }
-            let items = [file] + [local, broad].map {
+            let items = [file, TurnOption(global.id, .memory, global.topic, "", eligible: true,
+                                          version: global.version, displayScope: global.scope)] + [local, broad].map {
                 TurnOption($0.id, .instruction, "defaults", "", eligible: false, version: $0.version, displayScope: $0.scope)
             }
             return try encoder.encode(ContextOptions(revision: 6, items: items, supportsSelectedOnly: true, supportsMessageOnly: true))
+        }
+        if request.httpMethod == "POST", url.path.lowercased() == "/api/v1/context/preview/\(global.id.uuidString.lowercased())/6" {
+            return try encoder.encode(ContextEvidence(global.value))
         }
         if request.httpMethod == "POST", url.path.lowercased() == "/api/v1/context/preview/\(file.id.uuidString.lowercased())/6" {
             return try encoder.encode(ContextEvidence(zh ? "折页用 A5。" : "Use A5 for the leaflet."))
@@ -252,7 +261,8 @@ struct MemoryHierarchyWindowTests {
                         workspace.state.projects = [project]
                         let chat = Chat(title: zh ? "画册" : "Booklet", role: .task, projectID: project.id, areaID: area.id)
                         workspace.state.chats = [chat]
-                        for screen in ["project", "chat", "sources", "stale", "message", "cloud", "reply"] {
+                        workspace.state.inputPolicyVersion = AppState.currentInputPolicy
+                        for screen in ["project", "chat", "sources", "stale", "message", "cloud", "reply", "fact", "exchange"] {
                             if quick && screen != "cloud" && (index != 0 || !["sources", "stale", "message"].contains(screen)) { continue }
                             do {
                                 try await exercise(workspace, scope: screen == "chat" ? .chat(chat.id) : .project(project.id),
@@ -279,9 +289,9 @@ struct MemoryHierarchyWindowTests {
         let type = DesktopTypography(ui: narrow ? 20 : 13)
         let content: AnyView
         switch screen {
-        case "sources", "cloud", "stale", "message":
+        case "sources", "cloud", "stale", "message", "fact":
             let model = try #require(workspace.state.chatModels.first {
-                screen == "cloud" ? $0.kind == (narrow ? .qwen : .openAI) : $0.kind.isLocal
+                ["cloud", "fact"].contains(screen) ? $0.kind == (narrow ? .qwen : .openAI) : $0.kind.isLocal
             })
             var chat = try #require(workspace.state.chats.first)
             chat.modelID = model.id
@@ -289,6 +299,11 @@ struct MemoryHierarchyWindowTests {
             workspace.turnSelections[chat.id] = nil
             let target = try #require(ChatTurnTarget(workspace, chat: chat, model: model))
             content = AnyView(ChatContextPicker(workspace: workspace, chat: chat, model: model, target: target, consume: { _ in }))
+        case "exchange":
+            let message = Message("Atlas", role: .user)
+            workspace.state.chats[0].messages = [message]
+            content = AnyView(MemorySettingsView(workspace: workspace, initial: .chat(workspace.state.chats[0].id),
+                                                 message: message))
         case "reply":
             let message = Message("A5", role: .assistant, presentation: .init(blocks: [
                 .init(id: MemoryWindowTransport.pin, kind: "markdown", fallback: "A5", text: "A5")
@@ -399,6 +414,26 @@ struct MemoryHierarchyWindowTests {
             host.layoutSubtreeIfNeeded()
             #expect(clip.bounds.intersects(controlRect))
         }
+        let factID = MemoryWindowTransport.fact.uuidString
+        if screen == "fact" {
+            try await settle { named(ReplyMemoryNotice.cloud) != nil }
+            #expect(named(ReplyMemoryNotice.local) == nil)
+            #expect(named(zh ? "工作区记忆（第 1 版）" : "Workspace memory (version 1)") != nil)
+            try await press("preview-" + factID)
+            try await settle { named("A5") != nil }
+            try await press("select-" + factID)
+            try await reveal("chat-saved-memory-scope")
+            try capture(screen)
+            if narrow {
+                try await reveal("select-" + factID)
+                try capture("fact-row")
+            }
+            try await press("chat-context-use-once")
+            let selection = try #require(workspace.turnSelections[workspace.state.chats[0].id])
+            #expect(selection.approved == [MemoryWindowTransport.fact])
+            #expect(!selection.lookup && selection.subagents != true)
+            return
+        }
         if ["cloud", "sources", "stale", "message"].contains(screen) {
             func hasScopeHint(enabled: Bool) -> Bool {
                 // SwiftUI's static text can expose AXValue without casting to
@@ -471,13 +506,16 @@ struct MemoryHierarchyWindowTests {
             workspace.state.revision += 1
             try await Task.sleep(for: .milliseconds(150))
             try await settle { named(excerpt) != nil && control("chat-selected-only") != nil }
-            try await reveal("preview-" + file)
+            #expect(named(ReplyMemoryNotice.local) != nil && named(ReplyMemoryNotice.cloud) == nil)
+            #expect(control("select-" + factID) == nil)
+            try await reveal("chat-saved-memory-scope")
             try capture(screen)
             try await reveal("chat-selected-only")
             try await settle { hasScopeHint(enabled: false) }
             if ProcessInfo.processInfo.environment["AIDES_CONTEXT_SCOPE_QUICK"] == "1" { try capture("limited-off") }
             try await press("chat-selected-only")
             try await settle { control("preview-" + MemoryWindowTransport.style.uuidString) == nil && hasScopeHint(enabled: true) }
+            #expect(control("chat-saved-memory-scope") == nil)
             try await reveal("chat-selected-only")
             try capture("limited")
             try await press("chat-context-use-once")
@@ -492,9 +530,17 @@ struct MemoryHierarchyWindowTests {
             elements().contains { node in
                 let label = node.accessibilityLabel?() ?? ""
                 let title = node.accessibilityTitle?() ?? ""
-                let value = ((node as? NSAccessibilityProtocol)?.accessibilityValue() as? String) ?? ""
+                let value = node.accessibilityRole?() == .staticText
+                    ? (node.accessibilityValue?() as String?) ?? ""
+                    : ((node as? NSAccessibilityProtocol)?.accessibilityValue() as? String) ?? ""
                 return [label, title, value].contains { $0.contains(text) }
             }
+        }
+        if screen == "exchange" {
+            try await settle { control("memory-exchange-automatic") != nil }
+            #expect(containsText(zh ? "主页历史记录将永久删除" : "permanently deletes Home history"))
+            try capture(screen)
+            return
         }
         if screen == "reply" {
             try await press("chat-source-list")
@@ -526,6 +572,7 @@ struct MemoryHierarchyWindowTests {
             try await settle { control("memory-paused-parent") != nil }
             try await press("memory-inherited")
             try await settle { named(zh ? "每段不超过三句话。" : "Keep paragraphs under three sentences.") != nil }
+            #expect(named(ReplyMemoryNotice.local) != nil && named(ReplyMemoryNotice.cloud) != nil)
             #expect(named(zh ? "保留全部图注。" : "Keep all captions.") != nil)
             try await Task.sleep(for: .milliseconds(450))
             host.layoutSubtreeIfNeeded()

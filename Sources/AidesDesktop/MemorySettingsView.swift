@@ -483,9 +483,10 @@ private struct MemorySettingsPage: View {
                    isOn: Binding(get: { !excluded }, set: { submit(.exclude(message.id, !$0)) }))
                 .toggleStyle(.switch).disabled(saving)
                 .accessibilityIdentifier("memory-exchange-automatic")
-            Text(ccText("Turning this off clears automatic suggestions and summaries for this exchange. The chat and separately saved memories remain. Eligible originals can still be referenced manually on this Mac.",
-                        "关闭后将清除此轮的自动建议和摘要，保留聊天和单独保存的记忆。符合条件的原文仍可在本机手动引用。"))
+            Text(ccText("Turning this off permanently deletes Home history that depends on this exchange and clears its existing automatic suggestions and summaries. The chat and separately saved memories remain. You can still reference eligible originals manually on this Mac.",
+                        "关闭后，依赖这轮问答的主页历史记录将永久删除，已有的相关自动建议和摘要也会清除。聊天和单独保存的记忆会保留。符合条件的原文仍可在本机手动引用。"))
                 .desktopUIFont(.caption).foregroundStyle(palette.secondary.color)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
