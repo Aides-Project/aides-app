@@ -7,7 +7,7 @@ struct RecordBindingTests {
     // Independent installations intentionally reuse the operation, collection,
     // record ids and titles. Only the receipt and note distinguish the source.
     func prepare(_ f: OperationFixture, _ question: String, only: String? = nil, lookup: Bool = true,
-                 paged: Bool = true) async throws
+                 paged: Bool = true, equalHues: Bool = false) async throws
         -> (TurnSession, ClaimedReply) {
         let chat = ContinuityConversation(fixture: f)
         let store = f.service.store
@@ -19,7 +19,7 @@ struct RecordBindingTests {
                 {"id":"\(label.lowercased())","name":"\(label) Index","schemaVersion":1,"minAidesVersion":"0.7.0","version":"1.0.0",
                  "connectors":[{"id":"desk","name":"\(label) Index","entry":"connector/desk.json"}]}
                 """
-                let pagination = paged ? #""limit":{"type":"integer"},"# : ""
+                let pagination = paged ? #""offset":{"type":"integer"},"limit":{"type":"integer"},"# : ""
                 let required = paged ? #""limit""# : ""
                 let connector = """
                 {"datasets":[{"id":"badges","version":1,"collections":[{"id":"cards","schema":{"type":"object",
@@ -40,7 +40,7 @@ struct RecordBindingTests {
                 var data = ComponentDataset(area: area, name: "Badges", definition: schema, manager: pack.installation)
                 data.records["cards"] = [
                     .object(["id": .string("Q17"), "title": .string("East"), "note": .string(label + "-old"), "hue": .string("red")]),
-                    .object(["id": .string("Q74"), "title": .string("North"), "note": .string(label + "-new"), "hue": .string("green")])
+                    .object(["id": .string("Q74"), "title": .string("North"), "note": .string(label + "-new"), "hue": .string(equalHues ? "red" : "green")])
                 ]
                 state.components.datasets[data.id] = data
                 try state.bind(binding)
