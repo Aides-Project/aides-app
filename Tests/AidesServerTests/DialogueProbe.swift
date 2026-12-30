@@ -20,8 +20,9 @@ struct ProbeStory: Decodable, Sendable {
         // lookup, a prior trial, or an unrecognized version.
         var capacity: Bool { version == "synthetic-chat-v2" || localFirst || positioned }
         var positioned: Bool { version == "synthetic-chat-v4" || version == "synthetic-chat-v4-local" || paged }
-        var paged: Bool { version == "synthetic-chat-v5" || version == "synthetic-chat-v5-local" }
-        var localFirst: Bool { version == "synthetic-chat-v3" || version == "synthetic-chat-v4-local" || version == "synthetic-chat-v5-local" }
+        var paged: Bool { version == "synthetic-chat-v5" || version == "synthetic-chat-v5-local" || directory }
+        var directory: Bool { version == "synthetic-chat-v6" || version == "synthetic-chat-v6-local" }
+        var localFirst: Bool { version == "synthetic-chat-v3" || version == "synthetic-chat-v4-local" || version == "synthetic-chat-v5-local" || version == "synthetic-chat-v6-local" }
     }
     let turns: [[String]]
     let ask: String
@@ -80,7 +81,7 @@ struct ProbeDialogue: Sendable {
         let messages: [ModelMessage]
         let sources: [WorkspaceSource]
     }
-    let capacity, positioned, checkGaps, paged: Bool
+    let capacity, positioned, checkGaps, paged, directory: Bool
     let pairs: [Pair]
     let binding: String
     let grant: Range<Int>
@@ -91,6 +92,7 @@ struct ProbeDialogue: Sendable {
         capacity = story.grant.capacity
         positioned = story.grant.positioned
         paged = story.grant.paged
+        directory = story.grant.directory
         checkGaps = story.guide.map { $0 == .checkGaps } ?? positioned
         guard let attemptID = pin.attemptID, let selection = pin.selection, selection.lookup == true,
               pin.basisVersion == 1, pin.authorizationVersion == 1, pin.basis?.approvedCloud == true,
@@ -150,7 +152,7 @@ struct ProbeAction: Decodable {
     let action: String
     let start, end, count, after, offset, startAt, followingPairs: Int?
     let terms: [String]?
-    let maxHits, precedingPairs: Int?
+    let maxHits, precedingPairs, maxItems: Int?
     let positions: [Int]?
 
     struct Result: Codable, Sendable {
@@ -162,12 +164,19 @@ struct ProbeAction: Decodable {
         var nextStartAt: Int? = nil
         var hitPositions: [Int]? = nil
         var fullPageUnits: Int? = nil
+        var directory: ProbeDirectory? = nil
 
         var needsCorrection: Bool { action == "invalidSearch" || action == "mixedResponse" }
 
         // Only host-checked actions and numbers can enter instructions.
         // No historical text, proposed commands or free-form search terms.
         var description: String {
+            if let directory {
+                var note = directory.note
+                if let nextStartAt { note += " More, use startAt=\(nextStartAt)." }
+                return note
+            }
+            if action == "browseClosed" { return "No preview issued. No remaining step to open it." }
             if action == "mixedResponse" {
                 return "Nothing run. Your response combined a command with another command or an answer. Send exactly ONE JSON command alone, or only a plain text answer. No further correction attempts."
             }
@@ -211,6 +220,8 @@ struct ProbeAction: Decodable {
         case receipt(Result)
         case search([String], start: Int, following: Int, offset: Int)
         case page(ProbeKeywordPage)
+        case browse(Int,Int)
+        case open([Int])
         case around([Int], before: Int, after: Int)
 
         var validCommand: Bool {
@@ -219,7 +230,7 @@ struct ProbeAction: Decodable {
         }
     }
 
-    private static func check(_ raw: String, count n: Int, capacity: Bool, positioned: Bool, paged: Bool) throws -> Checked {
+    private static func check(_ raw: String, count n: Int, capacity: Bool, positioned: Bool, paged: Bool, directory: Bool) throws -> Checked {
         let keys = Set(try SubagentProtocol.object(raw,unsignedIntegersOnly:true).keys)
         let command = try JSONDecoder().decode(Self.self,from:Data(raw.utf8))
         switch command.action {
@@ -235,6 +246,19 @@ struct ProbeAction: Decodable {
                   let count = command.count, (1...4).contains(count), (1...n).contains(start),
                   count <= n-start+1 else { throw ProbeFailure.proposal }
             return .receipt(Result(action:"read",positions:Array(start..<(start+count)),moreMatches:false,nextOffset:nil))
+        case "browse" where directory:
+            guard keys.isSubset(of:["action","startAt","maxItems"]),
+                  keys.contains("startAt") == (command.startAt != nil),
+                  keys.contains("maxItems") == (command.maxItems != nil),
+                  (1...n).contains(command.startAt ?? 1),
+                  (1...1024).contains(command.maxItems ?? 1024)
+            else { throw ProbeFailure.proposal }
+            return .browse(command.startAt ?? 1, command.maxItems ?? 1024)
+        case "open" where directory:
+            guard keys == ["action","positions"], let indices = command.positions,
+                  (1...8).contains(indices.count), Set(indices).count == indices.count,
+                  indices.allSatisfy({ (1...n).contains($0) }) else { throw ProbeFailure.proposal }
+            return .open(indices.sorted())
         case "around" where paged:
             guard keys == ["action","positions","precedingPairs","followingPairs"],
                   let centers = command.positions, !centers.isEmpty, centers.count <= n,
@@ -292,7 +316,7 @@ struct ProbeAction: Decodable {
 
     // Recognize a *format* problem only after each apparent command passes
     // the strict validator. No prefix is dispatched, scored or returned.
-    private static func isMixed(_ raw: String, count: Int, paged: Bool) -> Bool {
+    private static func isMixed(_ raw: String, count: Int, paged: Bool, directory: Bool) -> Bool {
         guard raw.utf8.count <= 4096 else { return false }
         var quoted = false, escaped = false
         for index in raw.indices {
@@ -303,17 +327,17 @@ struct ProbeAction: Decodable {
             guard !quoted && c == "}" else { continue }
             let rest = raw[raw.index(after:index)...].trimmingCharacters(in:.whitespacesAndNewlines)
             guard !rest.isEmpty,
-                  let first = try? check(String(raw[...index]),count:count,capacity:true,positioned:true,paged:paged),
+                  let first = try? check(String(raw[...index]),count:count,capacity:true,positioned:true,paged:paged,directory:directory),
                   first.validCommand else { return false }
             if rest.hasPrefix("{") {
-                return (try? check(rest,count:count,capacity:true,positioned:true,paged:paged).validCommand) == true
+                return (try? check(rest,count:count,capacity:true,positioned:true,paged:paged,directory:directory).validCommand) == true
             }
             return rest.first?.isLetter == true && !rest.contains(where:{ "{}[]".contains($0) })
         }
         return false
     }
 
-    static func interpret(_ text:String, in dialogue:ProbeDialogue, visible:Set<Int>,
+    static func interpret(_ text:String, in dialogue:ProbeDialogue, visible:Set<Int>, prior:[Result],
                           excess:(Result) throws -> Int?) throws -> Result? {
         let raw = text.trimmingCharacters(in:.whitespacesAndNewlines)
         guard !raw.isEmpty else { throw ProbeFailure.proposal }
@@ -322,13 +346,26 @@ struct ProbeAction: Decodable {
         let n = dialogue.pairs.count
         let checked: Checked
         do {
-            checked = try check(raw,count:n,capacity:dialogue.capacity,positioned:dialogue.positioned,paged:dialogue.paged)
+            checked = try check(raw,count:n,capacity:dialogue.capacity,positioned:dialogue.positioned,paged:dialogue.paged,directory:dialogue.directory)
         } catch {
-            guard dialogue.positioned, isMixed(raw,count:n,paged:dialogue.paged) else { throw error }
+            guard dialogue.positioned, isMixed(raw,count:n,paged:dialogue.paged,directory:dialogue.directory) else { throw error }
             return Result(action:"mixedResponse",positions:[],moreMatches:false,nextOffset:nil)
         }
         switch checked {
         case .receipt(let result): return result
+        case .browse(let start,let count):
+            guard prior.count+1 < LookupLimits.callsPerRun else {
+                return Result(action:"browseClosed",positions:[],moreMatches:false,nextOffset:nil)
+            }
+            let shown = Set(prior.flatMap { $0.directory?.positions ?? [] })
+            return try ProbeDirectory.page(in:dialogue.pairs,skipping:visible.union(shown),
+                                           start:start,count:count,excess:excess)
+        case .open(let requested):
+            // Only receipts already delivered to this attempt count. A label
+            // in an untrusted body or a position inside the grant is not proof.
+            let shown = Set(prior.flatMap { $0.directory?.positions ?? [] })
+            guard requested.allSatisfy(shown.contains) else { throw ProbeFailure.proposal }
+            return Result(action:"open",positions:requested,moreMatches:false,nextOffset:nil)
         case .page(let page):
             return try page.run(pairs:dialogue.pairs,visible:visible,excess:excess)
         case .around(let centers,let before,let after):
