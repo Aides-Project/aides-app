@@ -74,7 +74,7 @@ struct AgentToolReplayTests {
         }
     }
 
-    private actor Tools: WebAccess, TerminalAccess {
+    private actor Tools: WebAccess, TerminalSessionControl {
         static let publicExample = "https://example.org/"
         static let command = #"printf 'PTY-%s\n' READY; IFS= read -r colour && printf 'PTY-VALUE:%s\n' "$colour"; IFS= read -r stop"#
         static let reply = "teal\n"
@@ -158,6 +158,38 @@ struct AgentToolReplayTests {
                          nextOffset: offset == 0 ? next : nil)
         }
 
+        private var visibleOutput = TerminalOutput()
+        private var simulatedID: UUID?
+
+        func retainedIDs() -> Set<UUID> {
+            guard !closed, let simulatedID else { return [] }
+            return [simulatedID]
+        }
+
+        func start(command: String, directory: String?, columns: Int, rows: Int) async throws -> TerminalFrame {
+            // No alternate start in an exact single-command case or a real fixture.
+            if strict { try reject(.commandBytes) }
+            guard fixed == nil, !closed, id == nil else { throw TerminalAccessError.invalid }
+            actions.append("terminal_start_in")
+            let key = UUID()
+            id = key
+            simulatedID = key
+            visibleOutput = TerminalOutput()
+            visibleOutput.append(ArraySlice("FAKE-DIRECTORY-READY\n".utf8))
+            return .init(id: key, text: "FAKE-DIRECTORY-READY\n", running: true, exitCode: nil, truncated: false)
+        }
+
+        func resize(id: UUID, columns: Int, rows: Int) async throws {
+            guard fixed == nil, !closed, self.id == id else { throw TerminalAccessError.missing }
+            actions.append("terminal_resize")
+        }
+
+        func scrollback(id: UUID, offset: Int?) async throws -> TerminalScrollback {
+            guard fixed == nil, !closed, simulatedID == id else { throw TerminalAccessError.missing }
+            actions.append("terminal_scrollback")
+            return try visibleOutput.scrollback(offset: offset)
+        }
+
         func start(command: String) async throws -> TerminalFrame {
             actions.append("terminal_start")
             if strict {
@@ -181,6 +213,9 @@ struct AgentToolReplayTests {
                              running: false, exitCode: 37, truncated: false)
             }
             id = key
+            simulatedID = key
+            visibleOutput = TerminalOutput()
+            visibleOutput.append(ArraySlice("FAKE-READY\n".utf8))
             return .init(id: key, text: "FAKE-READY\n", running: true, exitCode: nil, truncated: false)
         }
 
@@ -203,6 +238,7 @@ struct AgentToolReplayTests {
             actions.append("terminal_read")
             guard self.id == id else { throw TerminalAccessError.missing }
             if let terminal { return try await terminal.read(id: id) }
+            visibleOutput.append(ArraySlice("FAKE-WAITING\n".utf8))
             return .init(id: id, text: "FAKE-WAITING\n", running: true, exitCode: nil, truncated: false)
         }
 
@@ -217,6 +253,7 @@ struct AgentToolReplayTests {
                 written = true
                 // Leave it live until stop or answer, so duplicate writes reach
                 // this check even if they use a fresh provider call ID.
+                visibleOutput.append(ArraySlice("FAKE-RECEIVED".utf8))
                 return .init(id: id, text: "FAKE-RECEIVED", running: true, exitCode: nil, truncated: false)
             }
             if let terminal {
@@ -225,6 +262,7 @@ struct AgentToolReplayTests {
                 return try await terminal.write(id: id, input: Self.reply)
             }
             self.id = nil
+            visibleOutput.append(ArraySlice(("FAKE-RECEIVED: " + input).utf8))
             return .init(id: id, text: "FAKE-RECEIVED: " + input, running: false, exitCode: 0, truncated: false)
         }
 
@@ -233,6 +271,7 @@ struct AgentToolReplayTests {
             guard self.id == id else { throw TerminalAccessError.missing }
             self.id = nil
             if let terminal { return try await terminal.stop(id: id) }
+            visibleOutput.append(ArraySlice("FAKE-STOPPED".utf8))
             return .init(id: id, text: "FAKE-STOPPED", running: false, exitCode: nil, truncated: false)
         }
 
@@ -1037,6 +1076,38 @@ struct AgentToolReplayTests {
             #expect(bodies[0].contains("search_web") == web)
             #expect(bodies[0].contains("terminal_start") != web)
             #expect(result.actions.isEmpty)
+        }
+    }
+
+    @Test(arguments: [Route.api, .subscription], [true, false])
+    func extendedControlsFollowTheSameReview(_ route: Route, _ allow: Bool) async throws {
+        let search = #"{"action":"search_web","query":"check"}"#
+        let start = #"{"action":"terminal_start_in","command":"pwd","directory":"/tmp/a b","columns":92,"rows":32}"#
+        let resize = #"{"action":"terminal_resize","session":"T1","columns":118,"rows":40}"#
+        let stop = #"{"action":"terminal_stop","session":"T1"}"#
+        let tail = #"{"action":"terminal_scrollback","session":"T1","offset":null}"#
+        let steps = allow ? [search, start, resize, stop, tail, "Done."] : [search, start, "Stopped."]
+        let story = Story(route: route, ask: "Search for a sample, then check and resize a terminal.",
+            web: true, terminal: true, scripts: steps, event: allow ? .approve : .deny, terminalVersion: 2)
+        try await check(story) { result, bodies in
+            try #require(result.stage == "complete" && bodies.count == steps.count)
+            let reviewed = allow ? ["terminal_start_in", "terminal_resize"] : ["terminal_start_in"]
+            #expect(result.reviews.map(\.action) == reviewed)
+            #expect(result.reviews.allSatisfy { $0.allow == allow })
+            if allow {
+                #expect(result.actions == ["search_web"] + reviewed + ["terminal_stop", "terminal_scrollback"])
+                let last = try #require(bodies.last)
+                #expect(last.contains("retainedEndOffset") && last.contains("FAKE-STOPPED"))
+                if route == .api {
+                    let before = try Self.nativeNames(Self.wire(bodies[1]))
+                    let after = try Self.nativeNames(Self.wire(bodies[4]))
+                    #expect(!before.contains("terminal_scrollback") && !before.contains("terminal_resize"))
+                    #expect(after.contains("terminal_scrollback") && !after.contains("terminal_resize"))
+                }
+            } else {
+                #expect(result.actions == ["search_web"])
+                #expect(bodies.last?.contains("/tmp/a b") == false)
+            }
         }
     }
 

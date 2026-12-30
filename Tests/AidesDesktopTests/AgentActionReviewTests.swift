@@ -24,6 +24,19 @@ struct AgentActionReviewTests {
         #expect(!prompt("unknown").reviewableAction)
     }
 
+    @Test func windowReviewBindsLiteralCommandAndActiveSession() {
+        let spec = #"{"columns":120,"rows":36,"directory":"/tmp/a b","command":"printf '\n'"}"#
+        let start = prompt("terminal_start_in", value: spec)
+        #expect(start.reviewableAction)
+        #expect(start.terminalWindow?.directory == "/tmp/a b")
+        #expect(!prompt("terminal_start_in", value: spec, session: "T1").reviewableAction)
+        #expect(!prompt("terminal_resize", value: spec, session: "T1").reviewableAction)
+        let size = #"{"columns":120,"rows":36}"#
+        #expect(prompt("terminal_resize", value: size, session: "T1").reviewableAction)
+        #expect(!prompt("terminal_resize", value: size).reviewableAction)
+        #expect(!prompt("terminal_resize", value: size.replacing("36", with: "0"), session: "T1").reviewableAction)
+    }
+
     @Test func escapedCopyKeepsLiteralBackslashesAndHiddenInputDistinct() {
         let original = "头\\n\n\t \r\u{1B}\u{200B}\u{202E}尾"
         let shown = prompt("terminal_write", value: original, session: "T1")

@@ -45,6 +45,28 @@ struct AgentToolPolicyTests {
         #expect(invalid == nil)
     }
 
+    @Test func terminalControlSurfaceIsVersionedAndTyped() throws {
+        let legacy = AgentToolAccess("Test.", grant: .init(offer: offer, web: true, terminal: true), local: true)
+        let current = AgentToolAccess("Test.", grant: .init(offer: offer, web: true, terminal: true, terminalVersion: 2), local: true)
+        let start = #"{"action":"terminal_start_in","directory":"/tmp/quoted $a","command":"pwd","rows":32,"columns":100}"#
+        let size = #"{"action":"terminal_resize","session":"T1","columns":120,"rows":36}"#
+        let page = #"{"action":"terminal_scrollback","session":"T1","offset":null}"#
+        for text in [start, size, page] {
+            let old = try? AgentHostAction(text, access: legacy)
+            #expect(old == nil)
+            _ = try AgentHostAction(text, access: current)
+        }
+        let action = try AgentHostAction(start, access: current)
+        #expect(action.window?.directory == "/tmp/quoted $a")
+        #expect(action.reviewValue?.contains("/tmp/quoted $a") == true)
+        for bad in [start.replacing("/tmp", with: "~"), size.replacing("36", with: "0"),
+                    size.replacing("120", with: "1001"), page.replacing("null", with: "-1"),
+                    page.replacing("null", with: "false"), page.replacing("T1", with: "T0")] {
+            let rejected = try? AgentHostAction(bad, access: current)
+            #expect(rejected == nil)
+        }
+    }
+
     @Test func boundedReadWaitIsNotAGeneralTimeout() throws {
         let access = AgentToolAccess("Inspect.", grant: .init(offer: offer, web: false, terminal: true), local: false)
         for seconds in ["1", "5", "15", "30", "null"] {

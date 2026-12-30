@@ -8,6 +8,7 @@ struct AgentHostAction: Sendable {
     enum Kind: String, Codable, Sendable {
         case search = "search_web", open = "open_url"
         case result = "read_result"
+        case startIn = "terminal_start_in", resize = "terminal_resize", scrollback = "terminal_scrollback"
         case start = "terminal_start", read = "terminal_read", write = "terminal_write", stop = "terminal_stop"
     }
     let kind: Kind
@@ -16,6 +17,15 @@ struct AgentHostAction: Sendable {
     let session: String?
     static let waitOptions = [1, 5, 15, 30]
     private(set) var waitSeconds: Int?
+    struct Window: Encodable, Sendable {
+        let columns: Int
+        let rows: Int
+        let directory: String?
+        let command: String?
+    }
+    private(set) var window: Window?
+    private(set) var reviewValue: String?
+
 
     init(_ text: String, access: AgentToolAccess) throws {
         let data = try SubagentProtocol.object(text, unsignedIntegersOnly: true, byteLimit: access.argumentLimit)
@@ -25,6 +35,7 @@ struct AgentHostAction: Sendable {
     init(_ call: ResponseFunctionCall, access: AgentToolAccess) throws {
         var data = try SubagentProtocol.object(call.arguments, unsignedIntegersOnly: true, byteLimit: access.argumentLimit)
         guard data["action"] == nil, call.name != Kind.open.rawValue || data["offset"] != nil,
+              call.name != Kind.scrollback.rawValue || data["offset"] != nil,
               call.name != Kind.read.rawValue || data["waitSeconds"] != nil else {
             throw SubagentProtocol.Invalid()
         }
@@ -42,7 +53,10 @@ struct AgentHostAction: Sendable {
         }
         self.kind = kind
         session = data["session"]?.stringValue
-        offset = kind == .open ? (data["offset"] == nil ? 0 : data["offset"]?.intValue) : nil
+        offset = kind == .open && data["offset"] == nil ? 0 : data["offset"]?.intValue
+        func validSession() -> Bool {
+            data["session"]?.stringValue?.wholeMatch(of: /T[1-9][0-9]?/) != nil
+        }
         switch kind {
         case .result:
             guard access.enabled, data.count == 2, let step = data["step"]?.intValue,
@@ -61,6 +75,31 @@ struct AgentHostAction: Sendable {
             let url = try string("url", limit: 2048)
             guard Self.publicLink(url) else { throw invalid }
             value = url
+        case .startIn, .resize:
+            guard access.extended, let columns = data["columns"]?.intValue, let rows = data["rows"]?.intValue,
+                  (1...1000).contains(columns), (1...1000).contains(rows) else { throw invalid }
+            let dimensions: Window
+            if kind == .startIn {
+                guard data.count == 5 else { throw invalid }
+                let directory = try string("directory", limit: 4096)
+                guard directory.hasPrefix("/") else { throw invalid }
+                value = try string("command", limit: access.inputLimit)
+                try CloudBoundary.validate(value, local: true)
+                try CloudBoundary.validate(directory, local: true)
+                dimensions = Window(columns: columns, rows: rows, directory: directory, command: value)
+            } else {
+                guard validSession(), data.count == 4 else { throw invalid }
+                value = ""
+                dimensions = Window(columns: columns, rows: rows, directory: nil, command: nil)
+            }
+            window = dimensions
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+            reviewValue = String(decoding: try encoder.encode(dimensions), as: UTF8.self)
+        case .scrollback:
+            guard access.extended, validSession(), Set(data.keys).isSubset(of: ["action", "session", "offset"]),
+                  data["offset"] == nil || data["offset"] == .null || (offset ?? -1) >= 0 else { throw invalid }
+            value = ""
         case .start:
             guard access.terminal, data.count == 2 else { throw invalid }
             value = try string("command", limit: access.inputLimit)
@@ -74,7 +113,7 @@ struct AgentHostAction: Sendable {
                     waitSeconds = seconds
                 }
             }
-            guard access.terminal, let session, session.wholeMatch(of: /T[1-9][0-9]?/) != nil,
+            guard access.terminal, validSession(),
                   data.count == (kind == .write || wait != nil ? 3 : 2) else { throw invalid }
             value = kind == .write ? try string("input", limit: access.inputLimit) : ""
             try CloudBoundary.validate(value, local: true)
@@ -101,6 +140,11 @@ struct AgentToolReceipt: Encodable, Sendable {
     var error: String?
     var query: String?
     var command: String?
+    var directory: String?
+    var columns: Int?
+    var rows: Int?
+    var firstOffset: Int?
+    var retainedEndOffset: Int?
     var fromStep: Int?
     var provider: String?
     var links: [Link]?
@@ -161,6 +205,12 @@ struct AgentToolSession: Sendable {
     var touchedTerminal = false
     var live = [String: UUID]()
     var buffered = [String: UUID]()
+    var retained = [String: UUID]()
+    var blockedReplay = Set<UUID>()
+    var scrollOffsets = [String: Set<Int>]()
+    var control: (any TerminalSessionControl)? {
+        access.extended ? terminal as? any TerminalSessionControl : nil
+    }
     var sequence = 0
     var continuations = [String: Int]()
     // Only post-delivery-policy text. Never store PTY input or unapproved output.
@@ -169,11 +219,11 @@ struct AgentToolSession: Sendable {
 
     func review(_ action: AgentHostAction, claim: ClaimedReply, model: ModelProfile) -> AgentActionPrompt? {
         switch action.kind {
-        case .start, .write: guard touchedWeb else { return nil }
+        case .start, .startIn, .resize, .write: guard touchedWeb else { return nil }
         case .search, .open: guard touchedTerminal else { return nil }
-        case .read, .stop, .result: return nil
+        case .read, .stop, .result, .scrollback: return nil
         }
-        return AgentActionPrompt(task: claim.run.id, action: action.kind.rawValue, value: action.value,
+        return AgentActionPrompt(task: claim.run.id, action: action.kind.rawValue, value: action.reviewValue ?? action.value,
                                  offset: action.offset, session: action.session, offer: grant.offer, modelID: model.id)
     }
 
@@ -220,13 +270,52 @@ struct AgentToolSession: Sendable {
                 receipt.endOffsetExclusive = end
                 receipt.endOfPage = page.nextOffset == nil
                 receipt.truncated = page.nextOffset != nil
-            case .start, .read, .write, .stop:
+            case .scrollback:
+                guard let control, let name = action.session, let id = retained[name],
+                      !blockedReplay.contains(id), canRun(action) else { throw TerminalAccessError.missing }
+                let page = try await control.scrollback(id: id, offset: action.offset)
+                guard page.firstOffset >= 0, page.offset >= page.firstOffset,
+                      page.nextOffset <= page.endOffset, page.nextOffset >= page.offset,
+                      page.nextOffset - page.offset == page.text.utf8.count,
+                      page.text.utf8.count <= TerminalOutput.frameBytes,
+                      action.offset == nil || action.offset == page.offset else { throw TerminalAccessError.failed }
+                receipt.session = name
+                receipt.text = page.text
+                receipt.firstOffset = page.firstOffset
+                receipt.offset = page.offset
+                receipt.endOffsetExclusive = page.nextOffset
+                receipt.retainedEndOffset = page.endOffset
+                receipt.nextOffset = page.nextOffset < page.endOffset ? page.nextOffset : nil
+                receipt.truncated = page.offset > 0 || page.nextOffset < page.endOffset
+                var cursors = Set((scrollOffsets[name] ?? []).filter { $0 >= page.firstOffset })
+                cursors.insert(page.firstOffset)
+                if let next = receipt.nextOffset { cursors.insert(next) }
+                scrollOffsets[name] = cursors
+            case .resize:
+                guard let control, let name = action.session, let id = live[name],
+                      let window = action.window else { throw TerminalAccessError.missing }
+                try await control.resize(id: id, columns: window.columns, rows: window.rows)
+                receipt.session = name
+                receipt.columns = window.columns
+                receipt.rows = window.rows
+            case .start, .startIn, .read, .write, .stop:
                 touchedTerminal = true
                 let began = ContinuousClock.now
                 let frame: TerminalFrame
                 let name: String
-                if action.kind == .start {
-                    frame = try await terminal.start(command: action.value)
+                if action.kind == .start || action.kind == .startIn {
+                    if action.kind == .startIn {
+                        guard let control, let window = action.window, let directory = window.directory else {
+                            throw TerminalAccessError.invalid
+                        }
+                        frame = try await control.start(command: action.value, directory: directory,
+                                                        columns: window.columns, rows: window.rows)
+                        receipt.directory = directory
+                        receipt.columns = window.columns
+                        receipt.rows = window.rows
+                    } else {
+                        frame = try await terminal.start(command: action.value)
+                    }
                     sequence += 1
                     name = "T\(sequence)"
                     if (try? CloudBoundary.validate(action.value)) != nil {
@@ -253,6 +342,14 @@ struct AgentToolSession: Sendable {
                 }
                 live[name] = frame.running ? frame.id : nil
                 buffered[name] = !frame.running && frame.truncated ? frame.id : nil
+                if let control, action.kind == .start || action.kind == .startIn {
+                    let kept = await control.retainedIDs()
+                    retained = retained.filter { kept.contains($0.value) }
+                    if kept.contains(frame.id) {
+                        retained[name] = frame.id
+                        scrollOffsets[name] = [0]
+                    }
+                }
                 receipt.session = name
                 receipt.fromStep = receipts.firstIndex(where: { $0.session == name }).map { $0 + 1 } ?? receipts.count + 1
                 receipt.text = frame.text
@@ -274,6 +371,12 @@ struct AgentToolSession: Sendable {
             try Task.checkCancellation()
             // Check the whole visible receipt before projecting or shortening it.
             if (try? CloudBoundary.validate(receipt.block(1).text, local: local)) == nil {
+                // Never reconstruct suppressed output by reading a different
+                // slice of the same terminal buffer on a later step.
+                if let name = receipt.session, let id = retained.removeValue(forKey: name) {
+                    blockedReplay.insert(id)
+                    scrollOffsets.removeValue(forKey: name)
+                }
                 return .init(action: receipt.action, error: "result withheld by model delivery policy")
             }
         } catch is CancellationError { throw CancellationError() }
@@ -285,7 +388,12 @@ struct AgentToolSession: Sendable {
             switch issue {
             case .missing, .closed: receipt.error = "session not running"
             case .busy: receipt.error = "terminal busy"
-            case .invalid: receipt.error = "invalid terminal input"
+            case .invalid:
+                if action.kind == .scrollback {
+                    receipt.error = "scrollback offset no longer retained; request the current tail with null"
+                } else {
+                    receipt.error = "invalid terminal input"
+                }
             case .failed: receipt.error = "terminal outcome unknown"
             }
         } catch { receipt.error = "tool failed, outcome unknown" }

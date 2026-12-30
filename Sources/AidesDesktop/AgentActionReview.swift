@@ -48,12 +48,29 @@ extension AgentActionPrompt {
         return self == other && value.utf8.elementsEqual(other.value.utf8)
     }
 
+    struct TerminalWindow: Decodable {
+        let columns, rows: Int
+        let command, directory: String?
+    }
+
+    var terminalWindow: TerminalWindow? {
+        guard action == "terminal_start_in" || action == "terminal_resize",
+              let window = try? JSONDecoder().decode(TerminalWindow.self, from: Data(value.utf8)),
+              (1...1000).contains(window.columns), (1...1000).contains(window.rows) else { return nil }
+        if action == "terminal_start_in" {
+            guard window.directory?.hasPrefix("/") == true, window.command?.isEmpty == false else { return nil }
+        } else if window.command != nil || window.directory != nil { return nil }
+        return window
+    }
+
     var reviewableAction: Bool {
         guard !value.isEmpty else { return false }
         switch action {
         case "search_web", "terminal_start": return offset == nil && session == nil
         case "open_url": return (offset ?? 0) >= 0 && session == nil
-        case "terminal_write":
+        case "terminal_start_in": return offset == nil && session == nil && terminalWindow != nil
+        case "terminal_write", "terminal_resize":
+            guard action != "terminal_resize" || terminalWindow != nil else { return false }
             guard let session, session.count > 1, session.first == "T" else { return false }
             return offset == nil && session.utf8.dropFirst().allSatisfy { (48...57).contains($0) }
         default: return false
@@ -227,6 +244,8 @@ private struct ActionReviewSheet: View {
         switch prompt.action {
         case "search_web": ccText("Review web search", "核对网页搜索")
         case "open_url": ccText("Review website request", "核对网页访问")
+        case "terminal_start_in": ccText("Review command and working directory", "核对终端命令和工作目录")
+        case "terminal_resize": ccText("Review terminal window size", "核对终端窗口大小")
         case "terminal_write": ccText("Review terminal input", "核对终端输入")
         default: ccText("Review terminal command", "核对终端命令")
         }
@@ -234,6 +253,9 @@ private struct ActionReviewSheet: View {
 
     private var risk: String {
         switch prompt.action {
+        case "terminal_resize":
+            ccText("Resizing notifies the running program and may change how it behaves.",
+                   "调整窗口大小会通知正在运行的程序，可能改变其行为。")
         case "search_web":
             ccText("The search service will receive the full query. Check for private data from the terminal.",
                    "搜索服务会收到完整搜索词。请检查其中是否含有来自终端的私人资料。")
@@ -261,6 +283,17 @@ private struct ActionReviewSheet: View {
                     }
                     if let session = prompt.session {
                         ReviewField(title: ccText("Terminal session", "终端会话"), value: session)
+                    }
+                    if let window = prompt.terminalWindow {
+                        if let directory = window.directory {
+                            literal(ccText("Working directory", "工作目录"), value: directory)
+                        }
+                        if let command = window.command {
+                            literal(ccText("Command", "命令"), value: command)
+                        }
+                        ReviewField(title: ccText("Terminal window", "终端窗口"),
+                            value: ccText("\(window.columns) columns × \(window.rows) rows",
+                                          "\(window.columns) 列 × \(window.rows) 行"))
                     }
                     if let offset = prompt.offset {
                         ReviewField(title: ccText("UTF-8 byte offset", "UTF-8 字节偏移量"), value: String(offset))

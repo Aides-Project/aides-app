@@ -43,3 +43,12 @@ extension TerminalAccess {
         }
     }
 }
+
+/// Additional PTY operations are only advertised to v2 turns with a capable
+/// runtime. Every handle names a process created privately by this attempt.
+protocol TerminalSessionControl: TerminalAccess {
+    func start(command: String, directory: String?, columns: Int, rows: Int) async throws -> TerminalFrame
+    func resize(id: UUID, columns: Int, rows: Int) async throws
+    func scrollback(id: UUID, offset: Int?) async throws -> TerminalScrollback
+    func retainedIDs() async -> Set<UUID>
+}

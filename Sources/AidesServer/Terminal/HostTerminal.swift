@@ -248,3 +248,7 @@ actor HostTerminal: TerminalAccess {
         return TerminalFrame(id: id, text: text, running: code == nil, exitCode: code, truncated: truncated)
     }
 }
+
+extension HostTerminal: TerminalSessionControl {
+    func retainedIDs() -> Set<UUID> { Set(sessions.keys) }
+}

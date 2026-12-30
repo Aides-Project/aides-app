@@ -95,7 +95,7 @@ package struct ResponseFunctions: Sendable {
                       let name = item["name"]?.stringValue, tools.contains(where: { $0["name"]?.stringValue == name }),
                       let id = item["call_id"]?.stringValue, id.wholeMatch(of: /[a-zA-Z0-9_-]{1,128}/) != nil,
                       let arguments = item["arguments"]?.stringValue, arguments.utf8.count <=
-                        (extendedTerminal && (name == "terminal_start" || name == "terminal_write") ? 32 * 1024 : 4096)
+                        (extendedTerminal && (name == "terminal_start" || name == "terminal_start_in" || name == "terminal_write") ? 32 * 1024 : 4096)
                 else { throw invalid }
                 call = .init(id: id, name: name, arguments: arguments)
             default: throw invalid
