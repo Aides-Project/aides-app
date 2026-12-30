@@ -89,6 +89,9 @@ public struct ModelRequest: Sendable {
     // A research report must be a completed answer. Ordinary conversations
     // can still show the provider's refusal as a reply.
     package var rejectsProviderRefusal = false
+    // Subscription tool turns currently have only the single-message
+    // contract. Unnegotiated provider tools must never be flattened into it.
+    package var requiresSingleToolMessage = false
 
     public init(
         provider: ModelProvider, endpoint: URL, model: String, apiKey: String? = nil, context: ModelContext,

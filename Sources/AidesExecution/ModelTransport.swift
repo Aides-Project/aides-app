@@ -102,7 +102,7 @@ enum ModelTransport {
         }
     }
 
-    private static func checkStatus(_ status: Int) throws {
+    static func checkStatus(_ status: Int) throws {
         switch status {
         case 200: break
         case 401, 403: throw ModelExecutionError.unauthorized

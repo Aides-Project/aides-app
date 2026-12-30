@@ -195,6 +195,7 @@ struct ModelGateway: Sendable {
             current.context.requests[policy.claim.run.id]?.permitsSubagents == true)
         request.rejectsProviderRefusal = ((policy.claim.isHomeResearch || policy.agentToolStep != nil) && purpose == .reply) ||
             (teamLookup && (model.kind == .chatGPT || model.kind == .openAI))
+        request.requiresSingleToolMessage = policy.agentToolStep != nil && purpose == .reply && model.kind == .chatGPT
         return request
     }
 

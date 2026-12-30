@@ -82,7 +82,8 @@ package struct ResponseFunctions: Sendable {
             default: throw invalid
             }
         }
-        guard answer != nil || call != nil else { throw invalid }
+        guard answer != nil || call != nil,
+              call == nil || response["output_text"] ?? .null == .null else { throw invalid }
         var result = ModelOutput(text: answer ?? "", inputTokens: response["usage"]?["input_tokens"]?.intValue,
                                  outputTokens: response["usage"]?["output_tokens"]?.intValue, networkBytes: bytes)
         result.functionCall = call
@@ -101,10 +102,7 @@ extension ModelClient {
         try Task.checkCancellation()
         // Reject duplicate keys before adopting a function, including at the
         // envelope level. The arguments string is validated again by the host.
-        if reply.statusCode != 200 {
-            _ = try ModelTransport.decode(ComponentJSON.self, from: reply)
-            throw ModelExecutionError.rejected
-        }
+        try ModelTransport.checkStatus(reply.statusCode)
         guard let response = try? ComponentJSONDocument.decode(reply.body, path: "responses") else {
             throw ModelExecutionError.unexpectedResponse
         }

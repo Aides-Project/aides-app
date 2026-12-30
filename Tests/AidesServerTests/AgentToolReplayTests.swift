@@ -545,6 +545,62 @@ struct AgentToolReplayTests {
         }
     }
 
+    @Test func nativeDirectOpenEndsAtSnapshotBoundary() async throws {
+        let story = Story(route: .api, ask: "不要搜索，只打开 https://example.org/synthetic 。核完全文再列出两种颜色。",
+                          web: true, terminal: false, scripts: [
+                            #"{"action":"open_url","url":"https://example.org/synthetic","offset":0}"#,
+                            #"{"action":"open_url","url":"https://example.org/synthetic","offset":15}"#,
+                            "Indigo and ochre."])
+        try await check(story) { result, bodies in
+            try #require(result.stage == "complete" && bodies.count == 3)
+            #expect(result.actions == ["open_url", "open_url"])
+            for i in 0...2 {
+                let frame = try Self.wire(bodies[i])
+                let tools = try Self.nativeNames(frame)
+                #expect(tools == Set(["open_url"]))
+                let offsets = frame["tools"]?.arrayValue?.first?["parameters"]?["properties"]?["offset"]?["enum"]?.arrayValue
+                let allowed = offsets?.compactMap(\.intValue)
+                let expected = i == 1 ? [0, 15] : [0]
+                #expect(allowed == expected)
+                guard i > 0 else { continue }
+                let last = try #require(frame["input"]?.arrayValue?.last)
+                let raw = try #require(last["output"]?.stringValue)
+                let page = try Self.wire(raw)
+                #expect(page["endOfPage"]?.boolValue == (i == 2))
+                #expect(page["endOffsetExclusive"]?.intValue == (i == 1 ? 15 : 29))
+                #expect((page["nextOffset"] != nil) == (i == 1))
+            }
+        }
+    }
+
+    @Test func nativeReplayCannotReuseCallOrChooseAnUnissuedCursor() async throws {
+        let search = #"[{"type":"function_call","call_id":"call_first","status":"completed","name":"search_web","arguments":"{\"query\":\"palette\"}"}]"#
+        let wrong = #"[{"type":"function_call","call_id":"call_next","status":"completed","name":"open_url","arguments":"{\"url\":\"https://example.org/synthetic\",\"offset\":15}"}]"#
+        for next in [search, wrong] {
+            let story = Story(route: .api, ask: "Find the palette.", web: true, terminal: false,
+                              scripts: [search, next], responseScripts: true)
+            try await check(story) { result, bodies in
+                #expect(bodies.count == 2 && result.committedStatus == "failed")
+                #expect(result.actions == ["search_web"])
+            }
+        }
+    }
+
+    @Test func unexpectedSubscriptionFunctionNeverBecomesAMessageCommand() async throws {
+        let call = #"{"type":"function_call","call_id":"call_a","status":"completed","name":"search_web","arguments":"{\"query\":\"palette\"}"}"#
+        let text = #"{"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"{\"action\":\"search_web\",\"query\":\"palette\"}"}]}"#
+        for raw in ["[\(call)]","[\(call),\(text)]","[\(text),\(text)]"] {
+            let story = Story(route: .subscription, ask: "Find the palette.", web: true, terminal: false,
+                              scripts: [raw], responseScripts: true)
+            try await check(story) { result, bodies in
+                try #require(bodies.count == 1)
+                let frame = try Self.wire(bodies[0])
+                #expect(frame["tools"] == nil)
+                #expect(result.committedStatus == "failed" && result.actions.isEmpty)
+            }
+        }
+    }
+
     @Test func nativeMessageTextCannotStartATool() async throws {
         let call = #"{"action":"search_web","query":"palette"}"#
         for text in [call, call + call, call + " and more"] {
@@ -753,9 +809,9 @@ struct AgentToolReplayTests {
         }
     }
 
-    @Test(arguments: [Event.spentProof, .peerProof, .revokeFirst, .cancelSecond])
-    func onlyLiveOwnerMayContinue(_ event: Event) async throws {
-        let story = Story(route: .subscription, ask: "Use the terminal to check the test session.",
+    @Test(arguments: [Route.api, .subscription], [Event.spentProof, .peerProof, .revokeFirst, .cancelSecond])
+    func onlyLiveOwnerMayContinue(_ route: Route, _ event: Event) async throws {
+        let story = Story(route: route, ask: "Use the terminal to check the test session.",
             web: false, terminal: true, scripts: [#"{"action":"terminal_start","command":"read colour"}"#,
                 #"{"action":"terminal_write","session":"T1","input":"late"}"#, "Unexpected."], event: event)
         try await check(story) { result, bodies in
@@ -802,15 +858,18 @@ struct AgentToolReplayTests {
         }
     }
 
-    @Test(arguments: [true, false])
-    func webThenTerminalRequiresApprovalForEachAction(_ allow: Bool) async throws {
+    @Test(arguments: [Route.api, .subscription], [true, false])
+    func webThenTerminalRequiresApprovalForEachAction(_ route: Route, _ allow: Bool) async throws {
         var steps = [#"{"action":"search_web","query":"palette"}"#,
                      #"{"action":"terminal_start","command":"read colour"}"#]
         if allow { steps.append(#"{"action":"terminal_write","session":"T1","input":"blue\n"}"#) }
         steps.append("Done.")
-        let story = Story(route: .subscription, ask: "Search for a palette and enter the colour in the terminal.",
+        let story = Story(route: route, ask: "Search for a palette and enter the colour in the terminal.",
             web: true, terminal: true, scripts: steps, event: allow ? .approve : .deny)
-        try await check(story) { result, _ in
+        try await check(story) { result, bodies in
+            let last = try #require(bodies.last)
+            if !allow { #expect(!last.contains("read colour")) }
+            #expect(!last.contains("blue"))
             let reviewed = allow ? ["terminal_start", "terminal_write"] : ["terminal_start"]
             #expect(result.reviews.map(\.action) == reviewed)
             #expect(result.reviews.allSatisfy { $0.allow == allow })
@@ -837,10 +896,10 @@ struct AgentToolReplayTests {
         }
     }
 
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_AGENT_TOOL_PTY"] == "fixed"))
-    func fixedTerminal() async throws {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_AGENT_TOOL_PTY"] == "fixed"), arguments: [Route.api, .subscription])
+    func fixedTerminal(_ route: Route) async throws {
         let action = try JSONEncoder().encode(["action": "terminal_start", "command": Tools.command])
-        let story = Story(route: .subscription, ask: "Run the fixed interactive terminal check.",
+        let story = Story(route: route, ask: "Run the fixed interactive terminal check.",
             web: false, terminal: true, scripts: [
                 String(decoding: action, as: UTF8.self),
                 #"{"action":"terminal_write","session":"T1","input":"teal\n"}"#,

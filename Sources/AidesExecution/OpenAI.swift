@@ -1,3 +1,4 @@
+import AidesCore
 import Foundation
 
 extension ModelClient {
@@ -43,7 +44,7 @@ extension ModelClient {
             input: try WireMessage.encodeConversation(request.context, textBlockType: .inputText),
             maxOutputTokens: nil, stream: true
         ))
-        let events = OpenAIStream(onText: onText)
+        let events = OpenAIStream(onText: onText, singleMessage: request.requiresSingleToolMessage)
         let bytes = try await exchangeLines(http) { line in
             try await events.consume(line, rejectRefusal: request.rejectsProviderRefusal)
         }
@@ -60,9 +61,14 @@ private actor OpenAIStream {
     }
 
     let onText: @Sendable (String) async -> Void
+    let singleMessage: Bool
     private var completed: OpenAIOutput?
+    private var accumulated = ""
 
-    init(onText: @escaping @Sendable (String) async -> Void) { self.onText = onText }
+    init(onText: @escaping @Sendable (String) async -> Void, singleMessage: Bool) {
+        self.onText = onText
+        self.singleMessage = singleMessage
+    }
 
     func consume(_ line: Data, rejectRefusal: Bool) async throws {
         let prefix = Data("data:".utf8)
@@ -70,6 +76,31 @@ private actor OpenAIStream {
         let payload = Data(line.dropFirst(prefix.count))
         if String(decoding: payload, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) == "[DONE]" { return }
         let event = try JSONDecoder().decode(Event.self, from: payload)
+        if singleMessage {
+            guard completed == nil, !event.type.hasPrefix("response.function_call_arguments."),
+                  let frame = try? ComponentJSONDocument.decode(payload, path: "subscription") else {
+                throw ModelExecutionError.unexpectedResponse
+            }
+            if let item = frame["item"], !["message", "reasoning"].contains(item["type"]?.stringValue ?? "") {
+                throw ModelExecutionError.unexpectedResponse
+            }
+            if event.type == "response.output_text.delta" { accumulated += event.delta ?? "" }
+            if event.type == "response.completed" {
+                // No implicit switch to provider functions, even if the
+                // same stream also contains a valid-looking text command.
+                guard let response = frame["response"], response["error"] ?? .null == .null,
+                      response["incomplete_details"] ?? .null == .null,
+                      let output = response["output"]?.arrayValue else { throw ModelExecutionError.rejected }
+                let visible = output.filter { $0["type"]?.stringValue != "reasoning" }
+                guard visible.count == 1, let item = visible.first, item["type"]?.stringValue == "message",
+                      item["role"]?.stringValue == "assistant", item["status"]?.stringValue == "completed",
+                      let parts = item["content"]?.arrayValue, parts.count == 1,
+                      let part = parts.first, part["type"]?.stringValue == "output_text",
+                      let text = part["text"]?.stringValue,
+                      accumulated.isEmpty || accumulated.utf8.elementsEqual(text.utf8)
+                else { throw ModelExecutionError.rejected }
+            }
+        }
         if rejectRefusal {
             // Check before flattening blocks. A later text chunk or completed
             // response cannot turn a typed refusal into a research report.

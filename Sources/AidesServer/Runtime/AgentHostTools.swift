@@ -100,6 +100,8 @@ struct AgentToolReceipt: Encodable, Sendable {
     var gapOf: Int?
     var offset: Int?
     var nextOffset: Int?
+    var endOffsetExclusive: Int?
+    var endOfPage: Bool?
     var session: String?
     var running: Bool?
     var exitCode: Int32?
@@ -183,8 +185,9 @@ struct AgentToolSession: Sendable {
                 }
                 touchedWeb = true
                 let page = try await web.open(url: action.value, offset: start)
-                guard AgentHostAction.publicLink(page.url), page.text.utf8.count <= 6144,
-                      page.nextOffset.map({ $0 > start }) ?? true else { throw WebAccessError.denied }
+                let (end, overflow) = start.addingReportingOverflow(page.text.utf8.count)
+                guard AgentHostAction.publicLink(page.url), !overflow, page.text.utf8.count <= 6144,
+                      page.nextOffset.map({ $0 == end && $0 > start }) ?? true else { throw WebAccessError.denied }
                 continuations[action.value] = nil
                 continuations[page.url] = page.nextOffset
                 receipt.title = String(page.title.prefix(240))
@@ -192,6 +195,8 @@ struct AgentToolSession: Sendable {
                 receipt.text = page.text
                 receipt.offset = start
                 receipt.nextOffset = page.nextOffset
+                receipt.endOffsetExclusive = end
+                receipt.endOfPage = page.nextOffset == nil
                 receipt.truncated = page.nextOffset != nil
             case .start, .read, .write, .stop:
                 touchedTerminal = true
