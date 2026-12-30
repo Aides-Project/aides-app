@@ -28,7 +28,8 @@ struct AgentToolLoop: Sendable {
                   terminal: any TerminalAccess) async throws -> (CallResult, DispatchPolicy)? {
         guard let offer = pin.ordinaryHostOffer, let access = AgentToolAccess(ordinary: offer),
               base.purpose == .reply, base.steering.sequence == 0, base.sideQuestionID == nil,
-              !claim.isHomeResearch, base.inlineComparison == nil, base.input.responseFunctions == nil,
+              !claim.isHomeResearch, !base.dependencies.mail, base.dependencies.serviceReceipt == nil,
+              base.inlineComparison == nil, base.input.responseFunctions == nil,
               base.input.currentMessage.sourceMessageID == pin.origin else { return nil }
         let original = DispatchPolicy(claim: claim, model: model, plan: base, registry: registry)
         let client = web ?? PublicWebClient(authorize: {

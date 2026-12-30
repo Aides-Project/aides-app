@@ -87,7 +87,7 @@ struct DefaultToolContinuityTests {
             state.revise()
         }
         let start = try await service.bootstrap(deviceID: f.peer)
-        let route = ChatModelRoute(model, in: start.state)
+        let route = try #require(ChatModelRoute(model, in: start.state))
         let request = NewMessage(text: "Draft a welcome.", modelID: model.id, approveCloud: true,
             cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil, toolkitResourceID: nil,
             toolkitMailAccountID: nil, expectedRoute: route, requestID: UUID())
