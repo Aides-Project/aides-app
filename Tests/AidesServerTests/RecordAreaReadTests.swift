@@ -200,12 +200,15 @@ struct RecordAreaReadTests {
         state.components.datasets[f.dataset]?.records["records"] = titles.enumerated().map { index, title in
             .object(["id": .string("r\(index)"), "title": .string(title), "version": .int(1)])
         }
+        state.components.datasets[f.dataset]?.records["records"]?.append(
+            .object(["id": .string("marked"), "title": .string("Review ordinary marked"),
+                     "sensitive": .bool(true), "version": .int(1)]))
         let before = try adapter.freeze(in: state)
         #expect(try await visible(state, local: false).isEmpty)
         state.bindings?[0].eligible = true
         let local = try await visible(state, local: true)
-        #expect(local.map(\.title) == ["Review ordinary", "Review 病历", "Review 病历 护照号：A1234567"])
-        #expect(local.map(\.source.localOnly) == [false, false, true])
+        #expect(local.map(\.title) == ["Review ordinary", "Review 病历", "Review 病历 护照号：A1234567", "Review ordinary marked"])
+        #expect(local.map(\.source.localOnly) == [false, false, true, true])
         let cloud = try await visible(state, local: false)
         #expect(cloud.map(\.title) == ["Review ordinary", "Review 病历"])
         let ordinary = try #require(cloud.first?.source)
