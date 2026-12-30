@@ -166,6 +166,7 @@ struct AgentToolReceipt: Encodable, Sendable {
     var unchangedReads: Int?
     var remainingSteps: Int?
     var running: Bool?
+    var starting: Bool?
     var exitCode: Int32?
     var truncated: Bool?
 
@@ -204,6 +205,8 @@ struct AgentToolSession: Sendable {
     var touchedWeb = false
     var touchedTerminal = false
     var live = [String: UUID]()
+    var starting = Set<String>()
+    var interactive: [String] { live.keys.filter { !starting.contains($0) }.sorted() }
     var buffered = [String: UUID]()
     var retained = [String: UUID]()
     var blockedReplay = Set<UUID>()
@@ -292,7 +295,7 @@ struct AgentToolSession: Sendable {
                 if let next = receipt.nextOffset { cursors.insert(next) }
                 scrollOffsets[name] = cursors
             case .resize:
-                guard let control, let name = action.session, let id = live[name],
+                guard let control, let name = action.session, !starting.contains(name), let id = live[name],
                       let window = action.window else { throw TerminalAccessError.missing }
                 try await control.resize(id: id, columns: window.columns, rows: window.rows)
                 receipt.session = name
@@ -303,18 +306,24 @@ struct AgentToolSession: Sendable {
                 let began = ContinuousClock.now
                 let frame: TerminalFrame
                 let name: String
+                let terminal = self.terminal
                 if action.kind == .start || action.kind == .startIn {
+                    guard starting.isEmpty else { throw TerminalAccessError.busy }
                     if action.kind == .startIn {
                         guard let control, let window = action.window, let directory = window.directory else {
                             throw TerminalAccessError.invalid
                         }
-                        frame = try await control.start(command: action.value, directory: directory,
-                                                        columns: window.columns, rows: window.rows)
+                        frame = try await terminal.monitoredFrame(authorize: authorize) {
+                            try await control.start(command: action.value, directory: directory,
+                                                    columns: window.columns, rows: window.rows)
+                        }
                         receipt.directory = directory
                         receipt.columns = window.columns
                         receipt.rows = window.rows
                     } else {
-                        frame = try await terminal.start(command: action.value)
+                        frame = try await terminal.monitoredFrame(authorize: authorize) {
+                            try await terminal.start(command: action.value)
+                        }
                     }
                     sequence += 1
                     name = "T\(sequence)"
@@ -330,17 +339,25 @@ struct AgentToolSession: Sendable {
                     case .read:
                         if let seconds = action.waitSeconds {
                             receipt.waitSeconds = seconds
-                            frame = try await terminal.monitoredRead(id: id, seconds: seconds, authorize: authorize)
+                            frame = try await terminal.monitoredFrame(authorize: authorize) {
+                                try await terminal.read(id: id, waitSeconds: seconds)
+                            }
                         } else {
                             frame = try await terminal.read(id: id)
                         }
-                    case .write: frame = try await terminal.write(id: id, input: action.value)
+                    case .write:
+                        guard !starting.contains(name) else { throw TerminalAccessError.busy }
+                        frame = try await terminal.write(id: id, input: action.value)
                     case .stop: frame = try await terminal.stop(id: id)
                     default: throw TerminalAccessError.invalid
                     }
                     guard frame.id == id else { throw TerminalAccessError.failed }
                 }
                 live[name] = frame.running ? frame.id : nil
+                if frame.running && frame.starting {
+                    starting.insert(name)
+                    receipt.starting = true
+                } else { starting.remove(name) }
                 buffered[name] = !frame.running && frame.truncated ? frame.id : nil
                 if let control, action.kind == .start || action.kind == .startIn {
                     let kept = await control.retainedIDs()
@@ -360,7 +377,7 @@ struct AgentToolSession: Sendable {
                     let elapsed = began.duration(to: .now).components
                     receipt.elapsedMilliseconds = Int(elapsed.seconds * 1000 + elapsed.attoseconds / 1_000_000_000_000_000)
                     receipt.newOutputBytes = frame.text.utf8.count
-                    receipt.awaitingInput = frame.running ? "unknown" : nil
+                    receipt.awaitingInput = frame.running && !frame.starting ? "unknown" : nil
                     receipt.remainingSteps = max(0, access.stepLimit - receipts.count - 1)
                     if action.kind == .read && frame.running && frame.text.isEmpty {
                         let preceding = receipts.last { $0.session == name }

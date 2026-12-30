@@ -9,6 +9,7 @@ actor HostTerminal: TerminalAccess {
         let deadline: ContinuousClock.Instant
         var output = TerminalOutput()
         var input = Data()
+        var starting = true
         var busy = false
         var failed = false
         var monitor: Task<Void, Never>?
@@ -97,6 +98,7 @@ actor HostTerminal: TerminalAccess {
         guard !closed else { throw TerminalAccessError.closed }
         try Task.checkCancellation()
         guard let session = sessions[id] else { throw TerminalAccessError.missing }
+        guard !session.starting else { throw TerminalAccessError.busy }
         try session.process.resize(columns: columns, rows: rows)
     }
 
@@ -133,20 +135,16 @@ actor HostTerminal: TerminalAccess {
         do {
             try Task.checkCancellation()
             if launching {
-                // The first signed host launch can take longer than a normal read.
-                // Do not return an input prompt before the child owns the terminal.
+                // Once spawned, timing out the first observation cannot undo
+                // the command. Return its live ID without granting input yet.
                 let startup = ContinuousClock.now + .seconds(3)
-                while !closed && session.process.exitCode == nil && !session.process.hasForegroundGroup {
-                    guard .now < startup else {
-                        session.stop()
-                        await session.process.cleanup?.value
-                        throw TerminalAccessError.failed
-                    }
+                while !closed && session.process.exitCode == nil && session.starting && .now < startup {
                     try await Task.sleep(for: .milliseconds(15))
                 }
             }
             if let input {
                 guard session.process.exitCode == nil else { throw TerminalAccessError.missing }
+                guard !session.starting else { throw TerminalAccessError.busy }
                 guard !input.isEmpty, input.utf8.count <= 16 * 1024 else { throw TerminalAccessError.invalid }
                 guard session.input.count + input.utf8.count <= 64 * 1024 else { throw TerminalAccessError.busy }
                 session.input.append(contentsOf: input.utf8)
@@ -165,7 +163,7 @@ actor HostTerminal: TerminalAccess {
                     }
                     session.readTimer = nil
                 }
-            } else {
+            } else if !launching || !session.starting {
                 let until = ContinuousClock.now + .milliseconds(250)
                 while !closed && session.process.exitCode == nil && .now < until {
                     let received = session.output.hasOutput
@@ -210,6 +208,12 @@ actor HostTerminal: TerminalAccess {
         guard !closed, let session = sessions[id], session.process.exitCode == nil else { return nil }
         do {
             let active = drain(session)
+            // Only the child can produce PTY data before the first write.
+            // Latch readiness even if a short-lived foreground group is missed.
+            if session.starting && (active || session.process.hasForegroundGroup) {
+                session.starting = false
+                session.readTimer?.cancel()
+            }
             if session.output.hasOutput { session.readTimer?.cancel() }
             try session.process.poll()
             if session.process.exitCode != nil {
@@ -245,7 +249,8 @@ actor HostTerminal: TerminalAccess {
     private func frame(_ id: UUID, _ session: Session) -> TerminalFrame {
         let (text, truncated) = session.output.take()
         let code = session.process.exitCode
-        return TerminalFrame(id: id, text: text, running: code == nil, exitCode: code, truncated: truncated)
+        return TerminalFrame(id: id, text: text, running: code == nil, exitCode: code, truncated: truncated,
+                             starting: code == nil && session.starting)
     }
 }
 

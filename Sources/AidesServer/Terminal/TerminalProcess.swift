@@ -10,7 +10,17 @@ final class TerminalProcess {
     private(set) var exitCode: Int32?
     private(set) var cleanup: Task<Void, Never>?
 
-    var hasForegroundGroup: Bool { master >= 0 && tcgetpgrp(master) > 0 }
+    #if DEBUG
+    // A test can delay observation, never manufacture a foreground group.
+    @TaskLocal static var hideForegroundGroup = false
+    #endif
+
+    var hasForegroundGroup: Bool {
+        #if DEBUG
+        if Self.hideForegroundGroup { return false }
+        #endif
+        return master >= 0 && tcgetpgrp(master) > 0
+    }
 
     private static func size(columns: Int, rows: Int) throws -> winsize {
         guard (1...1000).contains(columns), (1...1000).contains(rows) else { throw TerminalAccessError.invalid }

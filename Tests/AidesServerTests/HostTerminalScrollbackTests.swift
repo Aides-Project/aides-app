@@ -100,4 +100,60 @@ extension HostTerminalTests {
             #expect(again.text == tail.text)
         }
     }
+
+    #if DEBUG
+    @Test func lateControllerObservationKeepsOneSessionAndItsOutput() async throws {
+        try await isolated { terminal, root in
+            // Keep the real, paired launcher, PTY and shell. Hide only the
+            // foreground observation past the old three-second cutoff.
+            let first = try await TerminalProcess.$hideForegroundGroup.withValue(true) {
+                try await terminal.start(command: """
+                    printf 'once\\n' >> launches
+                    while [[ ! -e proceed ]]; do /bin/sleep 0.05; done
+                    stty -echo
+                    printf ready
+                    IFS= read -r value
+                    printf ' received=%s' "$value"
+                    exit 23
+                    """)
+            }
+            try #require(first.running && first.starting && first.text.isEmpty)
+            await #expect(throws: TerminalAccessError.busy) {
+                try await terminal.write(id: first.id, input: "premature\n")
+            }
+            try Data().write(to: root.appending(path: "proceed"))
+            let ready = try await terminal.read(id: first.id, waitSeconds: 5)
+            try #require(ready.running && !ready.starting && ready.id == first.id && ready.text == "ready")
+            let reply = try await terminal.write(id: first.id, input: "teal\n")
+            #expect(reply.id == first.id)
+            let (tail, code) = try await collect(terminal, reply)
+            #expect(tail == " received=teal" && code == 23)
+            let page = try await terminal.scrollback(id: first.id, offset: 0)
+            #expect(page.text == "ready received=teal")
+            #expect(try Data(contentsOf: root.appending(path: "launches")) == Data("once\n".utf8))
+        }
+    }
+
+    @Test func startupStillHonorsSessionExpiryAndCancellation() async throws {
+        try await TerminalProcess.$hideForegroundGroup.withValue(true) {
+            try await isolated(timeout: .seconds(1)) { terminal, _ in
+                let frame = try await terminal.start(command: "exec /bin/sleep 15")
+                #expect(!frame.running && frame.exitCode == 124 && frame.text.isEmpty)
+            }
+            try await isolated { terminal, _ in
+                let launch = Task { try await terminal.start(command: "exec /bin/sleep 15") }
+                let deadline = ContinuousClock.now + .seconds(2)
+                while await terminal.retainedIDs().isEmpty {
+                    try #require(ContinuousClock.now < deadline)
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+                launch.cancel()
+                await #expect(throws: CancellationError.self) { try await launch.value }
+                let id = try #require(await terminal.retainedIDs().first)
+                let stopped = try await terminal.read(id: id)
+                #expect(!stopped.running && stopped.exitCode != nil)
+            }
+        }
+    }
+    #endif
 }

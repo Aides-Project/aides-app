@@ -16,6 +16,7 @@ struct TerminalFrame: Sendable {
     let running: Bool
     let exitCode: Int32?
     let truncated: Bool
+    var starting = false
 }
 
 enum TerminalAccessError: Error, Sendable {
@@ -23,12 +24,12 @@ enum TerminalAccessError: Error, Sendable {
 }
 
 extension TerminalAccess {
-    /// Race a single bounded read against loss of the original grant. A guard
-    /// tick does not read the PTY or consume an additional model/action step.
-    func monitoredRead(id: UUID, seconds: Int, authorize: @escaping @Sendable () async throws -> Void) async throws -> TerminalFrame {
+    /// A guard tick never launches a second process or consumes PTY output.
+    func monitoredFrame(authorize: @escaping @Sendable () async throws -> Void,
+                        operation: @escaping @Sendable () async throws -> TerminalFrame) async throws -> TerminalFrame {
         try await authorize()
         return try await withThrowingTaskGroup(of: TerminalFrame.self) { group in
-            group.addTask { try await read(id: id, waitSeconds: seconds) }
+            group.addTask { try await operation() }
             group.addTask {
                 while true {
                     try await Task.sleep(for: .milliseconds(100))
