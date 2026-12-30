@@ -3,13 +3,14 @@ import AidesCore
 @testable import AidesExecution
 @testable import AidesServer
 import Foundation
+import Synchronization
 import Testing
 
 /// Fixed provider frames exercise the ordinary message route, including
 /// pending reviews and the actual ledger. Neither adapter can do real I/O.
 struct OrdinaryHostToolTests {
     enum Route: Sendable { case api, subscription, local }
-    enum Scope: Sendable { case plain, emptySelection, messageOnly }
+    enum Scope: Sendable { case plain, emptySelection, messageOnly, document }
     enum End: Sendable { case approve, declineLast, revoke }
     enum Action: String, Sendable {
         case search = "search_web", open = "open_url", start = "terminal_start", write = "terminal_write"
@@ -32,7 +33,14 @@ struct OrdinaryHostToolTests {
         }
     }
 
+    private static let paper = "Swatch P843 · 雾蓝"
+    private static let filename = "Palette.md"
+    private static let previous = ["Earlier question Q83", "Earlier answer A94"]
+
     private actor Probe: WebAccess, TerminalAccess {
+        private let withDocument: Bool
+        private var original: ContextBlock?
+        private(set) var lookups = 0
         let script: [Action]
         let session = UUID()
         private(set) var effects = [Action]()
@@ -40,7 +48,10 @@ struct OrdinaryHostToolTests {
         private(set) var initialMenu = Set<String>()
         private(set) var closed = false
 
-        init(_ script: [Action]) { self.script = script }
+        init(_ script: [Action], withDocument: Bool) {
+            self.script = script
+            self.withDocument = withDocument
+        }
 
         private func record(_ action: Action, _ value: String) {
             effects.append(action)
@@ -101,18 +112,63 @@ struct OrdinaryHostToolTests {
             return ModelOutput(text: try action?.arguments(textProtocol: true) ?? "FINAL74", inputTokens: 22, outputTokens: 8)
         }
 
+        // Inspect the provider payload itself on every answer step, including
+        // the final call after a refusal. A trace alone cannot prove delivery.
+        private func checkDocument(_ body: ComponentJSON, stream: Bool) throws {
+            let input = try #require(body["input"]?.arrayValue)
+            try #require(input.count >= 3)
+            #expect(input.prefix(3).compactMap { $0["role"]?.stringValue } == ["user", "assistant", "user"])
+            #expect(input.prefix(2).compactMap { $0["content"]?.stringValue } == previous)
+            let parts = try #require(input[2]["content"]?.arrayValue)
+            #expect(parts.last?["text"]?.stringValue == "Pick a colour.")
+            let prefix = "Context data (use only for its stated purpose):\n"
+            let blocks = try parts.dropLast().compactMap { part -> ContextBlock? in
+                guard let text = part["text"]?.stringValue, text.hasPrefix(prefix) else { return nil }
+                return try JSONDecoder().decode(ContextBlock.self, from: Data(text.dropFirst(prefix.count).utf8))
+            }
+            let refs = blocks.filter { $0.kind == .reference }
+            try #require(refs.count == 1)
+            #expect(refs[0].label.contains(filename) && refs[0].text == paper)
+            #expect(body["instructions"]?.stringValue?.contains(paper) == false)
+            if let original { #expect(refs[0] == original) } else { original = refs[0] }
+            if !stream && frames > 0 {
+                let pair = input.filter { $0["call_id"]?.stringValue == "call_fixture_1" }
+                try #require(pair.count == 2)
+                #expect(pair[0]["type"]?.stringValue == "function_call" && pair[0]["name"]?.stringValue == Action.open.rawValue)
+                #expect(pair[1]["type"]?.stringValue == "function_call_output" && pair[1]["output"]?.stringValue?.contains("PAGE38") == true)
+            }
+            if frames == script.count && effects.count < script.count {
+                let last = stream ? blocks.last?.text : input.last?["content"]?.stringValue
+                let refusal = try #require(last)
+                #expect(refusal.contains("terminal_start") && refusal.contains("Not authorized. No operation performed."))
+                #expect(!refusal.contains(Action.start.field.value) && !refusal.contains("READY41"))
+                #expect(body["tools"]?.arrayValue?.isEmpty != false)
+            }
+        }
+
         func reply(_ request: URLRequest, stream: Bool) throws -> Data {
             let data = try #require(request.httpBody)
             let body = try ComponentJSONDocument.decode(data, path: "request")
             let functions = body["tools"]?.arrayValue?.compactMap { $0["name"]?.stringValue } ?? []
-            let action = try next(String(decoding: data, as: UTF8.self), nativeMenu: stream ? nil : Set(functions))
+            let planning = withDocument && Flagship.Frame.isLookup(body["instructions"]?.stringValue ?? "")
+            let action: Action?
+            if planning {
+                let frame = try Flagship.Frame(request, expectsStream: stream)
+                try #require(lookups == 0 && frames == 0 && effects.isEmpty && functions.isEmpty)
+                try #require(frame.offers.contains { $0.op == "search_resources" && $0.name == filename })
+                lookups += 1
+                action = nil
+            } else {
+                if withDocument { try checkDocument(body, stream: stream) }
+                action = try next(String(decoding: data, as: UTF8.self), nativeMenu: stream ? nil : Set(functions))
+            }
             let item: [String: Any]
             if let action, !stream {
                 item = ["type": "function_call", "status": "completed", "name": action.rawValue,
                         "id": "fc_fixture_\(frames)", "call_id": "call_fixture_\(frames)",
                         "arguments": try action.arguments(textProtocol: false)]
             } else {
-                let text = try action?.arguments(textProtocol: true) ?? "FINAL74"
+                let text = try action?.arguments(textProtocol: true) ?? (planning ? #"{"action":"answer"}"# : "FINAL74")
                 item = ["type": "message", "role": "assistant", "status": "completed",
                         "content": [["type": "output_text", "text": text]]]
             }
@@ -160,7 +216,11 @@ struct OrdinaryHostToolTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let host = try AidesServer.Host(environment: ["AIDES_DATA_DIR": root.appending(path: "workspace").path,
             "AIDES_MODEL_CACHE_DIR": root.appending(path: "cache").path], deviceDescription: .init(family: .mini))
-        let probe = Probe(actions)
+        let probe = Probe(actions, withDocument: scope == .document)
+        let reads = Mutex<[UUID]>([])
+        let registry = ComponentRegistry(workspace: host.directory, onDocumentRead: { id in
+            reads.withLock { $0.append(id) }
+        })
         let client = ModelClient(exchange: { request in
             try #require(route == .api)
             return HTTPPayload(statusCode: 200, body: try await probe.reply(request, stream: false))
@@ -181,18 +241,49 @@ struct OrdinaryHostToolTests {
         registration.localProof = try host.createDesktopProof(workspace: workspace, device: owner)
         _ = try await service.deviceCall(registration, device: owner)
         let model = try await install(route, service: service, owner: owner)
+        let area = scope == .document ? Area(name: "Studio", icon: .book, sortOrder: 0) : nil
+        if let area {
+            try await service.store.update { $0.app.areas.append(area); $0.revise() }
+        }
         let app = try await service.createChat(
-            .init(title: "Synthetic", role: .task, projectID: nil, areaID: nil, id: nil), deviceID: owner)
+            .init(title: "Synthetic", role: .task, projectID: nil, areaID: area?.id, id: nil), deviceID: owner)
         let chat = try #require(app.chats.first?.id)
+        let target = try #require(ChatModelRoute(model, in: app))
+        let document: LibraryDocument?
+        if let area {
+            try await SubscriptionHistoryReplayTests.seed([Self.previous], in: service, chat: chat, owner: owner,
+                                                          route: target, model: model)
+            document = try await service.store.update { state in
+                try registry.install(LocalImport(at: ComponentTests.library), state: &state)
+                var binding = ComponentBinding(area: area.id, component: try #require(state.installed?.keys.first),
+                                               kind: .connector, entry: "documents")
+                binding.eligible = true
+                try state.bind(binding)
+                let bytes = Data(Self.paper.utf8)
+                let doc = LibraryDocument(binding: binding.id, name: Self.filename, digest: LocalImport.digest(bytes), version: 1)
+                try LocalImport.makeDirectory(registry.file(doc.id).deletingLastPathComponent())
+                try bytes.write(to: registry.file(doc.id))
+                state.documents = [doc]
+                state.revise()
+                return doc
+            }
+        } else { document = nil }
         let state = await service.store.snapshot()
         let offer = try #require(state.agentToolOffer(for: owner))
-        let target = try #require(ChatModelRoute(model, in: state.app))
         var selection = TurnSelection(revision: state.contextRevision ?? 0)
         selection.modelID = model.id
         selection.connectionID = target.connectionID
         selection.credentialRevision = target.credentialRevision
         selection.preferenceRevision = state.app.settings.preferenceRevision
         if scope == .messageOnly { selection.messageOnly = true }
+        if let document {
+            let selected = try #require(state.app.chats.first { $0.id == chat })
+            let menu = try OperationGateway(registry: registry).options(OptionsRequest(selected), device: owner, in: state)
+            let option = try #require(menu.options().first { $0.kind == .reference && $0.id == document.id })
+            selection.approved = [option.id]
+            selection.documents = [option.id]
+            #expect(!selection.lookup)
+        }
         let request = NewMessage(text: "Pick a colour.", modelID: model.id, approveCloud: !model.kind.isLocal,
             cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil, toolkitResourceID: nil,
             toolkitMailAccountID: nil, selection: scope == .plain ? nil : selection, expectedRoute: target, requestID: UUID())
@@ -212,7 +303,7 @@ struct OrdinaryHostToolTests {
         let gateway = ModelGateway(host: host, store: service.store, chatGPT: service.chatGPT,
                                    localModels: service.localModels, client: client)
         let runtime = AgentRuntime(claim, gateway: gateway, notifications: ReplyNotifications(),
-            registry: .init(workspace: host.directory), useLoop: true, web: probe, terminal: probe)
+            registry: registry, useLoop: true, web: probe, terminal: probe)
         let job = Task {
             await ModelClient.$stubReceiver.withValue({ try await probe.local($0) }) { await runtime.run() }
         }
@@ -225,6 +316,11 @@ struct OrdinaryHostToolTests {
                 let isNew = seen.insert(prompt.id).inserted
                 try #require(isNew)
                 try #require(prompt.task == task && prompt.modelID == model.id && prompt.offer == offer)
+                if document != nil && i > 0 {
+                    let pin = try #require(await service.store.snapshot().context.requests[task])
+                    #expect(pin.hostActionAttempt == claim.owner.attemptID)
+                    #expect(pin.deviceID == owner && prompt.offer.host == owner && prompt.offer.workspace == workspace)
+                }
                 try #require(prompt.action == action.rawValue && prompt.value.utf8.elementsEqual(action.field.value.utf8))
                 try #require(prompt.offset == (action == .open ? 0 : nil))
                 try #require(prompt.session == (action == .write ? "T1" : nil))
@@ -270,18 +366,29 @@ struct OrdinaryHostToolTests {
         let menu = await probe.initialMenu
         for action in [Action.search, .open, .start] { #expect(menu.contains(action.rawValue) == ordinary) }
         #expect(await probe.effects == accepted)
-        #expect(await probe.frames == calls.count)
+        let plans = await probe.lookups
+        #expect(await probe.frames == calls.count - plans)
+        #expect(plans == (scope == .document ? 1 : 0))
+        #expect(calls.filter { $0.purpose == .lookup }.count == plans)
         if end == .revoke {
             #expect(status != .completed && calls.count == 1)
             return
         }
-        #expect(status == .completed && calls.count == actions.count + 1)
-        #expect(calls.allSatisfy { $0.purpose == .reply && $0.receivedAt != nil && $0.modelID == model.id })
+        #expect(status == .completed && calls.count == actions.count + 1 + plans)
+        #expect(calls.filter { $0.purpose == .reply }.count == actions.count + 1)
+        #expect(calls.allSatisfy { $0.receivedAt != nil && $0.modelID == model.id && $0.attemptID == claim.owner.attemptID })
+        if let document {
+            #expect(reads.withLock { !$0.isEmpty && Set($0) == [document.id] })
+            let sources = try #require(final.context.traces[task]?.sources)
+            #expect(sources.filter { $0.kind == .reference }.map(\.location.id) == [document.id])
+            #expect(seen.count == actions.count)
+        }
         let view = final.chatState(for: owner)
         #expect(view.tasks.first { $0.id == task }?.agentActionReview != true)
         let messages = try #require(view.chats.first { $0.id == chat }?.messages)
         let text = try #require(messages.first { $0.role == .assistant && $0.id == task }?.text)
         #expect(text.contains("FINAL74"))
+        if document != nil { #expect(text.contains(Action.open.field.value)) }
         if actions.contains(.start) { #expect(await probe.closed) }
     }
 
@@ -320,6 +427,11 @@ struct OrdinaryHostToolTests {
     func confirmsEachExactAction(_ route: Route) async throws {
         try await check(route, route == .subscription ? .emptySelection : .plain,
                         [.search, .open, .start, .write])
+    }
+
+    @Test(arguments: [Route.api, .subscription], [End.approve, .declineLast])
+    func selectedDocumentSurvivesHostReviews(_ route: Route, _ end: End) async throws {
+        try await check(route, .document, [.open, .start], end: end)
     }
 
     @Test(arguments: [Action.search, .open, .start, .write])
