@@ -23,9 +23,6 @@ struct OfflineComparisonScope: Sendable {
 
     init(_ input: String, home: OfflineHomeComparison?, choices: String, separate: Bool = false,
          approveCopies: Bool = false) throws {
-        // Apply the device-side veto to the original before any omission,
-        // just as the two cloud editors do, even if its slot is withheld.
-        guard !CloudDeliveryRestriction.applies(to: input) else { throw Refusal.invalidAudience }
         var draft: ComparisonDraft
         if let home {
             draft = ComparisonDraft(question: input, originals: home.quotes, mode: .home)
@@ -37,11 +34,6 @@ struct OfflineComparisonScope: Sendable {
               draft.slots.count == selected.count else { throw Refusal.incompleteAudience }
         draft.choices = selected.map { Optional($0) }
         draft.separateChecks = separate
-        // A copy decision is local to this exact choice. It never resolves
-        // an existing disclosure conflict or supplies a missing audience.
-        guard draft.block == nil, !draft.disclosureConflict,
-              !draft.requiresWithholding || selected.allSatisfy({ $0 == .withheld })
-        else { throw Refusal.invalidAudience }
         let review = draft.requiresCopyReview
         if review {
             guard approveCopies else { throw Refusal.copyReviewRequired }

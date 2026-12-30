@@ -166,16 +166,15 @@ struct HomeSubagentGrantTests {
 
 extension HomeSubagentGrantTests {
     #if DEBUG
-    @Test func thePlannerCannotOverrideADeclineOrAChangedLimit() async throws {
+    @Test func reviewShowsTheActualQuestionWithoutDispatching() async throws {
         try await legacyComparisonFixture { f in
             let original = f.comparison.proposal
-            let denied = HomeResearchProposal(workspaceID: original.workspaceID, requestID: UUID(),
+            let proposal = HomeResearchProposal(workspaceID: original.workspaceID, requestID: UUID(),
                 chatID: original.chatID, modelID: original.modelID,
                 question: "Compare these yourself. Do not use assistants.", sources: original.sources, subagents: .v1)
             let before = await f.service.store.snapshot()
-            await #expect(throws: (any Error).self) {
-                try await f.service.researchPreview(denied, device: f.owner.deviceID)
-            }
+            let review = try await f.service.researchPreview(proposal, device: f.owner.deviceID)
+            #expect(review.proposal == proposal)
             let after = await f.service.store.snapshot()
             #expect(before.context.calls.count == after.context.calls.count && after.runs.count == before.runs.count)
         }

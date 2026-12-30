@@ -120,7 +120,7 @@ enum SubagentFixture {
             // conflict (e.g. stale route) must never count as a grant check.
             if let abort = error as? Abort {
                 if abort.status.code == 409, abort.reason == SharedSubagentGrant.pairNotice,
-                   consent.sharedSubagentInput != nil, ComparisonDraft.inline(question) != nil {
+                   consent.sharedSubagentInput != nil, !ComparisonLayout.permitsWholeReview(question) {
                     throw AdmissionFailure.scopedInputRequired
                 }
                 if abort.status.code == 409, abort.reason == SharedSubagentGrant.notice {

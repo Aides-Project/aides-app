@@ -347,11 +347,11 @@ final class OfflineSubagentSession: Sendable {
 
     enum HomeRefusal: String {
         case scopedComparisonRequired
-        case delegationDeclined, clarifyDelegation, cloudRangeReview, localProcessingOnly, privateAudience, planningScope, additionalSources, confirmationRejected
+        case confirmationRejected
     }
 
     func refusedHomeRequest(_ reason: HomeRefusal) throws {
-        guard let comparison, comparison.team || [.cloudRangeReview, .localProcessingOnly, .privateAudience, .confirmationRejected].contains(reason),
+        guard let comparison, comparison.team || reason == .confirmationRejected,
               state.withLock({ $0.frames.isEmpty && $0.waiting == 0 && !$0.invalid })
         else { throw Failure.invalidSession }
         let result = Diagnostic(kind: reason.rawValue, status: nil, pairedReply: nil, dispatched: 0, frames: [])
@@ -365,7 +365,7 @@ final class OfflineSubagentSession: Sendable {
             // The fixture has already matched the precise host conflict and
             // verified an empty run ledger. Never export this for a replay.
             guard inputMode == .sharedInput, !SharedSubagentGrant.allowReplay, !solo, !noLookup,
-                  comparison == nil, scope == nil, ComparisonDraft.inline(question) != nil
+                  comparison == nil, scope == nil, !ComparisonLayout.permitsWholeReview(question)
             else { throw Failure.invalidSession }
         }
         let result = Diagnostic(kind: issue.rawValue, status: nil, pairedReply: nil, dispatched: 0, frames: [])

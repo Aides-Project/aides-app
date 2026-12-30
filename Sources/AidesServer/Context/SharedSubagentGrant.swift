@@ -25,13 +25,8 @@ enum SharedSubagentGrant {
     static func validate(_ choice: TurnSelection, message: String, local: Bool) throws {
         guard choice.subagents == true, choice.lookup, choice.delivery == nil,
               choice.sharedSubagentInput?.matches(message) == true else { throw Abort(.conflict, reason: notice) }
-        guard !ModelInputAudience.isRestricted(message) else {
-            throw Abort(.badRequest, reason: TurnOmission.audienceNotice)
-        }
-        guard local || !CloudDeliveryRestriction.applies(to: message) else {
-            throw Abort(.badRequest, reason: TurnOmission.localProcessingNotice)
-        }
-        guard ComparisonDraft.inline(message) == nil else { throw Abort(.conflict, reason: pairNotice) }
+        guard ComparisonLayout.permitsWholeReview(message) else { throw Abort(.conflict, reason: pairNotice) }
+        if !local { try CloudBoundary.validate(message) }
     }
 }
 

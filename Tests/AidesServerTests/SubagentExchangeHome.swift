@@ -78,9 +78,6 @@ struct HomeSubagentExchange {
                 let source = try await HomeResearchComparisonTests.ordinarySource(text, service: service, owner: owner,
                                                                                 modelID: modelID)
                 ids.append(source.inputMessageID)
-            } catch let restriction as Abort where restriction.status == .badRequest &&
-                        [TurnOmission.cloudRangeNotice, TurnOmission.localProcessingNotice].contains(restriction.reason) {
-                throw HomeSourceFailure(source: "S\(index + 1)", stage: .restricted)
             } catch HomeResearchComparisonTests.SourceFailure.restricted {
                 throw HomeSourceFailure(source: "S\(index + 1)", stage: .restricted)
             }
@@ -192,24 +189,6 @@ struct HomeSubagentExchange {
             if session.inputMode == .reviewRequired, proposal.subagents == .v1, proposal.delivery == nil,
                refusal.status == .conflict, refusal.reason == HomeLegacyComparison.notice {
                 reason = .scopedComparisonRequired
-            } else if refusal.status == .badRequest, refusal.reason == TurnOmission.cloudRangeNotice {
-                reason = .cloudRangeReview
-            } else if refusal.status == .badRequest, refusal.reason == TurnOmission.localProcessingNotice {
-                reason = .localProcessingOnly
-            } else if refusal.status == .unprocessableEntity, refusal.reason == HomeComparisonAudience.notice,
-                      HomeComparisonAudience.limit(of: proposal.question) == .sharedQuestion {
-                reason = .privateAudience
-            } else if proposal.subagents == .v1, refusal.status == .unprocessableEntity,
-                      refusal.reason == HomeComparisonAudience.planningNotice,
-                      HomeComparisonAudience.limit(of: proposal.question) == .planning {
-                reason = .planningScope
-            } else if proposal.subagents == .v1, refusal.status == .unprocessableEntity,
-                      refusal.reason == HomeComparison.additionalSources,
-                      HomeComparison.hasAdditionalSources(proposal.question, originals: originals.map(\.text)) {
-                reason = .additionalSources
-            } else if proposal.subagents == .v1, refusal.status == .unprocessableEntity,
-                      refusal.reason == HomeComparison.delegationConflict, SubagentMessage.declined(proposal.question) {
-                reason = DelegationIntent.decision(proposal.question) == .clarify ? .clarifyDelegation : .delegationDeclined
             } else { throw refusal }
             let after = await service.store.snapshot()
             try #require(after.runs.count == setup.runs.count && after.context.calls.count == setup.context.calls.count)
@@ -225,8 +204,6 @@ struct HomeSubagentExchange {
         do {
             receipt = try await service.researchConfirm(review, device: owner)
         } catch let refusal as Abort where refusal.status == .badRequest {
-            // A quoted-text transformation can conflict with the two
-            // prior originals at admission even after a successful preview.
             // Never classify a partial commit or a retry as an outright refusal.
             let after = await service.store.snapshot()
             try #require(after.runs.count == setup.runs.count && after.context.calls.count == setup.context.calls.count)

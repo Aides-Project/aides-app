@@ -24,17 +24,12 @@ extension ComparisonDelivery {
     /// every individually selected condition and original at each handoff.
     func permitsInline(_ question: String, local: Bool) -> Bool {
         guard SharedSubagentGrant.permitsComparison(self),
-              isValid(question: question, originals: originals, mode: .inline),
-              !SubagentMessage.declined(question) else { return false }
+              isValid(question: question, originals: originals, mode: .inline) else { return false }
         let views = [question, self.question(for: .first), self.question(for: .second)] +
             conditions.map(\.text) + originals
         for part in views {
-            guard CloudBoundary.classify(part) == .ordinary,
-                  !ModelInputAudience.isRestricted(part, planning: false) else { return false }
-            if !local {
-                guard TurnOmission.cloudIssue(part, prior: [], audience: .separatelyReviewed) == nil,
-                      (try? CloudBoundary.validate(part)) != nil else { return false }
-            }
+            guard CloudBoundary.classify(part) == .ordinary else { return false }
+            if !local, (try? CloudBoundary.validate(part)) == nil { return false }
         }
         return true
     }

@@ -22,8 +22,7 @@ enum SubagentProtocol {
         return string
     }
 
-    /// For identical checks on labelled sections the model can choose a
-    /// closed task instead of generating words that could disclose its sibling.
+    /// Only a signed inline comparison can produce this assignment.
     static let sectionCheck = "Check your section against all shared requirements. Show relevant calculations and totals, cite its exact evidence and flag missing inputs. Do not take any action."
 
     struct Assignment: Sendable {
@@ -44,14 +43,10 @@ enum SubagentProtocol {
         else { throw Invalid() }
         return try list.map { item in
             guard let fields = item.objectValue else { throw Invalid() }
-            if fields.count == 2, fields["focus"] == .string("requirements"),
-               let source = fields["source"]?.stringValue, source.wholeMatch(of: /I[1-9][0-9]?/) != nil {
-                // Resolve the ordinal against immutable spans before accepting.
-                return Assignment(goal: sectionCheck, read: nil, source: source)
-            }
             let goal = try text(fields["goal"], local: local)
             if fields.count == 2, fields["source"] != nil {
                 let source = try text(fields["source"], bytes: 16, local: local)
+                guard source == "message" || source.wholeMatch(of: /D[1-9][0-9]*/) != nil else { throw Invalid() }
                 return Assignment(goal: goal, read: nil, source: source)
             }
             guard fields.count == 3, let input = fields["input"] else { throw Invalid() }

@@ -14,10 +14,6 @@ struct SubagentJob: Sendable {
     var goal: String
     var messageSource: String?
     var locations = Set<SourceLocation>()
-    enum Verification: String, Encodable, Sendable { case exactTitleFilter }
-    var verification: Verification?
-    // In-memory only. Never accept proof text or a result count from a job proposal.
-    var titleProof: TurnSession.TitleFieldEvidence?
     var mayReadNext = false
     var requestedPage = false
     var previous: SubagentProtocol.Report?
@@ -50,8 +46,6 @@ struct SubagentJob: Sendable {
         guard input.allows(goal: candidate, source: messageSource),
               let message = try? input.project(source: messageSource),
               let assigned = try? references(in: parent) else { return false }
-        if messageSource?.hasPrefix("I") == true,
-           candidate.utf8.elementsEqual(SubagentProtocol.sectionCheck.utf8) { return true }
         let citations = Set(assigned.map(\.citation))
         var visible = [message] + assigned.flatMap { [$0.label, $0.text] } +
             [previous?.report, result?.report].compactMap { $0 }
@@ -76,7 +70,6 @@ struct SubagentJob: Sendable {
         let goal: String
         let status: String
         let reason: SubagentProgress.Failure?
-        let verification: Verification?
         let source: SubagentProgress.Source
         let sourceOrdinal: Int?
         let result: SubagentProtocol.Report?
@@ -84,7 +77,7 @@ struct SubagentJob: Sendable {
     }
     var update: Update {
         .init(id: progress.ordinal, round: progress.round, goal: goal, status: progress.stage.rawValue,
-              reason: progress.failure, verification: verification, source: progress.source, sourceOrdinal: progress.sourceOrdinal,
+              reason: progress.failure, source: progress.source, sourceOrdinal: progress.sourceOrdinal,
               result: result, previous: previous)
     }
 }

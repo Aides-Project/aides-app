@@ -10,7 +10,7 @@ extension OperationFixture {
     func submitSharedSubagentQuestion(_ text: String, using profile: ModelProfile? = nil) async throws -> ClaimedReply {
         let state = await service.store.snapshot()
         let route = try #require(ChatModelRoute(profile ?? model, in: state.app))
-        try #require(route.kind.isLocal && ComparisonDraft.inline(text) == nil)
+        try #require(route.kind.isLocal && ComparisonLayout.permitsWholeReview(text))
         var selection = TurnSelection(revision: try #require(state.contextRevision))
         selection.modelID = route.modelID
         selection.preferenceRevision = state.app.settings.preferenceRevision

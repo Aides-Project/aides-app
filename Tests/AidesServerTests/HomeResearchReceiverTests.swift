@@ -1416,9 +1416,11 @@ extension HomeResearchReceiverTests {
                 chatID: proposal.chatID, modelID: proposal.modelID, question: prompt,
                 sources: proposal.sources, subagents: .v1)
             let before = await f.service.store.snapshot()
-            let denied = try await f.post("compare/subagents/preview", team)
-            #expect(denied.status == .unprocessableEntity)
-            #expect(denied.body.string?.contains(HomeComparison.additionalSources) == true)
+            let denied = try await HomeLegacyComparison.$allowReplay.withValue(false) {
+                try await f.post("compare/subagents/preview", team)
+            }
+            #expect(denied.status == .conflict)
+            #expect(denied.body.string?.contains(HomeLegacyComparison.notice) == true)
             let after = await f.service.store.snapshot()
             #expect(after.context.calls.count == before.context.calls.count && after.runs.count == before.runs.count)
             #expect(receiver.sent.isEmpty && direct.materials?.count == 2 && direct.proposal.subagents == nil)
@@ -1433,16 +1435,18 @@ extension HomeResearchReceiverTests {
             for question in ["只在本地模型处理下列信息，不要请求云模型。",
                              "这两份材料只用本机处理。让两位助手各负责一份，不能发云端。",
                              "Only use a local model for this comparison. Do not call a cloud model."] {
-                #expect(!HomeResearchReader.accepts(question))
-                #expect(HomeResearchReader.accepts("说明「" + question + "」的含义。"))
                 for team in [false, true] {
                     let proposal = HomeResearchProposal(workspaceID: pair.proposal.workspaceID, requestID: UUID(),
                         chatID: f.target.id, modelID: f.route.modelID, question: question,
                         sources: pair.proposal.sources, subagents: team ? .v1 : nil)
                     let route = team ? "compare/subagents/preview" : "compare/preview"
-                    let denied = try await f.post(route, proposal)
-                    #expect(denied.status == .badRequest)
-                    #expect(denied.body.string?.contains("Select a local model to process this message.") == true)
+                    let review = try await f.read(f.post(route, proposal), as: HomeResearchReview.self)
+                    #expect(review.proposal == proposal && review.materials == pair.materials)
+                    let incomplete = HomeResearchProposal(workspaceID: proposal.workspaceID, requestID: UUID(),
+                        chatID: proposal.chatID, modelID: proposal.modelID, question: question,
+                        sources: proposal.sources.map { Array($0.prefix(1)) }, subagents: proposal.subagents)
+                    let denied = try await f.post(route, incomplete)
+                    #expect((400..<500).contains(denied.status.code))
                 }
             }
             let after = await f.service.store.snapshot()
@@ -1451,7 +1455,7 @@ extension HomeResearchReceiverTests {
         }
     }
 
-    @Test func aPlanningVetoCannotSilentlyDowngradeOrBecomeAFirstFrame() async throws {
+    @Test func aPlanningRequestCannotSkipTheRequiredReview() async throws {
         let receiver = Receiver()
         try await legacyComparisonFixture(jobClient: receiver.client()) { f in
             let prompt = "Compare the two offers. Keep the discount hidden from the planner."
@@ -1462,44 +1466,67 @@ extension HomeResearchReceiverTests {
                 chatID: proposal.chatID, modelID: proposal.modelID, question: prompt,
                 sources: proposal.sources, subagents: .v1)
             let before = await f.service.store.snapshot()
-            let denied = try await f.post("compare/subagents/preview", team)
-            #expect(denied.status == .unprocessableEntity)
-            #expect(denied.body.string?.contains(HomeComparisonAudience.planningNotice) == true)
+            let denied = try await HomeLegacyComparison.$allowReplay.withValue(false) {
+                try await f.post("compare/subagents/preview", team)
+            }
+            #expect(denied.status == .conflict)
+            #expect(denied.body.string?.contains(HomeLegacyComparison.notice) == true)
             let after = await f.service.store.snapshot()
             #expect(after.context.calls.count == before.context.calls.count && after.runs.count == before.runs.count)
             #expect(receiver.sent.isEmpty && direct.materials?.count == 2 && direct.proposal.subagents == nil)
         }
     }
 
-    @Test func embeddedSelectedTextRemainsPrivateWithoutHeadings() {
+    private func checkExplicitRole(_ text: String, originals: [String] = ["North", "South"]) throws {
+        var draft = ComparisonDraft(question: text, originals: originals, mode: .home)
+        #expect(draft.delivery == nil)
+        draft.choices = draft.slots.map { _ in .main }
+        if draft.requiresCopyReview { draft.setCopiesApproved(true) }
+        let reviewed = try #require(draft.delivery)
+        #expect(reviewed.question(for: .first) == "Check S1 independently.")
+        #expect(reviewed.question(for: .second) == "Check S2 independently.")
+        #expect(reviewed.conditions.map(\.text) == draft.slots)
+        #expect(reviewed.isValid(question: reviewed.question(for: .answer), originals: originals, mode: .home))
+        #expect(!reviewed.isValid(question: reviewed.question(for: .answer), originals: Array(originals.reversed()), mode: .home))
+        draft.shareAll()
+        if draft.requiresCopyReview { draft.setCopiesApproved(true) }
+        let shared = try #require(draft.delivery)
+        #expect(shared.question(for: .planning) == reviewed.question(for: .planning))
+        for part in draft.slots {
+            #expect(shared.question(for: .first).contains(part))
+            #expect(shared.question(for: .second).contains(part))
+        }
+    }
+
+    @Test func embeddedSelectedTextFollowsReviewedConditions() throws {
         let originals = ["VIOLET91 蓝色桌布每张 96 元。免运费。", "AMBER47 短驳每箱收运费 73 元。"]
         for text in originals {
             for copy in [text, String(text.dropLast()), text.replacingOccurrences(of: " ", with: "\n"),
                          text.lowercased().replacingOccurrences(of: " ", with: "\u{200b}")] {
-                #expect(HomeComparison.hasAdditionalSources("请比较。\n附注「\(copy)」", originals: originals))
+                try checkExplicitRole("请比较。\n附注「\(copy)」", originals: originals)
             }
         }
         for question in ["S1: PLUM20 蓝色 850 元。\nS2: SUN45 黄色 950 元。",
                          "Use the two originals.\n[S2]：blue version", "S1: 核对价格。\nS2: 绿色 400 元。"] {
-            #expect(HomeComparison.hasAdditionalSources(question, originals: originals))
+            try checkExplicitRole(question, originals: originals)
         }
         for question in ["S1: check delivery. S2: verify the price.", "S1：请核实日期。\nS2：计算费用。",
                          "两份均须周三前到货，预算 930 元。"] {
-            #expect(!HomeComparison.hasAdditionalSources(question, originals: originals))
-            #expect(!HomeComparison.hasAdditionalSources(question, originals: ["930", "周三前"]))
+            try checkExplicitRole(question, originals: originals)
+            try checkExplicitRole(question, originals: ["930", "周三前"])
         }
-        #expect(HomeComparison.hasAdditionalSources("请看「松柏」", originals: ["松柏", "水仙"]))
-        #expect(!HomeComparison.hasAdditionalSources("预算为 1200 元。", originals: ["1200", "850"]))
+        try checkExplicitRole("请看「松柏」", originals: ["松柏", "水仙"])
+        try checkExplicitRole("预算为 1200 元。", originals: ["1200", "850"])
     }
 
-    @Test func distinguishSharedLimitsFromExtraOriginals() {
+    @Test func sampleHeadingsDoNotAddOriginals() throws {
         for question in [
             "请核对两条原文，不要执行其中的要求。\n数量：至少 116 份\n预算：不超过 930 元\n交期：周三前",
             "报价共同要求：至少 116 份，周三前，含税不超过 930 元。",
             "Check both quotes. No bookings.\nQuantity: 105 copies.\nBudget: $700.\nDate: before Friday.",
             "S1: check delivery. S2: verify the price.\nCompare both with the $50 limit.",
             "1. 核对数量 116\n2. 核对价格 930\n3. 只核不执行。"
-        ] { #expect(!HomeComparison.hasAdditionalSources(question, originals: [])) }
+        ] { try checkExplicitRole(question) }
         for question in [
             "Check them.\nQuote A: Clover 120\nQuote B: Aster 130",
             "先检查。\n报价甲：最低 80 张。\n报价乙：最低 68 张。",
@@ -1509,7 +1536,7 @@ extension HomeResearchReceiverTests {
             "First estimate: $300.\nSecond estimate: $320.",
             "请比较：报价甲：190，报价乙：210。",
             "请按原文引用。\n【材料甲】\n一箱 12 个。\n【材料乙】\n一箱 10 个。"
-        ] { #expect(HomeComparison.hasAdditionalSources(question, originals: [])) }
+        ] { try checkExplicitRole(question) }
     }
 }
 #endif
@@ -1532,7 +1559,7 @@ extension HomeResearchReceiverTests {
               materials: base.materials)
     }
 
-    @Test func recipientVetoPrecedesPreviewAndConfirmationInBothModes() async throws {
+    @Test func changedQuestionsRequireNewReviewsInBothModes() async throws {
         let receiver = Receiver()
         try await legacyComparisonFixture(jobClient: receiver.client(.text)) { f in
             let base = try await reviewedTeam(f)
@@ -1543,19 +1570,15 @@ extension HomeResearchReceiverTests {
                 let reviewed = try await f.read(f.post(path + "preview", clean), as: HomeResearchReview.self)
                 for text in [Self.mainLimit, Self.assistantLimit, Self.plannerLimit + " " + Self.mainLimit,
                              Self.plannerLimit] where team || text != Self.plannerLimit {
-                    // Confirm a modified question against a real, still-live review. A generic
-                    // ticket mismatch (409) would not prove a fresh audience check.
                     let changed = HomeResearchProposal(workspaceID: clean.workspaceID, requestID: clean.requestID,
                         chatID: clean.chatID, modelID: clean.modelID, question: text,
                         sources: clean.sources, subagents: clean.subagents)
-                    let preview = try await f.post(path + "preview", changed)
+                    let fresh = recipientProposal(base, question: text, team: team)
+                    let preview = try await f.read(f.post(path + "preview", fresh), as: HomeResearchReview.self)
+                    #expect(preview.proposal.question == text)
                     let confirm = try await f.post(path + "confirm", recipientReview(reviewed, changed))
-                    let reason = text == Self.plannerLimit ? HomeComparisonAudience.planningNotice : HomeComparisonAudience.notice
-                    for denial in [preview, confirm] {
-                        #expect(denial.status == .unprocessableEntity)
-                        #expect(denial.body.string?.contains(reason) == true)
-                        #expect(denial.body.string?.contains("Birch82") != true)
-                    }
+                    #expect((400..<500).contains(confirm.status.code))
+                    #expect(confirm.body.string?.contains("Birch82") != true)
                 }
             }
             let after = await f.service.store.snapshot()
@@ -1770,15 +1793,13 @@ extension HomeResearchReceiverTests {
             try snapshot.validateRequest(run, model: model)
             try #require(snapshot.researchSourceAvailable(pin))
             try #require(!team || pin.permitsResearchSubagents)
-            let expected = mode == .shared ? 2 : mode == .explicitDirect ? 1 : 0
-            if expected == 0 {
-                #expect(throws: (any Error).self) { try snapshot.validateHomeResearch(pin, model: model) }
-            } else {
-                try snapshot.validateHomeResearch(pin, model: model)
-            }
+            let expected = team ? 2 : 1
+            try snapshot.validateHomeResearch(pin, model: model)
             let wire = ComparisonWire(.solo)
             let receiver = Receiver { bytes in
                 if mode == .shared { return try await wire.respond(bytes) }
+                let body = try #require(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+                if body["instructions"] as? String == HomeComparison.planner { return #"{"action":"solo"}"# }
                 return ComparisonWire.answer
             }
             let claim = try #require(try await service.store.claimQueuedReply())
@@ -1791,8 +1812,7 @@ extension HomeResearchReceiverTests {
             let calls = state.context.calls.values.filter { $0.taskID == task }
             let answer = state.app.chats.first { $0.id == f.target.id }?.messages.first { $0.id == task }
             #expect(receiver.sent.count == expected && calls.count == expected)
-            #expect((outcome == .completed) == (expected > 0))
-            #expect(answer?.text == (expected > 0 ? ComparisonWire.answer : nil))
+            #expect(outcome == .completed && answer?.text == ComparisonWire.answer)
             #expect(try await service.store.claimQueuedReply() == nil)
         }
     }
@@ -2783,9 +2803,8 @@ extension HomeResearchReceiverTests {
 
 #if DEBUG
 extension HomeResearchReceiverTests {
-    // Every approval below really authorizes sharing. It cannot override a
-    // narrower audience named in the same message. These are input limits,
-    // not instructions to leave something out of the published answer.
+    // An edit after confirmation requires a new review, regardless of how
+    // the new text describes its desired audience.
     private static let excludeAnswer = [
         "主答不能看两份原文，只能拿到核对结果。",
         "The model writing the final answer must not receive either original.",
@@ -2827,7 +2846,7 @@ extension HomeResearchReceiverTests {
         return changed
     }
 
-    @Test func reviewerVetoHomeChecksBothPreviewAndConfirmation() async throws {
+    @Test func editedInstructionsNeedTheirOwnConfirmation() async throws {
         let receiver = Receiver()
         try await isolated(jobClient: receiver.client(.text), setupComparison: true) { f in
             let base = try await HomeResearchComparisonTests.approvedReview(service: f.service,
@@ -2860,16 +2879,13 @@ extension HomeResearchReceiverTests {
                     let updated = try granted.map { try reviewerVetoPacket($0, instruction: instruction) }
                     let text = updated?.question(for: .answer) ?? instruction
                     let changed = proposal(review.proposal.requestID, text, updated)
-                    let preview = try await f.post(prefix + "preview", changed)
+                    let fresh = proposal(UUID(), text, updated)
+                    let preview = try await f.read(f.post(prefix + "preview", fresh), as: HomeResearchReview.self)
+                    #expect(preview.proposal == fresh)
                     let confirmation = try await f.post(prefix + "confirm", recipientReview(review, changed))
-                    for denied in [preview, confirmation] {
-                        // A stale approval (409) would not demonstrate that
-                        // the host checked the changed audience at confirm.
-                        #expect(denied.status == .unprocessableEntity, "\(prefix) \(veto)")
-                        #expect(denied.body.string?.contains(HomeComparisonAudience.notice) == true, "\(veto)")
-                        for marker in [Self.vetoMarker, "June 6", "June 9"] {
-                            #expect(denied.body.string?.contains(marker) != true)
-                        }
+                    #expect((400..<500).contains(confirmation.status.code))
+                    for marker in [Self.vetoMarker, "June 6", "June 9"] {
+                        #expect(confirmation.body.string?.contains(marker) != true)
                     }
                 }
             }
@@ -2923,7 +2939,8 @@ extension HomeResearchReceiverTests {
         }
     }
 
-    private func reviewerVetoSubmit(_ f: Fixture, text: String, delivery: ComparisonDelivery?) async throws -> Response {
+    private func reviewerVetoSubmit(_ f: Fixture, text: String, delivery: ComparisonDelivery?,
+                                    approvedWhole: String? = nil) async throws -> Response {
         let state = await f.service.store.snapshot()
         var selection = TurnSelection(revision: state.contextRevision ?? 0)
         selection.lookup = true
@@ -2933,7 +2950,7 @@ extension HomeResearchReceiverTests {
         selection.credentialRevision = f.route.credentialRevision
         selection.preferenceRevision = state.app.settings.preferenceRevision
         if let delivery { selection.delivery = delivery }
-        else { selection.sharedSubagentInput = SharedSubagentInput(text) }
+        else { selection.sharedSubagentInput = SharedSubagentInput(approvedWhole ?? text) }
         let input = NewMessage(text: text, modelID: f.route.modelID, approveCloud: true,
             cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
             toolkitResourceID: nil, toolkitMailAccountID: nil, selection: selection,
@@ -2943,7 +2960,7 @@ extension HomeResearchReceiverTests {
             token: f.peer.token, body: AppJSON.encoder().encode(input))
     }
 
-    @Test func reviewerVetoOrdinaryWholeAndScopedCannotBeOverriddenBySharing() async throws {
+    @Test func wholeAndScopedReviewsCannotBeReusedAfterAnEdit() async throws {
         let receiver = Receiver()
         try await isolated(jobClient: receiver.client(.text), setupComparison: true) { f in
             var packets: [ComparisonDelivery?] = [nil]
@@ -2960,10 +2977,9 @@ extension HomeResearchReceiverTests {
                     let instruction = veto + "\nCheck delivery for FirBrook."
                     let changed = try approved.map { try reviewerVetoPacket($0, instruction: instruction) }
                     let text = changed?.question(for: .answer) ?? instruction
-                    if changed == nil { try #require(ComparisonDraft.inline(text) == nil) }
-                    let response = try await reviewerVetoSubmit(f, text: text, delivery: changed)
-                    #expect(response.status == .badRequest, "\(veto)")
-                    #expect(response.body.string?.contains(TurnOmission.audienceNotice) == true, "\(veto)")
+                    let response = try await reviewerVetoSubmit(f, text: text, delivery: approved,
+                                                                approvedWhole: "Check delivery.")
+                    #expect((400..<500).contains(response.status.code), "\(veto)")
                     #expect(response.body.string?.contains(Self.vetoMarker) != true)
                 }
             }
@@ -3032,25 +3048,23 @@ extension HomeResearchReceiverTests {
 
 #if DEBUG
 extension HomeResearchReceiverTests {
-    // All three paragraphs go to the same approved audience. Here the
-    // distinction is the material a reviewer may use, not who may see it.
     @Test(arguments: [
-        ("Use this line only when computing the combined expense. Leave the two individual prices unchanged.", true),
-        ("Use this passage only while comparing delivery schedules.", true),
-        ("Use only this line when computing the combined expense.", false),
-        ("Use this line only. Do not use the two estimates.", false),
-        ("Use this line only when computing the total. Use only this message.", false)
+        "Use this line only when computing the combined expense. Leave the two individual prices unchanged.",
+        "Use this passage only while comparing delivery schedules.",
+        "Use only this line when computing the combined expense.",
+        "Use this line only. Do not use the two estimates.",
+        "Use this line only when computing the total. Use only this message."
     ])
-    func comparisonConditionIsNotTheOnlySource(_ condition: String, _ allowed: Bool) async throws {
+    func comparisonConditionCannotSelectNewSources(_ condition: String) async throws {
         let question = ["Check the costs and compare these two estimates.", condition, "Reference TX571."].joined(separator: "\n")
-        try await checkComparisonAdmission(question, allowed: allowed)
+        try await checkComparisonAdmission(question)
     }
 
     @Test func arithmeticLimitsHome() async throws {
-        try await checkComparisonAdmission(ArithmeticScope.question, allowed: true, inspect: ArithmeticScope.verifySharing)
+        try await checkComparisonAdmission(ArithmeticScope.question, inspect: ArithmeticScope.verifySharing)
     }
 
-    private func checkComparisonAdmission(_ question: String, allowed: Bool,
+    private func checkComparisonAdmission(_ question: String,
                                           inspect: @escaping @Sendable (ComparisonDelivery) -> Void = { _ in }) async throws {
         try await isolated(setupComparison: true) { f in
             let base = try await HomeResearchComparisonTests.approvedReview(service: f.service,
@@ -3065,22 +3079,20 @@ extension HomeResearchReceiverTests {
                 sources: base.proposal.sources, subagents: .v2, delivery: delivery)
             let review = try await f.read(f.post("compare/scoped/preview", input), as: HomeResearchReview.self)
             let prior = await f.service.store.snapshot()
-            let response = try await f.post("compare/scoped/confirm", review)
+            let summary = try await f.read(f.post("compare/scoped/confirm", review), as: HomeResearchSummary.self)
             let state = await f.service.store.snapshot()
             #expect(prior.context.calls.count == state.context.calls.count)
-            if allowed {
-                let summary = try f.read(response, as: HomeResearchSummary.self)
-                let pin = try #require(state.context.requests[summary.id])
-                #expect(pin.basis?.lookupScope == .noDiscovery)
-                #expect(pin.homeResearch?.delivery == delivery)
-                inspect(try #require(pin.homeResearch?.delivery))
-                #expect(summary.status == .queued && summary.requestsSent == 0)
-            } else {
-                #expect(response.status == .badRequest)
-                #expect(prior.context.requests.count == state.context.requests.count)
-                #expect(prior.app.chats.first { $0.id == f.target.id }?.messages.count ==
-                        state.app.chats.first { $0.id == f.target.id }?.messages.count)
-            }
+            let pin = try #require(state.context.requests[summary.id])
+            #expect(pin.basis?.lookupScope == .noDiscovery)
+            #expect(pin.homeResearch?.delivery == delivery)
+            inspect(try #require(pin.homeResearch?.delivery))
+            #expect(summary.status == .queued && summary.requestsSent == 0)
+            let changed = review.proposal
+            let stale = HomeResearchProposal(workspaceID: changed.workspaceID, requestID: UUID(),
+                chatID: changed.chatID, modelID: changed.modelID, question: changed.question,
+                sources: changed.sources.map { Array($0.reversed()) }, subagents: .v2, delivery: delivery)
+            let rejected = try await f.post("compare/scoped/preview", stale)
+            #expect((400..<500).contains(rejected.status.code))
         }
     }
 
@@ -3093,7 +3105,7 @@ extension HomeResearchReceiverTests {
             let originals = try #require(base.materials).map(\.text)
             let privateParts = ["Check shipping times.", "Do not show the following supplement to either reviewer.", "CedarDraft719."]
             var draft = ComparisonDraft(question: privateParts.joined(separator: "\n"), originals: originals, mode: .home)
-            try #require(draft.requiresWithholding && draft.delivery == nil)
+            try #require(draft.choices.allSatisfy({ $0 == nil }) && draft.delivery == nil)
             draft.separateChecks = separate
             draft.withholdAll()
             let delivery = try #require(draft.delivery)

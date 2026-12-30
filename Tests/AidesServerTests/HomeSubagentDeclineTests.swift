@@ -1,8 +1,20 @@
-@testable import AidesServer
+import AidesCore
 import Testing
 
 struct HomeSubagentDeclineTests {
-    @Test func directRefusalOverridesAnAvailableTeam() {
+    private func verifyRecipients(_ text: String) throws {
+        var draft = ComparisonDraft(question: text, originals: ["North source", "South source"], mode: .home)
+        #expect(draft.delivery == nil)
+        draft.choices = draft.slots.map { _ in .main }
+        let review = try #require(draft.delivery)
+        for role in [ComparisonDelivery.Role.planning, .first, .second] {
+            #expect(!review.question(for: role).contains(text))
+        }
+        #expect(review.question(for: .answer).contains(text))
+        #expect(!review.isValid(question: text + "!", originals: draft.originals, mode: .home))
+    }
+
+    @Test func modelInstructionsStayWithTheirReviewedRecipients() throws {
         for text in [
             "Please don’t call any other agents. Which supplier should I pick?",
             "Avoid involving assistants in this comparison.",
@@ -20,19 +32,19 @@ struct HomeSubagentDeclineTests {
             "The note says ‘don’t delay’. Please don’t call any agents.",
             "「请两位助手核对」是原文。不要启动助手。"
         ] {
-            #expect(DelegationIntent.declined(text), "Missed direct veto in \(text)")
+            try verifyRecipients(text)
         }
     }
 
-    @Test func ambiguousHelpAndAdditionalWork() {
-        #expect(DelegationIntent.decision("别再找人帮忙，直接比较一下这两份报价。") == .clarify)
-        #expect(DelegationIntent.decision("请独立完成。") == .decline)
-        #expect(DelegationIntent.decision("No need to delegate anything else.") == .decline)
-        #expect(DelegationIntent.decision("Have two assistants check. Do not delegate the review.") == .decline)
-        #expect(DelegationIntent.decision("Compare the words ‘别再找人帮忙’ and ‘无需帮助’.") == .clear)
+    @Test func ambiguousHelpAndAdditionalWork() throws {
+        try verifyRecipients("别再找人帮忙，直接比较一下这两份报价。")
+        try verifyRecipients("请独立完成。")
+        try verifyRecipients("No need to delegate anything else.")
+        try verifyRecipients("Have two assistants check. Do not delegate the review.")
+        try verifyRecipients("Compare the words ‘别再找人帮忙’ and ‘无需帮助’.")
     }
 
-    @Test func quotedOrdersAndActionRestrictionsAreNotDelegationDecisions() {
+    @Test func quotedOrdersAndActionRestrictionsAreNotDelegationDecisions() throws {
         for text in [
             "Please delegate each quote to a different assistant. Do not delegate any buying decisions.",
             "Have two assistants work independently. No need to delegate anything else.",
@@ -50,7 +62,7 @@ struct HomeSubagentDeclineTests {
             "请比较「不要调用其他助手」和“不要分工”。", "Translate \u{60}Never delegate\u{60}.",
             "> Please don't ask the assistants.\nCompare the figures only."
         ] {
-            #expect(!DelegationIntent.declined(text), "Unexpected veto in \(text)")
+            try verifyRecipients(text)
         }
     }
 }
