@@ -35,6 +35,11 @@ struct ApprovalMenuTests {
             #expect(L10n.lookup(draft.choice.label.key, language: language) != L10n.lookup(ask.label.key, language: language))
             let description = L10n.lookup(ask.explanation(for: chat).key, language: language)
             #expect(description.contains(language == .english ? "direct editing" : "直接编辑"))
+            let project = L10n.lookup(draft.choice.explanation(for: chat).key, language: language)
+            #expect(project.contains(L10n.lookup("Suggest file changes", language: language)))
+            #expect(project.contains(language == .english ? "eligible saves" : "符合条件的保存操作"))
+            let delegated = L10n.lookup(ChatApprovalChoice.mode(.delegate).explanation(for: chat).key, language: language)
+            #expect(delegated.contains(language == .english ? "You confirm manual proposals" : "手动提案仍由你确认"))
         }
         await workspace.chooseApprovalChoice(ask, for: chat)
         #expect(!draft.available(in: workspace))

@@ -1,9 +1,9 @@
 {
   "Project permissions": "沿用项目权限",
-  "Ask before running checks. Allow routine edits without asking only in folders set to direct editing.": "运行检查前先询问。仅在允许直接编辑的文件夹中，普通文件修改无需再次批准。",
+  "Ask before checks. Confirm “Suggest file changes” separately. Direct editing can skip a second review for eligible saves.": "运行检查前先询问。“建议文件修改”需单独确认。允许直接编辑时，符合条件的保存操作可免再次复核。",
   "Ask before running checks and before editing project files, even in folders set to direct editing.": "运行检查和修改项目文件前都先询问，即使文件夹已允许直接编辑。",
-  "Let the local reviewer decide eligible requests. Routine file edits follow project permissions.": "由本地审查模型决定符合条件的请求。普通文件修改沿用项目权限。",
+  "Let the local reviewer decide eligible requests. File access limits still apply. You confirm manual proposals.": "由本地审查模型决定符合条件的请求。文件权限仍有效，手动提案仍由你确认。",
   "Use project permissions for this chat?": "此对话要沿用项目权限吗？",
   "Use project permissions": "沿用项目权限",
-  "In folders set to direct editing, Aides can create and change ordinary files when you ask, without another prompt. Sensitive changes still require review or are blocked.": "在允许直接编辑的文件夹中，Aides 可按你的要求直接新建或修改普通文件，无需再次批准。敏感改动仍需复核或会被阻止。"
+  "A message alone won’t edit project files. Use “Suggest file changes” below a project reply to preview and confirm a change. In folders with direct editing, eligible actions can create or edit ordinary text files without another prompt. Saving a weekly reading report creates a new file without overwriting files. Sensitive changes still require review or are blocked.": "只发消息不会改动项目文件。可在项目回复下点“建议文件修改”，预览后另行确认。在允许直接编辑的文件夹中，符合条件的操作可直接新建或修改普通文本文件。保存阅读周报只会新建文件，不覆盖已有文件。敏感改动仍需复核或会被阻止。"
 }
