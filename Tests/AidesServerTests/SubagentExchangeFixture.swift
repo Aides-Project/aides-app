@@ -159,22 +159,10 @@ enum SubagentFixture {
             let pin = try #require(admitted.context.requests[task])
             let basis = try #require(pin.basis)
             try #require(pin.selection?.delivery == delivery)
-            let (_, catalog) = try OperationGateway(registry: f.registry).runCatalog(
-                for: pin, in: admitted, local: false, checking: nil)
-            let conditions = ReadConditions(pin)
-            var bindings = [UUID: String]()
-            for action in catalog.operations where conditions.permits(action) {
-                let id = action.binding.id
-                let item = try #require(sources.first { $0.connector == id })
-                try #require(action.binding.component == item.key && action.binding.area == f.area.id)
-                try #require(admitted.components.settings[id]?["dataset"]?.uuid == item.dataset)
-                try #require(action.id == "list" && ReadConditions.list(action) && !action.mutatingAction)
-                if basis.defaultTools {
-                    try #require(pin.permitsDefaultTools && basis.permitsAreaTool(id))
-                } else {
-                    try #require(conditions.selected.contains(id) && (grants == "both" || grants == item.package.rawValue))
-                }
-                bindings[id] = item.package.rawValue
+            let bindings = try Flagship.admittedLists(sources, claim: claim, in: admitted,
+                                                        registry: f.registry).mapValues(\.rawValue)
+            if !basis.defaultTools {
+                try #require(bindings.values.allSatisfy { grants == "both" || grants == $0 })
             }
             let scope = ListScope(policy: basis.selectionPolicy, defaultTools: basis.defaultTools,
                                   messageOnly: pin.selection?.messageOnly == true, lists: bindings.values.sorted())
