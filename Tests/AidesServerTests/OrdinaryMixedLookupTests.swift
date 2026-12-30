@@ -10,14 +10,15 @@ import Testing
 @Suite(.serialized, .enabled(if: RealComponentFixture.enabled))
 struct OrdinaryMixedLookupTests {
     enum Order: CaseIterable, Sendable { case workspaceFirst, componentFirst, stopAfterWorkspace, paired, pairedReverse }
-    enum Hint: String, CaseIterable, Sendable { case none, tasks, both }
+    enum Hint: String, CaseIterable, Sendable { case none, tasks, both, guided }
 
     @Test(arguments: Order.allCases, [SubagentFixture.Route.subscription, .openai])
     func theModelCanUseTheRemainingOpportunity(_ order: Order, _ route: SubagentFixture.Route) async throws {
         for hint in Hint.allCases {
             let count = Mutex(0)
             let report = try await SubagentFixture.observe("Check Kite status in Tasks and the body of Lake in Notes.",
-                grants: hint.rawValue, solo: true, clock: .init(), billing: route, noLookup: hint == .none) { bytes, _ in
+                grants: hint == .guided ? "tasks" : hint.rawValue, solo: true, clock: .init(), billing: route,
+                noLookup: hint == .none, selectedGuide: hint == .guided) { bytes, _ in
                 var request = URLRequest(url: URL(fileURLWithPath: "/"))
                 request.httpBody = bytes
                 let frame = try Flagship.Frame(request, expectsStream: route == .subscription)
@@ -33,6 +34,7 @@ struct OrdinaryMixedLookupTests {
                     return .text("Checked.")
                 }
                 try #require(step <= 3)
+                #expect(blocks.contains("Selected guidance") == (hint == .guided))
                 #expect(!frame.offers.contains { $0.op == "invoke_operation" })
                 let active = try #require(frame.reads.first { $0.name.contains("Tasks") })
                 let search = order == .componentFirst ? 2 : 1

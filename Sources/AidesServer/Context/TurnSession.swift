@@ -602,7 +602,9 @@ struct TurnSession: Sendable {
         // A preview cannot prove that the planner received a whole method.
         // Only the approved, selected entry may travel with a cloud list.
         // Supplements still require the existing local-only capability.
-        if !usedWorkspace && mailSources.isEmpty {
+        // A workspace hit narrows the eligible operations, not the proof
+        // that the planner actually saw a loaded method on this frame.
+        if mailSources.isEmpty && (!usedWorkspace || request.basis?.defaultTools == true) {
             var space = guidanceBudget
             let methods = items.filter { item in
                 guard case let .skill(id, _, part) = provenance[item.source] else { return false }

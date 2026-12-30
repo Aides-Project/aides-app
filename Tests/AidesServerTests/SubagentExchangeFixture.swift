@@ -56,7 +56,8 @@ enum SubagentFixture {
 
     static func submit(_ question: String, fixture f: RealComponentFixture, grants: String = "both", solo: Bool = false,
                        billing: Route = .subscription, noLookup: Bool = false, verifyRefusal: String? = nil,
-                       delivery: ComparisonDelivery? = nil, shareInput: Bool = true, messageOnly: Bool = false)
+                       delivery: ComparisonDelivery? = nil, shareInput: Bool = true, messageOnly: Bool = false,
+                       selectedGuide: Bool = false)
         async throws -> (ClaimedReply, [RealComponentFixture.Enabled], ServerState) {
         try #require(["both", "tasks", "notes", "none"].contains(grants))
         guard !noLookup || grants == "none" else { throw SubagentAPI.Failure.invalidFixture }
@@ -91,6 +92,11 @@ enum SubagentFixture {
         }
         consent.lookup = !noLookup
         consent.approved = selected.map(\.connector)
+        if selectedGuide {
+            try #require(solo && !noLookup && !messageOnly)
+            consent.skill = tasks.skill
+            consent.approved.append(tasks.skill)
+        }
         if !solo && !noLookup { consent.subagents = true }
         if consent.subagents == true && shareInput && delivery == nil {
             consent.sharedSubagentInput = SharedSubagentInput(question)
@@ -143,6 +149,7 @@ enum SubagentFixture {
     static func observe(_ question: String, grants: String, solo: Bool, clock: LookupClock, billing: Route = .subscription,
                         noLookup: Bool = false, verifyRefusal: String? = nil, delivery: ComparisonDelivery? = nil,
                         shareInput: Bool = true, subscriptionWindow: Int = 65_536, messageOnly: Bool = false,
+                        selectedGuide: Bool = false,
                         setup: @escaping @Sendable (RealComponentFixture, ClaimedReply) async throws -> Void = { _, _ in },
                         provider: @escaping @Sendable (Data, TaskProgressPage) async throws -> SubagentAPI.Reply) async throws -> Report {
         return try await RealComponentFixture.isolated(syntheticSubscription: billing == .subscription,
@@ -150,7 +157,7 @@ enum SubagentFixture {
                                                        subscriptionWindow: subscriptionWindow) { f in
             let (claim, sources, initial) = try await submit(question, fixture: f, grants: grants, solo: solo,
                 billing: billing, noLookup: noLookup, verifyRefusal: verifyRefusal, delivery: delivery,
-                shareInput: shareInput, messageOnly: messageOnly)
+                shareInput: shareInput, messageOnly: messageOnly, selectedGuide: selectedGuide)
             let service = f.service
             let task = claim.run.id
             // Record the actual ceiling before any mid-run withdrawal. This is
