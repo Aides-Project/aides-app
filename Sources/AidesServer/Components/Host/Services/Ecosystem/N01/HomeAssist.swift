@@ -61,9 +61,11 @@ struct HomeAssist: Sendable {
         // An exposure, binding, account generation, state or descriptor change
         // invalidates the proposal. Never return the underlying context.
         let pins = HomeTool.allCases.map { CJ.string($0.pin) }
-        let version = try ComponentAdapterHost.digest(JSONEncoder.sortedComponent(.array([
-            .string(lease),.string(resource),.array(pins),.string(text)
-        ])))
+        var basis: [CJ] = [.string(lease), .string(resource), .array(pins), .string(text)]
+        if !room.confirmedSingles.isEmpty {
+            basis.append(.array(room.confirmedSingles.sorted().map(CJ.string)))
+        }
+        let version = try ComponentAdapterHost.digest(JSONEncoder.sortedComponent(.array(basis)))
         return (rows,version)
     }
 

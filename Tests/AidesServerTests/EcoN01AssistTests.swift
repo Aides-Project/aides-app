@@ -5,7 +5,8 @@ import Testing
 
 private actor HomeSimulator {
     var calls = [HomeTool]()
-    var state = EcoN01RoomTests.lamp
+    static let resource = EcoN01RoomTests.room.replacingOccurrences(of: "=Desk|", with: "=Desk@single.v1|")
+    var state = EcoN01RoomTests.lamp.replacingOccurrences(of: "Desk, light.desk", with: "Desk, light.desk, aides.single.v1")
     var writes = 0
     let disconnect, ignored: Bool
     init(disconnect:Bool = false, ignored:Bool = false) {
@@ -38,9 +39,10 @@ private actor HomeSimulator {
         ])])
     }
 
-    nonisolated func adapter() throws -> HomeAssist {
-        let resource = EcoN01RoomTests.room
-        return try HomeAssist(room:HomeRoom(resource),resource:resource,instance:"Home",lease:"synthetic") {
+    nonisolated func adapter(confirmed: Bool = true) throws -> HomeAssist {
+        let resource = Self.resource
+        let room = try HomeRoom(resource, confirmedSingles: confirmed ? ["light.desk"] : [])
+        return HomeAssist(room:room,resource:resource,instance:"Home",lease:"synthetic",controls:["light","scene"]) {
             try await self.send($0,$1)
         }
     }
@@ -48,7 +50,7 @@ private actor HomeSimulator {
 
 struct EcoN01AssistTests {
     func input(_ version: String, scene:Bool = false) -> CJ {
-        var body: [String:CJ] = ["resource":.string(EcoN01RoomTests.room),"version":.string(version)]
+        var body: [String:CJ] = ["resource":.string(HomeSimulator.resource),"version":.string(version)]
         if scene {
             body["id"] = .string("preset.focus")
             body["target"] = .string("light.desk")
@@ -58,6 +60,27 @@ struct EcoN01AssistTests {
             body["command"] = .string("off")
         }
         return .object(body)
+    }
+
+    @Test func manualSelectionNeedsFreshConfirmationForLampAndPreset() async throws {
+        let simulation = HomeSimulator()
+        let unconfirmed = try simulation.adapter(confirmed: false)
+        let confirmed = try simulation.adapter()
+        let snapshot = try await unconfirmed.perform(operation: "devices", input: .object([:]))
+        let rows = try #require(snapshot["items"]?.arrayValue)
+        #expect(rows.first?["id"] == .string("light.desk") && rows.first?["level"] == .string("40"))
+        #expect(rows.first?["canLight"] == .bool(false) && rows.last?["canScene"] == .bool(false))
+        let version = try #require(snapshot["version"]?.stringValue)
+        let active = try await confirmed.live().version
+        #expect(version != active)
+        for (op, scene) in [("light", false), ("scene", true)] {
+            for (api, pin) in [(unconfirmed, version), (unconfirmed, active), (confirmed, version)] {
+                await #expect(throws: ComponentAdapterError.conflict) {
+                    try await api.perform(operation: op, input: input(pin, scene: scene))
+                }
+            }
+        }
+        #expect(await simulation.writes == 0)
     }
 
     @Test func preflightReadBackAndExpiry() async throws {

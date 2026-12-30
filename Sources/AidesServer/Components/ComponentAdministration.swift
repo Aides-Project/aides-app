@@ -216,6 +216,7 @@ extension ServerState {
                 fields["selectionRestricted"] = .bool(!SelectionSourceGrant.mayRetain(binding,settings:settings,original:definition,in:self))
             }
             fields.removeValue(forKey:"generation")
+            fields.removeValue(forKey: HomeLightReview.storageKey)
             fields.removeValue(forKey:"directoryID")
             fields["fileSelections"] = HostFileSelection.visible(.object(fields))
             fields.removeValue(forKey:"fileGrants")
@@ -272,6 +273,7 @@ extension ServerState {
         }
         var catalog: [String:CJ] = ["hostCapabilities":HostCapability.advertisement, "activationVersion":.int(1),
                         "featureSwitchVersion":ActivationPlanner.featureSwitchVersion,
+                        "homeLightTargetVersion": HomeLightReview.version,
                         "workspaceID":workspaceID.map(CJ.id) ?? .null, "memberships":.bool(true),"backgroundUpdates":.bool(true),
                             "componentRetirementVersion":.int(1),
                         "areaEnabled":.bool(true),"componentsAlwaysOn":.int(1),
@@ -388,7 +390,8 @@ extension ServerState {
         try requirePairedDevice(device)
         let installation = try raw.identifier("installation")
         let area = try raw.identifier("area")
-        let entry = try raw.field("entry")
+        let lightReview = try HomeLightReview(raw)
+        let entry = try lightReview != nil ? "homeassistant" : raw.field("entry")
         guard let kind = EntryKind(rawValue:try raw.field("kind")), let package = installed?[installation.uuidString],
               package.definitions != nil else { throw Abort(.badRequest) }
         var b = ComponentBinding(area:area,component:installation.uuidString,kind:kind,entry:entry)
@@ -583,6 +586,13 @@ extension ServerState {
             try checkPageDependencies(b,definition:definition)
         }
         try bind(b, reservedGeneration: reservedGeneration)
+        if lightReview?.confirmed == true {
+            guard let generation = package.generation, let saved = bindings?.first(where: { $0.id == b.id }),
+                  let connection = fields["connection"]?.uuid, let row = components.connections[connection],
+                  package.manifest.id == "home-assistant" else { throw Abort(.forbidden) }
+            fields[HomeLightReview.storageKey] = try HomeLightReview.pin(
+                binding: saved, settings: fields, account: HostAccount.decode(row), installation: generation)
+        }
         components.settings[b.id] = .object(fields)
         if raw["requireReadySource"] == .bool(true) {
             guard b.kind == .connector, raw["id"] == nil, b.enabled,

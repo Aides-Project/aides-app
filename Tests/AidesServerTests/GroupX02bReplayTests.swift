@@ -7,10 +7,10 @@ import Testing
 /// Assist text projection, preflight and readback run without a socket.
 private actor SmartThingsReplay {
     static let url = URL(string: "https://ha.example/lab/api/mcp/assist")!
-    static let resource = "Study|light.desk=Desk@smartthings.dim"
+    static let resource = "Study|light.desk=Desk@smartthings.dim@single.v1"
     static let header = "Live Context: An overview of the areas and the devices in this smart home:\n"
     static let lamp = """
-    - names: Desk, aides.smartthings.dim, light.desk
+    - names: Desk, aides.single.v1, aides.smartthings.dim, light.desk
       domain: light
       state: 'on'
       areas: Study
@@ -20,7 +20,7 @@ private actor SmartThingsReplay {
 
     """
     static let off = """
-    - names: Desk, aides.smartthings.dim, light.desk
+    - names: Desk, aides.smartthings.dim, light.desk, aides.single.v1
       domain: light
       state: 'off'
       areas: Study
@@ -63,22 +63,26 @@ private actor SmartThingsReplay {
                         "inputSchema": .object(["type": .string("object"), "properties": .object(fields)])])
     }
 
-    enum Delivery { case normal, delayed, lost }
+    enum Delivery { case normal, delayed, lost, duplicateSuccess }
     var snapshot = lamp
+    private var exactSnapshot: String?
+    private(set) var exactReads = 0
     var delivery = Delivery.normal
     var writes = [HomeTool]()
     var granted = true
     func emit(_ value: String) { snapshot = value }
+    func emitWhenAddressed(_ value: String) { exactSnapshot = value }
     func revoke() { granted = false }
     func setDelivery(_ value: Delivery) { delivery = value }
     func check() throws {
         guard granted else { throw ComponentAdapterError.denied }
     }
 
-    nonisolated func adapter(_ resource: String = resource, lease: String = "lab-a") throws -> HomeAssist {
+    nonisolated func adapter(_ resource: String = resource, lease: String = "lab-a",
+                             confirmedSingles: Set<String> = []) throws -> HomeAssist {
         let client = RemoteMCPClient(exchange: { try await self.exchange($0, write: $1) },
                                      check: { try await self.check() })
-        return try HomeAssist(room: HomeRoom(resource), resource: resource, instance: "Lab",
+        return try HomeAssist(room: HomeRoom(resource, confirmedSingles: confirmedSingles), resource: resource, instance: "Lab",
                               lease: lease, controls: ["light", "scene"]) { tool, args in
             let pin = try ComponentAdapterHost.digest(JSONEncoder.sortedComponent(Self.descriptor(tool)))
             return try HomeTool.payload(await client.call(url: Self.url, tool: tool.rawValue,
@@ -110,7 +114,13 @@ private actor SmartThingsReplay {
             #expect(write == (tool != .live))
             let body: CJ
             if tool == .live {
-                body = .object(["result": .string(Self.header + snapshot)])
+                if let id = args["name"] {
+                    #expect(id == .string("light.desk"))
+                    #expect(args["domain"] == .array([.string("light")]))
+                    exactReads += 1
+                }
+                let reading = args["name"] == nil ? snapshot : (exactSnapshot ?? snapshot)
+                body = .object(["result": .string(Self.header + reading)])
             } else {
                 #expect(args["name"] == .string("light.desk"))
                 #expect(args["domain"] == .array([.string("light")]))
@@ -124,8 +134,9 @@ private actor SmartThingsReplay {
                 }
                 if delivery == .lost { throw URLError(.timedOut) }
                 let entity = CJ.object(["type": .string("entity"), "id": .string("light.desk")])
+                let successes = delivery == .duplicateSuccess ? [entity, entity] : [entity]
                 body = .object(["response_type": .string("action_done"),
-                                "data": .object(["success": .array([entity]), "failed": .array([])])])
+                                "data": .object(["success": .array(successes), "failed": .array([])])])
             }
             let text = try String(decoding: JSONEncoder.sortedComponent(body), as: UTF8.self)
             result = .object(["content": .array([.object(["type": .string("text"), "text": .string(text)])])])
@@ -151,7 +162,7 @@ struct GroupX02bReplayTests {
     @Test func roomUsesOnlySelectedLightAndHumidityAndTemperature() async throws {
         let lab = Lab()
         let resource = Lab.resource + "|sensor.air=Air@smartthings.temperature|sensor.hum=Humidity@smartthings.humidity"
-        let api = try lab.adapter(resource)
+        let api = try lab.adapter(resource, confirmedSingles: ["light.desk"])
         await lab.emit(Lab.lamp + Lab.sensors)
         let result = try await api.perform(operation: "devices", input: .object([:]))
         let rows = try #require(result["items"]?.arrayValue)
@@ -174,7 +185,8 @@ struct GroupX02bReplayTests {
             #expect(throws: ComponentAdapterError.denied) { try HomeRoom("Study|" + id + "=Desk@smartthings.power") }
         }
         let lab = Lab()
-        let power = try lab.adapter(Lab.resource.replacingOccurrences(of: ".dim", with: ".power"))
+        let power = try lab.adapter(Lab.resource.replacingOccurrences(of: ".dim", with: ".power"),
+                                    confirmedSingles: ["light.desk"])
         await lab.emit(Lab.lamp.replacingOccurrences(of: ".dim", with: ".power"))
         let result = try await power.perform(operation: "devices", input: .object([:]))
         #expect(result["items"]?.arrayValue?.first?["canLight"] == .bool(true))
@@ -182,7 +194,7 @@ struct GroupX02bReplayTests {
         await #expect(throws: ComponentAdapterError.self) {
             try await power.perform(operation: "light", input: proposal(power))
         }
-        let api = try lab.adapter()
+        let api = try lab.adapter(confirmedSingles: ["light.desk"])
         for state in ["unavailable", "unknown", "off", "on"] {
             await lab.emit(Lab.off.replacingOccurrences(of: "'off'", with: "'\(state)'"))
             let reply = try await api.perform(operation: "devices", input: .object([:]))
@@ -202,7 +214,7 @@ struct GroupX02bReplayTests {
         #expect(throws: ComponentAdapterError.denied) {
             try HomeRoom(binding.replacingOccurrences(of: ".dim", with: ".power"))
         }
-        let api = try lab.adapter(binding)
+        let api = try lab.adapter(binding, confirmedSingles: ["light.desk"])
         for context in [Lab.off, Lab.lamp] {
             await lab.emit(context)
             let room = try await api.perform(operation: "devices", input: .object([:]))
@@ -223,7 +235,7 @@ struct GroupX02bReplayTests {
 
     @Test func powerAndQuantizedLevelObservedOnce() async throws {
         let lab = Lab()
-        let api = try lab.adapter()
+        let api = try lab.adapter(confirmedSingles: ["light.desk"])
         for (command, state) in [("off", "off"), ("on", "on"), ("brightness", "on")] {
             let receipt = try await api.perform(operation: "light", input: proposal(api, command))
             #expect(receipt["status"] == .string("verified"))
@@ -235,10 +247,19 @@ struct GroupX02bReplayTests {
 
     @Test func movedHiddenReboundOrRevokedStopsBeforeDispatch() async throws {
         let lab = Lab()
-        let api = try lab.adapter()
+        let api = try lab.adapter(confirmedSingles: ["light.desk"])
         let approved = try await proposal(api)
-        let other = try lab.adapter(lease: "lab-b")
+        let other = try lab.adapter(lease: "lab-b", confirmedSingles: ["light.desk"])
         await #expect(throws: ComponentAdapterError.conflict) { try await other.perform(operation: "light", input: approved) }
+        let withdrawn = try lab.adapter()
+        let unconfirmed = try await proposal(withdrawn)
+        #expect(unconfirmed["version"] != approved["version"])
+        await #expect(throws: ComponentAdapterError.conflict) {
+            try await withdrawn.perform(operation: "light", input: approved)
+        }
+        await #expect(throws: ComponentAdapterError.conflict) {
+            try await api.perform(operation: "light", input: unconfirmed)
+        }
         for changed in [Lab.lamp.replacingOccurrences(of: "Study", with: "Upstairs"),
                         Lab.lamp.replacingOccurrences(of: "domain: light", with: "domain: switch"),
                         Lab.lamp.replacingOccurrences(of: ".dim", with: ".power"),
@@ -252,10 +273,77 @@ struct GroupX02bReplayTests {
         #expect(await lab.writes.isEmpty)
     }
 
+    @Test func oldAndUnconfirmedMappingsKeepReadAccessOnly() async throws {
+        let configured = Lab.resource + "|preset.focus=Focus>light.desk@70"
+        let legacy = configured.replacingOccurrences(of: "@single.v1", with: "")
+        let legacyLamp = Lab.lamp.replacingOccurrences(of: "aides.single.v1, ", with: "")
+        for (binding, reading) in [(legacy, legacyLamp), (configured, Lab.lamp)] {
+            let lab = Lab()
+            let api = try lab.adapter(binding)
+            await lab.emit(reading)
+            let room = try await api.perform(operation: "devices", input: .object([:]))
+            let rows = try #require(room["items"]?.arrayValue)
+            try #require(rows.count == 2)
+            #expect(rows[0]["id"] == .string("light.desk"))
+            #expect(rows[0]["state"] == .string("on"))
+            #expect(rows[0]["level"] == .string("40"))
+            #expect(rows[0]["capability"] == .string("dim"))
+            #expect(rows[0]["canLight"] == .bool(false))
+            #expect(rows[0]["canDim"] == .bool(false))
+            #expect(rows[1]["canScene"] == .bool(false))
+            for action in ["off", "brightness"] {
+                let request = try await proposal(api, action)
+                await #expect(throws: ComponentAdapterError.conflict) {
+                    try await api.perform(operation: "light", input: request)
+                }
+            }
+            let version = try #require(room["version"])
+            let preset = CJ.object(["resource": .string(binding), "id": .string("preset.focus"),
+                                    "target": .string("light.desk"), "percent": .string("70"), "version": version])
+            await #expect(throws: ComponentAdapterError.conflict) {
+                try await api.perform(operation: "scene", input: preset)
+            }
+            #expect(await lab.writes.isEmpty)
+        }
+    }
+
+    @Test func exactTargetMustStillHaveBothDeclarationsWhenDispatched() async throws {
+        for changed in [Lab.lamp.replacingOccurrences(of: "aides.single.v1, ", with: ""),
+                        Lab.lamp.replacingOccurrences(of: "single.v1", with: "single.v2"),
+                        Lab.lamp.replacingOccurrences(of: "single.v1", with: "single.v1, aides.single.v1"),
+                        Lab.lamp.replacingOccurrences(of: ".dim", with: ".power"),
+                        Lab.lamp + "    members: light.other\n", Lab.lamp + Lab.lamp] {
+            let lab = Lab()
+            let api = try lab.adapter(confirmedSingles: ["light.desk"])
+            let request = try await proposal(api)
+            await lab.emitWhenAddressed(changed)
+            await #expect(throws: ComponentAdapterError.conflict) {
+                try await api.perform(operation: "light", input: request)
+            }
+            #expect(await lab.exactReads == 1)
+            #expect(await lab.writes.isEmpty)
+        }
+    }
+
+    @Test func repeatedEntityInReceiptCannotConfirmOrReapplyAChangedLevel() async throws {
+        let lab = Lab()
+        let api = try lab.adapter(confirmedSingles: ["light.desk"])
+        await lab.setDelivery(.duplicateSuccess)
+        let request = try await proposal(api)
+        await #expect(throws: ComponentAdapterError.unknown) {
+            try await api.perform(operation: "light", input: request)
+        }
+        #expect(try await api.live().rows.first?["level"] == .string("71"))
+        await #expect(throws: ComponentAdapterError.conflict) {
+            try await api.perform(operation: "light", input: request)
+        }
+        #expect(await lab.writes == [.level])
+    }
+
     @Test func cloudDelayAndLostAcknowledgementNeverReplay() async throws {
         for delivery in [Lab.Delivery.delayed, .lost] {
             let lab = Lab()
-            let api = try lab.adapter()
+            let api = try lab.adapter(confirmedSingles: ["light.desk"])
             await lab.setDelivery(delivery)
             let approved = try await proposal(api)
             await #expect(throws: ComponentAdapterError.unknown) { try await api.perform(operation: "light", input: approved) }

@@ -55,7 +55,10 @@ enum EcoN01: ServiceAdapter {
             $0.scopes.isSubset(of:account.scopes) &&
             HomeAssist.enabled($0.operation, in: enabled)
         }.map(\.operation))
-        let api = try HomeAssist(room:HomeRoom(selected),resource:selected,instance:account.name,
+        let generation = await request.store.snapshot().installed?[request.binding.component]?.generation
+        let room = try HomeLightReview.room(selected, binding: request.binding, settings: request.settings,
+                                            account: account, installation: generation)
+        let api = HomeAssist(room:room,resource:selected,instance:account.name,
                                  lease:lease,controls:controls) { tool,args in
             let response = try await session.remoteMCP(path:["api","mcp","assist"],tool:tool.rawValue,
                                                        schemaDigest:tool.pin,arguments:args,readOnly:tool == .live)
