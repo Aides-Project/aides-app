@@ -830,6 +830,35 @@ struct SubscriptionHistoryReplayTests {
         }
     }
 
+    @Test func boundsSurviveBothGeneralConsentAndSignedSelection() async throws {
+        let pairs = (1...7).map { ["Question " + String($0), "Answer " + String($0)] }
+        let accepted = [
+            "咱们选了什么图案来着？就从刚才最后两对问答里找。",
+            "Go by my last 2 questions and your replies to them, nothing else. Which colour did I choose?",
+            "这轮不要查项目记忆，可以读我们之前的对话。只能使用最近两轮问答。代号是什么？",
+            "Do not check project memory this time. You can read our previous conversation. Use only our last two exchanges. Which colour did I choose?"
+        ]
+        let unresolved = ["Use the last two questions without any replies. Which city?",
+                          "只用最近两轮问答里关于住宿的部分。选了哪家？"]
+        for question in accepted + unresolved {
+            let row = Story(id:.label("pairedBounds"), turns:pairs, ask:question, peer:true)
+            for interval: Range<Int>? in [nil, 0..<2, 5..<7] {
+                let data = try await replay(row,window:32768,text:false,interval:interval)
+                let result = try #require(try JSONSerialization.jsonObject(with:data) as? [String:Any])
+                if interval == 5..<7 && accepted.contains(question) {
+                    #expect(result["ok"] as? Bool == true)
+                    #expect(result["selectedReferenceOrder"] as? [Int] == Array(10..<14))
+                    #expect(result["reviewedOriginalsMatch"] as? Bool == true)
+                    #expect(result["wireHistoryCount"] as? Int == 0 && result["lookups"] as? Int == 0)
+                    #expect(result["executionWireMatches"] as? Bool == true)
+                } else {
+                    #expect(result["errorStage"] as? String == "admission")
+                    #expect(result["calls"] == nil)
+                }
+            }
+        }
+    }
+
     @Test func countedDialogueRequiresTheExactReviewedPairs() async throws {
         let pairs = (1...7).map { ["Sample " + String($0), "Reply " + String($0)] }
         for (ask, count) in [

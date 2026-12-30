@@ -299,6 +299,43 @@ struct RecallDirectionsTests {
         }
     }
 
+    @Test func automaticAndReviewedReadsShareOneDialogueRange() {
+        let en = "Do not check project memory this time. You can read our previous conversation. "
+        let zh = "这轮不要查项目记忆，可以读我们之前的对话。"
+        for request in [
+            "咱们选了什么图案来着？就从刚才最后两对问答里找。",
+            "Go by my last 2 questions and your replies to them, nothing else. Which colour did I choose?",
+            zh + "只能使用最近两轮问答。代号是什么？",
+            "只能使用最近两轮问答。" + zh + "代号是什么？",
+            en + "Use only our last two exchanges. Which colour did I choose?",
+            "Which route? Read just our last two complete exchanges. " + en,
+            "Use the last two exchanges and nothing else. Which place?",
+            "Only the two most recent exchanges. What did we agree?"
+        ] {
+            let rule = RecallDirections(request)
+            #expect(rule.dialogueRange == .tail(2), "direction \(request)")
+            let automatic = RecallSources(rule, recall:.standard, isolated:false)
+            #expect(!automatic.chat && !automatic.facts && !automatic.instructions && !automatic.suggestions)
+        }
+        for request in [
+            "Go by my last two questions without your answers. What did I say?",
+            "Read the last two exchanges except the most recent question. What was it?",
+            "Go by your last two questions and my replies to them. What did I say?",
+            "Use only my last two questions and her answers. Which city?",
+            en + "Use only our last two exchanges. I withdraw that permission. Which city?",
+            "只用最近两轮问答里关于住宿的部分。选了哪家？",
+            "参考最近两轮，但只发我的问题。哪天？",
+            zh + "只能使用最近两轮问答。最后一条不准看。选了哪种？"
+        ] {
+            #expect(RecallDirections(request).dialogueRange == .needsReview, "uncertain \(request)")
+        }
+        for request in ["What was the code name? Just two rounds of proofreading to go.",
+                        "Only three rounds of voting left.", "请再校对两轮稿件。代号是什么？",
+                        "Translate ‘Read only the last two exchanges.’"] {
+            #expect(RecallDirections(request).dialogueRange == .unrestricted, "activity \(request)")
+        }
+    }
+
     @Test func consentDoesNotDetermineTheUnitOrAnchor() {
         let allow = "Do not check project memory. You may read our previous conversation. "
         for (limit, suffix) in [

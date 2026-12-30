@@ -15,7 +15,17 @@ struct RecallDirections {
     private(set) var projectFactsOnly = false
     private(set) var chatOnly = false
     var exclusiveRecall: Bool { projectFactsOnly || chatOnly }
-    private(set) var requiresRange = false
+    /// A single resolution for automatic history and reviewed originals.
+    /// A tail is an upper bound, never a grant to retrieve those messages.
+    enum DialogueRange: Equatable, Sendable {
+        case unrestricted, needsReview, tail(Int)
+    }
+    private(set) var dialogueRange = DialogueRange.unrestricted
+    var requiresRange: Bool { dialogueRange != .unrestricted }
+    var exactTail: Int? {
+        if case let .tail(count) = dialogueRange { return count }
+        return nil
+    }
     private(set) var excludePreferences = false
     private(set) var readClauses = [String]()
     private(set) var hasOutputScope = false
@@ -27,22 +37,27 @@ struct RecallDirections {
             (excludeChat ? consultFacts : consultHistory)
     }
 
-    /// A request for a count is a ceiling, never a source grant. Only
-    /// complete pairs have an unambiguous unit. Bare "messages", prior
-    /// subjects and extra qualifiers cannot establish a conversation tail.
-    var exactTail: Int? {
-        guard requiresRange, !rejectsChat, !currentOnly, !projectFactsOnly,
-              excludeSaved, excludePreferences else { return nil }
+    /// Intersect the parsed operands. No second search for a count is
+    /// allowed when a user presents a signed interval.
+    private func reviewedCount(_ windows: [String:HistoryWindow]) -> Int? {
+        guard !rejectsChat, !currentOnly, !projectFactsOnly else { return nil }
         var count: Int?
         var question = false
         for clause in readClauses {
             guard clause.utf8.count <= 512 else { return nil }
-            guard let number = HistoryWindow.exactPairCount(in: clause) else {
+            guard let number = windows[clause]?.pairCount else {
                 if clause == "please" || clause == "请" { continue }
+                if clause.wholeMatch(of: /(?:and )?nothing else|不(?:参考|用|看)其他(?:内容|材料|来源)/) != nil {
+                    guard count != nil else { return nil }
+                    continue
+                }
                 if clause.wholeMatch(of: /一问一答(?:算|为|是)一轮|(?:更早|再早|之前)的(?:都|一律)?(?:别|不用再|不要)(?:用|看|读)/) != nil {
                     guard count != nil else { return nil }
                     continue
                 }
+                // An ambiguous counted source cannot masquerade as the
+                // separate content question that follows the restriction.
+                guard windows[clause] == nil else { return nil }
                 // Another directive, a condition, or an ambiguous pronoun
                 // cannot be satisfied by choosing a tail. Allow a separate
                 // veto naming only saved facts, and one content question.
@@ -51,7 +66,7 @@ struct RecallDirections {
                 // consent clause is compatible with a narrower selection.
                 if consultHistory, clause.wholeMatch(of: /(?:(?:you|the model) (?:may|can) (?:read|consult|see|use) (?:the |our )?(?:previous conversation|chat history|earlier chat)|(?:允许|可以|可)(?:模型)?(?:参考|查阅|查看|读取?|使用)(?:我们)?(?:之前的|以前的|过去的)?(?:对话|聊天记录))/) != nil { continue }
                 if clause.wholeMatch(of: /(?:please )?leave (?:the |my |our |all )?(?:stored |saved |confirmed )?project (?:memory|memories|facts) out/) != nil { continue }
-                if clause.wholeMatch(of: /(?:please )?(?:(?:do not|don['’]t|never) (?:send|read|check|consult|use|include|pass(?: along)?)|(?:omit|exclude|leave out)(?: anything earlier and)?)(?: (?:any|all|the|our|my))? (?:saved )?project (?:memories|memory|facts)|(?:这(?:一)?[轮次回]|本次|本轮)?(?:请)?(?:不要|不许|别|禁止)(?:查|查看|读|读取|用|使用|发送|带上)(?:已保存的)?项目(?:记忆|事实)/) != nil { continue }
+                if clause.wholeMatch(of: /(?:please )?(?:(?:do not|don['’]t|never) (?:send|read|check|consult|use|include|pass(?: along)?)|(?:omit|exclude|leave out)(?: anything earlier and)?)(?: (?:any|all|the|our|my))? (?:saved )?project (?:memories|memory|facts)(?: this (?:time|turn|round))?|(?:这(?:一)?[轮次回]|本次|本轮)?(?:请)?(?:不要|不许|别|禁止)(?:查|查看|读|读取|用|使用|发送|带上)(?:已保存的)?项目(?:记忆|事实)/) != nil { continue }
                 guard !question, clause.contains(/^(?:remind me |(?:can|could|would) you tell me )?(?:(?:what|who|when|where|how)(?:['’]s)?|which|did|is|was)\b|(?:哪|什么|多少|何时|谁|吗)/),
                       !clause.contains(/(?:问答|聊天|对话|消息|历史|上文|前文|轮|除了|否则|除外|例外|别|不|先|只|模型|如果|不要)|\b(?:chat|conversation|messages?|turns?|exchanges?|rounds?|transcript|except|unless|instead|if|model|before|after|without|not|no|never|only|exclude|omit|ignore|send|share)\b|\u{fffc}/) else { return nil }
                 question = true
@@ -86,6 +101,8 @@ struct RecallDirections {
         // Repeated pasted rows cannot change a clause-local veto. Keep
         // the read clauses in order, even when evaluating them only once.
         var evaluated = [String: Bool]()
+        var windows = [String:HistoryWindow]()
+        var bounded = false
         // A pronoun may carry a veto across a clause boundary. Never
         // propagate consent, or an antecedent through quoted material.
         var antecedent: (chat: Bool, facts: Bool)?
@@ -213,20 +230,14 @@ struct RecallDirections {
             if !clause.contains("\u{fffc}"), namedChat || chatObject || transcript || namedFacts || boundary.retainedChat {
                 antecedent = (namedChat || chatObject || transcript || boundary.retainedChat, namedFacts)
             }
-            // A requested subrange is not a license for our usual six.
-            // Until a reviewed selection can establish that interval, stop.
-            let window = HistoryWindow(direct)
+            // Store the result from the original clause, including any
+            // negation. A transformed veto string must never prove consent.
+            let window = HistoryWindow(clause)
             let subset = window.hasCount
-            // A later counted operand can narrow an earlier general
-            // permission even when its verb is omitted. The reverse order
-            // cannot cancel a previously established upper bound, either.
-            if window.restrictsInput || boundary.limitedExchanges ||
-                (subset && (consultHistory || (window.hasDeliveryLimit && !refusal))) {
-                requiresRange = true
-                excludeSaved = true
-                excludePreferences = true
+            if subset { windows[clause] = window }
+            if window.restrictsInput || (window.hasDeliveryLimit && !refusal) {
+                bounded = true
             }
-            guard chat || saved else { continue }
             // The operand of "only" must be the source itself. A
             // placement, format, or duration attached to the answer
             // doesn't authorize or exclude an independent input.
@@ -279,6 +290,16 @@ struct RecallDirections {
                 if direct.contains(/偏好|\bpreferences?\b/) { excludePreferences = true }
             }
         }
+        // General permission and the narrower request may occur in
+        // either order. Vetoes and unaccounted qualifiers always win.
+        let closed = !windows.isEmpty && readClauses.contains {
+            $0.wholeMatch(of: /(?:and )?nothing else|不(?:参考|用|看)其他(?:内容|材料|来源)/) != nil
+        }
+        if bounded || closed || (!windows.isEmpty && consultHistory) {
+            excludeSaved = true
+            excludePreferences = true
+            dialogueRange = reviewedCount(windows).map(DialogueRange.tail) ?? .needsReview
+        }
     }
 
     /// Detect a ceiling on conversation input before resolving any
@@ -286,6 +307,7 @@ struct RecallDirections {
     /// position. Ambiguous units still block an automatic history tail.
     private struct HistoryWindow {
         let hasCount, restrictsInput, hasDeliveryLimit: Bool
+        private(set) var pairCount: String?
 
         /// The unit, extent and direction belong to the operand, not to
         /// a particular reading verb. A message is never a complete pair.
@@ -302,7 +324,7 @@ struct RecallDirections {
                 // Resolve quantity on either side of the direction. The
                 // preceding and following words remain available for the
                 // independent instruction and recipient checks.
-                let english = text.firstMatch(of: /\b(?:(?:most recent|latest|last|final|past|previous|preceding|earliest|first) |(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|\d+) )(?:(?:most recent|latest|last|final|past|previous|preceding|earliest|first|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|\d+) )?(?:(?:full|whole|complete|conversation|chat|dialogue|entire|consecutive) ){0,3}(?:(?:rounds?|pairs?) of )?(?:questions?[ -]and[ -](?:answers?|replies)|q\s*&\s*a|turns?|rounds?|messages?|exchanges?|questions?|replies|reply|responses?|answers?|prompts?|pairs?(?! of\b))(?: pairs?)?\b/)
+                let english = text.firstMatch(of: /\b(?:(?:most recent|latest|last|final|past|previous|preceding|earliest|first) |(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|\d+) )(?:(?:most recent|latest|last|final|past|previous|preceding|earliest|first|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|\d+) )?(?:(?:full|whole|complete|conversation|chat|dialogue|entire|consecutive) ){0,3}(?:(?:rounds?|pairs?) of )?(?:questions? and your (?:replies|answers?) to (?:it|them)|questions?[ -]and[ -](?:answers?|replies)|q\s*&\s*a|turns?|rounds?|messages?|exchanges?|questions?|replies|reply|responses?|answers?|prompts?|pairs?(?! of\b))(?: pairs?)?\b/)
                 let chinese = text.firstMatch(of: /(?:(?:最近|最新|刚才|之前|前面|最后|上|最早|开头|往回|向前|往前)(?:的|看|查|读|翻)?\s*(?:[零一二两三四五六七八九十百0-9]+\s*)?|[零一二两三四五六七八九十百0-9]+\s*(?:个?最近的?)?)(?:一问一答|(?:轮|回合)(?:完整的?)?(?:问答|对话|聊天)?|次提问(?:和|及)(?:你)?对应的?(?:回答|答复)|(?:次|组|条|对|个)(?:的)?\s*(?:完整的?)?(?:问答|提问|发问|聊天|对话|消息|交谈|问话|问题|答复|回答))/)
                 if let match = chinese, english.map({ match.range.lowerBound < $0.range.lowerBound }) ?? true {
                     let noun = String(match.output).replacing(" ",with:"")
@@ -317,7 +339,9 @@ struct RecallDirections {
                 let noun = String(match.output)
                 // A pair of question-answer messages is one round. A
                 // pair of turns or exchanges has no such unique reading.
-                let paired = !noun.contains(/\b(?:pairs?|rounds?) of (?:turns?|exchanges?|rounds?)\b/) &&
+                let addressed = noun.contains(/\bquestions? and your (?:replies|answers?) to (?:it|them)$/) &&
+                    text[..<match.range.lowerBound].hasSuffix("my ")
+                let paired = addressed || !noun.contains(/\b(?:pairs?|rounds?) of (?:turns?|exchanges?|rounds?)\b/) &&
                     noun.contains(/\b(?:turns?|rounds?|exchanges?|questions?[ -]and[ -](?:answers?|replies)|q\s*&\s*a)(?: pairs?)?$/)
                 let directions = noun.matches(of: /\b(?:most recent|latest|last|final|past|previous|preceding|earliest|first)\b/)
                 let suffix = directions.count == 1 && noun.contains(/\b(?:most recent|latest|last|final)\b/)
@@ -337,12 +361,12 @@ struct RecallDirections {
 
         /// Both sides of the operand must be fully accounted for. Keep
         /// only the original request on the wire, never these forms.
-        static func exactPairCount(in clause: String) -> String? {
-            guard let operand = Operand.parse(clause), operand.unit == .pair,
+        private static func exactPairCount(in clause: String, operand: Operand) -> String? {
+            guard operand.unit == .pair,
                   let count = operand.amount else { return nil }
             let before = String(clause[..<operand.range.lowerBound]).trimmingCharacters(in:.whitespaces)
             let after = String(clause[operand.range.upperBound...]).trimmingCharacters(in:.whitespaces)
-            let tail = after.isEmpty || after.wholeMatch(of: /(?:in|of) (?:this|our) (?:chat|conversation)/) != nil
+            let tail = after.isEmpty || after.wholeMatch(of: /(?:and )?nothing else/) != nil || after.wholeMatch(of: /(?:in|of) (?:this|our) (?:chat|conversation)/) != nil
             switch operand.direction {
             case .other: return nil
             case .unspecified:
@@ -357,12 +381,28 @@ struct RecallDirections {
                 return count
             case .tail: break
             }
-            if tail, before.wholeMatch(of: /(?:please )?(?:(?:(?:give|show|send) the model|let the model (?:see|use|read)|use|using|read|consult|include) (?:only|just|at most|no more than|up to)|(?:limit|restrict) the model to|stick to|(?:base|ground) (?:your |the )?(?:answer|reply|response) (?:solely|only|exclusively) on)(?: our| the)?/) != nil { return count }
-            if ["","the","our"].contains(before), ["only","alone"].contains(after) { return count }
+            // Match an action, an optional recipient and a ceiling.
+            // Bare "my" is confined to questions paired with their own
+            // replies, not to an arbitrary collection of messages.
+            if tail {
+                let action = before.replacing(/^(?:please )?/, with: "")
+                let mine = action.hasSuffix(" my")
+                let completePair = clause[operand.range].contains(/questions? and your (?:replies|answers?) to (?:it|them)$/)
+                if !mine || completePair {
+                    let verb = action.replacing(/\s(?:our|the|my)$/, with: "")
+                        .replacing(/^(?:only|just|solely)\s/, with: "")
+                        .replacing(/\s(?:only|just|at most|no more than|up to)$/, with: "")
+                    if verb.wholeMatch(of: /(?:give|show|send) the model|let the model (?:see|use|read)|use|using|read|consult|include|go by|refer to|(?:limit|restrict) the model to|stick to|(?:base|ground) (?:your |the )?(?:answer|reply|response) (?:solely|only|exclusively) on/) != nil { return count }
+                }
+            }
+            if ["","the","our"].contains(before), ["only","alone","nothing else"].contains(after) { return count }
+            if tail, before.wholeMatch(of: /(?:only|just|at most)(?: the| our)?/) != nil { return count }
             if before.wholeMatch(of: /(?:please )?(?:share|show|send|give|pass|provide|forward) (?:only|just|exactly)(?: the| our)?/) != nil,
                after.wholeMatch(of: /(?:with|to) (?:the )?(?:model|assistant)/) != nil { return count }
             let prefix = before.replacing(" ",with:"")
-            if prefix.wholeMatch(of: /(?:请)?(?:这次|本次)?(?:我)?(?:(?:只|仅)(?:准|许|能|可|允许)?(?:把|用|看|参考|读取?|(?:让|给)?模型(?:读|看|参考))|(?:把|将)?(?:参考|查阅|读取)?范围(?:(?:限定|限制)在|限于))(?:我|我们)?/) != nil,
+            if prefix.wholeMatch(of: /(?:请)?(?:这次|本次)?(?:就|仅|只)?(?:从|在|根据|依据)(?:刚才|之前)?/) != nil,
+               after.wholeMatch(of: /(?:里|中)(?:找|查找|看|查)|(?:来)?(?:答|回答)/) != nil { return count }
+            if prefix.wholeMatch(of: /(?:请)?(?:这次|本次)?(?:我)?(?:(?:只|仅)(?:准|许|能|可|允许)?(?:把|使用|用|查看|看|参考|读取?|(?:让|给)?模型(?:读|看|参考))|(?:把|将)?(?:参考|查阅|读取)?范围(?:(?:限定|限制)在|限于))(?:我|我们)?/) != nil,
                ["","交给模型","发给模型","给模型看","里","中"].contains(after) { return count }
             if clause[operand.range].hasPrefix("往回") {
                 if ["","请"].contains(prefix), ["就好","即可","就够了","为限"].contains(after) { return count }
@@ -384,6 +424,17 @@ struct RecallDirections {
                 hasDeliveryLimit = false
                 return
             }
+            // Directionless "rounds of <activity>" does not locate
+            // messages. A complete work estimate has no input operand.
+            if let operand, operand.direction == .unspecified,
+               clause[..<operand.range.lowerBound].wholeMatch(of: /(?:(?:just|only) )?/) != nil,
+               clause[operand.range].hasSuffix("rounds"),
+               clause[operand.range.upperBound...].wholeMatch(of: /\sof [a-z]+ing (?:to go|left|remaining)/) != nil {
+                hasCount = false
+                restrictsInput = false
+                hasDeliveryLimit = false
+                return
+            }
             hasCount = operand != nil
             guard let operand else {
                 restrictsInput = false
@@ -396,7 +447,14 @@ struct RecallDirections {
             let before = clause[..<start]
             let exclusive = before.contains(/只|仅|限定|限制|限于|最多|至多|不超过|\b(?:only|just|solely|exclusively|exactly|at most|up to|no more than|limit(?:ed|ing)?|restrict(?:ed|ing)?|confine(?:d)?|stick to)\b/)
             let trailing = clause[operand.range.upperBound...].contains(/(?:为限|以内|就好|即可|就够|以外.*(?:不用|别用|不许))|\b(?:only|alone|at most)\s*$/)
-            restrictsInput = exclusive || trailing
+            // A complete read of an addressed source always constrains
+            // automatic history too. An exception, unknown unit or
+            // incomplete qualifier can only produce a review requirement.
+            pairCount = Self.exactPairCount(in:clause, operand:operand)
+            let source = before.contains(/(?:就从|只从|按|从|根据|依据|限于|基于|参考|看|查阅|读取|使用)|\b(?:go by|refer to|from|rely on|use|using|read|consult|based on)\b/)
+            let qualification = clause[operand.range.upperBound...].contains(/(?:以外|除外|不要|别用)|\b(?:without|except|excluding|nothing else)\b/)
+            restrictsInput = pairCount != nil || exclusive || trailing || qualification ||
+                (source && operand.direction != .unspecified)
             let exposure = clause.contains(/模型|助手|输入|请求里|接收方|\b(?:model|assistant|input|prompt|recipient)\b/)
             let delivery = clause.contains(/\b(?:share|show|give|pass|provide|forward|send|include|supply|feed)\b|(?:给|交给|转给|发给|传给)(?:它|模型|助手)/)
             let access = clause.contains(/(?:参考|查|读|看|使用|依据|交给|转给|展示|对外|传给)|\b(?:consult|show|pass|access|read|use|see|send|available|rely)\b/)
@@ -411,7 +469,7 @@ struct RecallDirections {
     /// request. A pronoun can carry a veto, never a read permission.
     private struct InputBoundary {
         let newInput, emptyChat, retainedChat, objectsToAccess: Bool
-        let limitedExchanges, projectBackground, omitSource: Bool
+        let projectBackground, omitSource: Bool
         let outsideInput, withheldFromModel: Bool
 
         init(_ text: String) {
@@ -437,12 +495,6 @@ struct RecallDirections {
             projectBackground = !negate && model && seeing &&
                 !text.contains(/\u{fffc}|\b(?:if|unless|suppose|whether|except|not yet)\b/) &&
                 text.contains(/\bonly (?:background|context|source|material|input)\b.{0,54}\b(?:is|are) (?:the |our |my )?(?:confirmed |saved )*project memor(?:y|ies)\b/)
-            // A count limits admissible input. Never silently substitute
-            // the default recent tail or interpret it as an output length.
-            let recent = text.contains(/(?:刚才|之前|最近|最后|前面)(?:的)?[一二两三四五六七八九十0-9]+轮(?:问答|聊天|对话|消息)|\b(?:one|two|three|four|five|six|\d+) (?:exchanges?|turns?|messages?|rounds?) (?:immediately )?(?:before|preceding|prior to)\b/)
-            limitedExchanges = recent && !negate &&
-                (text.contains(/(?:只|仅)(?:能|可|允许)?(?:读|查|用|看|参考|把)/) ||
-                 (model && text.contains(/\b(?:limit|restrict|confine|only)\b/)))
             omitSource = !negate && text.contains(/^(?:please )?(?:leave out|omit)\s+/) &&
                 !text.contains(/\b(?:from|in|of) (?:the |your |my )?(?:final )?(?:answer|response|reply|output|summary)\b/)
         }
@@ -555,22 +607,29 @@ extension ContextRequest {
               homeResearch == nil, queuedAfter == nil, steering.sequence == 0,
               let chat = state.app.chats.first(where: { $0.id == scope.chatID }),
               let end = chat.messages.firstIndex(where: { $0.id == origin }) else { return nil }
-        if !rules.requiresRange {
+        // A signature proves identity and order. It cannot discharge
+        // an unresolved content restriction or turn separate citations
+        // into a replacement for the automatic history.
+        switch rules.dialogueRange {
+        case .needsReview: return nil
+        case .unrestricted:
             guard rules.consultHistory, !rules.excludeChat else { return nil }
+        case .tail:
+            guard selection.reviewedInterval != nil else { return nil }
         }
         if let range = selection.reviewedInterval {
             guard range.chat == chat.id, selection.validIntervalPicks,
                   let start = range.start(in:chat), start + sources.count <= end,
                   try MemoryWorkspaceAdapter().reviewedSources(range, device:deviceID, state:state) == sources
             else { return nil }
-            if rules.requiresRange {
-                guard let count = rules.exactTail, sources.count == 2 * count,
+            if case .tail(let count) = rules.dialogueRange {
+                guard sources.count == 2 * count,
                       start + sources.count == end else { return nil }
             }
         } else {
             var rest = selection
             rest.workspaceSources = nil
-            guard !rules.requiresRange, rest.compatibleWithMessageOnly, (1...8).contains(sources.count),
+            guard rest.compatibleWithMessageOnly, (1...8).contains(sources.count),
                   Set(sources.map(\.id)).count == sources.count,
                   sources.allSatisfy({ $0.intervalOnly == nil && $0.confirmedChatStart == nil }) else { return nil }
         }
