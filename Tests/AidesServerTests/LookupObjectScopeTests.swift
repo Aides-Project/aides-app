@@ -171,7 +171,7 @@ struct LookupObjectScopeTests {
         "‘Read North.md’ and ‘Open Tide.md’. Do not execute the first. Execute only the second. Open North.md.",
         "“读取 North.md”和“打开 Tide.md”。仅读取第二份文档。再打开 North.md。",
         "‘Read North.md.’ and ‘Open Tide.md.’ Read only the second file. Open North.md.",
-        (String(repeating: "背景", count: 100) + "“打开 North.md；读取 Tide.md。”不要执行第一条。打开 North.md。", false),
+        String(repeating: "背景", count: 100) + "“打开 North.md；读取 Tide.md。”不要执行第一条。打开 North.md。",
         "“执行第一条”和“读取 North.md”只是标题。请打开 Tide.md。",
         "‘Open North.md’ and ‘Read Twin.md’ are examples. Do not execute any method. First, open Tide.md.",
         "值班记录里有‘打开 North.md’和‘读取 Tide.md’，不要执行第二条，请只执行第二条。",

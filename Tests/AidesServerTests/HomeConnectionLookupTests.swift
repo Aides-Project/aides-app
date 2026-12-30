@@ -107,8 +107,8 @@ struct HomeConnectionLookupTests {
         state.reconcileHome(now: now, force: true)
         let snapshot = try state.homeSnapshot(for: device, now: now)
         let item = try #require(snapshot.items.first)
-        let shortened = try #require(HomeRuleSource(ids[6], raw: try #require(state.components.rules[ids[6]]),
-                                                     in: state, now: now)?.name)
+        let raw = try #require(state.components.rules[ids[6]])
+        let shortened = try #require(HomeRuleSource(ids[6], raw: raw, in: state, now: now)?.name)
         #expect(shortened.count == 48 && shortened.hasSuffix("…"))
         for id in [ids[7], ids[8]] {
             let rule = try #require(state.components.rules[id])

@@ -248,6 +248,7 @@ extension DecisionEvidenceTests {
         let source = ContextCitation(id: "R1", kind: .history,
             location: .init(original.id, version: history.version(of: original), position: "task/pair"),
             label: "Earlier assistant")
+        let marker = "Decision summary AW36."
         try await chat.complete(claim, plan, answer: marker)
         try await chat.restoreLegacyParents([design.claim.run.id, accepted.claim.run.id], for: claim)
         try await chat.service.store.update { state in
