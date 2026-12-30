@@ -23,11 +23,10 @@ enum PublicWebText {
 
         let article: Article
         if html {
+            // HTTP status is checked before extraction. Return visible words as
+            // untrusted data without interpreting them or acting on page controls.
             var scanner = Scanner(source, xhtml: mime == "application/xhtml+xml")
             article = try scanner.read()
-            if isChallenge(article) { throw WebAccessError.blocked }
-            if article.text.utf8.count < 96 && ["loading", "loading…", "loading...", "加载中…", "加载中..."]
-                .contains(article.text.lowercased()) { throw WebAccessError.unavailable }
         } else {
             // Preserve Markdown indentation and literal angle brackets/entities.
             let body = source.replacingOccurrences(of: "\r\n", with: "\n", options: .literal)
@@ -46,17 +45,6 @@ enum PublicWebText {
         var scanner = Scanner(html, xhtml: false)
         guard let article = try? scanner.read() else { return "" }
         return article.text.replacingOccurrences(of: "\n", with: " ", options: .literal)
-    }
-
-    private static func isChallenge(_ article: Article) -> Bool {
-        guard article.text.utf8.count < 4096 else { return false }
-        let title = article.title.lowercased()
-        let text = article.text.lowercased()
-        return ["just a moment...", "just a moment…", "access denied", "attention required! | cloudflare",
-                "verify you are human", "安全验证", "访问验证"].contains(title)
-            || ["verify you are human", "please verify you are a human", "checking your browser",
-                "enable javascript and cookies to continue", "please complete the security check",
-                "请完成人机验证"].contains { text.hasPrefix($0) }
     }
 
     private static func decode(_ data: Data, contentType: String, html: Bool) throws -> String {

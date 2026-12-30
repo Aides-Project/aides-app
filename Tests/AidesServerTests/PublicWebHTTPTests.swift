@@ -64,6 +64,20 @@ struct PublicWebHTTPTests {
         }
     }
 
+    @Test func challengeHeaderBlocksBeforeReadingOrFollowingEvenOnSuccess() async throws {
+        try await fixture { peer in
+            for path in ["/challenge", "/challenged-redirect"] {
+                await #expect(throws: WebAccessError.blocked) {
+                    try await peer.hop(path).get(limit: 0, deadline: .now + .seconds(5)) {}
+                }
+            }
+            let ok = try await peer.hop("/guide").get(limit: 2, deadline: .now + .seconds(5)) {}
+            #expect(ok.body == Data("ok".utf8))
+            #expect(ok.headers["cf-mitigated"] == nil)
+            #expect(peer.calls == ["/challenge", "/challenged-redirect", "/guide"])
+        }
+    }
+
     @Test func malformedAmbiguousAndOversizedResponsesDoNotYieldPartialData() async throws {
         try await fixture { peer in
             for path in ["/two-locations", "/two-types", "/gzip", "/two-encodings"] {
@@ -182,9 +196,12 @@ struct PublicWebHTTPTests {
             if p == "/stall":
                 time.sleep(5)
                 return
-            self.send_response(302 if p in ("/redirect", "/two-locations") else 429 if p == "/busy" else 200)
+            self.send_response(302 if p in ("/redirect", "/two-locations", "/challenged-redirect") else 429 if p == "/busy" else 200)
             self.send_header("Content-Type", "text/plain")
             self.send_header("Set-Cookie", "synthetic=1")
+            if p in ("/challenge", "/challenged-redirect"): self.send_header("CF-Mitigated", "challenge")
+            if p == "/challenged-redirect": self.send_header("Location", "/never")
+            if p == "/guide": self.send_header("cf-mitigated", "challenge-information")
             if p == "/busy": self.send_header("Retry-After", "5")
             if p in ("/redirect", "/two-locations"): self.send_header("Location", "http://127.0.0.1/never")
             if p == "/two-locations": self.send_header("location", "/other")

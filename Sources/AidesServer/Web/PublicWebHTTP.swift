@@ -141,6 +141,11 @@ enum PublicWebHTTP {
                     let code = Int(head.status.code)
                     guard status == nil, (200...599).contains(code) else { throw ServiceTransportError.response }
                     status = code
+                    // A challenge may use a successful status. Stop before consuming
+                    // the body or handing a redirect to the caller.
+                    if head.headers["cf-mitigated"].contains(where: {
+                        $0.trimmingCharacters(in: .whitespaces).lowercased() == "challenge"
+                    }) { throw Rejection(reason: WebAccessError.blocked) }
                     // Error bodies are never consumed. Refusal and rate limits
                     // remain distinct even when the origin compresses them.
                     if code >= 400 { return ServiceResponse(status: code, headers: [:], body: Data()) }

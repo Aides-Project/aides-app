@@ -138,6 +138,26 @@ struct PublicWebClientTests {
         #expect(await wire.writes.count == 4)
     }
 
+    @Test func onlyTheSuccessfulResponseSuppliesTextWithoutFollowingPageControls() async throws {
+        let origin = "https://example.com/guide"
+        let html = """
+            <title>安全验证</title><p>Checking your browser</p>
+            <form action="/verify"><button>Check</button></form>
+            <script src="/load"></script><iframe src="/frame"></iframe>
+            """
+        for status in [200, 401, 403, 407, 429, 451] {
+            let wire = Wire()
+            let client = Self.fixture(wire) { _ in Self.reply(status, type: "text/html", text: html) }
+            if status == 200 {
+                let page = try await client.open(url: origin, offset: 0)
+                #expect(page.url == origin && page.title == "安全验证" && page.text == "Checking your browser")
+            } else {
+                await #expect(throws: WebAccessError.blocked) { try await client.open(url: origin, offset: 0) }
+            }
+            #expect(await wire.writes == [origin])
+        }
+    }
+
     @Test func failedOrTruncatedResponsesAreNeverEvidence() async {
         let cases: [(ServiceResponse, WebAccessError)] = [
             (Self.reply(206, text: "incomplete"), .unavailable),

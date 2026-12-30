@@ -72,14 +72,27 @@ struct PublicWebTextTests {
         #expect(try PublicWebText.extract(bom, contentType: "text/plain").text == "中")
     }
 
-    @Test func unavailableAndChallengePagesDoNotProduceArticleEvidence() throws {
-        for value in ["", " \t", "<div>Loading...</div>", "<title>metadata only</title><script>load()</script>", "<p hidden>missing</p>"] {
-            #expect(throws: WebAccessError.unavailable) { try article(value) }
-        }
-        for value in ["<title>Just a moment...</title>", "<p>Verify you are human to proceed</p>"] {
-            #expect(throws: WebAccessError.blocked) { try article(value) }
+    @Test func pageWordingDoesNotDecideAccess() throws {
+        for (title, text) in [
+            ("安全验证", "Checking your browser is the heading of this section."),
+            ("Just a moment...", "Verify you are human to proceed"),
+            ("Access denied", "请完成人机验证"),
+            ("Dictionary", "Loading..."),
+            ("词条", "加载中…")
+        ] {
+            let page = try article("<title>\(title)</title><div>\(text)</div>")
+            #expect(page.title == title && page.text == text)
         }
         #expect(try article("<h1>Browser guide</h1><p>How to verify you are human</p>").title == "Browser guide")
+    }
+
+    @Test func metadataOrInteractiveControlsAloneSupplyNoReadableBody() {
+        for value in ["", " \t", "<title>Just a moment...</title>", "<p hidden>missing</p>",
+                      "<title>metadata only</title><script>load()</script>",
+                      "<form action='/check'>Verify you are human<input type=submit></form>",
+                      "<iframe src='/verify'>fallback</iframe><noscript>enable scripting</noscript>"] {
+            #expect(throws: WebAccessError.unavailable) { try article(value) }
+        }
     }
 
     @Test func rejectsHostileDeclarationsBrokenEncodingAndOversizeBodies() {
