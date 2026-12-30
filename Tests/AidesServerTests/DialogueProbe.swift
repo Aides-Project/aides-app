@@ -18,7 +18,8 @@ struct ProbeStory: Decodable, Sendable {
         let lastPairs, fromDay, throughDay: Int?
         // Separate affirmative trial scope. Never inferred from regular
         // lookup, a prior trial, or an unrecognized version.
-        var capacity: Bool { version == "synthetic-chat-v2" || localFirst }
+        var capacity: Bool { version == "synthetic-chat-v2" || localFirst || positioned }
+        var positioned: Bool { version == "synthetic-chat-v4" }
         var localFirst: Bool { version == "synthetic-chat-v3" }
     }
     let turns: [[String]]
@@ -29,11 +30,13 @@ struct ProbeStory: Decodable, Sendable {
     let scripts: [String]?
     let revoke: String?
     let lookup: Bool?
+    enum Guide: String, Decodable, Sendable { case original, checkGaps }
+    var guide: Guide?
     var senderReview: ProbeSenderGrant?
     // Excluded from coding keys. Never trust a pre-filled decision.
     var checkedScope: ProbeScopeDecision? = nil
     enum CodingKeys: String, CodingKey {
-        case turns,ask,grant,days,window,scripts,revoke,lookup,senderReview
+        case turns,ask,grant,days,window,scripts,revoke,lookup,guide,senderReview
     }
 
     // Days are synthetic selection metadata, never read from message content
@@ -43,7 +46,8 @@ struct ProbeStory: Decodable, Sendable {
               (1...turns.count).contains(grant.first), (grant.first...turns.count).contains(grant.last),
               !ask.isEmpty, turns.allSatisfy({ $0.count == 2 }) else { throw ProbeFailure.approval }
         var lo = grant.first - 1, hi = grant.last
-        guard grant.localFirst == (senderReview != nil), grant.localFirst == (checkedScope != nil)
+        guard guide == nil || grant.positioned || grant.version == "synthetic-chat-v2",
+              grant.localFirst == (senderReview != nil), grant.localFirst == (checkedScope != nil)
         else { throw ProbeFailure.approval }
         if let checkedScope {
             switch checkedScope.scope {
@@ -75,7 +79,7 @@ struct ProbeDialogue: Sendable {
         let messages: [ModelMessage]
         let sources: [WorkspaceSource]
     }
-    let capacity: Bool
+    let capacity, positioned, checkGaps: Bool
     let pairs: [Pair]
     let binding: String
     let grant: Range<Int>
@@ -84,6 +88,8 @@ struct ProbeDialogue: Sendable {
     init(story: ProbeStory, pin: ContextRequest, state: ServerState) throws {
         grant = try story.range()
         capacity = story.grant.capacity
+        positioned = story.grant.positioned
+        checkGaps = story.guide.map { $0 == .checkGaps } ?? positioned
         guard let attemptID = pin.attemptID, let selection = pin.selection, selection.lookup == true,
               pin.basisVersion == 1, pin.authorizationVersion == 1, pin.basis?.approvedCloud == true,
               pin.basis?.target.provider == .chatGPT, pin.basis?.blocksDiscovery == false,
@@ -129,7 +135,7 @@ struct ProbeDialogue: Sendable {
         let sourceDigest = try TaskBasis.fingerprint(verified.flatMap(\.sources))
         binding = try TaskBasis.fingerprint([task.uuidString,attemptID.uuidString,device.uuidString,chat.uuidString,
             try TaskBasis.fingerprint(story.grant),try TaskBasis.fingerprint(story.days ?? []),
-            try TaskBasis.fingerprint(story.checkedScope),try TaskBasis.fingerprint(pin.basis), LocalImport.digest(Data(story.ask.utf8)),sourceDigest])
+            String(checkGaps), try TaskBasis.fingerprint(story.checkedScope),try TaskBasis.fingerprint(pin.basis), LocalImport.digest(Data(story.ask.utf8)),sourceDigest])
     }
 
     func revalidate(_ story: ProbeStory, state:ServerState) throws {
@@ -140,7 +146,7 @@ struct ProbeDialogue: Sendable {
 
 struct ProbeAction: Decodable {
     let action: String
-    let start, end, count, after, offset: Int?
+    let start, end, count, after, offset, startAt, followingPairs: Int?
     let terms: [String]?
 
     struct Result: Codable, Sendable {
@@ -149,15 +155,22 @@ struct ProbeAction: Decodable {
         let moreMatches: Bool
         let nextOffset: Int?
         var requiredUnits: Int? = nil
+        var nextStartAt: Int? = nil
+
+        var invalidParameters: Bool { action == "invalidSearch" }
 
         // Only host-checked actions and numbers can enter instructions.
         // No historical text, proposed commands or free-form search terms.
         var description: String {
+            if invalidParameters {
+                return "Search NOT run. Invalid arguments. Use terms, optional startAt (inclusive position), optional followingPairs (0 to 3 extra pairs per hit). Do not use after or offset. Send a corrected request or answer. No further parameter retries."
+            }
             if let requiredUnits {
                 return "\(action) needs \(requiredUnits) input units. Too large. No new positions. Choose a smaller slice or answer."
             }
             var note = "\(action) -> \(ProbeAction.spans(positions))"
             if let nextOffset { note += " more matches, nextOffset=\(nextOffset)" }
+            if let nextStartAt { note += " more matches, use startAt=\(nextStartAt)" }
             return note
         }
     }
@@ -196,16 +209,39 @@ struct ProbeAction: Decodable {
                   count <= n-start+1 else { throw ProbeFailure.proposal }
             return Result(action:"read",positions:Array(start..<(start+count)),moreMatches:false,nextOffset:nil)
         case "search":
-            guard keys.isSubset(of:["action","terms","after","offset"]),
-                  let terms = command.terms, (1...4).contains(terms.count),
+            guard let terms = command.terms, (1...4).contains(terms.count),
                   terms.allSatisfy({ !$0.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty &&
-                                      $0.utf8.count <= 96 && !$0.contains("\u{0}") }),
-                  (0...3).contains(command.after ?? 0), (0...n).contains(command.offset ?? 0) else {
-                throw ProbeFailure.proposal
+                                      $0.utf8.count <= 96 && !$0.contains("\u{0}") })
+            else { throw ProbeFailure.proposal }
+            let start: Int, following: Int
+            if dialogue.positioned {
+                // Never reinterpret an ambiguous number as a position. Unknown
+                // keys, non-integers, cross-scope arguments and invalid positions
+                // stop before any scan. Retry only recognized paging mistakes.
+                guard keys.isSubset(of:["action","terms","startAt","followingPairs","after","offset"]),
+                      keys.contains("startAt") == (command.startAt != nil),
+                      keys.contains("followingPairs") == (command.followingPairs != nil),
+                      keys.contains("after") == (command.after != nil),
+                      keys.contains("offset") == (command.offset != nil),
+                      (1...n).contains(command.startAt ?? 1),
+                      (0...n).contains(command.offset ?? 0)
+                else { throw ProbeFailure.proposal }
+                guard command.after == nil, command.offset == nil,
+                      (0...3).contains(command.followingPairs ?? 0) else {
+                    return Result(action:"invalidSearch",positions:[],moreMatches:false,nextOffset:nil)
+                }
+                start = command.startAt ?? 1
+                following = command.followingPairs ?? 0
+            } else {
+                guard keys.isSubset(of:["action","terms","after","offset"]),
+                      (0...3).contains(command.after ?? 0), (0...n).contains(command.offset ?? 0)
+                else { throw ProbeFailure.proposal }
+                start = 1
+                following = command.after ?? 0
             }
             // Page across literal matches in stable chronological order.
             // A bounded successor may carry a correction with no keyword.
-            let hits = dialogue.pairs.enumerated().compactMap { i,pair -> Int? in
+            let hits = dialogue.pairs.enumerated().dropFirst(start-1).compactMap { i,pair -> Int? in
                 terms.contains { term in pair.messages.contains {
                     $0.text.range(of:term,options:[.literal,.caseInsensitive]) != nil
                 }} ? i+1 : nil
@@ -213,13 +249,21 @@ struct ProbeAction: Decodable {
             let offset = command.offset ?? 0
             var found = Set<Int>(), consumed = 0
             for hit in hits.dropFirst(offset) {
-                let span = Set(hit...min(n,hit+(command.after ?? 0)))
+                let span = Set(hit...min(n,hit+following))
                 guard found.union(span).count <= 4 else { break }
                 consumed += 1
                 found.formUnion(span)
             }
-            return Result(action:"search",positions:found.sorted(),moreMatches:offset+consumed < hits.count,
-                          nextOffset:offset+consumed < hits.count ? offset+consumed : nil)
+            let more = offset+consumed < hits.count
+            if dialogue.positioned {
+                // Continue just after the last consumed hit, not its successors.
+                // Do not disclose the position of an unread match in advance.
+                let next = more && consumed > 0 ? hits[consumed-1]+1 : nil
+                return Result(action:"search",positions:found.sorted(),moreMatches:more,
+                              nextOffset:nil,nextStartAt:next)
+            }
+            return Result(action:"search",positions:found.sorted(),moreMatches:more,
+                          nextOffset:more ? offset+consumed : nil)
         default: throw ProbeFailure.proposal
         }
     }
