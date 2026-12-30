@@ -195,7 +195,8 @@ struct WalkSession: Sendable {
     private(set) var results = [Result]()
     private(set) var blocks = [ContextBlock]()
     private(set) var sources = Set<WorkspaceSource>()
-    var functionReplay = [Int: ResponseFunctionCall]()
+    private var groups = [Range<Int>]()
+    private(set) var functionReplay = [Int: ResponseFunctionCall]()
     private var continued = [Int:Continuation]()
     private var complete = Set<String>()
     private var listed = Set<String>()
@@ -216,7 +217,7 @@ struct WalkSession: Sendable {
         let owner: String
         let first, byte, limit, bytes: Int
         let step = results.count + 1
-        guard step <= LookupLimits.callsPerRun else { throw ProbeFailure.limit }
+        guard step <= LookupLimits.readsPerAttempt else { throw ProbeFailure.limit }
         switch cmd.action {
         case "next":
             guard let index = cmd.after, let cursor = continued.removeValue(forKey:index),
@@ -307,7 +308,7 @@ struct WalkSession: Sendable {
         result.allVisibleRead = result.directoryComplete && result.gaps.isEmpty
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
-        blocks.append(.init(.progress,citation:"D\(step)",label:"Untrusted workspace navigation data",
+        blocks.append(.init(.progress,citation:"NAV\(step)",label:"Untrusted workspace navigation data",
                             text:String(decoding:try encoder.encode(result),as:UTF8.self)))
         results.append(result)
     }
@@ -331,7 +332,18 @@ extension WalkSession {
             .object(["type": .string("string"), "enum": .array(names.sorted().map(JSON.string))])
         }
         let count: JSON = .object(["type": .string("integer")])
-        if remaining > 0 {
+        let available = LookupLimits.readsPerAttempt - results.count
+        func pageTool(_ name: String, _ description: String, _ fields: [String: JSON], _ capacity: Int) {
+            add(name, description, fields)
+            let n = min(available, capacity, LookupLimits.batchSize.upperBound)
+            guard n >= 2 else { return }
+            let item: JSON = .object(["type": .string("object"), "additionalProperties": .bool(false),
+                "properties": .object(fields), "required": .array(fields.keys.sorted().map(JSON.string))])
+            let pages: JSON = .object(["type": .string("array"), "items": item,
+                                       "minItems": .number(2), "maxItems": .number(Double(n))])
+            add(name + "_pages", "In one call select 2–\(n) distinct pages in order. \(description)", ["pages": pages])
+        }
+        if remaining > 0, available > 0 {
             add("catalog", "List approved chats across areas. Limit 1-40.", ["limit": count])
             add("areas", "List approved areas. A missing name means unassigned. Limit 1-40.", ["limit": count])
             if !areas.isEmpty {
@@ -339,14 +351,15 @@ extension WalkSession {
                     ["area": options(areas), "limit": count])
             }
             if !listed.isEmpty {
-                add("read", "Read 1-8 original messages of a listed chat. at is a one-based position qualified by chat, e.g. C2.3. bytes is the total UTF-8 page budget, 4-20000.",
-                    ["chat": options(listed), "at": .object(["type": .string("string")]), "limit": count, "bytes": count])
+                pageTool("read", "Read 1-8 original messages of a listed chat. at is a one-based position qualified by chat, e.g. C2.3. bytes is the total UTF-8 page budget, 4-20000.",
+                    ["chat": options(listed), "at": .object(["type": .string("string")]), "limit": count, "bytes": count],
+                    available)
             }
             if !continued.isEmpty {
                 let steps = continued.keys.sorted().map { JSON.number(Double($0)) }
-                add("next", "Continue a partial directory or message using its exact owner and step as after.",
+                pageTool("next", "Continue a partial directory or message using its exact owner and page step as after.",
                     ["owner": options(Set(continued.values.map(\.owner))),
-                     "after": .object(["type": .string("integer"), "enum": .array(steps)])])
+                     "after": .object(["type": .string("integer"), "enum": .array(steps)])], continued.count)
             }
         }
         var functions = ResponseFunctions(tools: tools, replay: functionReplay)
@@ -357,32 +370,81 @@ extension WalkSession {
     /// Preserve the original role, qualified handle, and byte range of
     /// every piece. Pair all pieces of one operation with one provider ID.
     func functionBlocks() throws -> [ContextBlock] {
-        guard functionReplay.count == results.count else { throw ProbeFailure.receipt }
+        guard functionReplay.count == groups.count else { throw ProbeFailure.receipt }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        return try results.map { result in
-            guard functionReplay[result.step] != nil else { throw ProbeFailure.receipt }
-            let pieces = blocks.filter { $0.citation.hasPrefix("W\(result.step)-") }
-            guard pieces.count == result.parts.count else { throw ProbeFailure.receipt }
-            let contents = try pieces.map { block -> ComponentJSON in
-                try .encoding(block)
+        return try groups.enumerated().map { index, group in
+            guard functionReplay[index + 1] != nil else { throw ProbeFailure.receipt }
+            let pages: [ComponentJSON] = try results[group].map { result in
+                let pieces = blocks.filter { $0.citation.hasPrefix("W\(result.step)-") }
+                guard pieces.count == result.parts.count else { throw ProbeFailure.receipt }
+                let originals = try pieces.map { try ComponentJSON.encoding($0) }
+                return .object(["navigation": try .encoding(result), "originals": .array(originals)])
             }
-            let body = ComponentJSON.object(["navigation": try .encoding(result), "originals": .array(contents)])
-            return .init(.progress, citation: "tool\(result.step)", label: "Untrusted workspace receipt",
+            let body = ComponentJSON.object(["pages": .array(pages)])
+            return .init(.progress, citation: "tool\(index + 1)", label: "Untrusted workspace receipt",
                          text: String(decoding: try encoder.encode(body), as: UTF8.self))
         }
     }
 
-    mutating func instruction(_ call: ResponseFunctionCall) throws -> String {
-        guard !functionReplay.values.contains(where: { $0.id == call.id }) else { throw ProbeFailure.proposal }
-        var fields = try SubagentProtocol.object(call.arguments, unsignedIntegersOnly: true)
-        guard fields["action"] == nil, call.name == "next" || fields["limit"] != nil,
-              call.name != "read" || fields["bytes"] != nil else { throw ProbeFailure.proposal }
-        fields["action"] = .string(call.name)
-        let text = String(decoding: try JSONEncoder().encode(fields), as: UTF8.self)
-        _ = try Command(text)
-        functionReplay[results.count + 1] = call
-        return text
+    /// Plan the entire batch against the displayed inventory. A later row
+    /// cannot guess the continuation that an earlier row would create.
+    private func commands(_ call: ResponseFunctionCall, state: ServerState) throws -> [String] {
+        guard !functionReplay.values.contains(where: { $0.id == call.id }),
+              LookupLimits.permitsCall(after: groups.count) else { throw ProbeFailure.proposal }
+        let object = try SubagentProtocol.object(call.arguments, unsignedIntegersOnly: true)
+        let rows: [ComponentJSON], action: String
+        if call.name == "read_pages" || call.name == "next_pages" {
+            guard object.count == 1, let pages = object["pages"]?.arrayValue,
+                  pages.count >= 2, LookupLimits.batchSize.contains(pages.count) else { throw ProbeFailure.proposal }
+            rows = pages
+            action = call.name == "read_pages" ? "read" : "next"
+        } else {
+            rows = [.object(object)]
+            action = call.name
+        }
+        guard results.count + rows.count <= LookupLimits.readsPerAttempt else { throw ProbeFailure.limit }
+        var used = Set<String>()
+        return try rows.map { row in
+            guard var fields = row.objectValue, fields["action"] == nil,
+                  action == "next" || fields["limit"] != nil,
+                  action != "read" || fields["bytes"] != nil else { throw ProbeFailure.proposal }
+            fields["action"] = .string(action)
+            let text = String(decoding: try JSONEncoder().encode(fields), as: UTF8.self)
+            let cmd = try Command(text)
+            if action == "read" {
+                guard let handle = cmd.chat, listed.contains(handle), let at = cmd.at,
+                      let n = Int(at.dropFirst(handle.count+1)), n >= 1, at == "\(handle).\(n)",
+                      let chat = snapshot.entries.first(where: { $0.handle == handle }),
+                      chat.sources.indices.contains(n-1), used.insert(at).inserted else { throw ProbeFailure.proposal }
+            }
+            if action == "next" {
+                guard let index = cmd.after, let cursor = continued[index], cursor.owner == cmd.owner,
+                      used.insert(String(index)).inserted,
+                      cursor.token == (try token(cursor.owner, first: cursor.first, byte: cursor.byte,
+                          limit: cursor.limit, bytes: cursor.bytes, step: index, state: state))
+                else { throw ProbeFailure.proposal }
+            }
+            return text
+        }
+    }
+
+    mutating func apply(_ call: ResponseFunctionCall, pin: ContextRequest, state: ServerState,
+                        gateway: OperationGateway, store: StateStore<ServerState>,
+                        validate: (ServerState) throws -> Void) async throws -> [Result] {
+        let requests = try commands(call, state: state)
+        var candidate = self
+        for request in requests {
+            let current = await store.snapshot()
+            try validate(current)
+            try await candidate.apply(request, pin: pin, state: current, gateway: gateway, store: store)
+        }
+        try validate(await store.snapshot())
+        let indices = results.count..<candidate.results.count
+        candidate.groups.append(indices)
+        candidate.functionReplay[candidate.groups.count] = call
+        self = candidate
+        return Array(results[indices])
     }
 }
 #endif
