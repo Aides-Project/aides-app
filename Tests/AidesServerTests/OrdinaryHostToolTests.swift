@@ -285,6 +285,32 @@ struct OrdinaryHostToolTests {
         if actions.contains(.start) { #expect(await probe.closed) }
     }
 
+    @Test func nativeMenuKeepsTheOriginalRoleAndReferenceSequence() throws {
+        let original = ModelContext(applicationInstructions: "Host instructions.",
+            preference: .init(text: "Reply in paragraphs.", revision: 2),
+            history: [.init(role: .user, text: "Previous Q83"), .init(role: .assistant, text: "Earlier A94")],
+            currentMessage: .init(role: .user, text: "Current M36", sourceMessageID: UUID()))
+        let source = ContextBlock(.reference, citation: "R1", label: "Row", text: "Kite K53")
+        let base = original.including([source], localOnly: false, removalOrder: [])
+        let messages = try WireMessage.encodeConversation(base, textBlockType: .inputText)
+        let expected = try JSONDecoder().decode([ComponentJSON].self, from: JSONEncoder().encode(messages))
+        let result = ContextBlock(.progress, citation: "tool1", label: "Untrusted tool result", text: "Page H46")
+        var next = base.including([source, result], localOnly: false, removalOrder: [])
+        let functions = ResponseFunctions(tools: [], replay: [:], originalBlockCount: 1)
+        next.responseFunctions = functions
+        let payload = try functions.payload(in: next)
+        let items = try #require(payload["input"]?.arrayValue)
+        #expect(Array(items.dropLast()) == expected)
+        #expect(items.last?["content"]?.stringValue?.contains("Page H46") == true)
+        #expect(throws: (any Error).self) { try ResponseFunctions(tools: [], replay: [:]).payload(in: next) }
+        #expect(throws: (any Error).self) {
+            try functions.payload(in: next.including([source, source], localOnly: false, removalOrder: []))
+        }
+        #expect(throws: (any Error).self) {
+            try functions.payload(in: next.including([source, result], localOnly: true, removalOrder: []))
+        }
+    }
+
     @Test(arguments: [Route.api, .subscription, .local], [Scope.plain, .emptySelection, .messageOnly])
     func directReplyUsesOneFrame(_ route: Route, _ scope: Scope) async throws {
         try await check(route, scope, [])

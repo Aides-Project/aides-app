@@ -4,7 +4,7 @@ Use a detached CPU DEBUG test bundle in a private directory (0700). Set `BUNDLE`
 
 ## Ordinary v3 chat
 
-The host installs ten cloud-eligible storage connectors in one Area, each with 100 read operations over **one shared three-row dataset per catalog**. The paired peer uses ordinary chat with a simulated OpenAI connection. This fixture has no account data, writable tools, terminal, web access or delegated worker. No tool approval panel or connector selection is needed. Workspace discovery stays off throughout v3, including when Area operations are available.
+The host installs ten cloud-eligible storage connectors in one Area, each with 100 read operations over **one shared three-row dataset per catalog**. The paired peer uses ordinary chat with a simulated OpenAI connection. This fixture has no account data, writable tools, terminal, web access or delegated worker. No tool approval panel or connector selection is needed. The legacy lookup flag stays off. Under v3 an ordinary turn can request other eligible workspace tools independently of this flag.
 
 ```sh
 for scenario in nil hint message-only revoke disable; do
@@ -42,7 +42,7 @@ On the next STEP copy the exact `read_operation` handle for `Catalog 7 · Item 0
 
 Use `answer "$STEP" --raw` for one whole Responses JSON body including status and output, or `fail "$STEP"` to simulate a failed provider. The shared mailbox verifies each body and response digest. Operator wait time is excluded from the host lookup clock by default. Use `--realtime` to retain it. The three-call planning limit, batch size of one to three, and six-read ceiling are the host's own. Only `--show-bodies` prints the original API request bodies. No provider is contacted. Retain stdout for verification, as the mailbox is deleted when the command exits.
 
-`SUMMARY.directory.available` counts eligible operations at admission. `directory.invocations` and `directory.returned` count actual attempts and returns at the gateway. `receipts` lists temporary storage results. `directory.deliveredOperations` lists operation IDs represented in the final trace. The v3 `noLookup` flag describes the workspace lookup switch only. A failed admission or timeout is a diagnostic.
+`SUMMARY.directory.available` counts eligible operations at admission. `directory.invocations` and `directory.returned` count actual attempts and returns at the gateway. `receipts` lists temporary storage results. `directory.deliveredOperations` lists operation IDs represented in the final trace. The v3 `noLookup` flag records the legacy selection flag only. A failed admission or timeout is a diagnostic.
 
 ## Original v2 controls
 
