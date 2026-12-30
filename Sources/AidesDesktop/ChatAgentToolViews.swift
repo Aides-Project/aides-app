@@ -114,6 +114,25 @@ struct ChatAgentToolReviewSheet: View {
         return ToolNotice.stop
     }
 
+    private var message: some View {
+        Text(verbatim: review.original.trimmed).desktopContentFont()
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .textSelection(.enabled)
+            .padding(8)
+            .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
+            .accessibilityIdentifier("chat-agent-tool-message")
+    }
+
+    @ViewBuilder private var question: some View {
+        let text = review.original.trimmed
+        Text(verbatim: ccText("Message", "本条消息")).desktopUIFont(.callout, weight: .semibold)
+        if text.count > 140 || text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).count > 3 {
+            Text(verbatim: String(text.prefix(140)).replacingOccurrences(of: "\n", with: " ") + "…")
+                .desktopContentFont().lineLimit(3)
+            DisclosureGroup(ccText("View full message", "查看完整消息")) { message }
+        } else { message }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(verbatim: ccText("Allow for this message", "本次允许") + " · " + review.label)
@@ -125,6 +144,7 @@ struct ChatAgentToolReviewSheet: View {
                     switch review.scope {
                     case .browse(_, let ranges):
                         if current {
+                            question
                             ChatBrowseReview(ranges: ranges, destination: review.target.chatID,
                                              reviewer: review.browseReviewer)
                         }
@@ -144,14 +164,9 @@ struct ChatAgentToolReviewSheet: View {
                         }
                         Text(verbatim: ToolNotice.budget)
                             .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                        Text(verbatim: ccText("Message", "本条消息")).desktopUIFont(.callout, weight: .semibold)
+                        message
                     }
-                    Text(verbatim: ccText("Message", "本条消息")).desktopUIFont(.callout, weight: .semibold)
-                    Text(verbatim: review.original.trimmed).desktopContentFont()
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .textSelection(.enabled)
-                        .padding(8)
-                        .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
-                        .accessibilityIdentifier("chat-agent-tool-message")
                 }
                 .fixedSize(horizontal: false, vertical: true)
             }

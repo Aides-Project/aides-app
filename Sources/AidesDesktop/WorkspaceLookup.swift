@@ -71,7 +71,8 @@ enum WorkspaceLookup {
         if let grant = selection.chatBrowse {
             // This is also called on each composer edit. Validate the full
             // digest at review and submission, not on every keystroke.
-            return selection.permitsChatBrowse && grant.chats.allSatisfy { choice in
+            guard grant.reviewer == state.settings.reviewModelID, selection.permitsChatBrowse else { return false }
+            return grant.chats.allSatisfy { choice in
                 guard let chat = state.chats.first(where: { $0.id == choice.chat }),
                       chat.archivedAt == nil, chat.role == .task,
                       let first = chat.messages.firstIndex(where: { $0.id == choice.firstUser }),

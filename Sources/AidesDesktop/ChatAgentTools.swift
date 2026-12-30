@@ -35,7 +35,7 @@ extension TurnSelection {
     @MainActor func approvedHostOffer(for target: ChatTurnTarget, in workspace: Workspace,
                                       options: ContextOptions) -> AgentToolOffer? {
         if let grant = chatBrowse {
-            guard agentTools == nil, permitsChatBrowse,
+            guard agentTools == nil, permitsChatBrowse, grant.reviewer == workspace.state.settings.reviewModelID,
                   grant.offer == target.verifiedChatBrowse(in: workspace, options: options) else { return nil }
             return grant.offer
         }

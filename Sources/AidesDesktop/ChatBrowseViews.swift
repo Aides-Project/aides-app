@@ -32,7 +32,9 @@ struct ChatBrowseSection: View {
         } else if let choice {
             changed.append(choice)
         }
-        if let next = selection.selectingChats(changed, offer: offer) { selection = next }
+        if let next = selection.selectingChats(changed, offer: offer, reviewer: workspace.state.settings.reviewModelID) {
+            selection = next
+        }
     }
 
     var body: some View {
@@ -46,6 +48,10 @@ struct ChatBrowseSection: View {
                 ForEach(choices, id: \.chat) { choice in
                     if let range = ChatBrowseRange(choice, in: workspace.state) {
                         ChatBrowseSummary(range: range, destination: target.chatID)
+                        if let issue = range.sizeIssue(for: target, onlyChat: choices.count == 1) {
+                            Text(verbatim: issue).foregroundStyle(DesktopWarning())
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     } else {
                         Text(verbatim: ChatAgentToolReview.changed).foregroundStyle(DesktopWarning())
                     }
@@ -55,8 +61,8 @@ struct ChatBrowseSection: View {
                         Button(ccText("Remove chat", "移除聊天")) { replace(choice, with: nil) }
                     }
                 }
-                if target.reviewedChats(grant, in: workspace.state) == nil {
-                    Text(verbatim: ChatBrowseReview.unavailable).foregroundStyle(DesktopWarning())
+                if grant.reviewer != workspace.state.settings.reviewModelID {
+                    Text(verbatim: ChatAgentToolReview.changed).foregroundStyle(DesktopWarning())
                 }
             }
             if choices.count < ChatBrowseGrant.maxChats && (selection.chatBrowse?.totalTurns ?? 0) < ChatBrowseGrant.maxTurns {
@@ -102,8 +108,8 @@ private struct ChatBrowseEditor: View {
     let use: (ChatBrowseSelection) -> Void
     @Environment(\.dismiss) private var dismiss
     @ViewState private var source: UUID?
-    @ViewState private var first: UUID?
-    @ViewState private var last: UUID?
+    @ViewState private var adjusted: ChatBrowseBounds?
+    private var bounds: ChatBrowseBounds { adjusted ?? ChatBrowseBounds(prior: prior) }
 
     private var remaining: Int { ChatBrowseGrant.maxTurns - other.reduce(0) { $0 + $1.turns } }
 
@@ -144,19 +150,11 @@ private struct ChatBrowseEditor: View {
         return result
     }
 
-    private func proposed(chat: Chat, pairs: [Pair]) -> ChatBrowseRange? {
-        guard let begin = first ?? prior?.firstUser ?? pairs.first?.user,
-              let end = last ?? prior?.lastReply ?? pairs.last?.reply,
-              let chosen = ChatBrowseSelection(chat: chat, firstUser: begin, lastReply: end, in: state),
-              chosen.turns <= remaining,
-              let range = ChatBrowseRange(chosen, in: state) else { return nil }
-        return range
-    }
-
     var body: some View {
         let current = state.chats.first { $0.id == (source ?? prior?.chat) }
         let pairs = current.map { self.pairs($0) } ?? []
-        let range = current.flatMap { proposed(chat: $0, pairs: pairs) }
+        let range = current.flatMap { bounds.proposed(in: $0, state: state, remaining: remaining) }
+        let issue = range?.sizeIssue(for: target, onlyChat: other.isEmpty)
         VStack(alignment: .leading, spacing: 10) {
             DesktopSectionHeader(ccText("Choose a chat and range", "选择聊天和范围"))
             Text(verbatim: ccText("Up to \(ChatBrowseGrant.maxChats) chats and \(ChatBrowseGrant.maxTurns) exchanges in total. You can select up to \(remaining) exchanges here.",
@@ -165,28 +163,39 @@ private struct ChatBrowseEditor: View {
                 .fixedSize(horizontal: false, vertical: true)
             DesktopPicker(L10n.text("Chat"), selection: Binding(
                 get: { source ?? prior?.chat },
-                set: { source = $0; first = nil; last = nil }
+                set: { source = $0; adjusted = nil }
             ), options: chats)
             .disabled(prior != nil)
             .accessibilityIdentifier("chat-browse-chat")
             if let current {
-                if let start = pairs.first, let end = pairs.last {
+                if !pairs.isEmpty {
+                    let empty = DesktopOption<UUID?>(nil, ccText("Choose a first exchange", "选择首轮"))
                     DesktopPicker(ccText("First exchange", "首轮"), selection: Binding(
-                        get: { first ?? prior?.firstUser ?? start.user }, set: { first = $0 }
-                    ), options: pairs.map { DesktopOption($0.user, $0.label) })
+                        get: { bounds.firstUser }, set: { adjusted = ChatBrowseBounds(startingAt: $0, in: current) }
+                    ), options: [empty] + pairs.map { DesktopOption(Optional($0.user), $0.label) })
                     .accessibilityIdentifier("chat-browse-first")
-                    DesktopPicker(ccText("Last exchange", "末轮"), selection: Binding(
-                        get: { last ?? prior?.lastReply ?? end.reply }, set: { last = $0 }
-                    ), options: pairs.map { DesktopOption($0.reply, $0.label) })
-                    .accessibilityIdentifier("chat-browse-last")
+                    if let first = pairs.firstIndex(where: { $0.user == bounds.firstUser }), let last = bounds.lastReply {
+                        DesktopPicker(ccText("Last exchange", "末轮"), selection: Binding(
+                            get: { last }, set: { value in
+                                var next = bounds
+                                next.lastReply = value
+                                adjusted = next
+                            }
+                        ), options: pairs[first...].prefix(remaining).map { DesktopOption($0.reply, $0.label) })
+                        .accessibilityIdentifier("chat-browse-last")
+                    }
                 }
                 if let range {
                     ChatBrowseSummary(range: range, destination: target.chatID)
-                    if current.id == target.chatID && target.route.kind == .chatGPT && other.isEmpty &&
-                        range.messages.contains(where: { $0.text.utf8.count > 4096 }) {
-                        Text(verbatim: ChatBrowseReview.unavailable).foregroundStyle(DesktopWarning())
+                    if let issue {
+                        Text(verbatim: issue).foregroundStyle(DesktopWarning())
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     ScrollView { ChatBrowseTranscript(range: range) }
+                } else if bounds.firstUser == nil && !pairs.isEmpty {
+                    Text(ccText("Choose the first exchange, then change the last exchange to include more.",
+                                "先选择首轮。如需更多问答，再调整末轮。"))
+                        .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 } else {
                     Text(ccText("Choose consecutive, complete text exchanges within the limit. Unavailable messages can’t be skipped.",
                                 "请选择限额内连续且完整的纯文字问答。范围内有不可用的消息时，请重新选段。"))
@@ -197,8 +206,8 @@ private struct ChatBrowseEditor: View {
             SettingsActions(alignment: .trailing) {
                 Button(L10n.text("Cancel")) { dismiss() }.keyboardShortcut(.cancelAction)
                 Button(prior == nil ? ccText("Add range", "加入选段") : ccText("Update range", "更新选段")) {
-                    if let range { use(range.selection) }
-                }.disabled(range == nil).buttonStyle(.desktopFlatProminent)
+                    if let range, issue == nil { use(range.selection) }
+                }.disabled(range == nil || issue != nil).buttonStyle(.desktopFlatProminent)
                     .accessibilityIdentifier("chat-browse-use")
             }
         }
@@ -213,7 +222,7 @@ private struct ChatBrowseSummary: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             let here = range.id == destination ? ccText("This chat · ", "本聊天 · ") : ""
-            Text(verbatim: here + range.chat.title).desktopUIFont(.body, weight: .semibold)
+            Text(verbatim: here + range.displayTitle).desktopUIFont(.body, weight: .semibold)
             Text(verbatim: range.location).foregroundStyle(DesktopSecondary())
             Text(verbatim: range.label).desktopUIFont(.callout)
         }
@@ -243,11 +252,6 @@ struct ChatBrowseReview: View {
     nonisolated static var stop: String {
         ccText("Stop the reply to end history access. Already sent text cannot be recalled.",
                "停止回复即可终止本次聊天记录访问。已发送的内容无法撤回。")
-    }
-
-    nonisolated static var unavailable: String {
-        ccText("Review the range. Each message can use up to 4,096 bytes when only this chat is selected for ChatGPT, or 20,000 bytes otherwise.",
-               "请检查选段。使用 ChatGPT 且只选本聊天时，每条消息最多 4,096 字节，其余情况最多 20,000 字节。")
     }
 
     var body: some View {

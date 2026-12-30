@@ -263,6 +263,7 @@ extension MessageLocationTests {
             if !single {
                 #expect(ranges[0].id != ranges[1].id)
                 #expect(ranges[0].chat.title == ranges[1].chat.title)
+                #expect(ranges[0].displayTitle != ranges[1].displayTitle)
                 #expect(ranges[1].location == "Design / Folding chairs")
             }
             #expect(!target.accepts(selection, in: initial))
@@ -339,14 +340,43 @@ extension MessageLocationTests {
         }
     }
 
+    @Test func chatBrowseOpensEmptyAndExtendsOnlyAfterSelection() throws {
+        var chat = Chat(title: "Range", role: .task)
+        chat.messages = [Message("One", role: .user), Message("A", role: .assistant),
+                         Message("Two", role: .user), Message("B", role: .assistant),
+                         Message("Three", role: .user), Message("C", role: .assistant)]
+        var state = AppState()
+        state.chats = [chat]
+        let fresh = ChatBrowseBounds(prior: nil)
+        #expect(fresh.proposed(in: chat, state: state, remaining: 3) == nil)
+        var edited = ChatBrowseBounds(startingAt: chat.messages[2].id, in: chat)
+        let single = try #require(edited.proposed(in: chat, state: state, remaining: 3))
+        #expect(single.selection.turns == 1 && single.selection.lastReply == chat.messages[3].id)
+        edited.lastReply = chat.messages[5].id
+        #expect(edited.proposed(in: chat, state: state, remaining: 1) == nil)
+        let extended = try #require(edited.proposed(in: chat, state: state, remaining: 2))
+        #expect(extended.selection.turns == 2)
+        let reopened = ChatBrowseBounds(prior: extended.selection)
+        #expect(reopened.proposed(in: chat, state: state, remaining: 2)?.selection == extended.selection)
+        let changed = ChatBrowseBounds(startingAt: chat.messages[0].id, in: chat)
+        #expect(changed.proposed(in: chat, state: state, remaining: 3)?.selection.turns == 1)
+    }
+
     @Test func chatBrowseReviewerIsDisclosedAndRechecked() async throws {
         try await withToolHost { workspace, peer, target, initial, offer, proofs in
-            let (options, _) = try browseFixture(workspace, peer, target, initial, offer)
+            let (options, choice) = try browseFixture(workspace, peer, target, initial, offer)
             let reviewer = ModelProfile(name: "Review", kind: .mlx, endpoint: "", model: "synthetic",
                                         downloadAvailable: true)
             workspace.state.models.append(reviewer)
             workspace.state.settings.reviewModelID = reviewer.id
             var approval = workspace.submissionApproval(for: peer.chat)
+            let stale = ChatAgentToolReview(original: "Example", approval: approval, target: target,
+                workspace: workspace, options: options, attached: false)
+            #expect(stale == nil)
+            let chats = try #require(choice.chatBrowse?.chats)
+            let refreshed = try #require(choice.selectingChats(chats, offer: offer, reviewer: reviewer.id))
+            #expect(refreshed.chatBrowse?.reviewer == reviewer.id)
+            workspace.turnSelections[peer.chat.id] = refreshed
             let review = try #require(ChatAgentToolReview(original: "Example", approval: approval, target: target,
                 workspace: workspace, options: options, attached: false))
             #expect(review.browseReviewer?.name == reviewer.name)
@@ -398,6 +428,13 @@ extension MessageLocationTests {
             let multi = ChatBrowseGrant(offer: offer, chats: [long, grant.chats[1]])
             let valid = target.reviewedChats(only, in: workspace.state) != nil
             #expect(valid == (kind == .openAI))
+            let range = try #require(ChatBrowseRange(long, in: workspace.state))
+            let issue = range.sizeIssue(for: target, onlyChat: true)
+            if kind == .chatGPT {
+                #expect(issue?.contains("2") == true)
+                #expect(issue?.contains("4,096") == true)
+            } else { #expect(issue == nil) }
+            #expect(range.sizeIssue(for: target, onlyChat: false) == nil)
             #expect(target.reviewedChats(multi, in: workspace.state) != nil)
         }
     }
