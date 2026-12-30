@@ -83,3 +83,19 @@ python3 -B "$T" respond --out "$D/live" --step 0 --request-sha256 "$REQUEST_HASH
 Repeat for each new request. Steps start at zero. Each accepts one raw assistant string bound to its request digest. The ceiling is six actions followed by one answer. Only the injected assistant's response text should be provided. Scripted usage is 11 input and 7 output tokens per frame. Hand-entered usage is supplied by the reviewer.
 
 The script verifies all captured request and proposal digests. A successful process can record an intentional rejection. In `result.json`, check `stage`, `status`, `rejection`, `tasks`, ordered provider calls and received counts. `actions` records calls reaching the provider fixtures, including denied or failed attempts. Verify actual passages in the following request and final `answer` and `peerAnswer` separately. The fake actions establish plumbing and authorization behavior only.
+
+## Explicit integration controls
+
+These two Swift tests are independent of `run`, require separate opt-ins and use fixed simulated subscription replies. Neither accepts a case file, model text, custom commands or a URL from the reviewer. Run from the matching isolated package root. The terminal helper requires the matching `AidesServer` executable alongside the build's test bundle.
+
+The **terminal control** starts a real session in a fresh temporary directory. Only a fixed shell string using `printf` and `read` is accepted. The input is fixed to `teal` and a newline. The test checks for the returned marker in the next model requests and stops the session.
+
+```sh
+AIDES_AGENT_TOOL_PTY=fixed /Users/yijiang/Desktop/aides/with-aides-lock swift test --disable-automatic-resolution --filter AgentToolReplayTests/fixedTerminal
+```
+
+The **public page control** makes a real HTTPS request. Run only when access to [example.org](https://example.org/) has been authorized. It permits one initial `open_url` on that fixed URL, no search, no further pages and no terminal. It checks that the example text reaches the simulated receiver and that the final reply includes the source.
+
+```sh
+AIDES_AGENT_TOOL_PUBLIC=example.org /Users/yijiang/Desktop/aides/with-aides-lock swift test --disable-automatic-resolution --filter AgentToolReplayTests/fixedPublicExample
+```

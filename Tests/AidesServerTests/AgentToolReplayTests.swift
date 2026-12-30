@@ -48,7 +48,27 @@ struct AgentToolReplayTests {
         var terminalClosed = false
     }
 
+    // Not Decodable or part of Story. Only the two explicit integration
+    // controls below can select a real adapter, never the replay CLI.
+    private enum Fixed: Sendable { case shell, page }
+
     private actor Tools: WebAccess, TerminalAccess {
+        static let publicExample = "https://example.org/"
+        static let command = #"printf 'PTY-%s\n' READY; IFS= read -r colour && printf 'PTY-VALUE:%s\n' "$colour"; IFS= read -r stop"#
+        static let reply = "teal\n"
+        private let fixed: Fixed?
+        private let terminal: (any TerminalAccess)?
+        private var written = false
+
+        init(fixed: Fixed?, directory: URL) throws {
+            self.fixed = fixed
+            if fixed == .shell {
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                        attributes: [.posixPermissions: 0o700])
+                terminal = HostTerminal(directory: directory)
+            } else { terminal = nil }
+        }
+
         static let url = "https://example.org/synthetic"
         static let first = "PAGE-A: indigo."
         static let last = "PAGE-B: ochre."
@@ -59,11 +79,18 @@ struct AgentToolReplayTests {
 
         func search(query: String) throws -> [WebHit] {
             actions.append("search_web")
+            guard fixed == nil else { throw WebAccessError.denied }
             return [.init(title: "Palette", url: Self.url, snippet: "SNIPPET-A: two colours.")]
         }
 
-        func open(url: String, offset: Int) throws -> WebPage {
+        func open(url: String, offset: Int) async throws -> WebPage {
             actions.append("open_url")
+            if let fixed {
+                guard fixed == .page, !opened, offset == 0, url.utf8.elementsEqual(Self.publicExample.utf8)
+                else { throw WebAccessError.denied }
+                opened = true
+                return try await PublicWebClient().open(url: Self.publicExample, offset: 0)
+            }
             guard url == Self.url else { throw WebAccessError.denied }
             let next = Self.first.utf8.count
             guard offset == 0 || (opened && offset == next) else { throw WebAccessError.invalidOffset }
@@ -72,35 +99,53 @@ struct AgentToolReplayTests {
                          nextOffset: offset == 0 ? next : nil)
         }
 
-        func start(command: String) throws -> TerminalFrame {
+        func start(command: String) async throws -> TerminalFrame {
             actions.append("terminal_start")
             guard id == nil, !closed else { throw TerminalAccessError.busy }
+            if let fixed {
+                guard fixed == .shell, let terminal, actions.count == 1,
+                      command.utf8.elementsEqual(Self.command.utf8) else { throw TerminalAccessError.invalid }
+                let frame = try await terminal.start(command: Self.command)
+                id = frame.id
+                return frame
+            }
             let key = UUID()
             id = key
             return .init(id: key, text: "FAKE-READY\n", running: true, exitCode: nil, truncated: false)
         }
 
-        func read(id: UUID) throws -> TerminalFrame {
+        func read(id: UUID) async throws -> TerminalFrame {
             actions.append("terminal_read")
             guard self.id == id else { throw TerminalAccessError.missing }
+            if let terminal { return try await terminal.read(id: id) }
             return .init(id: id, text: "FAKE-WAITING\n", running: true, exitCode: nil, truncated: false)
         }
 
-        func write(id: UUID, input: String) throws -> TerminalFrame {
+        func write(id: UUID, input: String) async throws -> TerminalFrame {
             actions.append("terminal_write")
             guard self.id == id else { throw TerminalAccessError.missing }
+            if let terminal {
+                guard !written, input.utf8.elementsEqual(Self.reply.utf8) else { throw TerminalAccessError.invalid }
+                written = true
+                return try await terminal.write(id: id, input: Self.reply)
+            }
             self.id = nil
             return .init(id: id, text: "FAKE-RECEIVED: " + input, running: false, exitCode: 0, truncated: false)
         }
 
-        func stop(id: UUID) throws -> TerminalFrame {
+        func stop(id: UUID) async throws -> TerminalFrame {
             actions.append("terminal_stop")
             guard self.id == id else { throw TerminalAccessError.missing }
             self.id = nil
+            if let terminal { return try await terminal.stop(id: id) }
             return .init(id: id, text: "FAKE-STOPPED", running: false, exitCode: nil, truncated: false)
         }
 
-        func close() { id = nil; closed = true }
+        func close() async {
+            id = nil
+            closed = true
+            await terminal?.close()
+        }
     }
 
     private actor Receiver {
@@ -202,12 +247,12 @@ struct AgentToolReplayTests {
         return decisions
     }
 
-    private func run(_ story: Story, folder: URL) async throws -> Report {
+    private func run(_ story: Story, folder: URL, fixed: Fixed? = nil) async throws -> Report {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let io = ProbeExchange(folder: folder, scripts: story.scripts)
         let receiver = Receiver(io)
-        let tools = Tools()
+        let tools = try Tools(fixed: fixed, directory: root.appending(path: "shell"))
         var report = Report()
         let host = try AidesServer.Host(environment: ["AIDES_DATA_DIR": root.appending(path: "workspace").path,
             "AIDES_MODEL_CACHE_DIR": root.appending(path: "cache").path], deviceDescription: .init(family: .mini))
@@ -278,6 +323,8 @@ struct AgentToolReplayTests {
             guard story.route == .local else { throw Invalid.transport }
             return try await receiver.local(request)
         }) { await runtime.run() }
+        let terminalClosed = await tools.closed
+        if fixed == .shell && !terminalClosed { await tools.close() }
         review.cancel()
         await receiver.onProposal(nil)
         report.reviews = try await review.value
@@ -293,7 +340,7 @@ struct AgentToolReplayTests {
         report.phases = progress.events.map { $0.phase.rawValue }
         report.frames = await receiver.frames
         report.actions = await tools.actions
-        report.terminalClosed = await tools.closed
+        report.terminalClosed = terminalClosed
         report.calls = calls.map { $0.purpose.rawValue }
         report.received = calls.filter { $0.receivedAt != nil }.count
         report.inputTokens = calls.reduce(0) { $0 + ($1.inputTokens ?? 0) }
@@ -315,11 +362,13 @@ struct AgentToolReplayTests {
         return report
     }
 
-    private func check(_ story: Story, _ verify: (Report, [String]) throws -> Void) async throws {
+    private func check(_ story: Story, fixed: Fixed? = nil,
+                       _ verify: (Report, [String]) throws -> Void) async throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: folder) }
-        let report = try await run(story, folder: folder)
+        let report = try await run(story, folder: folder, fixed: fixed)
         let wire = ProbeExchange(folder: folder, scripts: nil)
         let bodies = try report.frames.indices.map { try String(contentsOf: wire.file($0, "request"), encoding: .utf8) }
         try verify(report, bodies)
@@ -443,6 +492,40 @@ struct AgentToolReplayTests {
             #expect(result.reviews.allSatisfy { $0.allow == allow })
             #expect(result.actions == ["terminal_start", "terminal_stop"] + (allow ? reviewed : []))
             if allow { #expect(result.stage == "complete") }
+        }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_AGENT_TOOL_PTY"] == "fixed"))
+    func fixedTerminal() async throws {
+        let action = try JSONEncoder().encode(["action": "terminal_start", "command": Tools.command])
+        let story = Story(route: .subscription, ask: "Run the fixed interactive terminal check.",
+            web: false, terminal: true, scripts: [
+                String(decoding: action, as: UTF8.self),
+                #"{"action":"terminal_write","session":"T1","input":"teal\n"}"#,
+                #"{"action":"terminal_read","session":"T1"}"#,
+                #"{"action":"terminal_stop","session":"T1"}"#,
+                "Checked teal."])
+        try await check(story, fixed: .shell) { result, bodies in
+            try #require(result.stage == "complete" && bodies.count == 5)
+            #expect(result.actions == ["terminal_start", "terminal_write", "terminal_read", "terminal_stop"])
+            #expect(result.terminalClosed)
+            #expect(bodies.dropFirst().contains { $0.contains("PTY-READY") })
+            #expect(bodies.dropFirst(2).contains { $0.contains("PTY-VALUE:teal") })
+        }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_AGENT_TOOL_PUBLIC"] == "example.org"))
+    func fixedPublicExample() async throws {
+        let story = Story(route: .subscription, ask: "Open https://example.org/ and identify this page.",
+            web: true, terminal: false, scripts: [
+                #"{"action":"open_url","url":"https://example.org/","offset":0}"#,
+                "Example Domain."])
+        try await check(story, fixed: .page) { result, bodies in
+            try #require(result.stage == "complete" && bodies.count == 2)
+            #expect(result.actions == ["open_url"])
+            #expect(!bodies[0].contains("Example Domain") && bodies[1].contains("Example Domain"))
+            #expect(result.answer?.contains("](https://example.org") == true)
+            #expect(result.answer == result.peerAnswer)
         }
     }
 
