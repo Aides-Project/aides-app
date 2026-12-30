@@ -10,13 +10,15 @@ package struct ResponseFunctionCall: Sendable {
 }
 
 package struct ResponseFunctions: Sendable {
+    private let extendedTerminal: Bool
     private let tools: [ComponentJSON]
     private let replay: [Int: ResponseFunctionCall]
     #if DEBUG
     package var syntheticDeviceCitation: String?
     #endif
 
-    package init(tools: [ComponentJSON], replay: [Int: ResponseFunctionCall]) {
+    package init(tools: [ComponentJSON], replay: [Int: ResponseFunctionCall], extendedTerminal: Bool = false) {
+        self.extendedTerminal = extendedTerminal
         self.tools = tools
         self.replay = replay
     }
@@ -92,7 +94,9 @@ package struct ResponseFunctions: Sendable {
                       item["content"] == nil, item["text"] == nil, item["role"] == nil,
                       let name = item["name"]?.stringValue, tools.contains(where: { $0["name"]?.stringValue == name }),
                       let id = item["call_id"]?.stringValue, id.wholeMatch(of: /[a-zA-Z0-9_-]{1,128}/) != nil,
-                      let arguments = item["arguments"]?.stringValue, arguments.utf8.count <= 4096 else { throw invalid }
+                      let arguments = item["arguments"]?.stringValue, arguments.utf8.count <=
+                        (extendedTerminal && (name == "terminal_start" || name == "terminal_write") ? 32 * 1024 : 4096)
+                else { throw invalid }
                 call = .init(id: id, name: name, arguments: arguments)
             default: throw invalid
             }

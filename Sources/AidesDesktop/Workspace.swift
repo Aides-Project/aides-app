@@ -1463,8 +1463,11 @@ final class Workspace {
             source: input.selection == nil ? nil : source)
         do {
             let action: ChatRoutes.Action
-            if agentTools != nil { action = input.selection?.chatBrowse == nil ? .agentTools : .browse }
-            else if comparison != nil { action = .comparison }
+            if agentTools != nil {
+                if input.selection?.chatBrowse != nil { action = .browse }
+                else if input.selection?.agentTools?.terminalVersion == 2 { action = .agentTerminal }
+                else { action = .agentTools }
+            } else if comparison != nil { action = .comparison }
             else if shared != nil { action = .shared }
             else if let localSolo { action = localSolo }
             else if input.selection?.messageOnly == true { action = .messageOnly }

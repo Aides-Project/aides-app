@@ -267,6 +267,12 @@ private func registerChatRoutes(_ api: RoutesBuilder, service: AidesService) {
         let input = try chatSubmission(request)
         return try await json(service.message(in: id(request), input: input, deviceID: device, browseRoute: true))
     }
+    api.on(.POST, ":id", "agent-terminal-v2", body: .collect(maxSize: "768kb")) { request in
+        let device = try await service.authenticatedDevice(request)
+        let input = try chatSubmission(request)
+        return try await json(service.message(in: id(request), input: input, deviceID: device,
+                                              agentToolRoute: true, terminalVersion: 2))
+    }
     api.on(.POST, ":id", "agent-tools-v1", body: .collect(maxSize: "768kb")) { request in
         let device = try await service.authenticatedDevice(request)
         let input = try chatSubmission(request)

@@ -77,8 +77,8 @@ struct DispatchPolicy: Sendable {
                       (plan.input.responseFunctions != nil) == (model.kind == .openAI)
                 else { throw ObsoleteAttempt() }
                 try browseCheck(state, committingBrowseReply)
-            } else if let pin = state.context.requests[claim.run.id], pin.selection?.agentTools != nil {
-                guard let step = agentToolStep, (0...AgentToolLoop.maxSteps).contains(step), plan.trace.restricted,
+            } else if let pin = state.context.requests[claim.run.id], let tools = pin.selection?.agentTools {
+                guard tools.validToolVersion, let step = agentToolStep, (0...tools.maxSteps).contains(step), plan.trace.restricted,
                       plan.input.history.isEmpty, plan.input.excerpts.isEmpty, plan.input.preference == nil,
                       plan.input.attachments.isEmpty, plan.input.userUpdates.isEmpty,
                       plan.input.blocks.allSatisfy({ $0.kind == .progress }),

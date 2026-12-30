@@ -24,6 +24,18 @@ extension ChatTurnTarget {
     }
 }
 
+extension AgentToolGrant {
+    // Only an explicit host offer of v2 can raise this turn's terminal budget.
+    // A web-only choice always retains the original tool wire format.
+    static func desktopTerminalVersion(enabled: Bool, advertised: Int?) -> Int? {
+        enabled && advertised == 2 ? 2 : nil
+    }
+
+    func matchesTerminalOffer(_ options: ContextOptions) -> Bool {
+        terminalVersion == Self.desktopTerminalVersion(enabled: terminal, advertised: options.agentTerminalVersion)
+    }
+}
+
 extension TurnSelection {
     func validHostToolScope(for target: ChatTurnTarget, in state: AppState) -> Bool {
         if let chatBrowse {
@@ -39,16 +51,21 @@ extension TurnSelection {
                   grant.offer == target.verifiedChatBrowse(in: workspace, options: options) else { return nil }
             return grant.offer
         }
-        guard let grant = agentTools, permitsAgentTools,
+        guard let grant = agentTools, permitsAgentTools, grant.matchesTerminalOffer(options),
               grant.offer == target.verifiedAgentTools(in: workspace, options: options) else { return nil }
         return grant.offer
     }
 
-    mutating func chooseAgentTools(_ offer: AgentToolOffer, web: Bool, terminal: Bool) {
+    mutating func chooseAgentTools(_ offer: AgentToolOffer, web: Bool, terminal: Bool,
+                                   advertisedTerminalVersion: Int? = nil) {
         guard chatBrowse == nil else { return }
         guard web || terminal else { agentTools = nil; return }
         var next = self
-        next.agentTools = AgentToolGrant(offer: offer, web: web, terminal: terminal)
+        if let version = AgentToolGrant.desktopTerminalVersion(enabled: terminal, advertised: advertisedTerminalVersion) {
+            next.agentTools = AgentToolGrant(offer: offer, web: web, terminal: terminal, terminalVersion: version)
+        } else {
+            next.agentTools = AgentToolGrant(offer: offer, web: web, terminal: terminal)
+        }
         if next.permitsAgentTools { self = next }
     }
 }

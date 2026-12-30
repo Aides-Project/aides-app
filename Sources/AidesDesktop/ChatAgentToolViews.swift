@@ -20,11 +20,6 @@ private enum ToolNotice {
                "本机模型可使用这台 Mac 的终端。如果要求禁止联网，就不能启用完整终端。")
     }
 
-    static var budget: String {
-        ccText("A direct reply uses one model request. The model may take up to 6 tool steps and 7 requests in total, including the reply. Local review is separate.",
-               "直接回复只需 1 次模型请求。模型最多可使用工具 6 步，含最终答复共计最多 7 次模型请求。本机复核另计。")
-    }
-
     static var both: String {
         ccText("After visiting the web, each terminal command or input needs your approval. After using the terminal, each web request needs your approval.",
                "访问网页或搜索后，每条终端命令或输入都要再经你确认。使用终端后，每次网页请求也要单独确认。")
@@ -54,11 +49,31 @@ private enum ToolNotice {
 
 extension AgentToolGrant {
     var desktopLabel: String { ToolNotice.label(web: web, terminal: terminal) }
+
+    var desktopBudget: String {
+        ccText("Up to \(maxSteps) tool steps in total. Up to \(maxSteps + 1) model requests including the reply. Local review is separate.",
+               "工具合计最多 \(maxSteps) 步。含最终答复，最多请求模型 \(maxSteps + 1) 次。本机复核另计。")
+    }
+
+    var desktopSession: String? {
+        guard terminal else { return nil }
+        return ccText("Each wait for terminal output counts as one step. When this task finishes or stops, active terminal sessions close and won’t reopen automatically.",
+                      "每次等待终端输出计 1 步。任务结束或停止时，系统会关闭本次终端会话，不会自动重开。")
+    }
+
+    var desktopTerminalNotice: String? {
+        guard let desktopSession else { return nil }
+        let steps = web
+            ? ccText("Web and terminal share a limit of \(maxSteps) steps. ", "网页和终端合计最多 \(maxSteps) 步。")
+            : ccText("Up to \(maxSteps) tool steps for this message. ", "本次最多使用工具 \(maxSteps) 步。")
+        return steps + desktopSession
+    }
 }
 
 /// This form only stages the choice. It cannot issue a proof or submit a message.
 struct ChatAgentToolSection: View {
     let offer: AgentToolOffer
+    let terminalVersion: Int?
     let host: String
     let compatible: Bool
     @Binding var selection: TurnSelection
@@ -70,7 +85,9 @@ struct ChatAgentToolSection: View {
         Section {
             SettingsDetail(ccText("This Mac", "这台 Mac"), value: host + " · " + offer.account)
             Toggle(ToolNotice.web, isOn: Binding(
-                get: { web }, set: { selection.chooseAgentTools(offer, web: $0, terminal: terminal) }
+                get: { web }, set: {
+                    selection.chooseAgentTools(offer, web: $0, terminal: terminal, advertisedTerminalVersion: terminalVersion)
+                }
             ))
             .disabled(!compatible && !web)
             .accessibilityIdentifier("chat-agent-web")
@@ -78,16 +95,22 @@ struct ChatAgentToolSection: View {
                 .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                 .fixedSize(horizontal: false, vertical: true)
             Toggle(ToolNotice.terminal, isOn: Binding(
-                get: { terminal }, set: { selection.chooseAgentTools(offer, web: web, terminal: $0) }
+                get: { terminal }, set: {
+                    selection.chooseAgentTools(offer, web: web, terminal: $0, advertisedTerminalVersion: terminalVersion)
+                }
             ))
             .disabled(!compatible && !terminal)
             .accessibilityIdentifier("chat-agent-terminal")
             Text(verbatim: ToolNotice.shell)
                 .desktopUIFont(.caption).foregroundStyle(DesktopWarning())
                 .fixedSize(horizontal: false, vertical: true)
-            if terminal {
+            if let notice = selection.agentTools?.desktopTerminalNotice {
                 Text(verbatim: ToolNotice.offline).desktopUIFont(.caption)
                     .foregroundStyle(DesktopSecondary()).fixedSize(horizontal: false, vertical: true)
+                Text(verbatim: notice)
+                    .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("chat-agent-terminal-limit")
             }
             if !compatible {
                 Text(verbatim: ChatAgentToolReview.incompatible)
@@ -162,8 +185,13 @@ struct ChatAgentToolReviewSheet: View {
                         if tools.web && tools.terminal {
                             Text(verbatim: ToolNotice.both).desktopUIFont(.callout)
                         }
-                        Text(verbatim: ToolNotice.budget)
+                        Text(verbatim: tools.desktopBudget)
                             .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                            .accessibilityIdentifier("chat-agent-tool-budget")
+                        if let session = tools.desktopSession {
+                            Text(verbatim: session).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                                .accessibilityIdentifier("chat-agent-terminal-session")
+                        }
                         Text(verbatim: ccText("Message", "本条消息")).desktopUIFont(.callout, weight: .semibold)
                         message
                     }

@@ -112,7 +112,8 @@ struct ChatContextPicker: View {
             else { return false }
         }
         if let grant = selection.agentTools {
-            guard toolChoiceCompatible, toolOffer(options) == grant.offer else { return false }
+            guard toolChoiceCompatible, toolOffer(options) == grant.offer,
+                  grant.matchesTerminalOffer(options) else { return false }
         }
         return !workspace.hasRetiredName(in: chat.id) && selection.preferredName == nil &&
             (!selection.limitedToMessage || workspace.canUseMessageOnly(in: chat.id, attached: attached)) &&
@@ -369,7 +370,8 @@ struct ChatContextPicker: View {
                                 workspace.draftApprovals[chat.id] == nil, selection: $selection)
                     }
                     if selection.chatBrowse == nil, let offer = toolOffer(options) {
-                        ChatAgentToolSection(offer: offer, host: workspace.deviceName,
+                        ChatAgentToolSection(offer: offer, terminalVersion: options.agentTerminalVersion,
+                                             host: workspace.deviceName,
                                              compatible: toolChoiceCompatible, selection: $selection)
                     }
                     if !selection.stagesHostTools && (selection.reviewedInterval != nil || choosingInterval ||
@@ -598,7 +600,8 @@ struct ChatContextPicker: View {
                         error = ChatAgentToolReview.changed
                         return
                     }
-                    if let grant = old.agentTools, toolOffer(payload) != grant.offer {
+                    if let grant = old.agentTools,
+                       toolOffer(payload) != grant.offer || !grant.matchesTerminalOffer(payload) {
                         error = ChatAgentToolReview.changed
                         return
                     }

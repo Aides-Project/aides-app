@@ -185,10 +185,10 @@ extension ServerState {
                     (purpose == .review ? LookupLimits.callsPerRun + 1 : maxCount)
             else { throw StorageError(ChatBrowseAccess.notice) }
         }
-        if context.requests[claim.run.id]?.selection?.agentTools != nil {
+        if let tools = context.requests[claim.run.id]?.selection?.agentTools {
             let reviewingTool = purpose == .review && reviewing == .reply && modelID == claim.reviewModelID
-            guard subagent == nil, reviewingTool || (purpose == .reply && reviewing == nil && modelID == claim.run.modelID),
-                  context.calls.values.lazy.filter({ $0.taskID == claim.run.id && $0.purpose == purpose }).count <= AgentToolLoop.maxSteps
+            guard tools.validToolVersion, subagent == nil, reviewingTool || (purpose == .reply && reviewing == nil && modelID == claim.run.modelID),
+                  context.calls.values.lazy.filter({ $0.taskID == claim.run.id && $0.purpose == purpose }).count <= tools.maxSteps
             else { throw StorageError("The one-message tool budget was reached.") }
         }
         if context.requests[claim.run.id]?.usesPreferredName == true {

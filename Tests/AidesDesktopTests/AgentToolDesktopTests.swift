@@ -219,6 +219,111 @@ extension MessageLocationTests {
         }
     }
 
+    enum TerminalOffer: CaseIterable {
+        case supported, both, webOnly, legacy, future
+    }
+
+    @Test(arguments: [ProviderKind.openAI, .chatGPT, .mlx], TerminalOffer.allCases)
+    func agentToolTerminalVersion(_ kind: ProviderKind, example: TerminalOffer) async throws {
+        try await withToolHost(kind) { workspace, peer, target, initial, offer, proofs in
+            var options = initial
+            switch example {
+            case .supported, .both, .webOnly: options.agentTerminalVersion = 2
+            case .legacy: options.agentTerminalVersion = nil
+            case .future: options.agentTerminalVersion = 3
+            }
+            peer.contextOptions = options
+            let versioned = example == .supported || example == .both
+            let web = example == .webOnly || example == .both
+            let terminal = example != .webOnly
+            var choice = target.initialSelection(options.revision)
+            choice.chooseAgentTools(offer, web: web, terminal: terminal, advertisedTerminalVersion: options.agentTerminalVersion)
+            let grant = try #require(choice.agentTools)
+            #expect(grant.terminalVersion == (versioned ? 2 : nil))
+            #expect(grant.maxSteps == (versioned ? 24 : 6))
+            #expect(grant.desktopBudget.contains(versioned ? "24" : "6"))
+            #expect(grant.desktopBudget.contains(versioned ? "25" : "7"))
+            #expect((grant.desktopSession != nil) == terminal)
+            #expect((grant.desktopTerminalNotice != nil) == terminal)
+            if terminal {
+                let notice = try #require(grant.desktopTerminalNotice)
+                #expect(notice.contains(versioned ? "24" : "6"))
+            }
+            #expect(target.accepts(choice, in: options))
+            let id = peer.chat.id
+            workspace.turnSelections[id] = choice
+            let approval = try reviewed("Example", in: workspace, peer: peer, target: target, options: options)
+            let sent = await workspace.send("Example", in: id, modelID: peer.model.id,
+                                            approveCloud: !kind.isLocal, approval: approval)
+            try #require(sent)
+            let action = versioned ? "/agent-terminal-v2" : "/agent-tools-v1"
+            #expect(peer.initialPaths == ["/api/v1/chats/" + id.uuidString + action])
+            #expect(proofs.calls.count == 1)
+            struct Wire: Decodable { let selection: TurnSelection; let agentToolProof: String }
+            let data = try #require(peer.initialBodies.first)
+            let body = try AppJSON.decoder().decode(Wire.self, from: data)
+            #expect(body.selection.agentTools == grant && body.agentToolProof == proofs.value)
+            #expect(String(decoding: data, as: UTF8.self).contains("terminalVersion") == versioned)
+        }
+    }
+
+    enum TerminalChange: CaseIterable { case downgrade, upgrade, unfamiliar, staleChoice, missingRoute, lostReceipt }
+
+    @Test(arguments: TerminalChange.allCases)
+    func agentToolNoTerminalFallback(_ change: TerminalChange) async throws {
+        try await withToolHost { workspace, peer, target, initial, offer, proofs in
+            var options = initial
+            if change != .upgrade { options.agentTerminalVersion = 2 }
+            peer.contextOptions = options
+            let id = peer.chat.id
+            var choice = target.initialSelection(options.revision)
+            choice.chooseAgentTools(offer, web: true, terminal: true, advertisedTerminalVersion: options.agentTerminalVersion)
+            workspace.turnSelections[id] = choice
+            let approval = try reviewed("Example", in: workspace, peer: peer, target: target, options: options)
+            switch change {
+            case .downgrade: peer.contextOptions?.agentTerminalVersion = nil
+            case .upgrade: peer.contextOptions?.agentTerminalVersion = 2
+            case .unfamiliar: peer.contextOptions?.agentTerminalVersion = 3
+            case .staleChoice:
+                proofs.beforeReply = {
+                    workspace.turnSelections[id]?.chooseAgentTools(offer, web: true, terminal: false,
+                                                                    advertisedTerminalVersion: 2)
+                }
+            case .missingRoute: peer.missingTerminalRoute = true
+            case .lostReceipt: peer.loseAcknowledgement = true
+            }
+            let sent = await workspace.send("Example", in: id, modelID: peer.model.id, approveCloud: true, approval: approval)
+            #expect(sent == (change == .lostReceipt))
+            let submitted = change == .missingRoute || change == .lostReceipt
+            let expected = submitted ? ["/api/v1/chats/" + id.uuidString + "/agent-terminal-v2"] : []
+            #expect(peer.initialPaths == expected)
+            #expect(proofs.calls.count == (submitted || change == .staleChoice ? 1 : 0))
+            if !sent { #expect(workspace.turnSelections[id] != nil) }
+            if change == .missingRoute { #expect(workspace.error == ChatAgentToolReview.unsupported) }
+        }
+    }
+
+    @Test func agentToolTerminalToggleClearsVersionAndRejectsMalformedGrant() async throws {
+        try await withToolHost { _, _, target, initial, offer, _ in
+            var options = initial
+            options.agentTerminalVersion = 2
+            var choice = target.initialSelection(options.revision)
+            choice.chooseAgentTools(offer, web: false, terminal: true, advertisedTerminalVersion: 2)
+            choice.chooseAgentTools(offer, web: true, terminal: true, advertisedTerminalVersion: 2)
+            #expect(choice.agentTools?.terminalVersion == 2)
+            choice.chooseAgentTools(offer, web: true, terminal: false, advertisedTerminalVersion: 2)
+            #expect(choice.agentTools?.terminalVersion == nil && choice.agentTools?.web == true)
+            #expect(target.accepts(choice, in: options) && target.accepts(choice, in: initial))
+            choice.chooseAgentTools(offer, web: false, terminal: false, advertisedTerminalVersion: 2)
+            #expect(!choice.hasChoices)
+            choice.agentTools = AgentToolGrant(offer: offer, web: true, terminal: false, terminalVersion: 2)
+            #expect(!target.accepts(choice, in: options))
+            choice.agentTools = AgentToolGrant(offer: offer, web: false, terminal: true, terminalVersion: 3)
+            #expect(!target.accepts(choice, in: options))
+            #expect(!target.accepts(choice, in: initial))
+        }
+    }
+
     private func browseFixture(_ workspace: Workspace, _ peer: FollowWindowPeer, _ target: ChatTurnTarget,
                                _ initial: ContextOptions, _ offer: AgentToolOffer,
                                single: Bool = false) throws -> (ContextOptions, TurnSelection) {

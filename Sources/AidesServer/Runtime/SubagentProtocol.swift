@@ -6,8 +6,8 @@ import Foundation
 enum SubagentProtocol {
     struct Invalid: Error {}
 
-    static func object(_ text: String, unsignedIntegersOnly: Bool = false) throws -> [String: CJ] {
-        guard text.utf8.count <= 4096,
+    static func object(_ text: String, unsignedIntegersOnly: Bool = false, byteLimit: Int = 4096) throws -> [String: CJ] {
+        guard text.utf8.count <= byteLimit,
               let fields = try? ComponentJSONDocument.decode(Data(text.utf8), path: "agent", maxDepth: 6,
                                 unsignedIntegersOnly: unsignedIntegersOnly).objectValue
         else { throw Invalid() }

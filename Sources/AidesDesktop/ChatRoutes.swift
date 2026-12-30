@@ -39,6 +39,7 @@ enum ChatRoutes: String {
         case comparison = "comparison-v2"
         case shared = "shared-checks"
         case agentTools = "agent-tools-v1"
+        case agentTerminal = "agent-terminal-v2"
         case browse = "browse-reply"
         case localReply = "local-reply"
         case followUp = "follow-ups"
