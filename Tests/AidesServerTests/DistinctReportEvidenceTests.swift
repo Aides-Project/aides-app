@@ -17,24 +17,54 @@ struct DistinctReportEvidenceTests {
         let dry = header + "The dry trial passed."
         let first = try await chat.reply("What happened in damp weather?", answer: wet)
         let second = try await chat.reply("What happened in sunshine?", answer: dry)
+        let expected = [first.claim.run.id, second.claim.run.id]
+        let question = "Compare both outcomes for the canopy latch inspection."
+        var selection: TurnSelection?
         if rolled {
             for n in 1...6 {
                 try await chat.reply("Sketch \(n)", answer: String(repeating: "Green grass. ", count: 360))
             }
+            let ordinary = try await chat.reply(question, peer: true, answer: "Which two reports?")
+            let body = try ordinary.plan.input.reviewableText()
+            #expect(!body.contains(wet) && !body.contains(dry))
+            #expect(ordinary.plan.verifiedIDs.isEmpty && ordinary.plan.dependencies.lookup.isEmpty)
+
+            // The same words cannot retrieve old reports. The peer picks both
+            // original replies from the signed results, in reverse order.
+            let state = await f.service.store.snapshot()
+            let draft = OptionsRequest(f.chat)
+            let search = WorkspaceSearchRequest(workspace: try #require(state.workspaceID), draft: draft,
+                                                query: "SP34", kind: .message)
+            let hits = try await OperationGateway(registry: chat.registry).searchWorkspace(
+                search, caller: .page(device: f.peer, draft: draft), in: state)
+            let picks = try expected.reversed().map { id in
+                try #require(hits.hits.first { $0.source.chat == f.chat.id && $0.source.id == id }?.source)
+            }
+            var choice = TurnSelection(revision: state.contextRevision ?? 0)
+            choice.modelID = f.model.id
+            choice.workspaceSources = picks
+            selection = choice
         }
-        let claim = try await chat.submit("Compare both outcomes for the canopy latch inspection.", peer: true)
+        let claim = try await chat.submit(question, peer: true, selection: selection)
         let plan = try await chat.plan(claim)
-        let expected = [first.claim.run.id, second.claim.run.id]
-        let sent = plan.trace.sources.filter { $0.kind == .history }.map(\.location.id)
+        let sent = plan.trace.sources.compactMap { $0.location.workspaceSource?.id }
             + plan.input.history.compactMap(\.sourceMessageID)
         #expect(sent.filter(expected.contains) == expected)
         let body = try plan.input.reviewableText()
         #expect(body.contains(wet) && body.contains(dry))
-        #expect(plan.verifiedIDs.isEmpty)
+        #expect(plan.verifiedIDs == (rolled ? Set(expected) : []))
+        #expect(plan.dependencies.lookup.isEmpty && plan.fittedReads == nil)
+        let policy = DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry)
+        var live = await f.service.store.snapshot()
+        try policy.validate(live)
+        if rolled {
+            try live.editMemory(.init(live.contextRevision ?? 0, .exclude(first.claim.run.id, true)), device: f.owner)
+            #expect(throws: ApprovalExpired.self) { try policy.validate(live) }
+        }
     }
 
     @Test(arguments: [false, true])
-    func anAuditOfRepeatedOldRepliesIsDifferentFromACurrentStatusPoll(_ audit: Bool) async throws {
+    func auditAndStatusQuestionsPreserveTheSameOriginalRepliesAndUpdate(_ audit: Bool) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let chat = ContinuityConversation(fixture: f)
@@ -47,12 +77,12 @@ struct DistinctReportEvidenceTests {
                              : "What is the latest harbor beacon code?"
         let result = try await chat.reply(question, peer: true)
         let replies = result.plan.input.history.filter { $0.role == .assistant && $0.text == report }
-        if audit {
-            #expect(replies.compactMap(\.sourceMessageID) == [first.claim.run.id, second.claim.run.id])
-        } else {
-            #expect(replies.count <= 1)
-            #expect(result.plan.input.history.contains { $0.sourceMessageID == update.claim.origin })
-        }
+        #expect(replies.compactMap(\.sourceMessageID) == [first.claim.run.id, second.claim.run.id])
+        #expect(result.plan.input.history.compactMap(\.sourceMessageID) == [
+            first.claim.origin, first.claim.run.id, second.claim.origin, second.claim.run.id,
+            update.claim.origin, update.claim.run.id
+        ])
+        #expect(result.plan.verifiedIDs.isEmpty && result.plan.fittedReads == nil)
     }
 
     @Test func aFreshUserConfirmationCanAgreeWithARepeatedOldAnswer() async throws {
