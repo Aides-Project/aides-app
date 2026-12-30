@@ -56,6 +56,69 @@ struct EcoN16WorldBankTests {
         ])
     }
 
+    @Test func growthUsesTheCatalogUnitWithoutInferringABaseYear() async throws {
+        let indicator = "NY.GDP.MKTP.KD.ZG"
+        let descriptor = #"[{"page":1,"pages":1,"total":1,"per_page":"50"},[{"id":"NY.GDP.MKTP.KD.ZG","source":{"id":"2","value":"World Development Indicators"},"name":"GDP growth (annual %)","unit":""}]]"#
+        let observation = #"[{"page":1,"pages":1,"total":1,"per_page":50,"sourceid":"2","lastupdated":"2026-12-16"},[{"countryiso3code":"AUS","country":{"id":"AU"},"indicator":{"id":"NY.GDP.MKTP.KD.ZG","value":"GDP growth (annual %)"},"date":"2024","value":2.5,"unit":"","obs_status":""}]]"#
+        var selection = try #require(input.objectValue)
+        selection["indicators"] = .array([.string(indicator)])
+        selection["start"] = .int(2024)
+        let withProse = descriptor.replacingOccurrences(
+            of: #""unit":"""#, with: #""unit":"","sourceNote":"附记 2015","sourceOrganization":"样例机构""#)
+        for metadata in [descriptor, withProse] {
+            let tape = WDITape([country, metadata, observation])
+            let result = try await tape.service.execute("compare", .object(selection))
+            let row = try #require(result["items"]?.arrayValue?.first)
+            #expect(row["indicator"] == .string(indicator))
+            #expect(row["value"] == .number(2.5))
+            #expect(row["unit"] == .string("%"))
+            #expect(result["updated"] == .string("2026-12-16"))
+            let definitions = try #require(result["definitions"]?.stringValue)
+            #expect(definitions.contains(indicator))
+            #expect(definitions.contains("GDP growth (annual %)"))
+            #expect(definitions.contains("API v2"))
+            #expect(!definitions.contains("2015"))
+            #expect(!definitions.contains("样例机构"))
+        }
+    }
+
+    @Test func mismatchedStructuredMetadataStopsBeforeReadingValues() async throws {
+        for (original, changed) in [
+            (#""id":"2""#, #""id":"3""#),
+            ("World Development Indicators", "Unreviewed dataset"),
+            ("NY.GDP.PCAP.KD", "NY.GDP.PCAP.CD"),
+            ("constant 2015 US$", "constant 2020 US$"),
+            (#""unit":"""#, #""unit":"USD""#),
+            (#""unit":"""#, #""unit":null"#)
+        ] {
+            let tape = WDITape([country, metadata.replacingOccurrences(of: original, with: changed), page1, page2])
+            await #expect(throws: ComponentAdapterError.conflict) {
+                try await tape.service.execute("compare", input)
+            }
+            let requests = await tape.snapshot()
+            #expect(requests.count == 2)
+        }
+    }
+
+    @Test func everyObservationPageMustMatchTheDatasetAndCatalog() async throws {
+        for (original, changed, failure): (String, String, ComponentAdapterError) in [
+            (#""sourceid":"2""#, #""sourceid":"3""#, .conflict),
+            ("2026-12-16", "2026-12-17", .conflict),
+            ("2026-12-16", "", .conflict),
+            ("NY.GDP.PCAP.KD", "NY.GDP.PCAP.CD", .failed),
+            ("constant 2015 US$", "constant 2020 US$", .failed),
+            (#""unit":"""#, #""unit":"USD""#, .failed)
+        ] {
+            let changedPage = page2.replacingOccurrences(of: original, with: changed)
+            let tape = WDITape([country, metadata, page1, changedPage])
+            await #expect(throws: failure) {
+                try await tape.service.execute("compare", input)
+            }
+            let requests = await tape.snapshot()
+            #expect(requests.count == 4)
+        }
+    }
+
     @Test func searchIsLocalAndNoWidgetRequestUntilConfigured() async throws {
         let tape = WDITape([country])
         let rows = try await tape.service.execute("economies", .object(["term": .string("澳大利亚")]))

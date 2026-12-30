@@ -1,8 +1,10 @@
 import AidesCore
 import Foundation
 
-/// A reviewed WDI subset. The provider often returns an empty unit, so the
-/// identifier, title, definition and base year are checked together on reads.
+/// Reviewed WDI catalog for the World Bank v2 endpoint. Both metadata and
+/// observations must match the exact indicator ID, title and blank unit field.
+/// Display units come from this catalog. The observation snapshot is dated
+/// by lastupdated, which is independent of any price base year.
 enum WDIIndicator: String, CaseIterable, Sendable {
     case realPerCapita = "NY.GDP.PCAP.KD"
     case currentPerCapita = "NY.GDP.PCAP.CD"
@@ -29,7 +31,7 @@ enum WDIIndicator: String, CaseIterable, Sendable {
         case .pppPerCapita: "Price-level adjusted output per person / 人均国内生产总值（购买力平价，2021 年不变国际元）"
         case .real: "Real output / 实际国内生产总值（2015 年不变美元）"
         case .current: "Nominal output / 名义国内生产总值（现价美元）"
-        case .growth: "Annual change in real output / 实际国内生产总值年度增速（2015 年基期）"
+        case .growth: "Annual change in real output / 实际国内生产总值年度增速"
         }
     }
 
@@ -45,21 +47,13 @@ enum WDIIndicator: String, CaseIterable, Sendable {
     }
 
     func validate(_ metadata: CJ) throws {
+        // Reject revisions to the source, indicator label or unit contract.
+        // Free-form notes and contributor descriptions cannot verify a series.
         guard metadata["id"] == .string(rawValue), metadata["source"]?["id"] == .string("2"),
               metadata["source"]?["value"] == .string("World Development Indicators"),
-              metadata["name"] == .string(title), metadata["unit"] == .string(""),
-              let note = metadata["sourceNote"]?.stringValue?.lowercased(),
-              note.contains("gross domestic product"),
-              note.contains("per capita") == rawValue.contains(".PCAP."),
-              let org = metadata["sourceOrganization"]?.stringValue, org.contains("World Bank"),
-              org.contains("OECD") else { throw ComponentAdapterError.conflict }
-        let terms: [String] = switch self {
-        case .growth: ["percentage change", "previous year", "2015"]
-        case .current, .currentPerCapita: ["current prices", "united states dollars"]
-        case .pppPerCapita: ["purchasing power", "constant", "2021", "international dollars"]
-        case .real, .realPerCapita: ["constant prices", "2015", "united states dollars"]
+              metadata["name"] == .string(title), metadata["unit"] == .string("") else {
+            throw ComponentAdapterError.conflict
         }
-        guard terms.allSatisfy({ note.contains($0) }) else { throw ComponentAdapterError.conflict }
     }
 }
 
@@ -169,9 +163,10 @@ struct WDISeries: Sendable {
         let items = years.flatMap { year in series.map { $0.row(year) } }
         let locations = series.filter { $0.indicator == first.indicator }.map(\.economy.short).joined(separator: "-")
         let urls = selection.indicators.map { "https://data.worldbank.org/indicator/\($0.rawValue)?locations=\(locations)" }
-        let definitions = selection.indicators.map {
+        var definitions = selection.indicators.map {
             ServiceRowText.details([ServiceRowText.qualified($0.title, by: $0.rawValue), $0.explanation])
         }
+        definitions.append("API v2 unit field empty. Units follow the indicator catalog. / API v2 单位字段为空，单位按指标目录标注。")
         var credit = "National statistical organizations and central banks, OECD, World Bank"
         if selection.indicators.contains(.pppPerCapita) { credit += ", ICP, Eurostat, IMF" }
         let groups = series.filter(\.economy.aggregate).map(\.economy.code)
