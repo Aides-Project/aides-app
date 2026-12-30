@@ -124,6 +124,89 @@ struct TitleProofBoundaryTests {
         }
     }
 
+    /// The same projected bit is visible for one match and one of two
+    /// matches. Preserve the predicate, never assert uniqueness or expose
+    /// the stored title, content, total or unapproved fields on the wire.
+    @Test(arguments:[0,1,2])
+    func existenceLabelRequiresTheBoundResult(_ hits: Int) async throws {
+        try await RealComponentFixture.isolated(syntheticSubscription:true,subscriptionWindow:4096) { f in
+            let notes = try await f.install(.notes,eligibleForSubscription:true)
+            if hits == 2 { try await Self.insert(notes,fixture:f,fields:["id":"N94","title":"Kite"]) }
+            let title = hits == 0 ? "Pine" : "Kite"
+            let question = "只查笔记标题有没有「\(title)」。"
+            let service = f.service
+            let latest: @Sendable () async -> ServerState = { await service.store.snapshot() }
+            let profile = try await SubscriptionBudgetTests.authorize(service,device:f.owner)
+            let enabled = try await service.enableCloudConnection(try #require(profile.connectionID),deviceID:f.owner)
+            let model = try #require(enabled.chatModels.first { $0.id == profile.id && $0.kind == .chatGPT })
+            let route = try #require(ChatModelRoute(model,in:enabled))
+            var selection = TurnSelection(revision:await latest().contextRevision ?? 0)
+            selection.modelID = route.modelID
+            selection.connectionID = route.connectionID
+            selection.credentialRevision = route.credentialRevision
+            selection.preferenceRevision = enabled.settings.preferenceRevision
+            selection.lookup = true
+            selection.approved = [notes.connector]
+            let message = NewMessage(text:question,modelID:model.id,approveCloud:true,cloudPreferenceRevision:nil,
+                computerObservation:nil,attachments:nil,toolkitResourceID:nil,toolkitMailAccountID:nil,
+                selection:selection,expectedRoute:route,requestID:UUID())
+            _ = try await service.message(in:f.chat.id,input:message,deviceID:f.peer)
+            let claim = try #require(try await service.store.claimQueuedReply())
+            let state = await latest()
+            let pin = try #require(state.context.requests[claim.run.id])
+            let base = try ChatContextPreparation.prepare(work:claim.run,model:model,snapshot:state)
+            func open(_ recovering: Bool) async throws -> TurnSession {
+                try await TurnSession(pin,latest:latest,work:claim.run,model:model,registry:f.registry,
+                    base:base,recovering:recovering,componentStore:service.store,componentHost:service.host)
+            }
+            var turn = try await open(false)
+            _ = try turn.prepareLookup(model:model)
+            let offer = try #require(turn.offers.first { $0.op == "read_operation" })
+            let contains: CJ = .object(["field":.string("title"),"op":.string("contains"),"value":.string(title)])
+            let wrong = try RealComponentFixture.proposal(offer.handle,["where":.array([contains])])
+            var attempt = turn
+            await #expect(throws:LookupFailure.self) { try await attempt.evaluate(wrong,latest:latest) }
+            #expect(await latest().agentReceipts(claim.run.id).isEmpty)
+            let args: [String:CJ] = ["filter":.object(["title":.string(title)]),"limit":.int(1)]
+            _ = try await turn.evaluate(RealComponentFixture.proposal(offer.handle,args),latest:latest)
+            let receipt = try #require(await latest().agentReceipts(claim.run.id).first)
+            let text = try #require(receipt.1["preview"]?.text)
+            let page = try JSONDecoder().decode(CJ.self,from:Data(text.utf8))
+            #expect(page["total"]?.intValue == hits && page["partial"] == .bool(hits == 2))
+            let bytes = try AppJSON.encoder().encode(turn.evidence())
+            let saved = try AppJSON.decoder().decode(VerifiedEvidence.self,from:bytes)
+            let expected = hits == 0 ? #"{"matched":false}"# : #"{"matched":true}"#
+            let original = try turn.plan(.reply,model:model).input.blocks.filter { $0.kind == .reference }
+            let ref = try #require(original.first)
+            #expect(original.count == 1 && ref.text == expected)
+            #expect(ref.label == "Notes · Read notes · verified exact title filter from this request")
+            var recovered = try await open(true)
+            try await recovered.restore(saved,latest:latest)
+            let reply = try recovered.plan(.reply,model:model).input
+            #expect(reply.blocks.filter { $0.kind == .reference } == original)
+            #expect(recovered.titleFieldProofs.isEmpty && !reply.applicationInstructions.contains("exactly one matching record"))
+            let rules = ReadConditions(question,operations:recovered.catalog.operations,cloudLists:true)
+            let predicate = try #require(rules.recordRestriction)
+            let op = try #require(recovered.catalog.operations.first { $0.location == predicate.target })
+            var read = try #require(try saved.checked(for:pin).operations.first)
+            read.titleRestriction = nil
+            let stale = try CloudListView.presence(predicate).block(read,text:text,label:"Notes",op:op,planning:false)
+            #expect(stale.label == "Notes" && stale.text == #"{"evidence":"incomplete"}"#)
+            var retry = try await open(true)
+            try await f.manage("remove",["binding":.id(notes.connector)])
+            await #expect(throws:(any Error).self) { try await retry.restore(saved,latest:latest) }
+            #expect(await latest().agentReceipts(claim.run.id).map(\.0) == [receipt.0])
+            let blocked = ModelClient(exchange:{ _ in throw ModelExecutionError.unavailable },
+                                      exchangeLines:{ _,_ in throw ModelExecutionError.unavailable })
+            let host = try await SubscriptionBudgetTests.subscriptionHost(service.host,jobClient:blocked) {
+                #","context_window":4096"#
+            }
+            let reopened = await host.store.snapshot()
+            #expect(reopened.agentReceipts(claim.run.id).map(\.0) == [receipt.0])
+            #expect(reopened.context.calls.isEmpty && reopened.bindings?.contains { $0.id == notes.connector && $0.enabled } != true)
+        }
+    }
+
     @Test func emptyColumnDoesNotProveAResult() async throws {
         try await RealComponentFixture.isolated(syntheticSubscription:true) { f in
             let notes = try await f.install(.notes,eligibleForSubscription:true)

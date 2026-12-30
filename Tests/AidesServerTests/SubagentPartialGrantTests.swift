@@ -48,6 +48,7 @@ struct SubagentPartialGrantTests {
                 }
                 let ref = try #require(refs.first)
                 #expect(selected.contains { ref.label.hasPrefix($0.label) })
+                #expect(ref.label.contains("verified exact title filter"))
                 #expect(ref.text == #"{"matched":true}"#)
                 #expect(wire.contains("exactTitleFilter"))
                 return #"{"report":"Found","quotes":["matched"]}"#
@@ -55,6 +56,7 @@ struct SubagentPartialGrantTests {
             #expect(refs.count == (broad ? 0 : selected.count))
             for ref in refs {
                 #expect(selected.contains { ref.label.hasPrefix($0.label) })
+                #expect(ref.label.contains("verified exact title filter"))
                 #expect(ref.text == #"{"matched":true}"#)
             }
             return broad ? "No checks verified." : "Reported only verified matches."

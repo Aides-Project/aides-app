@@ -55,7 +55,10 @@ enum CloudListView {
         guard let result = try projection(read, text:text, op:op, planning:planning)
         else { return (label, #"{"evidence":"incomplete"}"#) }
         var source = label
-        if case .presence(let predicate) = self, predicate.titleField(for: op.location) != nil {
+        // A verified existence bit also came from the exact title filter.
+        // It does not establish uniqueness or say anything about substrings.
+        if case .presence(let predicate) = self, predicate.resolved,
+           predicate.canVerifyTitleResult(for: op.location) {
             source += " · verified exact title filter from this request"
         } else if case .presence(let predicate) = self, predicate.singleID {
             source += " · verified exact ID filter from this request"

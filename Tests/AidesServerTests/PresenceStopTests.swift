@@ -20,6 +20,7 @@ struct PresenceStopTests {
                 let refs = frame.blocks.filter { $0.kind == .reference }
                 #expect(refs.count == (mismatch ? 0 : 1))
                 #expect(refs.allSatisfy { $0.text == #"{"matched":true}"# })
+                #expect(refs.allSatisfy { $0.label.hasSuffix("verified exact title filter from this request") })
                 return "Reviewed."
             }
             guard step == 1, let action = frame.reads.first(where:{ $0.name.contains(table) }) else {
@@ -100,6 +101,8 @@ struct PresenceStopTests {
             for ref in refs {
                 let name = ref.label.components(separatedBy:" · ").first?.lowercased()
                 try #require(name == "notes" || name == "tasks")
+                #expect(ref.label.hasSuffix("verified exact title filter from this request"))
+                #expect(!ref.label.contains(title))
                 #expect(ref.text == (name == "notes" ? #"{"matched":true}"# : #"{"matched":false}"#))
             }
             if purpose == .reply {
