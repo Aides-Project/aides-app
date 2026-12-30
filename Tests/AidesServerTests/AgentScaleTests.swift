@@ -48,9 +48,18 @@ struct AgentScaleTests {
     func install(_ count: Int, enabled: Int, perPackage: Int, on f: OperationFixture,
                  guidance: String? = nil, paged: Bool = false, get: Bool = false, offset: Bool = false,
                  supplement: String? = nil, firstIsGet: Bool = false, titled: Bool = false) async throws {
-        let registry = ComponentRegistry(workspace:f.service.host.directory)
         let area = try #require(f.chat.areaID)
-        try await f.service.store.update { state in
+        try await install(count, enabled: enabled, perPackage: perPackage, service: f.service, area: area,
+                          guidance: guidance, paged: paged, get: get, offset: offset, supplement: supplement,
+                          firstIsGet: firstIsGet, titled: titled)
+    }
+
+    // A directory-only replay does not need a project, a workspace folder or a check command.
+    func install(_ count: Int, enabled: Int, perPackage: Int, service: AidesService, area: UUID,
+                 guidance: String? = nil, paged: Bool = false, get: Bool = false, offset: Bool = false,
+                 supplement: String? = nil, firstIsGet: Bool = false, titled: Bool = false) async throws {
+        let registry = ComponentRegistry(workspace:service.host.directory)
+        try await service.store.update { state in
             state.contextRevision = 0
             for i in 0..<count {
                 try registry.install(package(i,count:perPackage,guidance:i == 0 ? guidance : nil,
