@@ -79,17 +79,25 @@ enum Flagship {
     struct Rows: Codable {
         let table: String
         let ids: [String]
+        let titles: [String]
         let total: Int
         let partial: Bool
 
         init(_ page: Page, bound: Package? = nil) throws {
+            // Compare only actual projected cells with the synthetic source.
+            // A shared title or value never supplies a record ID or a binding.
             let possible = Package.allCases.filter { table in
-                page.ids.allSatisfy { table.ids.contains($0) }
+                page.items.allSatisfy { item in
+                    guard let pair = item.objectValue?.first, item.objectValue?.count == 1 else { return false }
+                    return table.records.contains { $0[pair.key] == pair.value }
+                }
             }
-            guard page.ids.count == page.items.count, !possible.isEmpty,
-                  bound == nil || possible.contains(where:{ $0 == bound }) else { throw Failure.rows }
-            table = bound?.rawValue ?? (possible.count == 1 ? possible[0].rawValue : "empty")
+            guard !possible.isEmpty, bound == nil || possible.contains(where: { $0 == bound }) else {
+                throw Failure.rows
+            }
+            table = bound?.rawValue ?? (possible.count == 1 ? possible[0].rawValue : "unbound")
             ids = page.ids
+            titles = page.titles
             total = page.total
             partial = page.partial
         }
@@ -160,7 +168,7 @@ enum Flagship {
             case .catalog(let conditions,let operations):
                 data.withLock {
                     $0.report.hostCatalog.append(operations.count)
-                    $0.report.blockedScope = conditions?.forbidden == true || conditions?.scope?.isEmpty == true
+                    $0.report.blockedScope = conditions?.selected.isEmpty == true
                 }
                 return
             case .menu(_,let operations,let ready):

@@ -21,8 +21,10 @@ extension RealComponentFixture {
         return try #require(try await service.store.claimQueuedReply())
     }
 
-    static func proposal(_ handle: String, _ input: [String:CJ]) throws -> String {
-        let step = CJ.object(["op":.string("read_operation"),"handle":.string(handle),"input":.object(input)])
+    static func proposal(_ handle: String, _ input: [String:CJ], column: String? = nil) throws -> String {
+        var fields: [String:CJ] = ["op":.string("read_operation"),"handle":.string(handle),"input":.object(input)]
+        if let column { fields["column"] = .string(column) }
+        let step = CJ.object(fields)
         return String(decoding:try AppJSON.encoder().encode(CJ.object(["requests":.array([step])])),as:UTF8.self)
     }
 
@@ -31,6 +33,7 @@ extension RealComponentFixture {
         let total: Int
         let revision: Int
         let partial: Bool
+        var titles: [String] { items.compactMap { $0["title"]?.stringValue } }
         var ids: [String] { items.compactMap { $0["id"]?.text } }
 
         static func from(_ blocks: [ContextBlock]) -> [Page] {
@@ -82,7 +85,7 @@ extension RealComponentFixture {
     func probe(_ t: Trial, _ item: Enabled) async throws -> Trace {
         let started = ContinuousClock.now
         let pkg = item.package
-        let claim = try await submit(t.question,skill:t.selected ? item.skill : nil)
+        let claim = try await submit(t.question,skill:t.selected ? item.skill : nil,approved:[item.connector])
         let store = service.store
         let latest: @Sendable () async -> ServerState = { await store.snapshot() }
         let state = await latest()
@@ -92,7 +95,7 @@ extension RealComponentFixture {
                                          componentStore:store,componentHost:service.host)
         var loop = AgentLoop()
         var trace = Trace(id:pkg.rawValue + "." + t.id,question:t.question,inputs:t.args)
-        trace.expected = t.rows.map { group in group.map { pkg.ids[$0] } }
+        trace.expected = t.rows.map { group in group.map { pkg.titles[$0] } }
         var receipts = Set<UUID>()
         for (i,input) in t.args.enumerated() {
             guard case .lookup = loop.next(eligible:turn.needsLookup,consumed:turn.calls,reads:turn.reads,
@@ -137,11 +140,8 @@ extension RealComponentFixture {
                 let page = try AppJSON.decoder().decode(Page.self,from:Data(preview.utf8))
                 trace.receipts.append(page)
                 if page.total != t.total { trace.issues.append("wrong filtered total") }
-                for record in page.items {
-                    let index = try #require(pkg.ids.firstIndex(of:try record.field("id")))
-                    for (key, value) in try #require(pkg.records[index].objectValue) {
-                        if record[key] != value { trace.issues.append("field \(key) differs") }
-                    }
+                if !page.ids.isEmpty || !page.items.allSatisfy({ $0.objectValue?.count == 1 }) {
+                    trace.issues.append("unexpected fields")
                 }
             }
             if fresh.isEmpty { break }
@@ -152,7 +152,7 @@ extension RealComponentFixture {
                                            recovering:true,componentStore:store,componentHost:service.host)
         try await resumed.restore(evidence,latest:latest)
         trace.restored = Page.from(try resumed.plan(.reply,model:model).input.blocks)
-        if trace.receipts.map(\.ids) != trace.expected { trace.issues.append("unexpected receipt IDs") }
+        if trace.receipts.map(\.titles) != trace.expected { trace.issues.append("unexpected receipt titles") }
         if trace.answer != trace.receipts { trace.issues.append("main answer differs from receipts") }
         if trace.restored != trace.answer { trace.issues.append("restored answer differs") }
         #expect((await latest()).agentReceipts(claim.run.id).count == receipts.count)
