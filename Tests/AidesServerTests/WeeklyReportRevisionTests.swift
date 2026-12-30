@@ -45,7 +45,7 @@ struct WeeklyReportRevisionTests {
         choice.reportCanvas = .init(documentID: doc.id, version: doc.version, bindingID: doc.binding, allowExport: allowExport)
         let input = NewMessage(text: "请根据本周的七日记录写一份阅读周报，附上下周试算、封面和周报文件。", modelID: model.id,
                                approveCloud: false, cloudPreferenceRevision: nil, computerObservation: nil,
-                               attachments: [cover], toolkitResourceID: nil, toolkitMailAccountID: nil, selection: choice)
+                               attachments: [cover], toolkitResourceID: nil, toolkitMailAccountID: nil, selection: choice, componentLocale: "zh-Hans")
         _ = try await ChatProjection.$enabled.withValue(true) {
             try await service.message(in: f.chat.id, input: input, deviceID: f.peer)
         }

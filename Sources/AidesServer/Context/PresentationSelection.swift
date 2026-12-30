@@ -9,7 +9,7 @@ struct PresentationSelection {
     let guidance: String
 
     static func select(_ plan: ContextPlan, model: ModelProfile,
-                       reportCanvas: CanvasSummarySelection? = nil) -> Self? {
+                       reportCanvas: CanvasSummarySelection? = nil, locale: String? = nil) -> Self? {
         let input = plan.input
         guard plan.purpose == .reply, model.kind.supportsChat, model.kind != .mock,
               input.currentMessage.role == .user, input.excerpts.isEmpty,
@@ -43,8 +43,8 @@ struct PresentationSelection {
             }
             guard keys.insert(key).inserted else { return nil }
         }
-        // The language flag localizes only the host's fallback labels.
-        let chinese = input.currentMessage.text.range(of: #"\p{Han}"#, options: .regularExpression) != nil
+        // Use the sender's explicit UI locale only for host-rendered labels.
+        let chinese = locale?.lowercased().hasPrefix("zh") == true
         if keys.isEmpty {
             // No source-free fallback for an incomplete or unapproved projection.
             guard !plan.dependencies.deviceOperation, !plan.trace.restricted, plan.canvasInput == nil, input.attachments.isEmpty,

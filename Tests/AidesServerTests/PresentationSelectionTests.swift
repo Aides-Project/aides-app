@@ -8,7 +8,7 @@ import Testing
 struct PresentationSelectionTests {
     private func plan(_ question: String, provider: ProviderKind = .mlx, window: Int = 8192,
                       purpose: ContextPurpose = .reply, sources: Bool = false, mail: Bool = false,
-                      localOnly: Bool = false) -> ContextPlan {
+                      localOnly: Bool = false, locale: String? = nil) -> ContextPlan {
         let model = ModelProfile(name: "Fixture", kind: provider, endpoint: "", model: "test", contextLength: window)
         let input = ModelContext(applicationInstructions: "System",
             history: [.init(role: .user, text: "Make an interactive calculator")],
@@ -25,7 +25,7 @@ struct PresentationSelectionTests {
             dependencies.mandatory = [source]
         }
         var plan = ContextPlan(purpose: purpose, input: input, trace: trace, dependencies: dependencies)
-        plan.selectPresentation(for: model)
+        plan.selectPresentation(for: model, locale: locale)
         return plan
     }
 
@@ -83,6 +83,14 @@ struct PresentationSelectionTests {
         var reduced = model
         reduced.contextLength = 512
         #expect(throws: ModelExecutionError.inputLimit) { try tooSmall.offerCanvasRevision(for: reduced) }
+    }
+
+    @Test func displayLocaleIsIndependentOfTheQuestionAndDoesNotChangeTheOffer() throws {
+        let english = try #require(plan("计算并导出", sources:true, locale:"en").presentationOffer)
+        let chinese = try #require(plan("Explain this.", sources:true, locale:"zh-Hans").presentationOffer)
+        #expect(!english.chinese && chinese.chinese)
+        #expect(english.kinds == chinese.kinds && english.sources == chinese.sources)
+        #expect(english.instruction.replacingOccurrences(of: english.header, with: chinese.header) == chinese.instruction)
     }
 
     @Test func ordinaryChatNeverActivatesAFormatOrTool() throws {

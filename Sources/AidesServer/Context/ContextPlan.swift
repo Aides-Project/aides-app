@@ -230,9 +230,10 @@ struct ContextPlan: Sendable {
 
     /// This is the same already approved, fitted context on every transport.
     /// Guidance is strictly optional, and never exposed to the lookup loop.
-    mutating func selectPresentation(for model: ModelProfile, reportCanvas: CanvasSummarySelection? = nil) {
+    mutating func selectPresentation(for model: ModelProfile, reportCanvas: CanvasSummarySelection? = nil,
+                                     locale: String? = nil) {
         guard plainInput == nil, ChatProjection.available,
-              let choice = PresentationSelection.select(self, model: model, reportCanvas: reportCanvas) else { return }
+              let choice = PresentationSelection.select(self, model: model, reportCanvas: reportCanvas, locale: locale) else { return }
         guard let enriched = try? input.appendingInstructions(choice.guidance),
               ContextBudget(model: model, purpose: purpose).accommodates(enriched),
               let bytes = try? enriched.inputBytes() else { return }
@@ -245,7 +246,7 @@ struct ContextPlan: Sendable {
     /// Called only after the separate edit flow has verified the selected
     /// revision. The existing work is inert reference data, not a source token
     /// for a newly generated attachment. Never trim and resend an edit.
-    mutating func offerCanvasRevision(for model: ModelProfile) throws {
+    mutating func offerCanvasRevision(for model: ModelProfile, locale: String? = nil) throws {
         let references = input.blocks.filter { $0.kind == .reference }
         guard ChatProjection.available,
               plainInput == nil, presentationOffer == nil, canvasInput == nil, purpose == .reply,
@@ -257,8 +258,7 @@ struct ContextPlan: Sendable {
               input.blocks.allSatisfy({ $0.kind == .reference || ($0.kind == .progress && $0.citation == DeviceTurn.citation) }),
               model.kind.isLocal || (!input.localOnly && input.currentMessage.localOnly != true)
         else { throw StorageError("Review the selected canvas and model before editing.") }
-        let question = input.currentMessage.text
-        let chinese = question.range(of: #"\p{Han}"#, options: .regularExpression) != nil
+        let chinese = locale?.lowercased().hasPrefix("zh") == true
         let offer = PresentationOffer(kinds: ["canvas"], chinese: chinese)
         let guidance = [
             offer.instruction, CanvasAuthoringGuidance.schema,
