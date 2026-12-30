@@ -17,7 +17,13 @@ struct FollowUpCloudTests {
         let connection = CloudConnection(method:.openAIKey,isEnabled:true,modelCount:1,credentialRevision:1)
         let model = ModelProfile(name:"Test",kind:.openAI,endpoint:"",model:"fixture",
                                  hasCredential:true,connectionID:connection.id)
+        let sourceNote = ContextNote(scope: .project(f.project.id), value: "Garden meeting TS48")
         try await store.update { state in
+            if change == "source" {
+                var note = sourceNote
+                note.eligible = true
+                try state.editMemory(.init(state.memorySettings.revision, .save(note)), device: f.owner)
+            }
             state.app.cloudConnections = [connection]
             state.app.models = [model]
             state.app.settings.preference = "A private style choice PT83"
@@ -42,7 +48,7 @@ struct FollowUpCloudTests {
         selection.preferenceRevision = change == "stale" ? preference - 1 : preference
         if change == "shared" { selection.approvePreference = true }
         if change == "lookup" { selection.lookup = true }
-        if change == "source" { selection.approved = [UUID()] }
+        if change == "source" { selection.approved = [sourceNote.id] }
         let reviewed = ["shared", "empty", "lookup", "source", "stale"].contains(change)
         let source = NewMessage(text:question,modelID:model.id,approveCloud:true,
             cloudPreferenceRevision:permitsPreference ? preference : nil,
@@ -51,6 +57,11 @@ struct FollowUpCloudTests {
         _ = try await f.service.message(in:f.chat.id,input:source,deviceID:f.owner)
         let parent = try #require(try await store.claimQueuedReply())
         let current = await store.snapshot()
+        if change == "source" {
+            let frozen = try #require(current.context.requests[parent.run.id]?.basis)
+            let note = try #require(current.context.notes[sourceNote.id])
+            try #require(frozen.allows(note))
+        }
         let run = try #require(current.chatState(for:f.peer).tasks.first { $0.id == parent.run.id })
         let workspace = try #require(current.workspaceID)
         @Sendable func submit(_ value: String, allow: Bool, revision: Int?) async throws -> AppState {
