@@ -157,8 +157,6 @@ struct RecordRestriction {
         guard var fields = (try? JSONDecoder().decode(CJ.self,from:Data(receipt.utf8)))?.objectValue else {
             return "[partial list receipt]"
         }
-        // Older complete receipts have no query metadata.
-        guard fields["applied"] != nil else { return String(receipt.prefix(100)) }
         guard receipt.utf8.count > 384 else { return receipt }
         fields["items"] = nil
         fields["rowsOmitted"] = .bool(true)

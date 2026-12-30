@@ -104,3 +104,24 @@ extension RecordBindingTests {
         #expect((await live()).agentReceipts(claim.run.id).count == 1)
     }
 }
+
+extension RecordBindingTests {
+    @Test(arguments: [false, true], [3, 280])
+    func intactPlanningPageWithAndWithoutFilters(_ filtered: Bool, _ length: Int) throws {
+        let value = String(repeating: "海", count: length)
+        var page: [String: CJ] = ["revision": .int(2), "total": .int(3), "partial": .bool(false),
+            "items": .array(["open", "done", value].map { .object(["status": .string($0)]) })]
+        if filtered { page["applied"] = .object(["filtered": .bool(true), "limit": .int(3), "offset": .int(0)]) }
+        let receipt = String(decoding: try JSONEncoder.sortedComponent(.object(page)), as: UTF8.self)
+        let preview = try RecordRestriction.planningExcerpt(receipt)
+        let json = try JSONDecoder().decode(CJ.self, from: Data(preview.utf8))
+        if length == 3 {
+            #expect(preview == receipt)
+        } else {
+            #expect(json["items"] == nil && json["rowsOmitted"] == .bool(true))
+            #expect(!preview.contains("海"))
+        }
+        #expect(json["applied"] == page["applied"])
+        #expect(json["total"] == .int(3) && json["partial"] == .bool(false))
+    }
+}
