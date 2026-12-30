@@ -185,6 +185,16 @@ struct RecallDirections {
             let transcript = direct.contains(/\btranscript\b/)
             let namedChat = conversation || direct.contains(/(?:前文|上文|聊天历史|聊天记录|对话记录|旧(?:聊天|对话|消息)|(?:前面?|上|最近)[一二两三四五六七八九十0-9]+轮(?:问答|对话|聊天)|(?:先前|前面|之前|以前|上次|过去|此前|早先)(?:的|聊过?的)?(?:内容|消息|聊天|对话|问答|记录|几轮|聊过(?:什么|的))|\b(?:(?:earlier|prior|previous|past|preceding|old|last (?:one|two|three|four|five|six|\d+)) (?:chat|conversation|message|exchange|turn)s?|(?:conversation|chat) (?:history|log)|conversation so far|what (?:we|i|you) (?:discussed|said|wrote))\b)/)
             let namedFacts = direct.contains(/记忆|(?:已?保存(?:的|过的?)?|存储的|存下来?的|长期)(?:项目)?(?:偏好|事实|资料)|\b(?:memor(?:y|ies)|(?:saved|stored) (?:project )?(?:preferences?|facts?|notes?)|(?:facts?|preferences?|notes?) (?:saved|stored) (?:in|for) (?:the |our |my )?project)\b/)
+            // A request not to touch a named source covers reading too.
+            // An explicit instruction to leave it unchanged has already
+            // been handled as write-only. Quoted wording names no source.
+            if (namedChat || namedFacts),
+               direct.contains(/^(?:please )?leave .+ alone(?: for (?:now|this (?:turn|question|request)))?$/),
+               !clause.contains("\u{fffc}") {
+                if namedChat { rejectsChat = true }
+                if namedFacts { excludeSaved = true; prohibitSave = true }
+                continue
+            }
             let exposure = direct.contains(/模型|输入|请求里|接收方|\b(?:model|input|prompt|recipient)\b/)
             let access = direct.contains(/(?:参考|查|读|看|使用|依据|交给|转给|展示|对外|传给)|\b(?:consult|show|pass|access|read|use|see|send|available|rely)\b/)
             let refusal = boundary.objectsToAccess || direct.contains(/(?:不要|别|勿|不许|不能|不得|不用|不可)(?:再)?(?:拿来|拿去|拿)?(?:让|给|转|传|交|发|展|读|查|看|用)|\b(?:may not|should not|cannot|must not|neither|do not|never|don['’]t|leave out)\b/)
@@ -528,7 +538,7 @@ struct RecallDirections {
         if text.wholeMatch(of: /you(?: are|['’]re) welcome to (?:read|check|use|consult) (?:our |the |my )?(?:(?:previous|past|earlier) (?:chats?|conversations?)|chat history|(?:saved |confirmed )?project (?:memory|memories|facts))/) != nil { return true }
         if !text.contains(/(?:能否|可否|等我|除非|之前先|之后再)|\b(?:whether|before|until|after|once|only if|suppose|deny|mind|neither|nor)\b/),
            text.contains(/^(?:这(?:一)?[轮次回]|本(?:次|轮))?(?:我想|我|请)?(?:允许|准许|请|让)模型(?:参考|查阅|查看|读取?|使用)|(?:可以|允许|可)(?:照常|继续)?(?:查阅?|查看|读取?|参考|使用)$|^(?:i mean |i agree that )?(?:the model|you) (?:may|can|has permission to|is allowed to) (?:see|read|check|consult|use|access)\b/) { return true }
-        return text.contains(/^(?:请|这次|本轮|本次|但)?(?:只|仅|可以|可|允许|只允许|准许)?(?:参考|读取?|翻|查看|看|用|使用|查阅|查一下|查(?=之前的聊天记录|聊天记录|项目记忆|前文|上文)|保留|以)|(?:准许使用|可用|为准|作依据)$|^(?:please )?(?:(?:you|we) (?:can|may) )?(?:use|read|consult|check|look up|base this on)\b|\b(?:is|are) allowed$/)
+        return text.contains(/^(?:请|这次|本轮|本次|但)?(?:只|仅|可以|可|允许|只允许|准许)?(?:参考|读取?|翻|查看|看|用|使用|查阅|查一下|查(?=之前的聊天记录|聊天记录|项目记忆|前文|上文)|保留|以)|(?:准许使用|可用|为准|作依据)$|^(?:please )?(?:go ahead and )?(?:(?:you|we) (?:can|may) )?(?:use|read|consult|check|look up|base this on)\b|\b(?:is|are) allowed$/)
     }
 
     private static func exclusiveSource(_ clause: String) -> Bool {
