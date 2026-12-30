@@ -160,12 +160,15 @@ extension MessageLocationTests {
             let attached = ChatAgentToolReview(original: "Example", approval: workspace.submissionApproval(for: peer.chat),
                 target: target, workspace: workspace, options: options, attached: true)
             #expect(attached == nil)
+            #expect(selection.excludesProjectCheck)
+            #expect(workspace.selectedMaterialIssue(selection, in: peer.chat.id, attached: true) != nil)
+            #expect(workspace.selectedMaterialIssue(selection, in: peer.chat.id, attached: false) == nil)
             selection.chooseAgentTools(offer, web: false, terminal: false)
             #expect(selection.agentTools == nil && !selection.hasChoices)
         }
     }
 
-    enum ToolChange: CaseIterable { case text, choice, route, revision, unsupported, malformedProof, revokeDuringProof }
+    enum ToolChange: CaseIterable { case text, choice, route, chatModel, revision, unsupported, malformedProof, revokeDuringProof }
     @Test(arguments: ToolChange.allCases)
     func agentToolRevalidatesBeforeSubmission(_ change: ToolChange) async throws {
         try await withToolHost { workspace, peer, target, options, offer, proofs in
@@ -179,6 +182,7 @@ extension MessageLocationTests {
             case .text: message += " changed"
             case .choice: workspace.turnSelections[id]?.agentTools?.web = true
             case .route: workspace.chatRoutesSeen[id] = nil
+            case .chatModel: workspace.state.chats[0].modelID = UUID()
             case .revision:
                 var newer = ContextOptions(revision: options.revision + 1, items: [])
                 newer.agentTools = offer

@@ -56,8 +56,8 @@ struct ChatAgentToolReview: Identifiable {
     }
 
     static var incompatible: String {
-        ccText("To use these tools, clear other sources, attachments, device targets, project checks and subtasks first.",
-               "使用这些工具前，请先清除其他来源、附件、目标设备、项目检查和子任务。")
+        ccText("Use tools separately from attachments, selected sources, device targets, project checks, pending permission changes and subtasks.",
+               "请将工具与附件、所选来源、目标设备、项目检查、待保存的权限更改和子任务分开使用。")
     }
 
     @MainActor init?(original: String, approval: ChatSubmissionApproval, target: ChatTurnTarget,
@@ -120,7 +120,8 @@ final class ChatAgentToolApproval: Equatable {
               target.session == ChatSession(workspace), workspace.isLocalMode, !workspace.isPreview,
               let client = try? workspace.authenticated(), client.endpoint.isLoopback,
               let current = workspace.state.chats.first(where: { $0.id == chat }), current.archivedAt == nil,
-              current.role == .task, current.approval?.version == version, workspace.draftApprovals[source] == nil,
+              current.role == .task, current.modelID == route.modelID || (current.modelID == nil && current.messages.isEmpty),
+              current.approval?.version == version, workspace.draftApprovals[source] == nil,
               let model = workspace.state.chatModels.first(where: { $0.id == route.modelID }),
               target.sameReview(as: ChatTurnTarget(workspace, chat: current, model: model)),
               recipient == workspace.modelDestination(model) + " · " + model.localPickerName,

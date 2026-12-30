@@ -147,6 +147,10 @@ struct ApprovalMenu: View {
                         Text(L10n.text("Choose a check folder in Project Settings."))
                     } else if model?.kind.isLocal != true {
                         Text(L10n.text("Choose a local model for a project check."))
+                    } else if workspace.turnSelections[chat.id]?.agentTools != nil {
+                        Text(verbatim: ChatAgentToolReview.incompatible)
+                            .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                            .fixedSize(horizontal: false, vertical: true)
                     } else if workspace.turnSelections[chat.id]?.excludesProjectCheck == true {
                         Text(L10n.text("Turn off the one-message source limit before adding a project check."))
                             .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
