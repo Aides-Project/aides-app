@@ -30,7 +30,7 @@ import Testing
                 await withCheckedContinuation { self.delayed = $0 }
             }
             return .object([
-                "backgroundUpdates": .bool(self.supportsChecks), "revision": .number(1),
+                "componentRetirementVersion": .number(1), "backgroundUpdates": .bool(self.supportsChecks), "revision": .number(1),
                 "installations": .array([self.installation]), "workspaceID": .string(self.host.workspace!.uuidString),
                 "updates": .array(self.rows)
             ])

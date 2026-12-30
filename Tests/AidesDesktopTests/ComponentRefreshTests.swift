@@ -21,7 +21,7 @@ private final class RefreshHost {
             reads.append(action)
             var fields: ComponentClient.Payload = [
                 "revision": .number(Double(revision)), "workspaceID": .string(id.uuidString),
-                "deviceID": .string(device.uuidString), "backgroundUpdates": .bool(true)
+                "deviceID": .string(device.uuidString), "componentRetirementVersion": .number(1), "backgroundUpdates": .bool(true)
             ]
             switch action {
             case "catalog":

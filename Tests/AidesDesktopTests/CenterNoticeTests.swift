@@ -17,7 +17,7 @@ import Testing
         workspace.deviceID = device
         let client = ComponentClient(area: nil) { [self] request in
             var reply: ComponentClient.Payload = [
-                "workspaceID": .string(id.uuidString), "revision": .number(7), "backgroundUpdates": .bool(true)
+                "workspaceID": .string(id.uuidString), "revision": .number(7), "componentRetirementVersion": .number(1), "backgroundUpdates": .bool(true)
             ]
             switch request["action"]?.stringValue {
             case "catalog":

@@ -202,7 +202,7 @@ struct ComponentUpdateRows: View {
         case .changed:
             Text(L10n.text("The workspace changed. Check again for this workspace."))
         case .checked(let rows):
-            if rows.isEmpty { Text(L10n.text("No official components installed.")) }
+            if rows.isEmpty { Text(ccText("No official components eligible for updates.", "没有可检查更新的官方组件。")) }
             ForEach(rows, id: \.installationKey) { row in
                 HStack(spacing: 10) {
                     CenterArt(entry: ComponentUpdateArtwork(row)?.entry(in: media),

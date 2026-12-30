@@ -410,6 +410,7 @@ extension OperationGateway {
             return try await accountDirectory(p,state:state,scope:principal,service:service)
         case "revision":
             return .object(["accountReminders":.int(1),"accountDirectory":.int(1),"workspaceAccounts":.bool(true),"remoteNotifications":.bool(true),"backgroundUpdates":.bool(true),
+                            "componentRetirementVersion":.int(1),
                             "revision":.int(state.contextRevision ?? 0),"widgetRevision":.int(state.components.widgetRevision ?? 0)])
         case "updates":
             guard p["workspaceID"] == nil || p["workspaceID"]?.uuid == principal.workspace,

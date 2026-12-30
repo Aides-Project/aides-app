@@ -115,7 +115,7 @@ import Testing
         ComponentClient(area: areaID) { [self] request in
             requests.append(request)
             var result: Payload = ["workspaceID": .string(id.uuidString), "revision": .number(Double(revision)),
-                                   "backgroundUpdates": .bool(!legacy)]
+                                   "componentRetirementVersion": .number(1), "backgroundUpdates": .bool(!legacy)]
             switch request["action"]?.stringValue {
             case "revision": break
             case "catalog":

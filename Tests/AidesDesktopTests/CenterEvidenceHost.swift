@@ -143,7 +143,7 @@ import Testing
             defer { onResponse?(payload, transferred) }
             try await beforeReply?(payload)
             var result: Payload = ["workspaceID": .string(workspaceID.uuidString), "revision": .number(Double(revision)),
-                                   "backgroundUpdates": .bool(mode != .legacy)]
+                                   "componentRetirementVersion": .number(1), "backgroundUpdates": .bool(mode != .legacy)]
             switch payload["action"]?.stringValue {
             case "revision":
                 if mode == .pendingApproval { result["workspaceAccounts"] = .bool(true) }

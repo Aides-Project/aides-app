@@ -22,7 +22,7 @@ import Testing
             calls.append(action)
             var reply: ComponentClient.Payload = [
                 "workspaceID": .string(id.uuidString), "revision": .number(7),
-                "backgroundUpdates": .bool(true)
+                "componentRetirementVersion": .number(1), "backgroundUpdates": .bool(true)
             ]
             switch action {
             case "catalog": reply["installations"] = .array([])

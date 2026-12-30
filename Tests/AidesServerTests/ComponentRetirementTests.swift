@@ -100,6 +100,10 @@ struct ComponentRetirementTests {
         }
         let before = await f.service.store.snapshot()
         let grant = try #require(before.bindings?.first)
+        for action in ["revision", "catalog"] {
+            let caps = try await f.perform(action)
+            #expect(caps["componentRetirementVersion"] == .int(1))
+        }
         await #expect(throws: (any Error).self) {
             try await f.perform("policy", ["installation": .string(record.storageKey), "updatePolicy": .string("manual")])
         }

@@ -273,6 +273,7 @@ extension ServerState {
         var catalog: [String:CJ] = ["hostCapabilities":HostCapability.advertisement, "activationVersion":.int(1),
                         "featureSwitchVersion":ActivationPlanner.featureSwitchVersion,
                         "workspaceID":workspaceID.map(CJ.id) ?? .null, "memberships":.bool(true),"backgroundUpdates":.bool(true),
+                            "componentRetirementVersion":.int(1),
                         "areaEnabled":.bool(true),"componentsAlwaysOn":.int(1),
                         "revision":.int(contextRevision ?? 0),"installations":.array(packages),"bindings":.array(rows),
                         "selectionHandoffs":.bool(true),"fileLocationPicker":.int(1),
