@@ -41,25 +41,40 @@ struct AreaHandoffHTTPTests {
             let (sender, reviewer) = reverse ? (right, left) : (left, right)
             let search = WorkspaceSearchRequest(workspace: f.workspace, draft: OptionsRequest(home),
                                                 query: "Test", area: f.binding.area, kind: .rule)
+            var signed: WorkspaceSource?
             for client in [sender, reviewer] {
                 let found = try await client.send("context/search", .encoding(search))
                 try #require(found["status"] == .int(200))
                 let hit = try #require(found["value"]?["hits"]?.list.first?["source"])
                 #expect(hit["id"] == .id(id))
+                if signed == nil {
+                    signed = try AppJSON.decoder().decode(WorkspaceSource.self, from: JSONEncoder().encode(hit))
+                }
                 let body = CJ.object(["source": hit, "draft": try .encoding(search.draft)])
                 let preview = try await client.send("context/preview/" + id.uuidString + "/1", body)
                 #expect(preview["status"] == .int(200))
             }
 
-            let choice = TurnSelection.legacyLookup(model, in: await service.store.snapshot())
-            let message = CJ.object(["text": .string("Pause rule Test"), "modelID": .id(model.id),
-                                     "approveCloud": .bool(false), "selection": try .encoding(choice), "requestID": .id(UUID())])
-            let route = "chats/" + home.id.uuidString + "/messages"
+            let before = await service.store.snapshot()
+            var choice = TurnSelection.legacyLookup(model, in: before)
+            choice.workspaceSources = [try #require(signed)]
+            choice.areaChange = .pauseRule
+            let binding = try #require(ChatModelRoute(model, in: before.app))
+            let message = CJ.object(["text": .string("Synthetic request"), "modelID": .id(model.id),
+                                     "approveCloud": .bool(false), "selection": try .encoding(choice),
+                                     "expectedRoute": try .encoding(binding), "requestID": .id(UUID())])
+            let prefix = "chats/" + home.id.uuidString
+            let route = prefix + "/area-change-v1"
+            // An older ordinary endpoint must never see a change request as
+            // an ordinary model submission, even with this valid signature.
+            #expect(try await sender.send(prefix + "/messages", message)["status"] != .int(200))
+            let untouched = await service.store.snapshot()
+            #expect(untouched.context.calls.isEmpty && untouched.handoffs == nil)
+            #expect(untouched.app.chats.first { $0.id == home.id }?.messages.isEmpty == true)
             try #require(try await sender.send(route, message)["status"] == .int(200))
-            let origin = try #require(try await service.store.claimQueuedReply())
-            let operations = OperationGateway(registry: .init(workspace: service.host.directory))
-            let proposal = try await operations.ruleHandoff(claim: origin, in: service.store.snapshot(), rule: id)
-            _ = try await operations.deliverHandoff(proposal, claim: origin, store: service.store)
+            try #require(try await run(service) == .completed)
+            let delivered = await service.store.snapshot()
+            #expect(delivered.context.calls.isEmpty && delivered.handoffs?.records.count == 1)
             try #require(try await run(service) == .waiting)
             let app = try await state(reviewer)
             let source = try #require(app.chats.first { $0.id == home.id })
@@ -86,6 +101,7 @@ struct AreaHandoffHTTPTests {
             #expect(try await sender.send(route, message)["status"] == .int(200))
             #expect(try await service.store.claimQueuedReply() == nil)
             let status: HandoffNotice.Status = approve ? .completed : .declined
+            var signed: WorkspaceSource?
             for client in [sender, reviewer] {
                 let result = try await state(client)
                 #expect(result.chats.first { $0.id == home.id }?.messages.last?.handoff?.status == status)

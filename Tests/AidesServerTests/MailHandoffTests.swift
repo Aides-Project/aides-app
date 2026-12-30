@@ -91,16 +91,17 @@ struct MailHandoffTests {
             var selection = TurnSelection(revision: state.contextRevision ?? 0)
             selection.modelID = model.id
             selection.workspaceSources = [item]
+            selection.lookup = true
+            selection.areaChange = .markRead
+            let route = try #require(ChatModelRoute(model, in: state.app))
             let message = NewMessage(text: "把这封邮件标记为已读", modelID: model.id, approveCloud: false,
                 cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil, toolkitResourceID: nil,
-                toolkitMailAccountID: nil, selection: selection)
-            _ = try await service.message(in: chat.id, input: message, deviceID: f.remote.id)
+                toolkitMailAccountID: nil, selection: selection, expectedRoute: route, requestID: UUID())
+            _ = try await service.message(in: chat.id, input: message, deviceID: f.remote.id, areaChangeRoute: true)
             let source = try #require(try await store.claimQueuedReply())
             let gateway = ModelGateway(host: service.host, store: store, chatGPT: service.chatGPT,
                                        localModels: service.localModels, client: .init())
-            let proposal = try await operations.legacyProposal(claim: source, in: store.snapshot(),
-                                                                source: item, action: .markRead)
-            _ = try await operations.deliverHandoff(proposal, claim: source, store: store)
+            try await operations.deliverAreaChange(source, model: model, store: store)
             let delivered = await store.snapshot()
             let record = try #require(delivered.handoffs?.records.values.first)
             let task = record.targetTaskID
