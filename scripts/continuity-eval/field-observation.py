@@ -13,8 +13,12 @@ question/grants and an injected proposal via --first-preview. No transferable
 permission, working handle, row value or actual invocation is produced.
 "route":"api" selects the local synthetic Responses fixture. "subscription"
 (default) selects the synthetic subscription fixture. Both are offline.
+--diagnose takes the --catalog-only input shape. Reports only gate names,
+counts and execution order from one unchanged host path, no catalog or
+suggestion. Absence of a denial never means independent clearance.
 """
 import argparse
+import base64
 import importlib.util
 import json
 import os
@@ -63,7 +67,9 @@ def main():
     mode=ap.add_mutually_exclusive_group()
     mode.add_argument("--catalog-only",action="store_true",help="Describe the non-executing fixture directory without a model output. Requires explicit grants.")
     mode.add_argument("--first-preview",action="store_true",help="Also estimate a synthetic proposal-only directory before the normal menu gate. Never execute.")
+    mode.add_argument("--diagnose",action="store_true",help="Trace only the original host checks, no proposals or model requests.")
     args = ap.parse_args()
+    args.catalog_only |= args.diagnose
     args.first_preview |= args.catalog_only
     if not args.mirror.is_dir():
         raise SystemExit("Missing fixture mirror.")
@@ -88,6 +94,10 @@ def main():
         env["AIDES_FIRST_FIELD_PREVIEW"]="synthetic"
     if args.catalog_only:
         env["AIDES_FIRST_FIELD_CATALOG"]="synthetic"
+    if args.diagnose:
+        cmd[cmd.index("--filter")+1] = "FieldGateTests/observe"
+        env["AIDES_FIELD_GATE"]="synthetic"
+    results={}
     previews=set()
     seen = set()
     with tempfile.TemporaryDirectory(prefix="aides-column-observe-") as tmp:
@@ -96,6 +106,19 @@ def main():
         env["AIDES_FIELD_INPUT"] = str(path)
         with subprocess.Popen(cmd,env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True) as run:
             for line in run.stdout:
+                if args.diagnose:
+                    match = re.fullmatch(r"field-gate (\d+) ([a-zA-Z0-9+/=]+)\n",line)
+                    if match:
+                        i = int(match[1])
+                        report = json.loads(base64.b64decode(match[2],validate=True),object_pairs_hook=distinct)
+                        if (i in results or not 0 <= i < len(rows)
+                                or not {"stage","category","reason","limitation","path","denials","notReached","observed"} <= set(report)
+                                or set(report) - {"stage","category","reason","limitation","path","denials","notReached",
+                                                  "observed","selected","available","offered","ready","forbidden","frozenScope"}
+                                or report["limitation"] != "noIndependentClearance"):
+                            raise SystemExit("Unexpected diagnostic result.")
+                        results[i]=dict(report,index=i,frames=0,reads=0,receipts=0)
+                    continue
                 if args.first_preview:
                     preview=re.fullmatch(r"field-preview n=(-?\d+) route=[A-Za-z]+ (?:sources=\d+ )?(?:options=[a-z_+]+ )?(?:intake=[A-Za-z]+ evidence=[A-Za-z]+ )?outcome=[A-Za-z]+ frames=0 receipts=0\n",line)
                     if preview:
@@ -112,6 +135,12 @@ def main():
                         raise SystemExit("Duplicate observation.")
                     seen.add(index)
                     print(line,end='',flush=True)
+    if args.diagnose:
+        if run.returncode or set(results)!=set(range(len(rows))):
+            raise SystemExit("Incomplete gate trace. No diagnostics released.")
+        for index in range(len(rows)):
+            print(json.dumps(results[index],separators=(",",":")))
+        return
     if run.returncode or (args.first_preview and previews!=seen) or seen != set(range(-7,len(rows))):
         raise SystemExit("Incomplete CPU observation. Check the bundle, fixture mirror and input shape.")
 

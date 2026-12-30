@@ -8,6 +8,7 @@ struct RecordRestriction: Equatable, Sendable {
     private var kind = Kind.title
     #if DEBUG
     var probeKind: String { kind.rawValue }
+    var probeHasLiteral: Bool { !value.isEmpty }
     #endif
     private var value = ""
     private var qualifier: [String: String] = [:]
@@ -503,7 +504,11 @@ struct RecordRestriction: Equatable, Sendable {
         let scalar = explicitCloud && project == nil ? TitleReadIntent.scalar(raw, lists: lists) : nil
         switch project.map(TitleReadIntent.Resolution.bound) ?? scalar ?? TitleReadIntent.parse(raw) {
         case .notApplicable: read = cloudLists && lists.allSatisfy(\.explicit) ? TitleReadIntent.compact(raw) : nil
-        case .conflict: return RowLookup()
+        case .conflict:
+            #if DEBUG
+            ListReadProbe.check?("deny.titleIntentConflict")
+            #endif
+            return RowLookup()
         case .bound(let command): read = command
         }
         if let read {
@@ -574,6 +579,9 @@ struct RecordRestriction: Equatable, Sendable {
             }
         } else { return nil }
 
+        #if DEBUG
+        ListReadProbe.check?("titleOwners")
+        #endif
         var lookup = RowLookup(title: title, existence: existence, complete: complete, column: read?.column ?? displayField, scoped: read != nil || displayField != nil)
         if cloudLists, read?.bodyRequested == true {
             guard !lookup.existence, lookup.column == nil else { return RowLookup() }
@@ -597,11 +605,24 @@ struct RecordRestriction: Equatable, Sendable {
                   let fields = op.descriptor["input"]?["properties"],
                   fields["filter"]?["type"] == .string("object") || fields["where"]?["type"] == .string("array"),
                   lookup.locations.insert(op.location).inserted
-            else { return RowLookup(title: title) }
+            else {
+                #if DEBUG
+                if eligible.isEmpty { ListReadProbe.check?("deny.noMatchingOwner") }
+                else if eligible.count > 1 { ListReadProbe.check?("deny.ambiguousOwner") }
+                else { ListReadProbe.check?("deny.schemaOrBinding") }
+                #endif
+                return RowLookup(title: title)
+            }
             if let area = read?.area, op.localAreaName?.caseInsensitiveCompare(area) != .orderedSame {
+                #if DEBUG
+                ListReadProbe.check?("deny.areaConflict")
+                #endif
                 return RowLookup(title: title)
             }
             if let excluded = read?.excludedName, op.localListNoun == excluded || Self.names(op, excluded) {
+                #if DEBUG
+                ListReadProbe.check?("deny.excludedOwner")
+                #endif
                 return RowLookup(title: title)
             }
             if let read, !read.projections.isEmpty {
@@ -711,9 +732,19 @@ struct RecordRestriction: Equatable, Sendable {
             literal = title
             eligible = owners
             if slot.2 != nil {
-                guard owners.count == 1, let owner = owners.first else { return uncertain }
+                guard owners.count == 1, let owner = owners.first else {
+                    #if DEBUG
+                    ListReadProbe.check?("deny.subjectOwner")
+                    #endif
+                    return uncertain
+                }
                 let fields = owner.localListFields.filter { field.hasPrefix($0) }
-                guard fields.count == 1 else { return uncertain }
+                guard fields.count == 1 else {
+                    #if DEBUG
+                    ListReadProbe.check?("deny.subjectField")
+                    #endif
+                    return uncertain
+                }
                 column = fields.first
                 if let noun = owner.localListNoun, let key = column {
                     let action = prefix.dropLast(noun.count).trimmingCharacters(in: .whitespaces)

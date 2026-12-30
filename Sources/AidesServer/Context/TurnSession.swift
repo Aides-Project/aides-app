@@ -8,6 +8,9 @@ enum LookupFailure: Error { case invalidResponse, mixedPrerequisite }
 // Synchronous test observer, scoped to one runtime. No state on a session,
 // persistent records or alternate execution/authorization path.
 enum ListReadProbe {
+    // Closed diagnostic vocabulary. No question, value or source identifier.
+    // Only the synchronous DEBUG observer sees steps actually reached.
+    @TaskLocal static var check: (@Sendable (String) -> Void)?
     enum Event: Sendable {
         case catalog(ReadConditions?, [ComponentContextRead])
         case revision(ReadConditions, [ComponentContextRead], replacing: Bool, conflict: Bool)
@@ -42,7 +45,13 @@ struct ReadConditions: Sendable {
         let pages = operations.filter { $0.explicit && Self.pagedList($0) }
         let allowed: Set<SourceLocation>
         if let projection {
-            guard let field = projection.field else { forbidden = true; return }
+            guard let field = projection.field else {
+                #if DEBUG
+                ListReadProbe.check?("deny.missingPageColumn")
+                #endif
+                forbidden = true
+                return
+            }
             allowed = [projection.source]
             pageViews[projection.source] = field == "title" ? .titles : .pageField(field)
         } else {
@@ -58,6 +67,9 @@ struct ReadConditions: Sendable {
                 return
             }
             var population = CloudListPopulation(lists: pages)
+            #if DEBUG
+            ListReadProbe.check?("population")
+            #endif
             allowed = population.resolve(raw)
             let compare = ListTitleComparison.requested(raw, lists: pages)
             for op in pages where allowed.contains(op.location) {
@@ -68,7 +80,12 @@ struct ReadConditions: Sendable {
             }
         }
         excludedCloudPages.formUnion(pages.map(\.location).filter { !allowed.contains($0) })
-        if operations.allSatisfy({ excludedCloudPages.contains($0.location) }) { forbidden = true }
+        if operations.allSatisfy({ excludedCloudPages.contains($0.location) }) {
+            #if DEBUG
+            ListReadProbe.check?("deny.noApprovedPopulation")
+            #endif
+            forbidden = true
+        }
     }
 
     #if DEBUG
@@ -144,6 +161,10 @@ struct ReadConditions: Sendable {
 
     init(_ raw: String, operations: [ComponentContextRead], singleList: Bool = false,
          methodLists: Bool = false, revising: Bool = false, cloudLists: Bool = false) {
+        #if DEBUG
+        ListReadProbe.check?("begin")
+        defer { ListReadProbe.check?("end") }
+        #endif
         let text = RecallPolicy.direct(raw)
         func matches(_ pattern: String) -> Bool {
             text.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil
@@ -151,47 +172,92 @@ struct ReadConditions: Sendable {
         let negative = #"(?:\b(?:do not|don['’]t|never|without)\s+|(?:不要|禁止|请勿|别|不得|不准|不)(?:再|去|实际)?)"#
         let noRead = negative + #"(?:\b(?:open|read|check|access|fetch|inspect)(?:ing)?\b|查[看阅询]?|读取?|打开|访问)"#
         forbidden = matches(#"\bno tools?\b"#) || matches(negative + #"(?:run\b|execute\b|(?:use|call|invoke|using|calling)\s+(?:(?:any|the)\s+)?tools?\b|执行|运行|(?:使用|调用)(?:任何)?工具)"#)
+        #if DEBUG
+        if forbidden { ListReadProbe.check?("deny.tools") }
+        // This pattern alone can exclude a different list. It is not an
+        // executed veto. Record it apart from the later source checks.
+        if ListReadProbe.check != nil, matches(noRead) { ListReadProbe.check?("signal.noReadPattern") }
+        #endif
         // A later message-only instruction withdraws existing pages too.
         // A ban on future lookups alone need not discard a delivered read.
         if revising, raw == text, Self.reuseOnly(text) { readOnly = true; return }
-        if revising, LookupScope(text) == .messageOnly { forbidden = true; return }
+        if revising, LookupScope(text) == .messageOnly {
+            #if DEBUG
+            ListReadProbe.check?("deny.messageOnly")
+            #endif
+            forbidden = true
+            return
+        }
+        #if DEBUG
+        ListReadProbe.check?("choice")
+        #endif
         if Self.requiresChoiceBeforeReading(text) {
             pendingChoice = true
+            #if DEBUG
+            ListReadProbe.check?("deny.pendingChoice")
+            #endif
             forbidden = true
             return
         }
         // Resolve the object of the question before splitting off policy
         // clauses or presenting a list. Keep the history path available.
         if operations.contains(where: Self.pagedList) {
+            #if DEBUG
+            ListReadProbe.check?("speech")
+            #endif
             let speech = ReadOrder.asksAboutSpeech(text)
             if (speech || text.contains(/我(?:记不清|记不住|忘记)了/)),
                cloudLists, !methodLists, !revising, !forbidden,
                let field = ReadOrder.currentField(in:raw,operations:operations),
                let owner = field.target {
+                #if DEBUG
+                ListReadProbe.check?("currentRead")
+                #endif
                 recordRestriction = field
                 readOnly = true
                 scope = [owner.id]
                 return
             }
-            if speech { forbidden = true; return }
+            if speech {
+                #if DEBUG
+                ListReadProbe.check?("deny.speech")
+                #endif
+                forbidden = true
+                return
+            }
         }
         // A later question or write policy is not part of the selector.
         // Recheck the independent command with all original lists and grants.
         // Do not fall back to an unconstrained operation on a failed bind.
         if cloudLists, !revising, !methodLists, !forbidden,
            let command = ReadOrder.independentRead(raw) {
+            #if DEBUG
+            ListReadProbe.check?("separatePolicy")
+            #endif
             guard !ReadOrder.pending(RecallPolicy.direct(command)) else {
                 pendingChoice = true
+                #if DEBUG
+                ListReadProbe.check?("deny.separateChoice")
+                #endif
                 forbidden = true
                 return
             }
+            #if DEBUG
+            ListReadProbe.check?("subcommand")
+            #endif
             let base = Self(command, operations: operations, singleList: singleList, cloudLists: true)
             guard !base.forbidden, !base.prior, !base.method, let row = base.recordRestriction,
                   row.acceptsReadPolicy, let owner = row.target,
                   operations.contains(where: { $0.location == owner && $0.explicit && Self.pagedList($0) }) else {
+                #if DEBUG
+                ListReadProbe.check?("deny.separateCommand")
+                #endif
                 forbidden = true
                 return
             }
+            #if DEBUG
+            ListReadProbe.check?("separateBound")
+            #endif
             self = base
             readOnly = true
             return
@@ -199,42 +265,85 @@ struct ReadConditions: Sendable {
         // A fully parsed aggregate instruction has no row predicate. In
         // particular “分别查” is a division of work, not a “别查” veto.
         // Actual vetoes and constraints cannot be dropped from the grammar.
+        #if DEBUG
+        ListReadProbe.check?("comparison")
+        #endif
         switch ListTitleComparison.resolve(raw, lists: operations.filter(Self.pagedList)) {
         case .unrelated:
+            #if DEBUG
+            ListReadProbe.check?("record")
+            #endif
             recordRestriction = RecordRestriction(raw, direct: text, operations: operations, cloudLists: cloudLists)
         case .unresolved:
             unresolvedComparison = true
+            #if DEBUG
+            ListReadProbe.check?("deny.unresolvedComparison")
+            #endif
             forbidden = true
             return
         case .bound(let pair):
             guard !forbidden, !revising, !methodLists, !matches(Self.deferred) else {
+                #if DEBUG
+                ListReadProbe.check?("deny.comparisonPolicy")
+                #endif
                 forbidden = true
                 return
             }
+            #if DEBUG
+            ListReadProbe.check?("comparisonBound")
+            #endif
             readOnly = true
             titleComparison = pair
             rowCeiling = pair.width
             scope = Set(pair.revisions.keys.map(\.id))
             return
         }
+        #if DEBUG
+        ListReadProbe.check?("selector")
+        if let row = recordRestriction, row.resolved && cloudLists { ListReadProbe.check?("output") }
+        #endif
         if recordRestriction?.resolved == false || (cloudLists && recordRestriction?.boundCloudOutput == false) {
+            #if DEBUG
+            if let row = recordRestriction, !row.resolved {
+                if row.probeHasLiteral { ListReadProbe.check?("deny.recordSource") }
+                else { ListReadProbe.check?("deny.recordLiteral") }
+            } else { ListReadProbe.check?("deny.outputColumn") }
+            #endif
             forbidden = true
         }
         defer {
             if cloudLists { bindCloudPages(raw, operations: operations) }
             if let row = recordRestriction, row.resolved {
                 let required = Set(row.targets.map(\.id))
+                #if DEBUG
+                ListReadProbe.check?("intersection")
+                #endif
                 scope = scope?.intersection(required) ?? required
-                if scope != required { forbidden = true }
+                if scope != required {
+                    #if DEBUG
+                    ListReadProbe.check?("deny.recordIntersection")
+                    #endif
+                    forbidden = true
+                }
             }
         }
         // A request for a plan or a future decision is not current consent.
         // A later turn still needs the normal grants and approval workflow.
+        #if DEBUG
+        ListReadProbe.check?("timing")
+        #endif
         let deferred = matches(Self.deferred)
         let planning = matches(#"\b(?:plan only|only (?:a |the )?plan)\b|只(?:要|需|给|提供)(?:计划|方案)"#)
+        #if DEBUG
+        if deferred { ListReadProbe.check?("deny.deferred") }
+        if planning { ListReadProbe.check?("deny.planOnly") }
+        #endif
         if forbidden || deferred || planning { forbidden = true; return }
         readOnly = matches(#"\bread[ -]only\b|\bno (?:writes?|edits?)\b|只读|仅查"#) ||
             matches(negative + #"(?:modify|change|write|edit\b|修改|更改|写入)"#)
+        #if DEBUG
+        ListReadProbe.check?("prerequisites")
+        #endif
         let conditional = matches(#"\b(?:ask|unless|only if|if missing|otherwise stop)\b|先问|问我|询问|确认后|才(?:能|可)|否则|就停"#)
         prior = matches(#"\b(?:agreed|corrected|chosen|previously selected)\b|约定的|说好的|更正(?:后)?的|刚选的"#) ||
             matches(Self.previousLimit) || matches(#"\b(?:latest|most recent|previous) (?:[a-z]{1,24} )?(?:choice|decision|selection)\b"#) ||
@@ -259,11 +368,17 @@ struct ReadConditions: Sendable {
         if method && TaskContext.recalls(text) { prior = true }
 
         if recordRestriction?.existenceCheck != true {
+            #if DEBUG
+            ListReadProbe.check?("page")
+            #endif
             restrictPage(text, operations: operations)
         }
         if text == raw, raw.utf8.count <= 1024, !prior, !revising,
            recordRestriction == nil, !method, !matches(noRead) {
             let direct = text.lowercased()
+            #if DEBUG
+            ListReadProbe.check?("stride")
+            #endif
             if let width = Self.explicitStride(direct) {
                 rowCeiling = min(rowCeiling ?? width, width)
                 if let request = Self.projectedList(direct, width: width) {
@@ -274,11 +389,26 @@ struct ReadConditions: Sendable {
                             !$0.mutatingAction && request.matches($0)
                     }
                     guard matches.count == 1, let op = matches.first,
-                          width > 0, request.maximum != 0 else { forbidden = true; return }
+                          width > 0, request.maximum != 0 else {
+                              #if DEBUG
+                              ListReadProbe.check?("deny.projectionScope")
+                              #endif
+                              forbidden = true
+                              return
+                          }
                     // Local views can be rendered with display-only labels.
                     // An outbound projection needs one concrete schema key.
+                    #if DEBUG
+                    ListReadProbe.check?("projection")
+                    #endif
                     let column = request.column(op)
-                    if cloudLists && column == nil { forbidden = true; return }
+                    if cloudLists && column == nil {
+                        #if DEBUG
+                        ListReadProbe.check?("deny.projectionField")
+                        #endif
+                        forbidden = true
+                        return
+                    }
                     let goal = Projection(source: op.location, stride: width,
                                           maximum: request.maximum, extent: request.extent,
                                           field: column)
@@ -292,15 +422,24 @@ struct ReadConditions: Sendable {
         }
         // An exact record command already resolved the only named list and
         // its predicate. The deferred scope intersection still applies.
+        #if DEBUG
+        ListReadProbe.check?("exactCommand")
+        #endif
         if recordRestriction?.exactRecordCommand == true || recordRestriction?.exactTitleRead == true { return }
         // The projected-list grammar above gets first refusal for a single
         // list. A failed output restriction must not become a general read.
+        #if DEBUG
+        ListReadProbe.check?("pageOutput")
+        #endif
         restrictedPageOutput = recordRestriction == nil && ListTitleComparison.restrictsOutput(text)
         if restrictedPageOutput {
             let lists = operations.filter(Self.pagedList)
             if !lists.isEmpty, revising || (!ListTitleComparison.requested(raw, lists: lists) &&
                 !lists.contains(where: { CloudListView.asksForTitles(raw, from: $0) })) {
                 unresolvedComparison = true
+                #if DEBUG
+                ListReadProbe.check?("deny.unresolvedPageOutput")
+                #endif
                 forbidden = true
                 return
             }
@@ -332,9 +471,15 @@ struct ReadConditions: Sendable {
             let name = clause[prefix.upperBound...].trimmingCharacters(in: .whitespaces)
             return !name.isEmpty && operations.contains { $0.hasListName(name) }
         }
+        #if DEBUG
+        ListReadProbe.check?("exclusions")
+        #endif
         let veto = matches(noRead) || (matches(noUse) && text.split(whereSeparator: {
             "，,。.!！？?；;\n".contains($0)
         }).contains { declinesList(String($0)) })
+        #if DEBUG
+        if veto { ListReadProbe.check?("signal.exclusion") }
+        #endif
         let replacement = revising && matches(#"\b(?:read|check|inspect|open|fetch)\s+[^.!?;，。\n]+\binstead\b|(?:改[为成]?|换成)\s*(?:查|看|读|打开)"#)
         let exclusive = veto || replacement || matches(#"\bonly\b|[只仅](?:读|查|看)"#)
         // A hyphenated modifier such as "read-only" restricts effects.
@@ -355,13 +500,25 @@ struct ReadConditions: Sendable {
         if needsDirectAction {
             let selected = operations.filter(\.explicit)
             guard selected.count == 1, let only = selected.first, only.effects == "read", !only.mutatingAction
-            else { forbidden = true; return }
+            else {
+                #if DEBUG
+                ListReadProbe.check?("deny.directAction")
+                #endif
+                forbidden = true
+                return
+            }
         }
         let alternatives = selectedList && (rowCeiling != nil || matches(command)) &&
             operations.contains { !$0.explicit && Self.pagedList($0) }
         guard exclusive || quoted || page || menu || alternatives || methodLists || stop else { return }
+        #if DEBUG
+        ListReadProbe.check?("clauses")
+        #endif
         guard raw.utf8.count <= 2048, let clauses = Self.bindingClauses(raw), clauses.count <= 32 else {
             forbidden = veto || !operations.isEmpty
+            #if DEBUG
+            if forbidden { ListReadProbe.check?("deny.unparsedClauses") }
+            #endif
             return
         }
         // Only a pinned local list can use this split. The negative half
@@ -377,6 +534,9 @@ struct ReadConditions: Sendable {
         }
         // Operations of one binding share a scope. Never merge two different
         // sources that reuse an ID, even if only one of their labels matches.
+        #if DEBUG
+        ListReadProbe.check?("bindings")
+        #endif
         var bindings = [UUID: ComponentContextRead]()
         for op in operations {
             let id = op.binding.id
@@ -384,7 +544,13 @@ struct ReadConditions: Sendable {
                 let a = old.binding, b = op.binding
                 guard a.area == b.area, a.component == b.component, a.kind == b.kind, a.entry == b.entry,
                       a.version == b.version, a.generation == b.generation, old.component == op.component,
-                      old.choiceTitle == op.choiceTitle, old.explicit == op.explicit else { forbidden = true; return }
+                      old.choiceTitle == op.choiceTitle, old.explicit == op.explicit else {
+                          #if DEBUG
+                          ListReadProbe.check?("deny.conflictingBindings")
+                          #endif
+                          forbidden = true
+                          return
+                      }
             } else { bindings[id] = op }
         }
         let labels = Dictionary(grouping: bindings.values) { $0.component.trimmingCharacters(in: .whitespaces).lowercased() }
@@ -399,7 +565,13 @@ struct ReadConditions: Sendable {
             let hits = bindings.values.filter { $0.hasListName(name) }
             guard hits.count == 1, let source = hits.first,
                   operations.filter({ $0.binding.id == source.binding.id && Self.pagedList($0) }).count == 1
-            else { forbidden = true; return }
+            else {
+                #if DEBUG
+                ListReadProbe.check?("deny.location")
+                #endif
+                forbidden = true
+                return
+            }
             scope = [source.binding.id]
         }
         // A request inside a quotation is data. It cannot supply the
@@ -427,6 +599,9 @@ struct ReadConditions: Sendable {
         var allowed = scope ?? Set<UUID>(), excludedIDs = Set<UUID>()
         let start = #"(?:(?<![\w-])|(?:[只仅请]|\#(negative)|^\s*)(?:查[看阅询]?|读取?|看|打开|访问))"#
         let end = #"(?:(?![\w-]|\s+\d)|(?=的?(?:前|最多|至多)?[零一二两三四五六七八九十百千万几0-9]+(?:行|条|笔|项记录)))"#
+        #if DEBUG
+        ListReadProbe.check?("addresses")
+        #endif
         for (index, clause) in clauses.enumerated() {
             let (body, quotations) = clause
             let stopping = stop && body.contains(/\b(?:if|unless)\b|若|如果/) &&
@@ -449,7 +624,13 @@ struct ReadConditions: Sendable {
                 guard sizes.count == 1, let (range, limit) = sizes.first, limit > 0,
                       prefix.upperBound == range.lowerBound,
                       body[range.upperBound...].wholeMatch(of: /\s*(?:记录|样本)?\s*/) != nil
-                else { forbidden = true; return }
+                else {
+                    #if DEBUG
+                    ListReadProbe.check?("deny.pageCeiling")
+                    #endif
+                    forbidden = true
+                    return
+                }
                 continue
             }
             if needsDirectAction, pinnedList, !stopping, !excluded, sizes.count == 1, let size = sizes.first,
@@ -475,7 +656,13 @@ struct ReadConditions: Sendable {
             guard instruction || stopping || (selectedList && quotations.isEmpty && (exclusive || count)) else { continue }
             // A quoted argument can only match one whole, granted label.
             // Its contents never enter the command or quantity parser.
-            guard quotations.allSatisfy({ labels[$0] != nil }) else { forbidden = true; return }
+            guard quotations.allSatisfy({ labels[$0] != nil }) else {
+                #if DEBUG
+                ListReadProbe.check?("deny.quotedArgument")
+                #endif
+                forbidden = true
+                return
+            }
             var partial = !quotations.isEmpty
             var aliases = Set<Substring>()
             let named = labels.filter { name, sources in
@@ -553,13 +740,25 @@ struct ReadConditions: Sendable {
                 return tail.contains(/^(?:['’]s\s+|\s+(?:for|with|using|according to)\s+)/) ||
                     (count && tail.contains(/^\s*前/))
             }
-            if selectedList && aliases.count > 1 { forbidden = true; return }
+            if selectedList && aliases.count > 1 {
+                #if DEBUG
+                ListReadProbe.check?("deny.multipleAliases")
+                #endif
+                forbidden = true
+                return
+            }
             // A stop condition is never an instruction to read the named
             // account. Do not infer an inverted or ambiguous condition.
             if stopping {
                 if !partial && !instruction { continue }
                 guard named.count == 1, !excluded,
-                      !body.contains(/\b(?:unless|not|without)\b|n['’]t|[不非未没]/) else { forbidden = true; return }
+                      !body.contains(/\b(?:unless|not|without)\b|n['’]t|[不非未没]/) else {
+                          #if DEBUG
+                          ListReadProbe.check?("deny.stopCondition")
+                          #endif
+                          forbidden = true
+                          return
+                      }
                 excludedIDs.formUnion(named.values.joined().map { $0.binding.id })
                 continue
             }
@@ -567,18 +766,39 @@ struct ReadConditions: Sendable {
                 // A separate qualifier can conflict with the selected list,
                 // but it cannot supply a positive read instruction.
                 if partial && (named.count != 1 || !named.values.joined().contains(where: \.explicit)) {
+                    #if DEBUG
+                    ListReadProbe.check?("deny.conflictingQualifier")
+                    #endif
                     forbidden = true
                     return
                 }
                 continue
             }
             if excluded {
-                if named.isEmpty { forbidden = true; return }
+                if named.isEmpty {
+                    #if DEBUG
+                    ListReadProbe.check?("deny.unnamedExclusion")
+                    #endif
+                    forbidden = true
+                    return
+                }
                 excludedIDs.formUnion(named.values.joined().map { $0.binding.id })
             } else if partial {
-                guard named.count == 1, let sources = named.values.first else { forbidden = true; return }
+                guard named.count == 1, let sources = named.values.first else {
+                    #if DEBUG
+                    ListReadProbe.check?("deny.ambiguousName")
+                    #endif
+                    forbidden = true
+                    return
+                }
                 let candidates = sources.count == 1 ? sources : sources.filter(\.explicit)
-                guard candidates.count == 1, let source = candidates.first else { forbidden = true; return }
+                guard candidates.count == 1, let source = candidates.first else {
+                    #if DEBUG
+                    ListReadProbe.check?("deny.ambiguousBinding")
+                    #endif
+                    forbidden = true
+                    return
+                }
                 allowed.insert(source.binding.id)
             } else if !bindings.isEmpty, replacement || body.contains(/\bonly\s+\S|\b(?:read|check|inspect|open|show|fetch|access)\s+\S.*\bonly\b|[只仅](?:读|查|看)\s*\S/) ||
                         (page && body.contains(/\b(?:of|from|in)\s+\S/)) {
@@ -595,7 +815,13 @@ struct ReadConditions: Sendable {
                 }
                 // A missing name must not resolve to whichever account is
                 // available. An omitted name can refer to a sole selection.
-                guard selectedIDs.count == 1, let choice = selectedIDs.first else { forbidden = true; return }
+                guard selectedIDs.count == 1, let choice = selectedIDs.first else {
+                    #if DEBUG
+                    ListReadProbe.check?("deny.noSingleSelection")
+                    #endif
+                    forbidden = true
+                    return
+                }
                 let unnamed = body.contains(/\bselected\b|所选|选中/) ||
                     Self.pageCounts(body).contains { range, limit in
                         guard body[range.upperBound...].contains(/^\s*(?:only|记录|样本)?\s*$/) else { return false }
@@ -606,32 +832,76 @@ struct ReadConditions: Sendable {
                         return limit > 0 && lead.wholeMatch(of: /\s*(?:(?:please )?(?:only )?(?:read|check|inspect)(?: only)? (?:at most|up to|limited to)\s+|请?[只仅](?:查[看阅]?|读取?|看)\s*(?:至多|最多)\s*)/) != nil &&
                             operations.contains { $0.binding.id == choice && Self.pagedList($0) }
                     }
-                guard unnamed else { forbidden = true; return }
+                guard unnamed else {
+                    #if DEBUG
+                    ListReadProbe.check?("deny.unboundSource")
+                    #endif
+                    forbidden = true
+                    return
+                }
                 allowed.insert(choice)
             }
         }
-        if needsDirectAction && (!restatedPage || LookupIntent(raw).supplied) { forbidden = true; return }
-        if let scope, allowed != scope { forbidden = true; return }
+        if needsDirectAction && (!restatedPage || LookupIntent(raw).supplied) {
+            #if DEBUG
+            ListReadProbe.check?("deny.indirectRequest")
+            #endif
+            forbidden = true
+            return
+        }
+        if let scope, allowed != scope {
+            #if DEBUG
+            ListReadProbe.check?("deny.narrowedSource")
+            #endif
+            forbidden = true
+            return
+        }
         allowed.subtract(excludedIDs)
         if !allowed.isEmpty {
             // A name can narrow the selection, never switch it to another
             // enabled source. A contradictory request needs a fresh choice.
-            guard selectedIDs.isEmpty || allowed.isSubset(of: selectedIDs) else { forbidden = true; return }
+            guard selectedIDs.isEmpty || allowed.isSubset(of: selectedIDs) else {
+                #if DEBUG
+                ListReadProbe.check?("deny.unselectedSource")
+                #endif
+                forbidden = true
+                return
+            }
             scope = allowed
-        } else if veto || quotedRead || !excludedIDs.isEmpty { forbidden = true }
+        } else if veto || quotedRead || !excludedIDs.isEmpty {
+            #if DEBUG
+            ListReadProbe.check?("deny.excludedOrQuoted")
+            #endif
+            forbidden = true
+        }
 
         // Separate counts need complete commands naming the visible menu
         // entries. A shared limit or ambiguous title can never raise a cap.
+        #if DEBUG
+        ListReadProbe.check?("menu")
+        #endif
         guard !forbidden, menu else { return }
         let choices = scope ?? selectedIDs
-        guard choices.count == 1, let id = choices.first else { forbidden = true; return }
+        guard choices.count == 1, let id = choices.first else {
+            #if DEBUG
+            ListReadProbe.check?("deny.multipleChoices")
+            #endif
+            forbidden = true
+            return
+        }
         // The directory already excludes unauthorized operations. Even
         // its last visible list must match the user's entire address.
         let lists = operations.filter { $0.binding.id == id && Self.pagedList($0) }
         // A prerequisite never makes every table of this account eligible.
         // Leave unresolved addresses closed even after loading a guide.
         guard page, !prior, !methodLists, !method || (methodID != nil && clauses.count == 1)
-        else { forbidden = true; return }
+        else {
+            #if DEBUG
+            ListReadProbe.check?("deny.pagePrerequisite")
+            #endif
+            forbidden = true
+            return
+        }
         var pages: [SourceLocation: PageGoal] = [:]
         for (sentence, quotes) in clauses {
             let named = lists.filter { sentence.contains($0.title.lowercased()) }
@@ -642,10 +912,22 @@ struct ReadConditions: Sendable {
                   action.title.dropFirst(action.component.count + 3).wholeMatch(of: /[\p{L}\p{N} _-]{1,80}/) != nil,
                   let goal = Self.firstPageGoal(sentence, action: action, method: methodID, selected: false,
                                                  returned: 0, menuTitle: true),
-                  pages.updateValue(goal, forKey: action.location) == nil else { forbidden = true; return }
+                  pages.updateValue(goal, forKey: action.location) == nil else {
+                      #if DEBUG
+                      ListReadProbe.check?("deny.menuAction")
+                      #endif
+                      forbidden = true
+                      return
+                  }
         }
         let limits = pages.values.map(\.count)
-        guard let largest = limits.max(), limits.min() == rowCeiling else { forbidden = true; return }
+        guard let largest = limits.max(), limits.min() == rowCeiling else {
+            #if DEBUG
+            ListReadProbe.check?("deny.menuCounts")
+            #endif
+            forbidden = true
+            return
+        }
         scope = [id]
         requestedPages = pages
         addressedPage = pages.count == 1 ? pages.keys.first : nil
@@ -1071,7 +1353,12 @@ struct ReadConditions: Sendable {
             added.recordRestriction = next
             added.scope = added.scope?.intersection([source.id]) ?? [source.id]
             added.readOnly = true
-            if !next.resolved || added.scope?.isEmpty == true { added.forbidden = true }
+            if !next.resolved || added.scope?.isEmpty == true {
+                #if DEBUG
+                ListReadProbe.check?("deny.revisionBinding")
+                #endif
+                added.forbidden = true
+            }
         }
         return added
     }
@@ -1079,10 +1366,18 @@ struct ReadConditions: Sendable {
     mutating func narrow(to additional: Self, readOnly: Bool, replacing: Bool = false) {
         pendingChoice = pendingChoice || additional.pendingChoice
         forbidden = forbidden || additional.forbidden
+        #if DEBUG
+        if additional.forbidden { ListReadProbe.check?("deny.revision") }
+        #endif
         prior = prior || additional.prior
         method = method || additional.method
         if let id = additional.methodID {
-            if let pinned = methodID, pinned != id { forbidden = true }
+            if let pinned = methodID, pinned != id {
+                #if DEBUG
+                ListReadProbe.check?("deny.methodConflict")
+                #endif
+                forbidden = true
+            }
             methodID = id
         }
         self.readOnly = self.readOnly || readOnly
@@ -1096,7 +1391,12 @@ struct ReadConditions: Sendable {
             requestedPages.removeAll()
         }
         if let incoming = additional.recordRestriction {
-            if let recordRestriction, incoming != recordRestriction { forbidden = true }
+            if let recordRestriction, incoming != recordRestriction {
+                #if DEBUG
+                ListReadProbe.check?("deny.predicateConflict")
+                #endif
+                forbidden = true
+            }
             recordRestriction = incoming
         }
         narrowPages(to: additional)
@@ -1114,7 +1414,12 @@ struct ReadConditions: Sendable {
                     PageGoal(count: min(goal.count, $0.count), exact: goal.exact || $0.exact)
                 }
             }
-            if requestedPages.isEmpty { forbidden = true }
+            if requestedPages.isEmpty {
+                #if DEBUG
+                ListReadProbe.check?("deny.emptyPageIntersection")
+                #endif
+                forbidden = true
+            }
         }
     }
 
@@ -2332,9 +2637,21 @@ struct TurnSession: Sendable {
     /// evaluated against the *previous* projection, before performing any I/O.
     private var readBarrier: ReadBarrier {
         guard let conditions else { return .ready }
+        #if DEBUG
+        ListReadProbe.check?("barrier.scope")
+        #endif
         if conditions.forbidden || conditions.scope?.isEmpty == true { return .denied }
+        #if DEBUG
+        ListReadProbe.check?("barrier.methodOrCount")
+        #endif
         if conditions.needsCount || methodNeedsConfirmation || methodNeedsTarget { return .missing }
+        #if DEBUG
+        ListReadProbe.check?("barrier.prior")
+        #endif
         if conditions.prior && priorDecision(in: consulted) == nil { return .missing }
+        #if DEBUG
+        ListReadProbe.check?("barrier.guide")
+        #endif
         let skill: TurnCatalog.Skill
         if conditions.method || selection?.skill != nil {
             guard let requestedMethod else { return .missing }
@@ -2966,7 +3283,12 @@ struct TurnSession: Sendable {
             if Set(lists.map { $0.binding.id }).count > 1 {
                 let address = ReadConditions(question, operations: lists, methodLists: true)
                 let selected = Set(lists.filter(\.explicit).map { $0.binding.id })
-                if address.forbidden { limits.forbidden = true }
+                if address.forbidden {
+                    #if DEBUG
+                    ListReadProbe.check?("deny.guideScope")
+                    #endif
+                    limits.forbidden = true
+                }
                 limits.scope = address.scope ?? (selected.count == 1 ? selected : nil)
                 methodNeedsTarget = limits.scope == nil
                 conditions = limits
