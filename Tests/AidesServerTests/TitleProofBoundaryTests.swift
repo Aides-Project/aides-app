@@ -8,7 +8,9 @@ import struct Vapor.Abort
 
 @Suite(.serialized, .enabled(if: RealComponentFixture.enabled))
 struct TitleProofBoundaryTests {
-    private static let question = "What is the current status of the task titled Kite?"
+    private static func list(_ handle: String, title: String, column: String) -> String {
+        #"{"requests":[{"op":"read_operation","handle":"\#(handle)","column":"\#(column)","input":{"filter":{"title":"\#(title)"},"limit":1}}]}"#
+    }
 
     private static func insert(_ table: RealComponentFixture.Enabled, fixture: RealComponentFixture,
                                fields: [String:String]) async throws {
@@ -30,9 +32,11 @@ struct TitleProofBoundaryTests {
         }
     }
 
-    @Test func aFieldIsNotAnEditableRecordCommand() async throws {
+    @Test(arguments: ["What is the current status of the task titled Kite?",
+                      "任务「Kite」的优先级和状态是什么？", "Compare it with everything in Notes."])
+    func onlyTheApprovedBindingAndProposedColumnReachTheReply(_ question: String) async throws {
         try await RealComponentFixture.isolated(syntheticSubscription:true) { f in
-            let (claim,sources,_) = try await SubagentFixture.submit(Self.question,fixture:f,solo:true)
+            let (claim,sources,_) = try await SubagentFixture.submit(question,fixture:f,grants:"tasks",solo:true)
             let store = f.service.store
             let latest: @Sendable () async -> ServerState = { await store.snapshot() }
             let state = await latest()
@@ -44,24 +48,20 @@ struct TitleProofBoundaryTests {
                     base:base,recovering:recovering,componentStore:store,componentHost:f.service.host)
             }
             var turn = try await open(false)
-            let ops = turn.catalog.operations
-            let conditions = ReadConditions(Self.question,operations:ops,cloudLists:true)
-            let row = try #require(conditions.recordRestriction)
-            let target = try #require(row.target)
-            #expect(!row.exactRecordCommand && row.titleField(for:target) == "status")
-            #expect(row.canFinishFromTitle)
-            let more = "任务「Kite」的优先级和状态是什么？"
-            let fragment = try #require(RecordRestriction(more,direct:RecallPolicy.direct(more),
-                                                          operations:ops,cloudLists:true))
-            #expect(fragment.titleField(for:target) == "priority")
-            #expect(!fragment.canFinishFromTitle && !fragment.exactRecordCommand)
-            #expect(!fragment.acceptsReadPolicy)
-            let wrong = CJ.object(["title":.string("Pine")])
+            let table = try #require(sources.first { $0.package == .tasks })
+            let action = try #require(turn.catalog.operations.first {
+                $0.binding.id == table.connector && ReadConditions.list($0)
+            })
+            #expect(ReadConditions(request).permits(action))
+            var revoked = request
+            revoked.selection?.approved = []
+            #expect(!ReadConditions(revoked).permits(action))
             let filter = CJ.object(["title":.string("Kite")])
             _ = try turn.prepareLookup(model:model)
             let offer = try #require(turn.offers.first { $0.op == "read_operation" })
+            #expect(offer.name.contains("Tasks") && !turn.offers.contains { $0.name.contains("Notes") })
             let handle = offer.handle
-            let good = try RealComponentFixture.proposal(handle,["filter":filter,"limit":.int(1)])
+            let good = Self.list(handle,title:"Kite",column:"status")
             // Invalid proposals in a mixed batch must not leave an orphaned
             // receipt from the valid operation, in either order.
             let valid = #"{"filter":{"title":"Kite"},"limit":1}"#
@@ -77,18 +77,23 @@ struct TitleProofBoundaryTests {
             #expect(await latest().agentReceipts(claim.run.id).isEmpty)
             _ = try await turn.evaluate(good,latest:latest)
             let saved = try turn.evidence()
-            let fitted = try #require(try turn.plan(.reply,model:model).fittedReads)
+            let plan = try turn.plan(.reply,model:model)
+            let projected = RealComponentFixture.Page.from(plan.input.blocks)
+            #expect(projected.count == 1 && projected.first?.items == [.object(["status":.string("open")])])
+            let fitted = try #require(plan.fittedReads)
+            #expect(fitted.reads.compactMap(\.target) == [action.location])
             let queries: [[String:CJ]] = [
-                ["limit":.int(10)], ["filter":wrong],
-                ["filter":filter,"fields":.array([.string("title"),.string("priority")])],
-                ["filter":filter,"offset":.int(1)],
-                ["filter":.object(["title":.string("Kite"),"status":.string("open")])],
+                ["filter":filter], ["filter":filter,"limit":.int(101)],
+                ["filter":filter,"limit":.int(1),"fields":.array([.string("title"),.string("priority")])],
+                ["filter":filter,"limit":.int(1),"offset":.int(100)],
+                ["filter":.object(["unknown":.string("Kite")]),"limit":.int(1)],
                 ["filter":filter,"limit":.int(0)],
-                ["filter":filter,"revision":.int(999999)]
+                ["filter":filter,"limit":.int(1),"revision":.int(999999)]
             ]
-            for (idx, bad) in queries.enumerated() {
+            let invalid = try queries.map { try RealComponentFixture.proposal(handle,$0) } +
+                [Self.list(handle,title:"Kite",column:"id"),Self.list("invalid",title:"Kite",column:"status")]
+            for (idx, proposal) in invalid.enumerated() {
                 var copy = turn
-                let proposal = try RealComponentFixture.proposal(handle,bad)
                 await #expect(throws:LookupFailure.self, "selector \(idx)") {
                     try await copy.evaluate(proposal,latest:latest)
                 }
@@ -116,7 +121,6 @@ struct TitleProofBoundaryTests {
             let updates = SteeringSnapshot([RunFollowUp(deviceID:f.peer,requestID:UUID(),digest:"fixture",display:display)])
             #expect(throws:ApprovalExpired.self) { try fitted.validate(updates) }
             var restored = try await open(true)
-            let table = try #require(sources.first { $0.package == .tasks })
             try await Self.insert(table,fixture:f,fields:["id":"T94","title":"Kite"])
             await #expect(throws:(any Error).self) { try await restored.restore(saved,latest:latest) }
             await #expect(throws:(any Error).self) { try await turn.evaluate(good,latest:latest) }
@@ -124,11 +128,10 @@ struct TitleProofBoundaryTests {
         }
     }
 
-    /// The same projected bit is visible for one match and one of two
-    /// matches. Preserve the predicate, never assert uniqueness or expose
-    /// the stored title, content, total or unapproved fields on the wire.
+    /// The page metadata is the adapter's actual count, not a claim
+    /// that a request for one row found a unique match.
     @Test(arguments:[0,1,2])
-    func existenceLabelRequiresTheBoundResult(_ hits: Int) async throws {
+    func titleProjectionRequiresTheBoundResult(_ hits: Int) async throws {
         try await RealComponentFixture.isolated(syntheticSubscription:true,subscriptionWindow:4096) { f in
             let notes = try await f.install(.notes,eligibleForSubscription:true)
             if hits == 2 { try await Self.insert(notes,fixture:f,fields:["id":"N94","title":"Kite"]) }
@@ -162,8 +165,8 @@ struct TitleProofBoundaryTests {
             var turn = try await open(false)
             _ = try turn.prepareLookup(model:model)
             let offer = try #require(turn.offers.first { $0.op == "read_operation" })
-            let contains: CJ = .object(["field":.string("title"),"op":.string("contains"),"value":.string(title)])
-            let wrong = try RealComponentFixture.proposal(offer.handle,["where":.array([contains])])
+            let contains: CJ = .object(["field":.string("unlisted"),"op":.string("contains"),"value":.string(title)])
+            let wrong = try RealComponentFixture.proposal(offer.handle,["where":.array([contains]),"limit":.int(1)])
             var attempt = turn
             await #expect(throws:LookupFailure.self) { try await attempt.evaluate(wrong,latest:latest) }
             #expect(await latest().agentReceipts(claim.run.id).isEmpty)
@@ -175,23 +178,27 @@ struct TitleProofBoundaryTests {
             #expect(page["total"]?.intValue == hits && page["partial"] == .bool(hits == 2))
             let bytes = try AppJSON.encoder().encode(turn.evidence())
             let saved = try AppJSON.decoder().decode(VerifiedEvidence.self,from:bytes)
-            let expected = hits == 0 ? #"{"matched":false}"# : #"{"matched":true}"#
+            let expected: [CJ] = hits == 0 ? [] : [.object(["title":.string(title)])]
+            #expect(page["items"]?.arrayValue == expected)
             let original = try turn.plan(.reply,model:model).input.blocks.filter { $0.kind == .reference }
             let ref = try #require(original.first)
-            #expect(original.count == 1 && ref.text == expected)
-            #expect(ref.label == "Notes · Read notes · verified exact title filter from this request")
+            #expect(original.count == 1 && ref.text == text)
+            #expect(ref.label.hasPrefix("Notes"))
             var recovered = try await open(true)
             try await recovered.restore(saved,latest:latest)
             let reply = try recovered.plan(.reply,model:model).input
             #expect(reply.blocks.filter { $0.kind == .reference } == original)
-            #expect(recovered.titleFieldProofs.isEmpty && !reply.applicationInstructions.contains("exactly one matching record"))
-            let rules = ReadConditions(question,operations:recovered.catalog.operations,cloudLists:true)
-            let predicate = try #require(rules.recordRestriction)
-            let op = try #require(recovered.catalog.operations.first { $0.location == predicate.target })
+            #expect(!reply.applicationInstructions.contains("exactly one matching record"))
             var read = try #require(try saved.checked(for:pin).operations.first)
+            try #require(read.titleRestriction != nil)
             read.titleRestriction = nil
-            let stale = try CloudListView.presence(predicate).block(read,text:text,label:"Notes",op:op,planning:false)
-            #expect(stale.label == "Notes" && stale.text == #"{"evidence":"incomplete"}"#)
+            let legacy = try VerifiedEvidence(pin,consulted:turn.consulted,operations:[read])
+            var stale = try await open(true)
+            try await stale.restore(legacy,latest:latest)
+            let withheld = try stale.plan(.reply,model:model)
+            #expect(withheld.fittedReads == nil)
+            #expect(!withheld.input.blocks.contains { $0.kind == .reference })
+            #expect(stale.verifiedCount == 0 && stale.reads == 1)
             var retry = try await open(true)
             try await f.manage("remove",["binding":.id(notes.connector)])
             await #expect(throws:(any Error).self) { try await retry.restore(saved,latest:latest) }
@@ -236,10 +243,10 @@ struct TitleProofBoundaryTests {
                 base:base,recovering:false,componentStore:service.store,componentHost:service.host)
             _ = try turn.prepareLookup(model:model)
             let offer = try #require(turn.offers.first { $0.op == "read_operation" })
-            let args: [String:CJ] = ["filter":.object(["title":.string("Blank")]),"limit":.int(1)]
-            _ = try await turn.evaluate(RealComponentFixture.proposal(offer.handle,args),latest:latest)
+            _ = try await turn.evaluate(Self.list(offer.handle,title:"Blank",column:"body"),latest:latest)
             let reply = try turn.plan(.reply,model:model).input
-            #expect(turn.needsLookup && turn.titleFieldProofs.isEmpty && turn.missingCount > 0)
+            let pages = RealComponentFixture.Page.from(reply.blocks)
+            #expect(pages.count == 1 && pages.first?.items == [.object(["body":.string("   ")])])
             #expect(!reply.applicationInstructions.contains("Host verification for "))
             #expect(reply.blocks.filter { $0.kind == .reference }.count == 1)
             #expect(await latest().agentReceipts(claim.run.id).count == 1)
