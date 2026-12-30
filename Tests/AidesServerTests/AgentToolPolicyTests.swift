@@ -6,14 +6,16 @@ import Testing
 struct AgentToolPolicyTests {
     private let offer = AgentToolOffer(host: UUID(), account: "fixture", searchProvider: "Mwmbl", workspace: UUID())
 
-    @Test(arguments: ["不要搜索，只打开 https://example.com/ 并说出标题。",
-                      "Don't search, just open https://example.com/ and read its title."])
-    func directOnly(_ text: String) throws {
-        let access = AgentToolAccess(text, grant: .init(offer: offer, web: true, terminal: false), local: false)
-        #expect(access.open && !access.search && !access.terminal)
-        _ = try AgentHostAction(#"{"action":"open_url","url":"https://example.com/"}"#, access: access)
-        let denied = try? AgentHostAction(#"{"action":"search_web","query":"test"}"#, access: access)
-        #expect(denied == nil)
+    @Test(arguments: [true, false])
+    func oneGrantBoundsBothWebActions(_ web: Bool) throws {
+        let grant = AgentToolGrant(offer: offer, web: web, terminal: !web)
+        let access = try #require(AgentToolAccess(grant: grant))
+        let open = try? AgentHostAction(#"{"action":"open_url","url":"https://example.com/"}"#, access: access)
+        let search = try? AgentHostAction(#"{"action":"search_web","query":"test"}"#, access: access)
+        let start = try? AgentHostAction(#"{"action":"terminal_start","command":"fixture"}"#, access: access)
+        #expect((open != nil) == web)
+        #expect((search != nil) == web)
+        #expect((start != nil) == !web)
     }
 
     @Test func onlyFreshTerminalApprovalCanRaiseTheBudget() throws {
@@ -23,14 +25,15 @@ struct AgentToolPolicyTests {
         #expect(!String(decoding: oldBytes, as: UTF8.self).contains("terminalVersion"))
         let restored = try JSONDecoder().decode(AgentToolGrant.self, from: oldBytes)
         #expect(restored.maxSteps == 6 && current.maxSteps == 24)
-        let first = AgentToolAccess("Build.", grant: restored, local: false)
-        let next = AgentToolAccess("Build.", grant: current, local: false)
-        let onlyWeb = AgentToolAccess("Do not use the terminal.", grant: current, local: false)
+        let first = try #require(AgentToolAccess(grant: restored))
+        let next = try #require(AgentToolAccess(grant: current))
+        let onlyWeb = try #require(AgentToolAccess(grant: .init(offer: offer, web: true, terminal: false)))
         #expect(first.stepLimit == 6 && next.stepLimit == 24)
         #expect(!onlyWeb.terminal && onlyWeb.stepLimit == 6)
-        for grant in [AgentToolGrant(offer: offer, web: true, terminal: false, terminalVersion: 2),
+        for grant in [AgentToolGrant(offer: offer, web: false, terminal: false),
+                      AgentToolGrant(offer: offer, web: true, terminal: false, terminalVersion: 2),
                       AgentToolGrant(offer: offer, web: true, terminal: true, terminalVersion: 3)] {
-            #expect(!AgentToolAccess("Build.", grant: grant, local: true).enabled)
+            #expect(AgentToolAccess(grant: grant) == nil)
         }
         // Parser-only. These strings are never passed to a child process.
         let longText = String(repeating: "sample ", count: 800)
@@ -46,8 +49,8 @@ struct AgentToolPolicyTests {
     }
 
     @Test func terminalControlSurfaceIsVersionedAndTyped() throws {
-        let legacy = AgentToolAccess("Test.", grant: .init(offer: offer, web: true, terminal: true), local: true)
-        let current = AgentToolAccess("Test.", grant: .init(offer: offer, web: true, terminal: true, terminalVersion: 2), local: true)
+        let legacy = try #require(AgentToolAccess(grant: .init(offer: offer, web: true, terminal: true)))
+        let current = try #require(AgentToolAccess(grant: .init(offer: offer, web: true, terminal: true, terminalVersion: 2)))
         let start = #"{"action":"terminal_start_in","directory":"/tmp/quoted $a","command":"pwd","rows":32,"columns":100}"#
         let size = #"{"action":"terminal_resize","session":"T1","columns":120,"rows":36}"#
         let page = #"{"action":"terminal_scrollback","session":"T1","offset":null}"#
@@ -68,7 +71,7 @@ struct AgentToolPolicyTests {
     }
 
     @Test func boundedReadWaitIsNotAGeneralTimeout() throws {
-        let access = AgentToolAccess("Inspect.", grant: .init(offer: offer, web: false, terminal: true), local: false)
+        let access = try #require(AgentToolAccess(grant: .init(offer: offer, web: false, terminal: true)))
         for seconds in ["1", "5", "15", "30", "null"] {
             let raw = #"{"action":"terminal_read","session":"T1","waitSeconds":\#(seconds)}"#
             let action = try AgentHostAction(raw, access: access)
@@ -100,34 +103,20 @@ struct AgentToolPolicyTests {
         #expect(!choice.permitsAgentTools)
     }
 
-    @Test func explicitLocalAndNetworkControls() {
-        let both = AgentToolGrant(offer: offer, web: true, terminal: true)
-        let local = AgentToolAccess("只在这台 Mac 上列目录，不要传给云端。", grant: both, local: true)
-        #expect(!local.open && !local.search && local.terminal)
-        #expect(!AgentToolAccess("只在这台 Mac 上列目录，不要传给云端。", grant: both, local: false).enabled)
-        for message in ["查这个名字，但不要联网。", "No internet access.", "请在离线环境下处理，不许上网。"] {
-            #expect(!AgentToolAccess(message, grant: both, local: true).enabled)
-        }
-        let web = AgentToolAccess("网页搜一下这种错误，不要运行终端命令。", grant: both, local: false)
-        #expect(web.search && web.open && !web.terminal)
-    }
-
-    @Test func restrictOnlyTheOperationInScope() {
-        let both = AgentToolGrant(offer: offer, web: true, terminal: true)
-        let separated = AgentToolAccess("分别搜索两个项目，分别打开文档，再用终端看本机版本。", grant: both, local: false)
-        #expect(separated.open && separated.search && separated.terminal)
-        let anonymous = AgentToolAccess("Compare options without logging in and open the public guide.", grant: both, local: false)
-        #expect(anonymous.open)
-        let open = AgentToolAccess("禁止搜索只打开 https://example.org/", grant: both, local: false)
-        #expect(open.open && !open.search)
-        let search = AgentToolAccess("只搜索不打开", grant: both, local: false)
-        #expect(search.search && !search.open)
-        let none = AgentToolAccess("请特别注意，别搜索也别打开网页，不要运行终端。", grant: both, local: false)
-        #expect(!none.enabled)
+    @Test func toolSelectionIsFrozenForTheAttempt() throws {
+        var grant = AgentToolGrant(offer: offer, web: true, terminal: false)
+        let access = try #require(AgentToolAccess(grant: grant))
+        grant.terminal = true
+        grant.web = false
+        #expect(access.web && !access.terminal)
+        let changed = try #require(AgentToolAccess(grant: grant))
+        #expect(!changed.web && changed.terminal)
+        let wrong = try? AgentHostAction(#"{"action":"terminal_start","command":"fixture"}"#, access: access)
+        #expect(wrong == nil)
     }
 
     @Test func strictOperations() {
-        let access = AgentToolAccess("Inspect.", grant: .init(offer: offer, web: true, terminal: true), local: false)
+        let access = try #require(AgentToolAccess(grant: .init(offer: offer, web: true, terminal: true)))
         for json in [
             #"{"action":"terminal_start","command":"date","command":"echo"}"#,
             #"{"action":"terminal_start","command":"echo","web":true}"#,

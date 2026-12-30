@@ -19,8 +19,8 @@ struct AgentTerminalControlTests {
             try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: false)
             let offer = AgentToolOffer(host: UUID(), account: "test", searchProvider: "", workspace: UUID())
             let grant = AgentToolGrant(offer: offer, web: false, terminal: true, terminalVersion: 2)
-            let access = AgentToolAccess("Use a terminal.", grant: grant, local: true)
-            var turn = AgentToolSession(access: access, grant: grant, web: NoWeb(), terminal: terminal)
+            let access = try #require(AgentToolAccess(grant: grant))
+            var turn = AgentToolSession(access: access, web: NoWeb(), terminal: terminal)
             let command = #"stty -echo; pwd; stty size; IFS= read -r line; printf '%08000d\n' 0; stty size; printf 'FINISH\n'"#
             let spec: [String: Any] = ["action":"terminal_start_in", "directory":sub.path,
                                        "command":command, "columns":86, "rows":28]
@@ -66,7 +66,7 @@ struct AgentTerminalControlTests {
             #expect(firstPage.text?.hasPrefix(first) == true)
             #expect(second.offset == cursor && second.nextOffset == nil)
             #expect(second.text?.hasSuffix("FINISH\n") == true)
-            let other = AgentToolSession(access: access, grant: grant, web: NoWeb(), terminal: terminal)
+            let other = AgentToolSession(access: access, web: NoWeb(), terminal: terminal)
             #expect(!other.canRun(view))
         }
     }

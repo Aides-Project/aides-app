@@ -172,8 +172,9 @@ struct AgentPublicFrameTests {
             let frame = try ComponentJSONDocument.decode(data, path: "request")
             guard frame["model"]?.stringValue == "gpt-example", frame["store"]?.boolValue == false,
                   frame["parallel_tool_calls"]?.boolValue == false,
-                  let tools = frame["tools"]?.arrayValue, tools.count == 1,
-                  tools[0]["strict"]?.boolValue == true, tools[0]["name"]?.stringValue == target.name,
+                  let tools = frame["tools"]?.arrayValue, tools.count == 2,
+                  tools.allSatisfy({ $0["strict"]?.boolValue == true }),
+                  Set(tools.compactMap { $0["name"]?.stringValue }) == Set(["search_web", "open_url"]),
                   let items = frame["input"]?.arrayValue, items.first?["role"]?.stringValue == "user",
                   items.first?["content"]?.stringValue == target.question else { throw Invalid.transport }
             if step == 0 {
@@ -203,6 +204,8 @@ struct AgentPublicFrameTests {
                 guard step == 0 else { try reject() }
                 report.proposed = true
                 callID = item["call_id"]?.stringValue
+                // The web grant offers both functions. This fixture still
+                // accepts only its one preselected operation and literal bytes.
                 report.exactCall = item["name"]?.stringValue == target.name && callID != nil &&
                     item["arguments"]?.stringValue?.utf8.elementsEqual(target.arguments.utf8) == true
                 guard report.exactCall else { try reject() }

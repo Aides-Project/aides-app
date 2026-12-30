@@ -21,11 +21,9 @@ extension AgentToolSession {
         func handles(_ ids: [String]) -> CJ {
             .object(["type": .string("string"), "enum": .array(ids.sorted().map(CJ.string))])
         }
-        if access.search {
+        if access.web {
             offer(.search, "Search Mwmbl for public information. Snippets are not opened pages. Try different terms or a different language if results are weak.",
                   ["query": string])
-        }
-        if access.open {
             let offsets = Set(continuations.values).union([0]).sorted()
             offer(.open, "Read a public HTTPS page. Start once at offset 0, then continue with the returned url and exact nextOffset.",
                   ["url": string, "offset": .object(["type": .string("integer"), "enum": .array(offsets.map { .number(Double($0)) })])])

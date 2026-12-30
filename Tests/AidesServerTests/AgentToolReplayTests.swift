@@ -458,7 +458,10 @@ struct AgentToolReplayTests {
         return decisions
     }
 
-    private func run(_ story: Story, folder: URL, fixed: Fixed? = nil) async throws -> Report {
+    private typealias InspectQueue = @Sendable (ServerState, ModelProfile) throws -> Void
+
+    private func run(_ story: Story, folder: URL, fixed: Fixed? = nil,
+                     inspectQueue: InspectQueue? = nil) async throws -> Report {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let io = ProbeExchange(folder: folder, scripts: story.scripts)
@@ -516,6 +519,7 @@ struct AgentToolReplayTests {
             report.terminalMismatch = await tools.terminalMismatch
             return report
         }
+        if let inspectQueue { try inspectQueue(await service.store.snapshot(), profile) }
         guard let claim = try await service.store.claimQueuedReply(), claim.chatID == chat,
               claim.reviewModelID == nil else { throw Invalid.ledger }
         let task = claim.run.id
@@ -584,13 +588,13 @@ struct AgentToolReplayTests {
         return report
     }
 
-    private func check(_ story: Story, fixed: Fixed? = nil,
+    private func check(_ story: Story, fixed: Fixed? = nil, inspectQueue: InspectQueue? = nil,
                        _ verify: (Report, [String]) throws -> Void) async throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false,
                                                 attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: folder) }
-        let report = try await run(story, folder: folder, fixed: fixed)
+        let report = try await run(story, folder: folder, fixed: fixed, inspectQueue: inspectQueue)
         let wire = ProbeExchange(folder: folder, scripts: nil)
         let bodies = try report.frames.indices.map { try String(contentsOf: wire.file($0, "request"), encoding: .utf8) }
         try verify(report, bodies)
@@ -692,8 +696,10 @@ struct AgentToolReplayTests {
             for i in 0...2 {
                 let frame = try Self.wire(bodies[i])
                 let tools = try Self.nativeNames(frame)
-                #expect(tools == Set(["open_url"]))
-                let offsets = frame["tools"]?.arrayValue?.first?["parameters"]?["properties"]?["offset"]?["enum"]?.arrayValue
+                #expect(tools == Set(["search_web", "open_url"]))
+                let offered = frame["tools"]?.arrayValue?.first { $0["name"]?.stringValue == "open_url" }
+                let open = try #require(offered)
+                let offsets = open["parameters"]?["properties"]?["offset"]?["enum"]?.arrayValue
                 let allowed = offsets?.compactMap(\.intValue)
                 let expected = i == 1 ? [0, 15] : [0]
                 #expect(allowed == expected)
@@ -793,13 +799,107 @@ struct AgentToolReplayTests {
         }
     }
 
+    // The question can change only the user content of the first frame.
+    // None of these receivers sends network requests or starts a process.
+    @Test(arguments: [Route.api, .subscription, .local])
+    func grantDeterminesTheMenuAndTheModelCanAnswerDirectly(_ route: Route) async throws {
+        var baseline: ComponentJSON?
+        for question in ["What is two plus two?", "别联网。直接回答二加二。",
+                         "Explain “No internet access.” Do not run commands.",
+                         "只用本条消息。不要搜索，不要打开网页，也不要运行终端。二加二是多少？"] {
+            let story = Story(route: route, ask: question, web: true, terminal: true,
+                              scripts: ["Four."], terminalVersion: 2)
+            try await check(story) { report, bodies in
+                try #require(report.stage == "complete" && bodies.count == 1)
+                #expect(report.calls == ["reply"] && report.received == 1)
+                #expect(report.actions.isEmpty && report.reviews.isEmpty)
+                #expect(report.answer == "Four." && report.peerAnswer == report.answer)
+                let frame = try Self.wire(bodies[0])
+                var metadata = try #require(frame.objectValue)
+                if route == .local {
+                    let raw = metadata.removeValue(forKey: "reviewableText")
+                    let value = try #require(raw?.stringValue)
+                    let suffix = "\n\nuser:\n" + question
+                    try #require(value.utf8.suffix(suffix.utf8.count).elementsEqual(suffix.utf8))
+                    metadata["instructions"] = .string(String(value.dropLast(suffix.count)))
+                } else {
+                    let raw = metadata.removeValue(forKey: "input")
+                    let input = try #require(raw?.arrayValue)
+                    try #require(input.count == 1 && input[0]["role"]?.stringValue == "user")
+                    let content = try #require(input[0]["content"]?.stringValue)
+                    #expect(content.utf8.elementsEqual(question.utf8))
+                }
+                if route == .api {
+                    let names = try Self.nativeNames(frame)
+                    #expect(names == Set(["search_web", "open_url", "terminal_start", "terminal_start_in"]))
+                } else {
+                    let instructions = try #require(metadata["instructions"]?.stringValue)
+                    #expect(instructions.contains("search_web") && instructions.contains("open_url"))
+                    #expect(instructions.contains("terminal_start") && instructions.contains("terminal_start_in"))
+                }
+                let directory = ComponentJSON.object(metadata)
+                if let baseline { #expect(directory == baseline) }
+                else { baseline = directory }
+            }
+        }
+    }
+
+    @Test(arguments: [Route.api, .subscription, .local])
+    func quotedRestrictionIsNotAHostCommand(_ route: Route) async throws {
+        for question in ["Find the public palette.", "Look up the palette labelled “Do not search”."] {
+            let story = Story(route: route, ask: question, web: true, terminal: false,
+                              scripts: [#"{"action":"search_web","query":"palette"}"#, "Found."])
+            try await check(story) { report, bodies in
+                try #require(report.stage == "complete" && bodies.count == 2)
+                #expect(report.actions == ["search_web"] && report.calls == ["reply", "reply"])
+                #expect(report.reviews.isEmpty && bodies[1].contains("SNIPPET-A"))
+            }
+        }
+    }
+
+    @Test func legacyGrantCanBeReadButCannotSupplyANewMenu() async throws {
+        let story = Story(route: .api, ask: "Open the public page. Do not search.", web: true,
+                          terminal: false, scripts: ["Done."])
+        try await check(story, inspectQueue: { state, profile in
+            let work = try #require(state.runs.first { $0.status == .queued })
+            var pin = try #require(state.context.requests[work.id])
+            try state.validateRequest(work, model: profile)
+            #expect(pin.basisVersion == 12 && pin.basis?.agentVersion == 2)
+            #expect(pin.basis?.sourceLimits == RecallSources.none)
+
+            // Emulate the original on-disk version at the same signed
+            // selection. It must still restore and close on restart.
+            pin.basis?.agentVersion = 1
+            let row = try AppJSON.encoder().encode(pin)
+            let previous = try AppJSON.decoder().decode(ContextRequest.self, from: row)
+            try previous.validateFormat()
+            var old = state
+            old.context.requests[work.id] = previous
+            #expect(throws: StorageError.self) { try old.validateRequest(work, model: profile) }
+            #expect(old.retryRequiresNewMessage(work.id))
+            old.recoverChatQueue()
+            #expect(old.runs.first(where: { $0.id == work.id })?.status == .failed)
+            #expect(old.context.calls.isEmpty && old.claimableReply == nil)
+
+            // A modified selection cannot elevate a valid new approval.
+            var forged = state
+            var changed = try #require(state.context.requests[work.id])
+            changed.selection?.agentTools?.terminal = true
+            forged.context.requests[work.id] = changed
+            #expect(throws: StorageError.self) { try forged.validateRequest(work, model: profile) }
+        }) { report, bodies in
+            try #require(report.stage == "complete" && bodies.count == 1)
+            #expect(report.actions.isEmpty && report.reviews.isEmpty)
+        }
+    }
+
     @Test func directWebDoesNotImplySearch() async throws {
         let story = Story(route: .subscription, ask: "不要搜索，只打开 https://example.org/synthetic 并说出标题。",
                           web: true, terminal: false,
                           scripts: [#"{"action":"open_url","url":"https://example.org/synthetic","offset":0}"#, "Palette"])
         try await check(story) { result, bodies in
             try #require(result.stage == "complete" && bodies.count == 2)
-            #expect(!bodies[0].contains("search_web") && bodies[0].contains("open_url"))
+            #expect(bodies[0].contains("search_web") && bodies[0].contains("open_url"))
             #expect(result.actions == ["open_url"])
         }
     }
@@ -1065,11 +1165,11 @@ struct AgentToolReplayTests {
         }
     }
 
-    @Test(arguments: [true, false])
-    func grantsAreIndependent(_ web: Bool) async throws {
+    @Test(arguments: [Route.api, .subscription, .local], [true, false])
+    func grantsAreIndependent(_ route: Route, _ web: Bool) async throws {
         let wrong = web ? #"{"action":"terminal_start","command":"test"}"#
             : #"{"action":"search_web","query":"palette"}"#
-        let story = Story(route: .subscription, ask: "Check the synthetic sample.", web: web, terminal: !web,
+        let story = Story(route: route, ask: web ? "Use the terminal." : "Search the web.", web: web, terminal: !web,
                           scripts: [wrong, "Unable to check."])
         try await check(story) { result, bodies in
             try #require(!bodies.isEmpty)

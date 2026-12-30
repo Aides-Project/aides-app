@@ -59,18 +59,18 @@ struct AgentHostAction: Sendable {
         }
         switch kind {
         case .result:
-            guard access.enabled, data.count == 2, let step = data["step"]?.intValue,
+            guard data.count == 2, let step = data["step"]?.intValue,
                   (1...access.stepLimit).contains(step) else { throw invalid }
             value = String(step)
         case .search:
-            guard access.search, data.count == 2 else { throw invalid }
+            guard access.web, data.count == 2 else { throw invalid }
             value = try string("query", limit: 512)
             guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   !value.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
             else { throw invalid }
             try CloudBoundary.validate(value)
         case .open:
-            guard access.open, Set(data.keys).isSubset(of: ["action", "url", "offset"]),
+            guard access.web, Set(data.keys).isSubset(of: ["action", "url", "offset"]),
                   let offset, offset >= 0 else { throw invalid }
             let url = try string("url", limit: 2048)
             guard Self.publicLink(url) else { throw invalid }
@@ -191,7 +191,6 @@ struct AgentToolReceipt: Encodable, Sendable {
 
 struct AgentToolSession: Sendable {
     let access: AgentToolAccess
-    let grant: AgentToolGrant
     let web: any WebAccess
     let terminal: any TerminalAccess
     var native = false
@@ -224,7 +223,7 @@ struct AgentToolSession: Sendable {
         case .read, .stop, .result, .scrollback: return nil
         }
         return AgentActionPrompt(task: claim.run.id, action: action.kind.rawValue, value: action.reviewValue ?? action.value,
-                                 offset: action.offset, session: action.session, offer: grant.offer, modelID: model.id)
+                                 offset: action.offset, session: action.session, offer: access.grant.offer, modelID: model.id)
     }
 
     mutating func execute(_ action: AgentHostAction, local: Bool,
@@ -243,7 +242,7 @@ struct AgentToolSession: Sendable {
             case .search:
                 touchedWeb = true
                 receipt.query = action.value
-                receipt.provider = grant.offer.searchProvider
+                receipt.provider = access.grant.offer.searchProvider
                 let hits = try await web.search(query: action.value)
                 receipt.links = hits.prefix(6).compactMap { hit in
                     guard AgentHostAction.publicLink(hit.url) else { return nil }
