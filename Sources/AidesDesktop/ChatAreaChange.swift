@@ -97,7 +97,7 @@ extension Workspace {
         let id = target.chatID
         guard let chat = state.chats.first(where: { $0.id == id }), chat.archivedAt == nil,
               chat.role == .task, chat.modelID == target.route.modelID,
-              chatRoutesSeen[id] == target.route, !hasRetiredName(in: id),
+              chatRoutesSeen[id] == target.route, !hasRetiredName(in: id), !hasRetiredSources(in: id),
               canUseMessageOnly(in: id, attached: false), draftApprovals[id] == nil,
               let model = state.chatModels.first(where: { $0.id == chat.modelID }) else { return false }
         return target.sameReview(as: ChatTurnTarget(self, chat: chat, model: model))

@@ -79,25 +79,6 @@ struct MemoryOriginSheet: View {
     }
 }
 
-enum ReplyMemoryNotice {
-    static func source(_ scope: ContextScope, version: Int?, in state: AppState) -> String {
-        let title = scope.scopeTitle(in: state)
-        let name = scope == .global ? ccText("Workspace memory", "工作区记忆")
-                                    : ccText("Memory in \(title)", "\(title)的记忆")
-        return name + (version.map { ccText(" (version \($0))", "（第 \($0) 版）") } ?? "")
-    }
-
-    static var local: String {
-        ccText("The local model can find saved memories only if you allow additional lookups for this message and the model searches for them.",
-               "本机模型只有在你允许本次额外检索，且模型发起检索时，才可能查到已保存的记忆。")
-    }
-
-    static var cloud: String {
-        ccText("The cloud model receives every memory you select for this message. If any can’t be included, review your selection.",
-               "云端模型会收到本次勾选的全部记忆。若无法全部发送，请重新核对选择。")
-    }
-}
-
 struct MemoryInheritance: View {
     let state: AppState
     let scope: ContextScope
@@ -128,14 +109,10 @@ struct MemoryInheritance: View {
                                     .accessibilityIdentifier("memory-parent")
                             }
                         }
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(ReplyMemoryNotice.local)
-                            Text(ReplyMemoryNotice.cloud)
-                            Text(ccText("Standing instructions follow their own permissions regardless of lookups. Review sources for your next message in Skills and references.",
-                                        "常驻指令按各自的授权生效，不受额外检索开关影响。可在「技能与参考资料」中核对下一条消息的来源。"))
-                        }
-                        .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
-                        .fixedSize(horizontal: false, vertical: true)
+                        Text(ccText("Use the buttons above to manage saved memories and standing instructions for each scope.",
+                                    "可在上方管理对应范围的记忆和常驻指令。"))
+                            .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     .padding(.top, 8)
                 }

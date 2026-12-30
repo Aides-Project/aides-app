@@ -16,7 +16,6 @@
   "Service limits by operation": "各项操作的服务限制",
   "No approved uses are available. Check the service setup and update the App Server.": "没有获准的数据用途。请检查服务配置并更新应用服务器。",
   "Pages, widgets and model replies need permission to show results.": "页面、小组件和模型回复均需要展示权限才能显示结果。",
-  "Cloud requests also need cloud approval eligibility and your approval for each request.": "还需开启云端审批资格，并逐次批准云端请求。",
   "Background sync also needs permission to keep a workspace copy.": "后台同步还需要在工作区保存副本的权限。",
   "Similarity search also needs search indexing.": "相似度搜索还需要建立搜索索引。",
   "Changing accounts or adding resources or operations clears uses beyond display. Review your choices before saving.": "切换账户、添加资源或操作时会清除展示以外的用途授权。请在保存前核对选择。",

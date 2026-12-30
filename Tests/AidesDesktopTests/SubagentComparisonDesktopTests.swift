@@ -828,8 +828,7 @@ extension SubagentComparisonDesktopTests {
             let beforeClosing = ChatWholeReview(guardID: protected.id, original: text, target: target, approval: seen,
                 selection: peer.workspace.turnSelections[id], recipient: peer.model.name, localHost: false)
             #expect(beforeClosing == nil)
-            // Neither the words nor closing the delegation control releases
-            // a restored draft. A separate whole-message approval is needed.
+            // Clearing a restored delegation never authorizes the whole draft.
             peer.workspace.turnSelections[id]?.subagents = nil
             #expect(!protected.accepts(seen, original: text))
             let afterClosing = try #require(ChatWholeReview(guardID: protected.id, original: text, target: target,
@@ -847,35 +846,6 @@ extension SubagentComparisonDesktopTests {
             #expect(peer.submissions.count == 1 && sent.text.utf8.elementsEqual(text.utf8))
             #expect(sent.selection.messageOnly == true && sent.selection.subagents != true)
             #expect(sent.selection.sharedSubagentInput == nil && sent.selection.delivery == nil)
-        }
-    }
-
-    @Test(arguments: [false, true])
-    func returningFromThePickerApprovesExactlyOneSubmission(_ local: Bool) async throws {
-        try await isolated(local: local) { peer in
-            let text = "Check the delivery time in this brief."
-            let first = UUID()
-            let shown = try #require(try peer.prepareShared(text, documents: [first]))
-            var choice = ChatInlineSubagentChoice()
-            choice.confirm(shown, current: try peer.prepareShared(text, version: nil, documents: [first]))
-            #expect(!choice.active)
-            for (currentText, source) in [(text + " Revised.", first), (text, UUID())] {
-                choice.confirm(shown, current: try peer.prepareShared(text, documents: [first]))
-                let now = try #require(try peer.prepareShared(currentText, documents: [source]))
-                #expect(choice.take(now) == nil)
-                #expect(!choice.active)
-            }
-            choice.confirm(shown, current: try peer.prepareShared(text, documents: [first]))
-            let now = try #require(try peer.prepareShared(text, documents: [first]))
-            var approval = now.approval
-            approval.shared = choice.take(now)
-            #expect(approval.shared != nil && peer.bodies.isEmpty)
-            peer.acceptShared = true
-            try #require(await peer.workspace.send(text, in: peer.chat.id, modelID: peer.model.id,
-                                                   approveCloud: !local, approval: approval))
-            let next = try #require(try peer.prepareShared(text, documents: [first]))
-            #expect(choice.take(next) == nil)
-            #expect(peer.messagePaths == ["/api/v1/chats/\(peer.chat.id.uuidString)/shared-checks"])
         }
     }
 
@@ -1155,9 +1125,8 @@ extension SubagentComparisonDesktopTests {
                             #expect(peer.submissions.count == 1 && peer.bodies.allSatisfy { !$0.contains("Cedar719") })
                             let submission = try #require(peer.submissions.first)
                             #expect(submission.text == grant.text && submission.selection.delivery == grant.delivery)
-                            // The protocol requires the per-turn lookup switch even
-                            // for comparisons. Ensure there is no tool or source
-                            // grant beyond the original baseline and the reviewed pair.
+                            // Check the exact protocol flags for this comparison.
+                            // No other tool or source grant may be added.
                             var baseline = submission.selection
                             baseline.delivery = nil
                             try #require(baseline.isolatedComparison)

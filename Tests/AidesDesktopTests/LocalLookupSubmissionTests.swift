@@ -8,7 +8,7 @@ import Testing
 // payload. A successful submission only acknowledges the local host stub.
 extension MessageLocationTests {
     enum LocalLookupChoice: CaseIterable {
-        case untouched, lookup, noTeamSupport, disableTeam, disableLookup, messageOnly, leaveMessageOnly
+        case untouched, restoredLookup, noTeamSupport, revokedTeam, messageOnly
     }
 
     @Test(arguments: LocalLookupChoice.allCases, ["请查找资料，再请两位助手核对。", "不要查找，也不用助手。", "诊断编译失败，说明检查报告。"])
@@ -40,34 +40,33 @@ extension MessageLocationTests {
             try #require(workspace.isLocalMode && target.route.kind == .mlx)
             workspace.chatRoutesSeen[id] = target.route
             let base = target.initialSelection(options.revision)
-            #expect(!base.lookup && !base.hasChoices && base.grantingSubagents(local: true) == nil)
+            #expect(!base.lookup && !base.hasChoices && base.subagents == nil)
             var staged = base
-            if choice != .untouched { staged.setLookup(true) }
             switch choice {
-            case .untouched, .lookup: break
-            case .noTeamSupport:
-                #expect(!target.supportsSubagents(in: options))
-            case .disableTeam, .disableLookup, .messageOnly, .leaveMessageOnly:
-                staged = try #require(staged.grantingSubagents(local: true))
-                let reviewed = staged.lookup && staged.subagents == true && target.accepts(staged, in: options)
-                try #require(reviewed)
-                switch choice {
-                case .disableTeam: staged.clearSubagentConsent()
-                case .disableLookup: staged.setLookup(false)
-                default:
-                    staged = target.messageOnlySelection(options.revision)
-                    let exclusive = !staged.lookup && staged.subagents != true && staged.compatibleWithMessageOnly
-                    #expect(exclusive)
-                    if choice == .leaveMessageOnly { staged = target.initialSelection(options.revision) }
-                }
+            case .untouched: break
+            case .restoredLookup, .noTeamSupport:
+                staged.lookup = true
+                if choice == .noTeamSupport { #expect(!target.supportsSubagents(in: options)) }
+            case .revokedTeam:
+                // An old selection alone cannot substitute for a send-time review.
+                staged.lookup = true
+                staged.subagents = true
+                workspace.turnSelections[id] = staged
+                #expect(await !workspace.send(text, in: id, modelID: peer.model.id, approveCloud: false))
+                #expect(peer.initialBodies.isEmpty && workspace.pendingSubmission(in: id) == nil)
+                #expect(ChatReviewBaseline(staged).matches(workspace.turnSelections[id]))
+                staged.clearSubagentConsent()
+            case .messageOnly:
+                staged = target.messageOnlySelection(options.revision)
+                #expect(staged.compatibleWithMessageOnly)
             }
-            let lookup = choice == .lookup || choice == .disableTeam || choice == .noTeamSupport
+            let lookup = choice == .restoredLookup || choice == .revokedTeam || choice == .noTeamSupport
             let valid = staged.lookup == lookup && staged.subagents != true && target.accepts(staged, in: options)
-            let expectedChoices = lookup || choice == .messageOnly
             try #require(valid)
+            let expectedChoices = lookup || choice == .messageOnly
             try #require(staged.hasChoices == expectedChoices)
             workspace.turnSelections[id] = staged.hasChoices ? staged : nil
-            if choice == .lookup {
+            if choice == .restoredLookup {
                 // Losing input-policy support never substitutes plain text
                 // or silently clears an explicitly staged lookup.
                 for version in Self.incompatibleInputPolicies {

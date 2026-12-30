@@ -117,26 +117,29 @@ struct ApprovalMenuTests {
                     let title = L10n.lookup(mode.label.key, language: language)
                     let empty = L10n.lookup("Choose model", language: language)
                     for model in [empty, String(repeating: "gpt-example-standard-", count: 6)] {
+                        let leading = HStack(spacing: 2) {
+                            Image(systemName: "plus").frame(width: 30, height: 28)
+                            ChatToolbarSelector(title: title) {}.fixedSize()
+                        }
+                        let modelButton = ChatToolbarSelector(title: model) {}
                         let toolbar = ChatComposerToolbar(minimumModelWidth: type.uiSize * 7.5) {
-                            HStack(spacing: 2) {
-                                Image(systemName: "plus").frame(width: 30, height: 28)
-                                Image(systemName: "book.and.wrench").frame(width: 28, height: 28)
-                                ChatToolbarSelector(title: title) {}.fixedSize()
-                            }
-                            ChatToolbarSelector(title: model) {}
+                            leading
+                            modelButton
                             Button {} label: { Image(systemName: "paperplane.fill") }
                                 .buttonStyle(ChatSendButtonStyle())
                         }
                         .environment(\.desktopTypography, type)
-                        for width in [240, 490, 712] {
+                        // After removing the second icon, short titles can fit on
+                        // one line even at 240 pt. Check both sides of the actual
+                        // minimum with 32 pt for Send and two 4 pt gaps.
+                        let leadingSize = NSHostingView(rootView: leading.environment(\.desktopTypography, type)).fittingSize
+                        let modelSize = NSHostingView(rootView: modelButton.environment(\.desktopTypography, type)).fittingSize
+                        let limit = Int(ceil(leadingSize.width + min(modelSize.width, type.uiSize * 7.5) + 40))
+                        for width in [limit - 2, limit + 2, 240, 490, 712] {
                             let view = toolbar.frame(width: CGFloat(width))
                             let image = try #require(ImageRenderer(content: view).cgImage)
                             #expect(image.width == width)
-                            if width > 240 {
-                                #expect(image.height == 32)
-                            } else if model != empty {
-                                #expect(image.height == 64)
-                            }
+                            #expect(image.height == (width < limit ? 64 : 32), "width \(width), line limit \(limit), \(title)")
                         }
                     }
                 }

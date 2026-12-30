@@ -200,7 +200,9 @@ struct WorkspaceLookupActions: View {
     }
 
     private var choice: TurnSelection? {
-        guard !workspace.hasChange(in: draft.id), current(), let target, target.workspaceID == source.workspace else { return nil }
+        guard !workspace.hasChange(in: draft.id), !workspace.hasRetiredName(in: draft.id),
+              !workspace.hasRetiredSources(in: draft.id), current(),
+              let target, target.workspaceID == source.workspace else { return nil }
         let existing = workspace.turnSelections[draft.id] ?? target.initialSelection(options.revision)
         guard target.accepts(existing, in: options),
               let next = WorkspaceLookup.reference(source, to: existing, from: target.area, in: workspace.state),

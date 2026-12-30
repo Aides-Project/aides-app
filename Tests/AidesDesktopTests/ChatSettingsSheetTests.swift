@@ -95,15 +95,8 @@ struct ChatSettingsSheetTests {
         #expect(!inspect.approval.available(in: workspace))
     }
 
-    @Test func filteringKeepsApprovedItemsAndDoesNotReplaceConcurrentChoices() {
+    @Test func referenceReviewDoesNotReplaceConcurrentChoices() {
         let skill = TurnOption(UUID(), .skill, "会议", "Private", eligible: false)
-        let first = TurnOption(UUID(), .reference, "Notes", "", eligible: true)
-        let second = TurnOption(UUID(), .reference, "Notes", "", eligible: true)
-        let choices = [skill, first, second]
-        let result = ChatReviewOptions.visible(choices, search: "notes", requested: second.id, approved: [skill.id])
-        #expect(result.map(\.id) == [second.id, skill.id, first.id])
-        #expect(ChatReviewOptions.visible(choices, search: "会", requested: nil, approved: []).map(\.id) == [skill.id])
-        #expect(ChatReviewOptions.visible(choices, search: "Private", requested: nil, approved: []).isEmpty)
         var selection = TurnSelection(revision: 2)
         #expect(ChatReviewBaseline(nil).matches(nil))
         #expect(!ChatReviewBaseline(nil).matches(selection))
@@ -135,26 +128,6 @@ struct ChatSettingsSheetTests {
         #expect(!ChatTurnSources.availableReference(ordinary.id, in: state))
     }
 
-    @Test func canvasReviewPinsSourceVersionAndTurn() throws {
-        let workspace = Workspace(preview: true)
-        let chat = Chat(title: "Canvas", role: .task)
-        let model = try #require(workspace.state.chatModels.first)
-        let target = try #require(ChatTurnTarget(workspace, chat: chat, model: model))
-        let message = Message("Canvas", role: .assistant)
-        let id = UUID()
-        func scope(_ version: Int) -> ChatBlockScope {
-            let block = MessageBlock(id: "demo", kind: "canvas", fallback: "Demo",
-                                     artifact: ArtifactRef(id: id, revision: version))
-            return ChatBlockScope(workspace, chat, message, block)
-        }
-        let review = CanvasSourceReview(scope: scope(1), target: target)
-        #expect(review.matches(scope(1), target: target))
-        #expect(!review.matches(scope(2), target: target))
-        #expect(!review.matches(scope(1), target: nil))
-        workspace.state.revision += 1
-        #expect(!review.matches(scope(1), target: ChatTurnTarget(workspace, chat: chat, model: model)))
-    }
-
     @Test func sheetsFitSmallParentsAndExposeTranslatedLabels() {
         let compact = CGSize(width: 320, height: 300)
         for font in [CGFloat(13), 20] {
@@ -163,10 +136,9 @@ struct ChatSettingsSheetTests {
         let large = CGSize(width: 1160, height: 780)
         #expect(ChatEditSheet<EmptyView>.preferred(available: large, font: 20).width >
                 ChatEditSheet<EmptyView>.preferred(available: large, font: 13).width)
-        for label in ["Search skills and references",
+        for label in ["Review content",
                       "This preference applies to future replies in every chat on all workspace devices.",
                       "Shorten this text to at most [[1]] characters.",
-                      "This chat’s sources changed in another window. Close and review them again.",
                       "Clear the previous selection before choosing sources again."] {
             #expect(L10n.lookup(label, language: .english) == label)
             #expect(L10n.lookup(label, language: .simplifiedChinese) != label)

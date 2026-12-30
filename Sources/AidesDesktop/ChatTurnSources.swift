@@ -53,7 +53,7 @@ struct ChatTurnTarget: Equatable {
         preference = workspace.state.settings.preferenceRevision
     }
 
-    /// Only for keeping the picker mounted while it rechecks its catalog.
+    /// Only for keeping a source review mounted while it rechecks its catalog.
     /// Other users (including page offers) still require the full revision.
     func sameReview(as other: Self?) -> Bool {
         guard let other else { return false }
@@ -86,25 +86,11 @@ struct ChatTurnTarget: Equatable {
         return route.connectionID != nil && route.credentialRevision != nil && route.method?.kind == route.kind
     }
 
-    func supportsCloudSubagents(in options: ContextOptions) -> Bool {
-        !route.kind.isLocal && supportsSubagents(in: options)
-    }
-
     func accepts(_ selection: TurnSelection, in options: ContextOptions) -> Bool {
         // A final review belongs to one submission. Never restore its approved
         // message or audience projection in the source editor.
         guard selection.preferredName == nil, selection.isEditableSubagentSelection else { return false }
-        if let browse = selection.chatBrowse {
-            guard selection.agentTools == nil, selection.permitsChatBrowse,
-                  route.kind == .openAI || route.kind == .chatGPT,
-                  options.chatBrowse == browse.offer, browse.offer.version == AgentToolOffer.currentVersion,
-                  browse.offer.workspace == workspaceID, browse.offer.host == session.device else { return false }
-        }
-        if let tools = selection.agentTools {
-            guard selection.permitsAgentTools, tools.web || tools.terminal, options.agentTools == tools.offer,
-                  tools.matchesTerminalOffer(options), tools.offer.version == AgentToolOffer.currentVersion, tools.offer.workspace == workspaceID,
-                  tools.offer.host == session.device else { return false }
-        }
+        guard !selection.stagesHostTools else { return false }
         if let interval = selection.reviewedInterval {
             guard interval.route == route, interval.chat == chatID else { return false }
         }
@@ -152,18 +138,12 @@ extension TurnSelection {
 
     var isEditableSubagentSelection: Bool { delivery == nil && sharedSubagentInput == nil }
 
-    /// Regular discovery is a separate per-turn decision. A grant for
-    /// a dedicated tool or a restricted mode cannot become a general lookup.
-    var permitsLookupChoice: Bool {
-        isEditableSubagentSelection && !stagesHostTools && !limitedToMessage &&
-            selectedOnly != true && reviewedInterval == nil && !requestsChange &&
-            !hasReportChoices && canvasSummary == nil && canvasRevision == nil
-    }
-
-    mutating func setLookup(_ enabled: Bool) {
-        guard !stagesHostTools, !enabled || permitsLookupChoice else { return }
-        lookup = enabled
-        if !enabled { clearSubagentConsent() }
+    // Adding a document or Skill cannot silently change the purpose of a
+    // restored selection, even when the target is on this Mac.
+    var acceptsIndividualReference: Bool {
+        !stagesHostTools && !limitedToMessage && reviewedInterval == nil && !requestsChange &&
+            canvasSummary == nil && !hasReportChoices && analysisDocuments == nil &&
+            subagents != true && isEditableSubagentSelection && preferredName == nil
     }
 
     mutating func clearSubagentConsent() {
@@ -172,38 +152,8 @@ extension TurnSelection {
         delivery = nil
     }
 
-    func grantingSubagents(local: Bool) -> TurnSelection? {
-        guard isEditableSubagentSelection, lookup else { return nil }
-        var next = self
-        next.subagents = true
-        return next.permitsSubagents(local: local) ? next : nil
-    }
-
     func requiresCloudLookup(in options: ContextOptions) -> Bool {
         analysisDocuments != nil || options.items.contains { $0.kind == .progress && approved.contains($0.id) }
-    }
-
-    mutating func useOnlyMaterial(_ on: Bool) {
-        guard !requestsChange else { return }
-        selectedOnly = on ? true : nil
-        guard on else { return }
-        messageOnly = nil
-        lookup = false
-        clearSubagentConsent()
-        approvePreference = nil
-        reference = nil
-        record = nil
-        approveRecord = nil
-        reviewedInterval = nil
-        let files = (workspaceSources ?? []).filter { $0.kind == .document || $0.kind == .file }
-        workspaceSources = files.isEmpty ? nil : files
-        analysisConnector = nil
-        analysisDocuments = nil
-        reportCanvas = nil
-        canvasRevision = nil
-        canvasSummary = nil
-        let allowed = Set(documents + [skill].compactMap { $0 })
-        approved.removeAll { !allowed.contains($0) }
     }
 
     mutating func remove(_ id: UUID) {
@@ -288,18 +238,42 @@ final class ChatTurnSources {
             ModelContent.classify(message.text) != .credential
     }
 
-    static func availableReference(_ id: UUID?, in state: AppState) -> Bool {
+    static func referenceLabel(_ message: Message) -> String {
+        guard mayReference(message), ModelContent.classify(message.text) == .ordinary else {
+            return L10n.text("Reference one message")
+        }
+        let text = message.text.trimmed
+        guard !text.isEmpty else { return L10n.text("Reference one message") }
+        let prefix = text.prefix(24).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return "“" + prefix + (text.count > 24 ? "…" : "") + "”"
+    }
+
+    static func availableReference(_ id: UUID?, in state: AppState, chatID: UUID? = nil) -> Bool {
         guard let id else { return true }
         return state.chats.contains { source in
-            source.archivedAt == nil && source.messages.contains { $0.id == id && mayReference($0) }
+            (chatID == nil || source.id == chatID) && source.archivedAt == nil &&
+                source.messages.contains { $0.id == id && mayReference($0) }
         }
     }
 
     func checked(_ selection: TurnSelection?, for target: ChatTurnTarget?, in state: AppState) -> Bool {
         guard let selection else { return true }
-        guard let target, target == loaded, let options, target.accepts(selection, in: options),
+        // Obsolete per-turn tool selections can be inspected as old receipts,
+        // but never submitted from a restored draft, even to the original host.
+        guard !selection.stagesHostTools, let target, target == loaded, let options,
+              target.accepts(selection, in: options),
               WorkspaceLookup.available(selection, from: target.area, in: state) else { return false }
-        return Self.availableReference(selection.reference, in: state)
+        return Self.availableReference(selection.reference, in: state, chatID: target.chatID)
+    }
+
+    /// A mention or document can open only its own current catalog item.
+    /// Cloud items still require their individual preview before approval.
+    func reviewItem(_ item: TurnOption, mention: ComposerMention? = nil) -> TurnReview? {
+        guard let loaded, let options, item.kind == .reference || item.kind == .skill,
+              loaded.route.kind.isLocal || item.eligible,
+              mention == nil || (mention == self.mention && candidates.contains(item)),
+              options.items.filter({ $0.id == item.id }) == [item] else { return nil }
+        return TurnReview(id: item.id, revision: options.revision, mention: mention)
     }
 }
 
@@ -317,8 +291,7 @@ struct ChatTurnBar: View {
     let sources: ChatTurnSources
     let editor: ChatComposerFocus
     @Binding var document: ChatDocumentRequest?
-    var sharedConfirmed = false
-    let review: (TurnReview?) -> Void
+    let review: (TurnReview) -> Void
 
     private var selection: TurnSelection? { workspace.turnSelections[chat.id] }
     private var incoming: ChatDocumentRequest? { document?.chatID == chat.id ? document : nil }
@@ -332,13 +305,14 @@ struct ChatTurnBar: View {
     }
 
     private var scope: Scope? {
-        guard selection != nil || incoming != nil || sources.mention != nil else { return nil }
+        guard selection?.stagesHostTools != true,
+              selection != nil || incoming != nil || sources.mention != nil else { return nil }
         return Scope(target: target, request: incoming, retry: sources.retry)
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            if workspace.hasChange(in: chat.id) {
+            if workspace.hasChange(in: chat.id), selection?.stagesHostTools != true {
                 if !scoped, target != nil, selection?.areaChange != nil, sources.failure == nil {
                     ProgressView().controlSize(.small)
                 } else {
@@ -347,14 +321,7 @@ struct ChatTurnBar: View {
             } else if let selection {
                 if valid, let items = sources.options?.items {
                     chips(selection, items: items)
-                    if sharedConfirmed && selection.subagents == true {
-                        Text(ccText("Full-message sharing is allowed for this turn. You can change it in Sources.",
-                                    "本条已允许整条分工，可在来源中更改。"))
-                            .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
-                            .fixedSize(horizontal: false, vertical: true)
-                            .accessibilityIdentifier("chat-shared-checks-allowed")
-                    }
-                } else if scoped || target == nil {
+                } else if selection.stagesHostTools || scoped || target == nil {
                     if scoped, let issue = sources.options?.unavailableAccounts?.first(where: {
                         selection.approved.contains($0.id) && $0.workspace == workspace.currentWorkspaceID
                     }) {
@@ -363,9 +330,14 @@ struct ChatTurnBar: View {
                     HStack {
                         Label(invalidSourceMessage(selection), systemImage: "exclamationmark.triangle")
                             .accessibilityIdentifier("chat-review-invalid-sources")
-                        Button(L10n.text("Review sources")) { review(nil) }.disabled(target == nil)
-                        Button(workspace.nameDrafts.contains(chat.id) ? ccText("Remove from this message", "从本条移除")
-                    : L10n.text("Clear")) { workspace.clearSources(in: chat.id) }
+                        Button(selection.stagesHostTools ? ccText("Clear old permissions", "清除旧授权")
+                               : workspace.nameDrafts.contains(chat.id) ? ccText("Remove from this message", "从本条移除")
+                               : L10n.text("Clear")) {
+                            sources.mention = nil
+                            sources.failure = nil
+                            if incoming != nil { document = nil }
+                            workspace.clearSources(in: chat.id)
+                        }.accessibilityIdentifier("chat-clear-selection")
                     }.desktopUIFont(.callout)
                 } else if sources.failure == nil { ProgressView().controlSize(.small) }
             }
@@ -424,7 +396,7 @@ struct ChatTurnBar: View {
                     Text(L10n.text("Choose a model to review the selected document."))
                     Button(L10n.text("Cancel")) { document = nil }
                 }.desktopUIFont(.callout)
-            } else if sources.mention != nil, target != nil {
+            } else if sources.mention != nil, target != nil, selection?.stagesHostTools != true {
                 if scoped { suggestions } else { ProgressView().controlSize(.small) }
             }
         }
@@ -432,6 +404,12 @@ struct ChatTurnBar: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .disabled(workspace.isWorking)
         .task(id: scope) { await load(scope) }
+        .onDisappear {
+            sources.loaded = nil
+            sources.options = nil
+            sources.focusedID = nil
+            sources.confirmID = nil
+        }
         .onChange(of: sources.confirmID) { _, id in
             sources.confirmID = nil
             if let item = sources.candidates.first(where: { $0.id == id }) { choose(item) }
@@ -463,6 +441,7 @@ struct ChatTurnBar: View {
                                                 in: .rect(cornerRadius: 7))
                                     .contentShape(.rect)
                                 }.buttonStyle(.plain).help(item.displayTitle).id(item.id)
+                                .accessibilityIdentifier("chat-mention-" + item.id.uuidString)
                             }
                         }
                     }
@@ -474,88 +453,57 @@ struct ChatTurnBar: View {
     }
 
     private func invalidSourceMessage(_ selection: TurnSelection) -> String {
-        if selection.subagents == true, scoped, let target, let options = sources.options,
-           !target.supportsSubagents(in: options) { return ChatSubagentConsent.unavailable }
+        if selection.stagesHostTools { return TurnSelection.retiredToolsNotice }
         if selection.messageOnly == true && scoped && sources.options?.supportsMessageOnly != true {
             return L10n.text("This host cannot guarantee a reply limited to this message.")
         }
-        return L10n.text("Review sources after a model or permission change.")
+        return ccText("This selection is no longer valid. Clear it and choose the sources again.",
+                      "本次选择已失效。请清除后重新选择来源。")
     }
 
-    private func chips(_ selection: TurnSelection, items: [TurnOption]) -> some View {
+    @ViewBuilder private func chips(_ selection: TurnSelection, items: [TurnOption]) -> some View {
+        let picks = selection.workspaceSources ?? []
+        if selection.reviewedInterval == nil, !picks.isEmpty {
+            workspaceReferences(picks)
+        }
         ScrollView(.horizontal) {
             HStack(spacing: 6) {
-                if let browse = selection.chatBrowse {
-                    Button(browse.desktopLabel) { review(nil) }
-                        .accessibilityIdentifier("chat-browse-review")
-                }
-                if let grant = selection.agentTools {
-                    Button(grant.desktopLabel) { review(nil) }
-                        .accessibilityIdentifier("chat-agent-tool-review")
-                }
                 if selection.messageOnly == true {
-                    Button(L10n.text("This message only")) { review(nil) }
-                        .accessibilityIdentifier("chat-message-only-review")
+                    Text(L10n.text("This message only")).accessibilityIdentifier("chat-message-only-review")
                 }
                 if selection.selectedOnly == true {
-                    Button(L10n.text("Use only selected material")) { review(nil) }
-                        .accessibilityIdentifier("chat-selected-only-review")
+                    Text(L10n.text("Use only selected material")).accessibilityIdentifier("chat-selected-only-review")
                 }
                 if selection.subagents == true {
-                    let local = target?.route.kind.isLocal == true
-                    let label = local ? ccText("Local subtasks for this message", "仅本条允许本地子任务")
-                                      : ccText("Cloud subtasks for this message", "仅本条允许云端子任务")
-                    let short = local ? ccText("Local subtasks", "本地子任务") : ccText("Cloud subtasks", "云端子任务")
-                    Button(sharedConfirmed ? short : label) { review(nil) }
-                        .padding(.trailing, sharedConfirmed ? 10 : 0)
-                        .accessibilityLabel(label)
+                    Text(target?.route.kind.isLocal == true
+                         ? ccText("Local subtasks for this message", "仅本条允许本地子任务")
+                         : ccText("Cloud subtasks for this message", "仅本条允许云端子任务"))
                         .accessibilityIdentifier("chat-subagent-review")
                 }
-                let picks = selection.workspaceSources ?? []
                 if let interval = selection.reviewedInterval {
-                    Button {
-                        review(nil)
-                    } label: {
-                        Label(interval.summary(in: chat), systemImage: "quote.bubble")
-                    }.accessibilityIdentifier("chat-interval-review")
+                    Label(interval.summary(in: chat), systemImage: "quote.bubble")
+                        .accessibilityIdentifier("chat-interval-review")
                     Button {
                         workspace.clearSources(in: chat.id)
                     } label: {
                         Image(systemName: "xmark").frame(width: 18, height: 18).contentShape(Rectangle())
                     }.accessibilityLabel(ccText("Remove conversation range", "移除这段对话"))
                 }
-                let individual = selection.reviewedInterval == nil ? picks : []
-                let ordered = WorkspaceMessageOrder.resolve(individual, in: workspace.state)
-                ForEach(ordered ?? individual, id: \.self) { source in
-                    let label = source.lookupLabel(in: workspace.state, chronological: ordered)
-                    Button { review(nil) } label: {
-                        Label(label, systemImage: "quote.bubble")
-                            .lineLimit(1).frame(maxWidth: 220)
-                    }.help(label)
-                    Button {
-                        var next = selection
-                        next.removeWorkspaceSource(source)
-                        workspace.turnSelections[chat.id] = next.hasChoices ? next : nil
-                    } label: {
-                        Image(systemName: "xmark").frame(width: 18, height: 18).contentShape(.rect)
-                    }.accessibilityLabel(L10n.text("Remove workspace reference") + " " + label)
-                }
                 ForEach(selection.chips(in: items)) { item in
                     let prefix = selection.analysisDocuments?.firstIndex(of: item.id).map { "\($0 + 1). " } ?? ""
                     let owner = item.kind == .memory || item.kind == .instruction ? item.displayScope : nil
                     let name = owner.map { $0.scopeTitle(in: workspace.state) + " · " } ?? ""
-                    chip(prefix + name + item.displayTitle, icon: item.kind == .skill ? "sparkles" : "doc.text", id: item.id)
+                    chip(prefix + name + item.displayTitle, icon: item.kind == .skill ? "sparkles" : "doc.text",
+                         id: item.id, request: sources.reviewItem(item))
                 }
                 if let assigned = selection.analysisDocuments {
-                    Button(ChatAgentProgress.choice(assigned.count)) { review(nil) }
+                    Text(ChatAgentProgress.choice(assigned.count))
                 }
                 if let consent = selection.canvasSummary {
-                    Button(ChatCanvasConsent.label(export: consent.allowExport)) {
-                        review(TurnReview(id: consent.documentID, revision: selection.revision, mention: nil))
-                    }
+                    Text(consent.canvasLabel)
                 }
                 if let consent = selection.reportCanvas {
-                    chip(ChatReportCanvasConsent.label(export: consent.allowExport), icon: "slider.horizontal.3",
+                    chip(consent.projectionLabel, icon: "slider.horizontal.3",
                          id: consent.documentID, reportOnly: true)
                 }
                 if let id = selection.analysisConnector,
@@ -563,34 +511,79 @@ struct ChatTurnBar: View {
                     chip(ccText("Display only — ", "仅展示 ") + widget.label, icon: "rectangle.grid.1x2", id: id)
                 }
                 if selection.record != nil { Label(L10n.text("Selected record"),systemImage:"doc.text") }
-                if let id = selection.reference {
-                    chip(L10n.text("Reference one message"), icon: "quote.bubble", id: id)
+                if let id = selection.reference, let message = chat.messages.first(where: { $0.id == id }) {
+                    chip(ChatTurnSources.referenceLabel(message), icon: "quote.bubble", id: id,
+                         request: TurnReview(id: id, revision: selection.revision, mention: nil))
+                        .privacySensitive()
                 }
                 if target?.route.kind == .mlx && selection.lookup && !selection.stagesHostTools && selection.subagents != true {
-                    Button(ccText("Up to 3 local model lookups", "本机模型可额外检索，最多 3 次")) { review(nil) }
+                    Text(ccText("Up to 3 local model lookups", "本机模型可额外检索，最多 3 次"))
                         .accessibilityIdentifier("chat-local-lookup-review")
                 }
                 if target?.route.kind.isLocal == false && selection.chatBrowse == nil && selection.subagents != true && (selection.lookup || selection.approvePreference == true) {
-                    Button(L10n.text("Cloud approval")) { review(nil) }
+                    Text(L10n.text("Cloud approval"))
                 }
-                Button(workspace.nameDrafts.contains(chat.id) ? ccText("Remove from this message", "从本条移除")
-                    : L10n.text("Clear")) { workspace.clearSources(in: chat.id) }
+                if selection.limitedToMessage || selection.selectedOnly == true || selection.lookup ||
+                    selection.hasReportChoices || selection.canvasSummary != nil || selection.record != nil ||
+                    selection.approvePreference == true || selection.analysisDocuments != nil ||
+                    selection.approved.count + (selection.reviewedInterval == nil ? picks.count : 0) +
+                        (selection.reference == nil ? 0 : 1) > 1 {
+                    Button(workspace.nameDrafts.contains(chat.id) ? ccText("Remove from this message", "从本条移除")
+                           : selection.messageOnly == true ? ccText("Remove limit", "移除限制")
+                           : ccText("Clear all", "全部清除")) { workspace.clearSources(in: chat.id) }
+                        .accessibilityIdentifier("chat-clear-selection")
+                }
             }.padding(.horizontal, 3)
         }
         .scrollIndicators(.hidden)
         .desktopUIFont(.callout)
     }
 
-    private func chip(_ title: String, icon: String, id: UUID, reportOnly: Bool = false) -> some View {
+    /// Keep the remove action with the label at every width. A locator does
+    /// not authorize fetching or showing another conversation's body here.
+    private func workspaceReferences(_ picks: [WorkspaceSource]) -> some View {
+        let ordered = WorkspaceMessageOrder.resolve(picks, in: workspace.state)
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 5) {
+                ForEach(ordered ?? picks, id: \.self) { source in
+                    let label = source.lookupLabel(in: workspace.state, chronological: ordered)
+                    HStack {
+                        if ordered == nil, picks.count > 1, let index = picks.firstIndex(of: source) {
+                            Text(verbatim: ccText("Pick \(index + 1)", "所选第 \(index + 1) 项"))
+                        }
+                        Label(label, systemImage: "quote.bubble")
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 4)
+                        Button {
+                            guard var next = selection, next.workspaceSources?.contains(source) == true else { return }
+                            next.removeWorkspaceSource(source)
+                            workspace.turnSelections[chat.id] = next.hasChoices ? next : nil
+                        } label: {
+                            Image(systemName: "xmark").frame(width: 22, height: 22).contentShape(.rect)
+                        }.accessibilityLabel(L10n.text("Remove workspace reference") + " " + label)
+                            .accessibilityIdentifier("chat-remove-workspace-" + source.id.uuidString)
+                    }
+                }
+            }
+            .padding(.horizontal, 3)
+        }
+        .fixedSize(horizontal: false, vertical: true).frame(maxHeight: 124)
+        .desktopUIFont(.callout)
+    }
+
+    private func chip(_ title: String, icon: String, id: UUID, request: TurnReview? = nil,
+                      reportOnly: Bool = false) -> some View {
         HStack(spacing: 5) {
-            Button {
-                // A widget can share an ID with a tool. Never open the tool
-                // preview when reviewing the separate display-only choice.
-                if selection?.analysisConnector == id { review(nil) }
-                else { review(TurnReview(id: id, revision: selection?.revision ?? 0, mention: nil)) }
-            } label: {
-                Label(title, systemImage: icon).lineLimit(1).frame(maxWidth: 185)
-            }.help(title)
+            let label = Label(title, systemImage: icon).lineLimit(1).frame(maxWidth: 185).help(title)
+            if let request {
+                Button {
+                    guard valid, let selection, selection.revision == request.revision,
+                          selection.reference == id || selection.approved.contains(id) else { return }
+                    review(request)
+                } label: { label }
+            } else {
+                label
+            }
             Button {
                 guard var next = selection else { return }
                 if reportOnly {
@@ -603,6 +596,7 @@ struct ChatTurnBar: View {
             } label: {
                 Image(systemName: "xmark").frame(width: 18, height: 18).contentShape(.rect)
             }.accessibilityLabel(L10n.text("Remove \(title)"))
+                .accessibilityIdentifier("chat-remove-reference-" + id.uuidString)
         }
         .buttonStyle(.plain)
         .padding(.vertical, 4).padding(.leading, 9).padding(.trailing, 5)
@@ -625,16 +619,11 @@ struct ChatTurnBar: View {
             guard !Task.isCancelled, requested == scope, ChatSession(workspace) == target.session else { return }
             sources.options = options
             sources.loaded = target
-            if incoming != nil, selection?.stagesHostTools == true {
-                sources.failure = ChatAgentToolReview.incompatible
-                return
-            }
             if incoming != nil, workspace.nameDrafts.contains(chat.id) || selection?.messageOnly == true {
                 sources.failure = L10n.text("Only this message cannot be combined with other sources or actions.")
                 return
             }
             if let incoming, incoming.offer != nil, incoming.currentOffer(for:target,options:options) == nil {
-                document = nil
                 sources.failure = L10n.text("This record is no longer available. Reload to see the latest items.")
                 return
             }
@@ -653,29 +642,34 @@ struct ChatTurnBar: View {
     }
 
     private func choose(_ item: TurnOption) {
-        guard !workspace.hasChange(in: chat.id), !workspace.nameDrafts.contains(chat.id) && selection?.stagesHostTools != true && selection?.messageOnly != true, scoped, let target, let options = sources.options, valid,
+        guard !workspace.hasChange(in: chat.id), !workspace.nameDrafts.contains(chat.id), !workspace.hasRetiredSources(in: chat.id),
+              selection?.stagesHostTools != true, selection?.messageOnly != true,
+              scoped, let target, let options = sources.options, valid,
               ChatSession(workspace) == target.session, target.revision == workspace.state.revision,
               target.route.available(in: workspace.state), !workspace.isWorking else { return }
-        if let consent = selection?.canvasSummary, item.id != consent.documentID {
-            review(TurnReview(id: consent.documentID, revision: options.revision, mention: nil))
+        let mention = incoming == nil ? sources.mention : nil
+        guard let request = sources.reviewItem(item, mention: mention) else { return }
+        let conflict = ccText("Clear the previous selection before choosing sources again.",
+                              "请先清除之前的选择，再重新选择来源。")
+        if let selection, !selection.acceptsIndividualReference {
+            sources.failure = conflict
             return
         }
         if !target.route.kind.isLocal {
-            guard item.eligible else { return }
-            review(TurnReview(id: item.id, revision: options.revision, mention: sources.mention))
+            review(request)
         } else {
             var next = selection ?? target.initialSelection(options.revision)
             next.includeLocal(item)
-            guard next.acceptsReport(in: options, local: true) else {
-                review(TurnReview(id: item.id, revision: options.revision, mention: sources.mention))
-                return
-            }
             guard next.withinLimits else {
                 sources.failure = L10n.text("Use up to 8 documents and 64 approved sources.")
                 return
             }
+            guard target.accepts(next, in: options) else {
+                sources.failure = conflict
+                return
+            }
             workspace.turnSelections[chat.id] = next
-            if let mention = sources.mention { editor.consume(mention) }
+            if let mention { editor.consume(mention) }
         }
         if incoming != nil { document = nil }
         sources.mention = nil

@@ -110,11 +110,9 @@ struct ChatBackdropTests {
         let chat = Chat(title: "Weekly summary", role: .task)
         workspace.state.chats = [chat]
         let session = try #require(ChatSession(workspace))
-        let model = try #require(workspace.state.chatModels.first)
-        let target = try #require(ChatTurnTarget(workspace, chat: chat, model: model))
         let setting = try #require(ChatSettingRequest(.preference, in: workspace))
         let before = workspace.state.settings.preference
-        for entry in ["model", "context", "settings", "device"] {
+        for entry in ["model", "settings", "device"] {
             let state = State()
             let window = try await present(state) {
                 switch entry {
@@ -122,9 +120,6 @@ struct ChatBackdropTests {
                     ChatModelPicker(workspace: workspace, session: session, chat: chat, composition: nil) { _ in
                         state.actions += 1
                     }
-                case "context":
-                    ChatContextPicker(workspace: workspace, chat: chat, model: model, target: target,
-                                      consume: { _ in state.actions += 1 })
                 case "settings":
                     ChatSettingsSheet(workspace: workspace, request: setting)
                 default:

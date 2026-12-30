@@ -308,7 +308,7 @@ struct FollowUpInteractionTests {
     }
 
     @Test(arguments: [TextScope.local, .cloud, .oldHost, .missingRoute])
-    func thisMessageOnlyPickerAndSubmission(_ scope: TextScope) async throws {
+    func retainedMessageOnlySubmission(_ scope: TextScope) async throws {
         struct Submission: Decodable {
             var text: String
             var approveCloud: Bool
@@ -330,58 +330,21 @@ struct FollowUpInteractionTests {
             workspace.files.stop()
             let chat = peer.chat
             let target = try #require(ChatTurnTarget(workspace, chat: chat, model: peer.model))
-            if scope == .cloud {
-                var old = target.initialSelection(8)
-                old.lookup = true
-                old.approvePreference = true
-                workspace.turnSelections[chat.id] = old
-            }
+            // A retained text-only selection must never fall back to a normal send.
+            workspace.turnSelections[chat.id] = target.messageOnlySelection(8)
             let view = ChatTimelineFixture(workspace: workspace, chat: chat)
             defer { view.window.close() }
-            try await view.waitForElement { $0.accessibilityIdentifier?() == "chat-attachments" }
+            try await view.settle { view.find(ComposerTextView.self).count == 1 }
             let text = "What is the capital of France?"
             let editor = try await type(text, in: view)
-            let picker = ChatContextPicker(workspace: workspace, chat: chat, model: peer.model,
-                target: target, consume: { _ in })
-            let panel = NSHostingView(rootView: picker.frame(width: 648, height: 696).desktopWindowStyle())
-            panel.frame = CGRect(x: 0, y: 0, width: 648, height: 696)
-            let earlierRequests = peer.contextRequests
-            view.host.addSubview(panel)
-            try await view.settle { peer.contextRequests > earlierRequests }
-            @MainActor func find(_ id: String, press: Bool, at location: Testing.SourceLocation = #_sourceLocation) async throws {
-                try await view.settle(sourceLocation: location) {
-                    panel.layoutSubtreeIfNeeded()
-                    _ = panel.accessibilityHitTest(view.window.convertPoint(toScreen: .init(x: 20, y: 20)))
-                    return element(in: panel) { item in
-                        guard item.accessibilityIdentifier?() == id else { return false }
-                        guard press else { return true }
-                        // NSSwitch can return false after delivering the event.
-                        // Press once and check the committed selection below.
-                        if let toggle = item as? NSSwitch {
-                            guard toggle.isEnabled, toggle.state == .off else { return false }
-                            _ = toggle.accessibilityPerformPress()
-                            return true
-                        }
-                        return item.accessibilityPerformPress?() == true
-                    }
-                }
-            }
             if scope == .oldHost {
-                try await find("chat-message-only-unavailable", press: false)
-                let offered = element(in: panel) { $0.accessibilityIdentifier?() == "chat-message-only" }
-                #expect(!offered)
-                panel.removeFromSuperview()
-                // A retained choice after reconnect must not silently become a normal send.
-                workspace.turnSelections[chat.id] = target.messageOnlySelection(8)
                 try await view.waitForElement { $0.accessibilityIdentifier?() == "chat-review-invalid-sources" }
                 try pressReturn(editor)
                 try await view.settle()
                 #expect(peer.initialPaths.isEmpty && editor.string == text)
+                #expect(ChatReviewBaseline(target.messageOnlySelection(8)).matches(workspace.turnSelections[chat.id]))
                 return
             }
-            try await find("chat-message-only", press: true)
-            try await find("chat-context-use-once", press: true)
-            panel.removeFromSuperview()
             try await view.waitForElement { $0.accessibilityIdentifier?() == "chat-message-only-review" }
             let staged = try #require(workspace.turnSelections[chat.id])
             #expect(staged.messageOnly == true && staged.compatibleWithMessageOnly)
@@ -962,13 +925,11 @@ struct FollowUpInteractionTests {
     var initialPaths = [String]()
     var contextOptions: ContextOptions?
     var contextRequests = 0
+    var referencePreviews = [UUID]()
     var restart: SyncBootstrap?
     var waitForRestart = false
     var resumeChanges: (@MainActor () throws -> Void)?
     var missingMessageOnlyRoute = false
-    var missingAgentToolsRoute = false
-    var missingTerminalRoute = false
-    var missingBrowseRoute = false
     var initialRejection: Int?
     var preferredNameResponse = 200
     var holdNamePreview = false
@@ -1014,7 +975,7 @@ struct FollowUpInteractionTests {
         FollowWindowTransport.peer = self
     }
 
-    // The picker and source bar load from SwiftUI tasks, which need not
+    // The source bar loads from SwiftUI tasks, which need not
     // inherit testSession. The loopback fixture retains the URLProtocol
     // session for those tasks, with no socket or device service.
     func activateWindow(_ target: Workspace) throws {
@@ -1178,6 +1139,14 @@ private final class FollowWindowTransport: URLProtocol, @unchecked Sendable {
             guard let options = peer.contextOptions else { throw ServerError.invalidResponse }
             peer.contextRequests += 1
             payload = try AppJSON.encoder().encode(options)
+        case ("POST", _) where url.path.hasPrefix("/api/v1/context/preview/"):
+            guard let menu = peer.contextOptions, Int(url.lastPathComponent) == menu.revision,
+                  let id = UUID(uuidString: url.deletingLastPathComponent().lastPathComponent),
+                  let item = menu.items.first(where: { $0.id == id && $0.eligible }) else {
+                throw ServerError.invalidResponse
+            }
+            peer.referencePreviews.append(id)
+            payload = try AppJSON.encoder().encode(ContextEvidence("Approved content for " + item.label))
         case ("POST", "preferred-name") where url.path == "/api/v1/about-me/preferred-name":
             if peer.holdNamePreview {
                 peer.resumeNamePreview = { [self] in try deliver() }
@@ -1186,7 +1155,7 @@ private final class FollowWindowTransport: URLProtocol, @unchecked Sendable {
             let reference = PreferredNameUse(workspace: peer.cursor.workspaceID, device: peer.device,
                                             chat: peer.chat.id, revision: 1, ticket: UUID())
             payload = try AppJSON.encoder().encode(PreferredNamePreview(name: "Clover", use: reference))
-        case ("POST", let action) where ["messages", "local-reply", "message-only", "attachment-messages", "selected-messages", "preferred-name", "agent-tools-v1", "agent-terminal-v2", "browse-reply"].contains(action)
+        case ("POST", let action) where ["messages", "local-reply", "message-only", "attachment-messages", "selected-messages", "preferred-name"].contains(action)
             && url.deletingLastPathComponent().lastPathComponent == peer.chat.id.uuidString:
             struct Submission: Decodable { let text: String; let requestID: UUID }
             let data = try desktopMessagePayload(body(), action: action)
@@ -1197,9 +1166,6 @@ private final class FollowWindowTransport: URLProtocol, @unchecked Sendable {
             if let rejection = peer.initialRejection { status = rejection; break }
             if action == "preferred-name", peer.preferredNameResponse != 200 { status = peer.preferredNameResponse; break }
             if action == "message-only", peer.missingMessageOnlyRoute { status = 404; break }
-            if action == "agent-tools-v1", peer.missingAgentToolsRoute { status = 404; break }
-            if action == "agent-terminal-v2", peer.missingTerminalRoute { status = 404; break }
-            if action == "browse-reply", peer.missingBrowseRoute { status = 404; break }
             let message = ChatSubmission.messageID(device: peer.device, chat: peer.chat.id, request: input.requestID)
             peer.beginNext(input.text, messageID: message)
             peer.state.revision += 1

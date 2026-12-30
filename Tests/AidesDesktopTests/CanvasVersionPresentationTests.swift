@@ -15,6 +15,28 @@ struct CanvasVersionPresentationTests {
         #expect(CanvasWriteIssue(ServerError.response(status: 403, message: "")) == .declined)
     }
 
+    @Test func recoveryOnlyOffersEditingForIndependentExamplesInLiveChats() {
+        let work = CanvasWork(title: "Preview", purpose: "Test", summary: "Scale", interaction: "Drag",
+                              controls: [], initialState: .object([:]), script: "return {state};")
+        func document(_ basis: CanvasSnapshot.Basis, _ input: ComponentJSON) -> CanvasDocument {
+            CanvasDocument(work: work, snapshot: .init(basis: basis, scope: "Test", capturedAt: .now, input: input))
+        }
+        let example = document(.example, .object([:]))
+        let values = ComponentJSON.object(["total": .number(12)])
+        let snapshots = [document(.verified, values), document(.verified, .object([:])), document(.example, values)]
+        let changes = L10n.text("To request a fix, click the version number and describe the problem under “Ask for changes”.")
+        for issue in [ChatCanvasSessionError.unavailable, .limit] {
+            let reason = issue.localizedDescription
+            #expect(issue.guidance(for: example, archived: false).hasSuffix(changes))
+            #expect(issue.guidance(for: example, archived: true) == reason)
+            for snapshot in snapshots {
+                #expect(issue.guidance(for: snapshot, archived: false) == reason)
+            }
+        }
+        let runtime = ChatCanvasSessionError.runtime
+        #expect(runtime.guidance(for: example, archived: false) == runtime.localizedDescription)
+    }
+
     @Test func changesUseParameterNamesAndPreserveMathematicalSymbols() {
         let work = CanvasWork(title: "Example", purpose: "Testing", summary: "Scale", interaction: "Drag",
                               controls: [.init(id: "n", kind: .slider, label: "N · m", min: 0, max: 10)],

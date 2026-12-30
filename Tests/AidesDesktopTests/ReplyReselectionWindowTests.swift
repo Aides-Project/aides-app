@@ -45,24 +45,36 @@ struct ReplyReselectionWindowTests {
         let legacy = ModelProfile(name: "Previous", kind: .ollama, endpoint: "", model: "legacy")
         workspace.state.models = [current, legacy]
         try #require(workspace.replyOrigins == nil)
-        let cases: [(String, ModelProfile, Bool?)] = [
-            ("required", current, true), ("required-legacy", legacy, true),
-            ("false", current, false), ("omitted", current, nil), ("omitted-legacy", legacy, nil)
+        let cases: [(String, ModelProfile, Bool?, WorkStatus, ProgressReason?, String)] = [
+            ("required", current, true, .waiting, nil, "reply-new-message-required"),
+            ("required-legacy", legacy, true, .waiting, nil, "reply-new-message-required"),
+            ("false", current, false, .waiting, nil, "reply-retry"),
+            ("omitted", current, nil, .waiting, nil, "reply-retry"),
+            ("omitted-legacy", legacy, nil, .waiting, nil, "reply-rebind"),
+            ("permission", current, nil, .waiting, .approvalChanged, "reply-review-required"),
+            ("checkpoint", legacy, nil, .waiting, .invalidCheckpoint, "reply-review-required"),
+            ("expired", current, nil, .failed, nil, "reply-selection-expired"),
+            ("gap", current, nil, .completed, nil, "reply-evidence-missing")
         ]
-        for (label, model, hint) in cases {
-            var task = RunSummary(title: "Waiting", chatID: UUID(), modelID: model.id, inputMessageID: UUID())
-            task.status = .waiting
+        for (label, model, hint, status, reason, expected) in cases {
+            let chat = UUID(), origin = UUID()
+            var task = RunSummary(title: "Reply", chatID: chat, modelID: model.id, inputMessageID: origin)
+            task.status = status
             task.reselectForNewMessage = hint
             // A display string alone must not decide which actions appear.
             if hint != nil { task.error = RunSummary.reselectModelAndSources }
+            if status == .failed { task.error = RunSummary.reselectForNewMessage }
             let summary = try AppJSON.decoder().decode(RunSummary.self, from: AppJSON.encoder().encode(task))
             try #require(summary.reselectForNewMessage == hint)
             workspace.state.tasks = [summary]
             let type = DesktopTypography(ui: DesktopTypography.uiRange.upperBound)
             let scheme: ColorScheme = zh ? .light : .dark
-            var reviews = 0
-            let view = ReplyRecovery(workspace: workspace, task: summary, event: nil,
-                                     archived: false, canReview: true, review: { reviews += 1 })
+            let event = reason != nil || status == .completed ? TaskProgress(
+                workspaceID: UUID(), taskID: task.id, chatID: chat, originMessageID: origin, sequence: 2,
+                status: status, phase: status == .completed ? .completed : .waiting,
+                verified: 1, missing: status == .completed ? 1 : 0, reason: reason, date: .now
+            ) : nil
+            let view = ReplyRecovery(workspace: workspace, task: summary, event: event, archived: false)
                 .padding(14).frame(width: 318, height: 270, alignment: .topLeading)
                 .background(DesktopSurface.chat(in: scheme)).desktopColors()
                 .defaultAppStorage(preferences)
@@ -95,29 +107,25 @@ struct ReplyReselectionWindowTests {
                 return found
             }
 
-            let required = hint == true
-            let needsModel = model.needsMLXReplacement
-            let expected = required ? "reply-new-message-required" : needsModel ? "reply-rebind" : "reply-retry"
             for _ in 0..<35 {
                 try await Task.sleep(for: .milliseconds(60))
                 host.layoutSubtreeIfNeeded()
-                let items = controls()
-                if items[expected] != nil && items["reply-sources"] != nil { break }
+                if controls()[expected] != nil { break }
             }
             let items = controls()
-            try #require(Set(items.keys) == Set([expected, "reply-sources"]), "Unexpected controls in \(label)")
-            let review = try #require(items["reply-sources"])
-            try #require(review.isAccessibilityEnabled?() == true)
+            // An old receipt must never offer the next-message source picker.
+            try #require(Set(items.keys) == Set([expected]), "Unexpected controls in \(label)")
+            if expected == "reply-retry" {
+                let retry = try #require(items[expected])
+                #expect(retry.isAccessibilityEnabled?() == true)
+            }
             let pixels = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
             host.cacheDisplay(in: host.bounds, to: pixels)
             let data = try #require(pixels.representation(using: .png, properties: [:]))
             try data.write(to: directory.appending(path: (zh ? "zh-light-" : "en-dark-") + label + ".png"),
                            options: .atomic)
-            try #require(reviews == 0)
-            try #require(review.accessibilityPerformPress?() == true)
-            try await Task.sleep(for: .milliseconds(100))
-            #expect(reviews == 1)
-            #expect(workspace.state.tasks.first?.status == .waiting && workspace.state.tasks.first?.modelID == model.id)
+            #expect(workspace.turnSelections[chat] == nil)
+            #expect(workspace.state.tasks.first?.status == status && workspace.state.tasks.first?.modelID == model.id)
         }
     }
 }

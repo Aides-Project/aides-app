@@ -15,105 +15,120 @@ struct ChatReportConsentTests {
                        supportsReportCanvas: true, analysisWidgets: [widget])
     }
 
-    @Test func widgetIsASeparateChoiceEvenWithAnIdenticalToolID() throws {
-        let empty = TurnSelection(revision: options.revision)
-        let selection = try #require(empty.choosingWidget(widget.id, in: options, local: true))
-        #expect(selection.hasChoices)
-        #expect(selection.approved.isEmpty && selection.chips(in: options.items).isEmpty)
+    private func restored(_ selection: TurnSelection) throws -> TurnSelection {
+        try JSONDecoder().decode(TurnSelection.self, from: JSONEncoder().encode(selection))
+    }
+
+    @Test func widgetNeedsItsOwnOfferEvenWithAnIdenticalToolID() throws {
+        var saved = TurnSelection(revision: options.revision)
+        saved.analysisConnector = widget.id
+        let selection = try restored(saved)
+        #expect(selection.hasReportChoices)
+        #expect(selection.approved.isEmpty && selection.documents.isEmpty)
         #expect(selection.analysisConnector == widget.id)
+        #expect(selection.acceptsReport(in: options, local: true))
         #expect(!selection.acceptsReport(in: options, local: false))
         let legacy = ContextOptions(revision: options.revision, items: [widget])
         #expect(!selection.acceptsReport(in: legacy, local: true))
-        #expect(empty.choosingWidget(widget.id, in: legacy, local: true) == nil)
-        #expect(empty.choosingWidget(UUID(), in: options, local: true) == nil)
-        #expect(empty.choosingWidget(widget.id, in: options, local: false) == nil)
+        for invalid in [TurnOption(UUID(), .progress, "Books", "", eligible: true),
+                        TurnOption(widget.id, .progress, " ", "", eligible: false),
+                        TurnOption(widget.id, .reference, "Books", "", eligible: true)] {
+            let changed = ContextOptions(revision: options.revision, items: [widget], analysisWidgets: [invalid])
+            #expect(!selection.acceptsReport(in: changed, local: true))
+        }
         var copy = selection
-        copy.includeLocal(widget)
+        copy.approved = [widget.id]
         #expect(!copy.acceptsReport(in: options, local: true))
         copy = selection
         copy.remove(widget.id)
-        #expect(!copy.hasChoices)
-        let removed = try #require(selection.choosingWidget(nil, in: options, local: true))
-        #expect(!removed.hasChoices)
+        #expect(!copy.hasReportChoices)
     }
 
-    @Test func canvasRequiresReviewedCurrentLocalSourceAndSeparateExport() throws {
-        var source = try #require(csv.canvasChoice)
-        source.allowExport = true
-        var turn = TurnSelection(revision: options.revision)
-        #expect(turn.addingReportCanvas(source, reviewed: true, in: options, local: true) == nil)
-        turn.includeLocal(csv)
-        #expect(turn.addingReportCanvas(source, reviewed: false, in: options, local: true) == nil)
-        #expect(turn.addingReportCanvas(source, reviewed: true, in: options, local: false) == nil)
-        let legacy = ContextOptions(revision: options.revision, items: options.items)
-        #expect(turn.addingReportCanvas(source, reviewed: true, in: legacy, local: true) == nil)
-        var granted = try #require(turn.addingReportCanvas(source, reviewed: true, in: options, local: true))
-        #expect(granted.reportCanvas?.allowExport == false)
-        #expect(granted.canvasSummary == nil)
-        granted.reportCanvas?.allowExport = true
+    @Test func restoredProjectionPreservesItsPurposeAndExportPermission() throws {
+        let binding = try #require(csv.canvasBindingID)
+        var saved = TurnSelection(revision: options.revision)
+        saved.reportCanvas = .init(documentID: csv.id, version: 2, bindingID: binding)
+        #expect(!saved.acceptsReport(in: options, local: true))
+        saved.documents = [csv.id]
+        saved.approved = saved.documents
+        let limited = try restored(saved)
+        #expect(limited.reportCanvas?.allowExport == false)
+        #expect(limited.canvasSummary == nil)
+        #expect(limited.acceptsReport(in: options, local: true))
+        saved.reportCanvas?.allowExport = true
+        let granted = try restored(saved)
+        #expect(granted.reportCanvas?.allowExport == true)
         #expect(granted.acceptsReport(in: options, local: true))
-        for (binding, version) in [(UUID(), 2), (source.bindingID, 3)] {
+        #expect(!granted.acceptsReport(in: options, local: false))
+        let legacy = ContextOptions(revision: options.revision, items: options.items)
+        #expect(!granted.acceptsReport(in: legacy, local: true))
+        for (connection, version) in [(UUID(), 2), (binding, 3)] {
             let changed = TurnOption(csv.id, .reference, csv.label, "", eligible: true,
-                                     version: version, canvasBindingID: binding)
+                                     version: version, canvasBindingID: connection)
             let stale = ContextOptions(revision: options.revision, items: [changed], supportsReportCanvas: true)
             #expect(!granted.acceptsReport(in: stale, local: true))
         }
-        turn.canvasSummary = source
-        #expect(turn.acceptsCanvas(in: options.items))
-        #expect(turn.addingReportCanvas(source, reviewed: true, in: options, local: true) == nil)
-        #expect(turn.choosingWidget(widget.id, in: options, local: true) == nil)
-        granted.remove(csv.id)
-        #expect(granted.reportCanvas == nil && !granted.hasChoices)
+        var conflict = granted
+        conflict.canvasSummary = granted.reportCanvas
+        #expect(!conflict.acceptsCanvas(in: options.items))
+        #expect(!conflict.acceptsReport(in: options, local: true))
+        conflict = granted
+        conflict.analysisConnector = binding
+        #expect(!conflict.acceptsReport(local: true))
     }
 
-    @Test func widgetSelectionKeepsApprovedDocumentsRemovableButCannotGrantATool() throws {
-        let empty = TurnSelection(revision: options.revision)
-        var turn = try #require(empty.choosingWidget(widget.id, in: options, local: true))
-        #expect(!widget.canChoose(local: true, preview: nil, selection: turn))
-        #expect(csv.canChoose(local: true, preview: nil, selection: turn))
-        turn.includeLocal(csv)
-        turn.includeLocal(note)
-        let third = TurnOption(UUID(), .reference, "Extra.md", "", eligible: true)
-        #expect(!third.canChoose(local: true, preview: nil, selection: turn))
-        #expect(!third.canChoose(local: false, preview: "preview", selection: turn))
-        #expect(csv.canChoose(local: true, preview: nil, selection: turn))
-        turn.remove(csv.id)
-        #expect(third.canChoose(local: true, preview: nil, selection: turn))
-        turn.remove(widget.id)
-        #expect(widget.canChoose(local: true, preview: nil, selection: turn))
-        #expect(turn.approved == [note.id])
+    @Test func widgetDoesNotAuthorizeExtraDocumentsOrOtherTools() throws {
+        var saved = TurnSelection(revision: options.revision)
+        saved.analysisConnector = widget.id
+        saved.documents = [csv.id, note.id]
+        saved.approved = saved.documents
+        var selection = try restored(saved)
+        #expect(selection.acceptsReport(in: options, local: true))
+        selection.approved.removeLast()
+        #expect(!selection.acceptsReport(in: options, local: true))
+        selection.documents.append(UUID())
+        selection.approved = selection.documents
+        #expect(!selection.acceptsReport(in: options, local: true))
+        selection = saved
+        selection.lookup = true
+        #expect(!selection.acceptsReport(in: options, local: true))
     }
 
-    @Test func reviewAndSendRequireBothPurposesAndKeepDocumentOrdering() throws {
+    @Test func restoredSubmissionRechecksBothPurposesAndDocumentOrdering() throws {
         let workspace = Workspace(preview: true)
         let chat = Chat(title: "Draft", role: .task, areaID: UUID())
         let local = try #require(workspace.state.chatModels.first { $0.kind.isLocal })
         let target = try #require(ChatTurnTarget(workspace, chat: chat, model: local))
-        var turn = target.initialSelection(options.revision)
-        turn.includeLocal(csv)
-        turn.includeLocal(note)
-        turn.analysisDocuments = turn.documents
-        let source = try #require(csv.canvasChoice)
-        turn = try #require(turn.addingReportCanvas(source, reviewed: true, in: options, local: true))
-        turn = try #require(turn.choosingWidget(widget.id, in: options, local: true))
-        #expect(turn.chips(in: options.items).map(\.id) == [csv.id, note.id])
-        #expect(turn.approved == [csv.id, note.id])
-        let sources = ChatTurnSources()
-        sources.loaded = target
-        sources.options = options
-        #expect(sources.checked(turn, for: target, in: workspace.state))
-        sources.options = ContextOptions(revision: options.revision, items: options.items,
+        let binding = try #require(csv.canvasBindingID)
+        var saved = target.initialSelection(options.revision)
+        saved.documents = [csv.id, note.id]
+        saved.approved = saved.documents
+        saved.analysisDocuments = saved.documents
+        saved.reportCanvas = .init(documentID: csv.id, version: 2, bindingID: binding)
+        saved.analysisConnector = widget.id
+        let turn = try restored(saved)
+        #expect(turn.analysisDocuments == [csv.id, note.id])
+        #expect(target.accepts(turn, in: options))
+        let noWidget = ContextOptions(revision: options.revision, items: options.items,
             supportsDocumentAnalysis: true, supportsReportCanvas: true)
-        #expect(!sources.checked(turn, for: target, in: workspace.state))
+        #expect(!target.accepts(turn, in: noWidget))
+        let noProjection = ContextOptions(revision: options.revision, items: options.items,
+            supportsDocumentAnalysis: true, analysisWidgets: [widget])
+        #expect(!target.accepts(turn, in: noProjection))
         var changed = turn
-        changed.includeLocal(TurnOption(UUID(), .reference, "More.md", "", eligible: true))
-        #expect(!changed.acceptsReport(in: options, local: true))
+        changed.documents.reverse()
+        #expect(!target.accepts(changed, in: options))
+        changed = turn
+        changed.revision += 1
+        #expect(!target.accepts(changed, in: options))
         changed = turn
         changed.record = UUID()
         #expect(!target.accepts(changed, in: options))
-        turn.remove(csv.id)
-        #expect(turn.analysisDocuments == nil && turn.reportCanvas == nil)
-        #expect(turn.analysisConnector == widget.id && turn.approved == [note.id])
-        #expect(target.accepts(turn, in: options))
+        changed = turn
+        changed.remove(csv.id)
+        #expect(changed.analysisDocuments == nil && changed.reportCanvas == nil)
+        #expect(changed.analysisConnector == widget.id)
+        #expect(changed.documents == [note.id] && changed.approved == [note.id])
+        #expect(target.accepts(changed, in: options))
     }
 }

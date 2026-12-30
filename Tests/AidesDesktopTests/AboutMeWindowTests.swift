@@ -11,7 +11,7 @@ private final class AboutMeTransport: URLProtocol, @unchecked Sendable {
     static let writes = Mutex(0)
     static let zone = Mutex(AboutMeValue())
     static let nameReads = Mutex(0)
-    static let device = UUID(), workspace = UUID(), chat = UUID()
+    static let device = UUID(), workspace = UUID()
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func stopLoading() {}
@@ -47,10 +47,6 @@ private final class AboutMeTransport: URLProtocol, @unchecked Sendable {
                 try #require(request.httpMethod == "GET")
                 Self.nameReads.withLock { $0 += 1 }
                 data = try AppJSON.encoder().encode(Self.record.withLock { $0 })
-            } else if url.path.hasSuffix("/context/options") {
-                var options = ContextOptions(revision: 0, items: [], supportsMessageOnly: true)
-                options.supportsPreferredName = true // older host
-                data = try AppJSON.encoder().encode(options)
             } else if url.path.hasSuffix("/about-me/edit") {
                 let edit = try AppJSON.decoder().decode(AboutMeEdit.self, from: body())
                 try #require(edit.workspace == Self.workspace)
@@ -112,7 +108,7 @@ private final class AboutMeTransport: URLProtocol, @unchecked Sendable {
         try await DesktopLocalization.$shared.withValue(locale) {
             for mode in ["find-zh","blank","blank-zh","populated","populated-zh","legacy","old","old-empty-zh",
                          "populated-lost-zh","populated-present","old-lost","offline","offline-zh",
-                         "sources","cloud","clock","changed","cleared","cleared-zh"] {
+                         "clock","changed","cleared","cleared-zh"] {
                 AboutMeTransport.writes.withLock { $0 = 0 }
                 AboutMeTransport.zone.withLock { $0 = AboutMeValue() }
                 let populated = mode.hasPrefix("populated")
@@ -123,7 +119,7 @@ private final class AboutMeTransport: URLProtocol, @unchecked Sendable {
                         : mode.hasPrefix("cleared") ? AboutMeValue(nil, revision: 2) : AboutMeValue()
                 }
                 AboutMeTransport.nameReads.withLock { $0 = 0 }
-                let zh = mode.hasSuffix("-zh") || mode == "sources"
+                let zh = mode.hasSuffix("-zh")
                 let search = mode == "find-zh"
                 let narrow = zh && !search
                 locale.language = zh ? .simplifiedChinese : .english
@@ -158,14 +154,6 @@ private final class AboutMeTransport: URLProtocol, @unchecked Sendable {
                 let root: AnyView
                 if search {
                     root = AnyView(SearchFixture(workspace: workspace))
-                } else if ["sources","cloud"].contains(mode) {
-                    let model = try #require(workspace.state.chatModels.first { $0.kind.isLocal == (mode != "cloud") })
-                    var chat = Chat(title: "Workshop", role: .task, id: AboutMeTransport.chat)
-                    chat.modelID = model.id
-                    workspace.state.chats = [chat]
-                    let target = try #require(ChatTurnTarget(workspace, chat: chat, model: model))
-                    workspace.chatRoutesSeen[chat.id] = target.route
-                    root = AnyView(ChatContextPicker(workspace: workspace, chat: chat, model: model, target: target, consume: { _ in }))
                 } else if mode == "changed" || mode.hasPrefix("cleared") {
                     root = AnyView(AboutMeSourceSheet(workspace: workspace, revision: 1))
                 } else if mode == "clock" {
@@ -285,10 +273,7 @@ private final class AboutMeTransport: URLProtocol, @unchecked Sendable {
                     try await settle()
                     try capture("search-clock")
                 }
-                if mode == "sources" || mode == "cloud" {
-                    _ = try control("chat-context-use-once")
-                    #expect(workspace.turnSelections.isEmpty)
-                } else if mode == "clock" || search {
+                if mode == "clock" || search {
                     let prefix = search ? "search-" : ""
                     _ = try control("schedule-civil-time")
                     try clock.verify(zone: "Asia/Tokyo", revision: 1, next: "2027-01-06T00:00:00Z")

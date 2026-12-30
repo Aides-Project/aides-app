@@ -28,7 +28,6 @@ struct ChatSettingsWindowTests {
         let edit = ChatSettingEdit.archive(chat: chat.id, area: nil, project: nil)
         let archive = try #require(ChatSettingRequest(edit, in: workspace))
         let preference = try #require(ChatSettingRequest(.preference, in: workspace))
-        let target = try #require(ChatTurnTarget(workspace, chat: chat, model: local))
         try await DesktopLocalization.$shared.withValue(language) {
             for (width, height, font, dark) in [(520, 374, 13, false), (550, 410, 20, true), (320, 300, 20, true)] {
                 for locale in [AppLanguage.english, .simplifiedChinese] {
@@ -62,8 +61,6 @@ struct ChatSettingsWindowTests {
                     }
                     try await capture("archive", ChatSettingsSheet(workspace: workspace, request: archive))
                     try await capture("preference", ChatSettingsSheet(workspace: workspace, request: preference))
-                    try await capture("context", ChatContextPicker(workspace: workspace, chat: chat, model: local,
-                        target: target, reference: chat.messages.first, consume: { _ in Issue.record("Unexpected edit") }))
                 }
             }
         }

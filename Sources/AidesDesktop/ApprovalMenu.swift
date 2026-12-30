@@ -148,11 +148,11 @@ struct ApprovalMenu: View {
                     } else if model?.kind.isLocal != true {
                         Text(L10n.text("Choose a local model for a project check."))
                     } else if workspace.turnSelections[chat.id]?.stagesHostTools == true {
-                        Text(verbatim: ChatAgentToolReview.incompatible)
+                        Text(verbatim: TurnSelection.retiredToolsNotice)
                             .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                             .fixedSize(horizontal: false, vertical: true)
                     } else if workspace.turnSelections[chat.id]?.excludesProjectCheck == true {
-                        Text(L10n.text("Turn off the one-message source limit before adding a project check."))
+                        Text(verbatim: ProjectSelection.sourceConflict)
                             .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                             .fixedSize(horizontal: false, vertical: true)
                     } else if let model {
@@ -295,7 +295,7 @@ private struct ProjectCheckForm: View {
             Text(workspace.workspaceHostLabel).desktopUIFont(.callout)
             SettingsDetail(L10n.text("Chat"), value: chatTitle(chat))
             if workspace.turnSelections[chat.id]?.excludesProjectCheck == true {
-                Text(L10n.text("Turn off the one-message source limit before adding a project check."))
+                Text(verbatim: ProjectSelection.sourceConflict)
                     .foregroundStyle(DesktopWarning())
             }
             Text(L10n.text("Inspect check.sh in the selected project folder for this message only."))

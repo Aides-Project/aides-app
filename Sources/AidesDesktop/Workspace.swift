@@ -13,7 +13,6 @@ struct ChatSubmissionApproval: Equatable {
     var comparison: ChatComparisonGrant? = nil
     var whole: ChatWholeGrant? = nil
     var shared: ChatSharedSubagentGrant? = nil
-    var agentTools: ChatAgentToolApproval? = nil
 }
 
 @MainActor
@@ -30,12 +29,16 @@ final class Workspace {
     /// The only legacy exception is the dedicated, fail-closed route that
     /// excludes history, other sources and operations. Never infer it.
     func acceptsInput(_ selection: TurnSelection?) -> Bool {
+        guard selection?.stagesHostTools != true else { return false }
         if acceptsCurrentInput { return true }
         return state.inputPolicyVersion == nil && selection?.messageOnly == true &&
             selection?.compatibleWithMessageOnly == true
     }
 
     private func checkInput(_ selection: TurnSelection?) throws {
+        guard selection?.stagesHostTools != true else {
+            throw ServerError.response(status: 409, message: TurnSelection.retiredToolsNotice)
+        }
         guard acceptsInput(selection) else {
             throw ServerError.response(status: 409, message: Self.inputPolicyNotice)
         }
@@ -135,7 +138,31 @@ final class Workspace {
     var changeDraftIDs = [UUID: UUID]()
     var changeDrafts = [UUID: ChatAreaChangeDraft]()
 
+    // A reconnect discards proofs, never the fact that the draft depended on
+    // them. Keep only a local draft identity, never source content or grants.
+    private var retiredSourceDrafts = Set<UUID>()
+
+    func hasRetiredSources(in draft: UUID) -> Bool { retiredSourceDrafts.contains(draft) }
+
+    static var expiredSourcesNotice: String {
+        ccText("This draft’s references expired. Clear the old selection and review the draft before sending.",
+               "此草稿的来源选择已失效。请先清除旧选择，再核对草稿后发送。")
+    }
+
+    private func retireSelections(keepingMessageOnly: Bool) {
+        var kept: [UUID: TurnSelection] = [:]
+        for (draft, selection) in turnSelections {
+            if keepingMessageOnly && selection.messageOnly == true && selection.compatibleWithMessageOnly {
+                kept[draft] = selection
+            } else if !nameDrafts.contains(draft) && changeDraftIDs[draft] == nil {
+                retiredSourceDrafts.insert(draft)
+            }
+        }
+        turnSelections = kept
+    }
+
     func clearSources(in draft: UUID) {
+        retiredSourceDrafts.remove(draft)
         changeDraftIDs[draft] = nil
         changeDrafts[draft] = nil
         nameDrafts.remove(draft)
@@ -757,9 +784,7 @@ final class Workspace {
         client = next
         draftApprovals.removeAll()
         projectSelections.removeAll()
-        turnSelections = turnSelections.filter {
-            sameHost && $0.value.messageOnly == true && $0.value.compatibleWithMessageOnly
-        }
+        retireSelections(keepingMessageOnly: sameHost)
         // A still-visible composer won't fire its route-change observer if
         // the model and credentials are identical across the restart.
         chatRoutesSeen = chatRoutesSeen.filter {
@@ -781,7 +806,7 @@ final class Workspace {
         localRecovery = nil
         draftApprovals.removeAll()
         projectSelections.removeAll()
-        turnSelections.removeAll()
+        retireSelections(keepingMessageOnly: false)
         chatRoutesSeen.removeAll()
         cloudError = nil
         subscriptions.stop()
@@ -1351,11 +1376,7 @@ final class Workspace {
         return (intent, version)
     }
 
-    private func localSoloNotice(messageOnly: Bool = false) -> String {
-        if messageOnly {
-            return ccText("Draft kept. This host can’t guarantee a reply from just the local model. Update it or choose “This message only”, which skips chat history and lookups.",
-                          "草稿已保留。当前主机无法保证只由本地主模型回答。请更新主机，或选「仅本条消息」。选用后不读聊天历史，也不检索。")
-        }
+    private func localSoloNotice() -> String {
         return ccText("Draft kept. This host couldn’t confirm a reply from just the local model. Check the connection or update the host.",
                       "草稿已保留。暂时无法确认仅由本地主模型回答。请检查连接或更新主机。")
     }
@@ -1385,13 +1406,13 @@ final class Workspace {
         case (nil, nil), (1, 1): return .messages
         default:
             throw ServerError.response(status: 409,
-                message: localSoloNotice(messageOnly: options.supportsMessageOnly == true))
+                message: localSoloNotice())
         }
     }
 
     private func submitMessage(in id: UUID, from source: UUID, _ input: MessageRequest,
                                comparison: ChatComparisonGrant?, whole: ChatWholeGrant?,
-                               shared: ChatSharedSubagentGrant?, agentTools: ChatAgentToolApproval?,
+                               shared: ChatSharedSubagentGrant?,
                                changeChoice: UUID?, thisMacOnly: Bool) async throws {
         let session = try authenticated()
         guard let device = session.credential?.deviceID, let chat = state.chats.first(where: { $0.id == id }) else {
@@ -1435,6 +1456,9 @@ final class Workspace {
                 "Check the earlier request before sending a different one.",
                 "请先核对上次请求是否送达，再发送不同的内容。"))
         }
+        guard !hasRetiredSources(in: source), !hasRetiredSources(in: id) else {
+            throw ServerError.response(status: 409, message: Self.expiredSourcesNotice)
+        }
         guard input.selection?.preferredName == nil, !hasRetiredName(in: source), !hasRetiredName(in: id) else {
             throw ServerError.response(status: 409, message: NameDraftWarning.reason)
         }
@@ -1477,21 +1501,6 @@ final class Workspace {
         try checkProcessing(route: input.expectedRoute, thisMacOnly: thisMacOnly)
         var body = input
         body.requestID = attempt.requestID
-        if let agentTools {
-            guard let selection = input.selection, comparison == nil, whole == nil, shared == nil,
-                  input.attachments == nil, input.operation == nil, input.targetDevice == nil,
-                  input.sensitiveReply == nil, input.cloudPreferenceRevision == nil,
-                  input.approveCloud == !input.expectedRoute.kind.isLocal else {
-                throw ServerError.response(status: 409, message: ChatAgentToolReview.changed)
-            }
-            // Obtain a new local proof only after any receipt readback. The
-            // retry fingerprint above never contains this short-lived value.
-            body.agentToolProof = try await agentTools.proof(for: input.text, workspace: self, chat: chat,
-                source: source, route: input.expectedRoute, selection: selection)
-            try requireCurrentSession(session)
-        } else if input.selection?.stagesHostTools == true {
-            throw ServerError.response(status: 409, message: ChatAgentToolReview.changed)
-        }
         // A readback or options refresh above may have yielded to another window.
         if let change = try checkChange(in: id, from: source, choice: changeChoice,
                                         selection: input.selection, route: input.expectedRoute) {
@@ -1506,21 +1515,17 @@ final class Workspace {
                 throw ServerError.response(status: 409, message: WorkspaceLookup.unavailableRequest)
             }
         }
-        // Options, grant proof and previous receipt checks may all suspend.
+        // Options and previous receipt checks may all suspend.
         // Re-read the live snapshot immediately before handing off the body.
         try checkInput(body.selection)
-        let needsReceipt = comparison != nil || whole != nil || shared != nil || agentTools != nil || changeChoice != nil
+        let needsReceipt = comparison != nil || whole != nil || shared != nil || changeChoice != nil
         pendingSends[id] = PendingSend(attempt: attempt, comparison: needsReceipt,
             retainedDraftDigest: comparison?.hasWithheld == true ? comparison?.originalDigest : nil,
             source: input.selection == nil ? nil : source)
         do {
             let action: ChatRoutes.Action
             if changeChoice != nil { action = .areaChange }
-            else if agentTools != nil {
-                if input.selection?.chatBrowse != nil { action = .browse }
-                else if input.selection?.agentTools?.terminalVersion == 2 { action = .agentTerminal }
-                else { action = .agentTools }
-            } else if comparison != nil { action = .comparison }
+            else if comparison != nil { action = .comparison }
             else if shared != nil { action = .shared }
             else if let localSolo { action = localSolo }
             else if input.selection?.messageOnly == true { action = .messageOnly }
@@ -1546,25 +1551,16 @@ final class Workspace {
             }
             pendingSends[id] = nil
         } catch let ServerError.response(status, message) where (400..<500).contains(status) &&
-            (status != 408 || (comparison == nil && shared == nil && agentTools == nil && changeChoice == nil)) {
+            (status != 408 || (comparison == nil && shared == nil && changeChoice == nil)) {
             pendingSends[id] = nil
             if status == 400, input.expectedRoute.kind.isLocal,
                message == "Review the exact turns to use, or use only this message." {
                 throw ServerError.response(status: status, message: ccText(
-                    "This host can’t isolate the requested chat text automatically. Paste just the text you need, then choose “This message only” before sending.",
-                    "当前主机无法自动限定到指定的聊天原文。请把需要的原文粘贴到草稿中，选择「仅本条消息」后再发送。"))
-            }
-            if status == 403, input.selection?.chatBrowse != nil,
-               message == "Review the selected chat messages and the receiving model before sending again." {
-                throw ServerError.response(status: status, message: ccText(
-                    "Draft kept. Check the selected chats, reading limits and receiving model. To share a single message, paste its text and choose “This message only”.",
-                    "草稿已保留。请核对所选聊天、读取范围和接收模型。若只允许读取一条消息，请粘贴该条原文并选择「仅本条消息」。"))
+                    "The host couldn’t verify the chat scope. Update the workspace host before retrying.",
+                    "主机未能核实聊天范围。请更新工作区主机后再试。"))
             }
             if changeChoice != nil, status == 404 || status == 405 {
                 throw ServerError.response(status: status, message: WorkspaceLookup.unavailableRequest)
-            }
-            if agentTools != nil, status == 404 || status == 405 {
-                throw ServerError.response(status: status, message: ChatAgentToolReview.unsupported)
             }
             if localSolo == .localReply, status == 404 || status == 405 {
                 throw ServerError.response(status: status, message: localSoloNotice())
@@ -1701,7 +1697,7 @@ final class Workspace {
             guard target.allows(mode), pendingSubmission(in: id) == nil, pendingFollowUps[id]?.id == retryID,
                   !message.isEmpty, let device = session.credential?.deviceID,
                   let chat = state.chats.first(where: { $0.id == id }),
-                  !nameDrafts.contains(id), !hasChange(in: id), turnSelections[id] == nil, projectSelections[id] == nil, files.targets[id] == nil,
+                  !nameDrafts.contains(id), !hasRetiredSources(in: id), !hasChange(in: id), turnSelections[id] == nil, projectSelections[id] == nil, files.targets[id] == nil,
                   target.current(in: self) else { throw changed }
             try checkProcessing(route: target.route, thisMacOnly: thisMacOnly)
             guard ModelContent.classify(message) == .ordinary else {
@@ -1728,7 +1724,7 @@ final class Workspace {
                     return
                 }
                 guard target.current(in: self),
-                      !nameDrafts.contains(id), !hasChange(in: id), turnSelections[id] == nil, projectSelections[id] == nil, files.targets[id] == nil,
+                      !nameDrafts.contains(id), !hasRetiredSources(in: id), !hasChange(in: id), turnSelections[id] == nil, projectSelections[id] == nil, files.targets[id] == nil,
                       pendingFollowUps[id]?.id == retryID else { throw changed }
                 attempt = previous
             } else {
@@ -1780,6 +1776,9 @@ final class Workspace {
         var sent = false
         await perform {
             let source = draftID ?? chatID
+            guard !hasRetiredSources(in: source), !hasRetiredSources(in: chatID) else {
+                throw ServerError.response(status: 409, message: Self.expiredSourcesNotice)
+            }
             guard pendingFollowUps[chatID] == nil else {
                 throw ServerError.response(status:409, message:L10n.text("Check the previous follow-up before sending again."))
             }
@@ -1796,8 +1795,7 @@ final class Workspace {
             if try checkChange(in: chatID, from: source, choice: approval?.changeChoice,
                                selection: staged, route: route) != nil {
                 guard !message.trimmed.isEmpty, attachments.isEmpty, approval?.draft == nil,
-                      approval?.whole == nil, approval?.shared == nil, approval?.comparison == nil,
-                      approval?.agentTools == nil else {
+                      approval?.whole == nil, approval?.shared == nil, approval?.comparison == nil else {
                     throw ServerError.response(status: 409, message: WorkspaceLookup.unavailableRequest)
                 }
             } else if approval?.whole?.choice.requestsChange == true {
@@ -1806,14 +1804,6 @@ final class Workspace {
             let comparison = approval?.comparison
             let whole = approval?.whole
             let shared = approval?.shared
-            let agentTools = approval?.agentTools
-            if staged?.stagesHostTools == true || agentTools != nil {
-                guard let approval, let agentTools, agentTools.take(approval),
-                      agentTools.permits(message, in: self, chat: chatID, source: source, route: route,
-                                         selection: staged, attached: !attachments.isEmpty) else {
-                    throw ServerError.response(status: 409, message: ChatAgentToolReview.changed)
-                }
-            }
             guard staged?.delivery == nil, staged?.sharedSubagentInput == nil else {
                 throw ServerError.response(status: 409, message: ChatComparisonReview.changed)
             }
@@ -1825,7 +1815,7 @@ final class Workspace {
                 }
             }
             let selection = whole?.choice ?? staged
-            if comparison == nil, whole == nil, shared == nil, agentTools == nil, pendingComparison(in: chatID) {
+            if comparison == nil, whole == nil, shared == nil, pendingComparison(in: chatID) {
                 throw ServerError.response(status: 409, message: ccText(
                     "Check the earlier request before sending another message.",
                     "请先核对上次请求是否送达，再发送新消息。"))
@@ -1850,7 +1840,7 @@ final class Workspace {
             } else if selection?.subagents == true {
                 // Neither an old caller nor a retry can bypass either review.
                 throw ServerError.response(status: 409, message: ChatComparisonReview.changed)
-            } else if route.kind == .mlx, whole == nil, agentTools == nil, selection?.subagents == nil,
+            } else if route.kind == .mlx, whole == nil, selection?.subagents == nil,
                       selection?.permitsSubagents(local: true) == true {
                 // A paired host can be downgraded after its menu was loaded.
                 // Preserve the user's selection and veto implicit delegation
@@ -1905,7 +1895,7 @@ final class Workspace {
                         ? turnSelections[source]?.preferenceRevision : nil,
                     attachments: attachments.isEmpty ? nil : attachments, operation: operation, expectedRoute: route, targetDevice:files.targets[source],
                     expectedApproval: version, sensitiveReply: consent
-                ), comparison: comparison, whole: whole, shared: shared, agentTools: agentTools,
+                ), comparison: comparison, whole: whole, shared: shared,
                 changeChoice: approval?.changeChoice, thisMacOnly: thisMacOnly
             )
             let kept = attachments.filter { $0.keepSnapshot == true }
@@ -2136,7 +2126,6 @@ private struct MessageRequest: Encodable {
     let targetDevice: UUID?
     var expectedApproval: UUID?
     var sensitiveReply: SensitiveReplyConsent?
-    var agentToolProof: String? = nil
     let senderDescription = DeviceDescription.current
     let componentTimeZone = TimeZone.current.identifier
     let componentLocale = Locale.current.identifier(.bcp47)

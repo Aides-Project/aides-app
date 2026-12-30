@@ -12,35 +12,28 @@ struct ChatCanvasVersions: View {
     @ViewState private var presented = false
 
     var body: some View {
-        Button {
-            presented = true
-        } label: {
-            let version = "v\(context.block.artifact?.revision ?? 1)"
-            let title = document.isIndependentExample ? canvasLabel("Versions", "版本") : canvasLabel("Sources", "来源")
-            Text(verbatim: title + "  " + version)
+        let version = "v\(context.block.artifact?.revision ?? 1)"
+        if document.isIndependentExample {
+            Button {
+                presented = true
+            } label: {
+                Text(verbatim: canvasLabel("Versions", "版本") + "  " + version)
+            }
+            .help(canvasLabel("Edit and manage canvas versions", "修改和管理画布版本"))
+            .accessibilityLabel(canvasLabel("Canvas versions", "画布版本"))
+            .accessibilityValue(version)
+            .accessibilityIdentifier("canvas-versions")
+            .disabled(!context.isCurrent || context.chat.archivedAt != nil)
+            .sheet(isPresented: $presented) {
+                CanvasVersionSheet(context: context, document: document, liveState: state)
+            }
+        } else {
+            Text(verbatim: canvasLabel("Read-only snapshot \(version)", "只读快照 \(version)"))
+                .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+                .help(canvasLabel("You can’t edit this snapshot or replace its data.",
+                                  "无法编辑此快照或更换其数据。"))
+                .accessibilityIdentifier("canvas-snapshot-version")
         }
-        .help(document.isIndependentExample ? canvasLabel("Edit and manage canvas versions", "修改和管理画布版本") :
-                canvasLabel("Review sources", "重新审阅来源"))
-        .accessibilityLabel(document.isIndependentExample ? canvasLabel("Canvas versions", "画布版本") :
-                                canvasLabel("Review sources", "重新审阅来源"))
-        .accessibilityValue("v\(context.block.artifact?.revision ?? 1)")
-        .accessibilityIdentifier("canvas-versions")
-        .disabled(!context.isCurrent || context.chat.archivedAt != nil)
-        .sheet(isPresented: $presented) {
-            CanvasVersionSheet(context: context, document: document, liveState: state)
-        }
-    }
-}
-
-/// A source review belongs to one visible artifact and one model route. The
-/// review only stages a choice for the next turn. It never resends the snapshot.
-struct CanvasSourceReview: Identifiable {
-    let id = UUID()
-    let scope: ChatBlockScope
-    let target: ChatTurnTarget
-
-    func matches(_ current: ChatBlockScope, target: ChatTurnTarget?) -> Bool {
-        scope == current && self.target == target
     }
 }
 
@@ -67,7 +60,6 @@ private struct CanvasVersionSheet: View {
     }
     @ViewState private var needsVerification = false
     @ViewState private var pending: Task<Void, Never>?
-    @ViewState private var sourceReview: CanvasSourceReview?
     @ViewState private var inspectSource = false
     @ViewState private var departure: Departure?
     @ViewState private var dirty = false
@@ -85,7 +77,7 @@ private struct CanvasVersionSheet: View {
     }
 
     private func leave(_ target: Departure, discard: Bool = false) {
-        guard pending == nil, sourceReview == nil, context.isCurrent else { return }
+        guard pending == nil, context.isCurrent else { return }
         guard !hasDraft || discard else { departure = target; return }
         departure = nil
         switch target {
@@ -127,27 +119,22 @@ private struct CanvasVersionSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            ReadingHeader(title: document.isIndependentExample ? canvasLabel("Canvas versions", "画布版本") :
-                            canvasLabel("Review sources", "重新审阅来源"), symbol: "clock.arrow.circlepath",
+            ReadingHeader(title: canvasLabel("Canvas versions", "画布版本"), symbol: "clock.arrow.circlepath",
                           identifier: "canvas-versions", busy: pending != nil) { leave(.close) }
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     Text(verbatim: loaded?.work.title ?? document.work.title).desktopUIFont(.headline)
-                    if document.isIndependentExample {
-                        if !history.isEmpty { versionPicker.disabled(needsVerification) }
-                        if source == nil {
-                            Text(canvasLabel("This version is missing from chat history. Open the latest canvas in the chat.",
-                                             "聊天记录中找不到这个版本。请从聊天中打开最新画布。"))
-                                .foregroundStyle(DesktopWarning())
-                        } else if let loaded, let source, context.isCurrent {
-                            controls(loaded, source: source)
-                        } else if failure == nil {
-                            ProgressView(L10n.text("Loading canvas preview…")).controlSize(.small)
-                        } else {
-                            Button(L10n.text("Retry loading")) { retryID += 1 }
-                        }
+                    if !history.isEmpty { versionPicker.disabled(needsVerification) }
+                    if source == nil {
+                        Text(canvasLabel("This version is missing from chat history. Open the latest canvas in the chat.",
+                                         "聊天记录中找不到这个版本。请从聊天中打开最新画布。"))
+                            .foregroundStyle(DesktopWarning())
+                    } else if let loaded, let source, context.isCurrent {
+                        controls(loaded, source: source)
+                    } else if failure == nil {
+                        ProgressView(L10n.text("Loading canvas preview…")).controlSize(.small)
                     } else {
-                        reviewSources
+                        Button(L10n.text("Retry loading")) { retryID += 1 }
                     }
                 }
                 .frame(maxWidth: 720, alignment: .leading)
@@ -171,38 +158,12 @@ private struct CanvasVersionSheet: View {
             leave($0, discard: true)
         }
         .interactiveDismissDisabled(pending != nil || departure != nil)
-        .modalBackdropDismiss(disabled: pending != nil || departure != nil || sourceReview != nil) { leave(.close) }
+        .modalBackdropDismiss(disabled: pending != nil || departure != nil) { leave(.close) }
         .task(id: LoadKey(source: source, retry: retryID)) { await load() }
         .onChange(of: context.isCurrent) {
-            if !context.isCurrent { sourceReview = nil; dismiss() }
+            if !context.isCurrent { dismiss() }
         }
         .onDisappear { pending?.cancel() }
-    }
-
-    @ViewBuilder private var reviewSources: some View {
-        Text(canvasLabel("To make a new canvas, review and select the CSV summary again in Skills and references. The previous snapshot stays private.",
-                         "如需生成新画布，请在「技能与引用」中重新审阅并选择 CSV 汇总。旧快照不会转发。"))
-        if target == nil {
-            Text(canvasLabel("Choose a model in this chat to review sources.", "请先在本聊天中选择模型，再审阅来源。"))
-                .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
-        }
-        Button(canvasLabel("Review sources…", "重新审阅来源…")) {
-            guard let target, context.isCurrent, context.chat.archivedAt == nil else { return }
-            sourceReview = CanvasSourceReview(scope: context.scope, target: target)
-        }
-        .disabled(target == nil || !context.isCurrent || context.chat.archivedAt != nil)
-        .accessibilityIdentifier("canvas-review-sources")
-        .sheet(item: $sourceReview) { review in
-            if let model, review.matches(context.scope, target: target), context.isCurrent {
-                ChatContextPicker(workspace: workspace, chat: context.chat, model: model,
-                    target: review.target, consume: { _ in },
-                    origin: document.work.title + " (v" + String(review.scope.artifactRevision ?? 1) + ")",
-                    sourceIsCurrent: { context.isCurrent && review.matches(context.scope, target: target) })
-            } else {
-                Text(L10n.text("Review sources after a model or permission change."))
-                    .padding().onAppear { sourceReview = nil }
-            }
-        }
     }
 
     @ViewBuilder private var versionPicker: some View {

@@ -7,8 +7,9 @@ import Testing
 // Keep the URLProtocol peer serialized with the rest of its callers. Check
 // actual submissions and readbacks separately from what the composer shows.
 extension MessageLocationTests {
-    // v1 knows the explicitInput envelope but predates the current text policy.
-    static var incompatibleInputPolicies: [Int?] { [nil, 0, 1, AppState.currentInputPolicy + 1] }
+    // Both v1 and v2 know the envelope, but neither advertises discovery
+    // for an ordinary message without a separate tool selection.
+    static var incompatibleInputPolicies: [Int?] { [nil, 0, 1, 2, AppState.currentInputPolicy + 1] }
 
     private func withInputPolicyPeer(cloud: Bool, active: Bool = false,
                                      _ check: @MainActor (Workspace, FollowWindowPeer, ChatTurnTarget) async throws -> Void) async throws {
@@ -79,7 +80,7 @@ extension MessageLocationTests {
     }
 
     private func explicitPayload(_ raw: Data) throws -> Data {
-        // Pre-envelope decoders require top-level text. A v1 peer can
+        // Pre-envelope decoders require top-level text. A v1 or v2 peer can
         // unwrap the body but must still check the inner policy version.
         struct LegacyInput: Decodable { let text: String }
         let fields = try #require(try JSONSerialization.jsonObject(with: raw) as? [String: Any])
@@ -96,7 +97,7 @@ extension MessageLocationTests {
 
     @Test(arguments: [false, true], DowngradeRoute.allCases)
     func explicitInputSameAddressDowngrade(_ cloud: Bool, route: DowngradeRoute) async throws {
-        for hostPolicy in [nil, 1] as [Int?] {
+        for hostPolicy in [nil, 1, 2] as [Int?] {
             try await checkDowngrade(cloud, route: route, hostPolicy: hostPolicy)
         }
     }
@@ -167,10 +168,16 @@ extension MessageLocationTests {
 
     enum DowngradeReceipt: CaseIterable { case missing, otherRequest, olderSnapshot, exact }
 
-    /// The approved snapshot is current, but the POST returns a v1 state with
+    /// The approved snapshot is current, but the POST returns an older state with
     /// HTTP 200. An unrelated device may have sent the very same text.
     @Test(arguments: [false, true], DowngradeReceipt.allCases)
     func explicitInputOldSuccessNeedsReceipt(_ cloud: Bool, receipt: DowngradeReceipt) async throws {
+        for version in [1, 2] {
+            try await checkOldSuccess(cloud: cloud, receipt: receipt, version: version)
+        }
+    }
+
+    private func checkOldSuccess(cloud: Bool, receipt: DowngradeReceipt, version: Int) async throws {
         try await withInputPolicyPeer(cloud: cloud) { workspace, peer, target in
             let id = peer.chat.id
             let text = "Keep the current source selection."
@@ -181,9 +188,12 @@ extension MessageLocationTests {
             choice.documents = [item.id]
             choice.approved = [item.id]
             try #require(target.accepts(choice, in: options))
-            workspace.turnSelections[id] = choice
+            // Exercise a retained source on v1 and an ordinary v3 message
+            // without a selection on the last pre-discovery host (v2).
+            if version == 1 { workspace.turnSelections[id] = choice }
+            let baseline = ChatReviewBaseline(workspace.turnSelections[id])
 
-            peer.state.inputPolicyVersion = 1
+            peer.state.inputPolicyVersion = version
             if receipt != .exact {
                 // Respond with a snapshot without admitting this POST.
                 peer.initialRejection = 200
@@ -199,6 +209,7 @@ extension MessageLocationTests {
             let body = try AppJSON.decoder().decode(PolicyBody.self, from: peer.initialBodies[0])
             #expect(body.inputPolicyVersion == AppState.currentInputPolicy && body.expectedRoute == target.route)
             #expect(body.text.utf8.elementsEqual(text.utf8) && body.approveCloud == cloud)
+            #expect((body.selection == nil) == (version == 2))
             #expect(peer.initialSubmissions == [body.requestID] && peer.attempts.isEmpty)
             let expected = ChatSubmission.messageID(device: peer.device, chat: id, request: body.requestID)
             if receipt == .exact {
@@ -207,7 +218,7 @@ extension MessageLocationTests {
             } else {
                 #expect(!accepted && workspace.error != nil)
                 #expect(peer.chat.messages.allSatisfy { $0.id != expected })
-                #expect(ChatReviewBaseline(choice).matches(workspace.turnSelections[id]))
+                #expect(baseline.matches(workspace.turnSelections[id]))
                 if peer.offlineReadback {
                     #expect(peer.readFailures == 1 && workspace.pendingSubmission(in: id)?.request == body.requestID)
                 }
@@ -216,8 +227,8 @@ extension MessageLocationTests {
         }
     }
 
-    @Test(arguments: [false, true])
-    func explicitInputRetryStopsAfterOldReadback(_ delivered: Bool) async throws {
+    @Test(arguments: [false, true], [1, 2])
+    func explicitInputRetryStopsAfterOldReadback(_ delivered: Bool, version: Int) async throws {
         try await withInputPolicyPeer(cloud: true) { workspace, peer, _ in
             let id = peer.chat.id
             let text = "Preserve this draft after a lost acknowledgement."
@@ -227,14 +238,14 @@ extension MessageLocationTests {
             let token = try #require(workspace.pendingSubmission(in: id)?.request)
             try #require(peer.initialSubmissions == [token] && peer.readFailures > 0)
             peer.offlineReadback = false
-            peer.state.inputPolicyVersion = 1
+            peer.state.inputPolicyVersion = version
             if !delivered {
                 peer.state.chats[0].messages = []
                 peer.state.tasks = []
             }
             try #require(workspace.acceptsCurrentInput)
             let recovered = await workspace.send(text, in: id, modelID: peer.model.id, approveCloud: true)
-            #expect(recovered == delivered && workspace.state.inputPolicyVersion == 1)
+            #expect(recovered == delivered && workspace.state.inputPolicyVersion == version)
             #expect(peer.initialSubmissions == [token] && peer.attempts.isEmpty)
             if delivered {
                 #expect(workspace.pendingSubmission(in: id) == nil)
@@ -339,6 +350,16 @@ extension MessageLocationTests {
             #expect(body.approveCloud == cloud && body.expectedRoute == target.route)
             #expect(body.selection?.documents == (document ? [item.id] : nil))
             #expect(body.selection?.approved == (document ? [item.id] : nil))
+            // Check the actual packet. An empty selection would be
+            // distinguishable from an absent selection on the host.
+            let fields = try #require(JSONSerialization.jsonObject(with: peer.initialBodies[0]) as? [String: Any])
+            #expect(fields.keys.contains("selection") == document)
+            #expect(Set(fields.keys).isDisjoint(with: ["agentToolProof", "agentTools", "chatBrowse",
+                "toolHints", "preferWeb", "preferTerminal", "sensitiveReply", "attachments", "operation", "targetDevice"]))
+            if let selected = fields["selection"] as? [String: Any] {
+                #expect(Set(selected.keys).isDisjoint(with: ["agentTools", "chatBrowse", "toolHints",
+                                                            "preferWeb", "preferTerminal"]))
+            }
             let action = cloud || document ? "messages" : "local-reply"
             #expect(peer.initialPaths == ["/api/v1/chats/\(id.uuidString)/\(action)"])
         }
@@ -361,13 +382,24 @@ extension MessageLocationTests {
                 #expect(peer.initialBodies.isEmpty && ChatReviewBaseline(choice).matches(workspace.turnSelections[id]))
             }
             peer.missingMessageOnlyRoute = missingRoute
-            workspace.state.inputPolicyVersion = nil
-            peer.state.inputPolicyVersion = nil
-            var mixed = choice
-            mixed.lookup = true
-            workspace.turnSelections[id] = mixed
-            #expect(await !workspace.send(text, in: id, modelID: peer.model.id, approveCloud: cloud))
-            #expect(peer.initialBodies.isEmpty && ChatReviewBaseline(mixed).matches(workspace.turnSelections[id]))
+            var lookup = choice, web = choice, terminal = choice, bindings = choice
+            lookup.lookup = true
+            let offer = AgentToolOffer(host: peer.device, account: "synthetic", searchProvider: "fixture",
+                                       workspace: peer.cursor.workspaceID)
+            web.agentTools = AgentToolGrant(offer: offer, web: true, terminal: false)
+            terminal.agentTools = AgentToolGrant(offer: offer, web: false, terminal: true)
+            bindings.approved = [UUID()]
+            for version in [AppState.currentInputPolicy, nil] as [Int?] {
+                workspace.state.inputPolicyVersion = version
+                peer.state.inputPolicyVersion = version
+                for mixed in [lookup, web, terminal, bindings] {
+                    workspace.turnSelections[id] = mixed
+                    #expect(!mixed.compatibleWithMessageOnly)
+                    #expect(await !workspace.send(text, in: id, modelID: peer.model.id, approveCloud: cloud))
+                    #expect(peer.initialBodies.isEmpty && ChatReviewBaseline(mixed).matches(workspace.turnSelections[id]))
+                }
+            }
+            try #require(workspace.state.inputPolicyVersion == nil)
             workspace.turnSelections[id] = choice
             let sent = await workspace.send(text, in: id, modelID: peer.model.id, approveCloud: cloud)
             #expect(sent == !missingRoute)
@@ -448,14 +480,16 @@ extension MessageLocationTests {
             let pending = try #require(workspace.pendingFollowUps[id])
             try #require(pending.id == request.requestID)
             peer.offlineReadback = false
-            workspace.state.inputPolicyVersion = 1
-            peer.state.inputPolicyVersion = 1
-            let retry = cloud ? ChatFollowUpReview(target: target, mode: mode, text: text,
-                                                   session: session, retryID: pending.id) : nil
-            #expect(await !workspace.sendFollowUp(text, to: target, mode: mode, review: retry, retryID: pending.id))
-            #expect(workspace.pendingFollowUps[id]?.id == pending.id && peer.attempts.count == 1)
-            // Both older generations can still confirm an existing receipt.
-            let readbackPolicy: Int? = cloud ? 1 : nil
+            for version in [1, 2] {
+                workspace.state.inputPolicyVersion = version
+                peer.state.inputPolicyVersion = version
+                let retry = cloud ? ChatFollowUpReview(target: target, mode: mode, text: text,
+                                                       session: session, retryID: pending.id) : nil
+                #expect(await !workspace.sendFollowUp(text, to: target, mode: mode, review: retry, retryID: pending.id))
+                #expect(workspace.pendingFollowUps[id]?.id == pending.id && peer.attempts.count == 1)
+            }
+            // Older generations can still confirm an existing receipt.
+            let readbackPolicy: Int? = cloud ? (mode == .queue ? 1 : 2) : nil
             workspace.state.inputPolicyVersion = readbackPolicy
             peer.state.inputPolicyVersion = readbackPolicy
             try #require(await workspace.checkFollowUp(pending))

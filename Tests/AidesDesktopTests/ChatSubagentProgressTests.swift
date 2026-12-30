@@ -80,7 +80,7 @@ struct ChatSubagentProgressTests {
         let index = try #require(workspace.state.cloudConnections?.firstIndex { $0.id == subscription.id })
         workspace.state.cloudConnections?[index].credentialRevision = nil
         let old = try #require(ChatTurnTarget(workspace, chat: draft, model: cloud))
-        #expect(!old.supportsCloudSubagents(in: modern))
+        #expect(!old.supportsSubagents(in: modern))
     }
 
     @Test func stopsTheDisplayedChildEvenIfASiblingFinishesButNeverANewRound() throws {
@@ -274,7 +274,7 @@ struct ChatSubagentProgressTests {
         let localization = DesktopLocalization(preferences: preferences)
         try DesktopLocalization.$shared.withValue(localization) {
             localization.language = .simplifiedChinese
-            #expect(ChatSubagentConsent.scope == "最多 3 项，只使用本条消息和已选且获准发给此模型的材料。常规检索最多 3 次。所有子任务连同协调和追问，合计最多再向同一模型请求 6 次。")
+            #expect(ChatSharedSubagentReview.scope == "最多 3 项，只使用本条消息和已选且获准发给此模型的材料。常规检索最多 3 次。所有子任务连同协调和追问，合计最多再向同一模型请求 6 次。")
             #expect(ChatSubagentProgress.summary(agents) == "3 项子任务，1 项失败，1 项超时，1 项已取消")
             #expect(ChatSubagentProgress.summary(agents, replyRunning: true).hasPrefix("正在生成回复…"))
             #expect(ChatSubagentProgress.title(notes) == "第 2 项　笔记（云端）")
@@ -283,16 +283,13 @@ struct ChatSubagentProgressTests {
             #expect(ChatSubagentProgress.stopLabel(notes, stopping: false) == "停止第 2 项")
             #expect(ChatSubagentProgress.stopLabel(notes, stopping: true) == "正在停止第 2 项…")
             localization.language = .english
-            #expect(ChatSubagentConsent.scope.contains("up to 6 additional requests in total to the same model"))
+            #expect(ChatSharedSubagentReview.scope.contains("up to 6 additional requests in total to the same model"))
             #expect(ChatSubagentProgress.summary(agents) == "3 subtasks, 1 failed, 1 timed out, 1 cancelled")
             #expect(ChatSubagentProgress.summary(agents, replyRunning: true).hasPrefix("Generating your reply…"))
             #expect(ChatSubagentProgress.title(tasks) == "Subtask 1, Tasks (Cloud)")
             #expect(ChatSubagentProgress.status(notes) == "Round 1, Timed out")
             #expect(ChatSubagentProgress.stopLabel(notes, stopping: false) == "Stop #2")
             #expect(ChatSubagentProgress.stopLabel(notes, stopping: true) == "Stopping #2…")
-            var selection = TurnSelection(revision: 1)
-            selection.lookup = true
-            selection.subagents = true
             var running = SubagentProgress(id: UUID(), ordinal: 2, local: false, source: .notes)
             running.start(at: .now)
             let mixed = [tasks, running, message]
@@ -302,8 +299,6 @@ struct ChatSubagentProgressTests {
                 for scheme in [ColorScheme.light, .dark] {
                     let type = DesktopTypography(ui: DesktopTypography.uiRange.upperBound)
                     let view = VStack(alignment: .leading, spacing: 10) {
-                        ChatSubagentConsent(selection: .constant(selection), compatible: true)
-                            .toggleStyle(.switch)
                         Text(verbatim: ChatSubagentProgress.summary(mixed, replyRunning: true))
                             .fixedSize(horizontal: false, vertical: true)
                         ChatSubagentProgress(agents: mixed) { _ in }

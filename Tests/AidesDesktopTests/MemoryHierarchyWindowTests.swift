@@ -14,7 +14,6 @@ private final class MemoryWindowTransport: URLProtocol, @unchecked Sendable {
     static let project = Project(name: "Atlas", areaID: area.id)
     static let brief = UUID(), style = UUID(), caption = UUID(), fact = UUID()
     static let pin = "src1:R1:pin:summary"
-    static let withdrawn = Mutex(false)
 
     // Each synthetic settings window has a separate host revision.
     static let cleared = Mutex<Set<String>>([])
@@ -71,33 +70,16 @@ private final class MemoryWindowTransport: URLProtocol, @unchecked Sendable {
                                 value: zh ? "保留全部图注。" : "Keep all captions.")
         local.id = Self.caption
         local.version = 2
-        let file = TurnOption(Self.brief, .reference, "Guide.pdf", "", eligible: true, version: 1, displayScope: area)
         if request.httpMethod == "GET", url.path == "/api/v1/context/memory" {
             var settings = MemorySettings(revision: 6, notes: [global, broad, local], disabled: [.global])
             settings.excluded = []
             return try encoder.encode(settings)
         }
-        if request.httpMethod == "POST", url.path == "/api/v1/context/options" {
-            if Self.withdrawn.withLock({ $0 }) {
-                return try encoder.encode(ContextOptions(revision: 7, items: [], supportsSelectedOnly: true, supportsMessageOnly: true))
-            }
-            let items = [file, TurnOption(global.id, .memory, global.topic, "", eligible: true,
-                                          version: global.version, displayScope: global.scope)] + [local, broad].map {
-                TurnOption($0.id, .instruction, "defaults", "", eligible: false, version: $0.version, displayScope: $0.scope)
-            }
-            return try encoder.encode(ContextOptions(revision: 6, items: items, supportsSelectedOnly: true, supportsMessageOnly: true))
-        }
-        if request.httpMethod == "POST", url.path.lowercased() == "/api/v1/context/preview/\(global.id.uuidString.lowercased())/6" {
-            return try encoder.encode(ContextEvidence(global.value))
-        }
-        if request.httpMethod == "POST", url.path.lowercased() == "/api/v1/context/preview/\(file.id.uuidString.lowercased())/6" {
-            return try encoder.encode(ContextEvidence(zh ? "折页用 A5。" : "Use A5 for the leaflet."))
-        }
         if request.httpMethod == "GET", url.path.hasPrefix("/api/v1/context/trace/") {
             var trace = ContextTrace()
             trace.calls = 1
             trace.sources = [
-                .init(id: "R1", kind: .reference, location: .init(file.id), label: file.label),
+                .init(id: "R1", kind: .reference, location: .init(Self.brief), label: "Guide.pdf"),
                 .init(id: "I1", kind: .instruction, location: .init(local.id, version: local.version), label: zh ? "图注" : "Captions"),
                 .init(id: "I2", kind: .instruction, location: .init(broad.id, version: broad.version), label: zh ? "段落" : "Paragraphs")
             ]
@@ -187,7 +169,7 @@ struct MemoryHierarchyWindowTests {
     }
 
     @Test(.enabled(if: scoped != nil))
-    func contextScopesInSettingsPickerAndReply() async throws {
+    func contextScopesInSettingsAndReply() async throws {
         try await render(folder: #require(Self.scoped), context: true)
     }
 
@@ -198,7 +180,7 @@ struct MemoryHierarchyWindowTests {
     }
 
     private func render(folder: URL, context: Bool, refinement: Bool = false) async throws {
-        let quick = ProcessInfo.processInfo.environment["AIDES_CONTEXT_SCOPE_QUICK"] == "1"
+        let quick = context && ProcessInfo.processInfo.environment["AIDES_CONTEXT_SCOPE_QUICK"] == "1"
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let name = "aides.memory.tests." + UUID().uuidString
         let preferences = try #require(UserDefaults(suiteName: name))
@@ -218,7 +200,7 @@ struct MemoryHierarchyWindowTests {
         }
         try await DesktopLocalization.$shared.withValue(localization) {
             for (index, theme) in DesktopTheme.allCases.enumerated() {
-                if (context || refinement) && index > 1 { break }
+                if (context || refinement) && index > (quick ? 0 : 1) { break }
                 preferences.set(theme.rawValue, forKey: DesktopTheme.preferenceKey)
                 for narrow in [false, true] {
                     let zh = (index == 1) != narrow
@@ -262,8 +244,7 @@ struct MemoryHierarchyWindowTests {
                         let chat = Chat(title: zh ? "画册" : "Booklet", role: .task, projectID: project.id, areaID: area.id)
                         workspace.state.chats = [chat]
                         workspace.state.inputPolicyVersion = AppState.currentInputPolicy
-                        for screen in ["project", "chat", "sources", "stale", "message", "cloud", "reply", "fact", "exchange"] {
-                            if quick && screen != "cloud" && (index != 0 || !["sources", "stale", "message"].contains(screen)) { continue }
+                        for screen in ["project", "chat", "reply", "exchange"] {
                             do {
                                 try await exercise(workspace, scope: screen == "chat" ? .chat(chat.id) : .project(project.id),
                                                    prefs: preferences, theme: theme, narrow: narrow, zh: zh,
@@ -289,16 +270,6 @@ struct MemoryHierarchyWindowTests {
         let type = DesktopTypography(ui: narrow ? 20 : 13)
         let content: AnyView
         switch screen {
-        case "sources", "cloud", "stale", "message", "fact":
-            let model = try #require(workspace.state.chatModels.first {
-                ["cloud", "fact"].contains(screen) ? $0.kind == (narrow ? .qwen : .openAI) : $0.kind.isLocal
-            })
-            var chat = try #require(workspace.state.chats.first)
-            chat.modelID = model.id
-            workspace.state.chats = [chat]
-            workspace.turnSelections[chat.id] = nil
-            let target = try #require(ChatTurnTarget(workspace, chat: chat, model: model))
-            content = AnyView(ChatContextPicker(workspace: workspace, chat: chat, model: model, target: target, consume: { _ in }))
         case "exchange":
             let message = Message("Atlas", role: .user)
             workspace.state.chats[0].messages = [message]
@@ -396,134 +367,6 @@ struct MemoryHierarchyWindowTests {
             if !pressed { try capture(screen + "-unpressed") }
             try #require(pressed, sourceLocation: location)
         }
-        func reveal(_ id: String) async throws {
-            try await Task.sleep(for: .milliseconds(220))
-            host.layoutSubtreeIfNeeded()
-            let rect = try #require(control(id)?.accessibilityFrame?())
-            let scroll = try #require(views(NSScrollView.self, in: host).max {
-                ($0.documentView?.bounds.height ?? 0) < ($1.documentView?.bounds.height ?? 0)
-            })
-            let document = try #require(scroll.documentView)
-            let controlRect = document.convert(panel.convertFromScreen(rect), from: nil)
-            let clip = scroll.contentView
-            var viewport = clip.bounds
-            viewport.origin.y = controlRect.midY - viewport.height * 0.32
-            clip.scroll(to: clip.constrainBoundsRect(viewport).origin)
-            scroll.reflectScrolledClipView(clip)
-            try await Task.sleep(for: .milliseconds(180))
-            host.layoutSubtreeIfNeeded()
-            #expect(clip.bounds.intersects(controlRect))
-        }
-        let factID = MemoryWindowTransport.fact.uuidString
-        if screen == "fact" {
-            try await settle { named(ReplyMemoryNotice.cloud) != nil }
-            #expect(named(ReplyMemoryNotice.local) == nil)
-            #expect(named(zh ? "工作区记忆（第 1 版）" : "Workspace memory (version 1)") != nil)
-            try await press("preview-" + factID)
-            try await settle { named("A5") != nil }
-            try await press("select-" + factID)
-            try await reveal("chat-saved-memory-scope")
-            try capture(screen)
-            if narrow {
-                try await reveal("select-" + factID)
-                try capture("fact-row")
-            }
-            try await press("chat-context-use-once")
-            let selection = try #require(workspace.turnSelections[workspace.state.chats[0].id])
-            #expect(selection.approved == [MemoryWindowTransport.fact])
-            #expect(!selection.lookup && selection.subagents != true)
-            return
-        }
-        if ["cloud", "sources", "stale", "message"].contains(screen) {
-            func hasScopeHint(enabled: Bool) -> Bool {
-                // SwiftUI's static text can expose AXValue without casting to
-                // NSAccessibilityProtocol. Use the same full lookup as the cloud warning.
-                let hint = switch (screen == "message", enabled) {
-                case (true, false):
-                    L10n.text("When enabled, only your message text is used. This clears other source choices for this turn and skips chat history, memory, preferences, skills and lookups.")
-                case (true, true):
-                    L10n.text("This reply uses only your message text. It skips chat history, memory, preferences, skills and lookups.")
-                case (false, false):
-                    L10n.text("When enabled, this reply uses only attachments and selected documents. It skips history, saved preferences and additional lookups. A selected skill may guide formatting.")
-                case (false, true):
-                    L10n.text("This reply uses only attachments and selected documents. It skips history, saved preferences and additional lookups. A selected skill may guide formatting.")
-                }
-                let prefix = enabled ? (zh ? "本轮只使用" : "This reply uses only") : (zh ? "开启后，" : "When enabled,")
-                return hint.hasPrefix(prefix) && named(hint) != nil
-            }
-            let file = MemoryWindowTransport.brief.uuidString
-            if screen == "message" {
-                try await settle { hasScopeHint(enabled: false) }
-                try await press("chat-message-only")
-                try await settle { control("preview-" + file) == nil && hasScopeHint(enabled: true) }
-                try await reveal("chat-message-only")
-                try capture(screen)
-                return
-            }
-            if screen == "cloud" {
-                try await press("chat-context-lookup")
-                try await settle { named(L10n.text("Lookups may send this cloud model permitted results beyond your selection, including other areas and projects. Local-only content is excluded.")) != nil }
-                try await reveal("chat-context-lookup")
-                let model = try #require(workspace.state.chatModels.first { $0.id == workspace.state.chats.first?.modelID })
-                let recipient = (zh ? "接收方 " : "Recipient ") + workspace.state.billingLabel(for: model)
-                let frame = try #require(named(recipient)?.accessibilityFrame?())
-                #expect(host.bounds.contains(host.convert(panel.convertFromScreen(frame), from: nil)))
-                try capture(screen)
-                let original = workspace.state
-                defer { workspace.state = original }
-                if narrow {
-                    let index = try #require(original.cloudConnections?.firstIndex { $0.id == model.connectionID })
-                    workspace.state.cloudConnections?[index].isEnabled = false
-                } else {
-                    let alternate = try #require(original.cloudConnections?.first { $0.method == .chatGPTSubscription })
-                    let changed = workspace.state.enableCloudConnection(alternate.id)
-                    try #require(changed)
-                }
-                workspace.state.revision += 1
-                try await settle { named(L10n.text("Review sources after a model or permission change.")) != nil }
-                #expect(named(recipient) == nil && control("chat-context-lookup") == nil)
-                #expect(workspace.turnSelections.isEmpty)
-                return
-            }
-            let excerpt = zh ? "折页用 A5。" : "Use A5 for the leaflet."
-            try await press("preview-" + file)
-            try await settle { named(excerpt) != nil }
-            try await press("select-" + file)
-            try await settle { control("chat-selected-only") != nil }
-            if screen == "stale" {
-                MemoryWindowTransport.withdrawn.withLock { $0 = true }
-                defer { MemoryWindowTransport.withdrawn.withLock { $0 = false } }
-                workspace.state.revision += 1
-                try await settle { control("chat-sources-reselect") != nil }
-                #expect(named(excerpt) == nil && control("select-" + file) == nil)
-                try capture(screen)
-                try await press("chat-sources-reselect")
-                try await settle { control("chat-message-only") != nil }
-                #expect(named(excerpt) == nil && control("select-" + file) == nil)
-                #expect(workspace.turnSelections.isEmpty)
-                return
-            }
-            workspace.state.revision += 1
-            try await Task.sleep(for: .milliseconds(150))
-            try await settle { named(excerpt) != nil && control("chat-selected-only") != nil }
-            #expect(named(ReplyMemoryNotice.local) != nil && named(ReplyMemoryNotice.cloud) == nil)
-            #expect(control("select-" + factID) == nil)
-            try await reveal("chat-saved-memory-scope")
-            try capture(screen)
-            try await reveal("chat-selected-only")
-            try await settle { hasScopeHint(enabled: false) }
-            if ProcessInfo.processInfo.environment["AIDES_CONTEXT_SCOPE_QUICK"] == "1" { try capture("limited-off") }
-            try await press("chat-selected-only")
-            try await settle { control("preview-" + MemoryWindowTransport.style.uuidString) == nil && hasScopeHint(enabled: true) }
-            #expect(control("chat-saved-memory-scope") == nil)
-            try await reveal("chat-selected-only")
-            try capture("limited")
-            try await press("chat-context-use-once")
-            let chat = try #require(workspace.state.chats.first)
-            #expect(workspace.turnSelections[chat.id]?.documents == [MemoryWindowTransport.brief])
-            #expect(workspace.turnSelections[chat.id]?.selectedOnly == true)
-            return
-        }
         // SwiftUI propagates DisclosureGroup's identifier to its children on
         // macOS. Check the actual visible fields, not a child identifier.
         func containsText(_ text: String) -> Bool {
@@ -572,7 +415,7 @@ struct MemoryHierarchyWindowTests {
             try await settle { control("memory-paused-parent") != nil }
             try await press("memory-inherited")
             try await settle { named(zh ? "每段不超过三句话。" : "Keep paragraphs under three sentences.") != nil }
-            #expect(named(ReplyMemoryNotice.local) != nil && named(ReplyMemoryNotice.cloud) != nil)
+            #expect(containsText(zh ? "管理对应范围" : "manage saved memories"))
             #expect(named(zh ? "保留全部图注。" : "Keep all captions.") != nil)
             try await Task.sleep(for: .milliseconds(450))
             host.layoutSubtreeIfNeeded()

@@ -30,6 +30,5 @@
   "Shorten your search to 512 bytes or fewer.": "请将搜索词缩短到 512 字节以内。",
   "Source type": "来源类型",
   "This source is unavailable or has changed. Search again.": "来源已不可用或有变动，请重新搜索。",
-  "Update the App Server to search the entire workspace. Chat search is still available.": "更新 App Server 后即可搜索整个工作区。你仍然可以搜索对话。",
-  "Workspace references": "工作区引用"
+  "Update the App Server to search the entire workspace. Chat search is still available.": "更新 App Server 后即可搜索整个工作区。你仍然可以搜索对话。"
 }

@@ -100,12 +100,19 @@ struct ComponentDataPurposeSection: View {
         }
     }
 
+    private var cloudRequirement: some View {
+        Text(ccText("This setting alone doesn’t authorize a cloud request. The source must be eligible for cloud use, and the host checks permissions for each request.",
+                    "仅开启这项用途不会授权云端请求。来源还须具备云端使用资格，主机会逐次核对权限。"))
+            .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
     @ViewBuilder private func requirements(_ selection: Selection) -> some View {
         if !selection.selected.contains(.display) {
             note("Pages, widgets and model replies need permission to show results.")
         }
         if selection.selected.contains(.cloudModel) {
-            note("Cloud requests also need cloud approval eligibility and your approval for each request.")
+            cloudRequirement
         }
         if selection.selected.contains(.automation) && !selection.selected.contains(.storage) {
             note("Background sync also needs permission to keep a workspace copy.")
@@ -188,7 +195,7 @@ struct ComponentDataPurposeSection: View {
                         }
                     }
                     if review.selection.selected.contains(.cloudModel) {
-                        note("Cloud requests also need cloud approval eligibility and your approval for each request.")
+                        cloudRequirement
                     }
                     note("Save to apply changes on all devices. Review linked pages, widgets and automations if they stop working.")
                 }

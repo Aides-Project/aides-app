@@ -897,6 +897,14 @@ struct WorkspaceView: View {
     ) async {
         let revision = workspace.workspaceResetRevision
         let selection = workspace.turnSelections[pendingChat.id]
+        guard !workspace.hasRetiredSources(in: pendingChat.id) else {
+            workspace.error = Workspace.expiredSourcesNotice
+            return
+        }
+        guard selection?.stagesHostTools != true else {
+            workspace.error = TurnSelection.retiredToolsNotice
+            return
+        }
         guard workspace.acceptsInput(approval.whole?.choice ?? selection) else {
             workspace.error = Workspace.inputPolicyNotice
             return
@@ -907,7 +915,7 @@ struct WorkspaceView: View {
         }
         let baseline = ChatReviewBaseline(selection)
         let protection = comparisonGuards[pendingChat.id] ?? ComparisonDraftGuard()
-        let reviewed = protection.active || approval.shared != nil || approval.agentTools != nil
+        let reviewed = protection.active || approval.shared != nil
         let original = reviewed ? drafts[pendingChat.id] : nil
         guard protection.accepts(approval, original: original ?? "") else {
             workspace.error = ChatComparisonReview.changed
@@ -1206,7 +1214,7 @@ struct WorkspaceView: View {
             guard valid(), !workspace.isWorking else { throw CancellationError() }
             let chat = unsentChats[location] ?? location.makeChat()
             guard workspace.turnSelections[chat.id]?.stagesHostTools != true else {
-                throw ServerError.response(status: 409, message: ChatAgentToolReview.incompatible)
+                throw ServerError.response(status: 409, message: TurnSelection.retiredToolsNotice)
             }
             guard !workspace.nameDrafts.contains(chat.id), workspace.turnSelections[chat.id]?.messageOnly != true else {
                 throw ServerError.response(status: 409, message: L10n.text("Only this message cannot be combined with other sources or actions."))
@@ -1234,7 +1242,7 @@ struct WorkspaceView: View {
         let attach: @MainActor (ChatFileAttachment) throws -> Void = { attachment in
             guard valid(), chat.archivedAt == nil, !workspace.isWorking else { throw CancellationError() }
             guard workspace.turnSelections[chat.id]?.stagesHostTools != true else {
-                throw ServerError.response(status: 409, message: ChatAgentToolReview.incompatible)
+                throw ServerError.response(status: 409, message: TurnSelection.retiredToolsNotice)
             }
             guard !workspace.nameDrafts.contains(chat.id), workspace.turnSelections[chat.id]?.messageOnly != true else {
                 throw ServerError.response(status: 409, message: L10n.text("Only this message cannot be combined with other sources or actions."))

@@ -119,12 +119,12 @@ enum L10n {
     /// provider messages and other data remain available in their original form.
     static func error(_ message: String, language: AppLanguage = DesktopLocalization.shared.language) -> String {
         guard language.resolved == .simplifiedChinese else {
-            // These older host errors refer to controls that now use explicit choices.
+            // Older hosts may refer to controls that are no longer available.
             switch message {
             case "Nothing was sent to the cloud. Specify which turns to exclude, or remove previous sources and use only this message.":
-                return "Nothing was sent to the cloud. The host couldn’t verify the chat range. Select the exchanges again or turn on “This message only”."
+                return "Nothing was sent to the cloud. The host couldn’t verify the chat range. Update the workspace host and try again."
             case "Remove the prior source or clarify which material to use.":
-                return "Remove the previous source or select the material again."
+                return "Clear the previous source from the draft, then review what you want to send."
             default: return message
             }
         }

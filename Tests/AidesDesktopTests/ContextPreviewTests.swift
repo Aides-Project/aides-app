@@ -5,7 +5,7 @@ import Testing
 
 @MainActor
 struct ContextPreviewTests {
-    @Test func pickerRequiresEligiblePreviewAndBothLanguagesHaveActions() {
+    @Test func cloudReferenceRequiresEligiblePreviewAndBothLanguagesHaveActions() {
         let allowed = TurnOption(UUID(), .reference, "Sample", "", eligible: true)
         let denied = TurnOption(UUID(), .reference, "Sample", "", eligible: false)
         var selection = TurnSelection(revision: 1)
@@ -16,7 +16,6 @@ struct ContextPreviewTests {
         selection.approved = [allowed.id]
         #expect(allowed.canChoose(local: false, preview: nil, selection: selection))
         for key in ["Cloud approval", "Review content", "Stop reply", "Retry reply", "Context used",
-                    "Use once", "Allow up to 3 additional lookup requests",
                     "Context or authorization changed. Review your selection and send a new message."] {
             #expect(L10n.lookup(key, language: .english) == key)
             #expect(L10n.lookup(key, language: .simplifiedChinese) != key)

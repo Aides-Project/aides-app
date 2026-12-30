@@ -20,8 +20,6 @@ struct ChatView: View {
     @ViewState private var localGuard = ComparisonDraftGuard()
     @ViewState private var wholeReview: ChatWholeReview?
     @ViewState private var sharedReview: ChatSharedSubagentReview?
-    @ViewState private var toolReview: ChatAgentToolReview?
-    @ViewState private var inlineChoice = ChatInlineSubagentChoice()
     private var protection: Binding<ComparisonDraftGuard> { comparisonGuard ?? $localGuard }
     @ViewState private var localOriginals = [ComparisonOriginal]()
     @ViewState private var comparisonReview: ChatComparisonReview?
@@ -39,24 +37,16 @@ struct ChatView: View {
     @ViewState private var editor = ChatComposerFocus()
     @Environment(\.homeChatPosition) private var homeChatPosition
     @ViewState private var sources = ChatTurnSources()
-    @ViewState private var contextRequest: ContextRequest?
+    @ViewState private var referenceRequest: ChatReferenceRequest?
     @AppStorage(ChatFollowUpMode.preferenceKey) private var followUpMode = ChatFollowUpMode.initial
     @ViewState private var sendingFollowUp = false
     @ViewState private var rejectedFollowUp: (target: ChatFollowUpTarget, offer: Workspace.FollowUpAlternative?)?
     @ViewState private var followUpReview: ChatFollowUpReview?
 
-    private struct ContextRequest: Identifiable {
-        let id = UUID()
-        let target: ChatTurnTarget
-        let reference: Message?
-        let review: TurnReview?
-    }
-
-    private func reviewContext(reference: Message? = nil, review: TurnReview? = nil) {
-        guard let turnTarget, chat.archivedAt == nil, !workspace.isWorking else { return }
-        inlineChoice.clear()
+    private func stageReference(_ request: ChatReferenceRequest?) {
+        guard let request, chat.archivedAt == nil, !workspace.isWorking else { return }
         editor.save()
-        contextRequest = ContextRequest(target: turnTarget, reference: reference, review: review)
+        referenceRequest = request
     }
 
     private func edit(_ action: ChatSettingEdit) {
@@ -81,7 +71,7 @@ struct ChatView: View {
     }
 
     private var contextReady: Bool {
-        !workspace.hasRetiredName(in: chat.id) &&
+        !workspace.hasRetiredName(in: chat.id) && !workspace.hasRetiredSources(in: chat.id) &&
             (!workspace.hasChange(in: chat.id) || workspace.currentChange(in: chat.id) != nil) &&
             (!messageOnly || workspace.canUseMessageOnly(in: chat.id, attached: !draftAttachments.isEmpty)) &&
             documentRequest.wrappedValue?.chatID != chat.id && materialIssue == nil &&
@@ -158,7 +148,6 @@ struct ChatView: View {
     private var composerText: Binding<String> {
         let shown = DraftDestination(pendingReply)
         return Binding(get: { draft }, set: { text in
-            if inlineChoice.active && !draft.utf8.elementsEqual(text.utf8) { inlineChoice.clear() }
             if text.trimmed.isEmpty { destination.wrappedValue = nil }
             else if draft.trimmed.isEmpty || destination.wrappedValue == nil { destination.wrappedValue = shown }
             draft = text
@@ -200,18 +189,15 @@ struct ChatView: View {
         .onChange(of: homeDraft?.recovered, initial: true) {
             if homeDraft?.recovered == true { finishHomeEdit(true) }
         }
-        .onChange(of: inlineChoiceExpired) { _, expired in if expired { inlineChoice.clear() } }
         .onDisappear {
-            inlineChoice.clear()
             homeChatPosition?.saveSelection(editor)
             workspace.invalidateName(in: chat.id)
         }
         .onChange(of: chat.id) { old, _ in
-            inlineChoice.clear()
             workspace.invalidateName(in: old)
         }
         .onChange(of: route, initial: true) { old, value in
-            if old != value { inlineChoice.clear(); workspace.invalidateName(in: chat.id) }
+            if old != value { workspace.invalidateName(in: chat.id) }
             if let value, workspace.chatRoutesSeen[chat.id] == nil {
                 workspace.chatRoutesSeen[chat.id] = value
             }
@@ -237,19 +223,6 @@ struct ChatView: View {
                                    review: review, retryID: review.retryID)
                 }
             }
-        }
-        .sheet(item: $toolReview, onDismiss: editor.restore) { review in
-            ChatAgentToolReviewSheet(review: review, current: canAllowTools(review)) { approved in
-                guard toolReview?.id == review.id else { return }
-                toolReview = nil
-                guard approved else { return }
-                guard canAllowTools(review) else { workspace.error = ChatAgentToolReview.changed; return }
-                var approval = review.approval
-                approval.agentTools = ChatAgentToolApproval(review)
-                submitDraft(approval)
-            }
-            .id(review.id)
-            .environment(\.desktopTypography, typography)
         }
         .sheet(item: $comparisonReview, onDismiss: editor.restore) { review in
             ChatComparisonReviewSheet(review: review, current: canApprove(review)) { grant in
@@ -301,23 +274,12 @@ struct ChatView: View {
         .sheet(item: $chatMemory, onDismiss: editor.restore) { owner in
             MemoryOriginSheet(workspace: workspace, owner: owner)
         }
-        .sheet(item: $contextRequest, onDismiss: editor.restore) { request in
-            if let selectedModel, request.target.sameReview(as: turnTarget), chat.archivedAt == nil {
-                ChatContextPicker(workspace: workspace, chat: chat, model: selectedModel, target: request.target,
-                                  reference: request.reference, requested: request.review, consume: editor.consume,
-                                  attached: !draftAttachments.isEmpty,
-                                  showAgentTools: homeEdit == nil && pendingReply == nil && !protection.wrappedValue.active,
-                                  previewChecks: previewChecks,
-                                  confirmChecks: { displayed, current in
-                                      guard contextRequest?.id == request.id else { return }
-                                      inlineChoice.confirm(displayed, current: current)
-                                  })
-            } else {
-                VStack(spacing: 12) {
-                    Text(L10n.text("Review sources after a model or permission change."))
-                    Button(L10n.text("Cancel")) { contextRequest = nil }.buttonStyle(.desktopFlat).keyboardShortcut(.cancelAction)
-                }.padding(20).modalBackdropDismiss()
-            }
+        .sheet(item: $referenceRequest, onDismiss: editor.restore) { request in
+            ChatReferenceSheet(workspace: workspace, chat: chat, model: selectedModel,
+                               request: request, draft: draft, attached: !draftAttachments.isEmpty,
+                               current: referenceRequest?.id == request.id && request.target == turnTarget,
+                               consume: editor.consume)
+                .environment(\.desktopTypography, typography)
         }
         .sheet(item: $settingRequest, onDismiss: editor.restore) { request in
             ChatSettingsSheet(workspace: workspace, request: request)
@@ -336,11 +298,6 @@ struct ChatView: View {
             Spacer(minLength: 4)
             DesktopActionMenu(iconOnly: true) {
                 if chat.archivedAt == nil {
-                    Button(L10n.text("Context for next message")) {
-                        guard target.current(in: workspace) else { return }
-                        reviewContext()
-                    }
-                        .disabled(turnTarget == nil || workspace.isWorking)
                     if composition == nil, let session = ChatSession(workspace) {
                         Button(ccText("Chat memory…", "对话记忆…")) {
                             guard target.current(in: workspace), session == ChatSession(workspace) else { return }
@@ -401,7 +358,10 @@ struct ChatView: View {
                                                       results: streaming ? nil : results(for: message, in: replies),
                                                       canReference: selectedModel?.kind.isLocal == true && chat.archivedAt == nil,
                                                       canReview: turnTarget != nil && !workspace.isWorking,
-                                                      reference: { reviewContext(reference: message) }) { review in
+                                                      reference: {
+                                                          stageReference(ChatReferenceRequest(message: message, target: turnTarget,
+                                                                                              workspace: workspace))
+                                                      }) { review in
                                     editor.save()
                                     remember = review
                                 }
@@ -410,8 +370,7 @@ struct ChatView: View {
                                 }
                                 if let task = replies.byOrigin[message.id], message.handoff?.showsTask ?? true {
                                     ReplyProgressView(workspace: workspace, task: task, origin: message.id,
-                                                      streaming: preview?.id == task.id, archived: chat.archivedAt != nil,
-                                                      canReview: turnTarget != nil && !workspace.isWorking, review: { reviewContext() })
+                                                      streaming: preview?.id == task.id, archived: chat.archivedAt != nil)
                                         // The final message already owns the task UUID as a scroll target.
                                         .id(ReplyProgressView.Identity(taskID: task.id))
                                 }
@@ -431,7 +390,7 @@ struct ChatView: View {
                                         Text(L10n.error(error)).foregroundStyle(DesktopSecondary())
                                     }
                                     ReplyRecovery(workspace: workspace, task: task, event: nil,
-                                                  archived: chat.archivedAt != nil, canReview: false, review: {})
+                                                  archived: chat.archivedAt != nil)
                                 }
                                 .padding(.top, metrics.replyGap)
                             }
@@ -469,8 +428,7 @@ struct ChatView: View {
         let progress = rows.byAnswer[message.id].map { task in
             ReplyProgressView(workspace: workspace, task: task, origin: turn.originMessageID,
                               streaming: false, archived: chat.archivedAt != nil,
-                              canReview: turnTarget != nil && !workspace.isWorking,
-                              review: { reviewContext() }, turn: turn)
+                              turn: turn)
         }
         return ChatReplyResultSlot(workspace: workspace, chat: chat, message: message, progress: progress)
     }
@@ -545,7 +503,7 @@ struct ChatView: View {
 
     private var plainTextOnly: Bool {
         !protection.wrappedValue.active && draftAttachments.isEmpty && !isPickingFiles && composition == nil &&
-            documentRequest.wrappedValue?.chatID != chat.id && !workspace.nameDrafts.contains(chat.id) && !workspace.hasChange(in: chat.id) && workspace.turnSelections[chat.id] == nil &&
+            documentRequest.wrappedValue?.chatID != chat.id && !workspace.nameDrafts.contains(chat.id) && !workspace.hasRetiredSources(in: chat.id) && !workspace.hasChange(in: chat.id) && workspace.turnSelections[chat.id] == nil &&
             workspace.projectSelections[chat.id] == nil && workspace.files.targets[chat.id] == nil
     }
 
@@ -591,15 +549,22 @@ struct ChatView: View {
             }
             if workspace.hasRetiredName(in: chat.id) {
                 NameDraftWarning(workspace: workspace, draft: chat.id, model: changedRoute || route == nil ? nil : selectedModel)
+            } else if workspace.hasRetiredSources(in: chat.id) {
+                SettingsActions {
+                    Text(verbatim: Workspace.expiredSourcesNotice)
+                        .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+                    Button(ccText("Clear old selection", "清除旧选择")) { workspace.clearSources(in: chat.id) }
+                        .accessibilityIdentifier("chat-clear-expired-references")
+                }
             } else if workspace.hasChange(in: chat.id) || workspace.turnSelections[chat.id] != nil || sources.mention != nil ||
                 documentRequest.wrappedValue?.chatID == chat.id {
                 ChatTurnBar(workspace: workspace, chat: chat, target: turnTarget, sources: sources,
-                            editor: editor, document: documentRequest,
-                            sharedConfirmed: inlineChoice.active && !inlineChoiceExpired) { target in
-                    reviewContext(review: target)
+                            editor: editor, document: documentRequest) { review in
+                    stageReference(ChatReferenceRequest(review: review, target: turnTarget, sources: sources,
+                                                        chat: chat, workspace: workspace))
                 }
             }
-            if !policyAllowsDraft, !draft.isEmpty, interruptedSubmission == nil, workspace.pendingFollowUps[chat.id] == nil {
+            if !policyAllowsDraft, !toolSelected, !draft.isEmpty, interruptedSubmission == nil, workspace.pendingFollowUps[chat.id] == nil {
                 Text(verbatim: Workspace.inputPolicyNotice)
                     .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
                     .fixedSize(horizontal: false, vertical: true)
@@ -719,7 +684,6 @@ struct ChatView: View {
                 HStack(spacing: 2) {
                     if homeEdit == nil {
                         attachmentMenu
-                        contextButton
                         ApprovalMenu(workspace: workspace, chat: chat, model: selectedModel)
                     }
                 }
@@ -996,17 +960,6 @@ struct ChatView: View {
         }
     }
 
-    private var contextButton: some View {
-        Button { reviewContext() } label: {
-            Image(systemName: "book.and.wrench")
-                .desktopUIFont(.title3).frame(width: 28, height: 28).contentShape(.rect)
-        }
-        .buttonStyle(ChatToolbarButtonStyle())
-        .disabled(workspace.isWorking || turnTarget == nil)
-        .help(ccText("Context for next message\n/ for skills, @ for sources", "下一条消息的上下文\n输入 / 选择技能，输入 @ 选择来源"))
-        .accessibilityLabel(L10n.text("Context for next message"))
-    }
-
     private var attachmentMenu: some View {
         Button { showsFilesMenu.toggle() } label: {
             Image(systemName: "plus")
@@ -1211,19 +1164,6 @@ struct ChatView: View {
         }
     }
 
-    private func canAllowTools(_ review: ChatAgentToolReview) -> Bool {
-        guard canSendDraft, !protection.wrappedValue.active, chat.archivedAt == nil,
-              review.target == turnTarget, review.approval == workspace.submissionApproval(for: chat),
-              review.original.utf8.elementsEqual(draft.utf8),
-              review.baseline.matches(workspace.turnSelections[chat.id]),
-              let options = sources.options, let selection = workspace.turnSelections[chat.id],
-              selection.approvedHostOffer(for: review.target, in: workspace, options: options) == review.offer,
-              selection.validHostToolScope(for: review.target, in: workspace.state),
-              selection.chatBrowse == nil || ChatBrowseReviewer.unchanged(review.browseReviewer, in: workspace.state),
-              workspace.canUseMessageOnly(in: chat.id, attached: !draftAttachments.isEmpty) else { return false }
-        return true
-    }
-
     private func canApprove(_ review: ChatComparisonReview) -> Bool {
         canSendDraft && chat.archivedAt == nil && review.target.sameReview(as: turnTarget) &&
             review.approval == workspace.submissionApproval(for: chat) &&
@@ -1255,47 +1195,11 @@ struct ChatView: View {
             ccText("Cloud recipient ", "云端接收方 ") + model.name + "\n" + workspace.state.billingLabel(for: model)
     }
 
-    private var canPreviewChecks: Bool {
-        !locationBlocked && homeEdit == nil && pendingReply == nil && !draftNeedsReview && chat.archivedAt == nil &&
-            !protection.wrappedValue.active && workspace.pendingFollowUps[chat.id] == nil &&
-            workspace.canUseMessageOnly(in: chat.id, attached: !draftAttachments.isEmpty)
-    }
-
-    private func previewChecks(_ selection: TurnSelection, _ options: ContextOptions) -> ChatSharedSubagentReview? {
-        guard canPreviewChecks, editor.field?.hasMarkedText() != true, let target = turnTarget,
-              let selectedModel, ModelContent.classify(draft.trimmed) == .ordinary else { return nil }
-        return ChatSharedSubagentReview(original: draft, target: target, approval: workspace.submissionApproval(for: chat),
-            selection: selection, options: options, recipient: recipient(selectedModel),
-            localHost: workspace.isLocalMode, protection: protection.wrappedValue)
-    }
-
-    private var inlineChoiceExpired: Bool {
-        guard inlineChoice.active else { return false }
-        guard canPreviewChecks, let selectedModel, let target = turnTarget else { return true }
-        return !inlineChoice.stillValid(target: target, localHost: workspace.isLocalMode,
-            original: draft, recipient: recipient(selectedModel), approval: workspace.submissionApproval(for: chat),
-            selection: workspace.turnSelections[chat.id], options: sources.loaded == target ? sources.options : nil)
-    }
-
     private func sendDraft(_ approval: ChatSubmissionApproval) {
-        guard canSendDraft, comparisonReview == nil, wholeReview == nil, sharedReview == nil, toolReview == nil,
+        guard canSendDraft, comparisonReview == nil, wholeReview == nil, sharedReview == nil, referenceRequest == nil, !toolSelected,
               let selectedModel else { return }
-        var choice = inlineChoice
-        inlineChoice.clear()
         if let issue = workspace.processingIssue(provider: selectedModel.kind, thisMacOnly: deviceOnly.wrappedValue) {
             workspace.error = issue
-            return
-        }
-        if toolSelected {
-            guard editor.field?.hasMarkedText() != true else { return }
-            guard !protection.wrappedValue.active, let target = turnTarget, let options = sources.options,
-                  let review = ChatAgentToolReview(original: draft, approval: approval, target: target,
-                      workspace: workspace, options: options, attached: !draftAttachments.isEmpty) else {
-                workspace.error = ChatAgentToolReview.incompatible
-                return
-            }
-            editor.save()
-            toolReview = review
             return
         }
         let checks = workspace.turnSelections[chat.id]?.subagents == true ? ChatCheckReview(draft) : nil
@@ -1358,14 +1262,8 @@ struct ChatView: View {
                       selection: selection, options: options, recipient: recipient(selectedModel),
                       localHost: workspace.isLocalMode, protection: protection.wrappedValue) else {
                 workspace.error = ccText(
-                    "This full message can’t be shared for subtasks. Your draft was kept. Review its recipients and selected actions, or turn off subtasks.",
-                    "本条无法按全文分工。已保留草稿，请核对接收范围和所选操作，或关闭子任务。")
-                return
-            }
-            if let grant = choice.take(review), canShare(review) {
-                var confirmed = approval
-                confirmed.shared = grant
-                submitDraft(confirmed)
+                    "This full message can’t be shared for subtasks. Your draft was kept. Clear the old selection and review the draft before sending.",
+                    "本条无法按全文分工。已保留草稿，请清除旧选择，核对草稿后再发送。")
                 return
             }
             editor.save()
@@ -1519,6 +1417,15 @@ private struct ChatTranscriptMessage: View {
         }
     }
 
+    @ViewBuilder private var referenceAction: some View {
+        if canReference, memory != nil, ChatTurnSources.mayReference(message) {
+            Button(L10n.text("Reference one message")) {
+                guard canReview, !hasWithdrawnSource, target.current(in: workspace, message: message) else { return }
+                reference()
+            }.disabled(!canReview)
+        }
+    }
+
     var body: some View {
         let metrics = ChatReadingMetrics(typography)
         ChatReadingStack(metrics: metrics) {
@@ -1531,17 +1438,13 @@ private struct ChatTranscriptMessage: View {
             if message.isUser, let memory {
                 Button(L10n.text("Remember…"), action: memory.reviewCurrent)
             }
+            referenceAction
         }
         .contextMenu {
             if let memory {
                 Button(message.isUser ? ccText("Memory and automatic context…", "记忆与自动上下文…") :
                     L10n.text("Remember…"), action: memory.reviewCurrent)
-                if canReference {
-                    Button(L10n.text("Reference one message")) {
-                        guard !hasWithdrawnSource, target.current(in: workspace, message: message) else { return }
-                        reference()
-                    }.disabled(!canReview)
-                }
+                referenceAction
             }
         }
         if !streaming, message.handoff == nil, message.role == .assistant, message.privateReplyExpiry == nil {

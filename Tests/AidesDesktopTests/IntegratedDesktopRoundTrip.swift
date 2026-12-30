@@ -83,7 +83,7 @@ extension FollowUpInteractionTests {
         try await wait { editor()?.string == draft }
         let target = try #require(ChatTurnTarget(workspace, chat: chat, model: peer.model))
         var choice = target.initialSelection(0)
-        let badge = L10n.text("Reference one message")
+        let badge = ChatTurnSources.referenceLabel(peer.origin)
         if crossing == .name {
             // Stage only a synthetic ticket. A preview catalog cannot grant its use.
             choice.preferredName = PreferredNameUse(workspace: peer.cursor.workspaceID, device: peer.device,

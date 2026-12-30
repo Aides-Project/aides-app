@@ -68,6 +68,7 @@ enum WorkspaceLookup {
     }
 
     static func available(_ selection: TurnSelection, from area: UUID?, in state: AppState) -> Bool {
+        guard !selection.stagesHostTools else { return false }
         if selection.requestsChange {
             guard let source = selection.changeSource, isCrossAreaResource(source, from: area),
                   owns(source, in: state) else { return false }
@@ -78,18 +79,6 @@ enum WorkspaceLookup {
             guard selection.validIntervalPicks, interval.route.available(in: state),
                   let current = state.chats.first(where: { $0.id == interval.chat }),
                   interval.start(in: current) != nil else { return false }
-        }
-        if let grant = selection.chatBrowse {
-            // This is also called on each composer edit. Validate the full
-            // digest at review and submission, not on every keystroke.
-            guard grant.reviewer == state.settings.reviewModelID, selection.permitsChatBrowse else { return false }
-            return grant.chats.allSatisfy { choice in
-                guard let chat = state.chats.first(where: { $0.id == choice.chat }),
-                      chat.archivedAt == nil, chat.role == .task,
-                      let first = chat.messages.firstIndex(where: { $0.id == choice.firstUser }),
-                      choice.turns <= (chat.messages.count - first) / 2 else { return false }
-                return chat.messages[first + choice.turns * 2 - 1].id == choice.lastReply
-            }
         }
         guard let sources = selection.workspaceSources else { return true }
         return !sources.isEmpty && sources.allSatisfy {

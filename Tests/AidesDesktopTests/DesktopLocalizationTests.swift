@@ -37,13 +37,14 @@ struct DesktopLocalizationTests {
         #expect(L10n.interfaceFiles.map { $0 + ".json" } == ["zh-Hans.json"] + tables.sorted())
     }
 
-    @Test func olderHostErrorsPointToSourceChoicesWithoutMatchingPartialText() {
+    @Test func olderHostErrorsOfferAvailableActionsWithoutMatchingPartialText() {
         let range = "Nothing was sent to the cloud. Specify which turns to exclude, or remove previous sources and use only this message."
         let source = "Remove the prior source or clarify which material to use."
-        #expect(L10n.error(range, language: .english).contains("This message only"))
-        #expect(L10n.error(range, language: .simplifiedChinese).contains("仅本条消息"))
-        #expect(L10n.error(source, language: .english).contains("select the material again"))
-        #expect(L10n.error(source, language: .simplifiedChinese).contains("重新选择"))
+        #expect(L10n.error(range, language: .english) ==
+            "Nothing was sent to the cloud. The host couldn’t verify the chat range. Update the workspace host and try again.")
+        #expect(L10n.error(range, language: .simplifiedChinese) == "未发送到云端。主机未能核实聊天范围。请更新工作区主机后再试。")
+        #expect(L10n.error(source, language: .english) == "Clear the previous source from the draft, then review what you want to send.")
+        #expect(L10n.error(source, language: .simplifiedChinese) == "请清除草稿中的旧来源，再核对要发送的内容。")
         for raw in ["“" + source + "”", range + " (sample)"] {
             #expect(L10n.error(raw, language: .english) == raw)
             #expect(L10n.error(raw, language: .simplifiedChinese) == raw)

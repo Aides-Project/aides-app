@@ -14,9 +14,9 @@ struct ContextScopeSettingsTests {
         let offered = ContextOptions(revision: 1, items: [tool])
         var selection = target.initialSelection(1)
         #expect(!tool.canChoose(local: false, preview: "Read rows", selection: selection))
-        #expect(tool.canChoose(local: true, preview: nil, selection: selection))
+        #expect(!tool.canChoose(local: true, preview: nil, selection: selection))
         selection.lookup = true
-        #expect(tool.canChoose(local: false, preview: "Read rows", selection: selection))
+        #expect(!tool.canChoose(local: false, preview: "Read rows", selection: selection))
         selection.approved = [tool.id]
         #expect(target.accepts(selection, in: offered))
         selection.lookup = false
@@ -30,7 +30,7 @@ struct ContextScopeSettingsTests {
         let choice = TurnOption(UUID(), .reference, raw, "", eligible: false)
         let source = ContextCitation(id: "R1", kind: .reference, location: .init(choice.id), label: raw)
         #expect(!ChatCitation.caption(source, chinese: true).contains("synthetic"))
-        #expect(ChatReviewOptions.visible([choice], search: "synthetic", requested: nil, approved: []).isEmpty)
+        #expect(!choice.displayTitle.localizedStandardContains("synthetic"))
         #expect(!ChatTurnSources.mayReference(Message(raw, role: .user)))
         let area = Area(name: raw, icon: .book, sortOrder: 0)
         let chat = Chat(title: raw, role: .task, areaID: area.id)
@@ -119,7 +119,7 @@ struct ContextScopeSettingsTests {
         #expect(ChatSettingEdit.preference.accepts(draft))
     }
 
-    @Test func unrelatedSyncCanKeepAPickerOnlyAfterRecheckingTheCatalog() throws {
+    @Test func unrelatedSyncCanKeepAReferenceOnlyAfterRecheckingTheCatalog() throws {
         let workspace = Workspace(preview: true)
         let local = try #require(workspace.state.chatModels.first { $0.kind.isLocal })
         var chat = Chat(title: "Posters", role: .task, areaID: UUID())

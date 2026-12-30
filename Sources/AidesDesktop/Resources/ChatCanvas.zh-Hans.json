@@ -13,6 +13,5 @@
   "The canvas reached a runtime limit. Choose Retry later.": "画布已达到运行上限。请稍后点「重试」。",
   "The host can’t run canvases safely right now. Choose Retry later.": "主机暂时无法安全运行画布。请稍后点「重试」。",
   "This canvas can’t run. The draft may need a fix, or access may be unavailable. Select Retry.": "画布无法运行，可能需要修正草稿，也可能暂时无法访问。请点「重试」。",
-  "To request a new canvas, review the data again in Skills and references.": "如需生成新画布，请在「技能与参考资料」中重新审阅数据。",
   "Verified snapshot": "已核验的数据快照"
 }

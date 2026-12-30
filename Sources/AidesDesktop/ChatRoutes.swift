@@ -38,9 +38,6 @@ enum ChatRoutes: String {
         case messageOnly = "message-only"
         case comparison = "comparison-v2"
         case shared = "shared-checks"
-        case agentTools = "agent-tools-v1"
-        case agentTerminal = "agent-terminal-v2"
-        case browse = "browse-reply"
         case areaChange = "area-change-v1"
         case localReply = "local-reply"
         case followUp = "follow-ups"
@@ -48,7 +45,7 @@ enum ChatRoutes: String {
     }
 
     func path(_ action: Action, in id: UUID) -> [String] {
-        [action == .browse || action == .areaChange ? Self.chats.rawValue : rawValue, id.uuidString, action.rawValue]
+        [action == .areaChange ? Self.chats.rawValue : rawValue, id.uuidString, action.rawValue]
     }
 
     @MainActor

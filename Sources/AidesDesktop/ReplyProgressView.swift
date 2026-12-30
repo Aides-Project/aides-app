@@ -9,8 +9,6 @@ struct ReplyProgressView: View {
     let origin: UUID
     let streaming: Bool
     let archived: Bool
-    let canReview: Bool
-    let review: () -> Void
     var turn: ChatTurnIdentity? = nil
 
     @Environment(\.desktopTypography) private var typography
@@ -111,8 +109,7 @@ struct ReplyProgressView: View {
                                                 event: resolved, archived: archived, turn: turn)
                         }
                     } else if !active && !edits {
-                        ReplyRecovery(workspace: workspace, task: task, event: resolved,
-                                      archived: archived, canReview: canReview, review: review)
+                        ReplyRecovery(workspace: workspace, task: task, event: resolved, archived: archived)
                     }
                     ChatAgentProgress(workspace: workspace, task: task, event: resolved)
                     if turn != nil, hasHistory {
@@ -303,8 +300,6 @@ struct ReplyRecovery: View {
     let task: RunSummary
     let event: TaskProgress?
     let archived: Bool
-    let canReview: Bool
-    let review: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -323,25 +318,23 @@ struct ReplyRecovery: View {
                     Text(ccText("The original authorization is missing. This reply can’t continue. Choose the model and sources again, then send a new message.",
                                 "缺少原授权，这条回复无法继续。请在新消息中重新选择模型和来源后发送。"))
                         .accessibilityIdentifier("reply-new-message-required")
-                    if canReview { reviewAction }
                 } else if event?.requiresReview == true {
                     Text(L10n.text("Review your sources and send a new message to continue."))
-                    reviewAction
+                        .accessibilityIdentifier("reply-review-required")
                 } else if !archived {
                     retry
-                    if canReview { reviewAction }
                 }
             } else if task.status == .failed {
                 if task.error == RunSummary.reselectForNewMessage {
-                    Text(ccText("This one-time selection has expired. This reply can’t be retried.",
-                                "这次选用已失效，无法重试这条回复。"))
-                    if canReview { reviewAction }
+                    Text(ccText("This one-time selection has expired. You can’t retry this reply. Add the materials you need to a new message and send it.",
+                                "这次选择已失效，无法重试这条回复。请在新消息中重新添加所需资料后发送。"))
+                        .accessibilityIdentifier("reply-selection-expired")
                 } else {
                     Text(L10n.text("Check the model and your connection, then send a new message."))
                 }
             } else if task.status == .completed, (event?.missing ?? 0) > 0 {
                 Text(L10n.text("Some evidence was missing. Check your sources or add the missing material."))
-                reviewAction
+                    .accessibilityIdentifier("reply-evidence-missing")
             }
             if task.status == .failed || task.status == .waiting,
                workspace.state.models.contains(where: { $0.id == task.modelID && $0.kind == .chatGPT }) {
@@ -367,17 +360,6 @@ struct ReplyRecovery: View {
                         await workspace.cancel(task.id)
                     }
                 }
-            }
-        }
-    }
-
-    @ViewBuilder private var reviewAction: some View {
-        if !archived {
-            if canReview {
-                Button(L10n.text("Review sources"), action: review)
-                    .accessibilityIdentifier("reply-sources")
-            } else {
-                Text(L10n.text("Choose a model before sending"))
             }
         }
     }

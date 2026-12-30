@@ -595,8 +595,8 @@ private struct MemorySettingsPage: View {
             if draft.source == nil {
                 Toggle(L10n.text("Eligible for cloud approval"), isOn: $editor.noteField(\.eligible, for: draft))
                     .toggleStyle(.switch)
-                Text(ccText("Cloud use still requires approval for each message and a content check.",
-                            "云端使用仍须逐条批准，并通过内容检查。"))
+                Text(ccText("Saving this setting doesn’t send the content to a cloud model. Permissions and privacy restrictions still apply.",
+                            "保存此设置不会将内容发给云端模型。发送前仍须满足授权和隐私保护要求。"))
                     .desktopUIFont(.caption).foregroundStyle(palette.secondary.color)
             }
             let expiry = $editor.noteField(\.expires, for: draft)

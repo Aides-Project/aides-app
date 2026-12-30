@@ -5,12 +5,11 @@ import SwiftUI
 import Testing
 @testable import AidesDesktop
 
-/// Opt-in PNGs of the actual controls. No workspace, client, subscription or
-/// model is needed. Use AppKit to include the native switch in the capture.
+/// Opt-in PNGs of live and archived subtask progress using synthetic events.
 @MainActor
 struct SubagentDesktopPreviewTests {
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_SUBAGENT_PREVIEWS"]?.isEmpty == false))
-    func narrowConsentAndExpandedProgress() async throws {
+    func narrowExpandedProgress() async throws {
         let path = try #require(ProcessInfo.processInfo.environment["AIDES_SUBAGENT_PREVIEWS"])
         let folder = URL(fileURLWithPath: path, isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -46,14 +45,6 @@ struct SubagentDesktopPreviewTests {
     }
 
     private func snapshots() throws -> [(String, AnyView)] {
-        var selection = TurnSelection(revision: 1)
-        selection.lookup = true
-        selection.subagents = true
-        selection.documents = [UUID(), UUID()]
-        selection.approved = selection.documents
-        let consent = ChatSubagentConsent(selection: .constant(selection), compatible: true)
-            .toggleStyle(.switch)
-
         let now = Date()
         var one = SubagentProgress(id: UUID(), ordinal: 1, local: false, source: .document, sourceOrdinal: 2)
         var two = SubagentProgress(id: UUID(), ordinal: 2, local: false, source: .document, sourceOrdinal: 1)
@@ -78,7 +69,7 @@ struct SubagentDesktopPreviewTests {
         let saved = try archive(finished, at: now)
         #expect(saved == finished)
         #expect(ChatSubagentProgress.summary(saved) != ChatSubagentProgress.summary(saved, replyRunning: true))
-        return [("consent", AnyView(consent)), ("active", active), ("stopping", stopping),
+        return [("active", active), ("stopping", stopping),
                 ("generating", generating), ("history", progress(saved, replying: false))]
     }
 

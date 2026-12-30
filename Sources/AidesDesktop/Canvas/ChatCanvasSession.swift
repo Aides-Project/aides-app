@@ -19,10 +19,8 @@ enum ChatCanvasSessionError: LocalizedError {
 
     func guidance(for document: CanvasDocument, archived: Bool) -> String {
         let reason = localizedDescription
-        guard self != .runtime, !archived else { return reason }
-        let next = document.isIndependentExample
-            ? L10n.text("To request a fix, click the version number and describe the problem under “Ask for changes”.")
-            : L10n.text("To request a new canvas, review the data again in Skills and references.")
+        guard self != .runtime, !archived, document.isIndependentExample else { return reason }
+        let next = L10n.text("To request a fix, click the version number and describe the problem under “Ask for changes”.")
         return reason + (DesktopLocalization.shared.language.resolved == .simplifiedChinese ? "" : " ") + next
     }
 }

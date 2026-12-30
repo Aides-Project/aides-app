@@ -128,7 +128,7 @@ struct ReplyProgressTests {
         let phases: [TaskPhase] = [.queued, .started, .searching, .verified, .gap, .adjusted, .ready,
                                    .waiting, .resumed, .completed, .failed, .cancelled]
         var keys = phases.map { step(2, $0).headline.key }
-        keys += ["Continue reply", "Review sources", "Show steps", "Hide steps",
+        keys += ["Continue reply", "Review your sources and send a new message to continue.", "Show steps", "Hide steps",
                  "The last request may already count toward usage. Continuing may use another request.",
                  "Some evidence was missing. Check your sources or add the missing material."]
         for key in keys {
@@ -141,8 +141,7 @@ struct ReplyProgressTests {
     func waitingWarningWrapsInNarrowLightAndDarkLayouts() throws {
         let value = step(4, .waiting, .waiting, reason: .deliveryUnknown)
         for scheme in [ColorScheme.light, .dark] {
-            let view = ReplyRecovery(workspace: Workspace(), task: work(.waiting), event: value,
-                                     archived: false, canReview: true, review: {})
+            let view = ReplyRecovery(workspace: Workspace(), task: work(.waiting), event: value, archived: false)
                 .frame(width: 208)
                 .environment(\.colorScheme, scheme)
             let image = try #require(ImageRenderer(content: view).cgImage)

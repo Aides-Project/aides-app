@@ -5,24 +5,136 @@ import Testing
 
 @MainActor
 struct ChatTurnSourceTests {
-    @Test func recentHistoryNoticeIsIndependentOfLookup() {
-        var choice = TurnSelection(revision: 1)
-        for lookup in [false, true] {
-            choice.lookup = lookup
-            #expect(ChatHistoryReview.mayReviewInterval(choice))
-            choice.approved = [UUID()]
-            #expect(!ChatHistoryReview.mayReviewInterval(choice))
-            choice.approved = []
+    @Test func ordinaryDraftNeedsNoCatalogAndGrantsNothing() throws {
+        let workspace = Workspace(preview: true)
+        let chat = Chat(title: "Draft", role: .task)
+        let sources = ChatTurnSources()
+        #expect(sources.checked(nil, for: nil, in: workspace.state))
+        #expect(sources.options == nil && sources.loaded == nil)
+        for local in [true, false] {
+            let model = try #require(workspace.state.chatModels.first { $0.kind.isLocal == local })
+            let target = try #require(ChatTurnTarget(workspace, chat: chat, model: model))
+            let selection = target.initialSelection(1)
+            #expect(!selection.hasChoices && !selection.lookup && !selection.stagesHostTools)
+            #expect(selection.subagents == nil && selection.approvePreference == nil)
+            #expect(sources.checked(nil, for: target, in: workspace.state))
+            #expect(workspace.turnSelections[chat.id] == nil)
         }
+    }
+
+    @Test func historicalReviewNoticesRemainLocalized() {
         for key in [
-            "An ordinary reply may use up to 6 recent eligible exchanges with this model in this chat.",
-            "Your local review model checks the proposed text before it goes to the cloud and can block sending.",
             "The cloud model received earlier exchanges from this chat in place of some recent ones.",
         ] {
             #expect(L10n.lookup(key, language: .english) == key)
             #expect(L10n.lookup(key, language: .simplifiedChinese) != key)
         }
     }
+
+    @Test func reviewTargetsOnlyTheInvokedCurrentDocumentOrSkill() throws {
+        let workspace = Workspace(preview: true)
+        let chat = Chat(title: "Draft", role: .task)
+        let cloud = try #require(workspace.state.chatModels.first { !$0.kind.isLocal })
+        let target = try #require(ChatTurnTarget(workspace, chat: chat, model: cloud))
+        let sources = ChatTurnSources()
+        let file = TurnOption(UUID(), .reference, "Same", "", eligible: true, version: 3)
+        let skill = TurnOption(UUID(), .skill, "Same", "", eligible: true)
+        let unavailable = TurnOption(UUID(), .reference, "Private", "", eligible: false)
+        let tool = TurnOption(UUID(), .progress, "Same", "", eligible: true)
+        let items = [file, skill, unavailable, tool]
+        sources.options = ContextOptions(revision: 8, items: items)
+        #expect(sources.reviewItem(file) == nil)
+        sources.loaded = target
+        #expect(sources.reviewItem(file) == TurnReview(id: file.id, revision: 8, mention: nil))
+        #expect(sources.reviewItem(tool) == nil)
+        #expect(sources.reviewItem(unavailable) == nil)
+        let stale = TurnOption(file.id, .reference, "Same", "", eligible: true, version: 2)
+        #expect(sources.reviewItem(stale) == nil)
+        for (trigger, item, other) in [("@", file, skill), ("/", skill, file)] {
+            let mention = try #require(ComposerMention.parse(trigger, caret: NSRange(location: 1, length: 0),
+                                                            typed: trigger, prior: nil))
+            sources.mention = mention
+            #expect(sources.reviewItem(item, mention: mention) == TurnReview(id: item.id, revision: 8, mention: mention))
+            #expect(sources.reviewItem(other, mention: mention) == nil)
+            #expect(!item.canChoose(local: false, preview: nil, selection: target.initialSelection(8)))
+            #expect(item.canChoose(local: false, preview: "Reviewed", selection: target.initialSelection(8)))
+            let changed = ComposerMention(kind: mention.kind, range: NSRange(location: 0, length: 6), query: "Other")
+            sources.mention = changed
+            #expect(sources.reviewItem(item, mention: changed) == nil)
+            sources.mention = nil
+            #expect(sources.reviewItem(item, mention: mention) == nil)
+        }
+        sources.options = ContextOptions(revision: 8, items: items + [stale])
+        #expect(sources.reviewItem(file) == nil)
+        #expect(workspace.turnSelections[chat.id] == nil)
+    }
+
+    @Test func directMessageMustBelongToTheActiveLocalChat() throws {
+        let workspace = Workspace(preview: true)
+        var chat = Chat(title: "Same", role: .task)
+        var other = Chat(title: "Same", role: .task)
+        chat.messages = [Message("Shared wording", role: .user), Message("Rule", role: .system)]
+        other.messages = [Message("Shared wording", role: .user)]
+        workspace.state.chats = [chat, other]
+        let local = try #require(workspace.state.chatModels.first { $0.kind.isLocal })
+        let target = try #require(ChatTurnTarget(workspace, chat: chat, model: local))
+        let sources = ChatTurnSources()
+        sources.loaded = target
+        sources.options = ContextOptions(revision: 8, items: [])
+        var selection = target.initialSelection(8)
+        selection.reference = other.messages[0].id
+        #expect(ChatTurnSources.availableReference(selection.reference, in: workspace.state))
+        #expect(!sources.checked(selection, for: target, in: workspace.state))
+        selection.reference = chat.messages[1].id
+        #expect(!sources.checked(selection, for: target, in: workspace.state))
+        selection.reference = chat.messages[0].id
+        #expect(sources.checked(selection, for: target, in: workspace.state))
+        workspace.state.chats[0].archivedAt = .now
+        #expect(!sources.checked(selection, for: target, in: workspace.state))
+    }
+
+    #if DEBUG
+    @Test func restoredToolsCannotBeReusedEvenWhenTheOldOfferStillMatches() throws {
+        let workspace = Workspace(preview: true)
+        let cursor = SyncCursor(workspaceID: UUID(), generation: UUID(), position: 0)
+        let device = UUID()
+        let peer = ServerClient(endpoint: try ServerEndpoint("http://127.0.0.1:53127"),
+                                credential: .init(token: "synthetic", deviceID: device),
+                                requests: ConnectionRequests(revoked: {}))
+        workspace.previewPeer(peer, cursor: cursor)
+        var chat = Chat(title: "Draft", role: .task)
+        chat.messages = [Message("Question", role: .user), Message("Answer", role: .assistant)]
+        workspace.state.chats = [chat]
+        let cloud = try #require(workspace.state.chatModels.first { $0.kind == .openAI })
+        let target = try #require(ChatTurnTarget(workspace, chat: chat, model: cloud))
+        let offer = AgentToolOffer(host: device, account: "test", searchProvider: "test", workspace: cursor.workspaceID)
+        var options = ContextOptions(revision: 8, items: [])
+        options.agentTools = offer
+        options.chatBrowse = offer
+        let sources = ChatTurnSources()
+        sources.loaded = target
+        sources.options = options
+        var tools = target.initialSelection(8)
+        tools.agentTools = AgentToolGrant(offer: offer, web: true, terminal: false)
+        var browse = target.initialSelection(8)
+        let range = try #require(ChatBrowseSelection(chat: chat, firstUser: chat.messages[0].id,
+                                                     lastReply: chat.messages[1].id, in: workspace.state))
+        browse.chatBrowse = ChatBrowseGrant(offer: offer, chats: [range], reviewer: workspace.state.settings.reviewModelID)
+        browse.lookup = true
+        for choice in [tools, browse] {
+            let data = try AppJSON.encoder().encode(choice)
+            let restored = try AppJSON.decoder().decode(TurnSelection.self, from: data)
+            #expect(!target.accepts(restored, in: options))
+            #expect(!WorkspaceLookup.available(restored, from: target.area, in: workspace.state))
+            workspace.turnSelections[chat.id] = restored
+            #expect(!sources.checked(workspace.turnSelections[chat.id], for: target, in: workspace.state))
+            #expect(ChatReviewBaseline(choice).matches(workspace.turnSelections[chat.id]))
+            workspace.clearSources(in: chat.id)
+            #expect(workspace.turnSelections[chat.id] == nil)
+            #expect(sources.checked(nil, for: target, in: workspace.state))
+        }
+    }
+    #endif
 
     @Test func helpOnlyBeginsFromTypedWordBoundaries() throws {
         func mention(_ line: String, typed: String?, prior: ComposerMention? = nil) -> ComposerMention? {
@@ -185,5 +297,32 @@ struct ChatTurnSourceTests {
         sources.loaded = ChatTurnTarget(workspace, chat: chat, model: cloud)
         #expect(sources.candidates.map(\.id) == [one.id])
         #expect(!sources.checked(selection, for: target, in: workspace.state))
+    }
+}
+
+// Recreate selections saved by the former source picker for compatibility
+// tests only. Removing a restriction must never implicitly add permissions.
+extension TurnSelection {
+    mutating func useOnlyMaterial(_ on: Bool) {
+        guard !requestsChange else { return }
+        selectedOnly = on ? true : nil
+        guard on else { return }
+        messageOnly = nil
+        lookup = false
+        clearSubagentConsent()
+        approvePreference = nil
+        reference = nil
+        record = nil
+        approveRecord = nil
+        reviewedInterval = nil
+        let files = (workspaceSources ?? []).filter { $0.kind == .document || $0.kind == .file }
+        workspaceSources = files.isEmpty ? nil : files
+        analysisConnector = nil
+        analysisDocuments = nil
+        reportCanvas = nil
+        canvasRevision = nil
+        canvasSummary = nil
+        let allowed = Set(documents + [skill].compactMap { $0 })
+        approved.removeAll { !allowed.contains($0) }
     }
 }
