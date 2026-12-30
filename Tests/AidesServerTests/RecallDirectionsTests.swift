@@ -278,7 +278,29 @@ struct RecallDirectionsTests {
         #expect(!RecallDirections("The model suggested ‘only send the last three turns’.").requiresRange)
     }
 
+    @Test func inputRecipientAndRetentionHaveDifferentObjects() {
+        let saved = RecallDirections("Keep the original transcript on file, but don’t show any of it to the model.")
+        #expect(saved.excludeChat && !saved.consultFacts && !saved.consultHistory)
+        let history = RecallDirections("Please let the assistant see only our conversation history.")
+        #expect(history.chatOnly && history.excludeSaved && !history.excludeChat)
+        let vague = RecallDirections("Preserve the document. Let it see only the saved project facts.")
+        #expect(vague.excludeChat && vague.excludeSaved && !vague.requestsIndependentSource)
+        let denied = RecallDirections("Do not use any project memories. The model may see only project memories.")
+        #expect(denied.excludeChat && denied.excludeSaved && !denied.requestsIndependentSource)
+        for text in [
+            "Keep the original transcript on file.",
+            "Read the transcript.",
+            "Quote “Let the model see only the confirmed project facts.”",
+            "In the final reply, show only the project memories."
+        ] {
+            let scope = RecallDirections(text)
+            #expect(!scope.excludesRecall && !scope.requestsIndependentSource && !scope.consultHistory)
+        }
+    }
+
     @Test(arguments: [
+        "Keep the original transcript on file, but don't show any of it to the model this time. Let it see only the project memories I've confirmed.",
+        "Let the model see only our confirmed project facts.",
         "Start this answer with a clean chat context. The only background the model should see is confirmed project memory.",
         "不要转交之前的聊天，这次只从已确认的项目记忆里找依据。",
         "Leave out every message we've exchanged. The model may consult only confirmed project memories."
