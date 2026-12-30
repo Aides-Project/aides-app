@@ -246,17 +246,17 @@ struct DesktopWorkspaceLookupTests {
         turn.skill = UUID()
         let skill = turn.skill
         for index in 0..<8 {
-            turn = try #require(WorkspaceLookup.attaching(picks[index], to: turn, destination: nil,
+            turn = try #require(WorkspaceLookup.reference(picks[index], to: turn,
                                                          from: nil, in: state))
             #expect(turn.workspaceSources == Array(picks[0...index]))
             #expect(WorkspaceLookup.accepts(turn, in: options, workspace: workspace, local: false))
         }
-        #expect(WorkspaceLookup.attaching(picks[8], to: turn, destination: nil, from: nil, in: state) == nil)
-        let again = try #require(WorkspaceLookup.attaching(picks[1], to: turn, destination: nil,
+        #expect(WorkspaceLookup.reference(picks[8], to: turn, from: nil, in: state) == nil)
+        let again = try #require(WorkspaceLookup.reference(picks[1], to: turn,
                                                           from: nil, in: state))
         #expect(again.workspaceSources == turn.workspaceSources)
         turn.removeWorkspaceSource(picks[1])
-        turn = try #require(WorkspaceLookup.attaching(picks[8], to: turn, destination: nil, from: nil, in: state))
+        turn = try #require(WorkspaceLookup.reference(picks[8], to: turn, from: nil, in: state))
         #expect(turn.workspaceSources == picks.filter { $0 != picks[1] })
         #expect(!turn.lookup && turn.approved.isEmpty && turn.skill == skill && turn.handoffChatID == nil)
         for pick in picks { turn.removeWorkspaceSource(pick) }
@@ -275,13 +275,15 @@ struct DesktopWorkspaceLookupTests {
         changed.signature = Data(repeating: 0x22, count: 32).base64EncodedString()
         var invalid = locator(kind: .message, chat: chat.id)
         invalid.signature = ""
-        let turn = try #require(WorkspaceLookup.attaching(first, to: TurnSelection(revision: 5),
-                                                         destination: nil, from: nil, in: state))
+        let turn = try #require(WorkspaceLookup.reference(first, to: TurnSelection(revision: 5),
+                                                         from: nil, in: state))
         for wrong in [changed, invalid, locator(), locator(kind: .message), locator(kind: .message, chat: other.id)] {
-            #expect(WorkspaceLookup.attaching(wrong, to: turn, destination: nil, from: nil, in: state) == nil)
+            #expect(WorkspaceLookup.reference(wrong, to: turn, from: nil, in: state) == nil)
         }
-        #expect(WorkspaceLookup.attaching(restricted, to: turn, destination: other.id, from: nil, in: state) == nil)
-        let both = try #require(WorkspaceLookup.attaching(restricted, to: turn, destination: nil, from: nil, in: state))
+        var legacy = turn
+        legacy.handoffChatID = other.id
+        #expect(WorkspaceLookup.reference(restricted, to: legacy, from: nil, in: state) == nil)
+        let both = try #require(WorkspaceLookup.reference(restricted, to: turn, from: nil, in: state))
         #expect(WorkspaceLookup.accepts(both, in: options, workspace: workspace, local: true))
         #expect(!WorkspaceLookup.accepts(both, in: options, workspace: workspace, local: false))
         state.chats[0].archivedAt = .now
@@ -331,7 +333,7 @@ struct DesktopWorkspaceLookupTests {
         #expect(ChatCitation.caption(singleton, chinese: false) == "Chat group 1, User message (Excerpt)")
     }
 
-    @Test func onlyTheNamedTaskChatInTheOwningProjectCanReceiveARequest() throws {
+    @Test func legacyDestinationLabelsNeverAuthorizeAnOrdinaryReference() throws {
         let project = Project(name: "Project", areaID: work.id)
         let other = Project(name: "Project", areaID: travel.id)
         var state = AppState()
@@ -345,23 +347,45 @@ struct DesktopWorkspaceLookupTests {
                        Chat(title: "Budget", role: .task, projectID: other.id, areaID: travel.id)]
         #expect(WorkspaceLookup.destinations(for: source, from: travel.id, in: state).map(\.id) == [chat.id, sameName.id])
         #expect(WorkspaceLookup.destinations(for: source, from: work.id, in: state).isEmpty)
-        #expect(!WorkspaceLookup.canRequest(locator(kind: .message), from: nil))
+        #expect(!WorkspaceLookup.isCrossAreaResource(locator(kind: .message), from: nil))
 
         var base = TurnSelection(revision: 5)
         base.skill = UUID()
-        let implicit = try #require(WorkspaceLookup.attaching(source, to: base, destination: nil, from: nil, in: state))
-        #expect(implicit.handoffChatID == nil && implicit.workspaceSources == [source])
-        let explicit = try #require(WorkspaceLookup.attaching(source, to: base, destination: chat.id,
-                                                              from: travel.id, in: state))
-        #expect(explicit.skill == base.skill && explicit.handoffChatID == chat.id)
-        #expect(base.workspaceSources == nil && base.handoffChatID == nil)
+        let reference = try #require(WorkspaceLookup.reference(source, to: base, from: travel.id, in: state))
+        #expect(reference.handoffChatID == nil && reference.workspaceSources == [source])
+        #expect(reference.skill == base.skill && base.workspaceSources == nil)
+        var old = reference
+        for destination in [chat.id, sameName.id, UUID()] {
+            old.handoffChatID = destination
+            #expect(!WorkspaceLookup.available(old, from: travel.id, in: state))
+            #expect(!WorkspaceLookup.accepts(old, in: options, workspace: workspace, local: true))
+            #expect(!WorkspaceLookup.accepts(old, in: options, workspace: workspace, local: false))
+            #expect(WorkspaceLookup.reference(source, to: old, from: travel.id, in: state) == nil)
+        }
         state.chats[0].archivedAt = .now
-        #expect(!WorkspaceLookup.available(explicit, from: travel.id, in: state))
-        #expect(WorkspaceLookup.attaching(source, to: explicit, destination: nil, from: travel.id, in: state) == nil)
-        #expect(WorkspaceLookup.attaching(source, to: explicit, destination: sameName.id, from: travel.id, in: state) == nil)
-        #expect(WorkspaceLookup.available(implicit, from: travel.id, in: state))
+        #expect(WorkspaceLookup.available(reference, from: travel.id, in: state))
         state.projects[0].areaID = travel.id
-        #expect(!WorkspaceLookup.available(implicit, from: travel.id, in: state))
+        #expect(!WorkspaceLookup.available(reference, from: travel.id, in: state))
+    }
+
+    @Test func switchingToSelectedMaterialCannotReclassifyAnOldFileChange() {
+        var turn = TurnSelection(revision: 5)
+        let file = locator(kind: .file)
+        turn.workspaceSources = [file]
+        turn.handoffChatID = UUID()
+        turn.documents = [UUID()]
+        turn.skill = UUID()
+        let before = ChatReviewBaseline(turn)
+        turn.useOnlyMaterial(true)
+        #expect(before.matches(turn))
+        let remaining = (turn.documents, turn.skill)
+        turn.removeLegacyHandoff()
+        #expect(turn.workspaceSources == nil && turn.handoffChatID == nil)
+        #expect(turn.documents == remaining.0 && turn.skill == remaining.1 && !turn.lookup)
+        turn.workspaceSources = [file]
+        turn.removeLegacyHandoff()
+        turn.useOnlyMaterial(true)
+        #expect(turn.workspaceSources == [file] && turn.selectedOnly == true)
     }
 
     @Test func clearRemovesTheAddressAndDestinationTogetherWithoutGrantingLookup() throws {
@@ -370,8 +394,10 @@ struct DesktopWorkspaceLookupTests {
         let chat = Chat(title: "Meetings", role: .task, areaID: work.id)
         state.chats = [chat]
         let source = locator()
-        var selected = try #require(WorkspaceLookup.attaching(source, to: TurnSelection(revision: 5),
-                                                              destination: chat.id, from: travel.id, in: state))
+        var selected = TurnSelection(revision: 5)
+        selected.workspaceSources = [source]
+        selected.handoffChatID = chat.id
+        #expect(!WorkspaceLookup.available(selected, from: travel.id, in: state))
         #expect(selected.hasChoices && !selected.lookup && selected.approved.isEmpty)
         let encoded = try JSONEncoder().encode(selected)
         let decoded = try JSONDecoder().decode(TurnSelection.self, from: encoded)
