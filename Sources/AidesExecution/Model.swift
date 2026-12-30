@@ -110,6 +110,11 @@ public struct ModelRequest: Sendable {
     }
 
     func validate() throws {
+        if context.responseFunctions != nil {
+            guard provider == .openAI, requiresCompleteOutput, rejectsProviderRefusal else {
+                throw ModelExecutionError.invalidConfiguration
+            }
+        }
         guard !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               model.utf8.count <= 256,
               context.currentMessage.role == .user,
@@ -172,6 +177,7 @@ public struct ModelRequest: Sendable {
 }
 
 public struct ModelOutput: Sendable {
+    package var functionCall: ResponseFunctionCall?
     public let text: String
     public let inputTokens: Int?
     public let outputTokens: Int?

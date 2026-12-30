@@ -12,6 +12,9 @@ public struct ModelPreference: Sendable {
 }
 
 public struct ModelContext: Sendable {
+    // Non-nil only for the host's explicitly granted Responses loop. An
+    // empty catalog is a final-answer request, never a textual command mode.
+    package var responseFunctions: ResponseFunctions?
     public private(set) var applicationInstructions: String
     public private(set) var preference: ModelPreference?
     public private(set) var history: [ModelMessage]
@@ -189,6 +192,9 @@ public struct ModelContext: Sendable {
     }
 
     public func reviewableText() throws -> String {
+        if let responseFunctions {
+            return try Self.referenceJSON(responseFunctions.payload(in: self))
+        }
         let historyText = try renderedHistory().map { "\($0.role.rawValue):\n\($0.text)" }
         return (["Application instructions:\n" + applicationInstructions] + historyText
                 + ["user:\n" + (try currentTextWithReferences())]).joined(separator: "\n\n")
@@ -249,6 +255,7 @@ public struct ModelContext: Sendable {
     }
 
     public func inputBytes() throws -> Int {
+        if responseFunctions != nil { return try reviewableText().utf8.count }
         let historyBytes = try renderedHistory().reduce(0) { $0 + $1.text.utf8.count }
         let imageBytes = images.reduce(0) { $0 + (($1.count + 2) / 3) * 4 }
         return try applicationInstructions.utf8.count + currentTextWithReferences().utf8.count + historyBytes + imageBytes

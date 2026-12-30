@@ -16,8 +16,21 @@ struct AgentHostAction: Sendable {
     let session: String?
 
     init(_ text: String, access: AgentToolAccess) throws {
-        let invalid = SubagentProtocol.Invalid()
         let data = try SubagentProtocol.object(text, unsignedIntegersOnly: true)
+        try self.init(data, access: access)
+    }
+
+    init(_ call: ResponseFunctionCall, access: AgentToolAccess) throws {
+        var data = try SubagentProtocol.object(call.arguments, unsignedIntegersOnly: true)
+        guard data["action"] == nil, call.name != Kind.open.rawValue || data["offset"] != nil else {
+            throw SubagentProtocol.Invalid()
+        }
+        data["action"] = .string(call.name)
+        try self.init(data, access: access)
+    }
+
+    private init(_ data: [String: CJ], access: AgentToolAccess) throws {
+        let invalid = SubagentProtocol.Invalid()
         guard let action = data["action"]?.stringValue, let kind = Kind(rawValue: action) else { throw invalid }
         func string(_ key: String, limit: Int = 3072) throws -> String {
             guard let raw = data[key]?.stringValue, !raw.isEmpty, raw.utf8.count <= limit,
@@ -117,6 +130,9 @@ struct AgentToolSession: Sendable {
     let grant: AgentToolGrant
     let web: any WebAccess
     let terminal: any TerminalAccess
+    var native = false
+    var seenCalls = Set<String>()
+    var replay = [Int: ResponseFunctionCall]()
     var receipts = [AgentToolReceipt]()
     var touchedWeb = false
     var touchedTerminal = false

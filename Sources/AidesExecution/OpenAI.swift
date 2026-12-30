@@ -7,6 +7,9 @@ extension ModelClient {
             acceptedBases: ["", "/v1"],
             officialHost: "api.openai.com"
         )
+        if let functions = request.context.responseFunctions {
+            return try await generateWithFunctions(request, endpoint: endpoint, functions: functions)
+        }
         let (response, networkBytes) = try await post(
             endpoint,
             payload: OpenAIInput(
