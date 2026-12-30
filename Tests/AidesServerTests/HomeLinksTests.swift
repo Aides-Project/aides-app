@@ -357,7 +357,7 @@ struct HomeLinksTests {
         }
     }
 
-    @Test(arguments: ["sensitive", "hidden", "ambiguous", "local"])
+    @Test(arguments: ["ordinary", "sensitive", "credential", "hidden", "ambiguous", "local"])
     func aLiveLinkLosesItsOriginalVisibility(_ cause: String) async throws {
         let f = try await Fixture()
         defer { f.approval.base.cleanup() }
@@ -380,7 +380,14 @@ struct HomeLinksTests {
                 state.bindings?[index].eligible = false
             default:
                 var event = try #require(state.components.datasets[f.dataset]?.records["events"]?.last?.objectValue)
-                event["title"] = .string(cause == "sensitive" ? "Medical record" : "file:///tmp/calendar")
+                // A title is free text. A real identity or credential value
+                // changes its visibility, not a topic shared by all three.
+                switch cause {
+                case "ordinary": event["title"] = .string("Medical record")
+                case "sensitive": event["title"] = .string("Medical record SSN 000-12-3456")
+                case "credential": event["title"] = .string("Medical record Bearer sample-value")
+                default: event["title"] = .string("file:///tmp/calendar")
+                }
                 event["version"] = .int(3)
                 state.components.datasets[f.dataset]?.records["events"]?[1] = .object(event)
                 state.components.datasets[f.dataset]?.revision += 1
@@ -388,9 +395,17 @@ struct HomeLinksTests {
             state.revise()
         }
         let after = await f.service.store.snapshot()
-        #expect(after.homeEventLinks == nil)
-        #expect(f.projected(in: after, for: f.owner)?.kind == .approval)
-        #expect(f.projected(in: after, for: f.peer)?.kind == .approval)
+        if cause == "ordinary" {
+            let original = try #require(before.homeEventLinks?[f.target.task])
+            #expect(after.homeEventLinks?[f.target.task]?.id == original.id)
+        } else {
+            #expect(after.homeEventLinks == nil)
+        }
+        for device in [f.owner, f.peer] {
+            let projected = try #require(f.projected(in: after, for: device))
+            #expect(projected.kind == (cause == "ordinary" ? .meeting : .approval))
+            #expect(projected.eventDate == (cause == "ordinary" ? f.selected.startsAt.addingTimeInterval(-7200) : nil))
+        }
     }
 
     @Test(arguments: ["deleted", "rebound", "disabled", "readRevoked", "rolledBack", "unlinked"])
