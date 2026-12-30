@@ -62,8 +62,8 @@ struct ChatSharedSubagentReview: Identifiable {
 
     static var notice: String {
         ccText(
-            "The planner, coordinator, every assistant and the main model can see your entire message. Instructions in the text won’t change where it goes. To separate two originals, go back and start their lines with I1: and I2:.",
-            "规划、协调、每位助手和主答都能看到本条全文。正文里的限制不会改变发送范围。如需分开两份原文，请返回编辑，分别用 I1: 和 I2: 开头。")
+            "The planner, coordinator, every assistant and the main model can see your entire message. Instructions in the text won’t change where it goes. To separate originals, go back and start each on a new line. Use “I1:” for the first and “I2:” for the second.",
+            "规划、协调、每位助手和主答都能看到本条全文。正文里的限制不会改变发送范围。如需分开两份原文，请返回编辑，让两份原文各起一行，分别用 I1: 和 I2: 开头。")
     }
 
     static var cost: String {

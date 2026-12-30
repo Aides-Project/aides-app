@@ -301,23 +301,41 @@ struct ChatInlineReviewScreensTests {
         }
         scroll(0.77, anchor: "chat-context-subagents", top: 30)
         try await settle { node("chat-context-subagents") != nil }
-        let toggle = try #require(node("chat-context-subagents"))
-        if let control = toggle as? NSSwitch {
-            try #require(control.state == .off && control.isEnabled)
-            _ = control.accessibilityPerformPress() // NSSwitch can deliver the event and return false.
-        } else {
-            _ = toggle.accessibilityPerformPress?()
+        func selected() -> Bool? {
+            guard let element = node("chat-context-subagents") else { return nil }
+            if let control = element as? NSSwitch { return control.state == .on }
+            if let button = element as? NSButton { return button.state == .on }
+            return ((element.accessibilityValue?() as Any?) as? NSNumber)?.boolValue
         }
-        try await settle { node("chat-context-shared-draft") != nil }
         let label = zh ? "仅本次允许按整条分工" : "Allow full-message sharing"
+        func showingConsent() -> Bool {
+            guard let action = node("chat-context-use-once") else { return false }
+            return action.accessibilityLabel?() == label || action.accessibilityTitle?() == label
+        }
+        try #require(selected() == false && !showingConsent())
+        for enabled in [true, false, true] {
+            let toggle = try #require(node("chat-context-subagents"))
+            try #require(toggle.isAccessibilityEnabled?() == true)
+            // An NSSwitch can deliver the event and return false. Verify the
+            // live control after re-rendering as well as the current action.
+            _ = toggle.accessibilityPerformPress?()
+            try await settle {
+                selected() == enabled && showingConsent() == enabled &&
+                    (node("chat-context-shared-draft") != nil) == enabled
+            }
+            #expect(!choice.active && confirmations == 0 && InlineReviewTransport.messagePosts == priorPosts)
+        }
+        try await Task.sleep(for: .milliseconds(550))
         let action = try #require(node("chat-context-use-once"))
         #expect(action.accessibilityLabel?() == label || action.accessibilityTitle?() == label)
         #expect(!choice.active && confirmations == 0)
         #expect(workspace.turnSelections[chat.id]?.subagents != true)
         scroll(0.56, anchor: "chat-context-subagents", top: 14)
         try await snapshot("scope")
+        try #require(selected() == true && showingConsent())
         scroll(0.91, anchor: "chat-context-shared-text", top: 290)
         try await snapshot("preview")
+        try #require(selected() == true && showingConsent())
         let confirm = try #require(node("chat-context-use-once"))
         try #require(confirm.accessibilityPerformPress?() == true)
         try await settle { confirmations == 1 && choice.active }
