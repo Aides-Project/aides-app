@@ -11,7 +11,8 @@ extension RecordBindingTests {
         #"{"limit":1,"where":[]}"#, #"{"limit":1,"filter":{}}"#,
         #"{"limit":1,"fields":["title","note"]}"#, #"{"limit":1,"fields":["id"]}"#,
         #"{"limit":1,"fields":[]}"#, #"{"limit":1,"ids":[]}"#,
-        #"{"limit":1,"ids":["Q74","Q74"]}"#, #"{"limit":1,"offset":2}"#,
+        #"{"limit":1,"ids":["Q74","Q74"]}"#, #"{"limit":1,"offset":100}"#,
+        #"{"limit":2,"offset":99}"#, #"{"limit":1,"offset":-1}"#,
         #"{"limit":1,"revision":999}"#, #"{"limit":1,"unknown":true}"#
     ])
     func validateAllArgumentsBeforeFirstRead(_ invalid: String) async throws {
@@ -32,6 +33,32 @@ extension RecordBindingTests {
             #expect(turn.reads == 0 && turn.fittedReads == nil)
         }
         #expect((await live()).agentReceipts(claim.run.id).isEmpty)
+    }
+
+    @Test func validEmptyPageBindsBothReceiptsWithoutRevealingEarlierRecords() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let (seed, claim) = try await prepare(f, "Two indexes.")
+        let store = f.service.store
+        let live: @Sendable () async -> ServerState = { await store.snapshot() }
+        var turn = seed
+        _ = try turn.prepareLookup(model: f.model)
+        let handles = turn.offers.filter { $0.op == "read_operation" }.map(\.handle)
+        try #require(handles.count == 2)
+        let requests = handles.map { #"{"op":"read_operation","handle":"\#($0)","input":{"limit":1,"offset":2}}"# }
+        _ = try await turn.evaluate(#"{"requests":[\#(requests.joined(separator:","))]}"#, latest: live)
+        let entries = try turn.plan(.reply, model: f.model).input.blocks.filter { $0.kind == .reference }
+        try #require(entries.count == 2)
+        for item in entries {
+            let result = try AppJSON.decoder().decode(CJ.self, from: Data(item.text.utf8))
+            #expect(result["applied"]?["offset"] == .int(2))
+            #expect(result["applied"]?["limit"] == .int(1))
+            #expect(result["total"] == .int(2) && result["count"] == .int(0))
+            #expect(result["partial"] == .bool(true) && result["items"] == nil)
+        }
+        let rows = await live().agentReceipts(claim.run.id)
+        #expect(rows.count == 2)
+        #expect(Set(rows.compactMap { $0.1["binding"]?.uuid }).count == 2)
     }
 
     @Test func failedProposalCannotSupplyAnAlternative() async throws {
