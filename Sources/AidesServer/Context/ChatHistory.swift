@@ -887,25 +887,4 @@ extension ServerState {
             return previous.allows(note) && current.allows(note)
         }
     }
-
-    mutating func indexCompletedTurn(_ work: Run) {
-        let (chatID, id) = (work.chatID, work.inputMessageID)
-        guard context.traces[work.id]?.localHistory == nil,
-              (context.traces[work.id]?.restricted != true || context.traces[work.id]?.localReplayRevision != nil),
-              context.summaries[work.id] == nil,
-              runs.contains(where: { $0.id == work.id && $0.status == .completed }),
-              let message = app.chats.first(where: { $0.id == chatID })?.messages.first(where: { $0.id == id }),
-              work.matches(message), Self.safeNote(message.text), context.forgotten[id] == nil else { return }
-        if let request = context.requests[work.id], request.basis != nil {
-            guard automaticAllowed(for: request), !Self.isAcknowledgement(message.text),
-                  context.traces[work.id]?.sources.contains(where: { $0.kind == .memory }) != true,
-                  Self.requestsMemory(message.text)
-                    ? (message.text.utf8.count <= 8000 && message.text.count <= 2000)
-                    : (request.basis?.refiner != nil && context.traces[work.id]?.restricted == false &&
-                       message.text.utf8.count <= 8192)
-            else { return }
-        }
-        context.summaries[work.id] = TurnSummary(chatID: chatID, user: id, reply: work.id,
-            excerpt: String(message.text.prefix(320)), revision: app.revision + 1)
-    }
 }
