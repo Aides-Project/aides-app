@@ -502,6 +502,39 @@ struct DialogueProbeTests {
         }
     }
 
+    @Test func scopeIsAppliedBeforeEvenAnEmptySearch() async throws {
+        let question = "Which option did I choose?"
+        let grant = ProbeStory.Grant(version:"synthetic-chat-v3",first:1,last:12,
+                                     lastPairs:11,fromDay:2,throughDay:11)
+        let scripts = [#"{"action":"search","terms":["Restricted"],"after":2}"#,
+                       #"{"action":"search","terms":["Confirmed"],"after":1}"#,"done"]
+        let folder = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:false)
+        defer { try? FileManager.default.removeItem(at:folder) }
+        var turns = (1...12).map { ["Ordinary \($0)","OK."] }
+        turns[3][0] = "Restricted before"
+        turns[4][1] = "Confirmed"
+        turns[11][1] = "Restricted after"
+        var story = ProbeStory(turns:turns,ask:question,grant:grant,days:Array(1...12),
+                               window:8192,scripts:scripts,revoke:nil,lookup:true)
+        story.senderReview = ProbeSenderGrant(version:"synthetic-sender-v1",device:"sender",
+            model:"qwen3.5-4b-4bit",questionSHA256:LocalImport.digest(Data(question.utf8)),
+            proposal:#"{"scope":"last","count":8,"excludeProjectMemory":false}"#)
+        let report = await Self.run(story,in:folder)
+        try #require(report.stage == "complete" && report.frames.count == 3)
+        // Of the original twelve pairs, only 5...11 may be searched.
+        #expect(report.frames[0].positions == Array(2...7))
+        let miss = try #require(report.frames[0].localResult)
+        #expect(miss.positions.isEmpty && !miss.moreMatches && miss.nextOffset == nil)
+        #expect(report.frames[1].positions == report.frames[0].positions)
+        #expect(report.frames[1].localResult?.positions == [1,2])
+        #expect(report.frames[2].positions == Array(1...7))
+        for step in report.frames.indices {
+            let raw = try Data(contentsOf:ProbeExchange(folder:folder,scripts:nil).file(step,"request"))
+            #expect(!String(decoding:raw,as:UTF8.self).contains("Restricted"))
+        }
+    }
+
     @Test func senderAdviceIsOnlyANarrowerCeiling() async throws {
         let question = "Which option did I settle on?"
         let askDigest = LocalImport.digest(Data(question.utf8))

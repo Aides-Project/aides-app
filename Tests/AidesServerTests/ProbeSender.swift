@@ -48,6 +48,8 @@ enum ProbeSender {
     """
 
     struct LocalInput: Encodable {
+        // Per-run binding for the offline envelope, outside the model context.
+        let nonce = UUID()
         let model, instructions, question: String
         let maxOutputTokens: Int
     }
