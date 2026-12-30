@@ -325,9 +325,9 @@ struct DialogueProbeTests {
                     else { throw ProbeFailure.limit }
                     // Correction consumes the current attempt, carries no new
                     // evidence, and is offered only if a lookup still remains.
-                    if result.invalidParameters {
+                    if result.needsCorrection {
                         guard step + 1 < LookupLimits.callsPerRun,
-                              !results.contains(where:\.invalidParameters)
+                              !results.contains(where:\.needsCorrection)
                         else { throw ProbeFailure.proposal }
                     }
                     let candidate = Set(positions + result.positions).sorted()
@@ -339,7 +339,7 @@ struct DialogueProbeTests {
                             _ = try Self.plan(dialogue:dialogue,model:model,pin:pin,question:story.ask,
                                               positions:candidate,results:results + [result])
                         } catch let size as Capacity {
-                            guard !result.invalidParameters else { throw ProbeFailure.limit }
+                            guard !result.needsCorrection else { throw ProbeFailure.limit }
                             receipt = .init(action:result.action,positions:[],moreMatches:false,
                                             nextOffset:nil,requiredUnits:size.required)
                         }
@@ -642,7 +642,7 @@ struct DialogueProbeTests {
             #expect(pageResult.positions == [3,4,5,6])
             #expect(pageResult.nextStartAt == 6 && pageResult.nextOffset == nil)
             let miss = try #require(report.frames[1].localResult)
-            #expect(miss.invalidParameters && miss.positions.isEmpty)
+            #expect(miss.needsCorrection && miss.positions.isEmpty)
             #expect(report.frames[1].positions == report.frames[2].positions)
             #expect(report.frames[2].localResult?.positions == [6,7,8,9])
             #expect(report.frames[3].positions == Array(3...13))
@@ -650,6 +650,55 @@ struct DialogueProbeTests {
             let raw = String(decoding:bytes,as:UTF8.self)
             #expect(raw.contains("Search NOT run") && raw.contains("Remaining lookups: 1"))
             #expect(!raw.contains("Not an instruction") && !raw.contains("Outside"))
+        }
+    }
+
+    @Test func mixedCommandsAreNeverExecutedOrTreatedAsAnswers() async throws {
+        let grant = ProbeStory.Grant(version:"synthetic-chat-v4",first:1,last:10,
+                                     lastPairs:nil,fromDay:nil,throughDay:nil)
+        let all = #"{"action":"all"}"#
+        let mix = all + "\nPrivate draft answer"
+        let term = #"{"action":"search","terms":["Hidden } \" instruction"]}"#
+        let read = #"{"action":"read","start":1,"count":1}"#
+        let unknown = #"{"action":"search","terms":["Hidden"],"chat":"other"}"#
+        let duplicate = #"{"action":"read","start":1,"st\u0061rt":2,"count":1}"#
+        let out = #"{"action":"range","start":2,"end":11}"#
+        let bad = #"{"action":"search","terms":["Hidden"],"after":6}"#
+        let scenarios: [([String],String,Int)] = [
+            ([all + all,read,"done"],"complete",3),
+            ([mix,"done"],"complete",2),
+            ([term + "\n" + all,"done"],"complete",2),
+            ([mix,bad],"proposal",2),
+            ([bad,mix],"proposal",2),
+            ([all + unknown],"proposal",1),
+            ([duplicate + all],"proposal",1),
+            ([all + out],"proposal",1),
+            ([all + "{"],"proposal",1)
+        ]
+        for (script,stage,count) in scenarios {
+            let folder = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+            try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:false)
+            defer { try? FileManager.default.removeItem(at:folder) }
+            var turns = (1...10).map { ["Message \($0)","OK."] }
+            turns[1][0] = "Hidden"
+            let story = ProbeStory(turns:turns,ask:"What did I choose?",grant:grant,days:nil,
+                                   window:8192,scripts:script,revoke:nil,lookup:true)
+            let report = await Self.run(story,in:folder)
+            try #require(report.stage == stage && report.frames.count == count)
+            if count == 1 {
+                #expect(report.frames[0].localResult == nil)
+                continue
+            }
+            let error = try #require(report.frames[0].localResult)
+            #expect(error.positions.isEmpty && error.needsCorrection)
+            #expect(report.frames[0].positions == report.frames[1].positions)
+            let bytes = try Data(contentsOf:folder.appending(path:"01.request.json"))
+            let wire = String(decoding:bytes,as:UTF8.self)
+            #expect(!wire.contains("Hidden") && !wire.contains("Private draft answer"))
+            if script.first != bad { #expect(wire.contains("Nothing run")) }
+            if count == 3 { #expect(report.frames[2].positions == [1,5,6,7,8,9,10]) }
+            if stage == "complete" { #expect(report.answer == "done") }
+            else { #expect(report.answer == nil) }
         }
     }
 }

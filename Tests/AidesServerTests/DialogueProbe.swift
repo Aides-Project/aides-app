@@ -157,13 +157,16 @@ struct ProbeAction: Decodable {
         var requiredUnits: Int? = nil
         var nextStartAt: Int? = nil
 
-        var invalidParameters: Bool { action == "invalidSearch" }
+        var needsCorrection: Bool { action == "invalidSearch" || action == "mixedResponse" }
 
         // Only host-checked actions and numbers can enter instructions.
         // No historical text, proposed commands or free-form search terms.
         var description: String {
-            if invalidParameters {
-                return "Search NOT run. Invalid arguments. Use terms, optional startAt (inclusive position), optional followingPairs (0 to 3 extra pairs per hit). Do not use after or offset. Send a corrected request or answer. No further parameter retries."
+            if action == "mixedResponse" {
+                return "Nothing run. Your response combined a command with another command or an answer. Send exactly ONE JSON command alone, or only a plain text answer. No further correction attempts."
+            }
+            if action == "invalidSearch" {
+                return "Search NOT run. Invalid arguments. Use terms, optional startAt (inclusive position), optional followingPairs (0 to 3 extra pairs per hit). Do not use after or offset. Send a corrected request or answer. No further correction attempts."
             }
             if let requiredUnits {
                 return "\(action) needs \(requiredUnits) input units. Too large. No new positions. Choose a smaller slice or answer."
@@ -187,34 +190,40 @@ struct ProbeAction: Decodable {
         return "[" + spans.joined(separator:",") + "]"
     }
 
-    static func interpret(_ text:String, in dialogue:ProbeDialogue) throws -> Result? {
-        let raw = text.trimmingCharacters(in:.whitespacesAndNewlines)
-        guard !raw.isEmpty else { throw ProbeFailure.proposal }
-        // Plain text ends the turn, with no separate intent call.
-        guard raw.hasPrefix("{") else { return nil }
+    // Shape and position checks have no access to the underlying conversation.
+    private enum Checked {
+        case receipt(Result)
+        case search([String], start: Int, following: Int, offset: Int)
+
+        var validCommand: Bool {
+            if case .receipt(let result) = self { return !result.needsCorrection }
+            return true
+        }
+    }
+
+    private static func check(_ raw: String, count n: Int, capacity: Bool, positioned: Bool) throws -> Checked {
         let keys = Set(try SubagentProtocol.object(raw,unsignedIntegersOnly:true).keys)
         let command = try JSONDecoder().decode(Self.self,from:Data(raw.utf8))
-        let n = dialogue.pairs.count
         switch command.action {
-        case "all" where dialogue.capacity:
+        case "all" where capacity:
             guard keys == ["action"] else { throw ProbeFailure.proposal }
-            return Result(action:"all",positions:Array(1...n),moreMatches:false,nextOffset:nil)
-        case "range" where dialogue.capacity:
+            return .receipt(Result(action:"all",positions:Array(1...n),moreMatches:false,nextOffset:nil))
+        case "range" where capacity:
             guard keys == ["action","start","end"], let start = command.start, let end = command.end,
                   (1...n).contains(start), (start...n).contains(end) else { throw ProbeFailure.proposal }
-            return Result(action:"range",positions:Array(start...end),moreMatches:false,nextOffset:nil)
+            return .receipt(Result(action:"range",positions:Array(start...end),moreMatches:false,nextOffset:nil))
         case "read":
             guard keys == ["action","start","count"], let start = command.start,
                   let count = command.count, (1...4).contains(count), (1...n).contains(start),
                   count <= n-start+1 else { throw ProbeFailure.proposal }
-            return Result(action:"read",positions:Array(start..<(start+count)),moreMatches:false,nextOffset:nil)
+            return .receipt(Result(action:"read",positions:Array(start..<(start+count)),moreMatches:false,nextOffset:nil))
         case "search":
             guard let terms = command.terms, (1...4).contains(terms.count),
                   terms.allSatisfy({ !$0.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty &&
                                       $0.utf8.count <= 96 && !$0.contains("\u{0}") })
             else { throw ProbeFailure.proposal }
             let start: Int, following: Int
-            if dialogue.positioned {
+            if positioned {
                 // Never reinterpret an ambiguous number as a position. Unknown
                 // keys, non-integers, cross-scope arguments and invalid positions
                 // stop before any scan. Retry only recognized paging mistakes.
@@ -228,7 +237,7 @@ struct ProbeAction: Decodable {
                 else { throw ProbeFailure.proposal }
                 guard command.after == nil, command.offset == nil,
                       (0...3).contains(command.followingPairs ?? 0) else {
-                    return Result(action:"invalidSearch",positions:[],moreMatches:false,nextOffset:nil)
+                    return .receipt(Result(action:"invalidSearch",positions:[],moreMatches:false,nextOffset:nil))
                 }
                 start = command.startAt ?? 1
                 following = command.followingPairs ?? 0
@@ -239,6 +248,50 @@ struct ProbeAction: Decodable {
                 start = 1
                 following = command.after ?? 0
             }
+            return .search(terms,start:start,following:following,offset:command.offset ?? 0)
+        default: throw ProbeFailure.proposal
+        }
+    }
+
+    // Recognize a *format* problem only after each apparent command passes
+    // the strict validator. No prefix is dispatched, scored or returned.
+    private static func isMixed(_ raw: String, count: Int) -> Bool {
+        guard raw.utf8.count <= 4096 else { return false }
+        var quoted = false, escaped = false
+        for index in raw.indices {
+            let c = raw[index]
+            if escaped { escaped = false; continue }
+            if quoted && c == "\\" { escaped = true; continue }
+            if c == "\"" { quoted.toggle(); continue }
+            guard !quoted && c == "}" else { continue }
+            let rest = raw[raw.index(after:index)...].trimmingCharacters(in:.whitespacesAndNewlines)
+            guard !rest.isEmpty,
+                  let first = try? check(String(raw[...index]),count:count,capacity:true,positioned:true),
+                  first.validCommand else { return false }
+            if rest.hasPrefix("{") {
+                return (try? check(rest,count:count,capacity:true,positioned:true).validCommand) == true
+            }
+            return rest.first?.isLetter == true && !rest.contains(where:{ "{}[]".contains($0) })
+        }
+        return false
+    }
+
+    static func interpret(_ text:String, in dialogue:ProbeDialogue) throws -> Result? {
+        let raw = text.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !raw.isEmpty else { throw ProbeFailure.proposal }
+        // Plain text ends the turn, with no separate intent call.
+        guard raw.hasPrefix("{") else { return nil }
+        let n = dialogue.pairs.count
+        let checked: Checked
+        do {
+            checked = try check(raw,count:n,capacity:dialogue.capacity,positioned:dialogue.positioned)
+        } catch {
+            guard dialogue.positioned, isMixed(raw,count:n) else { throw error }
+            return Result(action:"mixedResponse",positions:[],moreMatches:false,nextOffset:nil)
+        }
+        switch checked {
+        case .receipt(let result): return result
+        case .search(let terms,let start,let following,let offset):
             // Page across literal matches in stable chronological order.
             // A bounded successor may carry a correction with no keyword.
             let hits = dialogue.pairs.enumerated().dropFirst(start-1).compactMap { i,pair -> Int? in
@@ -246,7 +299,6 @@ struct ProbeAction: Decodable {
                     $0.text.range(of:term,options:[.literal,.caseInsensitive]) != nil
                 }} ? i+1 : nil
             }
-            let offset = command.offset ?? 0
             var found = Set<Int>(), consumed = 0
             for hit in hits.dropFirst(offset) {
                 let span = Set(hit...min(n,hit+following))
@@ -264,7 +316,6 @@ struct ProbeAction: Decodable {
             }
             return Result(action:"search",positions:found.sorted(),moreMatches:more,
                           nextOffset:more ? offset+consumed : nil)
-        default: throw ProbeFailure.proposal
         }
     }
 }
