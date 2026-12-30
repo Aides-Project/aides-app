@@ -53,8 +53,10 @@ extension RecordBindingTests {
             let result = try AppJSON.decoder().decode(CJ.self, from: Data(item.text.utf8))
             #expect(result["applied"]?["offset"] == .int(2))
             #expect(result["applied"]?["limit"] == .int(1))
-            #expect(result["total"] == .int(2) && result["count"] == .int(0))
-            #expect(result["partial"] == .bool(true) && result["items"] == nil)
+            #expect(result["total"] == .int(2) && result["partial"] == .bool(true))
+            // The list has a title slot. An exhausted title projection
+            // returns an empty item array, never a count-only substitute.
+            #expect(result["items"] == .array([]) && result["count"] == nil)
         }
         let rows = await live().agentReceipts(claim.run.id)
         #expect(rows.count == 2)
