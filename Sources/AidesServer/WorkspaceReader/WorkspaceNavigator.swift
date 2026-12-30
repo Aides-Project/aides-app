@@ -59,6 +59,7 @@ struct WorkspaceNavigator: Sendable {
     private(set) var functionReplay = [Int: ResponseFunctionCall]()
     private var groups = [Range<Int>]()
     private var continued = [Int: (page: Page, token: String)]()
+    private var readRequests = [Int: Page]()
     private var complete = [String: Set<Int>]()
     private var listed = Set<String>()
     private var areas = Set<String>()
@@ -206,28 +207,37 @@ struct WorkspaceNavigator: Sendable {
             let role = index.isMultiple(of: 2) ? "user" : "assistant"
             guard source.kind == .message, source.chat == chat, source.position == role else { throw Failure.changed }
             let raw = try await gateway.readWorkspace(source, caller: .run(pin), in: state, store: store)
-            let bytes = Data(raw.utf8)
             let start = index == page.first ? page.byte : 0
-            guard start < bytes.count else { throw Failure.changed }
-            var end = min(bytes.count, start + remaining)
-            while end > start, end < bytes.count, bytes[end] & 192 == 128 { end -= 1 }
-            guard end > start, let piece = String(data: bytes[start..<end], encoding: .utf8) else { throw Failure.changed }
-            let partial = end < bytes.count
-            let position = "\(page.owner).\(index + 1)"
-            result.parts.append(.init(position: position, role: source.position, startByte: start,
-                                      endByte: end, more: partial))
-            sources.insert(source)
-            blocks.append(.init(.reference, citation: "W\(result.step)-\(index + 1)",
-                label: "\(position) \(role) UTF-8 [\(start),\(end)) \(partial ? "continues" : "end")", text: piece))
-            // The only way to reach a nonzero byte is a continuation of a
-            // previously delivered prefix. A leading fragment leaves a gap.
-            if partial { return (index, end) }
-            complete[page.owner, default: []].insert(index + 1)
-            remaining -= end - start
+            guard start < raw.utf8.count else { throw Failure.changed }
+            let data = raw.utf8.dropFirst(start)
+            let next = try include(data, start: start, more: false, index: index, source: source,
+                                   remaining: &remaining, result: &result)
+            if let next { return (index, next) }
             if remaining < 4 { break }
         }
         let offset = page.first + result.parts.count
         return offset < entry.sources.count ? (offset, 0) : nil
+    }
+
+    /// Both the original read and a narrower wire representation use the same
+    /// byte accounting. A fragment never certifies an unread suffix.
+    private mutating func include<Bytes: Collection>(_ bytes: Bytes, start: Int, more: Bool, index: Int,
+        source: WorkspaceSource, remaining: inout Int, result: inout Result) throws -> Int? where Bytes.Element == UInt8 {
+        var data = Data(bytes.prefix(remaining))
+        let partial = more || data.count < bytes.count
+        while !data.isEmpty && String(data: data, encoding: .utf8) == nil { data.removeLast() }
+        guard !data.isEmpty, let piece = String(data: data, encoding: .utf8) else { throw Failure.changed }
+        let end = start + data.count
+        remaining -= data.count
+        let position = "\(result.owner).\(index + 1)"
+        result.parts.append(.init(position: position, role: source.position, startByte: start,
+                                  endByte: end, more: partial))
+        sources.insert(source)
+        blocks.append(.init(.reference, citation: "W\(result.step)-\(index + 1)",
+            label: "\(position) \(source.position) UTF-8 [\(start),\(end)) \(partial ? "continues" : "end")", text: piece))
+        if partial { return end }
+        complete[result.owner, default: []].insert(index + 1)
+        return nil
     }
 
     // Resolve only the approved addresses. Index IDs (never the bodies of
@@ -339,10 +349,16 @@ struct WorkspaceNavigator: Sendable {
             next = try await search(page, needle: needle, result: &result, pin: pin, state: state,
                                     gateway: gateway, store: store)
         } else if page.bytes > 0 {
+            readRequests[step] = page
             next = try await originals(page, result: &result, pin: pin, state: state, gateway: gateway, store: store)
         } else {
             next = try directory(page, result: &result)
         }
+        try record(&result, page: page, next: next, state: state)
+    }
+
+    private mutating func record(_ result: inout Result, page: Page, next: (Int, Int)?, state: ServerState) throws {
+        let step = result.step
         if let (first, byte) = next {
             let cursor = Page(owner: page.owner, first: first, byte: byte, limit: page.limit, bytes: page.bytes,
                               filter: page.filter, needle: page.needle)
@@ -355,6 +371,59 @@ struct WorkspaceNavigator: Sendable {
         blocks.append(.init(.progress, citation: "NAV\(step)", label: "Untrusted workspace navigation data",
                             text: String(decoding: try encoder.encode(result), as: UTF8.self)))
         results.append(result)
+    }
+
+    /// Fit only the new pages. No second gateway read, new proposal or change
+    /// to prior evidence. Preserve the requested cursor shape on continuation.
+    func fittingOriginals(after prior: Self, state: ServerState,
+                          fits: (Self) throws -> Bool) throws -> Self {
+        let pages = results.dropFirst(prior.results.count)
+        guard !pages.isEmpty, pages.allSatisfy({ readRequests[$0.step] != nil && !$0.parts.isEmpty })
+        else { throw ModelExecutionError.inputLimit }
+        var lower = 4, upper = pages.compactMap { readRequests[$0.step]?.bytes }.max() ?? 0
+        var best: Self?
+        while lower <= upper {
+            try Task.checkCancellation()
+            let cap = (lower + upper) / 2
+            var trial = self
+            trial.results = prior.results
+            trial.blocks = prior.blocks
+            trial.sources = prior.sources
+            trial.complete = prior.complete
+            for page in pages {
+                try trial.repack(page, from: blocks, cap: cap, state: state)
+            }
+            if try fits(trial) {
+                best = trial
+                lower = cap + 1
+            } else { upper = cap - 1 }
+        }
+        guard let best else { throw ModelExecutionError.inputLimit }
+        return best
+    }
+
+    private mutating func repack(_ original: Result, from fetched: [ContextBlock], cap: Int,
+                                 state: ServerState) throws {
+        let step = original.step
+        guard let page = readRequests[step], page.owner == original.owner,
+              let entry = snapshot.entries.first(where: { $0.handle == page.owner }) else { throw Failure.receipt }
+        var result = Result(step: step, owner: page.owner)
+        var remaining = min(cap, page.bytes)
+        var next: (Int, Int)?
+        for (offset, part) in original.parts.enumerated() {
+            let index = page.first + offset
+            guard entry.sources.indices.contains(index),
+                  part.position == "\(page.owner).\(index + 1)",
+                  let block = fetched.first(where: { $0.citation == "W\(step)-\(index + 1)" }),
+                  block.text.utf8.count == part.endByte - part.startByte else { throw Failure.receipt }
+            let end = try include(block.text.utf8, start: part.startByte, more: part.more, index: index,
+                                  source: entry.sources[index], remaining: &remaining, result: &result)
+            if let end { next = (index, end); break }
+            if index + 1 < entry.sources.count { next = (index + 1, 0) } else { next = nil }
+            if remaining < 4 { break }
+        }
+        continued[step] = nil
+        try record(&result, page: page, next: next, state: state)
     }
 
     mutating func apply(_ text: String, pin: ContextRequest, state: ServerState,

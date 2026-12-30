@@ -10,7 +10,7 @@ import Vapor
 /// the queue, the gateway and every workspace read belong to the host.
 struct ChatBrowseReplayTests {
     enum Scenario: Sendable {
-        case browse, wide, tooWide, reopen, locate, direct, noGrant, noLookup, noProof, spentProof, peerProof, ordinaryRoute, messageOnly
+        case browse, wide, tooWide, constrained, reopen, locate, direct, noGrant, noLookup, noProof, spentProof, peerProof, ordinaryRoute, messageOnly
         case editQuestion, editSource, revoke, disableSource, excludeSource
     }
 
@@ -50,6 +50,12 @@ struct ChatBrowseReplayTests {
                 output = #"[{"type":"function_call","status":"completed","call_id":"find_02","name":"find_message","arguments":"{\"chat\":\"C1\",\"text\":\"CoralMark\"}"}]"#
             case (0, false):
                 output = #"[{"type":"function_call","status":"completed","call_id":"list_01","name":"catalog","arguments":"{\"limit\":10}"}]"#
+            case (1, false) where scenario == .constrained:
+                output = #"[{"type":"function_call","status":"completed","call_id":"read_02","name":"read_pages","arguments":"{\"pages\":[{\"chat\":\"C1\",\"at\":\"C1.1\",\"bytes\":20000,\"limit\":2},{\"chat\":\"C1\",\"at\":\"C1.3\",\"bytes\":20000,\"limit\":2},{\"chat\":\"C1\",\"at\":\"C1.5\",\"bytes\":20000,\"limit\":2}]}"}]"#
+            case (2, false) where scenario == .constrained:
+                output = #"[{"type":"function_call","status":"completed","call_id":"next_03","name":"next","arguments":"{\"owner\":\"C1\",\"after\":2}"}]"#
+            case (3, false) where scenario == .constrained:
+                output = #"[{"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"Only excerpts were available."}]}]"#
             case (1, false) where scenario == .wide || scenario == .tooWide:
                 let limit = scenario == .wide ? 16 : 17
                 output = #"[{"type":"function_call","status":"completed","call_id":"read_02","name":"read","arguments":"{\"chat\":\"C1\",\"at\":\"C1.1\",\"bytes\":4096,\"limit\":\#(limit)}"}]"#
@@ -99,6 +105,9 @@ struct ChatBrowseReplayTests {
                                                      areaID: nil, id: id), deviceID: owner)
         }
         var pairs = [["Choose AmberMark.", "Noted MuralReply."]]
+        if scenario == .constrained {
+            pairs = (1...3).map { ["Part\($0)" + String(repeating: "花", count: 6450) + "End\($0)", "Later\($0)"] }
+        }
         if scenario == .wide || scenario == .tooWide {
             for n in 2...8 { pairs.append(["Earlier prompt \(n)", "Reviewed response \(n)."]) }
         }
@@ -309,6 +318,33 @@ struct ChatBrowseReplayTests {
         let rejected = try await Self.run(.tooWide, window: window)
         #expect(rejected.status == .failed && rejected.frames.count == 2)
         #expect(!rejected.frames.contains { $0.contains("AmberMark") })
+    }
+
+    @Test(arguments: [16384, 32768])
+    func oversizedReadBatchKeepsEveryPageAndContiguousUTF8(_ window: Int) async throws {
+        let replay = try await Self.run(.constrained, window: window)
+        try #require(replay.status == .completed && replay.frames.count == 4, "\(replay.error ?? "no response")")
+        let wire = try replay.frames.map { try ComponentJSONDocument.decode(Data($0.utf8), path: "fit") }
+        let batch = try Self.receipt(wire[2], id: "read_02", name: "read_pages")
+        let replayed = try Self.receipt(wire[3], id: "read_02", name: "read_pages")
+        #expect(batch.utf8.elementsEqual(replayed.utf8))
+        let pages = try #require(ComponentJSONDocument.decode(Data(batch.utf8), path: "batch")["pages"]?.arrayValue)
+        try #require(pages.count == 3)
+        for (i, page) in pages.enumerated() {
+            let first = try #require(page["originals"]?.arrayValue?.first?["text"]?.stringValue)
+            let navigation = try #require(page["navigation"])
+            #expect(first.hasPrefix("Part\(i+1)"))
+            #expect(!first.contains("End") && !batch.contains("Later"))
+            #expect(navigation["next"] == .bool(true))
+            #expect(navigation["allVisibleRead"] == .bool(false))
+            #expect(navigation["parts"]?.arrayValue?.first?["endByte"]?.intValue == first.utf8.count)
+        }
+        let next = try Self.receipt(wire[3], id: "next_03", name: "next")
+        let after = try #require(ComponentJSONDocument.decode(Data(next.utf8), path: "next")["pages"]?.arrayValue?.first)
+        let first = try #require(pages[0]["originals"]?.arrayValue?.first?["text"]?.stringValue)
+        #expect(after["navigation"]?["parts"]?.arrayValue?.first?["startByte"]?.intValue == first.utf8.count)
+        let rest = try #require(after["originals"]?.arrayValue?.first?["text"]?.stringValue)
+        #expect(("Part1" + String(repeating: "花", count: 6450) + "End1").hasPrefix(first + rest))
     }
 
     @Test func grantedIntervalIsReadOnlyAfterListing() async throws {

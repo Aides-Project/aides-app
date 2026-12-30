@@ -29,8 +29,26 @@ struct ChatBrowseLoop: Sendable {
         var accounted = Set<UUID>()
         var usage = 0
         let native = model.kind == .openAI
+        var preceding: WorkspaceNavigator?
         for step in 0...LookupLimits.callsPerRun {
-            let plan = try plan(navigation, step: step, pin: pin, question: question.text, used: usage)
+            func prepare(_ candidate: WorkspaceNavigator) throws -> ContextPlan {
+                try self.plan(candidate, step: step, pin: pin, question: question.text, used: usage)
+            }
+            let plan: ContextPlan
+            do {
+                plan = try prepare(navigation)
+            } catch ModelExecutionError.inputLimit {
+                guard let preceding else { throw ModelExecutionError.inputLimit }
+                let live = await gateway.store.snapshot()
+                try claim.validate(in: live, model: model)
+                guard try operations.reviewedDirectory(pin, in: live).binding == snapshot.binding
+                else { throw ObsoleteAttempt() }
+                navigation = try navigation.fittingOriginals(after: preceding, state: live) { candidate in
+                    do { _ = try prepare(candidate); return true }
+                    catch ModelExecutionError.inputLimit { return false }
+                }
+                plan = try prepare(navigation)
+            }
             let prior = accounted
             let policy = DispatchPolicy(claim: claim, model: model, plan: plan, registry: registry,
                 browseCheck: { live, committing in
@@ -68,6 +86,7 @@ struct ChatBrowseLoop: Sendable {
             guard LookupLimits.permitsCall(after: step) else { throw ModelExecutionError.unexpectedResponse }
             let current = await gateway.store.snapshot()
             try policy.validate(current, committingBrowseReply: call.id)
+            preceding = navigation
             if native {
                 guard let proposal = call.output.functionCall, text.isEmpty else { throw ModelExecutionError.unexpectedResponse }
                 _ = try await navigation.apply(proposal, pin: pin, state: current, gateway: operations, store: gateway.store) {
