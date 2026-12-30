@@ -34,8 +34,19 @@ private struct ProbeExchange: Sendable {
         }
         let tail = turns.last?["content"]
         let parts = tail as? [[String:Any]]
-        let current = tail as? String ?? (parts?.count == 1 ? parts?.first?["text"] as? String : nil)
-        guard current?.utf8.elementsEqual(input.currentMessage.text.utf8) == true else { throw ProbeFailure.payload }
+        let blocks: [String]
+        if let string = tail as? String { blocks = [string] }
+        else if let parts {
+            blocks = try parts.map { part in
+                guard part["type"] as? String == "input_text", let text = part["text"] as? String
+                else { throw ProbeFailure.payload }
+                return text
+            }
+        } else { throw ProbeFailure.payload }
+        let expected = try input.referenceBlocks() + [input.currentMessage.text]
+        guard blocks.count == expected.count, zip(blocks,expected).allSatisfy({
+            $0.utf8.elementsEqual($1.utf8)
+        }) else { throw ProbeFailure.payload }
     }
 
     func respond(to data: Data, input: ModelContext, step: Int) async throws -> Data {
@@ -101,8 +112,17 @@ struct DialogueProbeTests {
         \(actions)
         """
         let pairs = positions.map { dialogue.pairs[$0-1] }
-        let input = ModelContext(applicationInstructions:rules,history:pairs.flatMap(\.messages),
+        // The initiating peer and workspace host must remain distinct
+        // throughout dispatch. Preserve the normal host-issued role block.
+        let device = pin.deviceTurn
+        let guidance = rules + (device == nil ? "" : "\n" + DeviceTurn.instructions)
+        var input = ModelContext(applicationInstructions:guidance,history:pairs.flatMap(\.messages),
                                  currentMessage:.init(role:.user,text:question,sourceMessageID:pin.origin))
+        if let device {
+            let facts = ContextBlock(.progress,citation:DeviceTurn.citation,label:"Device scope",
+                                     text:device.modelFacts(available:false))
+            input = input.including([facts],localOnly:false,removalOrder:[])
+        }
         guard ContextBudget(model:model,purpose:.reply).accommodates(input) else { throw ProbeFailure.limit }
         var deps = PlanDependencies(local:false,scopeRevision:pin.scope.revision,
                                     taskID:pin.taskID,attemptID:pin.attemptID)
@@ -262,11 +282,9 @@ struct DialogueProbeTests {
             throw ProbeFailure.limit
         } catch {
             report.stopped = (error as? ProbeFailure)?.rawValue ?? String(describing:type(of:error))
-            #if DEBUG
             if story.scripts != nil, ProcessInfo.processInfo.environment["AIDES_DIALOGUE_PROBE"] == nil {
-                print("Offline probe stopped",report.stage,error)
+                print("Offline probe stopped",report.stage,report.stopped ?? "unknown")
             }
-            #endif
             return report
         }
     }

@@ -67,6 +67,7 @@ struct ProbeDialogue: Sendable {
               pin.basis?.scopedRecall == true, pin.basis?.sourceLimits?.chat != false, pin.basis?.recall?.excludesHistory == false,
               pin.steering.sequence == 0, !pin.steering.noLookup, pin.queuedAfter == nil,
               pin.homeResearch == nil, pin.projectWork == nil, pin.sensitiveReply == nil,
+              pin.deviceTurn?.action == nil, pin.deviceTurn?.target == nil, pin.deviceTurn?.clarify != true,
               pin.handoffDigest == nil, pin.basis?.attachmentDigest == nil, !pin.permitsSubagents,
               let original = state.app.chats.first(where: { $0.id == pin.scope.chatID }),
               original.messages.count == story.turns.count * 2 + 1,
