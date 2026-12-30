@@ -100,6 +100,7 @@ public struct TurnSelection: Codable, Sendable {
     public var analysisDocuments: [UUID]?
     public var documents: [UUID] = []
     public var approved: [UUID] = []
+    package var agentTools: AgentToolGrant?
     public var lookup = false
     /// A separate, one-turn grant for additional read-only requests to this
     /// same model. Lookup consent alone never opts a cloud recipient in.
@@ -122,9 +123,13 @@ public struct TurnSelection: Codable, Sendable {
 }
 
 extension TurnSelection {
-    public var compatibleWithMessageOnly: Bool { preferredName == nil && noOtherSources }
+    package var permitsAgentTools: Bool {
+        messageOnly != true && preferredName == nil && noOtherSources
+    }
+
+    public var compatibleWithMessageOnly: Bool { preferredName == nil && agentTools == nil && noOtherSources }
     package var compatibleWithPreferredName: Bool {
-        preferredName != nil && messageOnly != true && noOtherSources
+        preferredName != nil && messageOnly != true && agentTools == nil && noOtherSources
     }
     package var limitedToMessage: Bool { messageOnly == true || preferredName != nil }
 
@@ -136,7 +141,7 @@ extension TurnSelection {
     }
 
     public var compatibleWithSelectedOnly: Bool {
-        !limitedToMessage && subagents != true && reference == nil && record == nil && approveRecord != true && handoffChatID == nil &&
+        agentTools == nil && !limitedToMessage && subagents != true && reference == nil && record == nil && approveRecord != true && handoffChatID == nil &&
             analysisDocuments == nil && analysisConnector == nil && canvasRevision == nil &&
             canvasSummary == nil && reportCanvas == nil &&
             (workspaceSources ?? []).allSatisfy { $0.kind == .document || $0.kind == .file }
@@ -145,7 +150,7 @@ extension TurnSelection {
     /// Eligibility only. The host separately pins the route and the grant
     /// version, and checks the actual materials on every dispatch.
     public func permitsSubagents(local: Bool) -> Bool {
-        (local || lookup) && !limitedToMessage && selectedOnly != true &&
+        agentTools == nil && (local || lookup) && !limitedToMessage && selectedOnly != true &&
             analysisDocuments == nil && analysisConnector == nil && canvasRevision == nil &&
             canvasSummary == nil && reportCanvas == nil && workspaceSources == nil &&
             reviewedInterval == nil && reference == nil && handoffChatID == nil &&
@@ -287,6 +292,7 @@ public struct ContextOptions: Codable, Sendable {
     package var comparisonVersion: Int?
     package var sharedSubagentVersion: Int?
     package var supportsSeparateChecks: Bool?
+    package var agentTools: AgentToolOffer?
     public let supportsWorkspaceSearch: Bool?
     public let supportsSelectedOnly: Bool?
     public let supportsMessageOnly: Bool?
