@@ -66,11 +66,17 @@ struct DeviceOperationTests {
         board.profiles = [.init(owner,alias:"SECRET_ALIAS",enabled:true),.init(other.id,alias:"SECRET_ALIAS",enabled:true)]
         f.state.devices = board
         let policy = Policy()
-        let turn = try policy.resolveTurn(request,text:"List files on this Mac",selected:nil,cloud:false,in:f.state)
+        let turn = try policy.resolveTurn(request, text: "List files on this Mac", selected: owner, cloud: false, in: f.state)
         #expect(turn.target == owner && turn.origin == owner && turn.host == other.id && !turn.clarify)
-        #expect(try policy.resolveTurn(request,text:"List files on SECRET_ALIAS",selected:nil,cloud:false,in:f.state).clarify)
-        #expect(try policy.resolveTurn(request,text:"这台电脑",selected:other.id,cloud:false,in:f.state).clarify)
-        #expect(try policy.resolveTurn(request,text:"列出文件，主机",selected:nil,cloud:false,in:f.state).target == other.id)
+        #expect(turn.action == nil)
+        for text in ["List files on SECRET_ALIAS", "这台电脑", "列出文件，主机", "How much will I save each month?"] {
+            let unselected = try policy.resolveTurn(request, text: text, selected: nil, cloud: false, in: f.state)
+            #expect(unselected.target == nil && unselected.action == nil && !unselected.clarify)
+            #expect(try policy.resolveTurn(request, text: text, selected: owner, cloud: false, in: f.state) == turn)
+        }
+        #expect(throws: (any Error).self) {
+            try policy.resolveTurn(request, text: "this Mac", selected: UUID(), cloud: false, in: f.state)
+        }
         // A pre-upgrade task with no turn must not adopt the latest chat entry.
         f.state.devices?.turns = [turn]
         let legacy = try AppJSON.decoder().decode(ContextRequest.self, from: AppJSON.encoder().encode(request))
@@ -232,8 +238,9 @@ extension DeviceOperationTests {
         let facts = same.modelFacts(available:false)
         #expect(facts.contains("D1 (MacBook, macOS)") && facts.contains("host D2 (MacBook, macOS)"))
         #expect(facts.contains("relationship unknown") && facts.contains("Target: workspace host D2"))
-        let ambiguous = try policy.resolveTurn(pin,text:"这台电脑",selected:f.owner,cloud:true,in:snapshot)
-        #expect(ambiguous.target == nil && ambiguous.action == nil && ambiguous.modelFacts(available:false).contains("clarification"))
+        let selected = try policy.resolveTurn(pin, text: "这台电脑", selected: f.owner, cloud: true,
+                                               sender: .init(family: .book), hostInfo: .init(family: .book), in: snapshot)
+        #expect(selected == same && selected.action == nil)
         let registry = ComponentRegistry(workspace:service.host.directory)
         let base = try ChatContextPreparation.prepare(work:claim.run,model:f.model,snapshot:snapshot)
         var session = try await TurnSession(pin,latest:fixedState(snapshot),work:claim.run,model:f.model,registry:registry,base:base)

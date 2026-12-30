@@ -56,14 +56,14 @@ struct ReportedSaveTests {
         let sent = try await chat.reply(text, answer: "No receipt.")
         let state = await chat.service.store.snapshot()
         let turn = try #require(state.context.requests[sent.claim.run.id]?.deviceTurn)
-        #expect(turn.clarify && turn.target == nil && turn.grantVersion == nil)
-        #expect(sent.plan.trace.restricted && sent.plan.verifiedIDs.isEmpty)
+        #expect(!turn.clarify && turn.target == nil && turn.grantVersion == nil)
+        #expect(!sent.plan.dependencies.deviceOperation && sent.plan.verifiedIDs.isEmpty)
         let next = try await chat.submit("What was the last result?", peer: true)
         let plan = try await chat.plan(next)
-        #expect(plan.input.history.isEmpty && plan.verifiedIDs.isEmpty)
+        #expect(!plan.dependencies.deviceOperation && plan.verifiedIDs.isEmpty)
     }
 
-    @Test func actualAndAmbiguousSavesRetainTheDeviceBoundary() async throws {
+    @Test func ordinarySavesDoNotCreateFileOperationsOrOverrideDeviceSelection() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let chat = ContinuityConversation(fixture: f)
@@ -71,7 +71,7 @@ struct ReportedSaveTests {
         let state = await chat.service.store.snapshot()
         let pin = try #require(state.context.requests[claim.run.id])
         let plan = try await chat.plan(claim)
-        #expect(plan.trace.restricted)
+        #expect(!plan.dependencies.deviceOperation && plan.verifiedIDs.isEmpty)
         func resolve(_ text: String, target: UUID? = nil, cloud: Bool = false) throws -> DeviceTurn {
             try Policy().resolveTurn(pin, text: text, selected: target, cloud: cloud, in: state)
         }
@@ -84,18 +84,18 @@ struct ReportedSaveTests {
             "Translate “Save this draft” and save the translation."
         ] {
             let turn = try resolve(text)
-            #expect(turn.action == .save && turn.clarify && turn.target == nil, "\(text)")
+            #expect(turn.action == nil && !turn.clarify && turn.target == nil, "\(text)")
         }
         let report = "初稿已保存，批号是 RP70。"
-        #expect(try resolve(report, cloud: true).action == .save)
+        #expect(try resolve(report, cloud: true).action == nil)
         let selected = try resolve(report, target: f.peer)
-        #expect(selected.action == .save && selected.target == f.peer)
+        #expect(selected.action == nil && selected.target == f.peer)
         let here = try resolve("初稿已保存到这台电脑。")
-        #expect(here.action == .save && here.target == f.owner)
+        #expect(here.action == nil && here.target == nil)
         for text in ["保存成功，请在本机保存备份。", "The save succeeded. Save a backup on this Mac."] {
             let write = try resolve(text)
-            #expect(write.action == .save && write.target == f.owner && write.grantVersion == nil)
+            #expect(write.action == nil && write.target == nil && write.grantVersion == nil)
         }
-        #expect(try resolve("记录显示保存成功，请读取文件。").action != nil)
+        #expect(try resolve("记录显示保存成功，请读取文件。").action == nil)
     }
 }

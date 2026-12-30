@@ -87,9 +87,9 @@ struct DeviceRegistrationTests {
         board.profiles[1].verifiedHost = true
         f.state.devices = board
         let missing = try Policy().resolveTurn(f.pin, text: "List files on the host", selected: nil, cloud: false, in: f.state)
-        #expect(missing.host == nil && missing.target == nil && missing.clarify)
+        #expect(missing.host == nil && missing.target == nil && !missing.clarify)
         f.state.devices?.host = other.id
         let turn = try Policy().resolveTurn(f.pin, text: "List files on the host", selected: nil, cloud: false, in: f.state)
-        #expect(turn.host == other.id && turn.origin == sender && turn.target == other.id)
+        #expect(turn.host == other.id && turn.origin == sender && turn.target == nil && turn.action == nil)
     }
 }
