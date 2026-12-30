@@ -70,7 +70,15 @@ struct OrdinaryRecipientTests {
     @Test(.enabled(if: RealComponentFixture.enabled))
     func disablingDelegationAloneStillAllowsARealRead() async throws {
         let proposed = Mutex(false)
-        let report = try await SubagentFixture.run("只查任务中题为「Pine」的记录的状态。", grants: "tasks", solo: true) { data in
+        let sourceRevision = Mutex<Int?>(nil)
+        let report = try await SubagentFixture.run("只查任务中题为「Pine」的记录的状态。", grants: "tasks", solo: true,
+            setup: { fixture, _ in
+                let snapshot = await fixture.service.store.snapshot()
+                let datasets = snapshot.components.datasets.values.filter { $0.records["tasks"] != nil }
+                try #require(datasets.count == 1)
+                let revision = try #require(datasets.first?.revision)
+                sourceRevision.withLock { $0 = revision }
+            }) { data in
             var request = URLRequest(url: URL(fileURLWithPath: "/"))
             request.httpBody = data
             let frame = try Flagship.Frame(request)
@@ -88,7 +96,18 @@ struct OrdinaryRecipientTests {
                 #expect(read.name.contains("Tasks"))
                 return #"{"requests":[{"op":"read_operation","handle":"\#(read.handle)","input":{"filter":{"title":"Pine"},"limit":1},"column":"status"}]}"#
             }
-            #expect(refs.map(\.text) == [#"{"items":[{"status":"open"}]}"#])
+            try #require(refs.count == 1)
+            let receipt = try JSONDecoder().decode(ComponentJSON.self, from: Data(refs[0].text.utf8))
+            let revision = try #require(sourceRevision.withLock { $0 })
+            // The title is an applied predicate from this question. The row itself
+            // must still contain exactly the single requested column.
+            let expected: ComponentJSON = .object([
+                "applied": .object(["filtered": .bool(true), "titleEquals": .string("Pine"),
+                                    "offset": .number(0), "limit": .number(1)]),
+                "items": .array([.object(["status": .string("open")])]),
+                "total": .number(1), "partial": .bool(false), "revision": .number(Double(revision))
+            ])
+            #expect(receipt == expected)
             return "Open."
         }
         #expect(report.status == .completed && report.answer == "Open.")

@@ -8,12 +8,14 @@ struct SubagentFooterTests {
     enum Language: CaseIterable, Sendable {
         case chinese, english
 
-        var prompt: String {
+        var promptParts: [String] {
             switch self {
-            case .chinese: "请派两位助手分别核价，再给出建议，不要下单。"
-            case .english: "Have two assistants check the quotes independently, then recommend one. Do not order."
+            case .chinese: ["请派两位助手分别核价，再给出建议，不要下单。"]
+            case .english: ["Have two assistants check the quotes independently, then recommend one.", "Do not order."]
             }
         }
+
+        var prompt: String { promptParts.joined(separator: " ") }
 
         var offers: [String] {
             switch self {
@@ -171,9 +173,12 @@ struct SubagentFooterTests {
                     let input = try #require(envelope["input"] as? [[String: String]])
                     let user = try #require(input.last?["content"])
                     let n = rules.contains("original I1") ? 0 : 1
-                    #expect(user == pair.question(for: n == 0 ? .first : .second))
+                    let approved = pair.question(for: n == 0 ? .first : .second)
+                    #expect(user.utf8.elementsEqual(approved.utf8))
                     let wire = rules + "\n" + user
-                    #expect(user.contains(language.prompt))
+                    // Reviewed conditions are sent as separate lines, in the original order.
+                    let prompt = language.promptParts.joined(separator: "\n")
+                    #expect(user.contains("\n" + prompt + "\n"))
                     #expect(user.contains(language.offers[n]))
                     for term in language.privateTerms[1 - n] { #expect(!wire.contains(term)) }
                     if mode == .shared {

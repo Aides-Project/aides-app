@@ -12,7 +12,7 @@ struct SubagentAPITests {
     private static func instructions(_ body: Data) throws -> String {
         let fields = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
         let instructions = try #require(fields["instructions"] as? String)
-        let lookup = instructions.contains("\"spawn\"") || instructions.contains("Read-only subagent")
+        let lookup = Flagship.Frame.isLookup(instructions) || instructions.contains("Read-only subagent")
             || instructions.contains("Subagent coordinator")
         let purpose: ContextPurpose = lookup ? .lookup : .reply
         #expect(fields["max_output_tokens"] as? Int == purpose.outputLimit)
@@ -22,8 +22,8 @@ struct SubagentAPITests {
         return instructions
     }
 
-    @Test(arguments: [true, false])
-    func completedEnvelopeAndLengthStop(_ complete: Bool) async throws {
+    @Test(arguments: [true, false], [false, true])
+    func completedEnvelopeAndLengthStop(_ complete: Bool, noLookup: Bool) async throws {
         let envelope = complete
             ? #"{"status":"completed","output":[{"type":"reasoning"},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Good morning!"}]}],"usage":{"input_tokens":83,"output_tokens":11,"output_tokens_details":{"reasoning_tokens":7}}}"#
             : #"{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Unfinished partial reply"}]}],"usage":{"input_tokens":83,"output_tokens":2048,"output_tokens_details":{"reasoning_tokens":2044}}}"#
@@ -34,17 +34,29 @@ struct SubagentAPITests {
         #expect(receipt.usage?.output_tokens_details?.reasoning_tokens == (complete ? 7 : 2044))
         #expect(try SubagentAPI.Reply.json(data).payload().body == data)
         let report = try await SubagentFixture.observe("Hello", grants: "none", solo: true, clock: .init(),
-                                                       billing: .openai) { body, _ in
-            _ = try Self.instructions(body)
+                                                       billing: .openai, noLookup: noLookup) { body, _ in
+            let rules = try Self.instructions(body)
+            // Solo disallows delegation. A separately enabled lookup still has
+            // its own planning turn, which must not receive the answer envelope.
+            #expect(!rules.contains("\"spawn\""))
+            if Flagship.Frame.isLookup(rules) {
+                try #require(!noLookup)
+                return .text(#"{"action":"answer"}"#)
+            }
             return .json(data)
         }
-        #expect(report.calls.map(\.purpose) == [.reply])
+        let expected: [ContextPurpose] = noLookup ? [.reply] : [.lookup, .reply]
+        #expect(report.calls.map(\.purpose) == expected)
+        #expect(report.calls.allSatisfy { $0.subagent == nil })
+        #expect(report.events.allSatisfy { $0.subagents == nil })
         #expect(report.receipts.isEmpty)
         #expect(report.status == (complete ? .completed : .failed))
         #expect(report.answer == (complete ? "Good morning!" : nil))
         if complete {
-            #expect(report.calls.first?.inputTokens == 83)
-            #expect(report.calls.first?.outputTokens == 11)
+            let answer = try #require(report.calls.last)
+            #expect(answer.purpose == .reply)
+            #expect(answer.inputTokens == 83)
+            #expect(answer.outputTokens == 11)
         }
     }
 
