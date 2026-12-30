@@ -121,10 +121,12 @@ struct SubagentProtocolTests {
     }
 
     @Test func protectsDecodedContentAndEnforcesByteLimits() throws {
-        let sensitive = #"{"spawn":[{"goal":"\u75c5历明细","source":"message"}]}"#
+        let prose = #"{"spawn":[{"goal":"\u75c5历明细","source":"message"}]}"#
+        #expect(try Wire.spawn(prose, local: false)?.first?.goal == "病历明细")
+        let sensitive = #"{"spawn":[{"goal":"\u75c5历明细 证件号 TESTQXZ999","source":"message"}]}"#
         #expect(throws: StorageError.self) { _ = try Wire.spawn(sensitive, local: false) }
-        #expect(try Wire.spawn(sensitive, local: true)?.first?.goal == "病历明细")
-        let filter = #"{"spawn":[{"goal":"G","handle":"h","input":{"filter":"\u75c5历明细"}}]}"#
+        #expect(try Wire.spawn(sensitive, local: true)?.first?.goal == "病历明细 证件号 TESTQXZ999")
+        let filter = #"{"spawn":[{"goal":"G","handle":"h","input":{"filter":"\u75c5历明细 证件号 TESTQXZ999"}}]}"#
         #expect(throws: StorageError.self) { _ = try Wire.spawn(filter, local: false) }
         for local in [false, true] {
             #expect(throws: StorageError.self) {

@@ -20,7 +20,7 @@ enum AgentProjection {
     }
 
     static func allowsCloud(_ row: CJ) -> Bool {
-        row["private"] != .bool(true) && row["localOnly"] != .bool(true) &&
+        row["private"] != .bool(true) && row["localOnly"] != .bool(true) && row["sensitive"] != .bool(true) &&
             row["eligible"] != .bool(false) && row["outbound"] != .bool(false)
     }
 

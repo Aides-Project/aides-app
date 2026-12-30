@@ -14,20 +14,20 @@ import Testing
             #expect(CloudBoundary.classify(text) == .credential)
             #expect(CloudBoundary.classify(text, inherited: .localOnly) == .credential)
         }
-        for suffix in ["Passport AB٣٢١", "credit card ５４３", "SSN １２３-４５-６７８９", "身份证号 ABCD",
-                       "患者病史", "DIAGNOSED", "medical_record", "patient-history", "prescription details"] {
+        for suffix in ["Passport AB٣٢١", "credit card ５４３", "SSN １２３-４５-６７８９", "身份证号 ABCD"] {
             let text = lead + suffix
             #expect(CloudBoundary.classify(text) == .sensitive)
             #expect(CloudBoundary.classify(text, inherited: .localOnly) == .localOnly)
         }
-        for suffix in ["A title is due", "passport AB12", "OTP 123", "Password reset", "版本为 2027"] {
+        for suffix in ["患者病史", "DIAGNOSED", "medical_record", "patient-history", "prescription details",
+                       "A title is due", "passport AB12", "OTP 123", "Password reset", "版本为 2027"] {
             #expect(CloudBoundary.classify(lead + suffix) == .ordinary)
         }
     }
 
     @Test func longBodiesKeepPrecedenceAndCheckTheEntireNormalizedString() {
         let long = String(repeating:"Ordinary text. 甲乙丙。",count:320)
-        let sensitive = long + " 诊断明细"
+        let sensitive = long + " 诊断明细 证件号：TESTQXZ999"
         let credential = long + " Ｖｅｒｉｆｉｃａｔｉｏｎ \u{200b}code: 671248"
         #expect(CloudBoundary.classify(long) == .ordinary)
         #expect(CloudBoundary.classify(sensitive) == .sensitive)
@@ -42,8 +42,11 @@ import Testing
             #expect(CloudBoundary.classify(text) == .ordinary)
             try CloudBoundary.validate(text)
         }
-        for text in ["诊断为合成疾病", "病历明细 3", "身份证号：110101199001010011",
-                     "medical record 888", "passport number: A1234567", "SSN 123-45-6789"] {
+        for text in ["诊断为合成疾病", "病历明细 3", "medical record 888", "检查报告：样本", #"{"diagnosis":"example"}"#] {
+            #expect(CloudBoundary.classify(text) == .ordinary)
+            try CloudBoundary.validate(text)
+        }
+        for text in ["身份证号：110101199001010011", "passport number: A1234567", "SSN 123-45-6789"] {
             #expect(CloudBoundary.classify(text) == .sensitive)
             #expect(throws: StorageError.self) { try CloudBoundary.validate(text) }
             try CloudBoundary.validate(text, local: true)
@@ -84,7 +87,18 @@ import Testing
         #expect(AgentProjection.displayable("Review 病历"))
         #expect(!AgentProjection.displayable("/private/example"))
         #expect(!AgentProjection.displayable("token=fixture"))
-        #expect(try AgentProjection.publicResult(.string("Review 病历")) == .string("[withheld]"))
+        #expect(try AgentProjection.publicResult(.string("Review 病历")) == .string("Review 病历"))
+        #expect(try AgentProjection.publicResult(.string("Review 病历 证件号 TESTQXZ999")) == .string("[withheld]"))
+        for field in ["诊断", "检查报告", "化验结果", "medical_record", "diagnosis", "patientHistory"] {
+            let record = CJ.object([field: .string("synthetic")])
+            #expect(CloudBoundary.classify("synthetic", field: field) == .sensitive)
+            #expect(try AgentProjection.publicResult(record) == .object([:]))
+            #expect(try AgentProjection.localResult(record) == record)
+            #expect(CloudBoundary.classify(field + ": synthetic") == .ordinary)
+        }
+        let marked = CJ.object(["sensitive": .bool(true), "body": .string("ordinary")])
+        #expect(try AgentProjection.publicResult(marked) == .string("[withheld]"))
+        #expect(try AgentProjection.localResult(marked) == marked)
         let visible = CJ.object(["name": .string("Anna")])
         let restricted = CJ.object(["private": .bool(true), "value": .string("local")])
         let values = CJ.array([.object(["token": .string("synthetic"), "name": .string("Anna")]), restricted])
@@ -109,7 +123,7 @@ import Testing
     }
 
     @Test func excludesRestrictedReferencesFromOtherwiseApprovedMessage() throws {
-        let raw = "诊断为合成疾病"
+        let raw = "诊断为合成疾病 证件号：TESTQXZ999"
         let base = ModelContext(applicationInstructions: "Answer", currentMessage: .init(role: .user, text: raw))
         try CloudBoundary.validate(base, local: false, approvedMessage: true)
         for value in ["private", raw, "password=fixture"] {
@@ -120,7 +134,7 @@ import Testing
             }
         }
         for message in [ModelMessage(role: .user, text: "private", localOnly: true),
-                        ModelMessage(role: .assistant, text: "病历明细")] {
+                        ModelMessage(role: .assistant, text: "病历明细 证件号：TESTQXZ999")] {
             let context = ModelContext(applicationInstructions: "Answer", history: [message],
                                        currentMessage: .init(role: .user, text: "safe"))
             #expect(throws: StorageError.self) { try CloudBoundary.validate(context, local: false) }
@@ -146,7 +160,7 @@ import Testing
         let second = try #require(ChatModelRoute(other, in: enabled))
         let chat = Chat(title: "Synthetic", role: .task, awaitsAutomaticTitle: true)
         try await service.store.update { $0.app.chats = [chat] }
-        let sensitive = "病历明细 synthetic-medical-marker"
+        let sensitive = "病历明细 synthetic-medical-marker 证件号 TESTQXZ999"
         let grant = SensitiveReplyConsent(text: sensitive, chatID: chat.id, route: route)
         let expired = SensitiveReplyConsent(text: sensitive, chatID: chat.id, route: route,
                                             now: Date().addingTimeInterval(-600))

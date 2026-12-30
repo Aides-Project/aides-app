@@ -138,8 +138,7 @@ struct RecordDatasetSearch {
                   CloudBoundary.classify(id) != .credential, Self.safe(id) else { return nil }
             let original = records[offset + i]
             var level = p.level
-            if original["private"] == .bool(true) || original["localOnly"] == .bool(true) ||
-                original["eligible"] == .bool(false) || original["outbound"] == .bool(false) {
+            if !AgentProjection.allowsCloud(original) {
                 level = .localOnly
             }
             var lines = [String]()
