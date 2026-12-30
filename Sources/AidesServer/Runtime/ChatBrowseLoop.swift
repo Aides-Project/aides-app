@@ -7,6 +7,18 @@ import Foundation
 struct ChatBrowseLoop: Sendable {
     static let followUpGuidance = "Read enough to check relevant sources and revisions. Answer only what was asked. Cite values and changes. If only a past assistant supports a claim, flag that up front and say what to verify before acting. Limit negative findings to what you checked. Ask for missing sources without describing unrelated records."
 
+    static let detailGuidance = "If asked about one detail, leave other details out of both the quotation and the answer. Quote just the relevant words unless the full text is requested."
+
+    /// Advice uses only the space left after the question and evidence fit.
+    static func advised(_ input: ModelContext, within budget: ContextBudget) -> ModelContext {
+        for text in [followUpGuidance + " " + detailGuidance, followUpGuidance] {
+            if let result = try? input.appendingInstructions(text), budget.accommodates(result) {
+                return result
+            }
+        }
+        return input
+    }
+
     let claim: ClaimedReply
     let model: ModelProfile
     let gateway: ModelGateway
@@ -136,11 +148,7 @@ struct ChatBrowseLoop: Sendable {
            budget.accommodates(advised) {
             input = advised
         }
-        if !nav.results.isEmpty,
-           let advised = try? input.appendingInstructions(Self.followUpGuidance),
-           budget.accommodates(advised) {
-            input = advised
-        }
+        if !nav.results.isEmpty { input = Self.advised(input, within: budget) }
         guard budget.accommodates(input) else { throw ModelExecutionError.inputLimit }
         var dependencies = PlanDependencies(local: false, scopeRevision: pin.scope.revision,
                                             taskID: pin.taskID, attemptID: pin.attemptID)
