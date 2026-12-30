@@ -95,7 +95,7 @@ struct ChatHistory {
         init?(_ task: Run, user: Message, answer: Message, state: ServerState, request: ContextRequest, slot: Int) {
             self.slot = slot
             guard let pin = state.context.requests[task.id], let basis = pin.basis,
-                  pin.basisVersion == 1, pin.taskID == task.id, pin.modelID == task.modelID,
+                  pin.needsNewApproval != true, pin.basisVersion == 1, pin.taskID == task.id, pin.modelID == task.modelID,
                   task.authority == .frozen(cutoff: pin.cutoff), task.handoffID == nil,
                   !task.approvedCloud, !basis.approvedCloud, basis.target.provider.isLocal,
                   basis.target == request.basis?.target, pin.connectionID == nil,
@@ -129,9 +129,7 @@ struct ChatHistory {
                         requestID: item.requestID, mode: .steer, text: item.display.text,
                         expectedRoute: route, approveCloud: false)
                     return (try? TaskBasis.fingerprint(submission)) == item.digest &&
-                    item.display.status == .applied && item.independentQuestion == nil &&
-                    item.repeatsOriginal != true && item.display.answer == nil &&
-                    item.sideReplyID == nil && item.sideDispatchID == nil && item.sideReplyDigest == nil &&
+                    item.display.status == .applied && !item.legacyDelivery &&
                     state.context.forgotten[item.display.id] == nil &&
                     state.includesOriginal(item.display.id, through: request.cutoff) &&
                     item.cloudModel == nil &&
@@ -410,7 +408,7 @@ extension ServerState {
         guard task.chatID == request.scope.chatID, task.status == .completed,
               includesOriginal(task.inputMessageID, through: request.cutoff) else { return false }
         let prior = context.requests[task.id]
-        guard prior?.usesPreferredName != true else { return false }
+        guard prior?.usesPreferredName != true, prior?.needsNewApproval != true else { return false }
         let trace = context.traces[task.id]
         guard prior != nil || task.authority == .historic else { return false }
         if let prior {
