@@ -64,7 +64,7 @@ struct ProbeDialogue: Sendable {
         guard let attemptID = pin.attemptID, let selection = pin.selection, selection.lookup == true,
               pin.basisVersion == 1, pin.authorizationVersion == 1, pin.basis?.approvedCloud == true,
               pin.basis?.target.provider == .chatGPT, pin.basis?.blocksDiscovery == false,
-              pin.basis?.sourceLimits?.chat == true, pin.basis?.recall?.excludesHistory == false,
+              pin.basis?.scopedRecall == true, pin.basis?.sourceLimits?.chat != false, pin.basis?.recall?.excludesHistory == false,
               pin.steering.sequence == 0, !pin.steering.noLookup, pin.queuedAfter == nil,
               pin.homeResearch == nil, pin.projectWork == nil, pin.sensitiveReply == nil,
               pin.handoffDigest == nil, pin.basis?.attachmentDigest == nil, !pin.permitsSubagents,

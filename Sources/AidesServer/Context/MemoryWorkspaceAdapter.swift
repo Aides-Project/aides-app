@@ -451,7 +451,7 @@ extension MemoryWorkspaceAdapter {
     func dialogueProbePair(in state: ServerState, request: ContextRequest, chat: Chat,
                            at index: Int, run: Run) throws -> [WorkspaceSource] {
         guard request.basisVersion == 1, request.selection?.lookup == true,
-              request.basis?.sourceLimits?.chat == true, request.basis?.blocksDiscovery == false,
+              request.basis?.scopedRecall == true, request.basis?.sourceLimits?.chat != false, request.basis?.blocksDiscovery == false,
               request.scope.chatID == chat.id, request.scope.workspaceID == state.workspaceID,
               chat.archivedAt == nil, let frozen = request.basis?.workspaceRead?.frozen(for:self),
               frozen["chat/\(chat.id)"] != nil, index >= 0, index + 1 < chat.messages.count,

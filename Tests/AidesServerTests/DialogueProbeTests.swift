@@ -197,15 +197,19 @@ struct DialogueProbeTests {
                 let call = try await gateway.invoke(policy)
                 let text = call.output.text
                 report.stage = "account"
-                try await gateway.account(call,owner:claim.owner)
+                // reserveCall hands one receipt to exactly one consumer.
+                // Account proposals here. The ordinary commit records a final reply.
+                let final = !text.trimmingCharacters(in:.whitespacesAndNewlines).hasPrefix("{") &&
+                    !text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty
+                if !final { try await gateway.account(call,owner:claim.owner) }
                 let received = await service.store.snapshot()
                 guard let receipt = received.context.calls[call.id], receipt.dispatchedAt != nil,
-                      receipt.receivedAt != nil, receipt.taskID == dialogue.task,
+                      (receipt.receivedAt != nil) == !final, receipt.taskID == dialogue.task,
                       receipt.attemptID == dialogue.attempt, receipt.modelID == model.id
                 else { throw ProbeFailure.receipt }
                 let bytes = try Data(contentsOf:io.file(step,"request")).count
                 report.frames.append(ProbeFrame(positions:positions,requestBytes:bytes,
-                    inputTokens:receipt.inputTokens ?? 0,outputTokens:receipt.outputTokens ?? 0,localResult:nil))
+                    inputTokens:call.output.inputTokens ?? 0,outputTokens:call.output.outputTokens ?? 0,localResult:nil))
                 if step == 0, let revoke = story.revoke {
                     try await service.store.update { live in
                         let source = dialogue.pairs[0].sources[0]
@@ -220,8 +224,13 @@ struct DialogueProbeTests {
                 }
                 report.stage = "recheck"
                 let latest = await service.store.snapshot()
-                try dialogue.revalidate(story,state:latest)
-                try policy.validate(latest)
+                do {
+                    try dialogue.revalidate(story,state:latest)
+                    try policy.validate(latest)
+                } catch {
+                    if final { try await gateway.account(call,owner:claim.owner) }
+                    throw error
+                }
                 report.stage = "proposal"
                 if let result = try ProbeAction.interpret(text,in:dialogue) {
                     guard LookupLimits.permitsCall(after:step), LookupLimits.permitsRead(after:step)
@@ -237,7 +246,8 @@ struct DialogueProbeTests {
                         try state.completeReply(claim,model:model,result:call,trace:plan.trace,history:plan.input.history)
                     }
                     let end = await service.store.snapshot()
-                    guard let reply = end.app.chats.first(where:{ $0.id == id })?.messages.last,
+                    guard end.context.calls[call.id]?.receivedAt != nil,
+                          let reply = end.app.chats.first(where:{ $0.id == id })?.messages.last,
                           reply.role == .assistant, reply.id == claim.run.id else { throw ProbeFailure.receipt }
                     report.answer = reply.text
                     report.stage = "complete"
@@ -286,6 +296,59 @@ struct DialogueProbeTests {
                 #expect(report.frames.first?.localResult?.positions == [1,2])
                 #expect(report.answer == "lime")
             }
+        }
+    }
+
+    @Test func boundedReadsAndDirectAnswers() async throws {
+        let turns = (1...12).map { ["Pair \($0)\($0 == 3 ? " earlymarker" : "")","Noted."] }
+        let grant = ProbeStory.Grant(version:"synthetic-chat-v1",first:2,last:11,lastPairs:9,fromDay:5,throughDay:11)
+        let read = #"{"action":"read","start":1,"count":2}"#
+        let find = #"{"action":"search","terms":["earlymarker"]}"#
+        for scripts in [["OK."],[find,read,"OK."]] {
+            let folder = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+            try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:false)
+            defer { try? FileManager.default.removeItem(at:folder) }
+            let story = ProbeStory(turns:turns,ask:"Which label is visible?",grant:grant,
+                                   days:Array(1...12),window:nil,scripts:scripts,revoke:nil,lookup:true)
+            #expect(try story.range() == 4..<11)
+            let report = await Self.run(story,in:folder)
+            #expect(report.stage == "complete", "\(report.stage)")
+            #expect(report.frames.count == scripts.count)
+            #expect(report.frames.first?.positions == [2,3,4,5,6,7])
+            if scripts.count > 1 {
+                #expect(report.frames.first?.localResult?.positions == [])
+                #expect(report.frames.last?.positions == [1,2,3,4,5,6,7])
+            }
+            for i in report.frames.indices {
+                let data = try Data(contentsOf:ProbeExchange(folder:folder,scripts:nil).file(i,"request"))
+                let raw = String(decoding:data,as:UTF8.self)
+                #expect(!raw.contains("earlymarker") && !raw.contains("Pair 12") && !raw.contains("Pair 4"))
+            }
+        }
+    }
+
+    @Test func invalidProposalsAndRevokedLookup() async throws {
+        let turns = [["Topic","Acknowledged."],["Next one","OK."]]
+        let grant = ProbeStory.Grant(version:"synthetic-chat-v1",first:1,last:2,
+                                     lastPairs:nil,fromDay:nil,throughDay:nil)
+        let read = #"{"action":"read","start":1,"count":1}"#
+        for (ask,lookup,script,expected) in [
+            ("Find the first label.",false,[read],0),
+            ("Use neither chat history nor project memory. What is the label?",true,[read],0),
+            ("What is the label?",true,[#"{"action":"read","start":2,"count":2}"#],1),
+            ("What is the label?",true,[#"{"action":"read","start":1,"count":1,"chat":"other"}"#],1),
+            ("What is the label?",true,[read,read,read,read],4)
+        ] {
+            let folder = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+            try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:false)
+            defer { try? FileManager.default.removeItem(at:folder) }
+            let story = ProbeStory(turns:turns,ask:ask,grant:grant,days:nil,window:nil,
+                                   scripts:script,revoke:nil,lookup:lookup)
+            let report = await Self.run(story,in:folder)
+            let files = try FileManager.default.contentsOfDirectory(atPath:folder.path)
+            #expect(files.filter { $0.hasSuffix(".request.json") }.count == expected, "\(report.stage)")
+            #expect(report.frames.count == expected)
+            #expect(report.stopped != nil && report.answer == nil)
         }
     }
 }
