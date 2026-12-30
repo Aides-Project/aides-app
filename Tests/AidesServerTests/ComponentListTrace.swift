@@ -114,8 +114,8 @@ final class ComponentListTrace: Sendable {
 
     func result(_ r: Trial.Report, trial: Trial) -> Result {
         func mentions(_ text: String) -> [String] {
-            let direct = RecallPolicy.direct(text).lowercased()
-            return RealComponentFixture.Package.allCases.filter { direct.contains($0.label.lowercased()) }.map(\.rawValue)
+            let literal = text.lowercased()
+            return RealComponentFixture.Package.allCases.filter { literal.contains($0.label.lowercased()) }.map(\.rawValue)
         }
         let requests = r.requests.map { call in
             Request(purpose:call.purpose,step:call.scriptedStep,containsCorrection:call.containsCorrection,
