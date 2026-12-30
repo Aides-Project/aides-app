@@ -74,8 +74,17 @@ enum ChatBrowseAccess {
                 if has(#"\#(zhLimit)\s*\#(recipient)\#(zhRead)|\#(zhRead)\s*仅限"#) { return .extent }
             }
             if has(source) {
-                if has(#"\b\#(veto)\s+\#(read)\b|\b(?:leave|keep)\b.+\b(?:unread|unopened|inaccessible|off limits)\b"#) {
-                    return .withheld
+                if has(#"\b\#(veto)\s+\#(read)\b"#) { return .withheld }
+                if has(#"\b(?:unread|unopened|inaccessible|off limits)\b"#) {
+                    // "Did I leave instructions to keep ...?" asks whether
+                    // a past instruction exists. Remove only the reported
+                    // verbs from this check. A new imperative, even in the
+                    // same question, still independently constrains access.
+                    let reported = #"^\s*did (?:i|we|you) (?:(?:ever|previously|already) )?(?:(?:leave|give|write|send) (?:you )?(?:(?:any|the|an?) )?(?:instructions?|requests?|directions?|notes?)|(?:ask|tell|instruct) (?:you|me|us)) to (?:keep|leave)\b"#
+                    let action = String(clause).replacingOccurrences(of: reported, with: "", options: .regularExpression)
+                    if action.contains(/\b(?:leave|keep)\b.+\b(?:unread|unopened|inaccessible|off limits)\b/) {
+                        return .withheld
+                    }
                 }
                 if has(#"\b(?:\#(limit)\s+\#(read)|\#(read)\s+\#(limit))\b"#) { return .extent }
                 // Bind a postposed limit to the read, never to a later output verb.

@@ -326,6 +326,20 @@ struct ChatBrowseReplayTests {
         }
     }
 
+    @Test func reportedInstructionsDoNotCancelCurrentLimits() async throws {
+        let question = "Read both chats. Did I leave any instructions to keep other messages unread?"
+        let replay = try await Self.run(.browse, question: question)
+        #expect(replay.status == .completed)
+        for hold in [
+            "Did I write a note to leave those messages unopened? Keep the other chat unread.",
+            "Did I ask you to leave those messages unread and can you keep this chat unopened?",
+            "Can you keep other messages unread until I approve?",
+            "Please leave all earlier messages unread until I confirm."
+        ] {
+            #expect(ChatBrowseAccess.selectionConflict(hold) == .withheld)
+        }
+    }
+
     @Test func outputDetailsDoNotChangeReviewedReadScope() async throws {
         for text in [
             "请逐字引用我在「阳台」项目的「换盆」聊天里最后确定薄荷浇水办法的那一整条消息。保留整条里的所有句子和标点，不要附带前后消息或解释。",
