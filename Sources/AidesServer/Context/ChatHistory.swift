@@ -113,9 +113,16 @@ struct ChatHistory {
                       let call = state.context.calls[final], call.taskID == task.id,
                       call.attemptID == pin.attemptID, call.purpose == .reply,
                       call.dispatchedAt != nil, call.receivedAt != nil, call.modelID == pin.modelID,
-                      let items = pin.followUps else { return nil }
+                      let items = pin.followUps,
+                      let profile = state.app.models.first(where: { $0.id == pin.modelID }),
+                      let route = ChatModelRoute(profile, in: state.app) else { return nil }
                 let changes = items.filter { $0.display.mode == .steer && !$0.hostProgressOnly }
                 guard !changes.isEmpty, changes.allSatisfy({ item in
+                    let submission = ChatFollowUpRequest(workspaceID: pin.scope.workspaceID, chatID: task.chatID,
+                        taskID: task.id, originMessageID: user.id, attemptID: item.display.attemptID,
+                        requestID: item.requestID, mode: .steer, text: item.display.text,
+                        expectedRoute: route, approveCloud: false)
+                    return (try? TaskBasis.fingerprint(submission)) == item.digest &&
                     item.display.status == .applied && item.independentQuestion == nil &&
                     item.repeatsOriginal != true && item.display.answer == nil &&
                     item.sideReplyID == nil && item.sideDispatchID == nil && item.sideReplyDigest == nil &&
