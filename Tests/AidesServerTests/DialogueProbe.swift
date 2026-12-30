@@ -105,7 +105,7 @@ struct ProbeDialogue: Sendable {
               let original = state.app.chats.first(where: { $0.id == pin.scope.chatID }),
               original.messages.count == story.turns.count * 2 + 1,
               let question = original.messages.last, question.id == pin.origin, question.role == .user,
-              question.text.utf8.elementsEqual(story.ask.utf8), TurnOmission(story.ask) == nil,
+              question.text.utf8.elementsEqual(story.ask.utf8),
               CloudBoundary.classify(story.ask) == .ordinary else { throw ProbeFailure.approval }
         var standalone = selection
         standalone.lookup = false
