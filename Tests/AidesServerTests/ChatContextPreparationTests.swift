@@ -295,7 +295,18 @@ extension ChatContextPreparationTests {
         }
     }
 
-    private func migratedQueue(cloud: Bool, pinned: Bool, limited: Bool) async throws {
+    @Test func historicQueueHasNoIndependentGrantForWithheldContent() async throws {
+        for cloud in [true,false] {
+            for ask in ["Use neither chat history nor project memory. What was the code?",
+                        "不要参考第二轮。代号是什么？", "Use only this message. What is the code?"] {
+                try await migratedQueue(cloud:cloud, pinned:false, limited:true, ask:ask)
+            }
+            try await migratedQueue(cloud:cloud, pinned:false, limited:cloud,
+                                    ask:"Only use an on-device model. What is the code?")
+        }
+    }
+
+    private func migratedQueue(cloud: Bool, pinned: Bool, limited: Bool, ask: String? = nil) async throws {
         typealias Store = StateStore<ServerState>
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -316,7 +327,7 @@ extension ChatContextPreparationTests {
         if cloud { old.app.cloudConnections = [connection] }
         var chat = Chat(title:"Migration fixture",role:.task)
         let scope = try old.resolve(chat)
-        let current = Message(limited ? "只把最近两轮问答交给模型。代号是什么？" : "代号是什么？",role:.user)
+        let current = Message(ask ?? (limited ? "只把最近两轮问答交给模型。代号是什么？" : "代号是什么？"),role:.user)
         for i in 0...3 {
             let message = i == 3 ? current : Message("代号 \(i)",role:.user)
             chat.messages.append(message)
