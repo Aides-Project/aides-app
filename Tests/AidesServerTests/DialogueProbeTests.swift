@@ -257,7 +257,7 @@ struct DialogueProbeTests {
         let path = try #require(ProcessInfo.processInfo.environment["AIDES_DIALOGUE_DIR"])
         let folder = URL(fileURLWithPath:path,isDirectory:true)
         let attributes = try FileManager.default.attributesOfItem(atPath:path)
-        guard attributes[.posixPermissions] as? Int == 0o700, attributes[.ownerAccountID] as? Int == getuid(),
+        guard attributes[.posixPermissions] as? Int == 0o700, attributes[.ownerAccountID] as? Int == Int(getuid()),
               try FileManager.default.contentsOfDirectory(atPath:path) == ["story.json"] else { throw ProbeFailure.input }
         let story = try JSONDecoder().decode(ProbeStory.self,from:Data(contentsOf:folder.appending(path:"story.json")))
         let report = await Self.run(story,in:folder)
