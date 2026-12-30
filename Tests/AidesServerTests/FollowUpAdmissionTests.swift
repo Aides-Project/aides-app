@@ -20,52 +20,35 @@ private extension ContinuityConversation {
 }
 
 struct FollowUpAdmissionTests {
-    @Test func aNewHistoryCeilingCannotAmendAnExistingApproval() async throws {
+    @Test(arguments: ["Tell me the code.", "Just the name from your previous answer."])
+    func wordsNeitherExpandNorReplaceTheApprovedSources(_ text: String) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let chat = ContinuityConversation(fixture: f)
         try await chat.reply("The first code was green.", answer: "Noted.")
         try await chat.reply("Now make the code blue.", answer: "Done.")
-        let active = try await chat.submit("Tell me the code.", peer: true)
+        let active = try await chat.submit(text, peer: true)
         let before = await f.service.store.snapshot()
         let original = try #require(before.context.requests[active.run.id])
-        #expect(original.followUpModes(in: before) == nil) // unrestricted ordinary task
-        for limit in ["The scope is our final exchange.", "只看我的消息。"] {
-            let change = try await chat.addition(active, .steer, limit)
-            await #expect(throws: (any Error).self) { try await chat.submit(change, peer: true) }
+        let frozen = try TaskBasis.fingerprint(original.basis)
+        let choices = try TaskBasis.fingerprint(original.selection)
+        let updates = ["The scope is our final exchange.", "只看我的消息。", "Also read the earlier records."]
+        for update in updates {
+            let addition = try await chat.addition(active, .steer, update)
+            _ = try await chat.submit(addition, peer: true)
         }
         let after = await f.service.store.snapshot()
-        #expect(after.context.requests[active.run.id]?.steering.sequence == 0)
-        #expect(after.runs.count == before.runs.count)
-        let allowed = try await chat.addition(active, .steer, "Please answer in blue ink.")
-        _ = try await chat.submit(allowed, peer:true)
-        let updated = await f.service.store.snapshot()
-        #expect(updated.context.requests[active.run.id]?.steering.sequence == 1)
-    }
-
-    @Test func adjacentFieldRejectsSteeringBeforeReceivingAnyText() async throws {
-        let f = try await OperationFixture()
-        defer { f.cleanup() }
-        let chat = ContinuityConversation(fixture: f)
-        _ = try await chat.reply("Name the mural.", answer: "Marigold.")
-        let active = try await chat.submit("Just the name from your previous answer.", peer: true)
-        let before = await f.service.store.snapshot()
-        let original = try #require(before.context.requests[active.run.id])
-        try #require(original.basis?.adjacentReplyDigest != nil)
-        #expect(original.followUpModes(in: before) == [.queue])
-        let change = try await chat.addition(active, .steer, "Also read the earlier records.")
-        await #expect(throws: (any Error).self) { try await chat.submit(change, peer: true) }
-        let after = await f.service.store.snapshot()
-        #expect(after.context.requests[active.run.id]?.followUps?.isEmpty != false)
-        #expect(after.context.requests[active.run.id]?.steering.sequence == 0)
-        #expect(after.runs.count == before.runs.count)
+        let pin = try #require(after.context.requests[active.run.id])
+        #expect(pin.steering.entries.map(\.text) == updates)
+        #expect(try TaskBasis.fingerprint(pin.basis) == frozen)
+        #expect(try TaskBasis.fingerprint(pin.selection) == choices)
+        #expect(after.runs.count == before.runs.count && after.context.calls.count == before.context.calls.count)
         let separate = try await chat.addition(active, .queue, "Write a fresh greeting.")
         _ = try await chat.submit(separate, peer: true)
         let queued = await f.service.store.snapshot()
-        #expect(queued.context.requests[active.run.id]?.steering.sequence == 0)
+        #expect(queued.context.requests[active.run.id]?.steering == pin.steering)
         let child = try #require(queued.context.requests.values.first(where: { $0.queuedAfter == active.run.id }))
-        #expect(child.basis?.adjacentReplyDigest == nil)
-        try await chat.complete(active, try await chat.plan(active), answer: "Marigold.")
+        #expect(child.steering.entries.isEmpty && child.taskID != active.run.id)
     }
 
     @Test(arguments: ["steer", "queue", "changed", "deleted", "ended"])

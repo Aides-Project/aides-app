@@ -21,7 +21,7 @@ extension AgentScaleTests {
     }
 
     @Test(arguments: PageAmendment.allCases)
-    func fittedPageFollowsEffectiveLimit(_ change: PageAmendment) async throws {
+    func everyAmendmentRetiresThePriorPage(_ change: PageAmendment) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         try await install(1, enabled: 1, perPackage: 1, on: f, paged: true)
@@ -37,7 +37,12 @@ extension AgentScaleTests {
             }
             state.revise()
         }
-        let claim = try await chat.submit("Read at most two rows from Catalog 0.")
+        let stateBefore = await live()
+        var selection = TurnSelection(revision: stateBefore.contextRevision ?? 0)
+        selection.modelID = f.model.id
+        selection.approved = [try #require(stateBefore.bindings?.first { $0.kind == .connector }?.id)]
+        selection.lookup = true
+        let claim = try await chat.submit("Read at most two rows from Catalog 0.", selection: selection)
         let initial = await live()
         let pin = try #require(initial.context.requests[claim.run.id])
         let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: initial)
@@ -52,9 +57,16 @@ extension AgentScaleTests {
         let saved = try session.evidence()
         let fitted = try session.plan(.reply, model: f.model)
         let wire = try fitted.input.reviewableText()
-        try #require(wire.contains("RET-11") && wire.contains("RET-22") && !wire.contains("RET-33"))
         let key = try #require(fitted.fittedReads?.reads.first?.fingerprint)
-        try #require((await live()).agentReceipts(claim.run.id).first?.1["actionKey"]?.text == key)
+        let receipt = try #require((await live()).agentReceipts(claim.run.id).first?.1)
+        try #require(receipt["actionKey"]?.text == key)
+        // This fixture has no declared scalar field. The only shared
+        // result is a count for the two rows actually read.
+        let preview = try #require(receipt["preview"]?.text)
+        let result = try ComponentJSONDocument.decode(Data(preview.utf8), path: "page")
+        #expect(result["count"]?.intValue == 2 && result["total"]?.intValue == 3)
+        #expect(result["items"] == nil && !wire.contains("RET-"))
+        #expect(fitted.fittedReads?.sequence == 0)
 
         for update in change.updates { try await f.sendFollowUp(to: claim, mode: .steer, update) }
         let state = await live()
@@ -64,32 +76,22 @@ extension AgentScaleTests {
         var restored = try await TurnSession(amended, latest: live, work: claim.run, model: f.model,
             registry: chat.registry, base: base, recovering: true, componentStore: store, componentHost: f.service.host)
         try await restored.restore(saved, latest: live)
-        let keep = change != .narrower && change != .narrowerThenWider
-
         // Rebuilding the same turn or restoring its checkpoint must agree.
-        // No later update can raise the original ceiling or revive a withdrawn page.
+        // The original receipt is bound to the prior instruction sequence.
         for var current in [session, restored] {
             let reply = try current.plan(.reply, model: f.model).incorporating(latest, model: f.model)
             let text = try reply.input.reviewableText()
-            #expect(text.contains("RET-11") == keep && text.contains("RET-22") == keep)
-            #expect(!text.contains("RET-33"))
-            #expect(reply.fittedReads?.reads.first?.fingerprint == (keep ? key : nil))
+            #expect(!text.contains("RET-") && !text.contains(preview))
+            #expect(reply.fittedReads == nil && reply.input.userUpdates == change.updates)
             try DispatchPolicy(claim: claim, model: f.model, plan: reply, registry: chat.registry).validate(state)
             _ = try current.plan(.lookup, model: f.model)
             let active = try #require(current.offers.first { $0.op == "read_operation" })
             await #expect(throws: LookupFailure.self) {
-                try await current.evaluate(read(active.handle, keep ? 3 : 2), latest: live)
+                try await current.evaluate(read(active.handle, 2), latest: live)
             }
         }
         #expect((await live()).agentReceipts(claim.run.id).count == 1)
 
-        // The pre-fitted answer must apply the same intersection to the same receipt.
-        if keep {
-            let amendedPlan = try fitted.incorporating(latest, model: f.model)
-            #expect(try amendedPlan.input.reviewableText().contains("RET-22"))
-            try DispatchPolicy(claim: claim, model: f.model, plan: amendedPlan, registry: chat.registry).validate(state)
-        } else {
-            #expect(throws: ApprovalExpired.self) { try fitted.incorporating(latest, model: f.model) }
-        }
+        #expect(throws: ApprovalExpired.self) { try fitted.incorporating(latest, model: f.model) }
     }
 }

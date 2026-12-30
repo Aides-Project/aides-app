@@ -14,14 +14,18 @@ struct SteeringPreviewTests {
         let library = try await ReviewTestLibrary(root: f.root, store: store)
         let model = try #require(await store.snapshot().app.models.first { $0.kind == .mlx && $0.canRun })
         let goal = "Write an invitation for four guests."
-        let update = "Correction: invite seven guests instead."
+        let update: String = switch scenario {
+        case "question": "Side question: How long is an hour?"
+        case "progress": "目前到哪一步了？"
+        default: "Correction: invite seven guests instead."
+        }
         let input = NewMessage(text: goal, modelID: model.id, approveCloud: false,
             cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
             toolkitResourceID: nil, toolkitMailAccountID: nil, requestID: UUID())
         _ = try await f.service.message(in: f.chat.id, input: input, deviceID: f.owner)
         let claim = try #require(try await store.claimQueuedReply())
         let notifications = f.service.jobs.notifications
-        let replaces = ["correction", "earlyEnd", "beforeText", "limitRace", "missingUsage", "stop"].contains(scenario)
+        let replaces = scenario != "queue"
         let steps = Mutex(0)
         @Sendable func preview() async throws -> ReplyPreview {
             let current = try await notifications.preview(after: UUID(), byteCount: 0)
@@ -48,12 +52,7 @@ struct SteeringPreviewTests {
                     await emit("Welcome, ")
                     let before = try await preview()
                     #expect(before.text == "Welcome, ")
-                    let text: String = switch scenario {
-                    case "question": "Side question: How long is an hour?"
-                    case "progress": "目前到哪一步了？"
-                    default: update
-                    }
-                    let receipt = try await f.sendFollowUp(to: claim, mode: scenario == "queue" ? .queue : .steer, text)
+                    let receipt = try await f.sendFollowUp(to: claim, mode: scenario == "queue" ? .queue : .steer, update)
                     let accepted = try await preview()
                     await emit("four guests!")
                     let late = try await preview()
@@ -81,10 +80,6 @@ struct SteeringPreviewTests {
                         #expect(late.attemptID == before.attemptID && late.text == "Welcome, four guests!")
                     }
                     output = "Welcome, four guests!"
-                } else if scenario == "question" {
-                    #expect(request.localDraft == nil)
-                    #expect(request.context.currentMessage.text == "How long is an hour?")
-                    output = "Sixty minutes."
                 } else {
                     #expect(replaces && request.context.userUpdates == [update])
                     let applied = await store.snapshot().chatState(for: f.peer).chatFollowUps.first
@@ -121,7 +116,7 @@ struct SteeringPreviewTests {
             return
         }
         try #require(result == .completed)
-        let expected = replaces || scenario == "question" ? 2 : 1
+        let expected = replaces ? 2 : 1
         #expect(steps.withLock { $0 } == expected && calls.count == expected)
         #expect(calls.allSatisfy { $0.receivedAt != nil })
         #expect(answer?.text == (replaces ? "Welcome, seven guests!" : "Welcome, four guests!"))

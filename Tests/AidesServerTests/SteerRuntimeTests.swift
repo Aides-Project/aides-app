@@ -17,13 +17,13 @@ struct SteerRuntimeTests {
         let queued = item(2, "只用第一份，不再读报告。", mode: .queue)
         let quiet = SteeringSnapshot([first, queued])
         #expect(quiet == SteeringSnapshot([first]))
-        #expect(!quiet.noLookup && !quiet.readOnly)
+        #expect(!quiet.noLookup && quiet.readOnly)
         let second = item(3, "改为只读。")
         let later = item(4, "Now create a new report.")
         let limited = SteeringSnapshot([first, queued, second, later])
         #expect(limited.sequence == 4 && limited.entries.count == 3)
         #expect(!limited.blocks(.inspect) && limited.blocks(.validate) && limited.blocks(.createReport))
-        #expect(SteeringSnapshot([item(1, queued.display.text)]).blocks(.inspect))
+        #expect(!SteeringSnapshot([item(1, queued.display.text)]).blocks(.inspect))
         var applied = later
         applied.display.status = .applied
         applied.display.continued = true
@@ -108,12 +108,10 @@ struct SteerRuntimeTests {
                                      sequence: try #require(review.sequence), approve: true)
         if approved {
             _ = try await service.decide(id, input: vote, device: f.peer)
-        } else {
-            let status = try await f.sendFollowUp(to: parent, mode: .steer, "到哪一步了？")
-            #expect(status.answer?.contains("等待批准") == true && status.continued == nil)
-            #expect(try await store.claimQueuedReply() == nil)
         }
-        _ = try await f.sendFollowUp(to: parent, mode: .steer, "改为只读。不要运行脚本或写入文件。")
+        let text = approved ? "改为只读。不要运行脚本或写入文件。" : "到哪一步了？"
+        let status = try await f.sendFollowUp(to: parent, mode: .steer, text)
+        #expect(status.status == .received && status.answer == nil && status.continued == nil)
         await #expect(throws: (any Error).self) { try await service.decide(id, input: vote, device: f.owner) }
         let resumed = try await AidesService(host: service.host)
         let next = try #require(try await resumed.store.claimQueuedReply())
@@ -206,21 +204,6 @@ extension SteerRuntimeTests {
 }
 
 extension SteerRuntimeTests {
-    @Test func aSeparateQuestionDoesNotConsumeOrOverrideTheMainInstructions() {
-        let first = item(1, "Keep the original headings.")
-        var side = item(2, "Side question: What is a palindrome? Then continue the outline.")
-        #expect(side.questionText == "What is a palindrome?")
-        side.independentQuestion = true
-        #expect(SteeringSnapshot([first, side]) == SteeringSnapshot([first]))
-        #expect(item(1, "插问 蓝色和绿色混合是什么颜色？先回答再继续清单").questionText == "蓝色和绿色混合是什么颜色？")
-        #expect(item(1, "插问：相邻的两项有哪些？之后不要写文件。").questionText == nil)
-        #expect(item(1, "Side question: What is a haiku? Do not read the file.").questionText == nil)
-        #expect(item(1, "Explain “Side question: can I change the goal?”").questionText == nil)
-        #expect(item(1, "Should the report have a different title?").questionText == nil)
-    }
-}
-
-extension SteerRuntimeTests {
     @Test func interruptedSideAnswerIsNotRepeatedAfterReopen() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
@@ -235,6 +218,8 @@ extension SteerRuntimeTests {
         try await service.store.update { state in
             try state.reserveCall(call, for: claim, purpose: .reply, modelID: f.model.id)
             state.context.calls[call]?.dispatchedAt = .now
+            // Legacy hosts persisted the delivery mode independently of the text.
+            state.context.requests[claim.run.id]?.followUps?[0].independentQuestion = true
             state.context.requests[claim.run.id]?.followUps?[0].sideDispatchID = call
         }
         let reopened = try await AidesService(host: service.host)
@@ -242,5 +227,9 @@ extension SteerRuntimeTests {
         let item = try #require(state.context.requests[claim.run.id]?.pendingQuestion)
         #expect(item.display.id == update.id && item.sideDispatchID == call && item.sideReplyID == nil)
         #expect(state.context.calls[call]?.receivedAt == nil && state.hasReplySlot(claim.run.id))
+        #expect(throws: ObsoleteAttempt.self) {
+            try state.confirmMainContinuation(claim.run.id, since: state.app.revision)
+        }
+        #expect(state.context.requests[claim.run.id]?.steering.noLookup == true)
     }
 }

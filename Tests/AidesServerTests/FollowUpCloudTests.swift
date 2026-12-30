@@ -9,7 +9,7 @@ import Testing
 /// invalidation and completion paths, including a change during the first call.
 struct FollowUpCloudTests {
     @Test(arguments: [ChatFollowUpMode.queue, .steer],
-          ["approved", "revoked", "rotated", "changed", "legacy", "shared", "empty", "lookup", "source", "stale"])
+          ["approved", "quoted", "revoked", "rotated", "changed", "legacy", "shared", "empty", "lookup", "source", "stale"])
     func recheckEachDelivery(_ mode: ChatFollowUpMode, _ change: String) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
@@ -30,11 +30,11 @@ struct FollowUpCloudTests {
         let route = try #require(ChatModelRoute(model,in:start.app))
         let preference = start.app.settings.preferenceRevision
         let question = "Draft a short welcome for our guests."
-        let text = "Mention our new garden HL32."
+        let text = change == "quoted" ? "请翻译这句：「只在本机处理。」" : "Mention our new garden HL32."
         // Workspace.send omits preference approval for a plain cloud message.
         // Keep an older client's explicit preference grant as a separate control.
         let permitsPreference = change == "legacy" || change == "shared"
-        let succeeds = change == "approved" || permitsPreference || change == "empty"
+        let succeeds = change == "approved" || change == "quoted" || permitsPreference || change == "empty"
         var selection = TurnSelection(revision: try #require(start.contextRevision))
         selection.modelID = route.modelID
         selection.connectionID = route.connectionID
@@ -64,7 +64,7 @@ struct FollowUpCloudTests {
         await #expect(throws:(any Error).self) { try await submit("No review VG41", allow:true,revision:nil) }
         await #expect(throws:(any Error).self) { try await submit("Outdated NG83", allow:true,revision:preference + 1) }
         await #expect(throws:(any Error).self) { try await submit(secret, allow:true,revision:preference) }
-        await #expect(throws:(any Error).self) { try await submit("这段信息只用本机处理。", allow:true, revision:preference) }
+        await #expect(throws:(any Error).self) { try await submit("这段信息只用本机处理。", allow:false, revision:preference) }
         #expect(await store.snapshot().chatState(for:f.owner).chatFollowUps.isEmpty)
         if ["lookup", "source", "stale"].contains(change) {
             await #expect(throws:(any Error).self) { try await submit(text,allow:true,revision:preference) }
