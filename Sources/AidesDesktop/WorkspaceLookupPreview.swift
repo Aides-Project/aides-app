@@ -169,7 +169,7 @@ extension WorkspaceLookup {
         let prefix = item.id.uuidString.prefix(8)
         let code = others.contains { $0.id.uuidString.hasPrefix(prefix) } ? item.id.uuidString : String(prefix)
         if let last = item.messages.last?.createdAt {
-            let stamp = last.formatted(date: .abbreviated, time: .shortened)
+            let stamp = last.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, locale: L10n.locale))
             return ccText("\(title), last message \(stamp) (\(code))", "\(title)，最后一条消息 \(stamp)（\(code)）")
         }
         return "\(title) (\(code))"

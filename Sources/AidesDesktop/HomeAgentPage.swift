@@ -139,6 +139,7 @@ struct HomeAgentPage: View {
 
     private func page(_ snapshot: HomeAgentSnapshot) -> some View {
         let conversation = reading.conversation(in: snapshot)
+        let nextPage = reading.history || reading.managing ? nil : conversation.flatMap { snapshot.nextTaskPage($0.id) }
         let admitted = Set(order ?? snapshot.items.map(\.id))
         let pending = snapshot.items.filter { !admitted.contains($0.id) }.count
         let shape = checking ? settled : LayoutState(
@@ -183,10 +184,11 @@ struct HomeAgentPage: View {
                     readingBelowTop = below
                 }
                 .mask {
-                    // The last item rests above the fade thanks to the 24 pt bottom inset.
+                    // The fixed next-page button already separates a task list
+                    // from the editor. Keep the row just above it fully opaque.
                     VStack(spacing: 0) {
                         Color.black
-                        if shortWindow && !reduceTransparency && !palette.increased {
+                        if nextPage == nil && shortWindow && !reduceTransparency && !palette.increased {
                             LinearGradient(colors: [.black, .black.opacity(0.08), .clear],
                                            startPoint: .top, endPoint: .bottom)
                                 .frame(height: 24)
@@ -211,7 +213,7 @@ struct HomeAgentPage: View {
                     .frame(maxWidth: 736)
                     .padding(.horizontal, 28)
                     .disabled(checking || covered || sending)
-                } else if let thread = conversation?.id, let query = snapshot.nextTaskPage(thread) {
+                } else if let thread = conversation?.id, let query = nextPage {
                     let lease = session
                     let id = snapshot.workspaceID
                     Button(L10n.text("View next page")) {
