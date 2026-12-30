@@ -174,6 +174,7 @@ extension TurnSelection {
     }
 
     mutating func useOnlyMaterial(_ on: Bool) {
+        guard handoffChatID == nil else { return }
         selectedOnly = on ? true : nil
         guard on else { return }
         messageOnly = nil
@@ -183,7 +184,6 @@ extension TurnSelection {
         reference = nil
         record = nil
         approveRecord = nil
-        handoffChatID = nil
         reviewedInterval = nil
         let files = (workspaceSources ?? []).filter { $0.kind == .document || $0.kind == .file }
         workspaceSources = files.isEmpty ? nil : files
@@ -329,7 +329,9 @@ struct ChatTurnBar: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             if let selection {
-                if valid, let items = sources.options?.items {
+                if let destination = selection.handoffChatID {
+                    unavailableRequest(selection, destination: destination)
+                } else if valid, let items = sources.options?.items {
                     chips(selection, items: items)
                     if sharedConfirmed && selection.subagents == true {
                         Text(ccText("Full-message sharing is allowed for this turn. You can change it in Sources.",
@@ -457,6 +459,28 @@ struct ChatTurnBar: View {
         }
     }
 
+    private func unavailableRequest(_ selection: TurnSelection, destination: UUID) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if let source = selection.workspaceSources?.first, source.workspace == workspace.currentWorkspaceID {
+                let chats = WorkspaceLookup.destinations(for: source, from: target?.area, in: workspace.state)
+                if let chat = chats.first(where: { $0.id == destination }) {
+                    Text(verbatim: WorkspaceLookup.destinationTitle(chat, in: chats))
+                }
+            }
+            Text(verbatim: WorkspaceLookup.unavailableRequest)
+                .fixedSize(horizontal: false, vertical: true)
+                .foregroundStyle(DesktopWarning())
+            Button(ccText("Remove change request", "移除更改请求")) {
+                guard var current = workspace.turnSelections[chat.id],
+                      ChatReviewBaseline(selection).matches(current) else { return }
+                current.removeLegacyHandoff()
+                workspace.turnSelections[chat.id] = current.hasChoices ? current : nil
+            }
+            .accessibilityIdentifier("workspace-remove-change-request")
+        }
+        .desktopUIFont(.callout)
+    }
+
     private func invalidSourceMessage(_ selection: TurnSelection) -> String {
         if selection.subagents == true, scoped, let target, let options = sources.options,
            !target.supportsSubagents(in: options) { return ChatSubagentConsent.unavailable }
@@ -516,11 +540,6 @@ struct ChatTurnBar: View {
                         Label(label, systemImage: "quote.bubble")
                             .lineLimit(1).frame(maxWidth: 220)
                     }.help(label)
-                    if let targetID = selection.handoffChatID,
-                       let destination = workspace.state.chats.first(where: { $0.id == targetID }) {
-                        Label(chatTitle(destination), systemImage: "arrow.right")
-                            .lineLimit(1).frame(maxWidth: 150).help(chatTitle(destination))
-                    }
                     Button {
                         var next = selection
                         next.removeWorkspaceSource(source)

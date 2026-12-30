@@ -415,7 +415,7 @@ struct ChatContextPicker: View {
                                 }
                                 ForEach(ordered ?? sources, id: \.self) { source in
                                     WorkspaceLookupReference(workspace: workspace, source: source, chat: chat,
-                                                             targetID: selection.handoffChatID, chronological: ordered) {
+                                                             chronological: ordered) {
                                         selection.removeWorkspaceSource(source)
                                     }
                                 }
@@ -596,6 +596,10 @@ struct ChatContextPicker: View {
                 }
                 selection = target.initialSelection(payload.revision)
                 if let old = previous {
+                    if old.handoffChatID != nil {
+                        error = WorkspaceLookup.unavailableRequest
+                        return
+                    }
                     if let grant = old.chatBrowse, browseOffer(payload) != grant.offer {
                         error = ChatAgentToolReview.changed
                         return
@@ -618,7 +622,7 @@ struct ChatContextPicker: View {
                        WorkspaceLookup.available(old, from: target.area, in: workspace.state) {
                         selection = old
                     } else {
-                        error = old.workspaceSources != nil || old.handoffChatID != nil
+                        error = old.workspaceSources != nil
                             ? L10n.text("Clear this workspace reference and search again.")
                             : L10n.text("Clear the previous selection before choosing sources again.")
                         return

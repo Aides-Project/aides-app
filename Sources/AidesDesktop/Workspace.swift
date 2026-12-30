@@ -1457,6 +1457,11 @@ final class Workspace {
         } else if input.selection?.stagesHostTools == true {
             throw ServerError.response(status: 409, message: ChatAgentToolReview.changed)
         }
+        // A readback or options refresh above may have yielded to another window.
+        guard input.selection?.handoffChatID == nil, turnSelections[source]?.handoffChatID == nil,
+              turnSelections[id]?.handoffChatID == nil else {
+            throw ServerError.response(status: 409, message: WorkspaceLookup.unavailableRequest)
+        }
         let needsReceipt = comparison != nil || whole != nil || shared != nil || agentTools != nil
         pendingSends[id] = PendingSend(attempt: attempt, comparison: needsReceipt,
             retainedDraftDigest: comparison?.hasWithheld == true ? comparison?.originalDigest : nil,
@@ -1722,6 +1727,10 @@ final class Workspace {
             let thisMacOnly = approval?.thisMacOnly == true
             try checkProcessing(route: route, thisMacOnly: thisMacOnly)
             let staged = turnSelections[source]
+            guard staged?.handoffChatID == nil, turnSelections[chatID]?.handoffChatID == nil,
+                  approval?.whole?.choice.handoffChatID == nil else {
+                throw ServerError.response(status: 409, message: WorkspaceLookup.unavailableRequest)
+            }
             let comparison = approval?.comparison
             let whole = approval?.whole
             let shared = approval?.shared
