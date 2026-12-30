@@ -25,7 +25,7 @@ struct TrustedReplyProjection: Sendable {
         owner = claim.owner
         offer = plan.presentationOffer
         chinese = plan.presentationOffer?.chinese ??
-            (plan.input.currentMessage.text.range(of: #"\p{Han}"#, options: .regularExpression) != nil)
+            (state.context.requests[owner.taskID]?.componentLocale?.lowercased().hasPrefix("zh") == true)
         guard plan.purpose == .reply, !plan.dependencies.mail, state.matchesReplyPhotos(claim, plan),
               plan.dependencies.taskID == owner.taskID, plan.dependencies.attemptID == owner.attemptID,
               let request = state.context.requests[owner.taskID], request.origin == claim.origin,

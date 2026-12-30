@@ -85,7 +85,7 @@ extension ServerState {
         trace.approved = !model.kind.isLocal
         try dependencies.fit(input, trace: &trace)
         var plan = ContextPlan(purpose: .reply, input: input, trace: trace, dependencies: dependencies)
-        try plan.offerCanvasRevision(for: model)
+        try plan.offerCanvasRevision(for: model, locale: pin.componentLocale)
         return plan
     }
 

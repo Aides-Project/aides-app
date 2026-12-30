@@ -110,7 +110,7 @@ struct ObservationReplyTests {
         let blockChart = try #require(blocks.first { $0.kind == "chart" })
         if [.missingValue, .invalidOffset, .forgedPoint].contains(scenario) {
             #expect(blockChart.artifact == nil && state.artifacts.isEmpty)
-            #expect(blockChart.fallback.contains(scenario == .invalidOffset ? "所选 CSV" : "selected CSV"))
+            #expect(blockChart.fallback.contains("selected CSV"))
             return
         }
         let record = try #require(state.artifacts.values.first)

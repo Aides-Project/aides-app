@@ -69,7 +69,7 @@ struct PreparedReply: Sendable {
     /// the model's source-derived summary as a surviving plain-text answer.
     func validatedText(claim: ClaimedReply, trace: ContextTrace, state: ServerState) -> String {
         guard let projection, !projection.isCurrent(claim: claim, trace: trace, state: state) else { return text }
-        return text.range(of: #"\p{Han}"#, options: .regularExpression) != nil
+        return state.context.requests[claim.run.id]?.componentLocale?.lowercased().hasPrefix("zh") == true
             ? "来源已不可用，请重新选择。" : "The source is unavailable. Select it again."
     }
 
@@ -278,7 +278,7 @@ extension ServerState {
                    body.allSatisfy({ $0.kind == "markdown" || $0.kind == "canvas" }) { return nil }
                 body = body.map { block in
                     guard let ref = block.artifact, unavailable.contains(ref) else { return block }
-                    let chinese = text.range(of: #"\p{Han}"#, options: .regularExpression) != nil
+                    let chinese = context.requests[id]?.componentLocale?.lowercased().hasPrefix("zh") == true
                     return MessageBlock(id: block.id, kind: "fallback",
                                         fallback: chinese ? "此内容已不可用。" : "This item is unavailable.")
                 }
