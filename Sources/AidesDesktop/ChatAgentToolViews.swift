@@ -15,6 +15,16 @@ private enum ToolNotice {
                "模型可使用此账户的完整权限运行命令、读取敏感文件、修改或删除数据。即使关闭网页浏览，终端仍可联网。")
     }
 
+    static var offline: String {
+        ccText("A local model can use this Mac’s terminal. If you require no network access, full terminal access is unavailable.",
+               "本机模型可使用这台 Mac 的终端。如果要求禁止联网，就不能启用完整终端。")
+    }
+
+    static var budget: String {
+        ccText("A direct reply uses one model request. The model may take up to 6 tool steps and 7 requests in total, including the reply. Local review is separate.",
+               "直接回复只需 1 次模型请求。模型最多可使用工具 6 步，含最终答复共计最多 7 次模型请求。本机复核另计。")
+    }
+
     static var both: String {
         ccText("After visiting the web, each terminal command or input needs your approval. After using the terminal, each web request needs your approval.",
                "访问网页或搜索后，每条终端命令或输入都要再经你确认。使用终端后，每次网页请求也要单独确认。")
@@ -73,6 +83,10 @@ struct ChatAgentToolSection: View {
             Text(verbatim: ToolNotice.shell)
                 .desktopUIFont(.caption).foregroundStyle(DesktopWarning())
                 .fixedSize(horizontal: false, vertical: true)
+            if terminal {
+                Text(verbatim: ToolNotice.offline).desktopUIFont(.caption)
+                    .foregroundStyle(DesktopSecondary()).fixedSize(horizontal: false, vertical: true)
+            }
             if !compatible {
                 Text(verbatim: ChatAgentToolReview.incompatible)
                     .desktopUIFont(.caption).fixedSize(horizontal: false, vertical: true)
@@ -97,32 +111,35 @@ struct ChatAgentToolReviewSheet: View {
         VStack(alignment: .leading, spacing: 12) {
             Text(verbatim: ccText("Allow for this message", "本次允许") + " · " + review.tools.desktopLabel)
                 .desktopUIFont(.headline).fixedSize(horizontal: false, vertical: true)
-            VStack(alignment: .leading, spacing: 6) {
-                Text(verbatim: ccText("This Mac", "这台 Mac") + " · " + review.host + " · " + review.tools.offer.account)
-                Text(verbatim: review.recipient)
-                Text(verbatim: ToolNotice.results(terminal: review.tools.terminal, cloud: !review.target.route.kind.isLocal))
-                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
-                if review.tools.web {
-                    Text(verbatim: ToolNotice.search(review.tools.offer)).desktopUIFont(.callout)
-                }
-                if review.tools.terminal {
-                    Text(verbatim: ToolNotice.shell).desktopUIFont(.callout, weight: .medium)
-                        .foregroundStyle(DesktopWarning())
-                }
-                if review.tools.web && review.tools.terminal {
-                    Text(verbatim: ToolNotice.both).desktopUIFont(.callout)
-                }
-            }
-            .fixedSize(horizontal: false, vertical: true)
-            Text(verbatim: ccText("Message", "本条消息")).desktopUIFont(.callout, weight: .semibold)
             ScrollView {
-                Text(verbatim: review.original.trimmed).desktopContentFont()
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("chat-agent-tool-message")
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(verbatim: ccText("This Mac", "这台 Mac") + " · " + review.host + " · " + review.tools.offer.account)
+                    Text(verbatim: review.recipient)
+                    Text(verbatim: ToolNotice.results(terminal: review.tools.terminal, cloud: !review.target.route.kind.isLocal))
+                        .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                    if review.tools.web {
+                        Text(verbatim: ToolNotice.search(review.tools.offer)).desktopUIFont(.callout)
+                    }
+                    if review.tools.terminal {
+                        Text(verbatim: ToolNotice.shell).desktopUIFont(.callout, weight: .medium)
+                            .foregroundStyle(DesktopWarning())
+                        Text(verbatim: ToolNotice.offline).desktopUIFont(.callout)
+                    }
+                    if review.tools.web && review.tools.terminal {
+                        Text(verbatim: ToolNotice.both).desktopUIFont(.callout)
+                    }
+                    Text(verbatim: ToolNotice.budget)
+                        .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                    Text(verbatim: ccText("Message", "本条消息")).desktopUIFont(.callout, weight: .semibold)
+                    Text(verbatim: review.original.trimmed).desktopContentFont()
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .textSelection(.enabled)
+                        .padding(8)
+                        .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
+                        .accessibilityIdentifier("chat-agent-tool-message")
+                }
+                .fixedSize(horizontal: false, vertical: true)
             }
-            .frame(minHeight: 64).padding(8)
-            .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
             Text(verbatim: current ? ToolNotice.stop : ChatAgentToolReview.changed)
                 .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
                 .fixedSize(horizontal: false, vertical: true)
