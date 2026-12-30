@@ -100,6 +100,7 @@ extension ServerState {
         let proposal = PresentationProposal.parse(result.output.text, offer: offer)
         var issue: CanvasReplyIssue?
         if offer?.kinds.contains("canvas") == true, ChatProjection.available,
+           offer?.allowsTextPreview != true || proposal.blocks.contains(where: { $0.kind == "canvas" }),
            (try? claim.index(in: self)) != nil {
             issue = try await CanvasReplyIssue.check(proposal, compile: compile)
         }

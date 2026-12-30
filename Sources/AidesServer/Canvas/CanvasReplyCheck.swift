@@ -52,14 +52,4 @@ enum CanvasReplyIssue: Equatable, Sendable {
                 : "Static preview only. The workspace host could not complete the isolated syntax check. The canvas is unverified and has not run."
         }
     }
-
-    var repairInstructions: String? {
-        let reason: String
-        switch self {
-        case .syntax: reason = "payload.script failed JavaScript syntax checking. Use simple statements, balanced quotes and braces, and return {state}."
-        case .structure(let field): reason = "The field \(field) was missing or invalid. Follow the exact schema and field types."
-        case .unavailable: return nil
-        }
-        return "Correction: \(reason) Regenerate one complete canvas for the original request. Continue the prefilled summary without repeating the header. No explanation or fences."
-    }
 }

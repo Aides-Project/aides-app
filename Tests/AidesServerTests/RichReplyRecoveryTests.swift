@@ -58,7 +58,7 @@ struct RichReplyRecoveryTests {
                     throw CancellationError()
                 }
                 await emit(String(header.prefix(4)))
-                await emit(String(header.dropFirst()) + "\n")
+                await emit(String(header.dropFirst(4)) + "\n")
                 let body = #"{"summary":"x = 2","blocks":[{"kind":"math","text":"x=2"}]}"#
                 await emit(body)
                 let poll = try await notifications.preview(after: UUID(), byteCount: 0)

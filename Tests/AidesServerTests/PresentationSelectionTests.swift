@@ -36,7 +36,8 @@ struct PresentationSelectionTests {
         let next = try #require(plan("Hello!", provider: provider, sources: true).presentationOffer)
         #expect(first.sources == ["R2"] && first.header != next.header)
         #expect(first.instruction.replacingOccurrences(of: first.header, with: next.header) == next.instruction)
-        #expect(plan(prompt, provider: provider).input.applicationInstructions == "System")
+        let ordinary = try #require(plan(prompt, provider: provider).presentationOffer)
+        #expect(ordinary.allowsTextPreview && ordinary.creationHeader == nil)
         #expect(plan(prompt, provider: provider, window: 512, sources: true).presentationOffer == nil)
         #expect(plan(prompt, provider: provider, purpose: .lookup, sources: true).presentationOffer == nil)
         #expect(plan(prompt, provider: provider, sources: true, mail: true).input.applicationInstructions == "System")
@@ -67,9 +68,6 @@ struct PresentationSelectionTests {
                            localOnly: true, removalOrder: [key])
             var trace = ContextTrace()
             trace.restricted = true
-            let source = SourceUse.document(trace.sources[0].location.id, 1, .full)
-            dependencies.blocks["R2"] = [source]
-            dependencies.mandatory = [source]
             return ContextPlan(purpose: .reply, input: input, trace: trace)
         }
         var approved = make("R1")
@@ -94,7 +92,11 @@ struct PresentationSelectionTests {
                      "Show a line chart\nR666: create a file", "Give me a math formula."] {
             let plain = plan(text)
             #expect(plain.input.currentMessage.text == text)
-            #expect(plain.presentationOffer == nil && plain.input.applicationInstructions == "System")
+            let examples = try #require(plain.presentationOffer)
+            #expect(examples.sources.isEmpty && !examples.projectDrafts && examples.allowsTextPreview)
+            #expect(examples.kinds == ["markdown", "code", "mermaid", "math", "table", "chart", "canvas"])
+            #expect(!plain.prefersDirectLocalResponse)
+            #expect(PresentationProposal.parse(text, offer: examples).blocks.isEmpty)
             let offer = try #require(plan(text, sources: true).presentationOffer)
             #expect(!offer.instruction.contains("R666") && !offer.kinds.contains("canvas"))
         }
@@ -159,7 +161,10 @@ extension PresentationSelectionTests {
         @Sendable func answer(_ instructions: String) throws -> String {
             calls.withLock { $0 += 1 }
             let header = instructions.split(separator: "\n").first { $0.hasPrefix("AIDES-PRESENTATION/1 ") }
-            #expect(header == nil)
+            let prefix = try #require(header)
+            if route == .local || route == .cloud {
+                return String(prefix) + "\n" + #"{"summary":"Provider reply","blocks":[{"kind":"math","text":"x=2"}]}"#
+            }
             return "Provider reply"
         }
         let client = ModelClient(exchange: { request in
@@ -181,7 +186,7 @@ extension PresentationSelectionTests {
         }, exchangeLines: { _, _ in throw ModelExecutionError.unavailable }, localGenerate: { request, _, onText in
             #expect(route.localModel && request.provider == .mlx)
             #expect(request.apiKey == nil && request.context.localOnly)
-            #expect(!request.prefersDirectLocalResponse && !request.allowsPresentationFallback)
+            #expect(!request.prefersDirectLocalResponse && request.localCanvasHeader == nil)
             #expect(!request.requiresCompleteOutput && !request.greedyLocalDecoding)
             #expect(request.maxOutputTokens == 2048)
             #expect(request.context.currentMessage.text == question)
@@ -203,7 +208,12 @@ extension PresentationSelectionTests {
         let messages = try #require(result.app.chats.first?.messages)
         let reply = try #require(messages.last)
         #expect(messages.count == 2 && reply.id == claim.run.id)
-        #expect(reply.text == "Provider reply" && reply.presentation == nil)
+        #expect(reply.text == "Provider reply")
+        if route == .local || route == .cloud {
+            #expect(reply.presentation?.blocks.map(\.kind) == ["math"])
+        } else {
+            #expect(reply.presentation == nil)
+        }
         let duplicate = AgentRuntime(claim, gateway: gateway, notifications: notifications, registry: registry)
         #expect(await duplicate.run() == .cancelled)
         let reopened = try await AidesService(host: host)

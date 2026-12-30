@@ -29,8 +29,8 @@ struct GeographyReplyTests {
         var plan = try turn.plan(.reply, model: fixture.model)
         plan.selectPresentation(for: fixture.model)
         if scenario == .missingSource {
-            #expect(plan.presentationOffer == nil)
-            #expect(!plan.input.applicationInstructions.contains("AIDES-PRESENTATION"))
+            #expect(plan.presentationOffer?.sources.isEmpty != false)
+            #expect(plan.presentationOffer?.kinds.contains("file") != true)
             return
         }
         let offer = try #require(plan.presentationOffer)

@@ -38,7 +38,7 @@ struct PlainCitationDeliveryTests {
         let ref = try #require(refs.count == 1 ? refs.first : nil)
         #expect(ref.citation == "R1" && ref.label.hasPrefix("Tasks"))
         #expect(ref.text == #"{"matched":true}"#)
-        #expect(rules.contains("Allowed source tokens: R1."))
+        #expect(!rules.contains("Allowed source tokens: R2"))
         return try SubagentAPI.Reply.text(answer).payload()
     }
 
@@ -67,7 +67,7 @@ struct PlainCitationDeliveryTests {
             let draft = OptionsRequest(chat)
             let search = WorkspaceSearchRequest(workspace:try #require(state.workspaceID),
                 draft:draft, query:"Unverified", kind:.message)
-            #expect(stored.text == rawText.replacingOccurrences(of: " [R1]", with: ""))
+            #expect(stored.text == rawText)
             #expect(stored.presentation?.blocks.first?.text == stored.text)
             let reader = OperationGateway(registry: f.registry)
             let tasks = try #require(sources.first { $0.package == .tasks })

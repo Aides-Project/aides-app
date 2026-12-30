@@ -13,7 +13,7 @@ struct VerifiedCSVSumTests {
         var turn = try await f.session()
         var plan = try turn.plan(.reply, model: f.model)
         plan.selectPresentation(for: f.model)
-        #expect(plan.presentationOffer == nil)
+        #expect(plan.presentationOffer?.sources.isEmpty != false)
         #expect(f.audit.opened.isEmpty)
     }
 
