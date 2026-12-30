@@ -47,11 +47,10 @@ struct ChatSubagentConsentTests {
         let toggle = ChatSubagentConsent(selection: state.binding, compatible: true, local: local,
                                         supported: route.supportsSubagents(in: options))
         #expect(!toggle.consent.wrappedValue && !state.value.lookup)
-        if !local {
-            toggle.consent.wrappedValue = true
-            #expect(before.matches(state.value))
-            state.value.lookup = true
-        }
+        toggle.consent.wrappedValue = true
+        #expect(before.matches(state.value))
+        state.value.setLookup(true)
+        #expect(state.value.lookup && !toggle.consent.wrappedValue)
         let initial = ChatReviewBaseline(state.value)
         toggle.consent.wrappedValue = true
         #expect(toggle.consent.wrappedValue && state.value.lookup && state.value.subagents == true)
@@ -64,18 +63,23 @@ struct ChatSubagentConsentTests {
         #expect(!route.accepts(invalid, in: options))
         toggle.consent.wrappedValue = false
         #expect(initial.matches(state.value))
-        #expect(state.value.lookup == !local)
+        #expect(state.value.lookup)
         #expect(route.accepts(state.value, in: ContextOptions(revision: 4, items: [file])))
         toggle.consent.wrappedValue = true
         state.value.remove(file.id)
-        #expect(!toggle.consent.wrappedValue && state.value.lookup == !local)
+        #expect(!toggle.consent.wrappedValue && state.value.lookup && state.value.hasChoices)
+        toggle.consent.wrappedValue = true
         if local {
-            #expect(!state.value.hasChoices)
-            toggle.consent.wrappedValue = true
             state.value.includeLocal(file)
-            #expect(!state.value.lookup && state.value.subagents == nil)
-            #expect(before.matches(state.value))
+            #expect(state.value.lookup && state.value.subagents == nil)
+            #expect(initial.matches(state.value))
+            toggle.consent.wrappedValue = true
         }
+        #expect(toggle.consent.wrappedValue)
+        state.value.setLookup(false)
+        #expect(!toggle.consent.wrappedValue && !state.value.lookup)
+        state.value.setLookup(true)
+        #expect(!toggle.consent.wrappedValue && state.value.lookup)
     }
 
     @Test(arguments: [false, true])
@@ -84,7 +88,7 @@ struct ChatSubagentConsentTests {
         let route = try target(workspace, local: local)
         let latest = modern()
         var unapproved = route.initialSelection(4)
-        unapproved.lookup = !local
+        unapproved.setLookup(true)
         let approved = try #require(unapproved.grantingSubagents(local: local))
         let sources = ChatTurnSources()
         sources.loaded = route
@@ -118,7 +122,7 @@ struct ChatSubagentConsentTests {
         let workspace = Workspace(preview: true)
         let route = try target(workspace, local: local)
         var plain = route.initialSelection(4)
-        plain.lookup = !local
+        plain.setLookup(true)
         let menu = try #require(plain.grantingSubagents(local: local))
         let options = modern()
         var submitted = menu
@@ -130,7 +134,7 @@ struct ChatSubagentConsentTests {
         var unmarked = submitted
         unmarked.subagents = nil
         #expect(!route.accepts(unmarked, in: options))
-        submitted.clearSubagentConsent(local: local)
+        submitted.clearSubagentConsent()
         #expect(ChatReviewBaseline(plain).matches(submitted))
 
         var draft = try #require(ComparisonDraft.inline("Compare offers.\nI1: 15 units.\nI2: 16 units."))
@@ -141,6 +145,21 @@ struct ChatSubagentConsentTests {
         #expect(submitted.grantingSubagents(local: local) == nil)
         submitted.useOnlyMaterial(true)
         #expect(submitted.delivery == nil && submitted.subagents == nil && !submitted.lookup)
+    }
+
+    @Test func exclusiveSelectionsCannotBecomeGeneralLookups() {
+        let changes: [(inout TurnSelection) -> Void] = [
+            { $0.messageOnly = true }, { $0.selectedOnly = true }, { $0.analysisConnector = UUID() },
+            { $0.sharedSubagentInput = SharedSubagentInput("Check these") },
+            { $0.canvasSummary = CanvasSummarySelection(documentID: UUID(), version: 1, bindingID: UUID()) }
+        ]
+        for change in changes {
+            var choice = TurnSelection(revision: 4)
+            change(&choice)
+            let initial = ChatReviewBaseline(choice)
+            choice.setLookup(true)
+            #expect(initial.matches(choice) && !choice.lookup)
+        }
     }
 
     @Test func specialModesNeverEnableLocalLookupImplicitly() {
@@ -166,8 +185,9 @@ struct ChatSubagentConsentTests {
         workspace.state.models.append(model)
         let route = try #require(ChatTurnTarget(workspace, chat: chat, model: model))
         #expect(!route.supportsSubagents(in: modern()))
-        let plain = route.initialSelection(4)
+        var plain = route.initialSelection(4)
         #expect(route.accepts(plain, in: modern()))
+        plain.setLookup(true)
         let submitted = try #require(plain.grantingSubagents(local: true))
         #expect(!route.accepts(submitted, in: modern()))
     }
@@ -190,7 +210,7 @@ struct ChatSubagentConsentTests {
                 #expect(ChatSubagentConsent.unavailable.contains(english ? "unavailable" : "不可用"))
                 for local in [false, true] {
                     var choice = TurnSelection(revision: 4)
-                    choice.lookup = !local
+                    choice.setLookup(true)
                     let enabled = try #require(choice.grantingSubagents(local: local))
                     let content = VStack(alignment: .leading, spacing: 12) {
                         ChatSubagentConsent(selection: .constant(enabled), compatible: true, local: local)
