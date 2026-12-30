@@ -34,7 +34,8 @@ enum ChatBrowseAccess {
         }
 
         private static func checkReader(_ text: String) -> Bool {
-            TurnOmission(text) == nil && !RecallDirections(text).excludeChat &&
+            let directions = ChatBrowseAccess.sourceInstructions(in: text)
+            return TurnOmission(directions) == nil && !RecallDirections(directions).excludeChat &&
                 CloudBoundary.classify(text) == .ordinary && HistoryClassification.mayReuseUserInput(text)
         }
     }
@@ -50,6 +51,22 @@ enum ChatBrowseAccess {
     // limit denotes. Do not issue even a directory in that case. This check
     // only restricts access, and it never inspects quoted search terms.
     enum SelectionConflict: Equatable { case correction, extent, withheld }
+
+    // Only the reviewed-chat source checks need to distinguish a mention
+    // of a past directive from a new instruction. Require a complete,
+    // first-person historical question followed by an affirmative instruction
+    // to consult the records now. Never consume the actual instruction, a
+    // named target, arbitrary quoted text, or a condition. Approval, delivery,
+    // storage and the model always see the full original bytes.
+    private static func sourceInstructions(in text: String) -> String {
+        guard let mark = text.firstIndex(where: { $0 == "？" || $0 == "?" }) else { return text }
+        let question = text[..<mark].trimmingCharacters(in: .whitespacesAndNewlines)
+        guard question.wholeMatch(of: /我(?:们)?(?:之前|以前|上次|当时|先前)(?:是不是|有没有)(?:曾经)?(?:让|叫|要求|嘱咐|告诉)过?(?:你|模型|助手)(?:不要|请勿|不得|不[许准能可]|禁止|别)(?:查(?:看|阅|找|询)?|阅读|读取?|翻阅?|访问|打开|检索|参考|使用|看)(?:另|那|这|其[他它]|别的)?[一两二]?(?:份|个|条|段)?(?:聊天|对话|消息|记录)/) != nil else { return text }
+        let rest = text[text.index(after: mark)...]
+        let instruction = rest.prefix { !"，。！？；,.;!?\n".contains($0) }.trimmingCharacters(in: .whitespaces)
+        guard instruction.wholeMatch(of: /(?:本次|这次|现在|这回)(?:可以|请|允许)(?:你|模型|助手)?(?:核对|阅读|查看|查阅|打开|读取)(?:这|已选|选中的?)?(?:两|二|所有|全部)(?:个|份|段|条)?(?:记录|聊天|对话|消息)/) != nil else { return text }
+        return String(rest)
+    }
 
     static func selectionConflict(_ text: String) -> SelectionConflict? {
         let direct = RecallPolicy.direct(text, quoteMarker: "\u{fffc}").lowercased()
@@ -78,12 +95,7 @@ enum ChatBrowseAccess {
                 return .withheld
             }
             if has(zhSource) {
-                // Only a complete indirect question about a past, reported
-                // direction. Never discard other clauses or the question
-                // mark boundary, even if the speaker doesn't repeat a noun.
-                let reported = clause.endIndex < direct.endIndex && "？?".contains(direct[clause.endIndex]) &&
-                    has(#"^\s*(?:我|我们)(?:之前|以前|上次|当时|先前)(?:是不是|有没有)(?:曾经)?(?:让|叫|要求|嘱咐|告诉)过?\#(recipient)\#(zhVeto)\#(zhRead)(?:另|那|这|其[他它]|别的)?[一两二]?(?:份|个|条|段)?(?:聊天|对话|消息|记录)\s*$"#)
-                if !reported && has(#"\#(zhVeto)\s*\#(recipient)\#(zhRead)"#) { return .withheld }
+                if has(#"\#(zhVeto)\s*\#(recipient)\#(zhRead)"#) { return .withheld }
                 if has(#"\#(zhLimit)\s*\#(recipient)\#(zhRead)|\#(zhRead)\s*仅限"#) { return .extent }
             }
             if has(source) || has(pronoun) {
@@ -114,14 +126,15 @@ enum ChatBrowseAccess {
     }
 
     static func barrier(_ text: String) -> Barrier? {
-        if selectionConflict(text) != nil { return .boundedRange }
-        let limits = RecallDirections(text)
+        let directions = sourceInstructions(in: text)
+        if selectionConflict(directions) != nil { return .boundedRange }
+        let limits = RecallDirections(directions)
         if limits.requiresRange { return .boundedRange }
         if limits.excludesRecall || limits.exclusiveRecall { return .excludedSource }
-        if TurnOmission(text) != nil { return .omittedTurns }
+        if TurnOmission(directions) != nil { return .omittedTurns }
         if CloudDeliveryRestriction.applies(to: text) || CloudBoundary.classify(text) != .ordinary { return .delivery }
-        if RecallPolicy(text).excludesHistory { return .recall }
-        let scope = LookupScope(text, reviewedChat: true)
+        if RecallPolicy(directions).excludesHistory { return .recall }
+        let scope = LookupScope(directions, reviewedChat: true)
         if !scope.canDiscover { return .discovery(scope) }
         if TurnOmission.cloudIssue(text, prior: [], audience: .ordinary) != nil { return .audience }
         return nil
