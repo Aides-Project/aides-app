@@ -34,7 +34,13 @@ struct AgentToolAccess: Sendable {
         var value = text.precomposedStringWithCompatibilityMapping.lowercased()
         value.unicodeScalars.removeAll { $0.properties.isDefaultIgnorableCodePoint }
         value = value.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
-        let denied = #"(?:不(?:要|许|准|能|可|得)?|禁止|别|无需|拒绝|不允许|勿|do not|don['’]t|never|must not|no |without |avoid )"#
+        // Keep the negation attached to its own operation. An anonymous
+        // access requirement constrains authentication, not public reading.
+        value = value.replacingOccurrences(of: #"(?<=搜索|检索|浏览|打开|终端)(?=只)"#,
+                                            with: "，", options: .regularExpression)
+        value = value.replacingOccurrences(of: #"\bwithout (?:logging|signing) in(?= and )"#,
+                                            with: ",", options: .regularExpression)
+        let denied = #"(?:不(?:要|许|准|能|可|得)?|禁止|(?<![分特])别|无需|拒绝|不允许|勿|do not|don['’]t|never|must not|no |without |avoid )"#
         func excludes(_ target: String) -> Bool {
             value.range(of: denied + #"[^,，。！？.!?;；]{0,40}(?:"# + target + ")", options:.regularExpression) != nil
         }

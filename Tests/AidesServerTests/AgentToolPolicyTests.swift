@@ -44,6 +44,20 @@ struct AgentToolPolicyTests {
         #expect(web.search && web.open && !web.terminal)
     }
 
+    @Test func restrictOnlyTheOperationInScope() {
+        let both = AgentToolGrant(offer: offer, web: true, terminal: true)
+        let separated = AgentToolAccess("分别搜索两个项目，分别打开文档，再用终端看本机版本。", grant: both, local: false)
+        #expect(separated.open && separated.search && separated.terminal)
+        let anonymous = AgentToolAccess("Compare options without logging in and open the public guide.", grant: both, local: false)
+        #expect(anonymous.open)
+        let open = AgentToolAccess("禁止搜索只打开 https://example.org/", grant: both, local: false)
+        #expect(open.open && !open.search)
+        let search = AgentToolAccess("只搜索不打开", grant: both, local: false)
+        #expect(search.search && !search.open)
+        let none = AgentToolAccess("请特别注意，别搜索也别打开网页，不要运行终端。", grant: both, local: false)
+        #expect(!none.enabled)
+    }
+
     @Test func strictOperations() {
         let access = AgentToolAccess("Inspect.", grant: .init(offer: offer, web: true, terminal: true), local: false)
         for json in [

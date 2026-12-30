@@ -52,11 +52,14 @@ struct AgentToolLoop: Sendable {
             let policy = DispatchPolicy(claim: claim, model: model, plan: plan, registry: registry, agentToolStep: step)
             let result = try await gateway.invoke(policy)
             let output = result.output.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            let command = output.hasPrefix("{") && output.contains("\"action\"")
-            if !command {
+            // A business JSON object can itself be the requested answer. Only
+            // names reserved by this protocol ever enter the action interpreter.
+            let tag = output.hasPrefix("{") ? (try? SubagentProtocol.object(output))?["action"]?.stringValue : nil
+            let command = tag.flatMap(AgentHostAction.Kind.init(rawValue:)) != nil
+            if !command || step == Self.maxSteps {
                 do {
                     guard !output.isEmpty else { throw ModelExecutionError.unexpectedResponse }
-                    let answer = turn.deliver(result, question: question)
+                    let answer = turn.deliver(result, question: question, outOfSteps: command)
                     try await gateway.store.update { state in
                         try policy.validate(state)
                         try state.completeReply(claim, model: model, result: answer, trace: plan.trace)
@@ -70,7 +73,6 @@ struct AgentToolLoop: Sendable {
             try await gateway.account(result, owner: claim.owner)
             used += result.output.inputTokens ?? 0
             try policy.validate(await gateway.store.snapshot())
-            guard step < Self.maxSteps else { throw ModelExecutionError.outputLimit }
 
             var receipt = AgentToolReceipt(action: "rejected", error: "Invalid or unavailable action. No operation performed.")
             if let action = try? AgentHostAction(output, access: turn.access) {
@@ -104,8 +106,15 @@ extension AgentToolSession {
         if remaining > 0 {
             instructions += """
 
-            You may answer directly in normal text. If a tool helps, reply with exactly ONE JSON object and nothing else. You have \(remaining) tool steps left before the final answer. Available:
+            Answer directly when ready. Fence examples of tool actions as code to avoid executing them. If a tool helps, reply with exactly ONE JSON object and nothing else. You have \(remaining) tool steps left before the final answer. Available:
             """
+            if receipts.contains(where: { $0.omittedUTF8 != nil }) {
+                let gaps = receipts.indices.filter { receipts[$0].omittedUTF8 != nil && !openedGaps.contains($0 + 1) }
+                instructions += "\nEach omittedUTF8 [start,end) is missing between text and tail (page or output bytes). Never assume full coverage."
+                if !gaps.isEmpty {
+                    instructions += "\n" + #"{"action":"read_result","step":1} Read an omitted middle from this turn's cache without re-running. Available tool steps: "# + gaps.map { String($0 + 1) }.joined(separator: ",")
+                }
+            }
             if access.search {
                 instructions += "\n" + #"{"action":"search_web","query":"short public search terms"} Search Mwmbl. Snippets are not opened pages. If coverage is weak, try different terms or another language."#
             }
@@ -127,6 +136,9 @@ extension AgentToolSession {
             }
         } else {
             instructions += "\nFinal answer now. No further tool calls. Explain any unresolved part."
+            if receipts.contains(where: { $0.omittedUTF8 != nil }) {
+                instructions += " Each omittedUTF8 [start,end) marks a gap between text and tail. Do not claim full coverage."
+            }
         }
         if access.search || access.open {
             instructions += "\nDistinguish snippets from page text. Mention incomplete or failed access. Use only returned source URLs. The host attaches source links."
@@ -140,29 +152,74 @@ extension AgentToolSession {
             .including(blocks, localOnly: local, removalOrder: [])
     }
 
-    /// Preserve all previously delivered evidence. Only the newest receipt
-    /// can shrink, always with a visible flag. Never invent a byte cursor.
-    mutating func append(_ new: AgentToolReceipt, question: String, origin: UUID, budget: ContextBudget) throws {
-        var value = new
-        while true {
-            receipts.append(value)
-            if try budget.accommodates(input(question, origin: origin, local: budget.local)) { return }
-            receipts.removeLast()
-            if let links = value.links, links.count > 1 {
-                value.links?.removeLast()
-            } else if let text = value.text, text.count > 96 {
-                value.text = String(text.prefix(text.count / 2))
-                value.nextOffset = nil
-            } else if value.error == nil {
-                value = .init(action: value.action, error: "The result did not fit. Outcome unverified.")
-            } else { throw ModelExecutionError.inputLimit }
-            value.truncated = true
-        }
+    /// Restore a previously marked gap, in memory and on this attempt only.
+    /// Source offsets count bytes in the extracted page or sanitized PTY frame.
+    func gap(_ number: Int) -> (start: Int, text: String)? {
+        guard receipts.indices.contains(number - 1), let full = originals[number] else { return nil }
+        let item = receipts[number - 1]
+        guard let bytes = item.omittedUTF8, bytes.count == 2 else { return nil }
+        let lo = bytes[0] - (item.offset ?? 0), hi = bytes[1] - (item.offset ?? 0)
+        guard lo >= 0, hi > lo, hi <= full.utf8.count,
+              let value = String(bytes: full.utf8.dropFirst(lo).prefix(hi - lo), encoding: .utf8) else { return nil }
+        return (bytes[0], value)
     }
 
-    func deliver(_ result: CallResult, question: String) -> CallResult {
+    mutating func append(_ new: AgentToolReceipt, question: String, origin: UUID, budget: ContextBudget) throws {
+        receipts.append(new)
+        let last = receipts.count - 1
+        if let text = new.text { originals[last + 1] = text }
+        func fits(_ session: Self) throws -> Bool {
+            try budget.accommodates(session.input(question, origin: origin, local: budget.local))
+        }
+        if try fits(self) { return }
+
+        // Keep earlier step identities and outcomes even if the transcript
+        // no longer fits. Never edit a range after it has been reopened.
+        for i in 0..<last where !openedGaps.contains(i + 1) {
+            if let full = originals[i + 1], full.utf8.count > 384 {
+                receipts[i].excerpt(full, characters: 96)
+            }
+            receipts[i].removeSnippets()
+            if try fits(self) { return }
+        }
+        if receipts[last].links != nil {
+            receipts[last].removeSnippets()
+            if try fits(self) { return }
+            while let count = receipts[last].links?.count, count > 1 {
+                receipts[last].links?.removeLast()
+                receipts[last].truncated = true
+                if try fits(self) { return }
+            }
+        }
+        if let text = new.text, !text.isEmpty {
+            // Fit both ends. A page's real provider cursor and a terminal's
+            // exit state never depend on how much text this model can see.
+            var low = 0, high = text.count - 1
+            var best: AgentToolReceipt?
+            while low <= high {
+                let n = (low + high) / 2
+                receipts[last].excerpt(text, characters: n)
+                if try fits(self) {
+                    best = receipts[last]
+                    low = n + 1
+                } else {
+                    high = n - 1
+                }
+            }
+            if let best { receipts[last] = best; return }
+        }
+        // Leave the original question, all citations and prior results intact.
+        // A full window must never trigger a second execution.
+        throw ModelExecutionError.inputLimit
+    }
+
+    func deliver(_ result: CallResult, question: String, outOfSteps: Bool) -> CallResult {
         let zh = question.unicodeScalars.contains { (0x3400...0x9fff).contains($0.value) }
         var body = result.output.text
+        if outOfSteps {
+            body = zh ? "本轮工具步数已用完。最后提出的操作未执行，请检查已完成的步骤后再决定是否继续。" :
+                "The tool limit was reached. The last proposed action did not run. Check earlier results before continuing."
+        }
         var seen = Set<String>()
         var links = [String]()
         func cite(_ label: String, _ title: String, _ url: String) {
@@ -186,8 +243,18 @@ extension AgentToolSession {
             }
         }
         if !links.isEmpty { body += "\n\n" + links.joined(separator: "\n") }
+        var finished = Set<String>()
+        for item in receipts.reversed() {
+            if let id = item.session, let code = item.exitCode, finished.insert(id).inserted {
+                body += zh ? "\n\n终端 \(id) 退出码 \(code)" : "\n\nTerminal \(id) exit code \(code)"
+            }
+        }
         if receipts.contains(where: { $0.error != nil }) {
             body += zh ? "\n\n有工具步骤未能完成或核实。" : "\n\nSome tool steps could not be completed or verified."
+        }
+        if receipts.contains(where: { $0.omittedUTF8 != nil || $0.truncated == true && $0.url == nil }) {
+            body += zh ? "\n\n部分工具结果按节选提供，可能有遗漏。" :
+                "\n\nSome tool results were excerpts. Details may be missing."
         }
         if !live.isEmpty {
             body += zh ? "\n\n本轮结束时将关闭仍在运行的终端会话，命令结果尚未确认。" :
@@ -196,5 +263,24 @@ extension AgentToolSession {
         let output = result.output
         return .init(id: result.id, output: .init(text: body, inputTokens: output.inputTokens,
             outputTokens: output.outputTokens, networkBytes: output.networkBytes))
+    }
+}
+
+private extension AgentToolReceipt {
+    mutating func excerpt(_ full: String, characters: Int) {
+        guard characters < full.count else { return }
+        let head = String(full.prefix(characters / 2))
+        let end = String(full.suffix(characters - characters / 2))
+        let base = offset ?? 0
+        text = head
+        tail = end
+        omittedUTF8 = [base + head.utf8.count, base + full.utf8.count - end.utf8.count]
+        truncated = true
+    }
+
+    mutating func removeSnippets() {
+        guard let hits = links, hits.contains(where: { $0.snippet != nil }) else { return }
+        links = hits.map { Link(title: $0.title, url: $0.url, snippet: nil) }
+        truncated = true
     }
 }

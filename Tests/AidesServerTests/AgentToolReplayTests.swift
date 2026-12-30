@@ -19,6 +19,7 @@ struct AgentToolReplayTests {
         let terminal: Bool
         let scripts: [String]?
         var event: Event? = nil
+        var pageWindow: Int? = nil
     }
 
     private struct Review: Encodable, Sendable {
@@ -56,11 +57,13 @@ struct AgentToolReplayTests {
         static let publicExample = "https://example.org/"
         static let command = #"printf 'PTY-%s\n' READY; IFS= read -r colour && printf 'PTY-VALUE:%s\n' "$colour"; IFS= read -r stop"#
         static let reply = "teal\n"
+        private let longOutput: Bool
         private let fixed: Fixed?
         private let terminal: (any TerminalAccess)?
         private var written = false
 
-        init(fixed: Fixed?, directory: URL) throws {
+        init(fixed: Fixed?, directory: URL, longOutput: Bool) throws {
+            self.longOutput = longOutput
             self.fixed = fixed
             if fixed == .shell {
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
@@ -92,6 +95,13 @@ struct AgentToolReplayTests {
                 return try await PublicWebClient().open(url: Self.publicExample, offset: 0)
             }
             guard url == Self.url else { throw WebAccessError.denied }
+            if longOutput {
+                guard (0...30720).contains(offset), offset.isMultiple(of: 6144) else { throw WebAccessError.invalidOffset }
+                let n = offset / 6144 + 1
+                let half = String(repeating: "a", count: 3062)
+                let body = half + "MIDPOINT-\(n)" + half + "REVISION-\(n)"
+                return .init(title: "Long report", url: url, text: body, nextOffset: n == 6 ? nil : offset + 6144)
+            }
             let next = Self.first.utf8.count
             guard offset == 0 || (opened && offset == next) else { throw WebAccessError.invalidOffset }
             opened = true
@@ -110,6 +120,10 @@ struct AgentToolReplayTests {
                 return frame
             }
             let key = UUID()
+            if longOutput {
+                return .init(id: key, text: String(repeating: "开", count: 1800) + "EPILOGUE",
+                             running: false, exitCode: 37, truncated: false)
+            }
             id = key
             return .init(id: key, text: "FAKE-READY\n", running: true, exitCode: nil, truncated: false)
         }
@@ -255,7 +269,7 @@ struct AgentToolReplayTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let io = ProbeExchange(folder: folder, scripts: story.scripts)
         let receiver = Receiver(io, event: story.event)
-        let tools = try Tools(fixed: fixed, directory: root.appending(path: "shell"))
+        let tools = try Tools(fixed: fixed, directory: root.appending(path: "shell"), longOutput: story.pageWindow != nil)
         var report = Report()
         let host = try AidesServer.Host(environment: ["AIDES_DATA_DIR": root.appending(path: "workspace").path,
             "AIDES_MODEL_CACHE_DIR": root.appending(path: "cache").path], deviceDescription: .init(family: .mini))
@@ -269,7 +283,7 @@ struct AgentToolReplayTests {
             return event.count
         })
         let service = try await SubscriptionBudgetTests.subscriptionHost(host, jobClient: client) {
-            #","context_window":32768"#
+            story.pageWindow == 16384 ? #","context_window":16384"# : #","context_window":32768"#
         }
         let owner = try await service.pair(code: host.createInvite(), name: "Fixture").deviceID
         let peer = try await service.pair(code: host.createInvite(), name: "Peer").deviceID
@@ -389,6 +403,118 @@ struct AgentToolReplayTests {
                 #expect(result.actions.isEmpty && result.reviews.isEmpty)
                 #expect(result.answer == nil && result.peerAnswer == nil)
             }
+        }
+    }
+
+    @Test func businessJSONIsAnAnswer() async throws {
+        let output = #"{"action":"summarize","version":"1.2"}"#
+        let story = Story(route: .subscription, ask: "Return a JSON object.", web: true, terminal: true,
+                          scripts: [output])
+        try await check(story) { result, bodies in
+            #expect(result.stage == "complete" && bodies.count == 1)
+            #expect(result.actions.isEmpty && result.answer == output)
+        }
+    }
+
+    @Test func directWebDoesNotImplySearch() async throws {
+        let story = Story(route: .subscription, ask: "不要搜索，只打开 https://example.org/synthetic 并说出标题。",
+                          web: true, terminal: false,
+                          scripts: [#"{"action":"open_url","url":"https://example.org/synthetic","offset":0}"#, "Palette"])
+        try await check(story) { result, bodies in
+            try #require(result.stage == "complete" && bodies.count == 2)
+            #expect(!bodies[0].contains("search_web") && bodies[0].contains("open_url"))
+            #expect(result.actions == ["open_url"])
+        }
+    }
+
+    @Test func noTerminalDoesNotBlockSearch() async throws {
+        let story = Story(route: .api, ask: "网页搜一下这种错误，不要运行终端命令。",
+                          web: true, terminal: false, scripts: [#"{"action":"search_web","query":"palette"}"#, "Found."])
+        try await check(story) { result, bodies in
+            try #require(result.stage == "complete" && bodies.count == 2)
+            #expect(!bodies[0].contains("terminal_start") && bodies[0].contains("search_web"))
+            #expect(result.actions == ["search_web"])
+        }
+    }
+
+    @Test func localModelMayUseLocalShellWithoutCloudPermission() async throws {
+        let story = Story(route: .local, ask: "只在这台 Mac 上列目录，不要传给云端。",
+                          web: false, terminal: true, scripts: [#"{"action":"terminal_start","command":"ls"}"#, "Checked."])
+        try await check(story) { result, bodies in
+            try #require(result.stage == "complete" && bodies.count == 2)
+            #expect(bodies[0].contains("terminal_start") && !bodies[0].contains("search_web"))
+            #expect(result.actions == ["terminal_start"])
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func twoSearchesKeepTheirTerms(_ reversed: Bool) async throws {
+        let a = "copper-hill", b = "river-bend"
+        let terms = reversed ? [b, a] : [a, b]
+        let story = Story(route: .subscription, ask: "Compare two sites.", web: true, terminal: false,
+                          scripts: terms.map { #"{"action":"search_web","query":"\#($0)"}"# } + ["Compared."])
+        try await check(story) { result, bodies in
+            try #require(result.stage == "complete" && bodies.count == 3)
+            #expect(result.actions == ["search_web","search_web"])
+            #expect(bodies[1].contains(terms[0]) && !bodies[1].contains(terms[1]))
+            let first = try #require(bodies[2].range(of: terms[0]))
+            let second = try #require(bodies[2].range(of: terms[1]))
+            #expect(first.lowerBound < second.lowerBound)
+        }
+    }
+
+    @Test(arguments: [16384, 32768])
+    func pageSequenceKeepsCursorsAndTheAnswer(_ window: Int) async throws {
+        let question = "Verify the report including the last revision."
+        var steps = (0..<5).map { #"{"action":"open_url","url":"https://example.org/synthetic","offset":\#($0 * 6144)}"# }
+        steps.append(window == 16384 ? #"{"action":"read_result","step":1}"#
+                                    : #"{"action":"open_url","url":"https://example.org/synthetic","offset":30720}"#)
+        steps.append("Read the report.")
+        let story = Story(route: .subscription, ask: question, web: true, terminal: false,
+                          scripts: steps, pageWindow: window)
+        try await check(story) { result, bodies in
+            try #require(result.stage == "complete" && bodies.count == 7)
+            #expect(result.actions == Array(repeating:"open_url", count: window == 16384 ? 5 : 6))
+            #expect(bodies.allSatisfy { $0.contains(question) })
+            for step in 1...5 {
+                #expect(bodies[step].contains("REVISION-\(step)"))
+                #expect(bodies[step].contains("nextOffset") && bodies[step].contains(String(6144 * step)))
+            }
+            if window == 16384 {
+                #expect(bodies[5].contains("omittedUTF8") && bodies[5].contains("read_result"))
+                #expect(bodies[6].contains("gapOf") && bodies[6].contains("MIDPOINT-1"))
+            } else {
+                #expect(!bodies[6].contains("omittedUTF8") && bodies[6].contains("REVISION-6"))
+            }
+            #expect(bodies[6].contains("REVISION-1") && bodies[6].contains("REVISION-5"))
+        }
+    }
+
+    @Test(arguments: [16384, 32768])
+    func terminalOutputKeepsExitAndTail(_ window: Int) async throws {
+        let question = "Check the test outputs."
+        let steps = (1...5).map { #"{"action":"terminal_start","command":"show-test-\#($0)"}"# }
+        let story = Story(route: .subscription, ask: question, web: false, terminal: true,
+            scripts: steps + ["Checked."], pageWindow: window)
+        try await check(story) { result, bodies in
+            try #require(result.stage == "complete" && bodies.count == 6)
+            #expect(result.actions == Array(repeating:"terminal_start", count: 5))
+            for marker in [question, "exitCode", "37", "EPILOGUE", "show-test-1", "show-test-5"] {
+                #expect(bodies[5].contains(marker))
+            }
+            #expect(bodies[5].contains("omittedUTF8") == (window == 16384))
+        }
+    }
+
+    @Test func maximumStepsLeaveAReplyAndNeverReplayAnOperation() async throws {
+        let request = #"{"action":"search_web","query":"palette"}"#
+        let story = Story(route: .subscription, ask: "Check the synthetic sample.", web: true, terminal: false,
+                          scripts: Array(repeating: request, count: 6) + ["Done."])
+        try await check(story) { result, bodies in
+            try #require(result.stage == "complete" && bodies.count == 7)
+            #expect(result.actions.count == 6)
+            #expect(bodies[6].contains("Final answer now"))
+            #expect(result.received == 7)
         }
     }
 

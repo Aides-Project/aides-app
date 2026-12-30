@@ -36,8 +36,10 @@ private enum ToolNotice {
                      "模型会收到本条消息和工具结果，包括命令输出。")
             : ccText("The model receives this message, search results and page text.",
                      "模型会收到本条消息、搜索结果和网页正文。")
-        return cloud ? scope + ccText(" Extra model requests may use your allowance or incur charges.",
-                                      "额外的模型请求可能占用额度或产生费用。") : scope
+        let reviewed = scope + ccText(" Earlier messages and workspace content aren’t automatically included with this message.",
+                                     "发送本条消息时，不会自动附上聊天记录或工作区资料。")
+        return cloud ? reviewed + ccText(" Extra model requests may use your allowance or incur charges.",
+                                         "额外的模型请求可能占用额度或产生费用。") : reviewed
     }
 
     static var stop: String {

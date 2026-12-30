@@ -7,6 +7,7 @@ import Foundation
 struct AgentHostAction: Sendable {
     enum Kind: String, Codable, Sendable {
         case search = "search_web", open = "open_url"
+        case result = "read_result"
         case start = "terminal_start", read = "terminal_read", write = "terminal_write", stop = "terminal_stop"
     }
     let kind: Kind
@@ -27,6 +28,10 @@ struct AgentHostAction: Sendable {
         session = data["session"]?.stringValue
         offset = kind == .open ? (data["offset"] == nil ? 0 : data["offset"]?.intValue) : nil
         switch kind {
+        case .result:
+            guard access.enabled, data.count == 2, let step = data["step"]?.intValue,
+                  (1...AgentToolLoop.maxSteps).contains(step) else { throw invalid }
+            value = String(step)
         case .search:
             guard access.search, data.count == 2 else { throw invalid }
             value = try string("query", limit: 512)
@@ -69,11 +74,17 @@ struct AgentToolReceipt: Encodable, Sendable {
     }
     let action: String
     var error: String?
+    var query: String?
+    var command: String?
+    var fromStep: Int?
     var provider: String?
     var links: [Link]?
     var title: String?
     var url: String?
     var text: String?
+    var tail: String?
+    var omittedUTF8: [Int]?
+    var gapOf: Int?
     var offset: Int?
     var nextOffset: Int?
     var session: String?
@@ -113,12 +124,15 @@ struct AgentToolSession: Sendable {
     var buffered = [String: UUID]()
     var sequence = 0
     var continuations = [String: Int]()
+    // Only post-delivery-policy text. Never store PTY input or unapproved output.
+    var originals = [Int: String]()
+    var openedGaps = Set<Int>()
 
     func review(_ action: AgentHostAction, claim: ClaimedReply, model: ModelProfile) -> AgentActionPrompt? {
         switch action.kind {
         case .start, .write: guard touchedWeb else { return nil }
         case .search, .open: guard touchedTerminal else { return nil }
-        case .read, .stop: return nil
+        case .read, .stop, .result: return nil
         }
         return AgentActionPrompt(task: claim.run.id, action: action.kind.rawValue, value: action.value,
                                  offset: action.offset, session: action.session, offer: grant.offer, modelID: model.id)
@@ -129,8 +143,16 @@ struct AgentToolSession: Sendable {
         do {
             try Task.checkCancellation()
             switch action.kind {
+            case .result:
+                guard let n = Int(action.value), let omitted = gap(n), openedGaps.insert(n).inserted else {
+                    throw WebAccessError.invalidOffset
+                }
+                receipt.gapOf = n
+                receipt.offset = omitted.start
+                receipt.text = omitted.text
             case .search:
                 touchedWeb = true
+                receipt.query = action.value
                 receipt.provider = grant.offer.searchProvider
                 let hits = try await web.search(query: action.value)
                 receipt.links = hits.prefix(6).compactMap { hit in
@@ -163,6 +185,9 @@ struct AgentToolSession: Sendable {
                     frame = try await terminal.start(command: action.value)
                     sequence += 1
                     name = "T\(sequence)"
+                    if (try? CloudBoundary.validate(action.value)) != nil {
+                        receipt.command = action.value
+                    }
                 } else {
                     guard let handle = action.session,
                           let id = live[handle] ?? (action.kind == .read ? buffered[handle] : nil)
@@ -179,6 +204,7 @@ struct AgentToolSession: Sendable {
                 live[name] = frame.running ? frame.id : nil
                 buffered[name] = !frame.running && frame.truncated ? frame.id : nil
                 receipt.session = name
+                receipt.fromStep = receipts.firstIndex(where: { $0.session == name }).map { $0 + 1 } ?? receipts.count + 1
                 receipt.text = frame.text
                 receipt.running = frame.running
                 receipt.exitCode = frame.exitCode
