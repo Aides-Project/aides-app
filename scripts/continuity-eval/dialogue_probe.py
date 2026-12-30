@@ -56,6 +56,34 @@ def drive(args):
                       "frames": len(result["frames"])}, sort_keys=True))
 
 
+def current(args):
+    """Replay only the v13 current-chat subscription through its real owner admission."""
+    cpu = cpu_runner()
+    command = cpu.command(cpu.verified_binary(args.bundle, args.sha256))
+    command[command.index("--filter") + 1] = "CurrentChatReplayTests/replayCurrentChat"
+    data = read(args.case, 16 * 1024 * 1024)
+    case = json.loads(data, object_pairs_hook=unique_keys)
+    if not isinstance(case, dict) or set(case) - {"grant", "ask", "turns", "window", "scripts"}:
+        raise SystemExit("Expected a synthetic current-chat case.")
+    grant = case.get("grant")
+    if (not isinstance(grant, dict) or set(grant) != {"version", "first", "last", "approved"}
+            or grant["version"] != "synthetic-current-v13" or type(grant["approved"]) is not bool
+            or type(grant["first"]) is not int or type(grant["last"]) is not int):
+        raise SystemExit("Supply the independent synthetic owner choice, including both endpoints.")
+    args.out.mkdir(mode=0o700)
+    path = args.out.resolve(strict=True)
+    cpu.check_private(path.lstat(), stat.S_IFDIR | 0o700)
+    with (path / "story.json").open("xb") as stream:
+        stream.write(data)
+    with tempfile.TemporaryDirectory() as home:
+        env = dict(PATH="/usr/bin:/bin:/usr/sbin:/sbin", HOME=home, TMPDIR=home + "/", CFFIXED_USER_HOME=home,
+                   LANG="en_US.UTF-8", AIDES_ENABLE_MLX="0", AIDES_ENABLE_SPARKLE="0", GIT_ALLOW_PROTOCOL="file",
+                   GIT_NO_LAZY_FETCH="1", AIDES_SYNTHETIC_CURRENT=str(path))
+        subprocess.run(command, check=True, env=env, cwd=cpu.REPO)
+    result = json.loads(read(path / "result.json", 256 * 1024), object_pairs_hook=unique_keys)
+    print(json.dumps({k: result.get(k) for k in ("stage", "stopped", "lookups", "runtimeMS", "verifiedSources")}))
+
+
 def respond(args):
     cpu_runner().check_private(args.out.lstat(), stat.S_IFDIR | 0o700)
     if (args.out / "result.json").exists():
@@ -196,6 +224,12 @@ def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_subparsers(required=True)
+    active = modes.add_parser("current", help="Offline v13 current-chat subscription, with a separate owner grant.")
+    active.set_defaults(action=current)
+    active.add_argument("--bundle", required=True, type=Path)
+    active.add_argument("--sha256", required=True)
+    active.add_argument("--case", required=True, type=Path)
+    active.add_argument("--out", required=True, type=Path)
     run = modes.add_parser("run")
     run.set_defaults(action=drive)
     run.add_argument("--bundle", required=True, type=Path)

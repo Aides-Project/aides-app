@@ -61,3 +61,32 @@ The v1 limit is 32 chats and 1,024 complete exchanges in aggregate. The model ha
 The four potential shortcuts are this chat, this Area, selected project, and the eligible workspace. The proposal is to resolve these locally at review time into a shrinkable list of exact intervals. Map no-Area chats separately. Every approved interval would retain its own host-verified identity, location, content and access revision. The list would exclude ineligible messages before cataloging, ranking or counting. New chats and new messages would require new approval. Changes to reviewed records would stop the attempt.
 
 Larger authorizations require capability negotiation and bounded storage for the review snapshot. Keep page size, tool calls and reply space separate from authorization size. Index by message and run within each immutable state to avoid repeated full scans. Revalidate at each dispatch, result and commit. Test an approved 81st chat, duplicate titles, an unread suffix, a missing project, intervening edits, and revocation. A search hit or a final page of a filtered listing cannot establish complete coverage. This proposal does not change v1 behavior.
+
+## Current-chat subscription replay
+
+Run this separately from the multi-chat Responses replay. Use the same verified offline test bundle. The owner approves an inclusive interval in a synthetic conversation. The model sees eligible pairs numbered from 1 within that interval. A 16K or 32K fixture may contain up to 1,024 pairs. A current-chat subscription message is limited to 4,096 UTF-8 bytes. The first request has no automatic history. At most three lookup requests and one answer are available.
+
+```sh
+root=$(mktemp -d /private/tmp/current-chat.XXXXXXXX)
+python3 -B - "$root/case.json" <<'PY'
+import json,sys
+rows = [[f"Panel {i} review.", f"Draft {i}."] for i in range(1,221)]
+rows[1] = ["Which paper for the signs?", "Try ivory."]
+rows[217] = ["I chose ivory.", "Understood."]
+rows[218] = ["Change the paper to grey.", "Noted."]
+case = dict(ask="Which paper did I choose?", window=16384,
+            grant=dict(version="synthetic-current-v13", approved=True, first=2, last=221),
+            turns=[["Left boundary","Outside"]] + rows + [["Right boundary","Outside"]],
+            scripts=['{"action":"browse","maxItems":128}',
+                     '{"action":"browse","startAt":129,"maxItems":92}',
+                     '{"action":"open","positions":[2,218,219]}', "Grey."])
+with open(sys.argv[1], "x") as f:
+    json.dump(case, f)
+PY
+python3 -B scripts/continuity-eval/dialogue_probe.py current --bundle "$bundle" --sha256 "$sha" \
+  --case "$root/case.json" --out "$root/out"
+```
+
+Check that the final request contains the six originals, no directory and neither boundary. The supplied answer is scripted. The real host verifies the sources through paired readback. Use `approved:false` to check rejection before the first request. Omit scripts to hand back proposed text via `dialogue_probe.py respond` and the raw request digest. The new private output folder retains the synthetic case, requests, proposals and result for inspection. Never use real conversations or credentials.
+
+For longer, continuous v13 selections, a requested directory fits previews from both speakers into the remaining planning budget. A shorter page can show longer openings. A tilde marks clipped text. Only the current directory page is shown, and previously listed numbers remain available for a combined open of up to 64 distinct pairs across pages. A directory does not establish the contents of a full message. The answer uses only opened originals. Reads that cannot fit return a limit signal without silently shortening the originals.
