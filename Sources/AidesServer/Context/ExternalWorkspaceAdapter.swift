@@ -73,8 +73,7 @@ struct ExternalWorkspaceAdapter: WorkspaceSearchAdapter {
         for binding in access.state.bindings ?? [] {
             try Task.checkCancellation()
             guard access.includes(.external, area: binding.area),
-                  let profile = ExternalWorkspaceGrant.supported(binding, in: access.state),
-                  !access.handoff || profile.mail else { continue }
+                  ExternalWorkspaceGrant.supported(binding, in: access.state) != nil else { continue }
             func issue(_ reason: WorkspaceSearchIssue.Reason) {
                 result.issues.append(.init(kind: .external, reason: reason, area: binding.area))
             }
@@ -95,14 +94,13 @@ struct ExternalWorkspaceAdapter: WorkspaceSearchAdapter {
                     guard let rows = page["items"]?.arrayValue else { issue(.unavailable); continue }
                     for row in rows {
                         try Task.checkCancellation()
-                        if access.handoff, row["unread"] == .bool(false) { continue }
                         guard let hit = try? grant.project(row, index: index, resource: resource) else {
                             issue(.partial)
                             continue
                         }
                         guard access.local || !hit.source.localOnly else { issue(.unauthorized); continue }
                         if hit.title.localizedCaseInsensitiveContains(query) ||
-                            (!access.handoff && hit.excerpt.localizedCaseInsensitiveContains(query)) {
+                            hit.excerpt.localizedCaseInsensitiveContains(query) {
                             result.hits.append(hit)
                         }
                     }
@@ -115,7 +113,7 @@ struct ExternalWorkspaceAdapter: WorkspaceSearchAdapter {
 
     func read(_ source: WorkspaceSource, access: WorkspaceReadAccess) async throws -> String {
         let grant = try resolve(source, in: access.state)
-        guard !access.handoff, access.local || !source.localOnly else { throw ComponentAdapterError.denied }
+        guard access.local || !source.localOnly else { throw ComponentAdapterError.denied }
         for resource in grant.resources {
             guard try grant.position(resource, unread: Self.isMail(source)) == source.position else { continue }
             let (page, index) = try await grant.list(resource, access: access)

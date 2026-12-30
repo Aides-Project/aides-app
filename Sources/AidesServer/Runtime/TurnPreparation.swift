@@ -26,100 +26,6 @@ struct TurnPreparation: Sendable {
         return usage
     }
 
-    /// Route before opening a model stream or exposing any component tools.
-    /// On delivery the transaction itself finishes this claim. The serial
-    /// scheduler is free to pick the independent destination task immediately.
-    func routeAreaHandoff(_ model: ModelProfile, state: ServerState) async throws -> Bool {
-        guard state.context.requests[claim.run.id]?.basis?.blocksDiscovery != true else { return false }
-        let operations = OperationGateway(registry: registry)
-        let issue: AreaHandoffIntent.Issue
-        do {
-            guard let proposal = try await operations.proposeHandoff(claim: claim, in: state, host: gateway.host,
-                                                                     store: gateway.store) else { return false }
-            guard useLoop else { throw AreaHandoffIntent.Issue.unavailable }
-            try await deliver(proposal, through: operations, state: state, model: model)
-            return true
-        } catch is CancellationError { throw CancellationError() }
-        catch is ObsoleteAttempt { throw ObsoleteAttempt() }
-        catch let error as ApprovalExpired { throw error }
-        catch let problem as AreaHandoffIntent.Issue { issue = problem }
-        catch { issue = .unavailable }
-
-        try Task.checkCancellation()
-        @Sendable func clarify(_ current: inout ServerState) throws {
-            try claim.validate(in: current, model: model)
-            guard let chat = current.app.chats.first(where: { $0.id == claim.chatID }),
-                  let pin = current.context.requests[claim.run.id], pin.handoffDigest == nil else {
-                throw ObsoleteAttempt()
-            }
-            guard pin.pendingQuestion == nil else { throw SideQuestionPending() }
-            let message = try claim.run.acceptedInput(in: chat, request: pin).message
-            let chinese = message.text.range(of: #"\p{Han}"#, options: .regularExpression) != nil
-            let steering = pin.steering
-            let response: String
-            if steering.sequence == 0 {
-                response = issue.message(chinese: chinese)
-            } else {
-                try steering.validateDevices(in: current)
-                // A restriction can stop this handoff locally. Do not mark
-                // other amendments applied or infer a replacement action.
-                if steering.readOnly, steering.entries.count == 1,
-                   pin.followUps?.contains(where: { $0.display.sequence == steering.sequence && $0.questionDelivery == nil }) == true {
-                    try current.markSteering(claim.run.id, through: steering.sequence, as: .applied)
-                    response = chinese ? "已按追加的限制处理，未发送修改请求。" : "No change request was sent, in line with your update."
-                } else {
-                    response = chinese ? "收到追加消息后，未发送原修改请求。请在一条新消息中确认对象和完整改动。"
-                        : "Your update arrived before the change was sent. Confirm the item and revised action in one new message."
-                }
-            }
-            let revision = current.app.revision
-            try current.completeAreaClarification(claim, model: model, question: response)
-            try current.confirmMainContinuation(claim.run.id, since: revision)
-        }
-        do { try await gateway.store.update(clarify) }
-        catch is SideQuestionPending {
-            guard let question = await gateway.store.snapshot().context.requests[claim.run.id]?.pendingQuestion
-            else { throw ObsoleteAttempt() }
-            try await gateway.answerQuestion(question, claim: claim, model: model, registry: registry)
-            try await gateway.store.update(clarify)
-        }
-        return true
-    }
-
-    /// A new observation may invalidate the search revision without changing
-    /// the instruction. While this claim owns the worker the receipt list
-    /// can only grow, a queue item can be withdrawn, or one question answered.
-    private func deliver(_ proposal: AreaHandoffProposal, through operations: OperationGateway,
-                         state: ServerState, model: ModelProfile) async throws {
-        let id = claim.run.id
-        var seen = state.context.requests[id]?.followUps?.map(\.display.status)
-        var candidate = proposal
-        while true {
-            do {
-                _ = try await operations.deliverHandoff(candidate, claim: claim, store: gateway.store)
-                return
-            } catch is OperationGateway.HandoffNeedsReview {
-                var latest = await gateway.store.snapshot()
-                guard let request = latest.context.requests[id], request.permitsOriginalHandoff,
-                      request.followUps?.map(\.display.status) != seen || request.pendingQuestion != nil
-                else { throw AreaHandoffIntent.Issue.unavailable }
-                if let question = request.pendingQuestion {
-                    try await gateway.answerQuestion(question, claim: claim, model: model, registry: registry)
-                    latest = await gateway.store.snapshot()
-                }
-                seen = latest.context.requests[id]?.followUps?.map(\.display.status)
-                guard let fresh = try await operations.proposeHandoff(claim: claim, in: latest, host: gateway.host,
-                                                                    store: gateway.store) else {
-                    throw AreaHandoffIntent.Issue.unavailable
-                }
-                var expected = proposal
-                expected.searchRevision = fresh.searchRevision
-                guard fresh == expected else { throw AreaHandoffIntent.Issue.unavailable }
-                candidate = fresh
-            }
-        }
-    }
-
     private static func noLocalProposal(_ error: Error) -> Bool {
         if case MLXRuntimeError.contextExceeded = error { return true }
         guard let failure = error as? ModelExecutionError else { return false }
@@ -127,6 +33,7 @@ struct TurnPreparation: Sendable {
     }
 
     func prepare(_ model: ModelProfile, state: ServerState) async throws -> ContextPlan {
+        guard state.context.requests[claim.run.id]?.pendingQuestion == nil else { throw ObsoleteAttempt() }
         // A reviewed two-original comparison never enters discovery, including
         // eager reads, automatic fallback and the ordinary planning catalog.
         if state.context.requests[claim.run.id]?.selection?.delivery != nil {
@@ -183,12 +90,11 @@ struct TurnPreparation: Sendable {
             if hasActions { try await turn.continueActions(latest: latestState) }
         } catch let error as StorageError { throw ApprovalExpired(error) }
 
-        var edits = try await projectEdits(pin, model: model, message: base.currentMessage, deadline: turn.deadline)
+        let edits = try await projectEdits(pin, model: model, message: base.currentMessage, deadline: turn.deadline)
         var jobs = [SubagentJob]()
         if enabled && pin.permitsSubagents && !hasActions && state.context.mail[pin.taskID] == nil {
             let prior = try await gateway.store.hasPriorSubagents(claim)
-            turn.allowsDelegation = !prior && model.kind != .mock && !SubagentMessage.declined(base.currentMessage.text)
-                && SubagentMessage(base.currentMessage.text).canProject
+            turn.allowsDelegation = !prior && model.kind != .mock
             if prior {
                 decision.finish()
                 turn.noteInterruptedTeam()
@@ -202,10 +108,7 @@ struct TurnPreparation: Sendable {
         planning: while true {
             try Task.checkCancellation()
             let latest = await latestState()
-            if let question = latest.context.requests[claim.run.id]?.pendingQuestion {
-                try await gateway.answerQuestion(question, claim: claim, model: model, registry: registry)
-                continue planning
-            }
+            guard latest.context.requests[claim.run.id]?.pendingQuestion == nil else { throw ObsoleteAttempt() }
             let steering = try turn.syncSteering(in: latest)
             let spent = latest.consumedLookups(for: pin.taskID)
             let book = steps.isEmpty ? nil : try await gateway.store.operationBook(claim)
@@ -246,15 +149,6 @@ struct TurnPreparation: Sendable {
                                                             book: book, checkpoint: saved)
                 } catch is SteeringChanged { continue planning }
                 step += advanced
-                // A new dispatch and a verified result each advance the
-                // checkpoint once. A reconciled receipt only advances once.
-                if advanced == 2, let prior = edits {
-                    let corrected = try await correctAfterCheck(id, edits: prior, pin: pin, model: model,
-                                                                 message: base.currentMessage, deadline: turn.deadline)
-                    lookups += corrected.calls - prior.calls
-                    inputTokens += corrected.tokens - prior.tokens
-                    edits = corrected
-                }
                 continue
             case .lookup(let deadline): until = deadline
             }
@@ -288,10 +182,9 @@ struct TurnPreparation: Sendable {
                 try await gateway.account(result, owner: claim.owner)
                 inputTokens += result.output.inputTokens ?? 0
                 lookups += 1
-                if let question = await latestState().context.requests[claim.run.id]?.pendingQuestion {
-                    try await gateway.answerQuestion(question, claim: claim, model: model, registry: registry)
-                }
-                try policy.validate(await latestState())
+                let after = await latestState()
+                guard after.context.requests[claim.run.id]?.pendingQuestion == nil else { throw ObsoleteAttempt() }
+                try policy.validate(after)
                 // Advance the evidence step only for a current proposal.
                 // The durable dispatch above still consumed a call slot.
                 turn = staged
@@ -368,7 +261,7 @@ struct TurnPreparation: Sendable {
             review = try await analyzeMixed(&turn, model: model, observation: observation, step: &step,
                                             lookups: &lookups, inputTokens: &inputTokens)
         }
-        let chinese = base.currentMessage.text.range(of: #"\p{Han}"#, options: .regularExpression) != nil
+        let chinese = pin.componentLocale?.lowercased().hasPrefix("zh") == true
         if let result = edits?.observation ?? pin.editBlock?.message(chinese: chinese) {
             turn.items.append(.init(kind: .progress, source: .init(pin.taskID, position: "projectEdits"),
                                     scope: .chat(pin.scope.chatID), label: "Project file editing",

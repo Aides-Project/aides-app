@@ -12,6 +12,11 @@ struct AreaHandoffStore: Codable, Sendable {
         let chat: UUID
     }
 
+    // The journal never contains the private filename. A digest alone is
+    // insufficient to resume a pending rename after the host restarts.
+    private enum CodingKeys: String, CodingKey { case destinations, records }
+    var renameArguments: [UUID: String] = [:]
+
     var destinations: [Destination] = []
     var records: [UUID: AreaHandoffRecord] = [:]
 }
@@ -62,37 +67,6 @@ extension ServerState {
         handoffs?.records.values.first { $0.targetTaskID == task }
     }
 
-    /// An explicit, invalid destination must never fall back to the inbox.
-    mutating func handoffDestination(area: UUID, project: UUID?, preferred: UUID?, chinese: Bool) throws -> Int {
-        try requireArea(area)
-        guard let workspaceID, try chatArea(area, projectID: project) == area else {
-            throw StorageError("Review the destination Area and project.")
-        }
-        func destination(_ id: UUID) throws -> Int {
-            let matches = app.chats.indices.filter { app.chats[$0].id == id }
-            guard matches.count == 1, let index = matches.first, app.chats[index].role == .task,
-                  app.chats[index].archivedAt == nil, app.chats[index].projectID == project,
-                  try resolve(app.chats[index]).areaID == area else {
-                throw Abort(.conflict, reason: "Choose an active chat in the destination Area and project.")
-            }
-            return index
-        }
-        if let preferred { return try destination(preferred) }
-        if handoffs == nil { handoffs = .init() }
-        let matches: (AreaHandoffStore.Destination) -> Bool = {
-            $0.workspace == workspaceID && $0.area == area && $0.project == project
-        }
-        if let inbox = handoffs?.destinations.first(where: matches) {
-            if let index = try? destination(inbox.chat) { return index }
-            handoffs?.destinations.removeAll(where: matches)
-        }
-        let chat = Chat(title: chinese ? "来自其他领域" : "From other Areas", role: .task,
-                        projectID: project, areaID: area)
-        app.chats.append(chat)
-        handoffs?.destinations.append(.init(workspace: workspaceID, area: area, project: project, chat: chat.id))
-        return app.chats.count - 1
-    }
-
     func validateHandoffChats(_ record: AreaHandoffRecord) throws {
         try requirePairedDevice(record.deviceID)
         let proposal = record.proposal
@@ -117,7 +91,7 @@ extension ServerState {
     func validateHandoffEndpoints(_ record: AreaHandoffRecord) throws {
         try validateHandoffChats(record)
         guard let pin = context.requests[record.sourceTaskID] else { throw ObsoleteAttempt() }
-        try validateHandoffSource(record.proposal.source, for: pin)
+        try validateHandoffSource(record.proposal, for: pin)
     }
 
     /// Must be repeated by the target executor at each approval/dispatch boundary.
