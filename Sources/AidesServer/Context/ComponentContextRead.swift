@@ -29,34 +29,8 @@ struct ComponentContextRead: Sendable {
     let explicit: Bool
     var privateDataset = false
     var connectorName: String?
-    // Host-side selector validation only. Never expose the collection schema
-    // or inspect record values to infer a filter before approval.
-    var listStringFields = Set<String>()
+    // Schema names only. Never infer a field or title from stored rows.
     var listFieldNames = Set<String>()
-    // Local parsing aids from the installed component, never prompt text.
-    var localListNoun: String?
-    var localListFields = Set<String>()
-    // Unlike the display set, retain duplicate labels to reject ambiguous projections.
-    var listFieldLabels = [String: Set<String>]()
-    // Only definitions from this operation. Never infer a domain by inspecting rows.
-    var listFieldChoices = [String: Set<String>]()
-    func projectionKey(_ label: String) -> String? {
-        var matching = listFieldLabels[label] ?? []
-        if listFieldNames.contains(label) { matching.insert(label) }
-        guard matching.count == 1, let key = matching.first,
-              key != "id", key != "version", listFieldNames.contains(key) else { return nil }
-        return key
-    }
-    var localTitleLabel: String?
-    var localAreaName: String?
-    func hasListName(_ label: String) -> Bool {
-        if component.caseInsensitiveCompare(label) == .orderedSame ||
-            connectorName?.caseInsensitiveCompare(label) == .orderedSame { return true }
-        // Aides qualifies workspace storage, never a remote service or
-        // a renamed account. Do not strip arbitrary provider prefixes.
-        return connectorName == component && ReadConditions.pagedList(self) &&
-            ("Aides " + component).caseInsensitiveCompare(label) == .orderedSame
-    }
     var managedUse: Bool {
         privateDataset || descriptor["execution"].map(DataPurposePolicy.managed) == true
     }
@@ -108,7 +82,7 @@ struct ComponentContextRead: Sendable {
         let entry = connector?.searchable ?? ""
         // The same filter runs in both the catalog and Policy.agentAction
         // before dispatch. A named file grants no sibling action on a picker.
-        let named = basis?.lookupScope?.named == true
+        let named = basis?.namedFile != nil
         let folder = named ? try HostFileSelection.grants(settings)["source"] : nil
         func selectedRead(_ op: CJ) -> Bool {
             guard local, explicit, let file = basis?.namedFile, basis?.approvedCloud == false, settings["connection"] == nil,
@@ -166,7 +140,7 @@ struct ComponentContextRead: Sendable {
                     return permissions.allSatisfy { permission in
                         (try? state.grantedDocuments(binding, slot: exec["slot"]?.stringValue, permission: permission)) != nil
                     }
-                case "list","get","summary": return effects == ["read"]
+                case "list","get","summary": return explicit && effects == ["read"]
                 case "commit": return !child && current && !Set(effects).isDisjoint(with: ["create", "update"])
                 case "delete": return !child && current && explicit && effects.contains("delete")
                 default: return false
@@ -215,11 +189,7 @@ struct ComponentContextRead: Sendable {
             }
             let searchable = ([title, entry, package.manifest.name, id, op["description"]?.text ?? ""] + extras).joined(separator: " ")
             let revision: Int?
-            var strings = Set<String>()
-            var displayFields = [String: Set<String>]()
             var fieldNames = Set<String>()
-            var choices = [String: Set<String>]()
-            var noun: String?
             if execution["adapter"] == .string("storage") {
                 let dataset = try? state.grantedDataset(binding, execution: execution)
                 revision = dataset?.revision
@@ -227,43 +197,23 @@ struct ComponentContextRead: Sendable {
                    let id = execution["collection"]?.text,
                    let collection = dataset?.definition["collections"]?.list.first(where: { $0["id"]?.text == id }),
                    let properties = collection["schema"]?["properties"]?.objectValue {
-                    if let labels = package.definitions?["locales/zh-Hans.json"] {
-                        noun = labels["component.name"]?.text
-                        for key in properties.keys where key != "id" && key != "version" {
-                            if let label = labels["field." + key]?.text,
-                               label.wholeMatch(of: /\p{L}{1,24}/) != nil {
-                                displayFields[label, default: []].insert(key)
-                            }
-                        }
-                    }
-                    fieldNames = Set(properties.keys).subtracting(["id", "version"])
-                    if !local && explicit && binding.eligible {
-                        for key in fieldNames where properties[key]?["type"] == .string("string") {
-                            guard let values = properties[key]?["enum"]?.arrayValue, values.count == 2 else { continue }
-                            let choicesForField = Set(values.compactMap { $0.stringValue?.lowercased() })
-                            if choicesForField.count == values.count { choices[key] = choicesForField }
-                        }
-                    }
-                    strings = Set(properties.compactMap { $1["type"] == .string("string") ? $0 : nil })
+                    fieldNames = Set(properties.compactMap { key, shape -> String? in
+                        guard key != "id", key != "version", !key.isEmpty, key.utf8.count <= 64,
+                              ["string","integer","number","boolean"].contains(shape["type"]?.text ?? ""),
+                              key.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) }),
+                              local || (try? CloudBoundary.validate(key)) != nil else { return nil }
+                        return key
+                    })
                 }
             } else if execution["adapter"] == .string("javascript") {
                 let revisions = try state.datasetRevisions(binding)
                 revision = Int(try TaskBasis.fingerprint(revisions).prefix(15), radix: 16)
             } else { revision = nil }
-            // These values resolve a name on the host only. The published
-            // operation title, parameters, searchable text and handle do not
-            // include account, area or storage labels from these fields.
-            let hostNames = local || (execution["adapter"] == .string("storage") &&
-                execution["action"] == .string("list") && explicit && binding.eligible)
             result.append(Self(binding: binding, id: id, handle: "o" + String(offset + result.count + 1),
                 title: title, parameters: String(fields.joined(separator: ",").prefix(240)), revision: revision,
                 choiceTitle: display, component: component, searchable: searchable,
                 effects: (op["effects"]?.strings ?? []).joined(separator: ","), descriptor: op, explicit: explicit, privateDataset: privateDataset,
-                connectorName: hostNames ? connector?.name : nil, listStringFields: strings, listFieldNames: hostNames ? fieldNames : [],
-                localListNoun: hostNames ? noun : nil, localListFields: hostNames ? Set(displayFields.keys) : [],
-                listFieldLabels: hostNames && !local ? displayFields : [:], listFieldChoices: choices,
-                localTitleLabel: hostNames ? package.definitions?["locales/zh-Hans.json"]?["field.title"]?.text : nil,
-                localAreaName: hostNames ? state.app.areas.first(where: { $0.id == binding.area })?.name : nil))
+                connectorName: connector?.name, listFieldNames: fieldNames))
         }
         return result
     }
@@ -319,7 +269,7 @@ extension TurnCatalog {
     func ranked(_ query: String, all: Bool = false, binding: UUID? = nil) -> [ComponentContextRead] {
         operations.compactMap { item -> (Int, ComponentContextRead)? in
             guard binding == nil || item.binding.id == binding else { return nil }
-            let score = query == "*" ? 1 : ContextBuilder.score(query, in: item.searchable)
+            let score = query == "*" || item.searchable.localizedCaseInsensitiveContains(query) ? 1 : 0
             return all || score > 0 ? (score, item) : nil
         }.sorted { a, b in
             if a.0 != b.0 { return a.0 > b.0 }

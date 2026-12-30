@@ -6,7 +6,6 @@ enum LookupLimits {
     static let callsPerRun = 3
     static let readsPerAttempt = 6
     static let batchSize = 1...3
-    static let prefetchReads = readsPerAttempt - batchSize.upperBound
     static let attemptDuration = Duration.seconds(35)
     static let callDuration = Duration.seconds(12)
 

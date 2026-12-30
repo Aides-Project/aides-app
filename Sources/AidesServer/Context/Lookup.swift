@@ -16,6 +16,14 @@ struct Lookup: Codable, Sendable {
     let filter: RecordFilter?
     var input: CJ?
     var offset: Int?
+    // A host projection only. Never passed to the component as an input.
+    var column: String?
+
+    func key(for target: SourceLocation?) throws -> String {
+        let key = try VerifiedEvidence.Read.key(self, target: target)
+        guard let column else { return key }
+        return try TaskBasis.fingerprint([key, column])
+    }
 
     static let rules = """
     \(ChatContextPreparation.authority)
@@ -56,7 +64,10 @@ struct Lookup: Codable, Sendable {
             case .describe_operation: keys = ["op", "handle"]
             case .read_operation, .invoke_operation:
                 guard item.input?.objectValue != nil else { throw invalid }
-                keys = ["op", "handle", "input"]
+                if let column = item.column {
+                    guard item.op == .read_operation, (1...64).contains(column.utf8.count) else { throw invalid }
+                    keys = ["op", "handle", "input", "column"]
+                } else { keys = ["op", "handle", "input"] }
             case .query_records:
                 guard let filter = read["filter"] as? [String: Any],
                       Set(filter.keys).isSubset(of: ["operation", "field", "equals"]),
