@@ -388,7 +388,7 @@ struct TurnSession: Sendable {
         guard permitted(op), issued.insert(op.handle).inserted else { return }
         displayed.insert(op.directory)
         let ambiguous = !catalog.unambiguous(op)
-        let status = ambiguous ? " (blocked: select a single binding)" : op.explicit ? " (selected)" : ""
+        let status = ambiguous ? " (blocked: ambiguous account)" : op.explicit ? " (selected)" : ""
         var name = op.title + " [" + op.effects + "] input {" + op.parameters + "}" + status
         if ReadConditions.list(op) {
             let fields = op.listFieldNames.sorted().prefix(16)
@@ -561,7 +561,7 @@ struct TurnSession: Sendable {
         }
         if componentStore != nil && catalog.operations.contains(where: permitted) {
             ops += ["Find unlisted tools with search_components(query) or search_operations(query). Optional offset, binding handle for operations, * for all.",
-                    "Use describe_operation(handle) for a schema. Ask the user to select a binding if ambiguous."]
+                    "Use describe_operation(handle) for a schema. Do not guess between ambiguous accounts."]
         }
         if canDiscover, catalog.skills.contains(where: { catalog.canLoad($0) && !loaded.contains($0.binding.id) }) {
             ops.append("Find unlisted methods with search_skills(query).")
@@ -1078,8 +1078,8 @@ struct TurnSession: Sendable {
             throw StorageError("Component data changed.")
         }
         guard catalog.unambiguous(operation), access.catalog.unambiguous(operation) else {
-            omissions.append("Choose a single component account in Skills and references.")
-            results.append("Ambiguous target. Ask the user to select one binding. Do not substitute another.")
+            omissions.append("The component account is ambiguous. Check the connected accounts in Area settings.")
+            results.append("Ambiguous target. Ask which account to use. Do not substitute another.")
             return Read(operation:.read_operation, target:target, fingerprint:key, outcome:.unavailable, points:[])
         }
         let scope = FilePlanning.Scope(binding: target.id, version: target.version, resource: input["resource"]?.stringValue)

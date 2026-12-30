@@ -33,22 +33,22 @@ on another Mac.
   and units before exporting. Try a table, an equation or a Mermaid flowchart
   in a separate turn. These requests work without installing a component.
   A model can also return plain text.
-- In **Skills and references**, select exactly two full test documents.
-  Where available, **Analyze with two agents** makes two additional model
-  requests in sequence. Each uses the question and one document. The
-  final reply uses both documents and analyses. For a cloud model,
-  review and allow the additional requests first.
-- In a project bound to a trusted Mac, start a message with `Suggest file changes:`
-  and describe the complete files in order. Choose **Suggest file changes**
+- Use **+** for attachments, **@** to reference a specific item and **/** to
+  name a Skill. References include the chosen material. They leave other
+  eligible tools in the Area available for the model to discover.
+- On the workspace host, an ordinary chat can propose a web search, a
+  public HTTPS page or a terminal action. Review the exact request before
+  allowing it. Shell commands can read files, make changes and use the network.
+- In a project bound to a trusted Mac, request a file change. If the
+  model returns a compatible draft, choose **Suggest file changes**
   under the completed reply. Select the files on the workspace host and
   preview the diff. A paired device can review the proposal. Check the
   individual selections and the receipt before attempting another change.
 - Ask “Build an interactive calculator with a slider for the number of
   tickets at $5 each.” Choose **Interact** to start, then **Expand canvas**.
   Open the version button to save a copy, request a change or restore an
-  earlier example as a new version. For a private CSV summary, review its
-  use separately under **Skills and references**. The earlier snapshot stays
-  private when making a new canvas.
+  earlier example as a new version. A new canvas does not automatically
+  include a previous private snapshot.
 
 Chat can also show a result from an authorized component. A card can open
 a View or offer a reviewed action when the current bindings allow it.
@@ -62,7 +62,7 @@ The following steps describe this source revision. In version 0.7.3, the officia
 
 1. Choose **Components** above Settings in the sidebar. Search the **Official catalog**. Check the workspace, host, publisher, version and capabilities before confirming. Where available, **Open in Aides** on the [Marketplace](https://aides.dev/marketplace) opens a native review.
 2. Choose an Area after installing, or choose **Set up later** and return through **Area Settings → Components → Add installed components to this Area**. Choose **Add** on each component you want. The picker stays open and marks successful additions **Added**. Installation alone grants no access. If a review opens, check the proposed sources and actions. New sources can start with all applicable operations selected, including sending or deleting. Turn off anything you do not need before confirming.
-3. Open the new page in the Area. For example, Calendar can create an empty workspace calendar without access to Apple Calendar. Connect external accounts or choose a specific device and resource only when needed. Add widgets separately through **Dashboard → Edit widgets** and choose manual Skills under **Skills and references** in chat. Enabling the component does not start an automation, approve an action or give a model new sharing rights.
+3. Open the new page in the Area. For example, Calendar can create an empty workspace calendar without access to Apple Calendar. Connect external accounts or choose a specific device and resource only when needed. Add widgets separately through **Dashboard → Edit widgets** and use **/** in chat to highlight a Skill. Enabling the component does not start an automation, approve an action or give a model new sharing rights.
 4. Review pending and uncertain actions in **Operation receipts**. Check the destination independently before taking further action on an uncertain delivery. Uninstalling leaves workspace data available for export or explicit reassociation.
 
 On an older host without **Add and enable**, add the component to the Area and configure its sources, operations and pages manually. Upgrade the workspace host to use the combined review. If a connection drops while saving, reconnect and check the saved result before trying again. When repairing an incomplete setup, verify the proposed changes and the original data source. New capabilities require a separate decision after an update.
