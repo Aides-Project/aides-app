@@ -98,10 +98,12 @@ extension ReadingIntegratedTests {
         let operations = OperationGateway(registry: .init(workspace: service.host.directory))
         let trace = try operations.trace(task, device: viewer, in: state)
         let citations = state.citationTrace(trace, task: task, device: viewer)
-        #expect(Set(citations.anchors.values).count == 2)
+        let keys = Set(try #require(citations.displayPins).values)
+        #expect(keys.count == 2)
+        #expect(citations.anchors.count == 1 && Set(citations.anchors.values).isSubset(of: keys))
         try output.write(trace, "trace")
         try output.write(citations, "citations")
-        for key in Set(citations.anchors.values) {
+        for key in keys {
             let text = try operations.citation(task, key: key, device: viewer, in: state)
             #expect(text.contains("海雾散了") || text.contains("2026-12-21"))
             let evidence = try state.sourcePanel(task: task, key: key, device: viewer, text: text)
@@ -130,7 +132,8 @@ extension ReadingIntegratedTests {
                     let csv = try String(contentsOf: samples.appending(path: "week.csv"), encoding: .utf8)
                     #expect(item.data == VerifiedReplyTable(csv: csv)?.csv)
                 case "file":
-                    #expect(item.format == .markdown && String(decoding: item.data, as: UTF8.self).contains(message.text))
+                    let checked = try #require(message.presentation?.blocks.first?.text)
+                    #expect(item.format == .markdown && String(decoding: item.data, as: UTF8.self).contains(checked))
                     let save = ArtifactAccess(workspaceID: turn.workspaceID, areaID: turn.areaID, chatID: chat.id,
                                               messageID: message.id, reference: ref, purpose: .saveAs)
                     let saved = try await service.authorizedArtifact(save, deviceID: viewer)
