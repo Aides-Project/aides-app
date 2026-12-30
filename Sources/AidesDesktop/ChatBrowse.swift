@@ -1,6 +1,24 @@
 import AidesCore
 import Foundation
 
+/// A review request is distinct from the cloud requests in the browse budget.
+struct ChatBrowseReviewer: Equatable, Sendable {
+    let id: UUID
+    let name, model: String
+
+    init?(in state: AppState) {
+        guard let id = state.settings.reviewModelID,
+              let profile = state.models.first(where: { $0.id == id && $0.supportsLocalReview }) else { return nil }
+        self.id = id
+        self.name = profile.localPickerName
+        self.model = profile.model
+    }
+
+    static func unchanged(_ reviewer: Self?, in state: AppState) -> Bool {
+        reviewer?.id == state.settings.reviewModelID && reviewer == Self(in: state)
+    }
+}
+
 /// A local snapshot for the review UI. Only the bound selection is serialized.
 /// Never repair a stale grant by shortening it or dropping a missing chat.
 struct ChatBrowseRange: Identifiable {

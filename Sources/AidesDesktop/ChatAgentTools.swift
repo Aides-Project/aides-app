@@ -65,6 +65,7 @@ struct ChatAgentToolReview: Identifiable {
     }
 
     let scope: Scope
+    let browseReviewer: ChatBrowseReviewer?
     let offer: AgentToolOffer
     var label: String {
         switch scope {
@@ -105,8 +106,12 @@ struct ChatAgentToolReview: Identifiable {
         self.original = original
         self.approval = approval
         if let grant = selection.chatBrowse, let ranges = target.reviewedChats(grant, in: workspace.state) {
+            let reviewer = ChatBrowseReviewer(in: workspace.state)
+            guard reviewer?.id == workspace.state.settings.reviewModelID else { return nil }
+            browseReviewer = reviewer
             scope = .browse(grant, ranges)
         } else if let tools = selection.agentTools, selection.chatBrowse == nil {
+            browseReviewer = nil
             scope = .tools(tools)
         } else { return nil }
         self.offer = offer
@@ -123,6 +128,7 @@ final class ChatAgentToolApproval: Equatable, Sendable {
     private let original, message: Data
     private let version: UUID?
     private let recipient: String
+    private let browseReviewer: ChatBrowseReviewer?
     private let baseline: ChatReviewBaseline
     private let target: ChatTurnTarget
     @MainActor private final class Usage { var unused = true }
@@ -136,6 +142,7 @@ final class ChatAgentToolApproval: Equatable, Sendable {
         message = ChatComparisonReview.digest(review.original.trimmed)
         version = review.approval.version
         recipient = review.recipient
+        browseReviewer = review.browseReviewer
         baseline = review.baseline
         target = review.target
     }
@@ -166,6 +173,7 @@ final class ChatAgentToolApproval: Equatable, Sendable {
               recipient == workspace.modelDestination(model) + " · " + model.localPickerName,
               workspace.canUseMessageOnly(in: source, attached: attached),
               let selection, selection.validHostToolScope(for: target, in: workspace.state),
+              selection.chatBrowse == nil || ChatBrowseReviewer.unchanged(browseReviewer, in: workspace.state),
               baseline.matches(selection), baseline.matches(workspace.turnSelections[source]) else { return false }
         return true
     }

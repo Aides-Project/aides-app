@@ -1198,6 +1198,7 @@ struct ChatView: View {
               let options = sources.options, let selection = workspace.turnSelections[chat.id],
               selection.approvedHostOffer(for: review.target, in: workspace, options: options) == review.offer,
               selection.validHostToolScope(for: review.target, in: workspace.state),
+              selection.chatBrowse == nil || ChatBrowseReviewer.unchanged(review.browseReviewer, in: workspace.state),
               workspace.canUseMessageOnly(in: chat.id, attached: !draftAttachments.isEmpty) else { return false }
         return true
     }

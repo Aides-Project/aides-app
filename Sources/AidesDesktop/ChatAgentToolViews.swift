@@ -125,7 +125,8 @@ struct ChatAgentToolReviewSheet: View {
                     switch review.scope {
                     case .browse(_, let ranges):
                         if current {
-                            ChatBrowseReview(ranges: ranges, destination: review.target.chatID)
+                            ChatBrowseReview(ranges: ranges, destination: review.target.chatID,
+                                             reviewer: review.browseReviewer)
                         }
                     case .tools(let tools):
                         Text(verbatim: ToolNotice.results(terminal: tools.terminal, cloud: !review.target.route.kind.isLocal))

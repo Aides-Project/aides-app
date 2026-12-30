@@ -339,8 +339,27 @@ extension MessageLocationTests {
         }
     }
 
+    @Test func chatBrowseReviewerIsDisclosedAndRechecked() async throws {
+        try await withToolHost { workspace, peer, target, initial, offer, proofs in
+            let (options, _) = try browseFixture(workspace, peer, target, initial, offer)
+            let reviewer = ModelProfile(name: "Review", kind: .mlx, endpoint: "", model: "synthetic",
+                                        downloadAvailable: true)
+            workspace.state.models.append(reviewer)
+            workspace.state.settings.reviewModelID = reviewer.id
+            var approval = workspace.submissionApproval(for: peer.chat)
+            let review = try #require(ChatAgentToolReview(original: "Example", approval: approval, target: target,
+                workspace: workspace, options: options, attached: false))
+            #expect(review.browseReviewer?.name == reviewer.name)
+            approval.agentTools = ChatAgentToolApproval(review)
+            proofs.beforeReply = { workspace.state.settings.reviewModelID = nil }
+            let sent = await workspace.send("Example", in: peer.chat.id, modelID: peer.model.id,
+                                            approveCloud: true, approval: approval)
+            #expect(!sent && peer.initialBodies.isEmpty && proofs.calls.count == 1)
+        }
+    }
+
     @Test func chatBrowseAuthorityIsIndependentOfToolOffer() async throws {
-        for (kind, local, loopback) in [(ProviderKind.mlx, true, true), (.chatGPT, false, true), (.openAI, true, false)] {
+        for (kind, local, loopback) in [(ProviderKind.mlx, true, true), (ProviderKind.chatGPT, false, true), (ProviderKind.openAI, true, false)] {
             try await withToolHost(kind, local: local, loopback: loopback) { workspace, peer, target, initial, offer, proofs in
                 let (options, _) = try browseFixture(workspace, peer, target, initial, offer)
                 #expect(target.verifiedChatBrowse(in: workspace, options: options) == nil)

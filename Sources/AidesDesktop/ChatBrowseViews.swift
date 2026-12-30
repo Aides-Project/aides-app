@@ -238,6 +238,7 @@ private struct ChatBrowseTranscript: View {
 struct ChatBrowseReview: View {
     let ranges: [ChatBrowseRange]
     let destination: UUID
+    let reviewer: ChatBrowseReviewer?
 
     nonisolated static var stop: String {
         ccText("Stop the reply to end history access. Already sent text cannot be recalled.",
@@ -253,8 +254,13 @@ struct ChatBrowseReview: View {
         Text(ccText("The model can receive your message, each selected chat’s title, area, project and message count, and any original text in these ranges. It may read some or all of them.",
                     "模型可收到本条消息、所选聊天的标题、区域、项目、消息条数，以及下列范围内的原文。它可以查阅其中一部分或全部。"))
             .desktopUIFont(.callout)
-        Text(ccText("Up to 3 lookups and 4 model requests including the reply. Extra requests and longer inputs may use your allowance or incur charges.",
-                    "最多可查阅 3 次，含答复最多请求模型 4 次。额外请求和较长的输入可能占用额度或产生费用。"))
+        if let reviewer {
+            Text(verbatim: ccText("Before each cloud request, \(reviewer.name) reviews the proposed content on this Mac. These local checks are separate.",
+                                  "每次发送到云端前，\(reviewer.name) 会在这台 Mac 上审核拟发送的内容。本机审核另计。"))
+                .desktopUIFont(.callout)
+        }
+        Text(ccText("Up to 3 lookups and 4 cloud model requests including the reply. Extra requests and longer inputs may use your allowance or incur charges.",
+                    "最多可查阅 3 次，含答复最多请求云端模型 4 次。额外请求和较长的输入可能占用额度或产生费用。"))
             .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
         ForEach(ranges) { range in
             Divider()
