@@ -72,7 +72,6 @@ extension OperationGateway {
             trace.restricted = true
             trace.completedAtRevision = state.app.revision + 1
             state.context.traces[claim.run.id] = trace
-            try state.validateHandoffEndpoints(record)
             let status = try state.admitHandoff(record, target: target, confirmed: nil)
             state.handoffs?.records[record.id]?.status = status
             state.context.replyRevision = nil
@@ -81,7 +80,6 @@ extension OperationGateway {
             return record.id
         }
     }
-
 }
 
 extension ServerState {

@@ -96,12 +96,12 @@ struct AreaHandoffRoutingTests {
         #expect(await f.service.store.snapshot().handoffs?.records.count == 1)
     }
 
-    @Test(arguments: [true,false])
-    func noTransferForUnsourcedActionEvenWithDestinationHint(_ archived: Bool) async throws {
+    @Test(arguments: [true, false], [true, false])
+    func noTransferForUnsourcedActionEvenWithDestinationHint(_ archived: Bool, _ explicit: Bool) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let scenario = try await Scenario(f, text: "把工作日历里的例会推迟半小时",
-                                          times: ["09:00","14:00"], explicit: archived, archived: archived)
+                                          times: ["09:00","14:00"], explicit: explicit, archived: archived)
         let before = await f.service.store.snapshot()
         let status = await scenario.run()
         if !archived { #expect(status == .completed) }
