@@ -306,6 +306,7 @@ public struct ContextOptions: Codable, Sendable {
     package var chatBrowse: AgentToolOffer?
     package var agentTools: AgentToolOffer?
     package var agentTerminalVersion: Int?
+    package var areaChangeVersion: Int?
     public let supportsWorkspaceSearch: Bool?
     public let supportsSelectedOnly: Bool?
     public let supportsMessageOnly: Bool?
