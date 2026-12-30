@@ -70,14 +70,32 @@ struct HandoffSteeringTests {
         #expect(result.components.datasets[calendar]?.records["events"] == [event])
         #expect(result.components.receipts.isEmpty && result.handoffs == nil)
         #expect(!result.app.chats.contains { $0.areaID == work.id })
-        let reply = try #require(result.app.chats.first { $0.id == f.chat.id }?.messages.last)
-        #expect(reply.id == source.run.id && reply.handoff == nil)
+        let messages = try #require(result.app.chats.first { $0.id == f.chat.id }?.messages)
+        let origin = try #require(messages.firstIndex { $0.id == source.origin })
+        let reply = try #require(messages.dropFirst(origin + 1).first)
+        #expect(reply.id == source.run.id && reply.role == .assistant && reply.handoff == nil)
         let entry = try #require(result.context.requests[task.id]?.followUps?.first)
         #expect(entry.display.text == update.text && entry.independentQuestion == nil)
         #expect(entry.display.answer == nil && entry.sideDispatchID == nil)
-        if scenario == "排队" {
-            #expect(entry.display.queuedTaskID != nil)
+        if update.mode == .queue {
+            // The second user message was already appended while blocked.
+            // The first answer must be inserted before it, not at the tail.
+            let nextID = try #require(entry.display.queuedTaskID)
+            #expect(entry.display.status == .queued && nextID == receipt.queuedTaskID)
+            #expect(messages.dropFirst(origin + 2).map(\.id) == [receipt.id])
+            #expect(messages.last?.role == .user && messages.last?.text == update.text)
+            #expect(result.context.requests[nextID]?.queuedAfter == task.id)
+            #expect(result.runs.first { $0.id == nextID }?.status == .queued)
+            let next = try #require(try await store.claimQueuedReply())
+            #expect(next.run.id == nextID && next.origin == receipt.id)
+            try #require(await run(next, on: f.service) == .completed)
+            let finished = await store.snapshot()
+            let final = try #require(finished.app.chats.first { $0.id == f.chat.id }?.messages)
+            #expect(final.dropFirst(origin).map(\.id) == [source.origin, source.run.id, receipt.id, nextID])
+            #expect(finished.handoffs == nil && finished.components.receipts.isEmpty)
+            #expect(finished.components.datasets[calendar]?.records["events"] == [event])
         } else {
+            #expect(messages.last?.id == reply.id)
             #expect(result.context.requests[task.id]?.permitsOriginalHandoff == false)
         }
     }

@@ -60,16 +60,23 @@ struct AreaHandoffHTTPTests {
             choice.workspaceSources = [try #require(signed)]
             choice.areaChange = .pauseRule
             let binding = try #require(ChatModelRoute(model, in: before.app))
-            let message = CJ.object(["text": .string("Synthetic request"), "modelID": .id(model.id),
-                                     "approveCloud": .bool(false), "selection": try .encoding(choice),
-                                     "expectedRoute": try .encoding(binding), "requestID": .id(UUID())])
+            var fields: [String: CJ] = ["text": .string("Synthetic request"), "modelID": .id(model.id),
+                "approveCloud": .bool(false), "selection": try .encoding(choice),
+                "expectedRoute": try .encoding(binding), "requestID": .id(UUID())]
             let prefix = "chats/" + home.id.uuidString
             let route = prefix + "/area-change-v1"
-            // An older ordinary endpoint must never see a change request as
-            // an ordinary model submission, even with this valid signature.
-            #expect(try await sender.send(prefix + "/messages", message)["status"] != .int(200))
+            // Reuse the same request ID and signed selection. The old bare
+            // message has no input policy, even at the correct endpoint.
+            let previous = CJ.object(fields)
+            #expect(try await sender.send(route, previous)["status"] == .int(409))
+            fields["inputPolicyVersion"] = .int(AppState.currentInputPolicy)
+            let message = CJ.object(["explicitInput": .object(fields)])
+            let mixed = CJ.object(["explicitInput": .object(fields), "text": .string("Second payload")])
+            #expect(try await sender.send(route, mixed)["status"] == .int(400))
+            #expect(try await sender.send(prefix + "/messages", message)["status"] == .int(400))
             let untouched = await service.store.snapshot()
             #expect(untouched.context.calls.isEmpty && untouched.handoffs == nil)
+            #expect(untouched.runs.count == before.runs.count)
             #expect(untouched.app.chats.first { $0.id == home.id }?.messages.isEmpty == true)
             try #require(try await sender.send(route, message)["status"] == .int(200))
             try #require(try await run(service) == .completed)
