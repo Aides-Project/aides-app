@@ -248,6 +248,23 @@ struct ContextPlan: Sendable {
             } && VerifiedCSVSum.request(input.currentMessage.text) != nil
     }
 
+    private var dialogueScope: String {
+        input.history.isEmpty
+            ? "No earlier messages were supplied. This does not establish whether any exist."
+            : "This chat excerpt may be incomplete. Missing text cannot establish first mention or absence."
+    }
+
+    /// No change to messages, selection, source metadata, reply allowance
+    /// or fit order. If the plan would no longer fit, keep it untouched.
+    mutating func noteDialogueScope(budget: ContextBudget) {
+        guard purpose == .reply, input.userUpdates.isEmpty, input.excerpts.isEmpty,
+              input.blocks.allSatisfy({ $0.kind == .progress && $0.citation == DeviceTurn.citation }),
+              let revised = try? input.appendingInstructions(dialogueScope),
+              budget.accommodates(revised), let bytes = try? revised.inputBytes() else { return }
+        input = revised
+        trace.estimatedBytes = bytes
+    }
+
     /// Only required device/status blocks may reach this point. Preserve
     /// citations and any presentation suffix exactly. Keep the original
     /// plan if the coverage sentence would put other content at risk.
@@ -258,9 +275,6 @@ struct ContextPlan: Sendable {
               input.blocks == original.blocks, input.applicationInstructions.hasPrefix(original.applicationInstructions),
               input.blocks.allSatisfy({ $0.kind == .progress && $0.offers == nil &&
                   ($0.citation == DeviceTurn.citation || $0.label == "Lookup status") }) else { return }
-        let note = input.history.isEmpty
-            ? "No earlier messages were supplied. This does not establish whether any exist."
-            : "This chat excerpt may be incomplete. Missing text cannot establish first mention or absence."
         let suffix = input.applicationInstructions.dropFirst(original.applicationInstructions.count)
         let blocks = input.blocks.map { block in
             block.label == "Lookup status"
@@ -272,7 +286,7 @@ struct ContextPlan: Sendable {
                                    preference:input.preference, history:input.history, currentMessage:input.currentMessage)
             .including(blocks,localOnly:input.localOnly,removalOrder:[])
             .prioritizing(citations:[],messages:messages,lowerPriority:lowerPriority)
-        guard let revised = try? base.appendingInstructions(note + suffix),
+        guard let revised = try? base.appendingInstructions(dialogueScope + suffix),
               budget.accommodates(revised), let size = try? revised.inputBytes() else { return }
         input = revised
         trace.estimatedBytes = size

@@ -616,9 +616,19 @@ extension TurnSession {
            optional.isEmpty, base.attachments.isEmpty, items.isEmpty,
            selected.allSatisfy({ $0.kind == .progress && $0.required && $0.source.id == request.taskID &&
                ($0.source.position == "device" || $0.label == "Lookup status") }),
-           unattemptedSpeechQuestion {
-            plan.describeChatEvidence(header:beforeReadGuidance + instructions, budget:budget,
-                                      messages:retained, lowerPriority:lowerPriority)
+           request.sensitiveReply == nil, request.handoffDigest == nil {
+            // The ordinary dialogue frame makes the same modest claim
+            // regardless of punctuation, speaker or topic. It cannot
+            // prove that an omitted message exists, or that none does.
+            if request.selection == nil, request.editIntent == nil,
+               !request.permitsSubagents, missingCount == 0, consulted.isEmpty,
+               request.lookupCount ?? 0 == 0, readConstraint == nil,
+               !selected.contains(where: { $0.label == "Lookup status" }) {
+                plan.noteDialogueScope(budget: budget)
+            } else if unattemptedSpeechQuestion {
+                plan.describeChatEvidence(header:beforeReadGuidance + instructions, budget:budget,
+                                          messages:retained, lowerPriority:lowerPriority)
+            }
         }
         return plan
     }

@@ -744,6 +744,32 @@ struct SubscriptionHistoryReplayTests {
         return try JSONSerialization.data(withJSONObject: result, options: [.sortedKeys])
     }
 
+    @Test func ordinaryScopeDescribesTheDeliveredDialogueWithoutClassifyingTheQuestion() async throws {
+        for ask in ["这段对话中，谁最早说了发货时间？", "In this conversation, who mentioned the date first?",
+                    "What deadline did I mention last?", "Translate this word into French: river."] {
+            for count in [3,8] {
+                let pairs = (1...count).map { ["Question " + String($0), "Answer " + String($0)] }
+                let row = Story(id:.label("ordinaryScope"),turns:pairs,ask:ask,peer:true)
+                let wire = try await replay(row,window:131072,text:true)
+                let result = try #require(try JSONSerialization.jsonObject(with:wire) as? [String:Any])
+                let header = try #require(result["instructions"] as? String)
+                #expect(header.contains("This chat excerpt may be incomplete."))
+                #expect(result["ok"] as? Bool == true)
+                #expect(result["executionWireMatches"] as? Bool == true)
+                #expect(result["sent"] as? [Int] == Array(max(0,2*count-12)..<(2*count)))
+                #expect(result["lookups"] as? Int == 0)
+            }
+        }
+        let seed = Story(id:.label("explicit"),turns:[["Start","Here."],["Second","There."]],
+                         ask:"In this chat, who mentioned the date first?",peer:true)
+        let raw = try await replay(seed,window:32768,text:true,interval:0..<2,confirmStart:true)
+        let signed = try #require(try JSONSerialization.jsonObject(with:raw) as? [String:Any])
+        #expect(signed["reviewedOriginalsMatch"] as? Bool == true)
+        let header = try #require(signed["instructions"] as? String)
+        #expect(!header.contains("This chat excerpt may be incomplete."))
+        #expect(!header.contains("No earlier messages were supplied."))
+    }
+
     @Test func reviewedMessagesDoNotApproveProjectMemory() async throws {
         let pairs = (1...5).map { ["Sample " + String($0), "Reply " + String($0)] }
         for (index, ask) in ["Do not check project memory this time. You can read our previous conversation. Which name did we use?",
