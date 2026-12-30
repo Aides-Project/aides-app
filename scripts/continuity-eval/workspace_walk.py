@@ -16,7 +16,7 @@ def drive(args):
     data = read(args.case, 16 * 1024 * 1024)
     story = json.loads(data, object_pairs_hook=unique_keys)
     grant = story.get("grant") if isinstance(story, dict) else None
-    if (not isinstance(grant, dict) or grant.get("version") != "synthetic-workspace-v1"
+    if (not isinstance(grant, dict) or grant.get("version") not in ("synthetic-workspace-v1", "synthetic-workspace-responses-v1")
             or not grant.get("chats") or grant.get("reviewedQuestion") != story.get("ask")
             or set(grant) != {"version", "reviewedQuestion", "chats"}
             or set(story) - {"ask", "chats", "grant", "window", "scripts", "lookup", "change", "afterStep", "reopen"}

@@ -18,6 +18,11 @@ struct DispatchPolicy: Sendable {
     let plan: ContextPlan
     let registry: ComponentRegistry
     var agentToolStep: Int?
+    #if DEBUG
+    // Injected only by the offline two-device fixture. A regular lookup
+    // pin and a web/terminal approval cannot opt into this experiment.
+    var checkSyntheticWalk: (@Sendable (ServerState) throws -> Void)?
+    #endif
     var refinement: LocalRefinement?
     var lookupDeadline: ContinuousClock.Instant?
     var clock = LookupClock()
@@ -69,7 +74,22 @@ struct DispatchPolicy: Sendable {
                       (plan.input.responseFunctions != nil) == (model.kind == .openAI),
                       plan.dependencies.uses.isEmpty, plan.sideQuestionID == nil, subagent == nil, comparison == nil
                 else { throw ObsoleteAttempt() }
-            } else if agentToolStep != nil || plan.input.responseFunctions != nil { throw ObsoleteAttempt() }
+            } else {
+                guard agentToolStep == nil else { throw ObsoleteAttempt() }
+                if plan.input.responseFunctions != nil {
+                    #if DEBUG
+                    guard let checkSyntheticWalk, model.kind == .openAI, plan.purpose == .reply,
+                          plan.trace.restricted, subagent == nil, comparison == nil, plan.sideQuestionID == nil,
+                          let pin = state.context.requests[claim.run.id], pin.selection?.lookup == true,
+                          pin.selection?.agentTools == nil, !pin.permitsSubagents, !claim.isHomeResearch,
+                          plan.input.history.isEmpty, plan.input.excerpts.isEmpty, plan.input.preference == nil,
+                          plan.input.attachments.isEmpty, plan.input.userUpdates.isEmpty else { throw ObsoleteAttempt() }
+                    try checkSyntheticWalk(state)
+                    #else
+                    throw ObsoleteAttempt()
+                    #endif
+                }
+            }
             if !claim.isHomeResearch {
                 guard comparison == nil, subagent?.researchSource == nil else { throw ObsoleteAttempt() }
                 if let subagent { try subagent.validate(self, in: state) }

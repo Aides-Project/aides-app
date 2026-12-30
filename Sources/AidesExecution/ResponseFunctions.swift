@@ -12,6 +12,9 @@ package struct ResponseFunctionCall: Sendable {
 package struct ResponseFunctions: Sendable {
     private let tools: [ComponentJSON]
     private let replay: [Int: ResponseFunctionCall]
+    #if DEBUG
+    package var syntheticDeviceCitation: String?
+    #endif
 
     package init(tools: [ComponentJSON], replay: [Int: ResponseFunctionCall]) {
         self.tools = tools
@@ -25,7 +28,19 @@ package struct ResponseFunctions: Sendable {
               context.attachments.isEmpty, context.excerpts.isEmpty, !context.localOnly,
               context.currentMessage.role == .user else { throw ModelExecutionError.invalidConfiguration }
         var items: [ComponentJSON] = [.object(["role": .string("user"), "content": .string(context.currentMessage.text)])]
-        for (index, block) in context.blocks.enumerated() {
+        var blocks = context.blocks[...]
+        #if DEBUG
+        if let citation = syntheticDeviceCitation {
+            guard let device = blocks.first, device.citation == citation, device.kind == .progress,
+                  let reference = try context.referenceBlocks().first else { throw ModelExecutionError.invalidConfiguration }
+            items = [.object(["role": .string("user"), "content": .array([
+                .object(["type": .string("input_text"), "text": .string(reference)]),
+                .object(["type": .string("input_text"), "text": .string(context.currentMessage.text)])
+            ])])]
+            blocks = blocks.dropFirst()
+        }
+        #endif
+        for (index, block) in blocks.enumerated() {
             guard block.kind == .progress, block.citation == "tool\(index + 1)" else {
                 throw ModelExecutionError.invalidConfiguration
             }

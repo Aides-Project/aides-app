@@ -192,7 +192,7 @@ struct SubscriptionHistoryReplayTests {
                              route: ChatModelRoute, model: ModelProfile) async throws {
         try await service.store.update { state in
             guard let index = state.app.chats.firstIndex(where: { $0.id == chat }),
-                  route.available(in: state.app), model.kind == .chatGPT else { throw Invalid.route }
+                  route.available(in: state.app), model.kind == .chatGPT || model.kind == .openAI else { throw Invalid.route }
             for pair in turns {
                 try Task.checkCancellation()
                 guard pair.count == 2, !pair[1].isEmpty else { throw Invalid.input }

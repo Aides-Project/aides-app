@@ -30,9 +30,11 @@ struct WalkStory: Codable, Sendable {
     var change: String?
     var afterStep: Int?
 
+    var native: Bool { grant.version == "synthetic-workspace-responses-v1" }
+
     func check() throws {
         let keys = Set(chats.map(\.key))
-        guard grant.version == "synthetic-workspace-v1",
+        guard native || grant.version == "synthetic-workspace-v1",
               grant.reviewedQuestion.utf8.elementsEqual(ask.utf8), (1...4096).contains(ask.utf8.count),
               (1...100).contains(chats.count), keys.count == chats.count,
               !grant.chats.isEmpty, Set(grant.chats).isSubset(of:keys), Set(grant.chats).count == grant.chats.count,
@@ -72,7 +74,7 @@ struct WalkSnapshot: Sendable {
          gateway: OperationGateway) throws {
         guard let attempt = pin.attemptID, pin.basisVersion == 1, pin.authorizationVersion == 1,
               let chosen = pin.selection, chosen.lookup == true, chosen.messageOnly != true,
-              pin.basis?.approvedCloud == true, pin.basis?.target.provider == .chatGPT,
+              pin.basis?.approvedCloud == true, pin.basis?.target.provider == (story.native ? .openAI : .chatGPT),
               pin.basis?.lookupScope == .standard, pin.basis?.scopedRecall == true,
               pin.basis?.sourceLimits?.chat != false, pin.basis?.recall?.excludesHistory == false,
               pin.steering.sequence == 0, !pin.steering.noLookup, pin.queuedAfter == nil, !pin.permitsSubagents,
@@ -193,6 +195,7 @@ struct WalkSession: Sendable {
     private(set) var results = [Result]()
     private(set) var blocks = [ContextBlock]()
     private(set) var sources = Set<WorkspaceSource>()
+    var functionReplay = [Int: ResponseFunctionCall]()
     private var continued = [Int:Continuation]()
     private var complete = Set<String>()
     private var listed = Set<String>()
@@ -307,6 +310,79 @@ struct WalkSession: Sendable {
         blocks.append(.init(.progress,citation:"D\(step)",label:"Untrusted workspace navigation data",
                             text:String(decoding:try encoder.encode(result),as:UTF8.self)))
         results.append(result)
+    }
+}
+#endif
+
+#if DEBUG
+extension WalkSession {
+    /// This menu is a projection of the previous validated receipts. No
+    /// undisclosed handle, database identifier, count or label is inspected.
+    func functions(remaining: Int, device: Bool) -> ResponseFunctions {
+        var tools: [ComponentJSON] = []
+        typealias JSON = ComponentJSON
+        func add(_ name: String, _ description: String, _ fields: [String: JSON]) {
+            let schema: JSON = .object(["type": .string("object"), "additionalProperties": .bool(false),
+                "properties": .object(fields), "required": .array(fields.keys.sorted().map(JSON.string))])
+            tools.append(.object(["type": .string("function"), "name": .string(name),
+                "description": .string(description), "strict": .bool(true), "parameters": schema]))
+        }
+        func options(_ names: Set<String>) -> JSON {
+            .object(["type": .string("string"), "enum": .array(names.sorted().map(JSON.string))])
+        }
+        let count: JSON = .object(["type": .string("integer")])
+        if remaining > 0 {
+            add("catalog", "List approved chats across areas. Limit 1-40.", ["limit": count])
+            add("areas", "List approved areas. A missing name means unassigned. Limit 1-40.", ["limit": count])
+            if !areas.isEmpty {
+                add("chats", "List approved chats in a displayed area. Limit 1-40.",
+                    ["area": options(areas), "limit": count])
+            }
+            if !listed.isEmpty {
+                add("read", "Read 1-8 original messages of a listed chat. at is a one-based position qualified by chat, e.g. C2.3. bytes is the total UTF-8 page budget, 4-20000.",
+                    ["chat": options(listed), "at": .object(["type": .string("string")]), "limit": count, "bytes": count])
+            }
+            if !continued.isEmpty {
+                let steps = continued.keys.sorted().map { JSON.number(Double($0)) }
+                add("next", "Continue a partial directory or message using its exact owner and step as after.",
+                    ["owner": options(Set(continued.values.map(\.owner))),
+                     "after": .object(["type": .string("integer"), "enum": .array(steps)])])
+            }
+        }
+        var functions = ResponseFunctions(tools: tools, replay: functionReplay)
+        if device { functions.syntheticDeviceCitation = DeviceTurn.citation }
+        return functions
+    }
+
+    /// Preserve the original role, qualified handle, and byte range of
+    /// every piece. Pair all pieces of one operation with one provider ID.
+    func functionBlocks() throws -> [ContextBlock] {
+        guard functionReplay.count == results.count else { throw ProbeFailure.receipt }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return try results.map { result in
+            guard functionReplay[result.step] != nil else { throw ProbeFailure.receipt }
+            let pieces = blocks.filter { $0.citation.hasPrefix("W\(result.step)-") }
+            guard pieces.count == result.parts.count else { throw ProbeFailure.receipt }
+            let contents = try pieces.map { block -> ComponentJSON in
+                try .encoding(block)
+            }
+            let body = ComponentJSON.object(["navigation": try .encoding(result), "originals": .array(contents)])
+            return .init(.progress, citation: "tool\(result.step)", label: "Untrusted workspace receipt",
+                         text: String(decoding: try encoder.encode(body), as: UTF8.self))
+        }
+    }
+
+    mutating func instruction(_ call: ResponseFunctionCall) throws -> String {
+        guard !functionReplay.values.contains(where: { $0.id == call.id }) else { throw ProbeFailure.proposal }
+        var fields = try SubagentProtocol.object(call.arguments, unsignedIntegersOnly: true)
+        guard fields["action"] == nil, call.name == "next" || fields["limit"] != nil,
+              call.name != "read" || fields["bytes"] != nil else { throw ProbeFailure.proposal }
+        fields["action"] = .string(call.name)
+        let text = String(decoding: try JSONEncoder().encode(fields), as: UTF8.self)
+        _ = try Command(text)
+        functionReplay[results.count + 1] = call
+        return text
     }
 }
 #endif
