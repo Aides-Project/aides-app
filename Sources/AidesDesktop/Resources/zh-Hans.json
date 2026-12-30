@@ -288,8 +288,6 @@
   "This text-only model will receive the text below. Recognition may miss details. The image stays on this Mac.": "此文本模型只会收到以下文字。识别可能遗漏细节，原图保留在这台 Mac 上。",
   "No readable text was recognized.": "没有识别到可读文字。",
   "Attach text": "附加文字",
-  "Local refinement": "本地提炼",
-  "When idle, use the local model to suggest quotes for review.": "空闲时用本地模型提取原文候选，供你确认。",
   "No matching evidence found.": "没有找到匹配的证据。",
   "A previous source is unavailable. Check access or select it again.": "某项原有来源已不可用。请检查权限或重新选择资料。",
   "Review pages or lines from PDFs and long text. Folders share immediate names only.": "可按页查看 PDF，也可按行查看长文本。选择文件夹只会提供其下一级的名称。",

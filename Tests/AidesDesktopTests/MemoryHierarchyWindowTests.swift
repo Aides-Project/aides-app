@@ -16,6 +16,45 @@ private final class MemoryWindowTransport: URLProtocol, @unchecked Sendable {
     static let pin = "src1:R1:pin:summary"
     static let withdrawn = Mutex(false)
 
+    // Each synthetic settings window has a separate host revision.
+    static let cleared = Mutex<Set<String>>([])
+    private static let initialNotes: [ContextNote] = {
+        var old = ContextNote(scope: .global, value: "A5")
+        old.status = .candidate
+        return [ContextNote(scope: .global, value: "Atlas"), old]
+    }()
+
+    private func refinementFixture(_ token: String) throws -> Data {
+        if request.httpMethod == "POST" {
+            let body: Data
+            if let bytes = request.httpBody {
+                body = bytes
+            } else {
+                let stream = try #require(request.httpBodyStream)
+                stream.open()
+                defer { stream.close() }
+                var bytes = [UInt8](repeating: 0, count: 512)
+                var data = Data()
+                while true {
+                    let count = stream.read(&bytes, maxLength: 512)
+                    if count == 0 { break }
+                    guard count > 0, data.count + count <= 2048 else { throw ServerError.invalidResponse }
+                    data.append(contentsOf: bytes.prefix(count))
+                }
+                body = data
+            }
+            let edit = try AppJSON.decoder().decode(MemoryEdit.self, from: body)
+            guard case .refinement(nil) = edit.change, edit.revision == 8,
+                  Self.cleared.withLock({ $0.insert(token).inserted }) else { throw ServerError.invalidResponse }
+        } else if request.httpMethod != "GET" {
+            throw ServerError.invalidResponse
+        }
+        let cleared = Self.cleared.withLock { $0.contains(token) }
+        var result = MemorySettings(revision: cleared ? 9 : 8, notes: Self.initialNotes, disabled: [])
+        if !cleared { result.refinementModelID = Self.brief }
+        return try AppJSON.encoder().encode(result)
+    }
+
     private func scopeFixture(_ url: URL, zh: Bool) throws -> Data {
         let encoder = AppJSON.encoder()
         let project = ContextScope.project(Self.project.id)
@@ -70,7 +109,13 @@ private final class MemoryWindowTransport: URLProtocol, @unchecked Sendable {
            let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
                                           headerFields: [ChatPresentationProtocol.header: ChatPresentationProtocol.version]) {
             do {
-                let data = try scopeFixture(url, zh: token.hasSuffix("-zh"))
+                let data: Data
+                if token.hasPrefix("Bearer scope-refinement-") {
+                    guard url.path == "/api/v1/context/memory" else { throw ServerError.invalidResponse }
+                    data = try refinementFixture(token)
+                } else {
+                    data = try scopeFixture(url, zh: token.hasSuffix("-zh"))
+                }
                 client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
                 client?.urlProtocol(self, didLoad: data)
                 client?.urlProtocolDidFinishLoading(self)
@@ -137,7 +182,13 @@ struct MemoryHierarchyWindowTests {
         try await render(folder: #require(Self.scoped), context: true)
     }
 
-    private func render(folder: URL, context: Bool) async throws {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_REFINEMENT_CAPTURE"] != nil))
+    func oldRefinementCanOnlyBeCleared() async throws {
+        let path = try #require(ProcessInfo.processInfo.environment["AIDES_REFINEMENT_CAPTURE"])
+        try await render(folder: URL(fileURLWithPath: path), context: false, refinement: true)
+    }
+
+    private func render(folder: URL, context: Bool, refinement: Bool = false) async throws {
         let quick = ProcessInfo.processInfo.environment["AIDES_CONTEXT_SCOPE_QUICK"] == "1"
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let name = "aides.memory.tests." + UUID().uuidString
@@ -158,7 +209,7 @@ struct MemoryHierarchyWindowTests {
         }
         try await DesktopLocalization.$shared.withValue(localization) {
             for (index, theme) in DesktopTheme.allCases.enumerated() {
-                if context && index > 1 { break }
+                if (context || refinement) && index > 1 { break }
                 preferences.set(theme.rawValue, forKey: DesktopTheme.preferenceKey)
                 for narrow in [false, true] {
                     let zh = (index == 1) != narrow
@@ -176,7 +227,8 @@ struct MemoryHierarchyWindowTests {
                     let empty = Area(name: "Design", icon: .book, sortOrder: 1)
                     workspace.state = AppState()
                     workspace.state.areas = [MemoryWindowTransport.coding, empty]
-                    let token = (context ? "scope-" : "fixture-") + (zh ? "zh" : "en")
+                    let prefix = refinement ? "scope-refinement-\(UUID())-" : (context ? "scope-" : "fixture-")
+                    let token = prefix + (zh ? "zh" : "en")
                     let peer = try ServerClient.$testSession.withValue(session) {
                         ServerClient(endpoint: try ServerEndpoint("http://127.0.0.1:53841"),
                                      credential: .init(token: token, deviceID: UUID()),
@@ -184,6 +236,14 @@ struct MemoryHierarchyWindowTests {
                     }
                     workspace.previewPeer(peer, cursor: .init(workspaceID: UUID(), generation: UUID(), position: 0))
                     try #require(workspace.deviceID != nil)
+                    if refinement {
+                        let key = "Bearer " + token
+                        defer { _ = MemoryWindowTransport.cleared.withLock { $0.remove(key) } }
+                        try await exercise(workspace, scope: .global, prefs: preferences, theme: theme,
+                                           narrow: narrow, zh: zh, folder: folder, screen: "refinement")
+                        #expect(MemoryWindowTransport.cleared.withLock { $0.contains(key) })
+                        continue
+                    }
                     if context {
                         workspace.state = CloudPreviewData.initialState()
                         let area = MemoryWindowTransport.area
@@ -449,6 +509,19 @@ struct MemoryHierarchyWindowTests {
             return
         }
         try await settle { control("memory-add") != nil }
+        if screen == "refinement" {
+            let clear = "memory-clear-refinement"
+            try await settle { control(clear) != nil }
+            #expect(views(DesktopPickerTrigger.self, in: host).allSatisfy { $0.accessibilityIdentifier() == "memory-scope" })
+            try capture(screen)
+            try await press(clear)
+            try await settle { control(clear) == nil && control("memory-add")?.isAccessibilityEnabled?() == true }
+            #expect(control("memory-automatic") != nil)
+            #expect(named("Atlas") != nil && named("A5") != nil)
+            #expect(named(L10n.text("Accept")) != nil)
+            try capture("cleared")
+            return
+        }
         if !screen.isEmpty {
             try await settle { control("memory-paused-parent") != nil }
             try await press("memory-inherited")

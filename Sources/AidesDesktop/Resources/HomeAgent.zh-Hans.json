@@ -177,7 +177,7 @@
   "Preference saved. Home Agent is off.": "偏好已保存。主页助手当前已关闭。",
   "Preference saved. Model review needs a model on the host.": "偏好已保存。主机暂无可用的主页模型，当前不会进行模型分析。",
   "Preference saved. Model review is paused.": "偏好已保存。模型分析已暂停。",
-  "Pausing automatic memory for the workspace, an Area, a project or a chat excludes those tasks from Home suggestions and answers.": "暂停工作区、领域、项目或对话的自动记忆后，主页建议和问答会排除该范围内的任务。",
+  "Pausing automatic chat lookup for the workspace, an Area, a project or a chat excludes those tasks from Home suggestions and answers.": "如果在工作区、领域、项目或对话中暂停自动查阅聊天，主页建议和问答会排除该范围内的任务。",
   "How Home checks sources": "主页如何核对来源",
   "Home hides affected records during a pause and rechecks access when you resume. Tasks limited to one message or selected material stay excluded. Page approvals and automations use their own permissions.": "暂停期间会隐藏相关记录，恢复时会重新核对授权。主页不使用仅限本条消息或所选材料的任务。页面审批和自动化会单独核对授权。",
   "Workspace Home data": "工作区主页数据",

@@ -141,7 +141,7 @@ struct HomeAgentSettingsView: View {
                 }
             } footer: {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(L10n.text("Pausing automatic memory for the workspace, an Area, a project or a chat excludes those tasks from Home suggestions and answers."))
+                    Text(L10n.text("Pausing automatic chat lookup for the workspace, an Area, a project or a chat excludes those tasks from Home suggestions and answers."))
                     Text(L10n.text("If you revoke access or archive, permanently delete or forget a source, its related Home records can’t be restored."))
                     DisclosureGroup(L10n.text("How Home checks sources")) {
                         Text(L10n.text("Home hides affected records during a pause and rechecks access when you resume. Tasks limited to one message or selected material stay excluded. Page approvals and automations use their own permissions."))
