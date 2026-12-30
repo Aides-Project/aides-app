@@ -7,6 +7,10 @@ import Foundation
 struct WorkspaceNavigator: Sendable {
     enum Failure: Error { case proposal, limit, changed, receipt }
 
+    // Page granularity only. The reviewed addresses, byte cap, cursor,
+    // aggregate operation count and model input budget remain independent.
+    static let maxPageMessages = 16
+
     struct Entry: Sendable, Encodable {
         let group, handle: String
         let area, project: String?
@@ -125,7 +129,7 @@ struct WorkspaceNavigator: Sendable {
             return value
         }
         if action == "read" {
-            let limit = try count("limit", 1...8, 4)
+            let limit = try count("limit", 1...Self.maxPageMessages, 4)
             let bytes = try count("bytes", 4...20000, 4096)
             guard fields.count == 2, let handle = fields["chat"]?.stringValue, listed.contains(handle),
                   let at = fields["at"]?.stringValue, let n = Int(at.dropFirst(handle.count + 1)),
@@ -408,8 +412,10 @@ extension WorkspaceNavigator {
                     ["area": options(areas), "limit": count])
             }
             if !listed.isEmpty {
-                pageTool("read", "Read 1-8 original messages of a listed chat. at is a one-based position qualified by chat, e.g. C2.3. bytes is the total UTF-8 page budget, 4-20000.",
-                    ["chat": options(listed), "at": .object(["type": .string("string")]), "limit": count, "bytes": count],
+                pageTool("read", "Read 1-\(Self.maxPageMessages) original messages of a listed chat. at is a one-based position qualified by chat, e.g. C2.3. bytes is the total UTF-8 page budget, 4-20000.",
+                    ["chat": options(listed), "at": .object(["type": .string("string")]),
+                     "limit": .object(["type": .string("integer"), "minimum": .number(1),
+                                       "maximum": .number(Double(Self.maxPageMessages))]), "bytes": count],
                     available)
                 add("find_message", "Find a literal substring (1-256 UTF-8 bytes, ignoring case) in one listed chat. Return up to 8 matching message positions and an excerpt of the first. Next continues the search, not the excerpt. Use read for full originals.",
                     ["chat": options(listed), "text": .object(["type": .string("string")])])

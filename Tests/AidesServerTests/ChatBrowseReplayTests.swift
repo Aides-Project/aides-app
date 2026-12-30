@@ -10,7 +10,7 @@ import Vapor
 /// the queue, the gateway and every workspace read belong to the host.
 struct ChatBrowseReplayTests {
     enum Scenario: Sendable {
-        case browse, reopen, locate, direct, noGrant, noLookup, noProof, spentProof, peerProof, ordinaryRoute, messageOnly
+        case browse, wide, tooWide, reopen, locate, direct, noGrant, noLookup, noProof, spentProof, peerProof, ordinaryRoute, messageOnly
         case editQuestion, editSource, revoke, disableSource, excludeSource
     }
 
@@ -50,6 +50,9 @@ struct ChatBrowseReplayTests {
                 output = #"[{"type":"function_call","status":"completed","call_id":"find_02","name":"find_message","arguments":"{\"chat\":\"C1\",\"text\":\"CoralMark\"}"}]"#
             case (0, false):
                 output = #"[{"type":"function_call","status":"completed","call_id":"list_01","name":"catalog","arguments":"{\"limit\":10}"}]"#
+            case (1, false) where scenario == .wide || scenario == .tooWide:
+                let limit = scenario == .wide ? 16 : 17
+                output = #"[{"type":"function_call","status":"completed","call_id":"read_02","name":"read","arguments":"{\"chat\":\"C1\",\"at\":\"C1.1\",\"bytes\":4096,\"limit\":\#(limit)}"}]"#
             case (1, false):
                 output = #"[{"type":"function_call","status":"completed","call_id":"read_02","name":"read","arguments":"{\"chat\":\"C1\",\"at\":\"C1.1\",\"bytes\":4096,\"limit\":2}"}]"#
             case (2, false), (0, true):
@@ -61,11 +64,11 @@ struct ChatBrowseReplayTests {
         }
     }
 
-    private static func open(_ host: AidesServer.Host, client: ModelClient) async throws -> AidesService {
-        try await SubscriptionBudgetTests.subscriptionHost(host, jobClient: client) { #","context_window":32768"# }
+    private static func open(_ host: AidesServer.Host, client: ModelClient, window: Int = 32768) async throws -> AidesService {
+        try await SubscriptionBudgetTests.subscriptionHost(host, jobClient: client) { #","context_window":\#(window)"# }
     }
 
-    private static func run(_ scenario: Scenario, question: String = "Which shade did I choose for the mural?") async throws -> Replay {
+    private static func run(_ scenario: Scenario, window: Int = 32768, question: String = "Which shade did I choose for the mural?") async throws -> Replay {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let host = try AidesServer.Host(environment: ["AIDES_DATA_DIR": root.appending(path: "workspace").path,
@@ -74,7 +77,7 @@ struct ChatBrowseReplayTests {
         let client = ModelClient(exchange: { request in
             try await receiver.respond(request, scenario: scenario)
         }, exchangeLines: { _, _ in throw Invalid.transport })
-        let original = try await open(host, client: client)
+        let original = try await open(host, client: client, window: window)
         let owner = try await original.pair(code: host.createInvite(), name: "Owner").deviceID
         let peer = try await original.pair(code: host.createInvite(), name: "Peer").deviceID
         let paired = await original.store.snapshot()
@@ -96,6 +99,9 @@ struct ChatBrowseReplayTests {
                                                      areaID: nil, id: id), deviceID: owner)
         }
         var pairs = [["Choose AmberMark.", "Noted MuralReply."]]
+        if scenario == .wide || scenario == .tooWide {
+            for n in 2...8 { pairs.append(["Earlier prompt \(n)", "Reviewed response \(n)."]) }
+        }
         if scenario == .locate {
             for n in 2...8 { pairs.append(["Earlier prompt \(n)", "OK."]) }
             pairs.append(["StartMark " + String(repeating: "花", count: 1550) + " CoralMark", "Noted."])
@@ -290,6 +296,19 @@ struct ChatBrowseReplayTests {
         let result = try await Self.run(.reopen)
         #expect(!result.rejected && result.status == .failed && result.frames.isEmpty)
         #expect(result.error == RunSummary.reselectForNewMessage && result.answer == nil)
+    }
+
+    @Test(arguments: [16384, 32768])
+    func modelMayReadSixteenSelectedMessagesButNeverSeventeen(_ window: Int) async throws {
+        let success = try await Self.run(.wide, window: window)
+        try #require(success.status == .completed && success.frames.count == 3)
+        let last = try ComponentJSONDocument.decode(Data(success.frames[2].utf8), path: "browse")
+        let receipt = try Self.receipt(last, id: "read_02", name: "read")
+        #expect(receipt.contains("C1.16") && receipt.contains("Reviewed response 8."))
+        #expect(!receipt.contains("C1.17"))
+        let rejected = try await Self.run(.tooWide, window: window)
+        #expect(rejected.status == .failed && rejected.frames.count == 2)
+        #expect(!rejected.frames.contains { $0.contains("AmberMark") })
     }
 
     @Test func grantedIntervalIsReadOnlyAfterListing() async throws {
