@@ -286,6 +286,9 @@ extension ServerState {
         try requirePairedDevice(device)
         guard let workspaceID else { throw Abort(.conflict) }
         var result = HomeAgentSnapshot(workspaceID: workspaceID, revision: app.revision)
+        if homeAgent?.settings.enabled != false, homeAgent == nil || homeAgent?.workspace == workspaceID {
+            result.scopeQueryVersion = 1
+        }
         if homeAgent?.settings.enabled != false && conversationID == nil {
             result.research = researchSummaries(for: device)
             result.researchComparison = true
@@ -355,6 +358,7 @@ extension ServerState {
         var cache: [UUID: HomeOverviewTask] = [:]
         var choices: HomeCorrectionDevices?
         var corrections: [UUID: HomeScopeCorrection] = [:]
+        var nextTurns: [UUID: Int] = [:]
         var continuations: [HomeTaskContinuation] = []
         result.conversations = ledger.conversations.compactMap { record in
             guard record.owner == device, conversationID == nil || record.value.id == conversationID,
@@ -365,9 +369,13 @@ extension ServerState {
             else { return nil }
             let conversation = record.projecting(current)
             if let list = record.editableList,
-               conversation.turns[list.cursor.page].updatedTaskIDs?.isEmpty != false,
-               let edit = homeScopeCorrection(record, caller: device, choices: &choices) {
-                corrections[record.value.id] = edit
+               conversation.turns[list.cursor.search...list.cursor.page].allSatisfy({ $0.updatedTaskIDs?.isEmpty != false }) {
+                if record.hasMore(list) {
+                    nextTurns[record.value.id] = list.cursor.page
+                }
+                if let edit = homeScopeCorrection(record, list: list, caller: device, choices: &choices) {
+                    corrections[record.value.id] = edit
+                }
             }
             if !conversation.archived {
                 // Only a current, already visible citation can be edited. A
@@ -389,6 +397,7 @@ extension ServerState {
         }
         result.continuations = continuations.isEmpty ? nil : continuations
         result.scopeCorrections = corrections.isEmpty ? nil : corrections
+        result.nextScopeTurns = nextTurns.isEmpty ? nil : nextTurns
         return result
     }
 }

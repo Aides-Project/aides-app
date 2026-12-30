@@ -36,8 +36,8 @@ extension ServerState {
     }
 
     mutating func applyHomeAction(_ action: HomeAgentAction, device: UUID, now: Date) throws {
-        if action.scopeEdit != nil {
-            try applyScopeCorrection(action, device: device, now: now)
+        if action.scopeEdit != nil || action.scopeQuery != nil {
+            try applyScopeRequest(action, device: device, now: now)
             return
         }
         var ledger = try homeLedger(action, device: device)
@@ -116,7 +116,7 @@ extension AidesService {
     }
 
     func homeAction(_ action: HomeAgentAction, device: UUID, now: Date = .now) async throws -> HomeAgentSnapshot {
-        if action.scopeEdit != nil {
+        if action.scopeEdit != nil || action.scopeQuery != nil {
             // Reject other actions before read/open fast paths or model dispatch.
             guard action.action == .ask else { throw Abort(.badRequest) }
             try await store.commitHomeAction(action, device: device, now: now)
@@ -149,7 +149,7 @@ extension AidesService {
     }
 
     func homeClaim(_ action: HomeAgentAction, device: UUID, now instant: Date? = nil) async throws -> HomeAgentClaim {
-        guard action.action == .claim, action.scopeEdit == nil else { throw Abort(.badRequest) }
+        guard action.action == .claim, action.scopeEdit == nil, action.scopeQuery == nil else { throw Abort(.badRequest) }
         let before = await store.snapshot()
         let now = instant ?? .now
         let settings = try before.homeLedger(action, device: device)

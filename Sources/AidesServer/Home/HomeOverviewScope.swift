@@ -74,4 +74,7 @@ struct HomeOverviewCursor: Codable, Equatable, Sendable {
     var originFilter: Int?
     var statusFilter: Int?
     var restrictions: HomeSearchRestrictions?
+    // Only new, explicitly selected lists can be paged. Never infer that a
+    // legacy query used just the predicates that its old cursor retained.
+    var explicitList: Bool?
 }
