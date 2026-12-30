@@ -78,8 +78,8 @@ extension ServerState {
         case .forget(let id):
             guard let old = context.notes.removeValue(forKey: id) else { throw Abort(.notFound) }
             if let source = old.source {
-                // A manual memory may point at the reply. Automatic summaries
-                // and refinement jobs use the originating user message instead.
+                // A manual memory can point to a reply, while legacy summaries
+                // refer to the originating user message.
                 var origins: Set<UUID> = [source]
                 if let run = runs.first(where: { $0.id == source && $0.status == .completed }) {
                     origins.insert(run.inputMessageID)
@@ -177,64 +177,6 @@ extension ServerState {
                    options: .regularExpression) == nil
     }
 
-    func automaticAllowed(for request: ContextRequest) -> Bool {
-        guard request.basis?.recall?.excludesHistory != true else { return false }
-        if let chat = app.chats.first(where: { $0.id == request.scope.chatID }),
-           let original = chat.messages.first(where: { $0.id == request.origin }),
-           !request.permitsMemoryCapture(original.text) { return false }
-        guard includesOriginal(request.origin, through: request.cutoff) else { return false }
-        guard request.scope.path.allSatisfy({ disabledMemory?.contains($0) != true }) else { return false }
-        guard let basis = request.basis else { return request.scope.revision == contextRevision }
-        return basis.automaticEpochs == request.scope.path.map { automaticEpochs?[$0] }
-    }
-
-    static func isAcknowledgement(_ text: String) -> Bool {
-        guard text.utf8.count <= 64 else { return false }
-        let short = text.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters)).lowercased()
-        return TurnSession.isGreeting(short) || ["继续", "好", "好的", "行", "往下", "接着说", "continue", "go on", "ok", "okay"].contains(short)
-    }
-
-    mutating func maintainMemory(_ work: Run) {
-        guard let turn = context.summaries[work.id], context.forgotten[turn.user] == nil,
-              let request = context.requests[work.id], context.notes[work.id] == nil,
-              automaticAllowed(for: request) else { return }
-        // The idle pass only runs for the latest eligible completion. A busy
-        // chat can interrupt it indefinitely. Bound its scratch excerpts to
-        // one per chat, without touching legacy summaries or pending reviews.
-        if request.basis?.refiner != nil && context.summaries.count > 1 {
-            for (id, old) in context.summaries where old.chatID == turn.chatID && old.revision < turn.revision &&
-                context.requests[id]?.basis?.refiner != nil {
-                context.summaries[id] = nil
-            }
-        }
-        guard let message = app.chats.first(where: { $0.id == turn.chatID })?.messages.first(where: { $0.id == turn.user }),
-              Self.requestsMemory(message.text), message.text.count <= 2000,
-              message.text.utf8.count <= 8000, Self.safeNote(message.text) else { return }
-        // A summary is not a user-approved value. Never discard the exception
-        // at the end of an explicit request to fit the old preview field.
-        suggestDecision(message.text, from: turn, direct: true)
-    }
-
-    /// One pending review per original, shared by direct capture and the
-    /// optional local extractor. Neither path may replace a manual decision.
-    mutating func suggestDecision(_ value: String, from turn: TurnSummary, direct: Bool) {
-        // The short excerpt is a staging row, not another durable memory.
-        context.summaries[turn.reply] = nil
-        guard context.notes[turn.reply] == nil,
-              !context.notes.values.contains(where: { $0.source == turn.user && !$0.isGoalPreview }) else { return }
-        var note = ContextNote(scope: .chat(turn.chatID), type: .decision, value: value, source: turn.user)
-        if direct { note.id = turn.reply }
-        note.version = 1
-        note.revision = direct ? turn.revision : app.revision + 1
-        note.automatic = true
-        note.status = .candidate
-        context.notes[note.id] = note
-    }
-
-    static func requestsMemory(_ text: String) -> Bool {
-        text.range(of: #"(?i)^(记住|请记住|remember\b|以后这个项目)"#, options: .regularExpression) != nil
-    }
-
     /// Reconcile pending decisions when displaying or confirming them, not
     /// on the chat path. Visit each affected conversation at most once.
     private func reviewableSuggestions(for origin: UUID? = nil) -> Set<UUID> {
@@ -269,7 +211,8 @@ extension ServerState {
                       let pin = context.requests[reply.id], pin.origin == user.id, pin.taskID == reply.id,
                       pin.scope.workspaceID == scope.workspaceID, pin.scope.path == scope.path,
                       app.devices.contains(where: { $0.id == pin.deviceID }),
-                      pin.basis?.recall?.excludesHistory != true, pin.permitsMemoryCapture(user.text),
+                      pin.basis?.recall?.excludesHistory != true, pin.basis?.sourceLimits?.suggestions != false,
+                      !pin.steering.excludesHistory,
                       includesOriginal(user.id, through: pin.cutoff),
                       context.mail[reply.id] == nil else { continue }
                 let trace = context.traces[reply.id]
@@ -283,10 +226,9 @@ extension ServerState {
                 // message, not the 320-character preview used by old hosts.
                 let items = group.filter { $0.scope == .chat(chat.id) }
                 if let direct = items.first(where: { $0.id == reply.id }) {
-                    if direct.value == user.text { result.insert(direct.id) }
+                    if direct.value.utf8.elementsEqual(user.text.utf8) { result.insert(direct.id) }
                 } else if let quote = items.min(by: { $0.id.uuidString < $1.id.uuidString }),
-                          items.allSatisfy({ $0.value == quote.value }),
-                          LocalRefinement.completeDecision(quote.value, in: user.text) {
+                          items.allSatisfy({ $0.value.utf8.elementsEqual(user.text.utf8) }) {
                     result.insert(quote.id)
                 }
             }
@@ -315,13 +257,14 @@ extension ContextNote {
 
 struct NoteSource: ContextSource {
     let notes: [ContextNote]
-    let question: String
+    /// Only a structured search supplies a query. Other reads see standing instructions.
+    let query: String?
     let cutoff: Int
     let excluded: Set<UUID>
 
     func items(in scope: ResolvedScope, purpose: ContextPurpose, budget: Int) throws -> [ContextItem] {
         guard purpose == .reply else { return [] }
-        let query = HistoryQuery(question)
+        let search = query.map { HistoryQuery($0) }
         var result: [ContextItem] = []
         for level in scope.path {
             for note in notes where note.scope == level && note.availableForRead(through: cutoff) {
@@ -331,16 +274,14 @@ struct NoteSource: ContextSource {
                     continue
                 }
                 if let source = note.source, excluded.contains(source) && note.automatic { continue }
-                let score = query.factScore(topic:note.topic,value:note.value)
-                guard score > 0 else { continue }
+                guard let search, search.score(note.topic) > 0 || search.score(note.value) > 0 else { continue }
                 result.append(.init(kind: .memory, source: .init(note.id, version: note.version), scope: level,
                     label: note.topic.isEmpty ? "Saved fact" : note.topic, text: note.value,
-                    score: score, localOnly: !note.eligible, expires: note.expires))
+                    score: 1, localOnly: !note.eligible, expires: note.expires))
             }
         }
         let constraints = result.filter { $0.kind == .instruction }
         let ranked = result.filter { $0.kind == .memory }.sorted {
-            if $0.score != $1.score { return $0.score > $1.score }
             if $0.scope != $1.scope {
                 return (scope.path.firstIndex(of: $0.scope) ?? 0) > (scope.path.firstIndex(of: $1.scope) ?? 0)
             }

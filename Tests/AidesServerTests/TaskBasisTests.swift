@@ -52,7 +52,6 @@ private struct TurnFixture {
             trace.sources = [.init(id: "R1", kind: .instruction, location: .init(note.id, version: note.version), label: "Default")]
         }
         state.context.traces[task.id] = trace
-        state.indexCompletedTurn(state.runs[index])
         state.revise()
     }
 }
@@ -112,35 +111,12 @@ extension ContextScopeTests {
         #expect(throws: StorageError.self) { try f.state.validateRequest(task, model: f.model) }
     }
 
-    @Test func lateLocalRefinementRechecksSwitchesSourceDeviceAndAttempt() throws {
+    @Test func completingAnOrdinaryTurnDoesNotCaptureAMemory() throws {
         var f = TurnFixture()
-        try f.state.editMemory(.init(0, .refinement(f.model.id)), device: f.owner.id)
-        let task = try f.add("Keep offline support.")
+        f.state.refinementModelID = f.model.id
+        let task = try f.add("Remember to keep offline support.")
         try f.complete(task)
-        let pass = try #require(LocalRefinement(task.id, state: f.state))
-        let answer = #"{"decision":"Keep offline support."}"#
-        var unrelated = f.state
-        try unrelated.editMemory(.init(1, .automatic(.area(f.learning.id), false)), device: f.owner.id)
-        pass.apply(answer, to: &unrelated)
-        #expect(unrelated.memorySettings.notes.count == 1)
-        for change in ["switch", "automatic", "device", "forgotten", "attempt", "model", "message"] {
-            var current = f.state
-            switch change {
-            case "switch":
-                try current.editMemory(.init(1, .refinement(nil)), device: f.owner.id)
-                try current.editMemory(.init(2, .refinement(f.model.id)), device: f.owner.id)
-            case "automatic":
-                try current.editMemory(.init(1, .automatic(.area(f.coding.id), false)), device: f.owner.id)
-                try current.editMemory(.init(2, .automatic(.area(f.coding.id), true)), device: f.owner.id)
-            case "device": current.app.devices.removeAll()
-            case "forgotten": current.context.forgotten[pass.turn.user] = true
-            case "attempt": current.context.requests[task.id]?.attemptID = UUID()
-            case "model": current.app.models[0].contextLength = 2048
-            default: current.app.chats[0].messages.removeFirst()
-            }
-            pass.apply(answer, to: &current)
-            #expect(current.memorySettings.notes.isEmpty)
-        }
+        #expect(f.state.memorySettings.notes.isEmpty && f.state.context.summaries.isEmpty)
     }
 }
 
