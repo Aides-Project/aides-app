@@ -256,7 +256,8 @@ struct SubagentComparisonDesktopTests {
                 #expect(!marker.accepts(seen, original: edited))
                 let fresh = try #require(whole(edited))
                 var confirmed = review.approval
-                confirmed.whole = try #require(ChatWholeGrant(fresh, options: host))
+                let freshGrant = try #require(ChatWholeGrant(fresh, options: host))
+                confirmed.whole = freshGrant
                 #expect(marker.accepts(confirmed, original: edited))
                 #expect(!marker.accepts(confirmed, original: original))
             }
@@ -287,7 +288,8 @@ struct SubagentComparisonDesktopTests {
                 approval: review.approval, selection: workspace.turnSelections[chat], recipient: review.recipient,
                 localHost: true))
             var oldLocation = review.approval
-            oldLocation.whole = try #require(ChatWholeGrant(otherHost, options: host))
+            let otherHostGrant = try #require(ChatWholeGrant(otherHost, options: host))
+            oldLocation.whole = otherHostGrant
             #expect(await !send(original, oldLocation))
             let other = try #require(peer.state.chatModels.first { $0.connectionID == peer.model.connectionID && $0.id != peer.model.id })
             workspace.chatRoutesSeen[chat] = ChatModelRoute(other, in: peer.state)
@@ -832,7 +834,8 @@ extension SubagentComparisonDesktopTests {
             #expect(afterClosing.withheldRanges.count == (pair ? 1 : 0))
             #expect(peer.bodies.isEmpty)
             let options = ContextOptions(revision: 7, items: [], supportsMessageOnly: true)
-            seen.whole = try #require(ChatWholeGrant(afterClosing, options: options))
+            let afterClosingGrant = try #require(ChatWholeGrant(afterClosing, options: options))
+            seen.whole = afterClosingGrant
             #expect(protected.accepts(seen, original: text))
             peer.acceptWhole = true
             try #require(await peer.workspace.send(text, in: id, modelID: peer.model.id, approveCloud: true, approval: seen))
