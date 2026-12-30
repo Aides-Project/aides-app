@@ -1,6 +1,7 @@
 import Foundation
 import SQLite3
 import Testing
+import struct Vapor.Abort
 @testable import AidesCore
 @testable import AidesServer
 
@@ -303,15 +304,71 @@ struct RunMigrationTests {
         #expect(request.lookupCount == 2 && request.origin == wait.originMessageID)
         let latest = try await service.store.inspect { _, tx in try TaskLedger(tx).summary(wait.taskID)?.display }
         #expect(latest == wait && wait.reason == .deliveryUnknown)
-        _ = try await service.resumeTask(wait.taskID, after: wait.sequence, deviceID: peer)
-        await #expect(throws: (any Error).self) {
-            _ = try await service.resumeTask(wait.taskID, after: wait.sequence, deviceID: peer)
+        let basis = try #require(request.basis)
+        #expect(request.basisVersion == 1 && basis.selectionPolicy == nil)
+        #expect(basis.ordinaryToolsVersion == nil && !basis.defaultTools)
+        let work = try #require(state.runs.first { $0.id == wait.taskID })
+        let owner = AttemptToken(workspaceID: wait.workspaceID, taskID: wait.taskID,
+                                 attemptID: try #require(wait.attemptID))
+        let claim = ClaimedReply(owner: owner, run: work, reviewModelID: state.app.settings.reviewModelID)
+        let checkpoint = try await service.store.inspect { saved, tx in
+            try TaskLedger(tx).resumeCheckpoint(claim, in: saved)
         }
-        let claim = try #require(try await service.store.claimQueuedReply())
-        #expect(claim.owner.taskID == wait.taskID && claim.owner.attemptID != wait.attemptID)
-        #expect(claim.origin == wait.originMessageID)
-        let checkpoint = try await service.store.inspect { _, tx in try TaskLedger(tx).checkpoint(claim) }
         #expect(checkpoint?.origin == wait.originMessageID && checkpoint?.attempt == wait.attemptID)
-        #expect(await service.store.snapshot().context.requests[wait.taskID]?.lookupCount == 2)
+        #expect(checkpoint?.step == 1 && checkpoint?.accounted == 1)
+        let calls = state.context.calls.values.filter { $0.taskID == wait.taskID }
+        #expect(calls.count == 2 && calls.allSatisfy { $0.purpose == .lookup && $0.dispatchedAt != nil })
+        #expect(calls.filter { $0.receivedAt != nil }.count == 1)
+
+        // The checkpoint can still be inspected. Replaying it under today's
+        // tool policy would use authority that the original client never gave.
+        let main = try db.mainBytes()
+        let journal = try db.sideTables()
+        for _ in 0..<2 {
+            do {
+                _ = try await service.resumeTask(wait.taskID, after: wait.sequence, deviceID: peer)
+                Issue.record("A legacy selection was requeued under the current policy")
+            } catch let error as Abort {
+                #expect(error.status == .conflict)
+                #expect(error.reason == "Context or authorization changed. Review your selection and send a new message.")
+            }
+        }
+        let unchanged = await service.store.snapshot()
+        #expect(unchanged.runs.first { $0.id == wait.taskID }?.status == .waiting)
+        #expect(unchanged.attemptID(for: wait.taskID) == wait.attemptID)
+        #expect(unchanged.context.requests[wait.taskID]?.lookupCount == 2)
+        #expect(try db.mainBytes() == main)
+        #expect(try db.sideTables() == journal)
+    }
+
+    @Test func currentWaitingCheckpointResumesExactlyOnceAfterRestart() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let old = try await ContinuityConversation(fixture: f).submit("Check the selected sources.")
+        let id = old.run.id
+        _ = try await f.service.store.recordProgress(old, stepID: UUID(), expectedStep: 0,
+            phase: .searching, checkpoint: .init(claim: old, step: 1))
+        try await f.service.store.update { state in
+            try state.stopReply(old, status: .waiting, reason: "interrupted")
+        }
+        let service = try await AidesService(host: f.service.host)
+        let state = await service.store.snapshot()
+        #expect(state.context.requests[id]?.basis?.selectionPolicy == AppState.currentInputPolicy)
+        let page = try await service.taskProgress(id, after: 0, deviceID: f.peer)
+        let wait = try #require(page.summary)
+        try #require(wait.status == .waiting && wait.attemptID == old.owner.attemptID)
+        _ = try await service.resumeTask(id, after: wait.sequence, deviceID: f.peer)
+        do {
+            _ = try await service.resumeTask(id, after: wait.sequence, deviceID: f.peer)
+            Issue.record("Duplicate resume was accepted")
+        } catch let error as Abort { #expect(error.status == .conflict) }
+        let claim = try #require(try await service.store.claimQueuedReply())
+        #expect(claim.owner.taskID == id && claim.owner.attemptID != old.owner.attemptID)
+        #expect(claim.origin == old.origin)
+        let checkpoint = try await service.store.inspect { saved, tx in
+            try TaskLedger(tx).resumeCheckpoint(claim, in: saved)
+        }
+        #expect(checkpoint?.origin == old.origin && checkpoint?.attempt == old.owner.attemptID)
+        #expect(try await service.store.claimQueuedReply() == nil)
     }
 }
