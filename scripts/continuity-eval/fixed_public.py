@@ -19,8 +19,8 @@ def run(args, cpu):
     binary = cpu.verified_binary(args.bundle, args.sha256)
     command = cpu.command(binary)
     command[command.index("--filter") + 1] = "AgentPublicFrameTests/fixedFrames"
-    mode = "revoke" if args.offline_revoke else "invalid" if args.offline_invalid else "live"
-    target = args.confirm_public or args.offline_revoke or args.offline_invalid
+    mode = "revoke" if args.offline_revoke else "invalid" if args.offline_invalid else "synthetic" if args.offline_synthetic else "live"
+    target = args.confirm_public or args.offline_revoke or args.offline_invalid or args.offline_synthetic
     if mode == "live":
         if not args.confirm_public:
             raise SystemExit("Missing fixed public target confirmation.")
@@ -58,7 +58,7 @@ def run(args, cpu):
                                       "actions", "fetches", "writeApprovals", "received", "inputTokens", "outputTokens")}
     summary.update(mode=mode, target=target, frames=len(frames), httpStatus=result.get("httpStatus"))
     print(json.dumps(summary, sort_keys=True))
-    if mode != "live":
+    if mode in ("invalid", "revoke"):
         stopped = (result["proposed"] and len(frames) == 1 and
                    result["actions"] == result["fetches"] == result["writeApprovals"] == 0)
         if mode == "revoke":
@@ -72,6 +72,14 @@ def run(args, cpu):
     evidence = (isinstance(receipt.get("links"), list) and receipt.get("query") == "open source search engine"
                 if target == "mwmbl" else
                 receipt.get("url") == "https://example.org/" and receipt.get("offset") == 0 and bool(receipt.get("text")))
+    if mode == "synthetic":
+        expected = "Synthetic search sample." if target == "mwmbl" else "Synthetic page sample."
+        if not (result["status"] == "completed" and result["exactCall"] and not result["blocked"]
+                and result["toolEntries"] == result["actions"] == 1 and result["fetches"] == result["writeApprovals"] == 0
+                and evidence and expected in json.dumps(receipt) and "error" not in receipt and result.get("answer")
+                and result["received"] == result["calls"] == len(frames) == 2):
+            raise SystemExit(1)
+        return
     if not (result["status"] == "completed" and result["exactCall"] and not result["blocked"]
             and result["toolEntries"] == result["actions"] == result["fetches"] == result["writeApprovals"] == 1
             and result.get("httpStatus") == 200 and evidence and "error" not in receipt and result.get("answer")
@@ -87,6 +95,7 @@ def main():
     start.set_defaults(action=run)
     choices = start.add_mutually_exclusive_group(required=True)
     choices.add_argument("--confirm-public", choices=["mwmbl", "example"], help="Allow one fixed, real anonymous GET.")
+    choices.add_argument("--offline-synthetic", choices=["mwmbl", "example"], help="Verify the entire handoff with fixed offline bytes.")
     choices.add_argument("--offline-invalid", choices=["mwmbl", "example"], help="Expect an incorrect proposal, no network.")
     choices.add_argument("--offline-revoke", choices=["mwmbl", "example"], help="Revoke after proposal, no network.")
     start.add_argument("--bundle", type=Path, required=True)

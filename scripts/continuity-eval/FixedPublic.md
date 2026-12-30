@@ -2,6 +2,10 @@
 
 仅用于可信 DEBUG 测试包和合成 Responses 回填。每次 `run` 新建空白主机、合成设备身份、模型凭据和临时 HOME，使用正式普通消息提交和 AgentRuntime。没有真实模型连接、终端、任意目标或脚本入口。原有终端测试和普通模拟入口不变。
 
+## 禁网闭环
+
+先用 `--offline-synthetic mwmbl` 或 `--offline-synthetic example` 替换下面的公开选项。测试主机在相同的 URL 复核后返回固定的合成字节，全程禁止网络。仍需按顺序回填两个独立的 Responses 回包，并检查原生调用与回执配对。此模式不证明公网可达。
+
 ## 公开动作
 
 仅当操作者明确选用 `--confirm-public` 时，主机才有机会发一次匿名 HTTPS GET。首个 Responses 回填必须恰为一个完整函数项，且解码后的原始 `arguments` 字符串必须与下表的 UTF-8 字节一致，包括键序和空格。序列化差异保留为不匹配。

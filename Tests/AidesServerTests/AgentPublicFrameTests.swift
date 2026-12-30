@@ -9,7 +9,7 @@ import Testing
 /// handoff. The sole permitted HTTP call uses the production anonymous GET.
 struct AgentPublicFrameTests {
     private enum Invalid: Error { case launch, transport, session, receipt, proposal }
-    private enum Mode: String, Sendable { case live, invalid, revoke }
+    private enum Mode: String, Sendable { case live, synthetic, invalid, revoke }
     private enum Target: String, Sendable {
         case mwmbl, example
         static let query = "open source search engine"
@@ -83,7 +83,7 @@ struct AgentPublicFrameTests {
         }
 
         private func client(for expected: Target) throws -> PublicWebClient {
-            guard let authorize, target == expected, mode == .live, report.exactCall,
+            guard let authorize, target == expected, mode == .live || mode == .synthetic, report.exactCall,
                   !report.revoked, report.frames.count == 1, report.actions == 0 else { try reject() }
             report.actions += 1
             // Check the exact URL again at the last boundary before DNS. This
@@ -95,10 +95,19 @@ struct AgentPublicFrameTests {
 
         private func fetch(_ url: URL, limit: Int, deadline: ContinuousClock.Instant,
                            check: @escaping PublicWebClient.Check) async throws -> ServiceResponse {
-            guard mode == .live, report.actions == 1, report.fetches == 0,
+            guard report.actions == 1, report.fetches == 0,
                   url.absoluteString.utf8.elementsEqual(target.endpoint.utf8),
                   let fixed = URL(string: target.endpoint, encodingInvalidCharacters: false),
                   let authorize else { try reject() }
+            if mode == .synthetic {
+                try await check()
+                let body = target == .mwmbl ?
+                    #"{"query":"open source search engine","number_of_results":1,"results":[{"url":"https://example.org/","title":"Offline sample","content":"Synthetic search sample."}]}"# :
+                    "<html><head><title>Offline sample</title></head><body><p>Synthetic page sample.</p></body></html>"
+                return ServiceResponse(status: 200, headers: ["content-type": target == .mwmbl ? "application/json" : "text/html"],
+                                       body: Data(body.utf8))
+            }
+            guard mode == .live else { try reject() }
             report.fetches += 1
             try await authorize()
             let response = try await PublicWebHTTP.get(fixed, limit: limit, deadline: deadline) {
@@ -267,7 +276,8 @@ struct AgentPublicFrameTests {
         report.outputTokens = calls.reduce(0) { $0 + ($1.outputTokens ?? 0) }
         report.answer = state.chatState(for: peer).chats.first(where: { $0.id == chat })?.messages
             .first(where: { $0.id == task && $0.role == .assistant })?.text
-        if mode != .live { #expect(report.actions == 0 && report.fetches == 0 && report.writeApprovals == 0) }
+        if mode != .live { #expect(report.fetches == 0 && report.writeApprovals == 0) }
+        if mode == .invalid || mode == .revoke { #expect(report.actions == 0) }
         try JSONEncoder().encode(report).write(to: io.folder.appending(path: "result.json"), options: .withoutOverwriting)
     }
 }
