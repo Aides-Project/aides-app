@@ -189,6 +189,9 @@ extension AgentToolSession {
             instructions += "\nEach page result covers UTF-8 bytes [offset,endOffsetExclusive) except marked gaps. Follow nextOffset, not offset. endOfPage=true ends the extracted text. Do not repeat pages."
         }
         if access.terminal {
+            if remaining > 0 {
+                instructions += "\nterminal_start opens a persistent interactive PTY. On a live session you can read, write exact input (including any requested newline), or stop it. If the user gives a command and separate input, start exactly that command once, then send the input once to that session. Do not add input automation, redirection or a timeout. Preserve a user-supplied script as given."
+            }
             if !live.isEmpty {
                 instructions += "\nFor a quiet running session, terminal_read can wait for output or exit. waitSeconds may be 1, 5, 15, 30 or null (short poll). Waiting does not extend the session. Never relaunch to check a result."
             }
