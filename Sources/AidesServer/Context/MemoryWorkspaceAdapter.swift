@@ -472,3 +472,44 @@ extension MemoryWorkspaceAdapter {
     }
 }
 #endif
+
+#if DEBUG
+extension MemoryWorkspaceAdapter {
+    // A narrower test-only directory. One unavailable member suppresses
+    // the entire chat, including its name and length. The caller supplies
+    // only chat IDs independently selected in the synthetic fixture.
+    func probeMessageAddresses(_ id: UUID, access: WorkspaceReadAccess) throws -> [WorkspaceSource] {
+        let state = access.state
+        guard !access.local, let pin = access.request, pin.selection?.lookup == true,
+              !access.handoff, access.research == nil, access.kind == .message,
+              access.frozen?["chat/\(id)"] != nil, pin.scope.chatID != id,
+              let chat = state.app.chats.first(where: { $0.id == id && $0.archivedAt == nil }),
+              !chat.messages.isEmpty, chat.messages.count.isMultiple(of:2),
+              permitsTitle(chat,in:state) else { throw unavailable }
+        let scope = try state.resolve(chat)
+        let legacy = state.excludedLegacyCopies(in: chat)
+        let signer = try WorkspaceSourceAuth(state)
+        var result = [WorkspaceSource]()
+        var previous = [UUID:Int]()
+        for i in stride(from:0,to:chat.messages.count,by:2) {
+            try Task.checkCancellation()
+            guard let run = state.runs.first(where: { $0.id == chat.messages[i+1].id }),
+                  let pair = pair(run,chat:chat,index:i,scope:scope,state:state,access:access),
+                  !pair.localOnly, state.includesOriginal(pair.user.id, through:pin.cutoff),
+                  state.permitsEcho(pair.reply.id,replayed:previous,legacy:legacy) else { throw unavailable }
+            for message in [pair.user,pair.reply] {
+                let visible = state.projectedMessage(message,chatID:id,deviceID:access.device)
+                guard state.context.forgotten[message.id] == nil, visible.privateReplyExpiry == nil,
+                      visible.text.utf8.elementsEqual(message.text.utf8) else { throw unavailable }
+                let raw = try messageEntry(message,pair:pair,chat:chat,showTitle:true,scope:scope,state:state).source
+                guard permits(raw,access) else { throw unavailable }
+                let signed = try signer.issue(raw)
+                try state.validateWorkspaceSource(signed,for:pin)
+                result.append(signed)
+            }
+            previous[pair.reply.id] = i
+        }
+        return result
+    }
+}
+#endif

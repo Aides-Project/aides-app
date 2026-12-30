@@ -272,3 +272,16 @@ func checkWorkspaceFields(_ request: Request, allowed: Set<String>) throws -> Se
           Set(object.keys).isSubset(of: allowed) else { throw Abort(.badRequest) }
     return Set(object.keys)
 }
+
+#if DEBUG
+extension OperationGateway {
+    // Only the signed message adapter, never the page / handoff principal.
+    func probeMessageAccess(_ request: ContextRequest, state: ServerState) throws -> WorkspaceReadAccess {
+        let reader = try WorkspaceReader(.run(request), policy: policy, in: state)
+        guard !reader.local, reader.request?.selection?.lookup == true,
+              reader.request?.basis?.blocksDiscovery == false else { throw Denied() }
+        return try reader.access(MemoryWorkspaceAdapter(), in: state, gateway: self,
+                                 host: nil, store: nil, area: nil, kind: .message)
+    }
+}
+#endif
