@@ -150,17 +150,25 @@ extension ReplyPreferenceScopeTests {
         let key = try start.keyFiles(for: connection).id(for: model)
         try service.host.saveAPIKey("fixture-only", for: key)
         let route = try #require(ChatModelRoute(model, in: start.app))
-        let bodies = Mutex<[String]>([])
+        let secondQuestion = "Find my airfare reimbursement in Finance."
+        let frames = Mutex<[(purpose: ContextPurpose, body: String)]>([])
         let client = ModelClient(exchange: { outbound in
-            let body = String(decoding: try #require(outbound.httpBody), as: UTF8.self)
-            let step = bodies.withLock { $0.append(body); return $0.count }
-            if step == 2 && mode == "changedDuring" {
+            let bytes = try #require(outbound.httpBody)
+            let body = String(decoding: bytes, as: UTF8.self)
+            let frame = try ComponentJSONDocument.decode(bytes, path: "request")
+            let planning = Flagship.Frame.isLookup(try #require(frame["instructions"]?.stringValue))
+            let second = body.contains(secondQuestion)
+            frames.withLock { $0.append((planning ? .lookup : .reply, body)) }
+            // Change only after dispatch of the second reply. Planning the
+            // first message must not stale a grant that has yet to be given.
+            if !planning && second && mode == "changedDuring" {
                 let change = SettingsChange(defaultModelID: nil, reviewModelID: nil, clearReviewModel: nil,
                                             preference: "Replacement DW72")
                 _ = try await service.updateSettings(change, deviceID: f.peer)
             }
-            let answer = step == 1 ? "Reply AK27" : "Reply RG36"
-            let json = #"{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"\#(answer)"}]}],"usage":{"input_tokens":21,"output_tokens":4}}"#
+            let answer = planning ? #"{"action":"answer"}"# : second ? "Reply RG36" : "Reply AK27"
+            let text = String(decoding: try JSONEncoder().encode(answer), as: UTF8.self)
+            let json = #"{"status":"completed","output":[{"type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":\#(text)}]}],"usage":{"input_tokens":21,"output_tokens":4}}"#
             return HTTPPayload(statusCode: 200, body: Data(json.utf8))
         }, exchangeLines: { _, _ in throw ModelExecutionError.unavailable })
         let gateway = ModelGateway(host: service.host, store: service.store, chatGPT: service.chatGPT,
@@ -187,22 +195,29 @@ extension ReplyPreferenceScopeTests {
         let allowsPreference = mode == "approved" || mode.hasPrefix("changed")
         if allowsPreference { selection.approvePreference = true }
         if mode == "selected" { selection.selectedOnly = true }
-        let status = try await run("Find my airfare reimbursement in Finance.", selection: selection, change: mode != "approved" && mode != "changedDuring")
+        let status = try await run(secondQuestion, selection: selection, change: mode != "approved" && mode != "changedDuring")
         let state = await service.store.snapshot()
-        let sent = bodies.withLock { $0 }
-        let count = mode == "changedBefore" ? 1 : 2
-        try #require(sent.count == count)
-        #expect(state.context.calls.count == count)
-        #expect(state.context.calls.values.allSatisfy { $0.receivedAt != nil && $0.inputTokens == 21 && $0.outputTokens == 4 })
-        #expect(!sent[0].contains("TJ51") && !sent[0].contains("PY83"))
-        for body in sent {
-            #expect(!body.contains("VW64") && !body.contains("DW72") && !body.contains("search_workspace"))
+        let sent = frames.withLock { $0 }
+        let second: [ContextPurpose] = switch mode {
+        case "changedBefore": []
+        case "selected": [.reply]
+        default: [.lookup, .reply]
         }
-        if count == 2 {
-            #expect(sent[1].contains("TJ51"))
-            #expect(sent[1].contains("GE29") == (mode != "selected"))
-            #expect(sent[1].contains("AK27") == (mode != "selected"))
-            #expect(sent[1].contains("PY83") == allowsPreference)
+        let expected: [ContextPurpose] = [.lookup, .reply] + second
+        try #require(sent.map(\.purpose) == expected)
+        let calls = state.context.calls.values.sorted { $0.reservedAt < $1.reservedAt }
+        #expect(calls.map(\.purpose) == expected)
+        #expect(calls.allSatisfy { $0.dispatchedAt != nil && $0.receivedAt != nil && $0.inputTokens == 21 && $0.outputTokens == 4 })
+        for (i, frame) in sent.enumerated() {
+            let body = frame.body
+            let secondReply = i >= 2 && frame.purpose == .reply
+            #expect(body.contains(secondQuestion) == (i >= 2))
+            #expect(!body.contains("VW64") && !body.contains("DW72"))
+            #expect(body.contains("search_workspace") == (frame.purpose == .lookup))
+            #expect(body.contains("PY83") == (secondReply && allowsPreference))
+            #expect(body.contains("GE29") == (i < 2 || (secondReply && mode != "selected")))
+            #expect(body.contains("AK27") == (secondReply && mode != "selected"))
+            #expect(body.contains("TJ51") == (i >= 2))
         }
         if mode.hasPrefix("changed") {
             #expect(status == .waiting)

@@ -60,8 +60,15 @@ struct SteeringRecallTests {
         let client = ModelClient(exchange: { _ in throw ModelExecutionError.unavailable },
             exchangeLines: { _, _ in throw ModelExecutionError.unavailable },
             localGenerate: { request, _, emit in
-                let first = calls.withLock { $0.append(request.context); return $0.count == 1 }
-                if first && streaming {
+                let planning = Flagship.Frame.isLookup(request.context.applicationInstructions)
+                let firstReply = calls.withLock { frames in
+                    defer { frames.append(request.context) }
+                    return !frames.contains { !Flagship.Frame.isLookup($0.applicationInstructions) }
+                }
+                if planning {
+                    return ModelOutput(text: #"{"action":"answer"}"#, inputTokens: 22, outputTokens: 4)
+                }
+                if firstReply && streaming {
                     await emit("The draft begins")
                     try await supplement()
                 }
@@ -70,18 +77,32 @@ struct SteeringRecallTests {
         let status = await run(parent, client: client)
         let sent = calls.withLock { $0 }
         try #require(status == .completed)
-        try #require(sent.count == (streaming ? 2 : 1))
-        if streaming { #expect(sent[0].userUpdates.isEmpty) }
+        let expected: [ContextPurpose] = streaming ? [.lookup, .reply, .reply] : [.lookup, .reply]
+        try #require(sent.count == expected.count)
+        for (frame, purpose) in zip(sent, expected) {
+            let body = try frame.reviewableText()
+            let planning = purpose == .lookup
+            #expect(Flagship.Frame.isLookup(frame.applicationInstructions) == planning)
+            #expect(frame.currentMessage.text == prompt)
+            #expect(!body.contains(memory))
+            if planning {
+                #expect(frame.history.isEmpty && frame.preference == nil)
+                #expect(!body.contains("HT74") && !body.contains("AP72") && !body.contains("FS81"))
+                #expect(body.contains("search_memory"))
+            } else {
+                #expect(frame.history.map(\.text) == [hint, answer])
+                #expect(frame.history.map(\.role) == [.user, .assistant])
+                #expect(frame.preference?.text == "Original preference FS81")
+                #expect(body.contains("HG45"))
+            }
+        }
+        if streaming { #expect(sent[0].userUpdates.isEmpty && sent[1].userUpdates.isEmpty) }
         let latest = try #require(sent.last)
         #expect(latest.userUpdates == [update, "Use one paragraph."])
-        for frame in sent {
-            let body = try frame.reviewableText()
-            #expect(frame.currentMessage.text == prompt)
-            #expect(frame.history.map(\.text) == [hint, answer])
-            #expect(frame.preference?.text == "Original preference FS81")
-            #expect(body.contains("HG45") && !body.contains(memory))
-        }
         let snapshot = await store.snapshot()
+        let ledger = snapshot.context.calls.values.filter { $0.taskID == parent.run.id }
+        #expect(ledger.sorted { $0.reservedAt < $1.reservedAt }.map(\.purpose) == expected)
+        #expect(ledger.allSatisfy { $0.receivedAt != nil && $0.inputTokens == 22 && $0.outputTokens == 4 })
         let trace = try #require(snapshot.context.traces[parent.run.id])
         #expect(trace.sources.contains { $0.location.id == rule.id })
         #expect(!trace.sources.contains { $0.location.id == note.id })
@@ -104,8 +125,18 @@ struct SteeringRecallTests {
     ], [FixtureSourceChoice.ordinary, .messageOnly])
     func independentSourcesAtTheLocalGenerator(_ question: String, _ choice: FixtureSourceChoice) async throws {
         let (sent, turns) = try await localSourceFrames(question, 48, choice: choice)
-        try #require(sent.count == 1)
+        try #require(sent.count == (choice == .ordinary ? 2 : 1))
+        if choice == .ordinary {
+            let planner = sent[0]
+            #expect(Flagship.Frame.isLookup(planner.applicationInstructions))
+            #expect(planner.currentMessage.text.utf8.elementsEqual(question.utf8))
+            #expect(planner.history.isEmpty && planner.preference == nil)
+            let body = try planner.reviewableText()
+            #expect(body.contains("search_memory"))
+            #expect(!body.contains("RN64") && !body.contains("HT1") && !body.contains("BR3"))
+        }
         let input = try #require(sent.last)
+        #expect(!Flagship.Frame.isLookup(input.applicationInstructions))
         #expect(input.currentMessage.text.utf8.elementsEqual(question.utf8))
         let expected = choice == .ordinary ? turns : []
         #expect(input.history.map { Data($0.text.utf8) } == expected.map { Data($0.utf8) })
@@ -165,7 +196,8 @@ struct SteeringRecallTests {
                 exchangeLines: { _, _ in throw ModelExecutionError.unavailable },
                 localGenerate: { request, _, _ in
                     calls.withLock { $0.append(request.context) }
-                    return ModelOutput(text:answer,inputTokens:19,outputTokens:3)
+                    let plan = Flagship.Frame.isLookup(request.context.applicationInstructions)
+                    return ModelOutput(text: plan ? #"{"action":"answer"}"# : answer, inputTokens: 19, outputTokens: 3)
                 })
             let gateway = ModelGateway(host:service.host,store:store,chatGPT:service.chatGPT,
                                        localModels:library.library,client:client)
