@@ -114,7 +114,9 @@ struct SubagentPartialGrantTests {
             if !mode.delegate { #expect(!rules.contains("\"spawn\"")) }
             if !planned {
                 planned = true
-                try #require(frame.reads.count == mode.tables.count && refs.isEmpty)
+                let available = mode.solo ? Flagship.Package.allCases : mode.tables
+                try #require(frame.reads.count == available.count && refs.isEmpty)
+                for table in available { #expect(frame.reads.contains { $0.name.contains(table.label) }) }
                 let title = mode.partialGrant ? "Lake" : "Pine"
                 let input: [String: Any] = mode.broad ? ["limit": 101] :
                     ["limit": 1, "filter": [mode == .partialWrong ? "undeclared" : "title": title]]

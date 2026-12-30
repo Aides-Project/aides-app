@@ -62,7 +62,14 @@ struct TurnSourceBoundaryTests {
         let sent = Mutex<[Bool]>([])
         let client = ModelClient(exchange:{ outbound in
             sent.withLock { $0.append(outbound.httpBody?.range(of:Data("DOCK731".utf8)) != nil) }
-            return HTTPPayload(statusCode:200,body:Data(#"{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Done"}]}]}"#.utf8))
+            let body = try #require(outbound.httpBody)
+            let fields = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+            let rules = try #require(fields["instructions"] as? String)
+            let response = Flagship.Frame.isLookup(rules) ? #"{"action":"answer"}"# : "Done"
+            let message = ["type": "message", "role": "assistant",
+                           "content": [["type": "output_text", "text": response]]] as [String: Any]
+            return HTTPPayload(statusCode: 200, body: try JSONSerialization.data(withJSONObject:
+                ["status": "completed", "output": [message]]))
         },exchangeLines:{ outbound,_ in
             sent.withLock { $0.append(outbound.httpBody?.range(of:Data("DOCK731".utf8)) != nil) }
             throw ModelExecutionError.unavailable
@@ -88,9 +95,13 @@ struct TurnSourceBoundaryTests {
                                          registry: registry, useLoop: true).run()
         #expect(outcome == .completed)
         let dispatched = sent.withLock { $0 }
-        #expect(dispatched == [true])
+        #expect(dispatched == (only ? [true] : [true, true]))
+        let done = await service.store.snapshot()
+        let calls = done.context.calls.values.filter { $0.taskID == claim.run.id }
+        #expect(calls.filter { $0.purpose == .lookup }.count == (only ? 0 : 1))
+        #expect(calls.filter { $0.purpose == .reply }.count == 1 && done.agentReceipts(claim.run.id).isEmpty)
         let trace = try #require(await service.store.snapshot().context.traces[claim.run.id])
-        #expect(trace.calls == 1 && trace.sources.contains { $0.location.id == doc.id })
+        #expect(trace.calls == dispatched.count && trace.sources.contains { $0.location.id == doc.id })
     }
 
     @Test(arguments: [
@@ -124,8 +135,8 @@ struct TurnSourceBoundaryTests {
         let pin = try #require(state.context.requests[claim.run.id])
         let basis = try #require(pin.basis)
         let ordinary = choice == .ordinary
-        #expect(basis.isolated == !ordinary && basis.blocksDiscovery)
-        #expect(basis.workspaceRead == nil && basis.operationGrants == nil)
+        #expect(basis.isolated == !ordinary && basis.blocksDiscovery == !ordinary)
+        #expect((basis.workspaceRead != nil) == ordinary && basis.operationGrants == nil)
         #expect(basis.attachmentDigest != nil)
         let plan = try await chat.plan(claim)
         let sent = try plan.input.reviewableText()

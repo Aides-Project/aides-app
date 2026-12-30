@@ -39,7 +39,8 @@ struct SubagentSingleTitleTests {
                 #expect(refs.isEmpty)
                 if proposed { return #"{"action":"answer"}"# }
                 proposed = true
-                let op = try #require(frame.reads.count == 1 ? frame.reads.first : nil)
+                try #require(frame.reads.count == 2 && frame.reads.contains { $0.name.contains("Notes") })
+                let op = try #require(frame.reads.first { $0.name.contains("Tasks") })
                 #expect(op.name.contains("Tasks"))
                 let filter = ["title": mode == .wrong ? "Cedar" : title]
                 let limited: [String: Any] = ["filter": filter, "limit": 1]
