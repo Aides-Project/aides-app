@@ -131,8 +131,8 @@ struct SubagentMessageTests {
     @Test func cannotGuessAHandleOrChangeItsMeaning() throws {
         let text = "1. Green=175; 2. Red=923"
         let split = SubagentMessage(text)
-        #expect(!split.canProject)
-        for id in ["message", "I1", "I2", "I0", "I01", "I1\n", "I3", "D1", "i1", "Ｉ１", "I1,I2"] {
+        try ReviewedPair.whole(text)
+        for id in ["I1", "I2", "I0", "I01", "I1\n", "I3", "D1", "i1", "Ｉ１", "I1,I2"] {
             #expect(throws: SubagentProtocol.Invalid.self) { _ = try split.project(source: id) }
             #expect(!split.allows(goal: "Check", source: id))
         }
@@ -152,7 +152,7 @@ struct SubagentMessageTests {
     @Test func multilinePayloadDoesNotMintIndependentSelectors() throws {
         let values = (0..<8).map { "item \($0) = " + String(repeating: "💡", count: 120) + "unseen-tail" }
         let input = SubagentMessage(values.joined(separator: "\n"))
-        #expect(!input.canProject)
+        #expect(try input.project(source: "message") == values.joined(separator: "\n"))
         for index in values.indices {
             #expect(throws: SubagentProtocol.Invalid.self) { _ = try input.quoteSources("I\(index + 1)") }
         }

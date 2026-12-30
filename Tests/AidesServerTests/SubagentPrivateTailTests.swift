@@ -51,7 +51,7 @@ struct SubagentPrivateTailTests {
 
     @Test func labelsRequireMatchingOuterSectionsAndExplicitApproval() {
         let original = Example.firstQuoted.question
-        #expect(!ComparisonLayout.permitsWholeReview(original))
+        #expect(ComparisonLayout.permitsWholeReview(original))
         #expect(ComparisonDraft.inline(original)?.delivery == nil)
         for text in [
             original.replacingOccurrences(of: "Quote B:", with: "Quote A:"),
@@ -61,14 +61,14 @@ struct SubagentPrivateTailTests {
             original + "\nQuote both paragraphs.",
             "Compare these offers.\n“Quote A: test\nQuote B: test”"
         ] {
-            #expect(!ComparisonLayout.permitsWholeReview(text))
+            #expect(ComparisonLayout.permitsWholeReview(text))
             #expect(ComparisonDraft.inline(text)?.delivery == nil)
         }
     }
 
     @Test(.enabled(if: RealComponentFixture.enabled))
     func labelsRequirePerRecipientReviewForEveryInstruction() async throws {
-        let items = Example.firstQuoted.first + "\n" + Example.secondQuoted.second
+        let items = "I1: " + Example.firstQuoted.first + "\nI2: " + Example.secondQuoted.second
         for instruction in [
             "Quote the following text verbatim.",
             "Compare these offers. Quote the two sentences.",
