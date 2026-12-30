@@ -258,7 +258,11 @@ struct TurnSession: Sendable {
         }
         if catalog.excludedRequirements { omissions.append("Some standing requirements were not approved.") }
         let recent = Set(base.history.compactMap(\.sourceMessageID))
-        items = try NoteSource(notes: catalog.notes, query: nil, cutoff: request.cutoff, excluded: recent)
+        // Only a checked, frozen cloud note is a required input. Selecting
+        // a note does not enable discovery or authorize neighboring notes.
+        let picked = Set(selection?.approved ?? []).filter { request.basis?.notes[$0.uuidString] != nil }
+        items = try NoteSource(notes: catalog.notes, query: nil, cutoff: request.cutoff,
+                               excluded: recent, selected: local ? [] : picked)
             .items(in: request.scope, purpose: .reply, budget: 4096)
         if let message = access.reference, !recent.contains(message.id) {
             add(.reference, .init(message.id), "Selected message · " + message.role.rawValue, message.text,

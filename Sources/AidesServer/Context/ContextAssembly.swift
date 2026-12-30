@@ -21,7 +21,7 @@ extension TurnSession {
         dependencies.orderedMessagePicks = orderedMessagePicks
         // A selected file may contain more sections than the six short planning previews.
         // Essential source checks must not depend on whether they fit in that preview.
-        for item in items where item.required && (item.kind == .reference || item.kind == .skill) {
+        for item in items where item.required && (item.kind == .reference || item.kind == .skill || item.kind == .memory) {
             dependencies.mandatory.insert(try dependency(of: item))
         }
         if let id = request.selection?.reference { dependencies.mandatory.insert(.selectedMessage(id)) }
