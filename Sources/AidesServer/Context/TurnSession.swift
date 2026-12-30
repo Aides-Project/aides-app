@@ -116,12 +116,14 @@ struct TurnSession: Sendable {
     private let now: @Sendable () -> ContinuousClock.Instant
     private var selection: TurnSelection? { request.selection }
 
-    // The remote recipient may use only an explicitly chosen, still
-    // eligible storage read. These checks do not grant discovery.
+    // Cloud reads still require the actual binding, recipient, revision,
+    // and a bounded page with a checked projection.
     private func approvedCloudList(_ op: ComponentContextRead) -> Bool {
-        !local && request.basis?.approvedCloud == true && selection?.lookup == true &&
-            op.explicit && op.binding.eligible && !op.privateTurn && !op.mutatingAction &&
-            op.effects == "read" && ReadConditions.pagedList(op) &&
+        guard !local, request.basis?.approvedCloud == true, op.binding.eligible,
+              !op.privateTurn, !op.mutatingAction, op.effects == "read", ReadConditions.pagedList(op)
+        else { return false }
+        if request.basis?.permitsAreaTool(op.binding.id) == true { return true }
+        return op.explicit && selection?.lookup == true &&
             request.basis?.selectedConnectors?.contains(op.binding.id) == true &&
             selection?.approved.contains(op.binding.id) == true
     }
@@ -134,6 +136,9 @@ struct TurnSession: Sendable {
     // Resolve the user's target before checking the guide. A dependency
     // can reject a mismatched list, never choose an account or grant a read.
     private func approvedCloudGuide(_ id: UUID) -> Bool {
+        if request.basis?.permitsAreaSkill(id) == true {
+            return catalog.skills.contains { $0.binding.id == id && $0.binding.eligible && catalog.canLoad($0) }
+        }
         guard let skill = selectedCloudGuide(id) else { return false }
         let lists = catalog.operations.filter {
             approvedCloudList($0) && conditions.permits($0)
@@ -151,7 +156,7 @@ struct TurnSession: Sendable {
             connectors.contains("connector:" + list.binding.entry)
     }
 
-    private var canDiscover: Bool { selection?.lookup == true }
+    private var canDiscover: Bool { request.basis?.defaultTools == true || selection?.lookup == true }
     private var lookupEnabled: Bool { request.explicitLookup(local: local) }
 
     private(set) var targetAvailable = false
@@ -308,7 +313,7 @@ struct TurnSession: Sendable {
         if needsLookup {
             exposeOperations()
             if canDiscover {
-                for skill in catalog.skills.filter({ !$0.binding.manual }).prefix(12)
+                for skill in catalog.skills.filter({ catalog.canLoad($0) }).prefix(12)
                     where !loaded.contains(skill.binding.id) { expose(skill) }
                 for doc in catalog.resources.prefix(12) { expose(doc) }
             }
@@ -352,7 +357,7 @@ struct TurnSession: Sendable {
         if componentStore != nil, !usedWorkspace, catalog.operations.contains(where: permitted) { return true }
         if local, supplements.contains(where: { !consulted.contains($0.value.0.use(.supplement($0.value.1))) }) { return true }
         guard canDiscover else { return false }
-        if catalog.skills.contains(where: { !$0.binding.manual && !loaded.contains($0.binding.id) }) { return true }
+        if catalog.skills.contains(where: { catalog.canLoad($0) && !loaded.contains($0.binding.id) }) { return true }
         if !catalog.resources.isEmpty { return true }
         return workspaceAvailable || !history.earlier.isEmpty || catalog.notes.contains { $0.type != .instruction }
     }
@@ -541,7 +546,7 @@ struct TurnSession: Sendable {
             ops += ["Find unlisted tools with search_components(query) or search_operations(query). Optional offset, binding handle for operations, * for all.",
                     "Use describe_operation(handle) for a schema. Ask the user to select a binding if ambiguous."]
         }
-        if canDiscover, catalog.skills.contains(where: { !$0.binding.manual && !loaded.contains($0.binding.id) }) {
+        if canDiscover, catalog.skills.contains(where: { catalog.canLoad($0) && !loaded.contains($0.binding.id) }) {
             ops.append("Find unlisted methods with search_skills(query).")
         }
         if canDiscover, !catalog.resources.isEmpty {
@@ -554,11 +559,11 @@ struct TurnSession: Sendable {
             }
         }
         if !supplements.isEmpty { ops.append("read_resource(supplement handle)") }
-        if selection?.lookup == true, !history.earlier.isEmpty {
+        if canDiscover, !history.earlier.isEmpty {
             ops += ["search_history(query)", "read_history(handle)"]
             displayed.insert(.historyAvailable)
         }
-        if selection?.lookup == true, catalog.notes.contains(where: { $0.type != .instruction }) {
+        if canDiscover, catalog.notes.contains(where: { $0.type != .instruction }) {
             ops.append("search_memory(query)")
             displayed.insert(.memoryAvailable)
         }
@@ -585,7 +590,7 @@ struct TurnSession: Sendable {
             let methods = items.filter { item in
                 guard case let .skill(id, _, part) = provenance[item.source] else { return false }
                 if local { return true }
-                guard case .entry = part, item.required, !item.localOnly,
+                guard case .entry = part, item.required || request.basis?.permitsAreaSkill(id) == true, !item.localOnly,
                       item.text.utf8.count <= guidanceBudget else { return false }
                 return approvedCloudGuide(id)
             }.sorted { $0.required && !$1.required }
@@ -836,7 +841,7 @@ struct TurnSession: Sendable {
             #endif
             return action.location
         case .search_skills:
-            guard canDiscover, catalog.skills.contains(where: { !$0.binding.manual }) else { throw invalid }
+            guard canDiscover, catalog.skills.contains(where: { catalog.canLoad($0) }) else { throw invalid }
         case .list_resources:
             guard canDiscover, !catalog.resources.isEmpty else { throw invalid }
         case .search_memory:
@@ -844,7 +849,7 @@ struct TurnSession: Sendable {
         case .search_history:
             guard consulted.contains(.historyAvailable) else { throw invalid }
         case .load_skill:
-            guard canDiscover, let skill = catalog.skills.first(where: { !$0.binding.manual && $0.handle + suffix == handle }) else { throw invalid }
+            guard canDiscover, let skill = catalog.skills.first(where: { catalog.canLoad($0) && $0.handle + suffix == handle }) else { throw invalid }
             return .init(skill.binding.id, version: skill.binding.version)
         case .search_resources, .query_records:
             guard canDiscover, let doc = catalog.resources.first(where: { $0.handle + suffix == handle }),
@@ -972,7 +977,7 @@ struct TurnSession: Sendable {
             if matches.count > offset + page.count { results.append("Next offset " + String(offset + page.count)) }
             outcome = page.isEmpty ? .noMatch : .directoryOnly
         case .search_skills:
-            let skills = catalog.skills.filter { !$0.binding.manual && $0.entry.searchable.localizedCaseInsensitiveContains(query) }.prefix(6)
+            let skills = catalog.skills.filter { catalog.canLoad($0) && $0.entry.searchable.localizedCaseInsensitiveContains(query) }.prefix(6)
             for skill in skills {
                 _ = try current.skill(skill.binding.id, version: skill.binding.version)
                 expose(skill)

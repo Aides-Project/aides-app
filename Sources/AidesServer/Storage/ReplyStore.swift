@@ -217,7 +217,7 @@ extension ServerState {
         if purpose == .lookup {
             let spent = consumedLookups(for: claim.run.id)
             guard var pin = context.requests[claim.run.id], LookupLimits.permitsCall(after: spent),
-                  pin.selection?.lookup == true || app.models.contains(where: { $0.id == modelID && $0.kind.isLocal })
+                  pin.basis?.defaultTools == true || pin.selection?.lookup == true || app.models.contains(where: { $0.id == modelID && $0.kind.isLocal })
             else { throw StorageError("Lookup permission expired or the three-call limit was reached.") }
             pin.lookupCount = spent + 1
             context.requests[claim.run.id] = pin

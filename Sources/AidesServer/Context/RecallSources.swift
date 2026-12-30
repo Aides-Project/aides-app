@@ -28,7 +28,7 @@ extension TaskBasis {
 
 extension ContextRequest {
     func explicitLookup(local: Bool) -> Bool {
-        selection?.lookup == true || (local && (selection?.skill != nil || basis?.selectedConnectors?.isEmpty == false))
+        basis?.defaultTools == true || selection?.lookup == true || (local && (selection?.skill != nil || basis?.selectedConnectors?.isEmpty == false))
     }
 
     /// Old stored answers remain readable. Do not re-plan a pending
@@ -36,6 +36,10 @@ extension ContextRequest {
     func validateRecall(of _: String, state: ServerState) throws {
         let changed = StorageError("Review the message and its sources again before sending.")
         guard let basis, basis.selectionPolicy == AppState.currentInputPolicy, basis.adjacentReplyDigest == nil else { throw changed }
+        if basis.ordinaryToolsVersion != nil || basis.hostToolOffer != nil {
+            guard basis.defaultTools, permitsDefaultTools, basisVersion == 1, basis.lookupScope == .standard,
+                  !basis.isolated, basis.recall == .standard else { throw changed }
+        }
         if let range = selection?.reviewedInterval {
             guard basis.approvedCloud, range.chat == scope.chatID,
                   selection?.validIntervalPicks == true,

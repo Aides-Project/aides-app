@@ -79,6 +79,13 @@ struct TaskBasis: Codable, Sendable {
     let operationGrants: [String: String]?
     // Legacy settings-only grants never acquire a network or mutation capability on retry.
     var agentVersion: Int?
+    // Only new, interactive, ordinary admissions create these pins. Neither
+    // an older selection nor the mere presence of a connector is a grant.
+    var ordinaryToolsVersion: Int?
+    var hostToolOffer: AgentToolOffer?
+    var defaultTools: Bool {
+        selectionPolicy == AppState.currentInputPolicy && ordinaryToolsVersion == 1 && agentVersion == 1
+    }
     // Absent on previously admitted tasks, even if their lookup flag was on.
     var subagentVersion: Int?
     // Home comparison permission is independent of ordinary discovery.
@@ -195,15 +202,19 @@ extension ContextRequest {
                   delivery.permitsInline(message.text, local: local)
             else { throw Abort(.badRequest, reason: SharedSubagentGrant.pairNotice) }
         }
-        // An interval replaces history. Individual signed citations remain
-        // additive. Only the explicit lookup control enables discovery.
+        // Freeze Area capabilities independently from the broader workspace
+        // source search. A document/reference remains a concrete selection.
         let discover = selection?.lookup == true && !messageOnly && !exclusive && !interval && !comparison && !report
+        let ordinary = chat.role == .task && permitsDefaultTools && work.handoffID == nil &&
+            work.operationSeal == nil && work.editSeal == nil &&
+            ProcessInfo.processInfo.environment["AIDES_DISABLE_AGENT_LOOP"] != "1"
+        let areaTools = ordinary || discover
         let direct = local && !exclusive && !messageOnly && !interval && !comparison && !report
         let connectorIDs = direct ? Set((state.bindings ?? []).filter {
             $0.kind == .connector && approved.contains($0.id)
         }.map(\.id)) : []
         let lookup: LookupScope = messageOnly ? .messageOnly :
-            discover || !connectorIDs.isEmpty || (direct && selection?.skill != nil) ? .standard : .noDiscovery
+            areaTools || !connectorIDs.isEmpty || (direct && selection?.skill != nil) ? .standard : .noDiscovery
         let recall: RecallPolicy = exclusive ? .selectedOnly :
             (messageOnly || interval || comparison ? .excluded : .standard)
         if messageOnly {
@@ -251,13 +262,13 @@ extension ContextRequest {
         let skipCatalog = messageOnly || interval || comparison
         for binding in skipCatalog ? [] : state.bindings ?? [] where binding.enabled && state.componentsAllowed(binding) && state.bindingInTime(binding.id) && binding.area == scope.areaID &&
             (binding.projects.isEmpty || binding.projects.contains(where: { $0 == scope.projectID })) {
-            // Discovery is an explicit capability. Manual skills and cloud
-            // delivery still require their own grants.
+            // A manual binding can be requested by the agent. It is never
+            // loaded merely because it is present in this frozen catalog.
             if binding.kind == .skill && selection?.skill != binding.id &&
-               (!discover || binding.manual || (!local && !(binding.eligible && approved.contains(binding.id)))) {
+               (!areaTools || (!ordinary && binding.manual) || (!local && !(binding.eligible && (ordinary || approved.contains(binding.id))))) {
                 continue
             }
-            if !discover && !report && !connectorIDs.contains(binding.id) {
+            if !areaTools && !report && !connectorIDs.contains(binding.id) {
                 if binding.kind == .view {
                     // Pin only navigation for the selected repository's own result card.
                     guard let id = state.components.settings[binding.id]?["connector"]?.uuid, connectorIDs.contains(id),
@@ -281,8 +292,8 @@ extension ContextRequest {
                 packages[binding.component] = try TaskBasis.fingerprint(package)
             }
             bindings[binding.id.uuidString] = try TaskBasis.fingerprint(binding)
-            if discover || connectorIDs.contains(binding.id), binding.kind == .connector, let settings = state.components.settings[binding.id],
-               local || (binding.eligible && approved.contains(binding.id)) {
+            if areaTools || connectorIDs.contains(binding.id), binding.kind == .connector, let settings = state.components.settings[binding.id],
+               local || (binding.eligible && (ordinary || approved.contains(binding.id))) {
                 if approved.contains(binding.id) { selected.append(binding.id) }
                 grants[binding.id.uuidString] = try state.agentGrant(binding, settings)
             }
@@ -325,6 +336,10 @@ extension ContextRequest {
             let stamp = try state.analysisWidgetGrant(id, scope: scope).stamp
             basis?.displayWidgetStamp = stamp
         }
+        if ordinary {
+            basis?.ordinaryToolsVersion = 1
+            basis?.hostToolOffer = state.agentToolOffer(for: deviceID)
+        }
         basis?.lookupScope = lookup
         if !discover { basis?.suppressAutomaticDocuments = true }
         basis?.recall = recall
@@ -352,6 +367,18 @@ extension ContextRequest {
             try state.validateWorkspaceSource(source, for: self)
         }
         try freezeSubagents(message: message)
+    }
+
+    var permitsDefaultTools: Bool {
+        homeResearch == nil && handoffDigest == nil && sensitiveReply == nil && projectWork == nil &&
+        editIntent == nil && editBlock == nil && selection?.limitedToMessage != true &&
+        selection?.selectedOnly != true && selection?.reviewedInterval == nil &&
+        selection?.chatBrowse == nil && selection?.agentTools == nil && selection?.subagents != true &&
+        selection?.delivery == nil && selection?.sharedSubagentInput == nil &&
+        selection?.canvasRevision == nil && selection?.canvasSummary == nil && selection?.reportCanvas == nil &&
+        selection?.analysisConnector == nil && selection?.analysisDocuments == nil &&
+        selection?.record == nil && selection?.approveRecord != true &&
+        selection?.areaChange == nil && selection?.handoffChatID == nil
     }
 
     func validateFormat() throws {
