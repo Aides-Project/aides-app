@@ -22,7 +22,7 @@ extension ServerState {
         // the short answer. Only whole matches below can create a link.
         if let candidates, candidates.count <= 4, !candidates.contains(where: { folded.contains($0) }) { return [] }
         if folded.utf8.contains(where: { (48...57).contains($0) }) {
-            for part in folded.split(whereSeparator: { !$0.isASCII || (!$0.isLetter && !$0.isNumber && $0 != "-") })
+            for part in folded.split(whereSeparator: { !$0.isASCII || (!$0.isLetter && !$0.isNumber && $0 != "-" && $0 != "_") })
             where (3...128).contains(part.utf8.count) && part.contains(where: \.isNumber) && part.contains(where: \.isLetter) {
                 result.insert(String(part))
             }
@@ -43,7 +43,7 @@ extension ServerState {
     // Check just the preceding fitted pair, and exempt independently supplied text.
     private static func repeatsLabel(_ answer: String, question: String, user: String, reply: String) -> Bool {
         guard answer.utf8.count <= 128 else { return false }
-        let edges = CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters)
+        let edges = CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters).subtracting(CharacterSet(charactersIn: "_-"))
         let tail = answer.trimmingCharacters(in: edges)
         guard tail.utf8.count >= 3 else { return false }
         func boundary(_ c: Character?) -> Bool {
@@ -68,6 +68,9 @@ extension ServerState {
                 guard shared.count >= 2, shared.utf8.count >= 3 else { continue }
                 // An ASCII or Latin-script suffix inside another word is not a copy.
                 let ideographic = shared.first?.unicodeScalars.first?.properties.isIdeographic == true
+                // For text without word separators a shared suffix cannot
+                // identify the answer. Only protect a complete literal reply.
+                if ideographic && shared.count != tail.count { continue }
                 let word = shared.reversed().prefix { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" }
                 let token = ideographic ? shared : shared.suffix(word.count)
                 guard token.count >= 2, token.utf8.count >= 3,

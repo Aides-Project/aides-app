@@ -150,3 +150,33 @@ extension ScopedHistoryTests {
         #expect(replay.history.contains { $0.sourceMessageID == copy.claim.run.id } == supplied)
     }
 }
+
+extension ScopedHistoryTests {
+    @Test(arguments: [
+        ("A12", "Check X_A12.", "A12", true),
+        ("A12", "Check A12_more.", "A12", true),
+        ("A12", "Check X_A12, then A12.", "A12", false),
+        ("X_A12", "Repeat it.", "A12", false),
+        ("同意", "原话是什么？", "不同意", false),
+        ("上次未同意", "逐字重复。", "本次已同意", false),
+        ("同意", "原话是什么？", "同意", true)
+    ])
+    func aPartialIdentifierOrSharedSuffixIsNotAnIndependentValue(
+        _ prior: String, _ question: String, _ reply: String, _ dependent: Bool
+    ) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let source = try await chat.reply("First.", answer: prior)
+        let response = try await chat.reply(question, peer: true, answer: reply)
+        let baseline = await f.service.store.snapshot()
+        let pin = try #require(baseline.context.requests[response.claim.run.id])
+        #expect(pin.echoOrigins == (dependent ? [source.claim.run.id] : nil))
+        try await f.service.store.update { state in
+            try state.editMemory(.init(state.memorySettings.revision, .exclude(source.claim.origin, true)), device: f.owner)
+        }
+        let plan = try await chat.plan(chat.submit("Next.", peer: true))
+        #expect(!plan.input.history.contains { $0.sourceMessageID == source.claim.run.id })
+        #expect(plan.input.history.contains { $0.sourceMessageID == response.claim.run.id } == !dependent)
+    }
+}
