@@ -50,6 +50,27 @@ struct DefaultToolContinuityTests {
             _ = try await turn.evaluate(#"{"requests":[{"op":"search_workspace","query":"Larkspur43"}]}"#, latest: live)
             let directory = try turn.plan(.lookup, model: f.model).input.reviewableText()
             let handle = try #require(directory.firstMatch(of: /w[0-9a-f]{12}/).map { String($0.output) })
+            let table = try #require(turn.offers.first { $0.op == "read_operation" && $0.name.contains("Studio Index") })
+            let read = #"{"op":"read_workspace","handle":"\#(handle)"}"#
+            let list = #"{"op":"read_operation","handle":"\#(table.handle)","input":{"ids":["Q74"],"limit":1},"column":"note"}"#
+            let wrong = #"{"op":"read_workspace","handle":"\#(handle)0"}"#
+            let search = #"{"op":"search_workspace","query":"Studio"}"#
+            for pair in [[read, list.replacingOccurrences(of: "note", with: "unknown")], [list, wrong], [list, search]] {
+                var copy = turn
+                await #expect(throws: LookupFailure.self) {
+                    try await copy.evaluate(#"{"requests":[\#(pair.joined(separator: ","))]}"#, latest: live)
+                }
+                #expect(copy.reads == turn.reads)
+                #expect((await live()).agentReceipts(claim.run.id).isEmpty)
+            }
+            var removed = await live()
+            removed.context.forgotten[old.claim.origin] = true
+            let revoked = removed
+            var copy = turn
+            await #expect(throws: (any Error).self) {
+                try await copy.evaluate(#"{"requests":[\#(list),\#(read)]}"#, latest: { revoked })
+            }
+            #expect((await live()).agentReceipts(claim.run.id).isEmpty)
             _ = try await turn.evaluate(#"{"requests":[{"op":"read_workspace","handle":"\#(handle)"}]}"#, latest: live)
         }
         try #require(turn.usedWorkspace && turn.needsLookup)

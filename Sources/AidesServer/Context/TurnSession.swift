@@ -1238,15 +1238,13 @@ struct TurnSession: Sendable {
         guard lookupEnabled || request.permitsSubagents, request.basis?.blocksDiscovery != true, calls > 0, calls + (request.lookupCount ?? 0) <= LookupLimits.callsPerRun else {
             throw LookupFailure.invalidResponse
         }
-        let access = try beforeLookup(await latest())
-        // No action may guess a handle created by an earlier action in this batch.
-        // Separate workspace and component batches so the next request
-        // resolves each handle against the reduced set in permitted(_:).
-        if batch.contains(where: { $0.op.workspace }) {
-            guard !batch.contains(where: { [.read_operation, .invoke_operation, .describe_operation,
-                                             .search_components, .search_operations].contains($0.op) })
-            else { throw LookupFailure.invalidResponse }
+        // Both handles must already belong to this frame. A workspace
+        // search cannot produce the handle for another action in its batch.
+        let mixed = batch.contains { $0.op.workspace } && batch.contains {
+            [.read_operation, .invoke_operation, .describe_operation,
+             .search_components, .search_operations].contains($0.op)
         }
+        let access = try beforeLookup(await latest(), verifyFiles: mixed)
         // A proposal cannot rely on instructions first delivered by its own
         // batch. Validate both orders before dispatching even the first item.
         if batch.count > 1, batch.contains(where: { $0.op == .read_operation || $0.op == .invoke_operation }),
@@ -1255,6 +1253,31 @@ struct TurnSession: Sendable {
             throw LookupFailure.mixedPrerequisite
         }
         let targets = try batch.map(resolve)
+        if mixed {
+            // resolve checked every argument and column against the advertised
+            // snapshot. Check both live authorities before either read. No
+            // network, private, managed or mutating adapter can join this pair.
+            guard request.basis?.defaultTools == true, usedWorkspace, batch.count == 2,
+                  LookupLimits.permitsRead(after: reads + 1),
+                  let read = batch.firstIndex(where: { $0.op == .read_operation }),
+                  batch[1 - read].op == .read_workspace,
+                  let hit = targets[1 - read]?.workspaceSource, hit.kind != .external, hit.account == nil,
+                  consulted.contains(.workspace(hit)),
+                  let location = targets[read], let input = batch[read].input else {
+                throw LookupFailure.invalidResponse
+            }
+            for (op, target) in zip(batch, targets) {
+                let key = try op.key(for: target)
+                guard !withdrawn.contains(where: { $0.fingerprint == key }) else { throw LookupFailure.invalidResponse }
+            }
+            let original = try catalog.operation(location)
+            let live = try access.catalog.operation(location)
+            guard original.workspaceSafeList, live.workspaceSafeList, original.dependency == live.dependency,
+                  catalog.unambiguous(original), access.catalog.unambiguous(live),
+                  try page(for: live, input: input, column: batch[read].column) != nil else {
+                throw LookupFailure.invalidResponse
+            }
+        }
         guard readBarrier == .ready else {
             #if DEBUG
             ListReadProbe.observe?(request.taskID, .barrierRejected)

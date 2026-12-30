@@ -9,7 +9,7 @@ import Testing
 /// and the installed mirror datasets are synthetic.
 @Suite(.serialized, .enabled(if: RealComponentFixture.enabled))
 struct OrdinaryMixedLookupTests {
-    enum Order: CaseIterable, Sendable { case workspaceFirst, componentFirst, stopAfterWorkspace }
+    enum Order: CaseIterable, Sendable { case workspaceFirst, componentFirst, stopAfterWorkspace, paired, pairedReverse }
     enum Hint: String, CaseIterable, Sendable { case none, tasks, both }
 
     @Test(arguments: Order.allCases, [SubagentFixture.Route.subscription, .openai])
@@ -39,12 +39,17 @@ struct OrdinaryMixedLookupTests {
                 if step == search {
                     return .text(#"{"requests":[{"op":"search_workspace","query":"Lake"}]}"#)
                 }
+                let table = #"{"op":"read_operation","handle":"\#(active.handle)","input":{"filter":{"title":"Kite"},"limit":1},"column":"status"}"#
                 if step == search + 1 {
                     let hit = try #require(frame.offers.first { $0.op == "read_workspace" })
-                    return .text(#"{"requests":[{"op":"read_workspace","handle":"\#(hit.handle)"}]}"#)
+                    let read = #"{"op":"read_workspace","handle":"\#(hit.handle)"}"#
+                    let ops = order == .paired ? [read, table] : order == .pairedReverse ? [table, read] : [read]
+                    return .text(#"{"requests":[\#(ops.joined(separator: ","))]}"#)
                 }
-                if order == .stopAfterWorkspace { return .text(#"{"action":"answer"}"#) }
-                return .text(#"{"requests":[{"op":"read_operation","handle":"\#(active.handle)","input":{"filter":{"title":"Kite"},"limit":1},"column":"status"}]}"#)
+                if order == .stopAfterWorkspace || order == .paired || order == .pairedReverse {
+                    return .text(#"{"action":"answer"}"#)
+                }
+                return .text(#"{"requests":[\#(table)]}"#)
             }
             #expect(report.status == .completed && report.answer == "Checked.")
             #expect(report.calls.map(\.purpose) == [.lookup, .lookup, .lookup, .reply])
