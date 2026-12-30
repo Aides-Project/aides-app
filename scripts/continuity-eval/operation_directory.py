@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Offline CPU DEBUG replay of 1,000 storage reads, using the ordinary chat planner.
 
-run --question TEXT --catalogs all|none|0,4,...
-demo --scenario discover|direct|none|wrong|stop|withheld
+run --question TEXT [--catalogs all|none|0,4,... | --message-only]
+demo [--scenario nil|hint|message-only|revoke|disable]
+For the six legacy scenarios use --policy 2 and a matching v2 bundle.
 Both commands require --bundle ABSOLUTE_PATH --sha256 HEX.
 Use answer STEP_DIRECTORY, or answer STEP_DIRECTORY --raw, on stdin.
 """
@@ -19,7 +20,14 @@ import time
 import subagents as handoff
 
 ALL = list(range(10))
-DEMO = {"discover": ALL, "direct": [0], "none": [], "wrong": ALL, "stop": ALL, "withheld": [0]}
+V2 = {"discover": ALL, "direct": [0], "none": [], "wrong": ALL, "stop": ALL, "withheld": [0]}
+
+
+V3 = {"nil": None, "hint": [0], "message-only": None, "revoke": None, "disable": None}
+
+
+def target(scenario):
+    return "0764" if scenario in V3 else "0000" if scenario == "direct" else "0999"
 
 
 def selection(value):
@@ -48,35 +56,43 @@ def example_reply(scenario, n, body):
     references = [b["text"] for b in blocks if b.get("kind") == "reference"]
     planning = '{"action":"answer"}' in request["instructions"]
     direct = scenario == "direct"
-    label = "Catalog 0 · Item 0000" if direct else "Catalog 9 · Item 0999"
+    code = target(scenario)
+    catalog = "Catalog " + code[1]
+    label = f"{catalog} · Item {code}"
     found = [o["handle"] for o in offers if o["op"] == "read_operation" and o["name"].startswith(label + " ")]
     check(all(o["op"] in {"read_operation", "search_operations"} for o in offers), "unexpected operation")
     if not planning:
         check(not offers, "final frame contains handles")
-        if scenario in ("discover", "direct"):
-            expected = "Badge-0-1" if direct else "Badge-9-1"
+        if scenario in ("discover", "direct", "nil", "hint"):
+            expected = f"Badge-{code[1]}-1"
             check(any(expected in r for r in references), "requested title missing from final evidence")
             check("internal-" not in str(references), "private storage ID in final evidence")
             return expected
         check(not references, "unexpected evidence")
         return "No storage row was read."
-    if scenario == "none":
+    check(not references, "data returned before a read")
+    if scenario in ("none", "message-only"):
         raise SystemExit("Unexpected discovery with no permission.")
     if scenario == "stop" or (direct and n > 1):
         return '{"action":"answer"}'
     if scenario == "wrong":
         item = dict(op="read_operation", handle="o-invalid", input=dict(limit=1), column="title")
     elif not direct and n == 1:
-        check(not found, "last operation unexpectedly on first page")
-        return json.dumps({"requests": [dict(op="search_operations", query="课表0999"),
-                                        dict(op="search_components", query="keyword0999")]}, ensure_ascii=False)
+        check(not found, "target operation unexpectedly on first page")
+        if scenario in V3:
+            check(0 < len(offers) < 1000, "expected a partial initial menu")
+        return json.dumps({"requests": [dict(op="search_operations", query="课表" + code),
+                                        dict(op="search_components", query="keyword" + code)]}, ensure_ascii=False)
     elif scenario == "withheld":
-        check(not found and not any(o["name"] == "Catalog 9" for o in offers), "unapproved catalog returned")
+        check(not found and not any(o["name"] == catalog for o in offers), "unapproved catalog returned")
         return '{"action":"answer"}'
     else:
         check(len(found) == 1, "target handle missing or ambiguous")
+        if scenario in V3:
+            check(not any("(selected)" in o["name"] for o in offers if o["handle"] == found[0]),
+                  "target was explicitly selected")
         if not direct and n == 2:
-            check(any(o["op"] == "search_operations" and o["name"] == "Catalog 9" for o in offers),
+            check(any(o["op"] == "search_operations" and o["name"] == catalog for o in offers),
                   "component handle missing")
             item = dict(op="describe_operation", handle=found[0])
         else:
@@ -112,10 +128,20 @@ def demonstrate(child, path, scenario, timeout):
 
 
 def run(args):
-    if args.scenario:
-        args.catalogs = DEMO[args.scenario]
-        target = "Catalog 0, Item 0000" if args.scenario == "direct" else "Catalog 9, Item 0999"
-        args.question = f"Read the first title for {target}."
+    legacy = args.policy == 2
+    if args.command == "demo":
+        args.scenario = args.scenario or ("discover" if legacy else "nil")
+        cases = V2 if legacy else V3
+        check(args.scenario in cases, "use --policy and the corresponding bundle for that scenario")
+        args.catalogs = cases[args.scenario]
+        args.message_only = args.scenario == "message-only"
+        code = target(args.scenario)
+        args.question = f"Read the first title for Catalog {code[1]}, Item {code}."
+    if legacy:
+        check(args.catalogs is not None, "v2 run requires --catalogs and does not support --message-only")
+    mode = "message-only" if args.message_only else "nil" if args.catalogs is None else "hints"
+    event = args.scenario if args.scenario in ("revoke", "disable") else "none"
+    no_lookup = not legacy or not args.catalogs
     question = args.question.encode()
     check(handoff.valid_text(question, 4096) and args.question == args.question.strip(), "use a short synthetic question")
     check(1 <= args.timeout <= 600, "timeout must be between 1 and 600 seconds")
@@ -134,10 +160,13 @@ def run(args):
                    AIDES_REAL_COMPONENTS=str(path / "mirror"), AIDES_SUBAGENT_HANDOFF="synthetic",
                    AIDES_SUBAGENT_ROOT=tmp, AIDES_SUBAGENT_TIMEOUT=str(args.timeout),
                    AIDES_SUBAGENT_GRANTS="none", AIDES_SUBAGENT_SOLO="1", AIDES_SUBAGENT_ROUTE="openai",
-                   AIDES_OPERATION_DIRECTORY="synthetic-v1", AIDES_CATALOGS=json.dumps(args.catalogs))
+                   AIDES_OPERATION_DIRECTORY="synthetic-v1" if legacy else "synthetic-v3",
+                   AIDES_CATALOGS=json.dumps(args.catalogs or []))
+        if not legacy:
+            env.update(AIDES_DIRECTORY_MODE=mode, AIDES_DIRECTORY_EVENT=event)
         if args.realtime:
             env["AIDES_SUBAGENT_REALTIME"] = "1"
-        if not args.catalogs:
+        if no_lookup:
             env["AIDES_SUBAGENT_NO_LOOKUP"] = "1"
         child = subprocess.Popen(command, cwd=handoff.home.REPO, env=env, start_new_session=True,
                                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -145,7 +174,7 @@ def run(args):
             if args.scenario:
                 demonstrate(child, path, args.scenario, args.timeout)
             report = handoff.monitor(child, path, args.timeout, args.show_bodies, api=True,
-                                     realtime=args.realtime, no_lookup=not args.catalogs)
+                                     realtime=args.realtime, no_lookup=no_lookup)
         finally:
             if child.poll() is None:
                 (path / "cancel").touch(mode=0o600)
@@ -157,14 +186,24 @@ def run(args):
         check(report.pop("grants") == "none" and report["solo"] is True, "unexpected Tasks/Notes or team grant")
         with handoff.directory(path) as root:
             directory = json.loads(handoff.read_file(root, "directory.json"))
-        check(directory["approved"] == args.catalogs and directory["available"] == 100 * len(args.catalogs),
-              "different scope at dispatch")
+        if legacy:
+            check(directory["approved"] == args.catalogs and directory["available"] == 100 * len(args.catalogs),
+                  "different v2 scope at dispatch")
+        else:
+            check(directory["policy"] == 3 and directory["mode"] == mode and directory["event"] == event
+                  and directory["hints"] == (args.catalogs or []) and directory["defaultTools"] is not args.message_only
+                  and directory["available"] == (0 if args.message_only else 1000), "different v3 scope at dispatch")
         if args.scenario:
-            expected = {"discover": ["read0999"], "direct": ["read0000"]}.get(args.scenario, [])
-            check(report["status"] == "completed" and directory["deliveredOperations"] == expected
-                  and len(report["receipts"]) == len(expected), "terminal status or evidence")
-            if args.scenario == "discover":
-                check(len(report["frames"]) == 4, "expected three planning frames and a reply")
+            success = args.scenario in ("discover", "direct", "nil", "hint")
+            expected = ["read" + target(args.scenario)] if success else []
+            check((report["status"] == "completed") == (event == "none")
+                  and directory["deliveredOperations"] == expected and len(report["receipts"]) == len(expected),
+                  "terminal status or evidence")
+            if not legacy:
+                check(directory["invocations"] == directory["returned"] == len(expected), "unexpected read count")
+            if args.scenario in V3 or args.scenario == "discover":
+                expected_frames = 1 if args.message_only else 4 if success else 3
+                check(len(report["frames"]) == expected_frames, "unexpected dispatch count")
         print("SUMMARY", json.dumps(dict(report, directory=directory, binarySHA256=args.sha256),
                                     sort_keys=True, ensure_ascii=False), flush=True)
 
@@ -180,10 +219,13 @@ def main():
         command.add_argument("--timeout", type=int, default=300)
         command.add_argument("--show-bodies", action="store_true")
         command.add_argument("--realtime", action="store_true")
+        command.add_argument("--policy", type=int, choices=(2, 3), default=3)
         if mode == "demo":
-            command.add_argument("--scenario", choices=DEMO, default="discover")
+            command.add_argument("--scenario", choices=(*V3, *V2))
         else:
-            command.add_argument("--catalogs", type=selection, required=True)
+            sources = command.add_mutually_exclusive_group()
+            sources.add_argument("--catalogs", type=selection, help="v3 optional hints or v2 explicit grants")
+            sources.add_argument("--message-only", action="store_true", help="v3 only, excludes all Area tools")
             command.add_argument("--question", required=True)
             command.set_defaults(scenario=None)
     answer = commands.add_parser("answer")

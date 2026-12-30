@@ -8,10 +8,16 @@ import Testing
 
 /// Plain chat, with only the test's ten in-memory storage connectors installed.
 /// The transport hands off the real Responses request body after host dispatch.
-@Suite(.enabled(if: ProcessInfo.processInfo.environment["AIDES_OPERATION_DIRECTORY"] == "synthetic-v1"))
+@Suite(.enabled(if: ProcessInfo.processInfo.environment["AIDES_OPERATION_DIRECTORY"] == "synthetic-v3"))
 struct AgentDirectoryReplayTests {
     private struct DirectoryReport: Encodable {
-        let approved: [Int]
+        let policy: Int
+        let mode: String
+        let hints: [Int]
+        let defaultTools: Bool
+        let event: String
+        let invocations: Int
+        let returned: Int
         let available: Int
         let deliveredOperations: [String]
     }
@@ -23,7 +29,13 @@ struct AgentDirectoryReplayTests {
         let selected = try JSONDecoder().decode([Int].self, from: Data(try #require(env["AIDES_CATALOGS"]).utf8))
         try #require(selected == Set(selected).sorted() && selected.allSatisfy { (0..<10).contains($0) })
         try #require(session.route == .openai && session.solo && session.scope == nil)
-        try #require(session.grants == "none" && session.noLookup == selected.isEmpty)
+        let mode = try #require(env["AIDES_DIRECTORY_MODE"])
+        let event = try #require(env["AIDES_DIRECTORY_EVENT"])
+        let messageOnly = mode == "message-only"
+        try #require(["nil", "hints", "message-only"].contains(mode))
+        try #require(mode == "hints" || selected.isEmpty)
+        try #require(event == "none" || (mode == "nil" && ["revoke", "disable"].contains(event)))
+        try #require(session.grants == "none" && session.noLookup)
 
         let home = root.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: home) }
@@ -70,11 +82,13 @@ struct AgentDirectoryReplayTests {
         choice.connectionID = route.connectionID
         choice.credentialRevision = route.credentialRevision
         choice.preferenceRevision = before.app.settings.preferenceRevision
-        choice.lookup = !approved.isEmpty
+        choice.lookup = false
+        if messageOnly { choice.messageOnly = true }
         choice.approved = approved
-        let input = NewMessage(text: session.question, modelID: model.id, approveCloud: true,
+        let input = NewMessage(inputPolicyVersion: 3, text: session.question, modelID: model.id, approveCloud: true,
             cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil, toolkitResourceID: nil,
-            toolkitMailAccountID: nil, selection: choice, expectedRoute: route, requestID: UUID())
+            toolkitMailAccountID: nil, selection: mode == "nil" ? nil : choice,
+            expectedRoute: route, requestID: UUID())
         do {
             _ = try await service.message(in: chat, input: input, deviceID: peer)
         } catch {
@@ -89,16 +103,25 @@ struct AgentDirectoryReplayTests {
         let pin = try #require(state.context.requests[task])
         try #require(claim.chatID == chat && pin.selection?.agentTools == nil && !pin.permitsSubagents)
         try #require(pin.projectWork == nil && pin.selection?.chatBrowse == nil && pin.deviceID == peer)
-        try #require(Set(pin.basis?.selectedConnectors ?? []) == Set(approved))
+        let basis = try #require(pin.basis)
+        try #require(basis.selectionPolicy == 3 && basis.defaultTools == !messageOnly)
+        try #require(basis.hostToolOffer == nil && (pin.selection == nil) == (mode == "nil"))
+        try #require(pin.selection?.lookup != true && (pin.selection?.messageOnly == true) == messageOnly)
+        try #require(Set(basis.selectedConnectors ?? []) == Set(approved))
+        try #require(Set(pin.selection?.approved ?? []) == Set(approved))
         let registry = ComponentRegistry(workspace: host.directory)
         let (_, catalog) = try OperationGateway(registry: registry).runCatalog(for: pin, in: state,
                                                                               local: false, checking: nil)
-        try #require(catalog.operations.count == approved.count * 100)
+        try #require(catalog.operations.count == (messageOnly ? 0 : 1000))
+        try #require(catalogIDs.allSatisfy { basis.permitsAreaTool($0) == !messageOnly })
         try #require(catalog.operations.allSatisfy {
-            approved.contains($0.binding.id) && $0.explicit && $0.effects == "read" && !$0.mutatingAction &&
+            catalogIDs.contains($0.binding.id) && $0.explicit == approved.contains($0.binding.id) &&
+                $0.effects == "read" && !$0.mutatingAction &&
                 ReadConditions.pagedList($0) && $0.listFieldNames == ["title"]
         })
         let observed = Mutex([UUID: CJ]())
+        let changed = Mutex(false)
+        let counts = Mutex((attempted: 0, returned: 0))
         let client = ModelClient(exchange: { request in
             let body = try SubagentAPI.body(request)
             let current = await store.snapshot()
@@ -107,12 +130,44 @@ struct AgentDirectoryReplayTests {
             let progress = try await service.taskProgress(task, after: 0, deviceID: peer)
             let reply = try await session.handoff(body, progress: progress)
             try Task.checkCancellation()
+            // Revoke only after the real third menu and its valid read proposal.
+            // Return the original reply; validation belongs to the running host.
+            if event != "none", case let .text(text) = reply {
+                let items = try Lookup.parse(text)
+                if let item = items.first, item.op == .read_operation {
+                    let frame = try Flagship.Frame(request, expectsStream: false)
+                    try #require(items.count == 1 && item.column == "title")
+                    try #require(frame.reads.contains {
+                        $0.name.hasPrefix("Catalog 7 · Item 0764 ") && $0.handle == item.handle
+                    })
+                    let priorChange = changed.withLock { $0 }
+                    try #require(!priorChange)
+                    try await store.update { state in
+                        var binding = try #require(state.bindings?.first { $0.id == catalogIDs[7] })
+                        try #require(binding.eligible && binding.enabled)
+                        if event == "revoke" { binding.eligible = false }
+                        else { binding.enabled = false }
+                        try state.bind(binding)
+                        state.revise()
+                    }
+                    changed.withLock { $0 = true }
+                }
+            }
             return try reply.payload()
         }, exchangeLines: { _, _ in throw SubagentAPI.Failure.unexpectedWire })
         let gateway = ModelGateway(host: host, store: store, chatGPT: service.chatGPT,
                                    localModels: service.localModels, client: client)
-        let status = await AgentRuntime(claim, gateway: gateway, notifications: ReplyNotifications(),
-                                        registry: registry, clock: session.clock, useLoop: true).run()
+        let status = await ListReadProbe.$observe.withValue({ id, step in
+            guard task == id else { return }
+            switch step {
+            case .invoking: counts.withLock { $0.attempted += 1 }
+            case .returned: counts.withLock { $0.returned += 1 }
+            default: break
+            }
+        }) {
+            await AgentRuntime(claim, gateway: gateway, notifications: ReplyNotifications(),
+                               registry: registry, clock: session.clock, useLoop: true).run()
+        }
         let end = await store.snapshot()
         let calls = end.context.calls.values.filter { $0.taskID == task && $0.dispatchedAt != nil }
             .sorted { $0.reservedAt < $1.reservedAt }
@@ -129,7 +184,7 @@ struct AgentDirectoryReplayTests {
         let receipts = try rows.map { id, row in
             let binding = try #require(row["binding"]?.uuid)
             let index = try #require(catalogIDs.firstIndex(of: binding))
-            try #require(selected.contains(index) && row["status"] == .string("excerpt"))
+            try #require(basis.permitsAreaTool(binding) && row["status"] == .string("excerpt"))
             let preview = try #require(row["preview"]?.text)
             try #require(row["resultDigest"] == .string(LocalImport.digest(Data(preview.utf8))))
             return SubagentFixture.Receipt(id: id, package: "Catalog \(index)", status: "excerpt")
@@ -150,8 +205,24 @@ struct AgentDirectoryReplayTests {
             })
             return op.id
         }
-        let directory = DirectoryReport(approved: selected, available: catalog.operations.count,
-                                        deliveredOperations: delivered)
+        let reads = counts.withLock { $0 }
+        if event != "none" {
+            let binding = try #require(end.bindings?.first { $0.id == catalogIDs[7] })
+            let applied = changed.withLock { $0 }
+            try #require(applied)
+            let package = try #require(end.installed?[binding.component])
+            try #require(!basis.allows(binding, package: package))
+            try #require(binding.eligible == (event != "revoke") && binding.enabled == (event != "disable"))
+            try #require(calls.count == 3 && calls.allSatisfy { $0.purpose == .lookup })
+            try #require(status != .completed)
+        }
+        if messageOnly || event != "none" {
+            try #require(reads.attempted == 0 && reads.returned == 0)
+            try #require(receipts.isEmpty && delivered.isEmpty)
+        }
+        let directory = DirectoryReport(policy: 3, mode: mode, hints: selected, defaultTools: basis.defaultTools,
+                                        event: event, invocations: reads.attempted, returned: reads.returned,
+                                        available: catalog.operations.count, deliveredOperations: delivered)
         try JSONEncoder().encode(directory).write(to: root.appending(path: "directory.json"), options: .withoutOverwriting)
         let progress = try await service.taskProgress(task, after: 0, deviceID: peer)
         try session.finish(.init(taskID: task, status: status, answer: answer, calls: calls, receipts: receipts,
