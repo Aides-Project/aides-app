@@ -177,6 +177,10 @@ extension ServerState {
 
     func runSummary(_ run: Run) -> RunSummary {
         var summary = run.summary()
+        if let tools = context.requests[run.id]?.selection?.agentTools {
+            summary.agentWeb = tools.web
+            summary.agentTerminal = tools.terminal
+        }
         if let reason = researchFailureReason(for: run) {
             summary.error = reason == .deliveryUnknown ? RunSummary.researchOutcomeUnknown : RunSummary.researchNoReport
         }

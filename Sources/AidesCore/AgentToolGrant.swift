@@ -36,15 +36,17 @@ package struct AgentActionPrompt: Codable, Sendable, Identifiable, Equatable {
     package let action: String
     package let value: String
     package let offset: Int?
+    package let session: String?
     package let offer: AgentToolOffer
     package let modelID: UUID
 
-    package init(task: UUID, action: String, value: String, offset: Int?, offer: AgentToolOffer, modelID: UUID) {
+    package init(task: UUID, action: String, value: String, offset: Int?, session: String? = nil, offer: AgentToolOffer, modelID: UUID) {
         id = UUID()
         self.task = task
         self.action = action
         self.value = value
         self.offset = offset
+        self.session = session
         self.offer = offer
         self.modelID = modelID
     }

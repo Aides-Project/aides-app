@@ -17,6 +17,7 @@ struct DispatchPolicy: Sendable {
     let model: ModelProfile
     let plan: ContextPlan
     let registry: ComponentRegistry
+    var agentToolStep: Int?
     var refinement: LocalRefinement?
     var lookupDeadline: ContinuousClock.Instant?
     var clock = LookupClock()
@@ -59,6 +60,15 @@ struct DispatchPolicy: Sendable {
                 throw StorageError("Private access expired. Select the source again.")
             }
             try claim.validate(in: state, model: model, status: status)
+            if let pin = state.context.requests[claim.run.id], pin.selection?.agentTools != nil {
+                guard let step = agentToolStep, (0...3).contains(step), plan.trace.restricted,
+                      plan.input.history.isEmpty, plan.input.excerpts.isEmpty, plan.input.preference == nil,
+                      plan.input.attachments.isEmpty, plan.input.userUpdates.isEmpty,
+                      plan.input.blocks.allSatisfy({ $0.kind == .progress }),
+                      plan.input.blocks.count == step, plan.purpose == .reply,
+                      plan.dependencies.uses.isEmpty, plan.sideQuestionID == nil, subagent == nil, comparison == nil
+                else { throw ObsoleteAttempt() }
+            } else if agentToolStep != nil { throw ObsoleteAttempt() }
             if !claim.isHomeResearch {
                 guard comparison == nil, subagent?.researchSource == nil else { throw ObsoleteAttempt() }
                 if let subagent { try subagent.validate(self, in: state) }

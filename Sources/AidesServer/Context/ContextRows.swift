@@ -312,6 +312,9 @@ extension ServerState: WorkspaceRowDelta {
               request.acceptsPreferenceRevision(app.settings.preferenceRevision) else {
             throw StorageError("Context or authorization changed. Send a new message.")
         }
+        if request.selection?.agentTools != nil {
+            try validateAgentTools(request, text: origin.text)
+        }
         try request.validateRecall(of: origin.text, state: self)
         guard let basis = request.basis else { return }
         guard basis.target == .init(model),

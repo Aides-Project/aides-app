@@ -292,7 +292,17 @@ struct AidesService: Sendable {
         }
     }
 
-    func message(in id: UUID, input: NewMessage, deviceID: UUID, preferredNameRoute: Bool = false) async throws -> AppState {
+    func message(in id: UUID, input supplied: NewMessage, deviceID: UUID, preferredNameRoute: Bool = false,
+                 agentToolRoute: Bool = false) async throws -> AppState {
+        guard agentToolRoute == (supplied.selection?.agentTools != nil),
+              agentToolRoute == (supplied.agentToolProof != nil) else { throw Abort(.forbidden) }
+        if agentToolRoute { try checkToolSubmission(supplied, device: deviceID) }
+        // Never put even a spent proof in a submission hash or stored message.
+        let input: NewMessage = {
+            var clean = supplied
+            clean.agentToolProof = nil
+            return clean
+        }()
         guard preferredNameRoute == (input.selection?.preferredName != nil) else { throw Abort(.badRequest) }
         if preferredNameRoute {
             guard input.selection?.compatibleWithPreferredName == true, input.requestID != nil,
@@ -419,7 +429,8 @@ struct AidesService: Sendable {
             try state.enqueueMessage(message, input: input, replyID: replyID, deviceID: deviceID,
                                      scope: scope, model: model, hostInfo: host.deviceDescription,
                                      projectWork: projectWork, submissionDigest: digest,
-                                     editWorkspace: ChatProjection.projectEditEnabled ? host.directory : nil)
+                                     editWorkspace: ChatProjection.projectEditEnabled ? host.directory : nil,
+                                     agentToolRoute: agentToolRoute)
             state.revise()
             return state.chatState(for: deviceID)
         }

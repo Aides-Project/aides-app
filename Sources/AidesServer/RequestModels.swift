@@ -34,6 +34,7 @@ struct NewMessage: Codable, Sendable {
     var expectedRoute: ChatModelRoute? = nil
     var expectedApproval: UUID? = nil
     var sensitiveReply: SensitiveReplyConsent? = nil
+    var agentToolProof: String? = nil
     var requestID: UUID? = nil
 }
 struct ChatModelSelection: Decodable {

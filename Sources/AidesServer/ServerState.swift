@@ -181,7 +181,7 @@ struct ServerState: Codable, Sendable {
         if let grant = pin.homeResearch, let delivery = grant.delivery,
            !HomeLegacyComparison.permits(grant.subagents, delivery: delivery) { return true }
         if pin.basis?.subagentVersion != nil, !pin.hasReviewedTeamInput, !SharedSubagentGrant.allowReplay { return true }
-        return pin.usesPreferredName || (pin.hasReviewedTeamInput && context.calls.values.contains {
+        return pin.selection?.agentTools != nil || pin.usesPreferredName || (pin.hasReviewedTeamInput && context.calls.values.contains {
             $0.taskID == task && $0.dispatchedAt != nil
         })
     }

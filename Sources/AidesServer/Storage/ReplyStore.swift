@@ -174,6 +174,12 @@ extension ServerState {
             }
             try checkHomeResearchCall(claim, purpose: purpose, modelID: modelID, reviewing: reviewing)
         }
+        if context.requests[claim.run.id]?.selection?.agentTools != nil {
+            let reviewingTool = purpose == .review && reviewing == .reply && modelID == claim.reviewModelID
+            guard subagent == nil, reviewingTool || (purpose == .reply && reviewing == nil && modelID == claim.run.modelID),
+                  context.calls.values.lazy.filter({ $0.taskID == claim.run.id && $0.purpose == purpose }).count < 4
+            else { throw StorageError("The one-message tool budget was reached.") }
+        }
         if context.requests[claim.run.id]?.usesPreferredName == true {
             guard purpose == .reply, reviewing == nil, modelID == claim.run.modelID,
                   !context.calls.values.contains(where: { $0.taskID == claim.run.id }) else {
@@ -358,7 +364,7 @@ extension ServerState {
             guard context.mail[id]?.active(id,in:self) == true else { throw ObsoleteAttempt() }
         }
         var saved = trace
-        if claim.isHomeResearch || context.requests[id]?.selection?.delivery != nil ||
+        if context.requests[id]?.selection?.agentTools != nil || claim.isHomeResearch || context.requests[id]?.selection?.delivery != nil ||
             context.requests[id]?.usesPreferredName == true ||
             context.requests[id]?.sensitiveReply != nil ||
             CloudBoundary.classify(app.chats[chat].messages[message].text) != .ordinary {

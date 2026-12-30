@@ -27,7 +27,17 @@ extension ServerState {
                                  scope: ResolvedScope, model: ModelProfile, hostInfo: DeviceDescription,
                                  projectWork: ProjectAuthority? = nil, submissionDigest: String? = nil,
                                  handoff: AreaHandoffRecord? = nil, editWorkspace: URL? = nil,
-                                 homeResearch: HomeResearchGrant? = nil) throws {
+                                 homeResearch: HomeResearchGrant? = nil, agentToolRoute: Bool = false) throws {
+        guard agentToolRoute == (input.selection?.agentTools != nil) else { throw Abort(.forbidden) }
+        if agentToolRoute {
+            guard let selection = input.selection, selection.permitsAgentTools,
+                  selection.agentTools?.offer == agentToolOffer(for: deviceID),
+                  input.expectedRoute == ChatModelRoute(model, in: app), input.requestID != nil,
+                  homeResearch == nil, projectWork == nil, handoff == nil, input.sensitiveReply == nil,
+                  input.targetDevice == nil, input.operation == nil, input.attachments?.isEmpty != false,
+                  !runs.contains(where: { $0.chatID == scope.chatID && !$0.status.isTerminal })
+            else { throw Abort(.conflict, reason: AgentToolAccess.denied) }
+        }
         let id = scope.chatID
         let attachments = input.attachments ?? []
         try requirePairedDevice(deviceID)
@@ -95,7 +105,7 @@ extension ServerState {
         request.projectWork = projectWork
         request.sensitiveReply = input.sensitiveReply
         request.handoffDigest = reply.handoffDigest
-        let messageOnly = homeResearch != nil || input.selection?.limitedToMessage == true || input.selection?.delivery != nil
+        let messageOnly = agentToolRoute || homeResearch != nil || input.selection?.limitedToMessage == true || input.selection?.delivery != nil
         if !messageOnly {
             let turn = try Policy().resolveTurn(request, text:message.text, selected:input.targetDevice, cloud:!model.kind.isLocal,
                                                sender:input.senderDescription, hostInfo:hostInfo, in:self)
@@ -125,7 +135,11 @@ extension ServerState {
         board.turns.removeAll { $0.chat == id }
         if let turn = request.deviceTurn { board.turns.append(turn) }
         devices = board
-        try request.freeze(work: reply, model: model, in: self)
+        if agentToolRoute {
+            try request.freezeAgentTools(reply, message: message, model: model, in: self)
+        } else {
+            try request.freeze(work: reply, model: model, in: self)
+        }
         if input.selection?.canvasRevision != nil {
             guard ChatProjection.enabled, input.expectedRoute != nil, input.modelID == model.id,
                   input.targetDevice == nil, (try? canvasRevisionSource(request)) != nil else {
@@ -135,7 +149,7 @@ extension ServerState {
         _ = try RecordEvidence.shared.read(request,state:self,local:model.kind.isLocal,claim:true)
         context.requests[reply.id] = request
         if homeResearch != nil { context.homeResearchOffsets.append(runs.count - 1) }
-        if request.usesPreferredName || homeResearch != nil {
+        if agentToolRoute || request.usesPreferredName || homeResearch != nil {
             // Restrictions must already be visible to Home and search while
             // queued, on interruption, and even if there is never an answer.
             var fence = ContextTrace()

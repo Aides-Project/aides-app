@@ -659,6 +659,7 @@ extension ContextRequest {
     }
 
     func validateFormat() throws {
+        try checkAgentToolFormat()
         try validateSubagentGrant()
         let reviewedChecks = basisVersion == 6 || basisVersion == 7 || basisVersion == 10
         guard reviewedChecks == (basis?.researchSubagentDigest != nil),
@@ -746,7 +747,7 @@ extension ContextRequest {
         } else if basisVersion == 2 { throw CheckpointError() }
         switch (basisVersion, basis) {
         case (nil, nil): return // The old format has no task-specific source ceiling.
-        case (1, let basis?), (2, let basis?), (3, let basis?), (4, let basis?), (5, let basis?), (6, let basis?), (7, let basis?), (8, let basis?), (9, let basis?), (10, let basis?), (11, let basis?):
+        case (1, let basis?), (2, let basis?), (3, let basis?), (4, let basis?), (5, let basis?), (6, let basis?), (7, let basis?), (8, let basis?), (9, let basis?), (10, let basis?), (11, let basis?), (12, let basis?):
             guard basis.target.id == modelID, basis.reviewer?.id == reviewModelID,
                   basis.target.window == contextLength, basis.automaticEpochs.count == scope.path.count,
                   basis.selectionDigest == (try TaskBasis.fingerprint(selection)),

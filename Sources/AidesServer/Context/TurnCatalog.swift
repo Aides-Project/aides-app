@@ -449,6 +449,7 @@ func registerTurnRoutes(_ api: RoutesBuilder, service: AidesService) {
             options.comparisonVersion = ComparisonDelivery.reviewVersion
             options.supportsSeparateChecks = true
         }
+        options.agentTools = state.agentToolOffer(for: device)
         options.supportsShortInterval = options.supportsReviewedInterval
         options.supportsConfirmedStart = options.supportsReviewedInterval
         if draft.reviewInterval != nil {
